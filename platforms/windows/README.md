@@ -18,6 +18,26 @@ Use an isolated guest profile and a synthetic multipage PDF. Check an extensionl
 
 ## Release qualification
 
+Keep the two Aven text files staged by the desktop build. Retain
+`WindowsAppSDK-LICENSE.txt` and `WindowsAppSDK-NOTICE.txt` from the WinUI
+output. These come from Microsoft.WindowsAppSDK 2.6.5 through the restored
+[NuGet package path](https://learn.microsoft.com/en-us/nuget/consume-packages/package-references-in-project-files#generatepathproperty).
+Review the SDK runtime file list against the files placed by NuGet for this
+[self-contained deployment](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/deploy-overview).
+Check accompanying component terms and notices separately. Before distributing
+Microsoft code, document compliance with section 3, including protective
+terms agreed by distributors and external users and the indemnity obligation.
+Keep those terms scoped to the Microsoft components. Packaging verifies the
+two notice hashes only. Hold distribution until that review is complete.
+
+When including Private Spaces, stage the complete provider under
+`PrivateStorage`. The release packager checks the manifest, notices, source
+archive, changes, installer and rebuild materials. Before shipping, test a
+[modified compatible DLL](vault/DOKANY_MODIFICATIONS.md#using-a-modified-user-mode-library)
+in a separate local copy with a disposable profile. Record the loaded library
+identity and mount, unmount and reopen results. Verify the original signed
+candidate independently.
+
 Track [QUI-159](https://linear.app/quiddance/issue/QUI-159) separately for each
 signed package. Record the archive SHA-256, Aven and Chromium versions, native
 host CPU, package CPU, physical or virtual machine, Windows edition, build and
@@ -30,6 +50,12 @@ of the record.
 | Windows 10 1809 x64, build 17763 | Intended floor in the WinUI project | Native AMD64 first install, earliest working UBR and Direct3D with staged `d3dcompiler_47.dll` and system UCRT |
 | Windows 11 x64 | Standalone Swift and WinUI checks under ARM emulation | Integrated package on native AMD64 hardware |
 | Windows 11 ARM64 | Development builds in the ARM64 VM | Signed package in a clean guest and on ARM64 hardware with physical GPU and capture devices |
+
+When updating a checkout that already has the previous ADTS patch,
+use a full Aven history. The host verifies the exact former patch and
+each changed file before replacing the overlay. If the previous blob
+is unavailable, fetch the history or stage a fresh pinned checkout.
+Preserve unrecognized edits and all staged files.
 
 **Host preflight.** Follow [update packaging](../../docs/APP_UPDATES.md)
 for configuration and signing. Keep the exact qualified `custos.dll` with

@@ -1,3 +1,4 @@
+#include "../../desktop/prototype/aven_core_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "../chromium/pinned_browser_bridge.h"
 #include "../chromium/glance_bridge.h"
@@ -38,16 +39,21 @@
 #include "../WinUI/PrivateWindow.h"
 #include "../WinUI/SidebarSpaces.h"
 #include "../WinUI/SpacePicker.h"
+#include "../WinUI/AppRelease.h"
 #include "../WinUI/ApplicationIconSettings.h"
 #include "../WinUI/GeneralSettings.h"
+#include "../WinUI/SettingsParity.h"
+#include "../WinUI/ContentBlockingSettings.h"
 #include "../WinUI/Onboarding.h"
 #include "../WinUI/ShortcutSettings.h"
 #include "../WinUI/ProfileSettings.h"
+#include "../WinUI/ProfileSearchSettings.h"
 #include "../WinUI/AutofillSettings.h"
 #include "../WinUI/LinksSettings.h"
 #include "../WinUI/GlanceQuickView.h"
 #include "../WinUI/SiteTransparencySettings.h"
 #include "../WinUI/QuitConfirmation.h"
+#include "../WinUI/RecentTabs.h"
 #include "../WinUI/TabSidebar.h"
 
 // Keep the substituted inline class distinct from the product DLL's type.
@@ -175,10 +181,25 @@ struct SidebarSpacesTest {
   struct Fixtures {
     bool sidebar_only = false;
     bool protection_only = false;
+    bool site_editor_only = false;
+    bool getting_started_only = false;
+    bool firefox_import_only = false;
+    bool update_ready_only = false;
+    bool about_release_only = false;
     bool site_appearance_only = false;
+    bool chromium_tabs_only = false;
+    bool split_import_only = false;
+    bool general_settings_only = false;
+    bool profile_autofill_only = false;
+    bool search_providers_only = false;
+    bool command_preview_only = false;
     bool library_motion_only = false;
     bool spaces_drag_only = false;
+    bool frequent_sites_only = false;
+    bool middle_click_only = false;
+    bool application_icons_only = false;
     bool resize_pointer_only = false;
+    bool empty_search_only = false;
     std::vector<uint8_t> png, tiff, png64, png192, png_wide, png_tall;
   };
 
@@ -1812,6 +1833,336 @@ struct SidebarSpacesTest {
     Check(sidebar.controls_[1].pane_buttons[0] == first,
           "Equivalent private publication recreated a pane control");
     std::puts("sidebar_component=private_split_shared_rows_and_scope_checked");
+  }
+
+  static void FrequentSitesControls(OwnedWindow& owner,
+                                    const Grid& application_host) {
+    using Windows::System::VirtualKey;
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    struct State {
+      uint64_t ticket = 1;
+      bool unavailable = false;
+      bool empty = false;
+      bool stale = false;
+      bool only_tiles = false;
+      bool preview = false;
+      bool accept = false;
+      std::vector<size_t> submitted;
+    } state;
+    UiCallbacks callbacks{};
+    callbacks.action = [](void*, Action, size_t) {};
+    SidebarStyle style;
+    CommandBar bar(callbacks, style, [](bool, bool) {}, nullptr);
+    style.Apply({255, 32, 32, 32}, false);
+    bar.ApplyTheme({255, 243, 243, 243});
+    CommandPresentationCallbacks presentation{};
+    presentation.context = &state;
+    presentation.query = [](void* context, const wchar_t* query, int, bool,
+                            void* sink, CommandPresentationResults results) {
+      const auto& source = *static_cast<State*>(context);
+      if (source.stale)
+        return;
+      const auto ticket = source.ticket;
+      const auto make = [ticket](const char* id, const wchar_t* title,
+                                 CommandPresentationKind kind) {
+        return CommandPresentationRow{
+            id,         kind,
+            title,      L"https://fixture.test/path",
+            L"History", kind == CommandPresentationKind::kOpenTab,
+            true,       {id, 0, ticket, L"", nullptr, 0, nullptr, 0}};
+      };
+      const CommandPresentationRow rows[] = {
+          make("first", L"Open tab", CommandPresentationKind::kOpenTab),
+          make("one", L"First site", CommandPresentationKind::kFrequent),
+          make("two", L"Second site", CommandPresentationKind::kFrequent)};
+      const size_t count = source.empty || source.unavailable ? 0
+                           : *query                           ? 1
+                                                              : 3;
+      const size_t skip = source.only_tiles && count ? 1 : 0;
+      results(sink,
+              {ticket, rows + skip, count - skip, nullptr, source.unavailable,
+               source.preview ? L"https://fixture.test/edit" : nullptr,
+               source.preview});
+    };
+    presentation.split_state = [](void*) { return CommandSplitState::kReady; };
+    presentation.hover = [](void*, uint64_t, size_t) { return false; };
+    presentation.submit = [](void* context, uint64_t ticket, size_t index,
+                             bool explicit_row, bool provider, bool split) {
+      auto& source = *static_cast<State*>(context);
+      Check(ticket == source.ticket && explicit_row && !provider &&
+                split == source.only_tiles,
+            "Tile used the selected list row or stale ticket");
+      source.submitted.push_back(index);
+      return source.accept ? CommandResult::kDismiss : CommandResult::kNone;
+    };
+    Check(bar.BindPresentation(presentation), "Tile callbacks refused");
+    owner.value.Content(bar.Root());
+    PumpUntil([&] { return bar.Root().IsLoaded(); });
+    bar.Resize(700, 460);
+    bar.Open(L"", true);
+    bar.SettleOpening();
+    bar.Root().UpdateLayout();
+    Check(bar.input_.Focus(FocusState::Keyboard), "Command editor lost focus");
+    bar.Root().UpdateLayout();
+    const auto top =
+        bar.input_.TransformToVisual(bar.Root()).TransformPoint({0, 0}).Y;
+    Check(bar.frequent_.Visibility() == Visibility::Visible &&
+              bar.frequent_.Children().Size() == 2 &&
+              bar.controls_.size() == 1 && bar.ranked_scroll_.MaxHeight() >= 43,
+          "Tiles crowded out the selected list row");
+    const auto first = bar.frequent_.Children().GetAt(0).as<Button>();
+    Check(
+        Automation::AutomationProperties::GetAcceleratorKey(first) ==
+                L"Ctrl+1" &&
+            std::wstring_view(Automation::AutomationProperties::GetName(first))
+                    .find(L"https://fixture.test/path") !=
+                std::wstring_view::npos &&
+            first.Content().as<Grid>().Children().Size() == 3 &&
+            first.Content()
+                    .as<Grid>()
+                    .Children()
+                    .GetAt(1)
+                    .as<TextBlock>()
+                    .Text() == L"First site",
+        "Missing address, shortcut, title or fallback icon");
+    bar.composing_ = true;
+    Check(!bar.FrequentKey(VirtualKey::Number1, false),
+          "IME lost its shortcut");
+    bar.composing_ = false;
+    Check(!bar.FrequentKey(VirtualKey::Number3, false) &&
+              bar.FrequentKey(VirtualKey::Number2, true) &&
+              state.submitted.empty(),
+          "Undisplayed or repeated tile activated");
+    state.preview = true;
+    bar.RefreshResults();
+    Check(bar.Query().empty() &&
+              bar.input_.Text() == L"https://fixture.test/edit" &&
+              bar.frequent_.Children().Size() == 2,
+          "An empty-draft preview hid the numbered shortcuts");
+    Check(!bar.TryFrequentShortcut(state.ticket + 1, '2', false) &&
+              bar.TryFrequentShortcut(state.ticket, '2', false) &&
+              state.submitted == std::vector<size_t>{2} && bar.presented(),
+          "Tile cancellation changed selection or closed the editor");
+    state.preview = false;
+    bar.RefreshResults();
+    Check(bar.input_.Text().empty(), "Restoring an empty draft failed");
+    bar.Resize(320, 190);
+    Check(bar.frequent_.Visibility() == Visibility::Collapsed &&
+              !bar.FrequentKey(VirtualKey::Number1, false) &&
+              bar.ranked_scroll_.MaxHeight() >= 43,
+          "Small window consumed a hidden number shortcut");
+    bar.Resize(700, 460);
+    bar.input_.Text(L"typed");
+    Check(!bar.frequent_.Children().Size(), "Typing retained old tiles");
+    PumpUntil([&] {
+      return bar.rendered_query_ && *bar.rendered_query_ == L"typed";
+    });
+    bar.Root().UpdateLayout();
+    Check(
+        std::abs(
+            top -
+            bar.input_.TransformToVisual(bar.Root()).TransformPoint({0, 0}).Y) <
+            1,
+        "The command field moved while typing");
+    ++state.ticket;
+    bar.input_.Text(L"");
+    PumpUntil([&] { return bar.frequent_.Children().Size() == 2; });
+    ButtonAutomationPeer(first)
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    Check(state.submitted.size() == 1, "Detached tile dispatched");
+    state.stale = true;
+    bar.RefreshResults();
+    Check(!bar.frequent_.Children().Size(), "Stale profile retained tiles");
+    state.stale = false;
+    state.unavailable = true;
+    bar.RefreshResults();
+    Check(!bar.frequent_.Children().Size() && bar.history_hint_.Parent(),
+          "Unavailable history lost the status");
+    state.unavailable = false;
+    state.empty = true;
+    bar.RefreshResults();
+    Check(!bar.frequent_.Children().Size() && !bar.history_hint_.Parent(),
+          "Empty history displayed the failure message");
+    state.empty = false;
+    state.only_tiles = true;
+    ++state.ticket;
+    bar.RefreshResults();
+    Check(bar.controls_.empty() && bar.frequent_.Children().Size() == 2,
+          "Tiles-only split fixture still has a list selection");
+    bar.Submit(0, false, hstring(), state.ticket, true);
+    Check(state.submitted == std::vector<size_t>{2, 0},
+          "Alt+click on the first tile required a list row");
+    state.only_tiles = false;
+    ++state.ticket;
+    state.accept = true;
+    bar.RefreshResults();
+    ButtonAutomationPeer(bar.frequent_.Children().GetAt(0).as<Button>())
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    Check(!bar.presented() && !bar.frequent_.Children().Size() &&
+              state.submitted == std::vector<size_t>{2, 0, 1},
+          "Accessible activation did not close exactly once");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !bar.Root().IsLoaded(); });
+  }
+
+  static void MiddleClickControls(OwnedWindow& owner,
+                                  const Grid& application_host) {
+    SidebarStyle style;
+    SidebarSpaces sidebar(
+        style, [](auto, auto, auto) { Check(false, "Unexpected selection"); },
+        [] {}, [] { return true; }, [](bool) {}, {}, false, nullptr);
+    SplitPaneDisplay panes[] = {{"a", L"Current", true},
+                                {"b", L"Other", false}};
+    SidebarRowDisplay rows[] = {
+        {SidebarRowKind::kEssential, "tile", L"Essential", L"", false, false,
+         true},
+        {SidebarRowKind::kSpace, "space", L"Space", L"", true, false, false},
+        {SidebarRowKind::kPin, "pin", L"Saved", L"", false, false, true},
+        {SidebarRowKind::kSplit, "a", L"Split", L"", true, false, false,
+         "profile", "split", panes, 2},
+        {SidebarRowKind::kRegular, "draft", L"Draft", L"", false, false,
+         false}};
+    const auto remove = PinnedSidebarPinCloseID("pin", true);
+    PinnedSidebarTarget targets[] = {
+        {"tile", 1}, {"space", 2}, {"pin", 3},  {remove.c_str(), 4},
+        {"a", 5},    {"b", 6},     {"draft", 7}};
+    std::vector<uint64_t> closes;
+    auto dispatch = [&](PinnedSidebarAction action, uint64_t ticket) {
+      Check(action == PinnedSidebarAction::kCloseLive,
+            "Used selection or shortcut command");
+      closes.push_back(ticket);
+    };
+    sidebar.Update(rows, targets, dispatch);
+    Grid mounted;
+    mounted.Children().Append(sidebar.Root());
+    owner.value.Content(mounted);
+    PumpUntil([&] { return sidebar.controls_[4].button.IsLoaded(); });
+    auto click = [](TabMiddleClick gesture) {
+      Check(gesture.Press(1), "No middle-click target");
+      gesture.Release(1);
+      gesture.Release(1);
+    };
+    auto draft = sidebar.MiddleClickFor(sidebar.controls_[4].button, "draft");
+    auto pin = sidebar.MiddleClickFor(sidebar.controls_[2].button, "pin");
+    const auto current = sidebar.controls_[3].pane_buttons[0];
+    Check(current.Focus(FocusState::Keyboard), "Current pane lost focus");
+    sidebar.batch_ids_ = {"a", "draft"};
+    click(draft);
+    click(sidebar.MiddleClickFor(sidebar.controls_[3].pane_buttons[1], "b"));
+    click(sidebar.MiddleClickFor(sidebar.controls_[0].button, "tile"));
+    Check(!pin.Press(1) && closes == std::vector<uint64_t>{7, 6, 1} &&
+              sidebar.batch_ids_.size() == 2 &&
+              current.FocusState() != FocusState::Unfocused,
+          "Pointed close selected, duplicated or removed a saved item");
+    sidebar.batch_ids_.clear();
+    sidebar.inline_rename_.emplace();
+    Check(!draft.Press(1), "Rename admitted a middle click");
+    sidebar.inline_rename_.reset();
+    sidebar.drag_ = SidebarSpaces::Drag{"draft", 1, {}, {}, 1, 1};
+    Check(!draft.Press(1), "Drag admitted a middle click");
+    sidebar.drag_.reset();
+    Check(draft.Press(1), "Draft did not arm");
+    targets[6].ticket = 8;
+    sidebar.Update(rows, targets, dispatch);
+    draft.Release(1);
+    Check(closes.size() == 3, "Stale ticket dispatched");
+
+    size_t index = 0;
+    TabSidebar classic(style, [&](Action action, size_t target) {
+      Check(action == Action::kClose, "Classic selected before closing");
+      index = target;
+    });
+    const TabDisplay tabs[] = {{L"Current", true, 10}, {L"Draft", false, 20}};
+    classic.Update(tabs, 2);
+    owner.value.Content(classic.Root());
+    PumpUntil([&] { return classic.Root().IsLoaded(); });
+    click(classic.MiddleClickFor(classic.rows_[1]));
+    Check(index == 1 && classic.SelectedIndex() == 0,
+          "Classic close moved selection");
+
+    RecentTabs recent(style, nullptr);
+    std::vector<std::string> ids;
+    recent.context_ = &ids;
+    recent.action_ = [](void* context, RecentTabsAction action,
+                        const char* id) {
+      Check(action == RecentTabsAction::kCloseLive,
+            "Switcher used highlighted tab");
+      static_cast<std::vector<std::string>*>(context)->push_back(id);
+    };
+    const RecentTabDisplay choices[] = {{"a", L"Current", L"Space", true},
+                                        {"b", L"Draft", L"Space", false}};
+    recent.Update(choices);
+    auto other = recent.MiddleClickFor("b");
+    click(other);
+    Check(other.Press(1), "Switcher did not arm");
+    recent.Close();
+    other.Release(1);
+    Check(ids == std::vector<std::string>{"b"}, "Stale recent tab dispatched");
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    unsigned manager_closes = 0;
+    SpacesManager manager(style);
+    manager.Bind(
+        hwnd, &manager_closes,
+        [](void* context, const SpacesManagerRequest& request) {
+          Check(request.action == SpacesManagerAction::kCloseLiveTab &&
+                    std::string_view(request.row) == "b" &&
+                    request.ticket == 11,
+                "Manager pane targeted the group, hidden fact or batch");
+          ++*static_cast<unsigned*>(context);
+          return true;
+        },
+        nullptr);
+    SpacesManagerProfile profile{"profile", L"Profile", L""};
+    SpacesManagerRow facts[2]{};
+    facts[0].display = rows[3];
+    facts[0].ticket = 11;
+    facts[1].display = {SidebarRowKind::kSidebar,
+                        "b",
+                        L"Other",
+                        L"",
+                        false,
+                        false,
+                        false,
+                        profile.id};
+    facts[1].ticket = 12;
+    SpacesManagerColumn column{};
+    column.id = "space";
+    column.name = L"Space";
+    column.symbol = L"circle.fill";
+    column.tint = L"";
+    column.profile_id = profile.id;
+    column.profile_name = profile.name;
+    column.style = {column.id, column.name, column.symbol, column.tint};
+    column.ticket = 10;
+    column.selected = true;
+    column.rows = facts;
+    column.row_count = 2;
+    Check(manager.Update(std::span(&column, 1), std::span(&profile, 1), {}, {},
+                         L""),
+          "Manager split did not publish");
+    owner.value.Content(manager.Root());
+    PumpUntil([&] { return manager.Root().IsLoaded(); });
+    auto& managed = *manager.entries_.at("space")->sidebar;
+    auto& pane = managed.controls_.at(1).pane_buttons.at(1);
+    managed.batch_ids_ = {"a", "b"};
+    click(managed.MiddleClickFor(pane, "b"));
+    Check(
+        manager_closes == 1 && managed.batch_ids_.size() == 2 &&
+            !manager.Send("space", SpacesManagerAction::kCloseLiveTab, "b", {},
+                          {}, {}, SpacesManagerProtectionMethod::kNone, 99) &&
+            !manager.Send("space", SpacesManagerAction::kCloseLiveTab, "b", {},
+                          {}, {}, SpacesManagerProtectionMethod::kNone, 12) &&
+            manager_closes == 1,
+        "Manager accepted a stale or hidden pane ticket");
+    managed.batch_ids_.clear();
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !manager.Root().IsLoaded(); });
   }
 
   static void SplitVisualControls(OwnedWindow& owner,
@@ -5206,6 +5557,83 @@ struct SidebarSpacesTest {
     }
   }
 
+  static void EssentialFlyout(const Grid& host) {
+    SidebarStyle style;
+    style.Apply({255, 235, 235, 235}, false);
+    Grid cell;
+    Button anchor;
+    anchor.Content(box_value(L"Mail"));
+    cell.Children().Append(anchor);
+    cell.VerticalAlignment(VerticalAlignment::Center);
+    host.Children().Append(cell);
+    auto preview = std::make_shared<integrations::Preview>(
+        style, Windows::UI::Color{255, 35, 39, 46});
+    auto data = integrations::Object::Parse(
+        LR"({"title":"Mail","heading":"Unread mail","count":0,"message":"No items available.","checked":1700000000})");
+    int selections = 0;
+    hstring opened;
+    preview->Attach(
+        anchor, cell, L"test",
+        [data, &opened](const integrations::Object& request) {
+          if (integrations::Text(request, L"op") == L"open")
+            opened = integrations::Text(request, L"url");
+          return data;
+        },
+        [&](const Button& button) {
+          if (button == anchor)
+            ++selections;
+        });
+    data.Remove(L"count");
+    preview->Badge(L"Mail");
+    Check(ToolTipService::GetToolTip(anchor) != nullptr,
+          "Disabled preview lost the tile tooltip");
+    data.SetNamedValue(L"count", integrations::Value::CreateNumberValue(0));
+    for (bool right : {false, true}) {
+      if (right) {
+        data.SetNamedValue(
+            L"items",
+            Windows::Data::Json::JsonArray::Parse(
+                LR"([{"name":"Design review","subtitle":"Project team","url":"https://example.test/"}])"));
+        integrations::Put(data, L"message", L"");
+      }
+      cell.HorizontalAlignment(right ? HorizontalAlignment::Right
+                                     : HorizontalAlignment::Left);
+      host.UpdateLayout();
+      PumpUntil([&] { return anchor.IsLoaded() && anchor.ActualWidth() > 0; });
+      preview->Enter();
+      PumpUntil([&] { return preview->body_.IsLoaded(); });
+      Check(!ToolTipService::GetToolTip(anchor),
+            "Re-enabled preview retained the competing tile tooltip");
+      Check(!preview->flyout_.IsConstrainedToRootBounds() &&
+                preview->flyout_.Placement() ==
+                    (right ? Primitives::FlyoutPlacementMode::Left
+                           : Primitives::FlyoutPlacementMode::Right),
+            "Essential preview is clipped or opens toward the sidebar edge");
+      const auto children = preview->body_.Children();
+      Check(children.Size() == 5 && !preview->age_.Text().empty(),
+            "Essential preview lost header, dividers, body or footer");
+      const auto scroll = children.GetAt(2).as<ScrollViewer>();
+      const auto first = scroll.Content().as<StackPanel>().Children().GetAt(0);
+      Check(right ? first.try_as<Button>() != nullptr
+                  : first.try_as<TextBlock>() != nullptr,
+            "Preview failed to switch between empty and populated views");
+      Check(preview->Render(false) && children.GetAt(2) == scroll,
+            "Clock tick replaced the preview scroll position");
+      using namespace Microsoft::UI::Xaml::Automation::Peers;
+      using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+      auto open = children.GetAt(4).as<Grid>().Children().GetAt(0);
+      FrameworkElementAutomationPeer::CreatePeerForElement(right ? first : open)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] { return !children.Size(); });
+      Check(selections == 1 &&
+                (right ? opened == L"https://example.test/" : opened.empty()),
+            "Opening the Essential and opening an item must stay distinct");
+    }
+    host.Children().RemoveAtEnd();
+  }
+
   static void FolderSnapshots() {
     constexpr const char* folder = "11111111-1111-1111-1111-111111111111";
     constexpr const char* space = "22222222-2222-2222-2222-222222222222";
@@ -7531,13 +7959,116 @@ struct SidebarSpacesTest {
                 int(contrast));
   }
 
+  static void SearchProviderControls(OwnedWindow& owner,
+                                     const Grid& application_host) {
+    struct State {
+      bool readable = true, managed = true, suggestions = true;
+      unsigned writes = 0;
+      std::string profile = "first";
+    } state;
+    NativeSearchSettingsCallbacks callbacks{};
+    callbacks.read = [](void* context, const char*, void* sink,
+                        NativeSearchSettingsSnapshot visit) {
+      const auto& state = *static_cast<State*>(context);
+      if (!state.readable)
+        return false;
+      const WebsiteProfileOption profiles[] = {{"first", L"First"},
+                                               {"second", L"Second"}};
+      const NativeSearchEngineDisplay engines[] = {{L"one", L"One", true},
+                                                   {L"two", L"Two", true}};
+      const auto& engine = engines[state.profile == "first" ? 0 : 1];
+      const NativeSearchSettingsDisplay snapshot{
+          1,
+          NativeSearchAvailability::kReady,
+          state.managed,
+          state.managed,
+          true,
+          true,
+          true,
+          false,
+          state.suggestions,
+          engine.keyword,
+          engine.name,
+          L"",
+          NativeSearchMirrorStatus::kSynced,
+          L""};
+      visit(sink, profiles, 2, state.profile.c_str(), snapshot, engines, 2);
+      return true;
+    };
+    callbacks.set_engine = [](void* context, const char*, uint64_t,
+                              const wchar_t*, void* sink,
+                              void (*error)(void*, const wchar_t*)) {
+      ++static_cast<State*>(context)->writes;
+      error(sink, L"Fixture engine refused");
+      return false;
+    };
+    callbacks.set_suggestions = [](void* context, const char*, uint64_t,
+                                   bool value, void*,
+                                   void (*)(void*, const wchar_t*)) {
+      auto& state = *static_cast<State*>(context);
+      ++state.writes;
+      state.suggestions = value;
+      return true;
+    };
+    auto lifetime = std::make_shared<int>(0);
+    ProfileSearchSettings search(
+        &state, callbacks, lifetime,
+        [&](const std::string& id) { return id == state.profile; },
+        [&] { search.Refresh(state.profile); });
+    owner.value.Content(search.root());
+    PumpUntil([&] { return search.root().IsLoaded(); });
+    Check(search.Refresh("first") && !search.engine_.IsEnabled() &&
+              !search.suggestions_.IsEnabled() && search.suggestions_.IsOn() &&
+              !search.status_.Text().empty(),
+          "Managed values were editable or missing their status");
+    search.engine_.SelectedIndex(1);
+    search.suggestions_.IsOn(false);
+    Check(!state.writes && search.engine_.SelectedIndex() == 0 &&
+              search.suggestions_.IsOn(),
+          "Managed changes escaped policy or left false values");
+    state.managed = false;
+    Check(search.Refresh("first") && search.engine_.IsEnabled(),
+          "Removing policy did not restore editing");
+    search.engine_.SelectedIndex(1);
+    Check(state.writes == 1 && search.engine_.SelectedIndex() == 0 &&
+              search.error_.Text() == L"Fixture engine refused",
+          "Refused selection replaced the effective default");
+    search.suggestions_.IsOn(false);
+    Check(
+        state.writes == 2 && !state.suggestions && search.error_.Text().empty(),
+        "Suggestion consent did not read back");
+    Check(!search.Refresh("second") && !search.engine_.IsEnabled() &&
+              !search.engine_.Items().Size() && search.status_.Text().empty(),
+          "Mismatched owner exposed the previous profile's engine");
+    state.profile = "second";
+    Check(search.Refresh("second") && search.engine_.SelectedIndex() == 1,
+          "The scoped profile did not recover after a stale read");
+    state.readable = false;
+    Check(!search.Refresh("second") && !search.engine_.Items().Size() &&
+              !search.suggestions_.IsEnabled(),
+          "An unavailable snapshot retained search choices");
+    lifetime.reset();
+    Check(!search.Refresh("second") && state.writes == 2,
+          "Retired owner accepted a search update");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !search.root().IsLoaded(); });
+  }
+
   static void SiteTransparencyControls(OwnedWindow& owner,
-                                       const Grid& application_host) {
+                                       const Grid& application_host,
+                                       bool unified = false) {
     struct State {
       bool readable = true, allowed = true, transparent = false,
            automatic = false, updating = false, refuse = false, exact = false;
       unsigned writes = 0, updates = 0, saves = 0, closes = 0;
       bool appearance = false;
+      bool stale = false, script_enabled = false, preview = false;
+      bool pending_revocation = false, preview_allowed = false;
+      unsigned runs = 0, script_writes = 0;
+      std::wstring script;
+      double hue = 0, strength = 0;
+      double checked = 0;
+      const char* update_error = "";
       std::string saved_css;
       struct Draft {
         State* state;
@@ -7548,7 +8079,8 @@ struct SidebarSpacesTest {
     } state;
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
-    SiteStyleSettingsCallbacks callbacks{
+    SiteStyleSettingsCallbacks callbacks{};
+    static_cast<SiteStyleSettingsCallbacksV2&>(callbacks) = {
         +[](void* context, HWND, const char* query, void* sink,
             AvenCoreSiteStyleStateVisitor state_visit,
             AvenCoreSiteStyleRowVisitor row) {
@@ -7556,7 +8088,7 @@ struct SidebarSpacesTest {
           if (!state.readable)
             return false;
           state_visit(sink, state.transparent, state.automatic, state.updating,
-                      0, 1, "");
+                      state.checked, 1, state.update_error);
           if (!query || !*query ||
               std::string("example.test").find(query) != std::string::npos)
             row(sink, "example.test", state.exact, true);
@@ -7576,6 +8108,7 @@ struct SidebarSpacesTest {
         +[](void* context, HWND) {
           auto& state = *static_cast<State*>(context);
           ++state.updates;
+          state.update_error = "";
           state.updating = true;
           return true;
         },
@@ -7589,7 +8122,7 @@ struct SidebarSpacesTest {
             AvenCoreSiteStyleDraftVisitor visit) {
           auto& draft = *static_cast<State::Draft*>(value);
           visit(sink, draft.host.c_str(), draft.enabled, draft.css.c_str(),
-                draft.state->exact,
+                draft.state->exact && draft.host == "example.test",
                 draft.host.find('.') != std::string::npos &&
                     draft.css.size() <= 100000);
           return true;
@@ -7597,10 +8130,13 @@ struct SidebarSpacesTest {
         +[](void*, HWND, void* value, const char* host, bool enabled,
             const char* css, void* sink, AvenCoreSiteStyleDraftVisitor visit) {
           auto& draft = *static_cast<State::Draft*>(value);
+          if (std::string_view(host).size() > 16384)
+            return false;
           draft.host = host;
           draft.enabled = enabled;
           draft.css = css;
-          visit(sink, host, enabled, css, draft.state->exact,
+          visit(sink, host, enabled, css,
+                draft.state->exact && draft.host == "example.test",
                 draft.host.find('.') != std::string::npos &&
                     draft.css.size() <= 100000);
           return true;
@@ -7614,11 +8150,13 @@ struct SidebarSpacesTest {
           }
           ++draft.state->saves;
           draft.state->saved_css = reset ? "" : draft.css;
+          draft.css = draft.state->saved_css;
           draft.state->exact = !reset;
           return true;
         },
         +[](void* value) {
           auto* draft = static_cast<State::Draft*>(value);
+          draft->state->preview = false;
           ++draft->state->closes;
           delete draft;
         },
@@ -7641,6 +8179,61 @@ struct SidebarSpacesTest {
              std::exchange(draft.hidden, false);
     };
     callbacks.preview = [](void*, bool) { return true; };
+    if (unified) {
+      state.appearance = true;
+      callbacks.editor = [](void* opaque, void* sink,
+                            void (*visit)(void*, const SiteEditorDisplay&)) {
+        const auto& item = *static_cast<State::Draft*>(opaque)->state;
+        if (!item.allowed)
+          return false;
+        visit(sink,
+              {L"https://example.test:8443", L"Work · fixture-profile",
+               item.script.c_str(), !item.script.empty(), item.script_enabled,
+               item.stale ? L"Document changed." : L"", !item.stale, item.hue,
+               item.strength, item.preview_allowed && !item.stale,
+               item.pending_revocation});
+        return true;
+      };
+      callbacks.set_tint = [](void* opaque, double hue, double strength) {
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        item.hue = hue;
+        item.strength = strength;
+        return true;
+      };
+      callbacks.preview = [](void* opaque, bool start) {
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        item.preview = start && item.preview_allowed && !item.stale;
+        return !start || item.preview;
+      };
+      callbacks.preview_active = [](void* opaque) {
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        return item.preview && !item.stale;
+      };
+      callbacks.script = [](void* opaque, SiteScriptAction action,
+                            const wchar_t* source, bool confirm, void* sink,
+                            void (*error)(void*, const wchar_t*)) {
+        using Action = SiteScriptAction;
+        using Result = SiteScriptResult;
+        auto& item = *static_cast<State::Draft*>(opaque)->state;
+        if (item.stale || item.refuse) {
+          error(sink, L"Fixture script write refused");
+          return Result::kRefused;
+        }
+        if (!confirm && (action == Action::kEnable || action == Action::kRun) &&
+            (!item.script_enabled || item.script != source))
+          return Result::kNeedsConfirmation;
+        if (action == Action::kRun) {
+          ++item.runs;
+        } else {
+          ++item.script_writes;
+          item.pending_revocation = false;
+          item.script_enabled = action == Action::kEnable;
+          if (action != Action::kDisable)
+            item.script = action == Action::kDelete ? L"" : source;
+        }
+        return Result::kAccepted;
+      };
+    }
     auto lifetime = std::make_shared<int>(0);
     bool nested = false;
     SiteTransparencySettings styles(
@@ -7656,6 +8249,216 @@ struct SidebarSpacesTest {
     Check(styles.Refresh() && styles.rows_.size() == 1 &&
               !styles.transparent_.IsOn(),
           "Style controls did not read real effective callback values");
+    if (unified) {
+      using namespace Automation::Peers;
+      using Action = SiteScriptAction;
+      using Page = SiteTransparencySettings::Page;
+      const auto invoke = [](const Button& button) {
+        Check(button.IsEnabled() && button.Focus(FocusState::Keyboard),
+              "Site editor button did not accept keyboard focus");
+        ButtonAutomationPeer(button)
+            .GetPattern(PatternInterface::Invoke)
+            .as<Automation::Provider::IInvokeProvider>()
+            .Invoke();
+      };
+      invoke(styles.launcher_);
+      PumpUntil([&] { return nested && styles.current_.IsLoaded(); });
+      invoke(styles.current_);
+      PumpUntil([&] { return styles.dialog_ && styles.dialog_.IsLoaded(); });
+      Check(styles.script_ && styles.tint_ && styles.page_ == Page::kColors &&
+                styles.hidden_.Children().Size() == 2,
+            "Settings did not open Colors and existing cleanup controls");
+      auto& tint = *styles.tint_;
+      auto& script = *styles.script_;
+      Check(Automation::AutomationProperties::GetName(tint.hue_) ==
+                    L"Page tint hue" &&
+                Automation::AutomationProperties::GetName(tint.strength_) ==
+                    L"Page tint strength",
+            "Page tint sliders have no accessible names");
+      // The draft became eligible since the last script snapshot.
+      Check(!script.can_preview(), "Fixture expected an ineligible snapshot");
+      tint.strength_.Value(10);
+      Check(!state.preview && !styles.editor_error_.Text().empty(),
+            "Tint bypassed a refused preview");
+      state.preview_allowed = true;
+      tint.Drag({148, 74});
+      Check(
+          state.preview && state.strength == 1 &&
+              std::abs(state.hue - .25) < .001 &&
+              Canvas::GetLeft(tint.primary_) > Canvas::GetLeft(tint.opposite_),
+          "Wheel did not map hue, opposite handle and outward strength");
+      tint.strength_.Value(48);
+      Check(std::abs(state.strength - .48) < .001,
+            "Strength slider did not preview");
+      invoke(tint.reset_);
+      PumpUntil([&] { return state.strength == 0; });
+      Check(styles.hidden_.Children().Size() == 2 && styles.enabled_.IsOn(),
+            "Reset tint changed other appearance choices");
+      const auto open = [&](Page page) {
+        invoke(styles.tabs_[static_cast<size_t>(page)]);
+        PumpUntil([&] { return styles.page_ == page; });
+      };
+      open(Page::kCSS);
+      styles.css_.Text(L"main { color: blue; }");
+      PumpUntil([&] { return !state.preview; });
+      invoke(styles.preview_);
+      PumpUntil([&] { return state.preview; });
+      open(Page::kScript);
+      Check(styles.dialog_.PrimaryButtonText().empty() &&
+                std::wstring_view(script.scope_.Text())
+                        .find(L"https://example.test:8443") !=
+                    std::wstring_view::npos &&
+                std::wstring_view(script.scope_.Text())
+                        .find(L"fixture-profile") != std::wstring_view::npos,
+            "Script scope was missing or had an appearance save action");
+      Check(script.code_.Focus(FocusState::Keyboard), "JS field lost focus");
+      script.code_.Text(L"// local draft");
+      PumpUntil([&] { return script.run_.IsEnabled(); });
+      for (auto theme : {ElementTheme::Dark, ElementTheme::Light}) {
+        host.RequestedTheme(theme);
+        PumpUntil([&] { return styles.dialog_.ActualTheme() == theme; });
+        Check(script.code_.Text() == L"// local draft" &&
+                  script.code_.FocusState() != FocusState::Unfocused,
+              "Theme change replaced the JS draft or moved focus");
+      }
+      for (size_t i = 0; i < styles.tabs_.size(); ++i) {
+        const auto button = styles.tabs_[i];
+        const auto text = unbox_value<hstring>(button.Content());
+        const bool selected = static_cast<Page>(i) == Page::kScript;
+        Check(std::wstring_view(text).starts_with(L"\u2713 ") == selected &&
+                  (Automation::AutomationProperties::GetItemStatus(button) ==
+                   L"Selected") == selected,
+              "Site tab selection disappeared when the field took focus");
+      }
+      styles.editor_.Width(260);
+      PumpUntil([&] {
+        return script.manage_row_.Orientation() == Orientation::Vertical;
+      });
+      Check(script.run_row_.Orientation() == Orientation::Vertical &&
+                script.decisions_.Orientation() == Orientation::Vertical,
+            "Narrow script actions did not stack");
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      Check(!state.runs && !state.script_writes && script.code_.IsReadOnly(),
+            "Run dispatched without approval");
+      invoke(script.back_);
+      PumpUntil([&] { return !script.pending_; });
+      Check(!state.runs && !state.script_writes,
+            "Cancellation ran or saved a script");
+      styles.editor_.ClearValue(FrameworkElement::WidthProperty());
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      // Do not pump or change HWND admission during this background round trip.
+      Check(state.preview, "CSS preview ended before Settings deactivation");
+      styles.WindowActivationChanged(false);
+      Check(!state.preview && !styles.previewing_ && !script.pending_ &&
+                script.code_.Text().empty() && script.confirmed_.empty() &&
+                script.warning_.Text().empty() &&
+                script.scope_.Text() == L"Local JavaScript" &&
+                script.body_.Visibility() == Visibility::Collapsed &&
+                !script.Read(),
+            "Deactivation left the preview, source or permission active");
+      styles.WindowActivationChanged(true);
+      script.Act(Action::kRun, true);
+      Check(!state.preview && !state.runs && !state.script_writes &&
+                !script.pending_ && script.code_.Text() == L"// local draft" &&
+                !script.code_.IsReadOnly() && script.dirty(),
+            "Quick reactivation restored a confirmation or lost the draft");
+      state.allowed = false;
+      Check(!script.Read() &&
+                script.body_.Visibility() == Visibility::Collapsed &&
+                script.scope_.Text() == L"Local JavaScript" &&
+                script.code_.Text().empty(),
+            "Inactive Settings exposed the bound site or its script");
+      state.allowed = true;
+      Check(script.Read() && script.code_.Text() == L"// local draft" &&
+                script.dirty(),
+            "Re-admission lost the script draft");
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      invoke(script.confirm_);
+      PumpUntil([&] { return state.runs == 1; });
+      Check(!state.script_enabled && !state.script_writes && script.dirty(),
+            "Run changed persistent approval");
+      open(Page::kCSS);
+      Check(styles.css_.Text() == L"main { color: blue; }" && !state.saves,
+            "Switching tabs changed CSS");
+      Check(
+          !styles.Save(false) && state.saves == 1 && styles.dialog_ &&
+              script.code_.Text() == L"// local draft" && state.preview &&
+              styles.page_ == Page::kScript,
+          "Appearance save discarded the JS draft or failed to resume preview");
+      open(Page::kColors);
+      styles.ConfirmReset();
+      Check(styles.reset_confirm_ && !styles.Save(true) &&
+                styles.page_ == Page::kScript && styles.css_.Text().empty() &&
+                state.saved_css.empty() && state.saves == 2 &&
+                script.code_.Text() == L"// local draft" && state.preview,
+            "Appearance reset discarded the JS draft or left stale CSS");
+      state.refuse = true;
+      invoke(script.save_);
+      PumpUntil([&] {
+        return script.feedback_.Text() == L"Fixture script write refused";
+      });
+      Check(!state.script_writes && script.dirty(), "Refusal erased the draft");
+      state.refuse = false;
+      invoke(script.save_);
+      PumpUntil([&] { return state.script_writes == 1; });
+      Check(!state.script_enabled && !script.dirty(), "Saving enabled a draft");
+      invoke(script.enable_);
+      PumpUntil([&] { return script.pending_ == Action::kEnable; });
+      invoke(script.confirm_);
+      PumpUntil([&] { return state.script_enabled; });
+      script.code_.Text(L"// edited");
+      PumpUntil([&] { return script.enable_.IsEnabled(); });
+      invoke(script.run_);
+      PumpUntil([&] { return script.pending_ == Action::kRun; });
+      Check(state.runs == 1, "Changed code inherited approval");
+      invoke(script.back_);
+      PumpUntil([&] { return !script.pending_; });
+      state.pending_revocation = true;
+      state.script_enabled = false;
+      Check(script.Read() && script.disable_.IsEnabled() &&
+                std::wstring_view(script.status_.Text())
+                        .find(L"this session only") != std::wstring_view::npos,
+            "A failed revocation looked durable or removed the retry action");
+      invoke(script.disable_);
+      PumpUntil([&] { return !state.pending_revocation; });
+      Check(script.code_.Text() == L"// edited" &&
+                state.script == L"// local draft",
+            "Disable saved unsaved edits");
+      invoke(script.remove_);
+      PumpUntil([&] { return script.pending_ == Action::kDelete; });
+      invoke(script.confirm_);
+      PumpUntil([&] { return state.script.empty(); });
+      Check(script.code_.Text().empty() && state.script_writes == 4,
+            "Delete retained the script");
+      styles.Dismiss();
+      PumpUntil([&] { return !styles.dialog_; });
+      Check(!state.preview && state.closes == 1,
+            "Dismissal retained the preview");
+      Check(styles.EditCurrent(), "Page Actions entry failed");
+      PumpUntil([&] { return styles.dialog_ && styles.dialog_.IsLoaded(); });
+      open(Page::kScript);
+      auto& reopened = *styles.script_;
+      reopened.code_.Text(L"// another draft");
+      PumpUntil([&] { return reopened.run_.IsEnabled(); });
+      invoke(reopened.run_);
+      PumpUntil([&] { return reopened.pending_ == Action::kRun; });
+      state.stale = true;
+      reopened.Act(Action::kRun, true);
+      Check(state.runs == 1 && !reopened.pending_ &&
+                reopened.code_.Text().empty() &&
+                reopened.warning_.Text().empty() &&
+                reopened.scope_.Text() == L"Local JavaScript" &&
+                reopened.body_.Visibility() == Visibility::Collapsed,
+            "Stale document could still dispatch or reveal the script");
+      styles.Dismiss();
+      PumpUntil([&] { return !styles.dialog_; });
+      owner.value.Content(application_host);
+      PumpUntil([&] { return !styles.root().IsLoaded(); });
+      return;
+    }
     const auto first_style_item = styles.sites_.Items().GetAt(0);
     styles.Refresh();
     Check(styles.sites_.Items().GetAt(0) == first_style_item,
@@ -7672,6 +8475,49 @@ struct SidebarSpacesTest {
     styles.Show(true);
     Check(nested && styles.root().Visibility() == Visibility::Visible,
           "Nested transparency pane did not preserve General navigation");
+    PumpUntil([&] { return styles.update_.IsLoaded(); });
+    const auto update = [&] {
+      using namespace Microsoft::UI::Xaml::Automation::Peers;
+      using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+      FrameworkElementAutomationPeer::CreatePeerForElement(styles.update_)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] { return state.updating && !styles.update_.IsEnabled(); });
+    };
+    styles.sites_.SelectedIndex(0);
+    update();
+    Check(!state.automatic && state.updates == 1 &&
+              styles.status_.Text() == L"Updating website styles\u2026",
+          "Manual update changed consent or missed its progress status");
+    state.updating = false;
+    state.update_error = "Fixture offline";
+    Check(styles.Refresh() && styles.update_.IsEnabled() &&
+              styles.error_.Text() == L"Fixture offline" &&
+              styles.sites_.SelectedIndex() == 0 &&
+              styles.sites_.Items().GetAt(0) == first_style_item,
+          "Failure lost the selection or left Update Now unavailable");
+    update();
+    state.updating = false;
+    state.checked = 1700000000;
+    Check(styles.Refresh() && state.updates == 2 && !state.automatic &&
+              styles.error_.Text().empty() &&
+              std::wstring_view(styles.status_.Text())
+                  .starts_with(L"Last checked: "),
+          "Retry failed to publish a successful manual check");
+    styles.automatic_.IsOn(true);
+    Check(state.automatic, "Daily style checks did not opt in");
+    styles.automatic_.IsOn(false);
+    Check(!state.automatic, "Daily style checks did not opt out");
+    styles.search_.Text(L"missing.test");
+    PumpUntil([&] { return styles.rows_.empty(); });
+    Check(styles.search_.MaxLength() > 0 &&
+              styles.search_.MaxLength() * 3 <= 16384 &&
+              styles.empty_.Visibility() == Visibility::Visible,
+          "Host search did not support a recoverable empty result");
+    styles.search_.Text(L"");
+    PumpUntil([&] { return styles.rows_.size() == 1; },
+              "Clearing search did not restore sites");
     styles.OpenEditor("example.test", false);
     PumpUntil([&] { return styles.dialog_ && styles.dialog_.IsLoaded(); });
     styles.css_.Text(L"main { color: blue; }");
@@ -7699,6 +8545,14 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return !styles.dialog_; });
     styles.OpenEditor("example.test", false);
     PumpUntil([&] { return styles.dialog_ && styles.dialog_.IsLoaded(); });
+    styles.host_.Text(L"child.example.test");
+    styles.ConfirmReset();
+    Check(!styles.reset_confirm_, "Inherited style offered a parent reset");
+    styles.host_.Text(L"example.test");
+    styles.host_.Text(hstring(std::wstring(7000, L'\u4e2d')));
+    styles.ConfirmReset();
+    Check(!styles.reset_confirm_, "Rejected host edit reused a stale reset");
+    styles.host_.Text(L"example.test");
     styles.ConfirmReset();
     Check(styles.reset_confirm_ &&
               styles.dialog_.DefaultButton() == ContentDialogButton::Close &&
@@ -7721,9 +8575,17 @@ struct SidebarSpacesTest {
           "Confirmed Reset did not remove the exact saved fixture rule");
     styles.dialog_.Hide();
     PumpUntil([&] { return !styles.dialog_; });
+    styles.BackToGeneral();
+    PumpUntil(
+        [&] { return styles.launcher_.FocusState() != FocusState::Unfocused; },
+        "Back did not restore focus to the site settings launcher");
+    Check(!nested && styles.root().Visibility() == Visibility::Collapsed,
+          "Back left the nested site settings pane visible");
+    state.update_error = "Fixture offline";
+    styles.Refresh();
     state.readable = false;
     Check(!styles.Refresh() && !styles.transparent_.IsEnabled() &&
-              styles.rows_.empty(),
+              styles.rows_.empty() && styles.error_.Text().empty(),
           "Refused owner snapshot retained active style controls/catalog rows");
     lifetime.reset();
     Check(!styles.Refresh(), "Retired Settings retained style read authority");
@@ -8021,6 +8883,21 @@ struct SidebarSpacesTest {
     autofill.picker_.SelectedIndex(1);
     Check(autofill.selected() == "work",
           "Autofill profile picker did not select exact profile");
+    // An extension can manage saving independently of the profile's vault.
+    // Losing a preference must not silently enable it or block the manager.
+    writes = state.writes;
+    const auto available = state.available;
+    const auto controlled = state.controlled;
+    const auto values = state.values;
+    state.available &= ~1u;
+    state.controlled &= state.available;
+    state.values &= state.available;
+    Check(autofill.Refresh() && !autofill.toggles_[0].IsEnabled() &&
+              autofill.toggles_[4].IsEnabled() &&
+              autofill.managers_[0].IsEnabled() &&
+              Automation::AutomationProperties::GetName(
+                  autofill.managers_[0]) == L"Manage Saved Passwords",
+          "Missing save preference disabled independent password controls");
     using namespace Microsoft::UI::Xaml::Automation::Peers;
     using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
     const auto peer = FrameworkElementAutomationPeer::CreatePeerForElement(
@@ -8032,6 +8909,18 @@ struct SidebarSpacesTest {
     Check(state.opened == 1 && state.last_profile == "work" &&
               state.last_page == AVEN_PROFILE_PAGE_PASSWORDS,
           "Password manager used the wrong profile or destination");
+    state.available = available;
+    state.controlled = controlled;
+    state.values = values;
+    state.accessible = false;
+    Check(autofill.Refresh() && !autofill.managers_[0].IsEnabled() &&
+              autofill.controls_.Visibility() == Visibility::Collapsed,
+          "Locked profile retained access to the password manager");
+    state.accessible = true;
+    Check(autofill.Refresh() && autofill.selected() == "work" &&
+              autofill.managers_[0].IsEnabled() && state.opened == 1 &&
+              state.writes == writes,
+          "Restoring profile access changed preferences or opened a page");
     state.allowed = false;
     writes = state.writes;
     autofill.Set(AutofillPreference::kAddresses, true);
@@ -8260,13 +9149,26 @@ struct SidebarSpacesTest {
   }
 
   static void ApplicationIconControls(OwnedWindow& owner,
-                                      const Grid& application_host) {
+                                      const Grid& application_host,
+                                      bool packaged = false) {
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Media::Imaging::BitmapImage;
+    const auto invoke = [](const Button& button) {
+      Check(button.Focus(FocusState::Keyboard), "App Icon button lost focus");
+      ButtonAutomationPeer(button)
+          .GetPattern(PatternInterface::Invoke)
+          .as<Automation::Provider::IInvokeProvider>()
+          .Invoke();
+    };
     struct State {
       std::string selected = "ivory";
       std::wstring status;
       bool allowed = true, refuse = false, readable = true;
+      bool packaged = false;
+      std::string missing;
       unsigned saves = 0;
     } state;
+    state.packaged = packaged;
     auto life = std::make_shared<int>(0);
     const SettingsShortcutIconCallbacks callbacks{
         +[](void* context, HWND, void* sink, ApplicationIconSnapshot visit) {
@@ -8283,14 +9185,43 @@ struct SidebarSpacesTest {
             report(sink, L"The icon could not be saved.");
             return false;
           }
+          if (state.packaged && (!ApplicationIcons().windows.empty() ||
+                                 !ApplyApplicationIcon(choice)))
+            return false;
           state.selected = choice;
           ++state.saves;
           return true;
         }};
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
-    ApplicationIconSettings icons(&state, hwnd, callbacks, life,
-                                  [&state] { return state.allowed; });
+    ApplicationIconSettings icons(
+        &state, hwnd, callbacks, life, [&state] { return state.allowed; },
+        [&](std::string_view name) {
+          return name != state.missing &&
+                 (!packaged || ValidateApplicationIcon(name));
+        });
+    Image about{nullptr};
+    if (packaged) {
+      Check(ApplicationIcons().windows.empty() &&
+                ApplicationIcons().selected == "ivory",
+            "Icon fixture must have no shell window targets");
+      about = ReleaseArtwork();
+      icons.root().Children().Append(about);
+    }
+    const auto verify_about = [&](std::wstring_view filename) {
+      if (!packaged)
+        return;
+      PumpUntil(
+          [&] {
+            const auto source = about.Source().try_as<BitmapImage>();
+            return source && source.PixelWidth() > 0 &&
+                   std::wstring_view(source.UriSource().AbsoluteUri())
+                       .ends_with(filename);
+          },
+          "Open About artwork did not follow the saved choice");
+      Check(about.Width() == 72 && about.Height() == 72,
+            "The About artwork changed its dimensions");
+    };
     owner.value.Content(icons.root());
     PumpUntil([&] { return icons.root().IsLoaded(); },
           "Application Icon controls did not load");
@@ -8299,34 +9230,112 @@ struct SidebarSpacesTest {
     Check(Automation::AutomationProperties::GetItemStatus(icons.buttons_[0]) ==
               L"Selected",
           "Application Icon selection was not accessible");
-    icons.Choose("cobalt");
-    Check(state.saves == 1 && icons.selected_ == "cobalt" &&
+    if (packaged) {
+      for (const auto& button : icons.buttons_) {
+        Check(button.IsEnabled() && button.Visibility() == Visibility::Visible,
+              "A packaged application icon failed ICO validation");
+        auto content =
+            button.Content().as<Grid>().Children().GetAt(0).as<StackPanel>();
+        auto art = content.Children().GetAt(0).as<Grid>();
+        auto image = art.Children().GetAt(0).as<Image>();
+        auto bitmap = image.Source().as<BitmapImage>();
+        PumpUntil([&] { return bitmap.PixelWidth() > 0; },
+                  "A packaged application icon preview did not decode");
+        Check(image.Width() == 56 && image.Height() == 56,
+              "Application icon preview size changed");
+      }
+    }
+    verify_about(L"ivory.png");
+    icons.root().UpdateLayout();
+    const auto height = icons.grid_.ActualHeight();
+    invoke(icons.buttons_[1]);
+    PumpUntil([&] { return icons.preview_ == "cobalt"; });
+    icons.root().UpdateLayout();
+    Check(state.saves == 0 && icons.selected_ == "ivory" &&
               icons.indicators_[0].Visibility() == Visibility::Collapsed &&
-              icons.indicators_[1].Visibility() == Visibility::Visible,
-          "Application Icon did not publish a successful callback result");
+              icons.indicators_[1].Visibility() == Visibility::Visible &&
+              icons.buttons_[1].FocusState() != FocusState::Unfocused &&
+              icons.grid_.ActualHeight() == height &&
+              Automation::AutomationProperties::GetItemStatus(
+                  icons.buttons_[1]) == L"Selected",
+          "Preview changed the saved icon, focus, layout or accessible "
+          "selection");
+    verify_about(L"ivory.png");
+    Check(icons.Refresh() && icons.preview_ == "ivory" && !state.saves,
+          "Reopening App Icon retained an unapplied preview");
+    invoke(icons.buttons_[1]);
+    PumpUntil([&] { return icons.preview_ == "cobalt"; });
+    invoke(icons.apply_);
+    PumpUntil([&] { return icons.selected_ == "cobalt"; });
+    Check(
+        state.saves == 1 && icons.apply_.FocusState() != FocusState::Unfocused,
+        "Apply lost focus or saved more than once");
+    verify_about(L"cobalt.png");
     state.refuse = true;
-    icons.Choose("ember");
+    invoke(icons.buttons_[3]);
+    PumpUntil([&] { return icons.preview_ == "ember"; });
+    invoke(icons.apply_);
+    PumpUntil([&] { return !icons.error_text_.empty(); });
     Check(state.saves == 1 && icons.selected_ == "cobalt" &&
-              !icons.error_text_.empty(),
+              icons.preview_ == "cobalt" &&
+              icons.error_.Visibility() == Visibility::Visible,
           "Application Icon optimistically selected a refused choice");
+    verify_about(L"cobalt.png");
     state.refuse = false;
+    icons.Preview(3);
+    state.selected = "midnight";
+    if (packaged)
+      Check(ApplicationIcons().windows.empty() &&
+                ApplyApplicationIcon("midnight"),
+            "Concurrent icon change failed");
+    icons.Apply();
+    Check(state.saves == 1 && icons.preview_ == "midnight" &&
+              icons.selected_ == "midnight" && !icons.error_text_.empty(),
+          "Stale Apply replaced a newer choice");
+    verify_about(L"midnight.png");
+    state.missing = "midnight";
     state.status = L"Artwork is unavailable. Reinstall Aven and try again.";
-    Check(icons.Refresh() && icons.status_.Visibility() == Visibility::Visible,
-          "Application Icon lost the missing-artwork explanation");
+    Check(icons.Refresh() &&
+              icons.status_.Visibility() == Visibility::Visible &&
+              icons.buttons_[2].Visibility() == Visibility::Collapsed &&
+              !icons.apply_.IsEnabled(),
+          "Missing artwork retained an actionable choice");
+    icons.Preview(2);
+    icons.Apply();
+    Check(state.saves == 1, "Unavailable icon was saved");
+    state.status.clear();
+    state.missing.clear();
+    Check(icons.Refresh(), "Restored choices did not return");
+    invoke(icons.reset_);
+    PumpUntil([&] { return icons.preview_ == "ivory"; });
+    Check(state.saves == 1 && icons.selected_ == "midnight",
+          "Reset wrote the choice before Apply");
+    invoke(icons.apply_);
+    PumpUntil([&] { return icons.selected_ == "ivory"; });
+    Check(state.saves == 2 && icons.error_text_.empty() &&
+              icons.indicators_[0].Visibility() == Visibility::Visible,
+          "Apply did not restore the default icon");
+    icons.Preview(3);
+    verify_about(L"ivory.png");
     state.allowed = false;
-    icons.Choose("midnight");
-    Check(state.saves == 1,
+    icons.Apply();
+    Check(state.saves == 2,
           "Inactive Application Icon controls retained write authority");
     state.allowed = true;
     state.readable = false;
-    Check(!icons.Refresh() && !icons.buttons_[0].IsEnabled(),
+    Check(!icons.Refresh() && !icons.buttons_[0].IsEnabled() &&
+              !icons.apply_.IsEnabled() && !icons.reset_.IsEnabled() &&
+              !icons.status_text_.empty(),
           "Application Icon controls stayed enabled after a refused read");
     state.readable = true;
+    Check(icons.Refresh(),
+          "Application Icon did not recover after read refusal");
+    icons.Preview(3);
     life.reset();
     Check(!icons.Refresh(),
           "Retired Application Icon controls retained read authority");
-    icons.Choose("ivory");
-    Check(state.saves == 1,
+    icons.Apply();
+    Check(state.saves == 2,
           "Retired Application Icon controls retained write authority");
     owner.value.Content(application_host);
     PumpUntil([&] { return !icons.root().IsLoaded(); });
@@ -8580,8 +9589,479 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return !root.IsLoaded(); });
   }
 
+  static void FirefoxImportControls(OwnedWindow& owner,
+                                    const Grid& application_host) {
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    using Properties = Automation::AutomationProperties;
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    struct Selection {
+      bool existing = false;
+    };
+    int imports = 0;
+    BookmarkImportCallbacks callbacks{};
+    callbacks.targets = [](void*, HWND, void* sink,
+                           AvenBookmarkDestination visit) {
+      visit(sink, "space", "profile", "Research", "Work");
+      return true;
+    };
+    callbacks.candidate = [](const char*, int32_t) -> int32_t { return 1; };
+    callbacks.add = [](auto...) -> int32_t { return 0; };
+    callbacks.release = [](void*) {};
+    callbacks.apply_profiles = [](void* context, HWND, void* draft, bool commit,
+                                  void* sink, AvenBrowserSpace visit) {
+      if (commit) {
+        ++*static_cast<int*>(context);
+        return true;
+      }
+      const auto existing = static_cast<Selection*>(draft)->existing;
+      visit(sink, "Firefox — Research · Window 1",
+            existing ? "Work" : "Firefox — Research · Default", 0, 1, 3, 0,
+            existing ? 0 : 1, 0, 1);
+      return true;
+    };
+    auto lifetime = std::make_shared<int>(0);
+    for (const auto scope :
+         {BrowserImport::Scope::kAll, BrowserImport::Scope::kSetup}) {
+      auto picker = std::make_shared<BrowserImport>(hwnd, &imports, callbacks,
+                                                    lifetime, scope);
+      Check(!picker->firefox_,
+            "Foreign callbacks acquired a Core Firefox adapter");
+      picker->firefox_ = [](void* draft, const char* space,
+                            const char* profile) -> int32_t {
+        if (std::string_view(space) != "space" ||
+            std::string_view(profile) != "profile")
+          return 0;
+        static_cast<Selection*>(draft)->existing = true;
+        return 1;
+      };
+      StackPanel section;
+      section.Width(460);
+      ScrollViewer scroll;
+      scroll.Content(section);
+      owner.value.Content(scroll);
+      picker->Mount(section);
+      Check(picker->Begin(), "Could not open Firefox import");
+      PumpUntil([&] { return picker->source_.IsLoaded(); });
+      picker->source_.SelectedIndex(picker->firefox_index_);
+      Check(picker->Choice() == BrowserImport::Source::kFirefox &&
+                picker->Folder() && !picker->Existing(),
+            "Firefox folder was mapped to bookmarks");
+      const auto sources = [] {
+        return BrowserSources{
+            {{L"Firefox — Research", L"", AVEN_BROWSER_FIREFOX, {}},
+             {L"Firefox — Personal", L"", AVEN_BROWSER_FIREFOX, {}}},
+            {}};
+      };
+      picker->ShowSources(sources());
+      Check(picker->checks_.size() == 2 && picker->Chosen().empty() &&
+                !picker->action_.IsEnabled(),
+            "Firefox selected profiles without consent");
+      auto first = picker->checks_.front();
+      PumpUntil([&] { return first.IsLoaded() && first.ActualWidth() > 0; });
+      Check(first.Focus(FocusState::Keyboard) &&
+                Properties::GetName(first) == L"Firefox — Research",
+            "Firefox selection lacked keyboard focus or an accessible name");
+      first.IsChecked(true);
+      picker->checks_[1].IsChecked(true);
+      Check(picker->Chosen().size() == 2 && picker->action_.IsEnabled() &&
+                picker->existing_.Visibility() == Visibility::Collapsed &&
+                picker->history_.Visibility() == Visibility::Collapsed,
+            "Firefox multi-profile selection lost its isolation");
+      picker->checks_[1].IsChecked(false);
+      const bool setup = scope == BrowserImport::Scope::kSetup;
+      Check(picker->existing_.Visibility() ==
+                    (setup ? Visibility::Collapsed : Visibility::Visible) &&
+                !picker->ReuseFirefoxProfile(),
+            "Firefox reused a profile by default");
+      section.UpdateLayout();
+      std::puts("QUI-321 picker ready");
+      // Inject only the detached scan result. Reader tests own the file
+      // fixtures.
+      const auto review = [&] {
+        picker->firefox_target_ = picker->ReuseFirefoxProfile()
+                                      ? picker->targets_.front()
+                                      : BrowserImport::Target{};
+        picker->StartReading(L"Reading selected profiles");
+        picker->draft_ = std::make_shared<Selection>();
+        picker->Apply(false);
+      };
+      review();
+      Check(picker->Reviewing("") && picker->profile_counts_.profiles == 1 &&
+                picker->profile_counts_.tabs == 3 &&
+                picker->profile_counts_.counts.pins == 1 &&
+                picker->profile_counts_.counts.skipped == 1 && !imports,
+            "Firefox review wrote data or lost its counts");
+      picker->disclosure_.IsExpanded(true);
+      PumpUntil([&] {
+        return picker->details_.IsLoaded() &&
+               picker->details_.ActualHeight() > 0;
+      });
+      section.UpdateLayout();
+      std::puts("QUI-321 review ready");
+      ButtonAutomationPeer(picker->back_)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] { return picker->Editing(); });
+      Check(!picker->draft_ && picker->Chosen().size() == 1 &&
+                picker->Chosen().front().name == L"Firefox — Research" &&
+                !imports,
+            "Back lost the Firefox selection or imported it");
+      if (!setup) {
+        picker->existing_.IsChecked(true);
+        Check(picker->ReuseFirefoxProfile() && picker->action_.IsEnabled(),
+              "Explicit Firefox destination unavailable");
+        review();
+        Check(picker->profile_counts_.profiles == 0 &&
+                  std::wstring_view(picker->message_.Text()).find(L"Work") !=
+                      std::wstring_view::npos,
+              "Firefox did not name the existing destination");
+        Check(picker->Dismiss() && !picker->draft_ && !imports,
+              "Cancel retained or applied the Firefox review");
+      } else {
+        picker->source_.SelectedIndex(picker->firefox_index_ + 1);
+        Check(picker->Choice() == BrowserImport::Source::kFirefoxRecovery &&
+                  picker->Chosen().empty() && !picker->action_.IsEnabled(),
+              "Switching to recovery retained saved-tab consent");
+        auto single = sources();
+        single.rows.pop_back();
+        picker->ShowSources(std::move(single));
+        Check(picker->Chosen().empty(), "Recovery preselected a source");
+        picker->checks_.front().IsChecked(true);
+        review();
+        picker->Advance();
+        Check(imports == 1 && picker->step_ == BrowserImport::Step::kDone &&
+                  !picker->draft_,
+              "Setup did not apply the reviewed Firefox tabs exactly once");
+        picker->Advance();
+        Check(!picker->Open() && imports == 1, "Done repeated Firefox import");
+      }
+      owner.value.Content(application_host);
+      PumpUntil([&] { return !section.IsLoaded(); });
+    }
+  }
+
   // No real profile, registry writes or browser import. Core separately tests
   // which pages are reachable and how their choices persist.
+  static void ChromiumTabControls(OwnedWindow& owner,
+                                  const Grid& application_host) {
+    namespace fs = std::filesystem;
+    GUID id{};
+    check_hresult(CoCreateGuid(&id));
+    wchar_t suffix[64]{};
+    Check(StringFromGUID2(id, suffix, 64) > 0, "Could not name the fixture");
+    const auto root = fs::temp_directory_path() /
+                      (std::wstring(L"Aven-saved-tabs-") + suffix);
+    Check(fs::create_directory(root), "Could not isolate the test folder");
+    struct Cleanup {
+      fs::path path;
+      ~Cleanup() {
+        std::error_code ignored;
+        if (!path.empty())
+          fs::remove_all(path, ignored);
+      }
+    } cleanup{root};
+    const auto profiles = root / L"User Data";
+    const auto regular = profiles / L"Default";
+    const auto sessions = regular / L"Sessions";
+    const auto broken = profiles / L"Profile 2" / L"Sessions";
+    Check(fs::create_directories(sessions) && fs::create_directories(broken),
+          "Could not create test directories");
+    const auto write = [](const fs::path& path, bool valid) {
+      // Synthetic v3 window with one pin and a completion marker.
+      const uint8_t prefix[] = {
+          83, 78, 83, 83, 3, 0, 0, 0,  9, 0, 9, 1, 0, 0,  0, 0, 0,  0,
+          0,  9,  0,  0,  1, 0, 0, 0,  8, 0, 0, 0, 9, 0,  2, 8, 0,  0,
+          0,  0,  0,  0,  0, 9, 0, 12, 8, 0, 0, 0, 1, 0,  0, 0, 41, 0,
+          6,  36, 0,  0,  0, 8, 0, 0,  0, 0, 0, 0, 0, 18, 0, 0, 0};
+      const uint8_t tail[] = {0, 0, 0, 0, 0, 0, 9, 0, 7, 8,
+                              0, 0, 0, 0, 0, 0, 0, 1, 0, 255};
+      std::ofstream file(path, std::ios::binary);
+      file.write(reinterpret_cast<const char*>(prefix), sizeof(prefix));
+      file << "https://page.test/";
+      file.write(reinterpret_cast<const char*>(tail), valid ? sizeof(tail) : 6);
+      file.close();
+      Check(file.good(), "Could not write synthetic snapshot");
+    };
+    write(sessions / L"Session_2", true);
+    write(sessions / L"Session_10", true);
+    write(sessions / L"Tabs_50", true);
+    write(sessions / L"Apps_100", true);
+    write(broken / L"Session_40", false);
+    write(broken / L"Session_1", true);
+    const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+    const auto entry = [core]<typename T>(T& callback, const char* name) {
+      callback = reinterpret_cast<T>(GetProcAddress(core, name));
+      Check(callback != nullptr, "Missing staged Core import export");
+    };
+    BookmarkImportCallbacks callbacks{};
+    entry(callbacks.add, "aven_core_browser_import_add");
+    entry(callbacks.release, "aven_core_browser_import_close");
+    entry(callbacks.candidate, "aven_core_browser_import_candidate");
+    decltype(&aven_core_workspace_open) open_workspace = nullptr;
+    decltype(&aven_core_workspace_close) close_workspace = nullptr;
+    entry(open_workspace, "aven_core_workspace_open");
+    entry(close_workspace, "aven_core_workspace_close");
+    const auto path = winrt::to_string((root / L"Workspace.json").wstring());
+    std::shared_ptr<void> workspace(
+        open_workspace(path.c_str(), nullptr, nullptr), close_workspace);
+    Check(workspace != nullptr, "Could not open synthetic workspace");
+    struct Context {
+      void* workspace;
+      decltype(&aven_core_browser_import_apply) apply;
+      int commits = 0;
+    } state{workspace.get(), nullptr};
+    entry(state.apply, "aven_core_browser_import_apply");
+    callbacks.targets = [](void*, HWND, void*, AvenBookmarkDestination) {
+      return true;
+    };
+    callbacks.apply_profiles = [](void* context, HWND, void* draft, bool commit,
+                                  void* sink, AvenBrowserSpace visit) {
+      auto& state = *static_cast<Context*>(context);
+      const bool ok =
+          state.apply(state.workspace, draft, commit, sink, visit) == 1;
+      if (commit && ok)
+        ++state.commits;
+      return ok;
+    };
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    const auto scan = [&](const fs::path& path, bool previous = false) {
+      return FindChromiumTabProfiles(path.wstring(), previous, callbacks,
+                                     cancelled);
+    };
+    Check(scan(sessions).rows.empty() && scan(regular).rows.size() == 1,
+          "Discovery climbed out of an explicitly chosen folder");
+    auto current = scan(profiles);
+    const auto previous = scan(regular, true);
+    Check(current.rows.size() == 2 && previous.rows.size() == 1 &&
+              current.rows[0].path == (sessions / L"Session_10").wstring() &&
+              previous.rows[0].path == (sessions / L"Session_2").wstring(),
+          "Latest and previous regular snapshots did not stay independent");
+    Check(fs::create_directory(regular / L"Sessions_Encrypted"),
+          "Missing exclusion fixture");
+    BrowserExtras extras;
+    Check(
+        scan(regular).rows.empty() &&
+            !ReadChromiumTabs(extras, previous.rows, true, callbacks, cancelled)
+                 .draft,
+        "Protected snapshot appeared after discovery");
+    Check(fs::remove(regular / L"Sessions_Encrypted"),
+          "Could not retire exclusion fixture");
+    cancelled->store(true);
+    Check(!ReadChromiumTabs(extras, previous.rows, true, callbacks, cancelled)
+               .draft,
+          "Canceled scan returned a draft");
+    cancelled->store(false);
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    auto life = std::make_shared<int>();
+    auto picker =
+        std::make_shared<BrowserImport>(hwnd, &state, callbacks, life);
+    StackPanel section;
+    ScrollViewer mounted;
+    mounted.MaxWidth(460);
+    mounted.Content(section);
+    owner.value.Content(mounted);
+    picker->Mount(section);
+    PumpUntil([&] { return picker->launch_.IsLoaded(); });
+    Check(picker->Begin() && picker->snapshot_index_ >= 0,
+          "Saved tabs missing from Advanced");
+    picker->source_.SelectedIndex(picker->snapshot_index_);
+    picker->ShowSources(std::move(current));
+    Check(picker->Folder() && !picker->action_.IsEnabled() &&
+              picker->history_.Visibility() == Visibility::Collapsed,
+          "Multiple profiles require explicit selection without history");
+    picker->SelectProfiles(true);
+    Check(picker->action_.IsEnabled() &&
+              picker->action_.Focus(FocusState::Keyboard),
+          "Keyboard review unavailable");
+    picker->Advance();
+    PumpUntil([&] { return !picker->busy(); });
+    Check(picker->Reviewing("") && picker->profile_counts_.profiles == 1 &&
+              picker->profile_counts_.counts.pins == 1 &&
+              picker->warning_.Visibility() == Visibility::Visible &&
+              picker->extras_->warnings.size() == 1,
+          "A damaged profile blocked or silently changed the good selection");
+    std::puts("QUI-319 saved tabs review ready");
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    PumpUntil([&] { return picker->back_.IsLoaded(); });
+    FrameworkElementAutomationPeer::CreatePeerForElement(picker->back_)
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    PumpUntil([&] { return picker->Editing(); });
+    Check(picker->Chosen().size() == 2 && !state.commits,
+          "Back changed the selection or saved it");
+    picker->source_.SelectedIndex(picker->snapshot_index_ + 1);
+    picker->ShowSources(previous);
+    picker->Advance();
+    PumpUntil([&] { return !picker->busy(); });
+    Check(
+        picker->Reviewing("") &&
+            std::wstring(picker->message_.Text()).find(L"previous snapshot") !=
+                std::wstring::npos &&
+            picker->warning_.Visibility() == Visibility::Collapsed,
+        "Previous snapshot review retained unrelated warnings");
+    std::puts("QUI-319 previous tabs review ready");
+    picker->Advance();
+    Check(state.commits == 1 && picker->step_ == BrowserImport::Step::kDone,
+          "Previous snapshot was not applied exactly once");
+    picker->Advance();
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !mounted.IsLoaded(); });
+    workspace.reset();
+    std::shared_ptr<void> reopened(
+        open_workspace(path.c_str(), nullptr, nullptr), close_workspace);
+    Check(reopened != nullptr, "Saved workspace did not reopen");
+    reopened.reset();
+    Check(fs::remove_all(root) > 0 && !fs::exists(root),
+          "Synthetic workspace cleanup failed");
+    cleanup.path.clear();
+  }
+
+  static void SplitImportControls(OwnedWindow& owner,
+                                  const Grid& application_host) {
+    struct Scan {
+      bool archive = false, selected = true, fail = false;
+      int commits = 0;
+      void Summary(void* sink, AvenBrowserSpace visit) const {
+        if (archive)
+          visit(sink, "Arc archive", "Arc archive", 0, 0, 0, 0, 1, 1, 2);
+        else
+          visit(sink, "Research", "Arc", 0, 2, 1, 1, 1, 0, 1);
+      }
+    };
+    using Source = BrowserImport::Source;
+    auto life = std::make_shared<int>(1);
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    BookmarkImportCallbacks callbacks{};
+    callbacks.targets = [](void*, HWND, void*, AvenBookmarkDestination) {
+      return true;
+    };
+    callbacks.candidate = [](const char*, int32_t) -> int32_t { return 1; };
+    callbacks.add = [](auto...) -> int32_t { return 0; };
+    callbacks.release = [](void*) {};
+    callbacks.apply_profiles = [](void*, HWND, void* draft, bool commit,
+                                  void* sink, AvenBrowserSpace visit) {
+      auto& scan = *static_cast<Scan*>(draft);
+      if (commit)
+        return ++scan.commits == 1;
+      scan.Summary(sink, visit);
+      return true;
+    };
+    auto picker =
+        std::make_shared<BrowserImport>(hwnd, nullptr, callbacks, life);
+    Check(!picker->layout_reader_ && !picker->archive_reader_,
+          "Mixed a synthetic draft with installed Core extensions");
+    picker->archive_reader_ = [](int32_t, const uint8_t*, int32_t) -> void* {
+      return nullptr;
+    };
+    picker->layout_reader_ = [](void* draft, int32_t* splits, int32_t* separate,
+                                int32_t* archived, int32_t* excess) -> int32_t {
+      const auto& scan = *static_cast<Scan*>(draft);
+      *splits = *separate = !scan.archive && scan.selected;
+      *archived = scan.archive ? 500 : 0;
+      *excess = scan.archive ? 4 : 0;
+      return !scan.fail;
+    };
+    picker->space_reader_ = [](void* draft, int32_t position, int32_t checked,
+                               void* sink, AvenBrowserSpaceChoice row,
+                               AvenBrowserSpace summary) -> int32_t {
+      auto& scan = *static_cast<Scan*>(draft);
+      if (position)
+        scan.selected = checked != 0;
+      row(sink, 1, scan.selected);
+      if (scan.selected)
+        scan.Summary(sink, summary);
+      return 1;
+    };
+    StackPanel section;
+    ScrollViewer mounted;
+    mounted.MaxWidth(460);
+    mounted.Content(section);
+    owner.value.Content(mounted);
+    picker->Mount(section);
+    PumpUntil([&] { return picker->launch_.IsLoaded(); });
+    Check(picker->Begin(), "Split import did not open");
+    picker->source_.SelectedIndex(static_cast<int>(Source::kArc));
+    picker->ShowSources(
+        {{{L"Sidebar.json", L"Sidebar.json", AVEN_BROWSER_ARC, {}}}, {}});
+    auto split = std::make_shared<Scan>();
+    picker->saved_export_ = split;
+    picker->Advance();
+    const auto contains = [&](const wchar_t* text) {
+      return std::wstring(picker->message_.Text()).find(text) !=
+             std::wstring::npos;
+    };
+    Check(picker->Reviewing("") && contains(L"1 Split View") &&
+              contains(L"separate tabs") && picker->space_checks_.size() == 1,
+          "Split summary did not explain incomplete groups");
+    PumpUntil([&] { return picker->back_.IsLoaded(); });
+    std::puts("QUI-323 split review ready");
+    picker->space_checks_.front().IsChecked(false);
+    Check(!picker->action_.IsEnabled() && !contains(L"Split View") &&
+              !contains(L"separate tabs"),
+          "Excluded Space left split counts in review");
+    picker->space_checks_.front().IsChecked(true);
+    Check(contains(L"1 Split View"), "Reselecting lost split counts");
+    picker->Dismiss();
+    Check(split->commits == 0 && !picker->saved_export_,
+          "Dismiss retained or committed the split draft");
+    Check(picker->Begin(), "Archive import did not open");
+    picker->source_.SelectedIndex(static_cast<int>(Source::kArcArchive));
+    Check(picker->Choice() == Source::kArcArchive &&
+              picker->pick_.IsEnabled() && !picker->action_.IsEnabled() &&
+              picker->history_.Visibility() == Visibility::Collapsed,
+          "Archive review requires one explicit file without history");
+    picker->bookmark_ = {L"Links.md", L"Links.md", AVEN_BOOKMARK_MARKDOWN};
+    picker->file_.Text(L"Links.md");
+    picker->UpdateAction();
+    auto archive = std::make_shared<Scan>();
+    archive->archive = true;
+    picker->saved_export_ = archive;
+    archive->fail = true;
+    picker->Advance();
+    Check(picker->Editing() && !picker->draft_ && picker->action_.IsEnabled(),
+          "A refused summary did not return to the chosen file");
+    archive->fail = false;
+    picker->saved_export_ = archive;
+    picker->Advance();
+    Check(picker->Reviewing("") &&
+              contains(L"New Space and profile — Arc archive") &&
+              contains(L"500 archived links") && contains(L"4 more") &&
+              contains(L"1 duplicate") && !contains(L"Split View") &&
+              !picker->Existing(),
+          "Archive review lost limits, counts or profile isolation");
+    PumpUntil([&] { return picker->back_.IsLoaded(); });
+    std::puts("QUI-323 archive review ready");
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    FrameworkElementAutomationPeer::CreatePeerForElement(picker->back_)
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    PumpUntil([&] { return picker->Editing(); });
+    Check(picker->saved_export_ == archive && picker->action_.IsEnabled() &&
+              picker->action_.Focus(FocusState::Keyboard),
+          "Back lost the archive or its keyboard action");
+    picker->Advance();
+    Check(picker->Reviewing("") && contains(L"500 archived links"),
+          "Back changed the reviewed archive");
+    picker->Advance();
+    Check(archive->commits == 1 && !picker->draft_ &&
+              picker->step_ == BrowserImport::Step::kDone &&
+              contains(L"500 archived links"),
+          "Archive result did not reflect the committed selection");
+    picker->Advance();
+    Check(!picker->Open(), "Done left the archive review open");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !mounted.IsLoaded(); });
+  }
+
   static void GettingStartedControls(OwnedWindow& owner) {
     struct State {
       int closes = 0;
@@ -8716,6 +10196,15 @@ struct SidebarSpacesTest {
       picker->source_.SelectedIndex(2);
       Check(picker->Choice() == BrowserImport::Source::kInstalled,
             "Setup mapped installed browsers to an unsupported format");
+      // Render built the editor in this turn. Wait until a user could
+      // activate Review before starting the synthetic local read.
+      PumpUntil(
+          [&] {
+            return picker->action_.IsLoaded() &&
+                   picker->action_.ActualWidth() > 0 &&
+                   picker->action_.ActualHeight() > 0;
+          },
+          "Setup Review did not finish layout");
       wchar_t folder[MAX_PATH]{}, file[MAX_PATH]{};
       const auto length = GetTempPathW(MAX_PATH, folder);
       Check(length && length < MAX_PATH &&
@@ -8726,10 +10215,11 @@ struct SidebarSpacesTest {
           {{{L"Edge", file, AVEN_BROWSER_CHROMIUM, {}, true, true},
             {L"No bookmarks", file, AVEN_BROWSER_CHROMIUM, {}, true, false},
             {L"Zen", file, AVEN_BROWSER_ZEN, {}, true, true}},
-           {}});
+           L"Another browser could not be listed."});
       Check(picker->rows_.size() == 1 && picker->action_.IsEnabled() &&
                 picker->existing_.Visibility() == Visibility::Collapsed &&
                 picker->history_.Visibility() == Visibility::Collapsed &&
+                picker->review_links_.Visibility() == Visibility::Collapsed &&
                 picker->spaces_.Visibility() == Visibility::Visible,
             "Setup must append one supported source to an existing Space");
       picker->Advance();
@@ -8737,9 +10227,207 @@ struct SidebarSpacesTest {
       Check(DeleteFileW(file) && picker->Reviewing("space") &&
                 state.previews == 1 && !state.imports,
             "Installed browser bookmarks did not reach a read-only preview");
+      const auto check_warning = [&] {
+        Check(picker->warning_.Visibility() == Visibility::Visible,
+              "Setup import warning was hidden");
+        const auto summary = picker->warning_.Content().try_as<StackPanel>();
+        Check(summary && summary.Children().Size() == 2,
+              "Setup import warning lost its heading or detail");
+        const auto title = summary.Children().GetAt(0).as<TextBlock>();
+        const auto detail = summary.Children().GetAt(1).as<TextBlock>();
+        Check(title.Text() == L"Some data is unavailable",
+              "Setup import warning heading changed");
+        Check(detail.Text() == L"Another browser could not be listed.",
+              "Setup import lost the partial scan message");
+        Check(title.TextWrapping() == TextWrapping::Wrap &&
+                  detail.TextWrapping() == TextWrapping::Wrap,
+              "Setup import warning stopped wrapping");
+        Check(Automation::AutomationProperties::GetName(picker->warning_) ==
+                  L"Some data is unavailable. Another browser could not be "
+                  L"listed.",
+              "Setup import warning lost its accessible name");
+      };
+      check_warning();
+      Check(picker->warning_.IsTabStop(),
+            "Partial preview warning left the tab order");
+      Check(
+          Automation::AutomationProperties::GetLiveSetting(picker->message_) ==
+              Automation::Peers::AutomationLiveSetting::Polite,
+          "Partial preview lost its polite live summary");
+      PumpUntil(
+          [&] {
+            return picker->warning_.IsLoaded() &&
+                   picker->warning_.ActualWidth() > 0 &&
+                   picker->warning_.ActualHeight() > 0;
+          },
+          "Partial preview warning did not finish layout");
+      PumpUntil(
+          [&] {
+            return Input::FocusManager::GetFocusedElement(
+                       setup->root_.XamlRoot()) == picker->warning_;
+          },
+          "Partial preview did not focus the warning");
       picker->Advance();
-      Check(state.imports == 1 && picker->step_ == BrowserImport::Step::kDone,
-            "Explicit import did not add the reviewed bookmarks");
+      Check(state.imports == 1 && picker->step_ == BrowserImport::Step::kDone &&
+                picker->result_heading_.Visibility() == Visibility::Visible,
+            "Explicit import lost the reviewed bookmarks or result heading");
+      check_warning();
+      picker->Dismiss(false);
+      Check(picker->warning_.Visibility() == Visibility::Collapsed &&
+                !picker->warning_.Content() &&
+                Automation::AutomationProperties::GetName(picker->warning_)
+                    .empty() &&
+                picker->result_heading_.Visibility() == Visibility::Collapsed,
+            "Stale warnings remained after closing setup");
+    }
+    {
+      // Manual local-only Chromium profiles must keep the legacy parser,
+      // but still reject a stale review even without the optional Core DLL.
+      auto picker = setup->import_;
+      Check(picker->Begin(), "Could not reopen the setup import");
+      picker->source_.SelectedIndex(1);
+      wchar_t temp[MAX_PATH]{}, unique[MAX_PATH]{};
+      const auto length = GetTempPathW(MAX_PATH, temp);
+      Check(length && length < MAX_PATH &&
+                GetTempFileNameW(temp, L"avn", 0, unique),
+            "Could not allocate a disposable profile name");
+      const auto folder = std::wstring(unique) + L".profile";
+      Check(DeleteFileW(unique) && CreateDirectoryW(folder.c_str(), nullptr),
+            "Could not create a disposable Chromium profile");
+      const auto path = folder + L"\\Bookmarks";
+      std::ofstream(std::filesystem::path(path), std::ios::binary) << "{}";
+      auto sources = FindBrowserProfiles(
+          folder, L"Chromium", AVEN_BROWSER_CHROMIUM, true, bookmarks,
+          std::make_shared<std::atomic_bool>(false));
+      Check(sources.rows.size() == 1 &&
+                sources.rows.front().chrome_stores == AVEN_CHROME_LOCAL &&
+                sources.rows.front().generic_local,
+            "Local file lost review protection");
+      // Check both detached Chrome stores and direct Chromium file review.
+      for (bool detached : {false, true}) {
+        auto rows = sources.rows;
+        if (!detached)
+          rows.front().chrome_stores = 0;
+        auto empty = bookmarks;
+        empty.add = [](auto...) -> int32_t { return AVEN_BROWSER_NO_PINS + 2; };
+        BrowserExtras extras;
+        auto review =
+            ReadBrowserProfiles(extras, false, rows, empty,
+                                std::make_shared<std::atomic_bool>(false));
+        Check(!review.draft && extras.chrome_files.empty() &&
+                  extras.skipped_bookmarks == 2 &&
+                  review.message.find(
+                      L"0 eligible pins, 0 duplicates, 2 unsupported") !=
+                      std::wstring::npos &&
+                  review.message.find(L"Excluded") == std::wstring::npos,
+              "A readable zero-pin profile was treated as a failed import");
+      }
+      picker->ShowSources(std::move(sources));
+      picker->Advance();
+      PumpUntil([&] { return !picker->busy(); });
+      Check(picker->Reviewing("space") && DeleteFileW(path.c_str()) &&
+                RemoveDirectoryW(folder.c_str()),
+            "Local file not reviewed or not released");
+      picker->Advance();
+      PumpUntil([&] { return !picker->busy(); });
+      Check(picker->Editing() && !picker->draft_ &&
+                picker->action_.IsEnabled() && state.imports == 1,
+            "Missing local store committed or lost the retry selection");
+      picker->Dismiss(false);
+    }
+    {
+      StackPanel section;
+      auto picker = std::make_shared<BrowserImport>(shown, &state, bookmarks,
+                                                    setup->life_);
+      picker->Mount(section);
+      Check(picker->Begin(), "Standalone import failed to open");
+      picker->source_.SelectedIndex(7);
+      picker->ShowSources({{{L"Alpha", L"a", AVEN_BROWSER_CHROMIUM, {}},
+                            {L"Beta", L"b", AVEN_BROWSER_CHROMIUM, {}}},
+                           {}});
+      Check(picker->profile_actions_.Visibility() == Visibility::Visible &&
+                !picker->action_.IsEnabled(),
+            "Multi-profile review must require an explicit choice");
+      picker->SelectProfiles(true);
+      Check(picker->Chosen().size() == 2 && picker->action_.IsEnabled(),
+            "Select all did not include both profile rows");
+      picker->SelectProfiles(false);
+      Check(picker->Chosen().empty() && !picker->action_.IsEnabled(),
+            "Clear profiles left an eligible selection");
+      picker->Dismiss(false);
+    }
+    // Exercise the Advanced opt-in without consulting a source browser,
+    // launching the store or installing anything.
+    {
+      auto picker = std::make_shared<BrowserImport>(shown, &state, bookmarks,
+                                                    setup->life_);
+      picker->listing_reader_.read = [](auto...) -> int32_t { return 0; };
+      picker->listing_reader_.choose = [](void*, const int32_t* ids,
+                                          int32_t count, void* sink,
+                                          AvenBrowserSpace visit) -> int32_t {
+        if (count && (count != 1 || *ids != 0))
+          return 0;
+        visit(sink, "Source", "Source", 0, 1, count, 1, 1, 0, 0);
+        return 1;
+      };
+      setup->import_section_.Children().Clear();
+      setup->import_ = picker;
+      picker->Mount(setup->import_section_);
+      Check(picker->Begin(), "Extension review fixture failed to open");
+      picker->source_.SelectedIndex(1);
+      picker->ShowSources({{{L"Alpha", L"a", AVEN_BROWSER_CHROMIUM, L"a"},
+                            {L"Beta", L"b", AVEN_BROWSER_CHROMIUM, L"b"}},
+                           {}});
+      picker->checks_.front().IsChecked(true);
+      picker->review_links_.IsChecked(true);
+      picker->SelectProfiles(true);
+      Check(picker->Chosen().size() == 2 &&
+                picker->review_links_.Visibility() == Visibility::Visible &&
+                !picker->review_links_.IsChecked().Value(),
+            "Selecting all profiles inherited extension access");
+      picker->review_links_.IsChecked(true);
+      picker->SelectProfiles(false);
+      Check(picker->Chosen().empty() &&
+                !picker->review_links_.IsChecked().Value() &&
+                picker->review_links_.Visibility() == Visibility::Collapsed,
+            "Clearing profiles retained extension access");
+      picker->ShowSources({{{L"Source", L"Bookmarks", AVEN_BROWSER_CHROMIUM,
+                             L"Fixture", false, true}},
+                           {}});
+      Check(picker->review_links_.Visibility() == Visibility::Visible &&
+                !picker->review_links_.IsChecked().Value(),
+            "Extension review must start off");
+      picker->review_links_.IsChecked(true);
+      picker->checks_.front().IsChecked(false);
+      Check(!picker->review_links_.IsChecked().Value(),
+            "A changed selection inherited extension access");
+      picker->checks_.front().IsChecked(true);
+      picker->review_links_.IsChecked(true);
+      picker->draft_ = std::make_shared<int>(0);
+      picker->extras_ = std::make_shared<BrowserExtras>();
+      picker->extras_->review_listings = true;
+      picker->extras_->listings.rows = {
+          {L"Source", 0, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Fixture", 0,
+           true},
+          {L"Source", 1, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Unavailable", 1,
+           false}};
+      picker->ShowResult(false, {});
+      Check(picker->link_checks_.size() == 2 && !picker->selected_links_ &&
+                !picker->link_checks_[1].IsEnabled(),
+            "Unchecked and unavailable entries lost their state");
+      picker->UpdateListings(picker->operation_, true);
+      Check(picker->selected_links_ == 1 && picker->profile_counts_.tabs == 1,
+            "Select all included an unavailable listing");
+      picker->link_checks_[0].IsChecked(false);
+      Check(!picker->selected_links_ && !picker->profile_counts_.tabs,
+            "Clearing a listing retained a tab");
+      picker->link_checks_[0].IsChecked(true);
+      picker->ShowResult(true, {});
+      picker->UpdateListings(picker->operation_, true);
+      Check(picker->selected_links_ == 1 && picker->links_.IsEnabled() &&
+                picker->link_rows_.Children().Size() == 2,
+            "Results lost per-extension status or accepted a stale update");
+      std::puts("Extension listing opt-in and review passed");
       picker->Dismiss(false);
     }
     // Mount a deterministic two-page Dia review, including in standalone
@@ -8748,11 +10436,20 @@ struct SidebarSpacesTest {
       struct DiaScan {
         bool pinned = false;
         int32_t owner = 0;
-        void Summary(void* sink, AvenBrowserSpace visit) const {
-          visit(sink, "Home", owner ? "Dia Work" : "Dia", 0, pinned,
-                11 - pinned, 0, 7, 0, 0);
+        std::vector<bool> included = std::vector<bool>(7, true);
+        void Summary(void* sink,
+                     AvenBrowserSpace visit,
+                     bool selected = false) const {
+          const auto total = selected
+                                 ? static_cast<int32_t>(std::count(
+                                       included.begin(), included.end(), true))
+                                 : 7;
+          if (!selected || included[0])
+            visit(sink, "Home", owner ? "Dia Work" : "Dia", 0, pinned,
+                  11 - pinned, 0, total, 2, 1);
           for (int i = 1; i < 7; ++i)
-            visit(sink, "Other", "Separate", 0, 0, 0, 0, 7, 0, 0);
+            if (!selected || included[i])
+              visit(sink, "Other", "Separate", 0, 0, 0, 0, total, 2, 1);
         }
       };
       auto scan = std::make_shared<DiaScan>();
@@ -8765,9 +10462,28 @@ struct SidebarSpacesTest {
       };
       auto picker = std::make_shared<BrowserImport>(
           shown, &state, bookmarks, setup->life_, BrowserImport::Scope::kSetup);
+      Check(!picker->space_reader_ && !picker->dia_ &&
+                !picker->dia_reader_.profiles && !picker->dia_reader_.sources,
+            "A synthetic draft was bound to the installed Core reader");
+      picker->space_reader_ = [](void* draft, int32_t position, int32_t checked,
+                                 void* sink, AvenBrowserSpaceChoice row,
+                                 AvenBrowserSpace summary) -> int32_t {
+        auto& scan = *static_cast<DiaScan*>(draft);
+        for (int32_t i = 0; i < 7; ++i) {
+          if (position == -1 || position == i + 1)
+            scan.included[i] = checked != 0;
+          row(sink, i + 1, scan.included[i]);
+        }
+        scan.Summary(sink, summary, true);
+        return 1;
+      };
       picker->dia_ = [](void* draft, int32_t offset, int32_t position,
                         int32_t checked, int32_t* count, void* sink,
                         AvenDiaPin row, AvenBrowserSpace summary) -> int32_t {
+        if (!static_cast<DiaScan*>(draft)->included[0]) {
+          *count = 0;
+          return 0;
+        }
         auto& selected = static_cast<DiaScan*>(draft)->pinned;
         if (position == 1)
           selected = checked != 0;
@@ -8800,12 +10516,19 @@ struct SidebarSpacesTest {
       picker->Mount(setup->import_section_);
       Check(picker->Begin(), "Dia fixture failed to open");
       picker->source_.SelectedIndex(3);
+      Check(std::wstring(picker->file_.Text()).find(L"Markdown in Dia") !=
+                std::wstring::npos,
+            "Dia did not explain the export fallback");
       picker->ShowSources({{{L"Dia.md", L"Dia.md", AVEN_BROWSER_DIA, {}}}, {}});
       Check(!picker->Existing() && picker->action_.IsEnabled(),
             "Dia setup cannot preview its own Spaces");
-      picker->saved_dia_ = scan;
+      picker->saved_export_ = scan;
       picker->Advance();
       PumpUntil([&] { return picker->pins_.IsLoaded(); });
+      const auto review = std::wstring(picker->message_.Text());
+      Check(review.find(L"Repeated tabs") != std::wstring::npos &&
+                review.find(L"Archived links") != std::wstring::npos,
+            "Dia did not disclose duplicate behavior and unavailable data");
       Check(!picker->pins_.IsExpanded() &&
                 picker->pin_rows_.Children().Size() == 10 &&
                 !picker->previous_.IsEnabled() && picker->next_.IsEnabled(),
@@ -8820,8 +10543,27 @@ struct SidebarSpacesTest {
       original.SelectedIndex(1);
       Check(scan->owner == 1, "Dia menu failed to link a Space");
       PumpUntil([&] { return original.IsLoaded(); });
+      // Loaded can precede layout. Review initially focuses Import below
+      // the menus, so reveal the focused menu before opening its popup.
+      Check(original.IsEnabled() && original.IsTabStop() &&
+                Automation::AutomationProperties::GetName(original) ==
+                    L"Profile for Space 1. Home, Dia Work" &&
+                original.Focus(FocusState::Keyboard),
+            "Dia menu lacked its accessible label or keyboard focus");
+      original.StartBringIntoView();
+      PumpUntil(
+          [&] {
+            const auto point =
+                original.TransformToVisual(setup->root_).TransformPoint({0, 0});
+            return original.ActualWidth() > 0 && original.ActualHeight() > 0 &&
+                   point.Y >= 0 &&
+                   point.Y + original.ActualHeight() <=
+                       setup->root_.ActualHeight();
+          },
+          "Keyboard focus did not reveal the Dia menu");
       original.IsDropDownOpen(true);
-      PumpUntil([&] { return original.IsDropDownOpen(); });
+      PumpUntil([&] { return original.IsDropDownOpen(); },
+                "Focused Dia menu did not open");
       Check(picker->Dismiss() && !original.IsDropDownOpen() &&
                 picker->Reviewing("") && picker->draft_ == scan &&
                 original.SelectedIndex() == 1 && scan->owner == 1,
@@ -8864,15 +10606,62 @@ struct SidebarSpacesTest {
       Check(
           setup->import_ == picker && picker->pin_offset_ == 10 && scan->pinned,
           "Returning to setup lost the reviewed Dia occurrence");
-      using namespace Microsoft::UI::Xaml::Automation::Peers;
-      using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
-      PumpUntil([&] { return picker->back_.IsLoaded(); });
-      FrameworkElementAutomationPeer::CreatePeerForElement(picker->back_)
-          .GetPattern(PatternInterface::Invoke)
-          .as<IInvokeProvider>()
-          .Invoke();
-      PumpUntil([&] { return picker->Editing(); });
+      Check(picker->space_checks_.size() == 7 &&
+                picker->selected_counts_.profiles == 7,
+            "Dia Space selection did not reflect the full draft");
+      auto stale = picker->space_checks_[0];
+      stale.IsChecked(false);
+      Check(!picker->dia_controls_.front().menu.IsEnabled() &&
+                picker->pins_.Visibility() == Visibility::Collapsed &&
+                picker->selected_counts_.profiles == 6 &&
+                picker->selected_counts_.counts.pins == 0,
+            "An excluded Space kept editable profile or pin controls");
+      const auto reopen_review = [&] {
+        using namespace Microsoft::UI::Xaml::Automation::Peers;
+        using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+        PumpUntil([&] { return picker->back_.IsLoaded(); });
+        FrameworkElementAutomationPeer::CreatePeerForElement(picker->back_)
+            .GetPattern(PatternInterface::Invoke)
+            .as<IInvokeProvider>()
+            .Invoke();
+        PumpUntil([&] { return picker->Editing(); });
+        picker->Advance();
+      };
+      const auto check_scan = [&] {
+        const std::wstring summary(picker->message_.Text());
+        Check(picker->selected_counts_.counts.skipped == 1 &&
+                  picker->selected_counts_.counts.duplicates == 2 &&
+                  summary.find(L"1 skipped") != std::wstring::npos &&
+                  summary.find(L"2 duplicates") != std::wstring::npos,
+              "Space choices lost scan-wide skipped or duplicate counts");
+      };
+      picker->EditSpaces(picker->space_generation_, -1, false);
       picker->Advance();
+      Check(!picker->action_.IsEnabled() && picker->Reviewing(""),
+            "An empty selection was eligible to import");
+      check_scan();
+      reopen_review();
+      Check(!picker->action_.IsEnabled() && picker->Reviewing("") &&
+                picker->selected_counts_.details.empty() &&
+                picker->selected_counts_.profiles == 0 &&
+                picker->selected_counts_.counts.pins == 0,
+            "Back restored destinations after clearing Spaces");
+      check_scan();
+      picker->EditSpaces(picker->space_generation_, -1, true);
+      check_scan();
+      stale = picker->space_checks_[0];
+      picker->space_checks_[1].IsChecked(false);
+      Check(picker->action_.IsEnabled() &&
+                picker->selected_counts_.counts.pins == 1 &&
+                picker->selected_counts_.details.size() == 6 &&
+                picker->dia_controls_.front().menu.IsEnabled(),
+            "Restoring a Space lost its pin selection");
+      reopen_review();
+      check_scan();
+      stale.IsChecked(false);
+      Check(picker->selected_counts_.details.size() == 6 && scan->included[0] &&
+                !scan->included[1],
+            "Back lost the selection or a retired Space row edited it");
       Check(picker->profile_counts_.counts.pins == 1 && picker->draft_ == scan,
             "Back replaced the reviewed Dia scan");
       Check(picker->dia_controls_.front().menu.SelectedIndex() == 1,
@@ -8882,7 +10671,7 @@ struct SidebarSpacesTest {
                 picker->dia_controls_.front().menu.SelectedIndex() == 0,
             "Reset must unlink profiles and preserve pins");
       picker->Dismiss(false);
-      Check(!picker->draft_ && !picker->saved_dia_ && state.imports == 1,
+      Check(!picker->draft_ && !picker->saved_export_ && state.imports == 1,
             "Cancel saved a Dia preview or retained its draft");
     }
     setup->Render(SetupPage::kSearch, false);
@@ -8934,20 +10723,687 @@ struct SidebarSpacesTest {
     owner.value.Activate();
   }
 
+  static void EmptySearchControls(OwnedWindow& owner,
+                                  const Grid& application_host) {
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    using Properties = Automation::AutomationProperties;
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    RECT client{};
+    Check(GetClientRect(hwnd, &client), "Empty search has no client bounds");
+    const double scale = GetDpiForWindow(hwnd) / 96.0;
+    const double width = client.right / scale, height = client.bottom / scale;
+    struct Session {
+      AvenView* view = nullptr;
+      unsigned queries = 0, pauses = 0, resets = 0, submissions = 0, ends = 0;
+      bool preview = false;
+      bool suggestion = false;
+      bool provider = false;
+      bool erase_during_query = false;
+    } session;
+    UiCallbacks ui{};
+    ui.context = &session;
+    ui.layout = [](void*, int, int, int, int, bool) {};
+    ui.action = [](void* context, Action action, size_t) {
+      auto& state = *static_cast<Session*>(context);
+      if (action == Action::kNewTab)
+        state.view->OpenCommandBar(true, L"");
+      if (action == Action::kEndCommandSession) {
+        ++state.ends;
+        state.provider = false;
+      }
+    };
+    ui.command_results = [](void* context, const wchar_t* query, int move,
+                            bool clear, void* sink, CommandResults show) {
+      auto& state = *static_cast<Session*>(context);
+      Check(!query, "Empty page fell through to legacy ranking");
+      if (move == kPauseEmptySearch) {
+        ++state.pauses;
+      } else {
+        state.preview = false;
+        ++state.resets;
+      }
+      if (clear)
+        state.provider = false;
+      show(sink, nullptr, 0, state.provider ? L"Synthetic" : L"");
+    };
+    ui.command_submit = [](void*, size_t, bool, bool) {
+      return CommandResult::kNone;
+    };
+    AvenView view(ui, hwnd, false, true, false);
+    session.view = &view;
+    auto& bar = view.command_bar_;
+    CommandPresentationCallbacks presentation{};
+    presentation.context = &session;
+    presentation.query = [](void* context, const wchar_t* query, int move, bool,
+                            void* sink, CommandPresentationResults show) {
+      auto& state = *static_cast<Session*>(context);
+      const uint64_t ticket = ++state.queries;
+      if (std::wstring_view(query) == L"docs") {
+        if (move)
+          state.preview = move > 0;
+        const auto text =
+            state.suggestion ? L"docs guide" : L"https://example.invalid/docs";
+        const CommandPresentationRow rows[] = {
+            {"row",
+             CommandPresentationKind::kNavigation,
+             query,
+             L"",
+             L"Search",
+             !state.preview,
+             true,
+             {"row", 0, ticket}},
+            {"match",
+             state.suggestion ? CommandPresentationKind::kSuggestion
+                              : CommandPresentationKind::kOpenTab,
+             text,
+             L"",
+             L"Open",
+             state.preview,
+             true,
+             {"match", 0, ticket}}};
+        show(sink, {ticket, rows, 2, nullptr, false,
+                    state.preview ? text : nullptr, state.preview});
+        return;
+      }
+      state.preview = false;
+      if (std::exchange(state.erase_during_query, false)) {
+        state.view->command_bar_.input_.Text(L"");
+        state.view->RefreshCommandResults();
+      }
+      const CommandPresentationRow row{
+          "row",     CommandPresentationKind::kNavigation,
+          query,     L"",
+          L"Search", true,
+          true,      {"row", 0, ticket, nullptr, nullptr, 0, nullptr, 0}};
+      show(sink, {ticket, &row, 1, nullptr, true});
+    };
+    presentation.hover = [](void*, uint64_t, size_t) { return false; };
+    presentation.submit = [](void* context, uint64_t ticket, size_t, bool,
+                             bool provider, bool) {
+      auto& state = *static_cast<Session*>(context);
+      Check(ticket == state.queries, "Empty search submitted a stale result");
+      if (state.view->command_bar_.Query() == L"docs")
+        Check(state.preview,
+              "Return submitted the draft instead of the preview");
+      ++state.submissions;
+      state.provider = provider;
+      return provider ? CommandResult::kProvider : CommandResult::kDismiss;
+    };
+    Check(view.BindCommandPresentation(presentation),
+          "Could not bind empty search projection");
+    owner.value.Content(view.Root());
+    view.Resize(width, height, 0);
+    const auto select_space = [&](const char* id) {
+      const SidebarRowDisplay row{
+          SidebarRowKind::kSpace, id, L"Space", L"", true, false, false};
+      view.UpdateSpacePicker(&row, 1, nullptr, [](void*, const char*) {});
+    };
+    select_space("one");
+    view.Update(nullptr, 0, L"", false, false, false, true);
+    Check(view.empty_.Visibility() == Visibility::Collapsed,
+          "Search visible over the page");
+    view.Update(nullptr, 0, L"", false, false, false, false);
+    PumpUntil([&] { return view.empty_search_.IsLoaded(); });
+    const auto activate = [&] {
+      ButtonAutomationPeer(view.empty_search_)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] {
+        return bar.empty_search() && Input::FocusManager::GetFocusedElement(
+                                         view.Root().XamlRoot()) == bar.input_;
+      });
+    };
+    for (const bool right : {false, true}) {
+      view.ConfigureRegularWindow(right, true);
+      SpaceStyleDisplay palette{};
+      palette.appearance =
+          right ? SpaceAppearance::kDark : SpaceAppearance::kLight;
+      palette.effective_opacity = 1;
+      view.background_.SetSpaceStyle(palette);
+      view.ApplyTheme();
+      if (!view.background_.style().high_contrast()) {
+        PumpUntil(
+            [&] {
+              return view.Root().ActualTheme() ==
+                     (right ? ElementTheme::Dark : ElementTheme::Light);
+            },
+            "Empty search did not adopt the requested Space theme");
+        // The component mounts the view without AvenWindow's theme observer.
+        view.ApplyTheme();
+      }
+      view.Root().UpdateLayout();
+      const auto button = view.empty_search_;
+      const auto rgb = [](Windows::UI::Color color) {
+        return essential::RGB{color.R / 255.0, color.G / 255.0,
+                              color.B / 255.0};
+      };
+      const auto fill = rgb(button.Background().as<SolidColorBrush>().Color());
+      const auto contrast = [&](const SolidColorBrush& brush) {
+        const auto ink = brush.Color();
+        return essential::Contrast(
+            fill, essential::Mix(fill, rgb(ink), ink.A / 255.0));
+      };
+      const auto label =
+          contrast(view.empty_label_.Foreground().as<SolidColorBrush>());
+      const auto glass =
+          view.empty_contents_.Children().GetAt(0).as<FontIcon>();
+      const auto icon = contrast(glass.Foreground().as<SolidColorBrush>());
+      std::printf(
+          "empty_search_theme=%s label_contrast=%.2f icon_contrast=%.2f\n",
+          view.background_.style().high_contrast() ? "system"
+          : right                                  ? "dark"
+                                                   : "light",
+          label, icon);
+      if (!view.background_.style().high_contrast())
+        Check((essential::Luminance(fill) < 0.5) == right && label >= 4.5 &&
+                  icon >= 3,
+              "Empty search contrast or appearance changed");
+      Check(view.empty_.Visibility() == Visibility::Visible &&
+                Properties::GetName(button) == L"Search or enter a URL" &&
+                button.IsTabStop() && button.IsEnabled() &&
+                button.Focus(FocusState::Keyboard),
+            "Closing the last tab lost the accessible search field");
+      const auto resting =
+          button.TransformToVisual(view.Root()).TransformPoint({0, 0});
+      const auto queries = session.queries, submissions = session.submissions;
+      activate();
+      view.Root().UpdateLayout();
+      const auto active =
+          bar.panel_.TransformToVisual(view.Root()).TransformPoint({0, 0});
+      Check(!bar.covers_page() && !bar.native_scrim_.visible() &&
+                bar.scrim_.Opacity() == 0 && bar.root_.Opacity() == 1 &&
+                !bar.transition_ &&
+                view.empty_.Visibility() == Visibility::Collapsed &&
+                bar.results_.Visibility() == Visibility::Collapsed &&
+                bar.frequent_.Children().Size() == 0 &&
+                (!bar.empty_field_.anchored() ||
+                 (std::abs(active.X - resting.X) <= 2 &&
+                  std::abs(active.Y - resting.Y) <= 2)),
+            "Empty search moved, dimmed, or retained the resting button");
+      bar.input_.Text(L" \u3000");
+      bar.Resolve(1);
+      Check(!bar.Submit() && session.queries == queries &&
+                session.submissions == submissions,
+            "Blank input queried history or submitted");
+      bar.input_.Text(L"synthetic");
+      bar.Resolve();
+      Check(bar.controls_.size() == 1 && bar.ranked_.Children().Size() == 2 &&
+                bar.results_.Visibility() == Visibility::Visible,
+            "Direct input and the history warning did not coexist");
+      view.Resize(540, 520, 0);
+      Check(!bar.empty_field_.anchored() &&
+                bar.panel_.Width() == appearance::CommandBarWidth(540),
+            "Narrow search lost normal window placement");
+      view.Resize(width, height, 0);
+      bar.input_.Text(L"docs");
+      bar.Resolve(1);
+      Check(session.preview && bar.preview_draft_,
+            "Second result did not preview");
+      bar.composing_ = true;
+      Check(!bar.Submit(), "Composition committed a draft");
+      const auto composing_queries = session.queries;
+      const auto composing_pauses = session.pauses;
+      const auto composing_resets = session.resets;
+      bar.input_.Text(L" ");
+      PumpUntil(
+          [&] {
+            return bar.controls_.empty() &&
+                   bar.results_.Visibility() == Visibility::Collapsed;
+          },
+          "Blank composition retained the previous search");
+      Check(session.queries == composing_queries &&
+                session.pauses == composing_pauses + 1 &&
+                session.resets == composing_resets && !bar.Submit(),
+            "Blank preedit ranked, submitted or cleared the draft");
+      bar.FinishComposition();
+      Check(session.queries == composing_queries &&
+                session.resets == composing_resets + 1 && !session.preview &&
+                !bar.preview_draft_ && !bar.presentation_ticket_ &&
+                !bar.Submit(),
+            "Committing blank text left the selected result active");
+      bar.input_.Text(L"synthetic");
+      bar.Resolve();
+      Check(bar.Submit({}, true) && bar.input_.Text().empty() &&
+                bar.provider_.Text() == L"Synthetic" && !bar.Submit(),
+            "Provider selection queried or accepted blank text");
+      bar.Resolve(0, true);
+      Check(bar.provider_.Text().empty(), "Provider could not be removed");
+      session.erase_during_query = true;
+      bar.input_.Text(L"discard");
+      bar.Resolve();
+      Check(bar.controls_.empty() && !bar.presentation_ticket_ &&
+                bar.input_.Text().empty() && session.resets &&
+                bar.results_.Visibility() == Visibility::Collapsed,
+            "A stale result survived the cleared query");
+      bar.input_.Text(L"cancel");
+      bar.Resolve();
+      bar.Dismiss();
+      Check(!bar.presented() && bar.input_.Text().empty() &&
+                view.empty_.Visibility() == Visibility::Visible &&
+                view.browsing_.IsHitTestVisible(),
+            "Cancellation left a draft or blocked the restored page");
+    }
+    activate();
+    bar.input_.Text(L"first space");
+    bar.Resolve();
+    select_space("two");
+    Check(!bar.presented() && bar.input_.Text().empty(),
+          "Changing Spaces retained the draft");
+    activate();
+    bar.input_.Text(L"retire during quit");
+    bar.Resolve();
+    const PreparedCloseKey key{1, 1};
+    Check(view.SetApplicationQuit(key, true), "Could not suspend empty search");
+    select_space("one");
+    select_space("two");
+    Check(view.SetApplicationQuit(key, false) && !bar.presented() &&
+              bar.input_.Text().empty(),
+          "Canceled quit restored a draft after switching Spaces");
+    view.library_.LockedSpaceRoot().Visibility(Visibility::Visible);
+    view.LayoutPage();
+    Check(view.empty_.Visibility() == Visibility::Collapsed,
+          "Search appeared over a locked Space");
+    view.library_.LockedSpaceRoot().Visibility(Visibility::Collapsed);
+    view.LayoutPage();
+    activate();
+    bar.input_.Text(L"https://example.invalid/");
+    bar.Resolve();
+    Check(bar.Submit() && !bar.presented() && session.ends == 5 &&
+              session.submissions == 3,
+          "Accepted result failed to end exactly one session");
+    activate();
+    bar.input_.Text(L"another synthetic phrase");
+    bar.Resolve();
+    view.Root().UpdateLayout();
+    ButtonAutomationPeer(bar.controls_.at("row")->button)
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    Check(!bar.presented() && session.ends == 6 && session.submissions == 4,
+          "Invoking the displayed result did not close the session");
+    for (const bool suggestion : {false, true}) {
+      activate();
+      session.suggestion = suggestion;
+      bar.input_.Text(L"docs");
+      bar.Resolve(1);
+      const auto preview = bar.input_.Text();
+      Check(session.preview && bar.Query() == L"docs" && preview != bar.Query(),
+            "Missing second result preview");
+      const auto pauses = session.pauses, resets = session.resets;
+      const auto submissions = session.submissions;
+      bar.composing_ = true;
+      bar.input_.Text(L"");
+      PumpUntil([&] { return session.pauses != pauses; },
+                "Blank preedit did not pause lookups");
+      Check(session.resets == resets && bar.controls_.empty() && !bar.Submit(),
+            "Preedit retired the selection or retained an actionable row");
+      bar.input_.Text(preview);
+      bar.FinishComposition();
+      Check(bar.Query() == L"docs" && bar.input_.Text() == preview &&
+                bar.controls_.at("match")->selected && bar.Submit() &&
+                !bar.presented() && session.submissions == submissions + 1,
+            "Canceling composition lost the preview or submitted a search");
+    }
+    const auto before = session.queries;
+    view.OpenCommandBar(true, L"");
+    Check(!bar.empty_search() && session.queries > before &&
+              bar.results_.Visibility() == Visibility::Visible,
+          "Ordinary New Tab lost its empty-query behavior");
+    bar.Dismiss(false);
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !view.Root().IsLoaded(); });
+  }
+
+  static void AboutReleaseControls(OwnedWindow& owner,
+                                   const Grid& application_host) {
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    RECT client{};
+    Check(GetClientRect(hwnd, &client), "Release component client unavailable");
+    const double scale = GetDpiForWindow(hwnd) / 96.0;
+    struct State {
+      bool page = false;
+      unsigned actions = 0, links = 0;
+      Action last = Action::kSelect;
+    } state;
+    UiCallbacks callbacks{};
+    callbacks.context = &state;
+    callbacks.action = [](void* context, Action action, size_t) {
+      auto& state = *static_cast<State*>(context);
+      state.last = action;
+      ++state.actions;
+    };
+    callbacks.layout = [](void* context, int, int, int, int, bool visible) {
+      static_cast<State*>(context)->page = visible;
+    };
+    callbacks.download_action = [](void*, DownloadAction, uint64_t) {};
+    AvenView view(callbacks, hwnd, false, true, false);
+    owner.value.Content(view.Root());
+    view.Resize(client.right / scale, client.bottom / scale, 0);
+    PumpUntil([&] { return view.Root().IsLoaded(); });
+    TabDisplay tabs[] = {{L"Existing", true, 41}, {L"Another", false, 42}};
+    const auto refresh = [&] {
+      view.Update(tabs, 2, L"https://example.invalid", false, false, false,
+                  true);
+    };
+    refresh();
+    const ReleaseBlockDisplay rows[] = {
+        {0, L"New in Aven", L""},
+        {2, L"Details", L""},
+        {6, L"  code", L""},
+        {7, L"Read more", L"https://example.invalid/new"}};
+    const OpenReleaseLink open = [](void* context, const wchar_t* url) {
+      ++static_cast<State*>(context)->links;
+      Check(std::wstring_view(url) == L"https://example.invalid/new",
+            "Unexpected release link");
+      return true;
+    };
+    view.SetRelease(L"1.0.2", L"155.1", {}, &state, open, true);
+    Check(view.title_bar_.about && !view.title_bar_.whats_new && state.page,
+          "No receipt created a release page");
+    view.title_bar_.about();
+    const auto about = view.about_.window_;
+    view.title_bar_.about();
+    Check(about && view.about_.window_ == about,
+          "About created a duplicate window");
+    const auto panel =
+        about.Content().as<ScrollViewer>().Content().as<StackPanel>();
+    const auto info = panel.Children().GetAt(2).as<TextBlock>();
+    Check(info.IsTextSelectionEnabled() &&
+              std::wstring_view(info.Text())
+                  .starts_with(L"Aven 1.0.2\nChromium 155.1\nWindows"),
+          "Missing or unselectable troubleshooting information");
+    const auto notices = panel.Children().GetAt(6).as<Expander>();
+    notices.IsExpanded(true);
+    PumpUntil([&] { return !!notices.Content(); }, "Notices failed to expand");
+    about.Close();
+    PumpUntil([&] { return !view.about_.window_; });
+    view.SetRelease(L"1.0.2", L"155.1", rows, &state, open, true);
+    auto& release = view.release_;
+    PumpUntil([&] {
+      return release.Reader().IsLoaded() && release.Row().IsLoaded();
+    });
+    Check(release.selected() && !state.page &&
+              release.close_.Visibility() == Visibility::Visible &&
+              Automation::AutomationProperties::GetLandmarkType(
+                  release.Reader()) ==
+                  Automation::Peers::AutomationLandmarkType::Main,
+          "Release receipt did not select the native reader");
+    const auto page = release.Reader().Content().as<StackPanel>();
+    const auto code =
+        page.Children().GetAt(4).as<ScrollViewer>().Content().as<TextBlock>();
+    Check(code.Text() == L"  code" && code.IsTextSelectionEnabled(),
+          "Code indentation or selection lost");
+    tabs[0].selected = false;
+    tabs[1].selected = true;
+    refresh();
+    Check(!release.selected() && state.page &&
+              release.Row().Visibility() == Visibility::Visible,
+          "Selecting a tab lost the release row or failed to restore browsing");
+    view.SetRelease(L"1.0.2", L"155.1", rows, &state, open, true);
+    Check(!release.selected() && release.Reader().Content() == page,
+          "Duplicate receipt selected notes twice");
+    view.title_bar_.whats_new();
+    Check(
+        view.CloseSidebarSelection() && !view.CloseSidebarSelection() &&
+            state.page && release.Row().Visibility() == Visibility::Collapsed &&
+            state.actions == 0 && state.links == 0 &&
+            view.sidebar_page_id_ == 42,
+        "Closing notes dispatched a workspace action or lost the selected tab");
+    view.title_bar_.whats_new();
+    Check(release.selected(), "Help did not reopen the release");
+    const auto link = page.Children().GetAt(5).as<HyperlinkButton>();
+    const auto peer = Automation::Peers::HyperlinkButtonAutomationPeer(link);
+    peer.GetPattern(Automation::Peers::PatternInterface::Invoke)
+        .as<Automation::Provider::IInvokeProvider>()
+        .Invoke();
+    PumpUntil([&] { return state.links == 1 && !release.selected(); },
+              "An explicit HTTPS action did not return to browsing");
+    release.SetSpace("one");
+    release.Select();
+    release.SetSpace("two");
+    Check(!release.selected() &&
+              release.Row().Visibility() == Visibility::Collapsed,
+          "Release row followed an unrelated Space");
+    release.SetSpace("one");
+    Check(!release.selected() &&
+              release.Row().Visibility() == Visibility::Visible,
+          "Returning to a Space reselected or lost its release");
+    view.Update(nullptr, 0, L"Empty", false, false, false, false);
+    view.title_bar_.whats_new();
+    view.Perform(Action::kLocation);
+    Check(state.actions == 1 && state.last == Action::kNewTab &&
+              release.selected(),
+          "Location while reading targeted a hidden page");
+    refresh();
+    Check(!release.selected() && state.page &&
+              release.Row().Visibility() == Visibility::Visible,
+          "First tab after an empty reader remained hidden");
+    view.title_bar_.whats_new();
+    view.Perform(Action::kLocation);
+    Check(state.actions == 2 && state.last == Action::kNewTab &&
+              release.selected() && view.sidebar_page_id_ == 42,
+          "Location navigated the underlying tab or discarded notes on cancel");
+    release.Close();
+    owner.value.Content(application_host);
+
+    for (const bool replacement : {false, true}) {
+      AvenView next(callbacks, hwnd, false, true, false);
+      owner.value.Content(next.Root());
+      next.Resize(client.right / scale, client.bottom / scale, 0);
+      PumpUntil([&] { return next.Root().IsLoaded(); });
+      next.Update(tabs, 2, L"https://example.invalid", false, false, false,
+                  true);
+      if (!replacement)
+        next.Update(tabs, 2, L"https://example.invalid/next", false, false,
+                    false, true);
+      next.SetRelease(L"1.0.2", L"155.1", rows, &state, open, !replacement);
+      Check(
+          next.title_bar_.about && next.title_bar_.whats_new && state.page &&
+              !next.release_.selected() &&
+              next.release_.Row().Visibility() ==
+                  (replacement ? Visibility::Collapsed : Visibility::Visible),
+          "Late receipt or replacement stole focus or lost its menu bindings");
+      next.title_bar_.whats_new();
+      Check(next.release_.selected() && !state.page &&
+                next.CloseSidebarSelection(),
+            "Release unavailable from Help after primary recreation");
+      owner.value.Content(application_host);
+    }
+  }
+
+  static void UpdateReadyControls(OwnedWindow& owner,
+                                  const Grid& application_host) {
+    using namespace Automation::Peers;
+    struct State {
+      HWND hwnd = nullptr;
+      UpdateReadyDisplay display{11, true, true, false};
+      int writes = 0, restarts = 0;
+      bool refuse = true, allowed = true;
+      std::function<void()> publish;
+    } state;
+    check_hresult(
+        owner.value.as<::IWindowNative>()->get_WindowHandle(&state.hwnd));
+    SidebarStyle style;
+    style.Apply({255, 235, 235, 235}, false);
+    StackPanel sidebar;
+    sidebar.Width(168);
+    Button fallback;
+    fallback.Content(box_value(L"Sidebar"));
+    UpdateReadyBadge badge;
+    sidebar.Children().Append(fallback);
+    sidebar.Children().Append(badge.Root());
+    owner.value.Content(sidebar);
+    PumpUntil([&] { return fallback.IsLoaded(); });
+    Check(fallback.Focus(FocusState::Keyboard) &&
+              badge.Root().Visibility() == Visibility::Collapsed,
+          "Update fixture did not start hidden");
+    const UpdateReadyRequest request =
+        +[](void* context, HWND owner, uint64_t offer, UpdateReadyAction action,
+            bool enabled) {
+          auto& state = *static_cast<State*>(context);
+          Check(owner == state.hwnd && offer && offer == state.display.offer,
+                "Update action did not belong to this owner and offer");
+          if (action == UpdateReadyAction::kAutomatic) {
+            ++state.writes;
+            if (state.refuse)
+              return false;
+            state.display.automatic = enabled;
+          } else {
+            ++state.restarts;
+            state.display.restarting = true;
+          }
+          state.publish();
+          return true;
+        };
+    state.publish = [&] {
+      badge.Update(
+          style, state.hwnd, &state, state.display, request,
+          [&] { return state.allowed; }, fallback);
+    };
+    state.publish();
+    auto row = badge.row_;
+    PumpUntil(
+        [&] { return row && row->announced && row->header.ActualWidth() > 0; });
+    Check(!row->expanded && !row->Focused() && badge.last_announced_ == 11 &&
+              Automation::AutomationProperties::GetName(row->header) ==
+                  L"Aven Update Ready",
+          "Showing Update Ready stole focus or lost its accessible name");
+    row->Hover(true);
+    Check(row->dwell && row->dwell.Interval() == std::chrono::milliseconds(240),
+          "Update hover dwell changed");
+    row->Hover(false);
+    Check(!row->dwell && !row->expanded, "Rapid leave did not cancel dwell");
+    row->Hover(true);
+    PumpUntil([&] { return row->expanded && !row->motion; });
+    row->Hover(false);
+    Check(row->dwell && row->dwell.Interval() == std::chrono::milliseconds(90),
+          "Update exit dwell changed");
+    row->Hover(true);
+    Check(!row->dwell && row->expanded, "Rapid return collapsed details");
+    row->Hover(false);
+    PumpUntil([&] { return !row->expanded && !row->motion; });
+    Check(row->header.Focus(FocusState::Keyboard), "Update focus failed");
+    const auto invoke = [](const Button& button) {
+      ButtonAutomationPeer(button)
+          .GetPattern(PatternInterface::Invoke)
+          .as<Automation::Provider::IInvokeProvider>()
+          .Invoke();
+    };
+    invoke(row->header);
+    PumpUntil([&] { return row->expanded && !row->motion; });
+    Check(row->restart.ActualWidth() <= row->card.ActualWidth() &&
+              row->automatic.ActualWidth() <= row->card.ActualWidth() &&
+              row->restart.ActualHeight() > 0 &&
+              row->reveal.ActualHeight() + 1 >= row->details.ActualHeight() &&
+              row->automatic.Focus(FocusState::Keyboard),
+          "Update controls clipped or could not take keyboard focus");
+    row->Hover(false);
+    PumpUntil([&] { return !row->dwell; });
+    Check(row->expanded, "Hover exit interrupted keyboard interaction");
+    const auto toggle = [&] {
+      CheckBoxAutomationPeer(row->automatic)
+          .GetPattern(PatternInterface::Toggle)
+          .as<Automation::Provider::IToggleProvider>()
+          .Toggle();
+    };
+    toggle();
+    PumpUntil([&] { return state.writes == 1; });
+    Check(row->automatic.IsChecked().Value() && !row->message.Text().empty(),
+          "Update write failure lost the saved value or retry feedback");
+    state.refuse = false;
+    toggle();
+    PumpUntil([&] { return state.writes == 2; });
+    Check(!state.display.automatic && !row->automatic.IsChecked().Value() &&
+              row->message.Text().empty(),
+          "Update write retry did not reflect the saved state");
+    state.display.automatic = true;
+    state.publish();
+    Check(row == badge.row_ && row->automatic.IsChecked().Value() &&
+              row->Focused(true),
+          "General refresh replaced the focused badge");
+    row->Hover(true);
+    Check(row->header.Focus(FocusState::Pointer) &&
+              row->automatic.Focus(FocusState::Pointer),
+          "Automatic Updates could not take pointer focus");
+    toggle();
+    PumpUntil([&] { return state.writes == 3; });
+    row->Hover(false);
+    PumpUntil([&] { return !row->expanded && !row->motion; },
+              "Pointer exit did not collapse after toggling updates");
+    Check(row->header.FocusState() == FocusState::Pointer,
+          "Collapse converted pointer focus to keyboard focus");
+    row->Hover(true);
+    PumpUntil([&] { return row->expanded && !row->motion; });
+    row->Hover(false);
+    PumpUntil([&] { return !row->expanded && !row->motion; },
+              "Second pointer exit left Update Ready expanded");
+    Check(row->header.Focus(FocusState::Keyboard), "Update refocus failed");
+    invoke(row->header);
+    PumpUntil([&] { return row->expanded && !row->motion; });
+    state.allowed = false;
+    row->Act(UpdateReadyAction::kRestart);
+    Check(!state.restarts, "Inactive owner initiated restart");
+    state.allowed = true;
+    invoke(row->restart);
+    PumpUntil([&] { return state.restarts == 1; });
+    row->Act(UpdateReadyAction::kRestart);
+    Check(!row->restart.IsEnabled() && state.restarts == 1,
+          "Pending restart accepted a second action");
+    state.display.restarting = false;
+    state.publish();
+    Check(row->restart.IsEnabled() && !row->message.Text().empty(),
+          "Restart veto did not restore retry");
+    Check(row->restart.Focus(FocusState::Keyboard) && badge.DismissFocused() &&
+              !row->expanded &&
+              row->header.FocusState() != FocusState::Unfocused,
+          "Dismissing update details lost focus");
+    row->Expand(true, false);
+    Check(!row->motion && row->details.Opacity() == 1 &&
+              row->restart.Focus(FocusState::Keyboard),
+          "Immediate expansion did not settle");
+    row->Hover(false);
+    state.display = {};
+    state.publish();
+    Check(!badge.row_ && !row->dwell && !row->motion &&
+              badge.Root().Visibility() == Visibility::Collapsed &&
+              fallback.FocusState() != FocusState::Unfocused,
+          "Invalidation retained update UI or lost fallback focus");
+    state.display = {12, false, true, false};
+    state.publish();
+    row->Act(UpdateReadyAction::kRestart);
+    Check(state.restarts == 1 && badge.row_ != row &&
+              badge.last_announced_ == 12 && !badge.row_->expanded,
+          "Retired controls targeted a replacement offer");
+    badge.row_->Expand(true, false);
+    badge.row_->Act(UpdateReadyAction::kRestart);
+    Check(state.restarts == 2 && state.display.restarting,
+          "Fresh offer did not accept restart");
+    state.display = {};
+    state.publish();
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !sidebar.IsLoaded(); });
+  }
+
   static void GeneralSettingsControls(OwnedWindow& owner,
-                                      const Grid& application_host) {
+                                      const Grid& application_host,
+                                      bool opening_only = false) {
     struct State {
       bool restore = true, warning = true, automatic = true, allowed = true,
            refuse = false, duplicate = false, omit_status = false,
            update_capable = true, ready = false;
-      unsigned writes = 0, quit_writes = 0, auto_writes = 0, checks = 0,
-               restarts = 0, defaults = 0;
+      unsigned reads = 0, writes = 0, quit_writes = 0, auto_writes = 0,
+               checks = 0, restarts = 0, defaults = 0;
     } state;
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
     const GeneralSettingsCallbacks callbacks{
         +[](void* context, HWND, void* sink, GeneralSettingsSnapshot visit) {
-          const auto& state = *static_cast<State*>(context);
+          auto& state = *static_cast<State*>(context);
+          ++state.reads;
           const GeneralSettingsDisplay display{
               state.restore,
               true,
@@ -9021,11 +11477,52 @@ struct SidebarSpacesTest {
     StackPanel sections;
     sections.Children().Append(general.root());
     sections.Children().Append(general.updates());
-    owner.value.Content(sections);
+    ListView navigation;
+    navigation.MaxHeight(120);
+    navigation.SelectedItem(AppendSettingsSections(navigation));
+    StackPanel settings;
+    settings.Children().Append(navigation);
+    SettingsCapabilities capabilities;
+    capabilities.general = capabilities.default_apps = capabilities.updates =
+        true;
+    settings.Children().Append(SettingsPlaceholders(SettingsSection::kGeneral,
+                                                    capabilities, sections));
+    owner.value.Content(settings);
     PumpUntil([&] { return general.root().IsLoaded(); });
     Check(general.Refresh() && general.restore_.IsOn() &&
               general.restore_.IsEnabled() && general.default_.IsEnabled(),
           "General controls did not read actual preferences/capabilities");
+    Check(general.Refresh() && state.reads == 2 && !state.writes &&
+              !state.quit_writes && !state.auto_writes && !state.checks &&
+              !state.restarts && !state.defaults,
+          "Opening or refreshing General invoked a host action");
+    using Properties = Automation::AutomationProperties;
+    Check(navigation.SelectedIndex() == 0 &&
+              Properties::GetName(
+                  navigation.SelectedItem().as<ListViewItem>()) == L"General",
+          "Settings did not open on General");
+    for (const auto& item : navigation.Items()) {
+      const auto title = Properties::GetName(item.as<ListViewItem>());
+      Check(title != L"Account" && title != L"Your Aven",
+            "Standalone Settings exposed an account section");
+    }
+    const auto check_general = [&](auto&& self,
+                                   const DependencyObject& node) -> void {
+      const auto text = node.try_as<TextBlock>();
+      const auto label = text ? text.Text() : Properties::GetName(node);
+      Check(label != L"Account" && label != L"Your Aven",
+            "Standalone General exposed an account placeholder");
+      for (int index = 0; index < VisualTreeHelper::GetChildrenCount(node);
+           ++index)
+        self(self, VisualTreeHelper::GetChild(node, index));
+    };
+    settings.UpdateLayout();
+    check_general(check_general, settings);
+    if (opening_only) {
+      owner.value.Content(application_host);
+      PumpUntil([&] { return !general.root().IsLoaded(); });
+      return;
+    }
     general.restore_.IsOn(false);
     PumpUntil([&] { return state.writes == 1; });
     Check(!state.restore && !general.restore_.IsOn(),
@@ -9130,6 +11627,121 @@ struct SidebarSpacesTest {
           "Quit cancellation approved exit or discarded Ask preference");
     owner.value.Content(application_host);
     PumpUntil([&] { return !general.root().IsLoaded(); });
+  }
+
+  static void ContentBlockingControls(OwnedWindow& owner,
+                                      const Grid& application_host) {
+    using Properties = Automation::AutomationProperties;
+    struct State {
+      bool ads = true, trackers = true, available = true, refuse = false;
+      bool allow_ads = true, allow_trackers = false;
+      unsigned writes = 0;
+    } state;
+    const ContentBlockingSettingsCallbacks callbacks{
+        [](void* context, HWND, void* sink,
+           void (*global)(void*, bool, bool, bool),
+           void (*row)(void*, const char*, bool, bool)) {
+          const auto& state = *static_cast<State*>(context);
+          global(sink, state.ads, state.trackers, state.available);
+          if (state.allow_ads || state.allow_trackers)
+            row(sink, "example.test", state.allow_ads, state.allow_trackers);
+          row(sink, "sub.example.test", false, true);
+          return true;
+        },
+        [](void* context, HWND, ContentBlockingAction action, const char* host,
+           bool ads, bool trackers, void* sink,
+           void (*report)(void*, const wchar_t*)) {
+          auto& state = *static_cast<State*>(context);
+          ++state.writes;
+          if (state.refuse) {
+            report(sink, L"Save refused");
+            return false;
+          }
+          if (action == ContentBlockingAction::kAds)
+            state.ads = ads;
+          else if (action == ContentBlockingAction::kTrackers)
+            state.trackers = trackers;
+          else if (action == ContentBlockingAction::kSetSite &&
+                   std::string_view(host) == "example.test") {
+            state.allow_ads = ads;
+            state.allow_trackers = trackers;
+          } else {
+            return false;
+          }
+          return true;
+        }};
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    const auto life = std::make_shared<int>(0);
+    ContentBlockingSettings settings(&state, hwnd, callbacks, life,
+                                     [] { return true; });
+    owner.value.Content(settings.root());
+    PumpUntil([&] { return settings.root().IsLoaded(); });
+    Check(settings.Refresh() && settings.row_controls_.size() == 2 &&
+              Properties::GetName(settings.ads_) == L"Block ads" &&
+              Properties::GetName(settings.trackers_) == L"Block trackers",
+          "Privacy lost a switch or host");
+    settings.site_.Text(L"draft.test");
+    settings.ads_.IsOn(false);
+    Check(!state.ads && state.trackers && state.writes == 1,
+          "Ad blocking changed tracker blocking");
+    state.refuse = true;
+    settings.trackers_.IsOn(false);
+    Check(
+        settings.trackers_.IsOn() && settings.error_.Text() == L"Save refused",
+        "A failed save did not restore the persisted switch");
+    state.refuse = false;
+    // Simulate a change in another profile before Settings receives a refresh.
+    state.allow_trackers = true;
+    const auto row = settings.row_controls_.front();
+    row.first.IsOn(false);
+    Check(!state.allow_ads && state.allow_trackers && state.writes == 3 &&
+              settings.row_controls_.size() == 2 &&
+              settings.row_controls_.front().first == row.first &&
+              row.second.IsOn() && settings.site_.Text() == L"draft.test",
+          "A stale ad switch overwrote a tracker update or rebuilt its row");
+    state.allow_trackers = false;
+    row.first.IsOn(true);
+    Check(state.writes == 3 && settings.row_controls_.size() == 1 &&
+              settings.rows_.front().host == "sub.example.test" &&
+              !settings.error_.Text().empty(),
+          "A stale row recreated a deleted exception");
+    state.available = false;
+    Check(settings.Refresh() && !settings.ads_.IsEnabled() &&
+              !settings.trackers_.IsEnabled() &&
+              !settings.error_.Text().empty(),
+          "Unavailable protection lacks an explanation");
+
+    SidebarStyle style;
+    PageActions panel(style, hwnd);
+    Grid host;
+    host.Width(304);
+    host.Children().Append(panel.panel_);
+    owner.value.Content(host);
+    PumpUntil([&] { return panel.panel_.IsLoaded(); });
+    PageToolsDisplay tools;
+    tools.blocking = tools.block_trackers = tools.allow_trackers = true;
+    panel.UpdateTools(&tools);
+    panel.Counts(2, 2);
+    Check(
+        !panel.ads_switch_.IsEnabled() && panel.trackers_switch_.IsEnabled() &&
+            panel.trackers_switch_.IsOn() && !panel.ads_switch_.IsOn() &&
+            !Properties::GetHelpText(panel.ads_switch_).empty() &&
+            Properties::GetHelpText(panel.trackers_switch_).empty() &&
+            !panel.blocking_reason_.Text().empty() &&
+            panel.counts_.Text() == L"2  Ads blocked       2  Trackers blocked",
+        "Page Actions lost independent availability or overlap counts");
+    tools.block_ads = tools.allow_ads = true;
+    tools.allow_trackers = false;
+    panel.UpdateTools(&tools);
+    panel.Counts(0, 0);
+    Check(panel.ads_switch_.IsOn() && !panel.trackers_switch_.IsOn() &&
+              panel.blocking_reason_.Visibility() == Visibility::Collapsed &&
+              Properties::GetHelpText(panel.ads_switch_).empty() &&
+              panel.model_.ads_count == 0 && panel.model_.tracker_count == 0,
+          "Updated protection retained a stale allowance, reason or count");
+    owner.value.Content(application_host);
+    PumpUntil([&] { return application_host.IsLoaded() && !host.IsLoaded(); });
   }
 
   static void PageConnectionHeader(OwnedWindow& owner,
@@ -9384,12 +11996,25 @@ struct SidebarSpacesTest {
     Check(
         panel.connection_.Visibility() == Visibility::Collapsed &&
             panel.normal_.Visibility() == Visibility::Collapsed &&
+            Properties::GetName(panel.panel_) == L"Site Permission Request" &&
+            Properties::GetName(panel.close_) ==
+                L"Dismiss Site Permission Request" &&
+            unbox_value<hstring>(ToolTipService::GetToolTip(panel.close_)) ==
+                Properties::GetName(panel.close_) &&
             Properties::GetName(panel.Anchor()) == L"Site Permission Request" &&
             Properties::GetName(panel.origin_) == L"Site Permission Request" &&
             panel.Anchor().Foreground() == style.accent(),
         "A page update overrode a quiet permission request");
     panel.SetPermission(nullptr, nullptr);
-    Check(Properties::GetName(panel.origin_) == origin &&
+    const PasswordPromptDisplay prompt{2, L"https://request.test", false, true};
+    panel.SetPassword(&prompt, nullptr);
+    Check(Properties::GetName(panel.panel_) == L"Password Prompt" &&
+              Properties::GetName(panel.close_) == L"Dismiss Password Prompt",
+          "The password prompt retained the permission action");
+    panel.SetPassword(nullptr, nullptr);
+    Check(Properties::GetName(panel.panel_) == L"Page Actions panel" &&
+              Properties::GetName(panel.close_) == L"Close Page Actions" &&
+              Properties::GetName(panel.origin_) == origin &&
               panel.connection_.Visibility() == Visibility::Visible,
           "Permission dismissal did not restore the page origin");
     connection = {L"info.circle", L"", false, false, true};
@@ -9882,6 +12507,16 @@ struct SidebarSpacesTest {
                 std::wstring::npos &&
             ToolTipService::GetToolTip(refresh),
         "Media option/source details lost their named accessible controls");
+    const std::wstring limits(
+        Automation::AutomationProperties::GetHelpText(refresh).c_str());
+    const auto file_status = [&] {
+      return Automation::AutomationProperties::GetItemStatus(refresh);
+    };
+    Check(limits.find(L"50,000") != std::wstring::npos &&
+              limits.find(L"2,000") != std::wstring::npos &&
+              limits.find(L"500 Aven downloads") != std::wstring::npos &&
+              file_status() == L"No recent media",
+          "Media scan limits or empty result unavailable to automation");
     const auto settle = [&] {
       PumpUntil(
           [&] {
@@ -9968,10 +12603,17 @@ struct SidebarSpacesTest {
     layout(526);
     aligned();
     record("media-empty-dark-narrow");
+    const auto slider = library.media_resize_;
+    Check(slider.Minimum() == 240 && slider.Maximum() == 240 &&
+              slider.Value() == 240 &&
+              Automation::AutomationProperties::GetItemStatus(slider) ==
+                  L"240 effective pixels wide",
+          "Narrow Media slider advertised an unavailable range");
     library.UpdateMediaPanel(nullptr, 0, true, false, false, false, L"");
     scan();
     Check(text(L"Loading media…") &&
-              files.Visibility() == Visibility::Visible && !refresh.IsEnabled(),
+              files.Visibility() == Visibility::Visible &&
+              !refresh.IsEnabled() && file_status() == L"Loading media…",
           "Loading media hid its quiet state or left refresh active");
     library.UpdateMediaPanel(nullptr, 0, false, true, false, false, L"");
     scan();
@@ -10009,6 +12651,31 @@ struct SidebarSpacesTest {
               "Media query clear did not reach its synthetic callback");
     theme(false);
     layout(820);
+    Check(!library.motion_ && slider.Value() == 420 &&
+              slider.Maximum() == 534 &&
+              library.PageInsets(320, 0).first == 426,
+          "A narrow window replaced the preferred Media width");
+    slider.Value(slider.Value() + slider.SmallChange());
+    Check(!library.motion_ && slider.Value() == 440 &&
+              library.PageInsets(320, 0).first == 446 &&
+              library.Root().Width() == 446,
+          "Media keyboard adjustment lagged behind the page boundary");
+    layout(650);
+    Check(!library.motion_ && slider.Value() == 364 &&
+              library.PageInsets(320, 0).first == 370 &&
+              library.Root().Width() == 370,
+          "A window resize left Media hanging over the page");
+    library.BeginMediaResize();
+    library.DragMediaResize(-20);
+    Check(!library.motion_ && slider.Value() == 344 &&
+              library.PageInsets(320, 0).first == 350 &&
+              library.Root().Width() == 350,
+          "Media drag did not start at the currently visible boundary");
+    layout(820);
+    library.DragMediaResize(20);
+    Check(slider.Value() == 344 && !library.media_resize_start_,
+          "Interrupted drag changed the new Media layout");
+    slider.Value(420);
     const double now = static_cast<double>(std::time(nullptr));
     const MediaPanelRow rows[] = {
         {101, L"Synthetic clip", L"Clipboard", L"text", now, 0, true, false},
@@ -10020,7 +12687,8 @@ struct SidebarSpacesTest {
     const auto file = button(L"Preview synthetic-image.png");
     Check(clip && file && visible(clip) && visible(file) &&
               clips.Visibility() == Visibility::Collapsed &&
-              files.Visibility() == Visibility::Collapsed,
+              files.Visibility() == Visibility::Collapsed &&
+              file_status() == L"1 media file",
           "Populated Media retained empty boxes or lost its cards");
     library.UpdateMediaPanel(rows, 2, false, false, true, false, L"");
     scan();
@@ -10031,10 +12699,22 @@ struct SidebarSpacesTest {
     library.UpdateMediaPanel(nullptr, 0, false, false, false, false,
                              L"Could not read synthetic media folder.");
     scan();
-    Check(!!text(L"Could not read synthetic media folder."),
+    Check(text(L"Could not read synthetic media folder.") &&
+              text(L"No available media") && !text(L"No recent media") &&
+              file_status() ==
+                  L"No available media. Could not read synthetic media folder.",
           "Actionable Media notice was suppressed or moved into help");
     record("media-error-light-wide");
     search.Text(L"retained-query");
+    PumpUntil([&] { return library.last_search_text_ == L"retained-query"; });
+    library.UpdateMediaPanel(nullptr, 0, true, false, false, false, L"");
+    library.UpdateMediaPanel(nullptr, 0, false, false, false, false,
+                             L"Couldn’t read Videos.");
+    Check(search.Text() == L"retained-query" &&
+              file_status() ==
+                  L"No matches in available files. Couldn’t read Videos.",
+          "Scan completion replaced the Media draft or hid a partial search");
+    library.BeginMediaResize();
     for (const auto section :
          {LibrarySection::kDownloads, LibrarySection::kArchive,
           LibrarySection::kMedia}) {
@@ -10048,6 +12728,32 @@ struct SidebarSpacesTest {
               search_parent.Margin().Top == 12,
           "Library section changed its cached search field/query/shared inset");
     }
+    library.DragMediaResize(40);
+    Check(!library.media_resize_start_ && slider.Value() == 420,
+          "A retired section kept an active Media resize gesture");
+    library.BeginMediaResize();
+    library.Close();
+    Check(!library.media_resize_start_ && !library.Root().IsHitTestVisible(),
+          "Closing Media retained an interactive resize boundary");
+    Check(library.Open(false, 320, hwnd, LibrarySection::kMedia),
+          "Interrupted Media close could not reopen");
+    layout(820);
+    search.Text(L"during-open");
+    library.UpdateMediaPanel(nullptr, 0, true, false, false, false, L"");
+    slider.Value(400);
+    Check(!library.motion_ && library.PageInsets(320, 0).first == 406 &&
+              library.Root().Width() == 406 &&
+              library.Root().IsHitTestVisible() &&
+              search.Text() == L"during-open",
+          "Media reversal interrupted the draft or detached the page edge");
+    library.AbortOpen();
+    // The collapsed drawer disables its entire input subtree. Check the
+    // inherited enabled state once the same control has a live parent again.
+    Check(file_status().empty() && !refresh.IsEnabled(),
+          "A retired Media panel retained its status or allowed input");
+    Check(library.Open(false, 320, hwnd, LibrarySection::kMedia) &&
+              file_status().empty() && refresh.IsEnabled(),
+          "Reopened Media retained a previous scan's pending state");
     library.AbortOpen();
     owner.value.Content(application_host);
     PumpUntil([&] { return !scene.IsLoaded(); });
@@ -11992,6 +14698,208 @@ struct SidebarSpacesTest {
     std::puts("Spaces manager distinct targets and away-pin binding passed");
   }
 
+  static void CommandPreviewControls(OwnedWindow& owner,
+                                     const Grid& application_host) {
+    struct State {
+      std::wstring query;
+      bool selected = false;
+      bool available = true;
+      bool stale = false;
+      bool suggestion = false;
+      unsigned submits = 0;
+      std::wstring address =
+          L"https://example.test/docs/a-long-page-name/with-a-long-path"
+          L"?query=one%20two&sort=recent#heading";
+    } state;
+    UiCallbacks callbacks{};
+    callbacks.action = [](void*, Action, size_t) {};
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    SidebarStyle style;
+    CommandBar bar(callbacks, style, [](bool, bool) {}, hwnd);
+    style.Apply({255, 26, 32, 43}, false);
+    bar.ApplyTheme({255, 248, 249, 252});
+    CommandPresentationCallbacks presentation{};
+    presentation.context = &state;
+    presentation.query = [](void* context, const wchar_t* query, int move, bool,
+                            void* sink, CommandPresentationResults show) {
+      auto& data = *static_cast<State*>(context);
+      if (data.stale)
+        return;
+      if (data.query != query || move < 0 || !data.available)
+        data.selected = false;
+      if (move > 0 && data.available)
+        data.selected = true;
+      data.query = query;
+      const auto offered =
+          data.suggestion ? L"docs guide" : data.address.c_str();
+      const CommandPresentationRow rows[] = {
+          {"input",
+           CommandPresentationKind::kNavigation,
+           query,
+           L"",
+           L"Search",
+           !data.selected,
+           true,
+           {"input", 0, 1}},
+          {"match",
+           data.suggestion ? CommandPresentationKind::kSuggestion
+                           : CommandPresentationKind::kOpenTab,
+           data.suggestion ? offered : L"Documentation",
+           L"",
+           L"Open",
+           data.selected,
+           true,
+           {"match", 0, 1}}};
+      show(sink, {1, rows, data.available ? 2u : 1u, nullptr, false,
+                  data.selected ? offered : nullptr, data.selected});
+    };
+    presentation.hover = [](void* context, uint64_t, size_t index) {
+      static_cast<State*>(context)->selected = index == 1;
+      return true;
+    };
+    presentation.submit = [](void* context, uint64_t, size_t, bool,
+                             bool provider_only, bool) {
+      auto& data = *static_cast<State*>(context);
+      if (!provider_only && data.query == L"docs") {
+        Check(data.selected, "Return submitted the fallback search");
+        ++data.submits;
+        return CommandResult::kDismiss;
+      }
+      return CommandResult::kNone;
+    };
+    presentation.split_state = [](void*) { return CommandSplitState::kFull; };
+    Check(bar.BindPresentation(presentation), "Could not bind preview fixture");
+    owner.value.Content(bar.Root());
+    PumpUntil([&] { return bar.Root().IsLoaded(); });
+    bar.Resize(510, 480);
+    bar.Open(L"docs", true);
+    bar.SettleOpening();
+    auto field = bar.input_;
+    PumpUntil([&] { return field.FocusState() != FocusState::Unfocused; });
+    bar.Resolve(1);
+    Check(field.Text() == state.address &&
+              field.SelectedText() == field.Text() && state.query == L"docs" &&
+              bar.Query() == L"docs" && !state.submits,
+          "Preview replaced the draft or failed to select the long address");
+    bar.Root().UpdateLayout();
+    std::puts("Command URL preview ready");
+    bar.Resolve(-1);
+    state.address = L"https://example.test/docs#guide";
+    bar.Resolve(1);
+    Check(field.Text() == state.address && bar.Query() == L"docs",
+          "A second URL preview changed the lookup");
+    bar.Root().UpdateLayout();
+    std::puts("Command short URL preview ready");
+    field.Select(3, 0);
+    bar.RefreshResults();
+    Check(field.SelectionStart() == 3 && !bar.AcceptCompletion(false),
+          "A refresh or Right displaced a native caret");
+    bar.Resolve(-1);
+    Check(field.Text() == L"docs", "Returning to input lost the draft");
+    state.suggestion = true;
+    bar.Resolve(1);
+    Check(field.Text() == L"docs guide" && field.SelectedText() == L" guide",
+          "Exact query prefix was replaced");
+    // Simulate preedit and cancellation with the real TextChanged handler.
+    const auto edits = std::make_shared<unsigned>(0);
+    auto observe =
+        field.TextChanged(auto_revoke, [edits](auto&&, auto&&) { ++*edits; });
+    const auto type = [&](const wchar_t* text) {
+      const auto before = *edits;
+      field.Text(text);
+      PumpUntil([&] { return *edits != before; });
+    };
+    bar.composing_ = true;
+    Check(!bar.AcceptCompletion(true), "Tab overrode composition");
+    type(L"docs preedit");
+    Check(state.query == L"docs" && state.selected && bar.preview_draft_,
+          "Intermediate IME text discarded the draft");
+    type(L"docs guide");
+    bar.FinishComposition();
+    Check(state.query == L"docs" && state.selected && bar.preview_draft_,
+          "Cancelling composition committed a preview");
+    bar.composing_ = true;
+    type(L"docs preedit");
+    type(L"docs");
+    bar.FinishComposition();
+    Check(state.query == L"docs" && !state.selected && !bar.preview_draft_ &&
+              field.Text() == L"docs",
+          "Completing the original draft restored its rejected suffix");
+    bar.Resolve(1);
+    bar.composing_ = true;
+    type(L"docs edited");
+    bar.FinishComposition();
+    Check(state.query == L"docs edited" && !state.selected,
+          "Committed IME text did not become the next query");
+    type(L"docs");
+    bar.Resolve(1);
+    field.SelectedText(L"");
+    PumpUntil([&] { return !state.selected && field.Text() == L"docs"; });
+    bar.Resolve(1);
+    Check(bar.Submit({}, false, {}, {}, true) && !state.submits &&
+              !bar.split_warning_.Text().empty() && bar.split_notice_.Parent(),
+          "A full split failed to warn before completion");
+    Check(bar.AcceptCompletion(false) && field.SelectionStart() == 10 &&
+              !field.SelectionLength() && state.query == L"docs guide",
+          "Right did not accept the suggested query for editing");
+    Check(bar.split_warning_.Text().empty() && !bar.split_notice_.Parent(),
+          "Accepted completion retained the previous split warning");
+    field.Text(L"docs");
+    PumpUntil([&] { return state.query == L"docs"; });
+    state.suggestion = false;
+    Check(presentation.hover(&state, 1, 1), "Pointer selection failed");
+    bar.RefreshResults();
+    Check(
+        bar.AcceptCompletion(true) && state.query == state.address &&
+            field.SelectionStart() == static_cast<int>(state.address.size()) &&
+            !field.SelectionLength(),
+        "Tab failed to accept the pointer-selected address");
+    field.SelectedText(L"-edited");
+    PumpUntil([&] { return state.query == state.address + L"-edited"; });
+    field.Text(L"docs");
+    PumpUntil([&] { return state.query == L"docs"; });
+    bar.Resolve(1);
+    state.available = false;
+    bar.AcceptCompletion(true);
+    Check(field.Text() == L"docs" && !bar.preview_draft_ && !state.submits,
+          "Accepted a stale completion");
+    state.available = true;
+    bar.Resolve(1);
+    const auto row = bar.controls_.at("match");
+    state.stale = true;
+    bar.RefreshResults();
+    Check(field.Text() == L"docs" && !bar.preview_draft_ && !state.submits &&
+              !bar.AcceptCompletion(true),
+          "An inactive owner retained its preview");
+    state.stale = false;
+    Check(bar.CurrentRow(row) &&
+              bar.Submit(row->index, false, row->query, row->ticket) &&
+              state.submits == 1 && !bar.presented(),
+          "A refused background refresh disabled the displayed row");
+    Check(!bar.CurrentRow(row), "A closed command bar accepted a row");
+    bar.Open(L"docs", true);
+    bar.Resolve(1);
+    state.stale = true;
+    bar.RefreshResults();
+    bar.RefreshResults();
+    state.stale = false;
+    state.available = false;
+    Check(!bar.Submit() && bar.presented() && state.submits == 1 &&
+              field.Text() == L"docs",
+          "Return replaced an unavailable preview with the default result");
+    state.available = true;
+    bar.Resolve(1);
+    Check(field.FocusState() != FocusState::Unfocused && bar.Submit() &&
+              state.submits == 2 && !bar.presented() && !bar.preview_draft_,
+          "Return changed the target or left a preview open");
+    bar.Open(L"other", true);
+    Check(field.Text() == L"other", "Reopening restored a stale completion");
+    bar.Dismiss(false, false);
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !bar.Root().IsLoaded(); });
+  }
+
   static int Run(void* context) {
     std::puts("sidebar_component=run_entered");
     try {
@@ -12022,6 +14930,69 @@ struct SidebarSpacesTest {
                 "Protection component public message filter is unavailable");
           std::puts("sidebar_component=protection_house_pretranslate_ready");
         }
+        if (static_cast<Fixtures*>(context)->about_release_only) {
+          AboutReleaseControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("about_release_checks=passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->update_ready_only) {
+          UpdateReadyControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-156 update ready passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->chromium_tabs_only) {
+          ChromiumTabControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-319 Chromium tabs passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->split_import_only) {
+          SplitImportControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-323 split import passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->command_preview_only) {
+          CommandPreviewControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Command preview passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->profile_autofill_only) {
+          ProfilesSettingsControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Profile autofill passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->general_settings_only) {
+          GeneralSettingsControls(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-136 general settings passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->firefox_import_only) {
+          FirefoxImportControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-321 Firefox import passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->search_providers_only) {
+          SearchProviderControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("QUI-44 search providers passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->site_appearance_only) {
           SiteTransparencyControls(owner, application_host);
           owner.Close();
@@ -12042,8 +15013,49 @@ struct SidebarSpacesTest {
           PumpUntil([&] { return *closed; });
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->frequent_sites_only) {
+          FrequentSitesControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Frequent sites passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->middle_click_only) {
+          MiddleClickControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Middle-click tests passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->application_icons_only) {
+          ApplicationIconControls(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Application icons passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->resize_pointer_only) {
           SplitResizeControlsFixture(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->site_editor_only) {
+          SiteTransparencyControls(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Site editor passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->empty_search_only) {
+          EmptySearchControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Empty search passed");
+          return 0;
+        }
+        if (static_cast<Fixtures*>(context)->getting_started_only) {
+          GettingStartedControls(owner);
           owner.Close();
           PumpUntil([&] { return *closed; });
           return 0;
@@ -12063,6 +15075,7 @@ struct SidebarSpacesTest {
         FolderIcons();
         std::puts("sidebar_component=folder_snapshots");
         FolderSnapshots();
+        EssentialFlyout(application_host);
         std::puts("sidebar_component=folder_composition");
         FolderComposition(application_host);
         std::puts("sidebar_component=drag_faces_before");
@@ -12091,16 +15104,19 @@ struct SidebarSpacesTest {
           LibraryMotion(owner, application_host);
           LibraryViewportBounds(owner, application_host);
           TitleBarLayout(owner, application_host);
+          ContentBlockingControls(owner, application_host);
           PageConnectionHeader(owner, application_host);
           ApplicationIconControls(owner, application_host);
           ShortcutHints();
           ShortcutSettingsControls(owner, application_host);
           GeneralSettingsControls(owner, application_host);
+          UpdateReadyControls(owner, application_host);
           GettingStartedControls(owner);
           ProfilesSettingsControls(owner, application_host);
           LinksSettingsControls(owner, application_host);
           GlanceQuickViewControls(owner);
           SiteTransparencyControls(owner, application_host);
+          EmptySearchControls(owner, application_host);
           SharedChromeSurface(owner, application_host);
         }
         std::puts("sidebar_component=continuity_before");
@@ -13390,6 +16406,14 @@ struct SidebarSpacesTest {
       auto secret = manager.form_secrets_.at(0);
       auto confirmation = manager.form_secrets_.at(1);
       secret.Password(L"owned-passcode");
+      confirmation.Password(L"owned-passcode");
+      column.capabilities |= kSpacesResetUnlock;
+      publish();
+      column.capabilities &= ~kSpacesResetUnlock;
+      Check(secret.Password().empty() && confirmation.Password().empty() &&
+                !manager.dialog_.IsPrimaryButtonEnabled(),
+            "Windows lock retained an unsubmitted protection draft");
+      secret.Password(L"owned-passcode");
       confirmation.Password(L"mismatch");
       Check(!manager.dialog_.IsPrimaryButtonEnabled(),
             "Mismatched password enabled submit");
@@ -13641,13 +16665,26 @@ struct SidebarSpacesTest {
           "Escape did not return to the explicit Unlock button");
     column.method = SpacesManagerProtectionMethod::kPassword;
     publish();
+    column.locked = false;
+    publish();
+    const auto reads_before_removal = provider.authentication_reads;
     manager.ProtectionForm(column.id, false);
     PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
               "Remove Protection form did not mount");
+    Check(
+        provider.authentication_reads == reads_before_removal + 1 &&
+            !manager.dialog_.IsPrimaryButtonEnabled() &&
+            manager.form_secrets_.front().Visibility() == Visibility::Collapsed,
+        "Removal reused a previous unlock's options");
+    publish();
+    Check(manager.form_secrets_.front().Visibility() == Visibility::Visible &&
+              !manager.dialog_.IsPrimaryButtonEnabled(),
+          "An unlocked Space did not require fresh proof for removal");
     wait_card(410, "remove_protection");
     Check(std::abs(card_bounds().Width - 410) <= 1,
           "Remove Protection did not use410-DIP form width");
     close_form("remove_protection");
+    column.locked = true;
     access.supports_device_auth = false;
     column.id = "space-password";
     const auto attempts = provider.submissions;
@@ -13822,9 +16859,16 @@ struct SidebarSpacesTest {
         box_value(true).as<Windows::Foundation::IReference<bool>>());
     manager.UnlockSelected();
     manager.lock_secret_.Password(L"owned-passcode");
-    Check(manager.lock_unlock_.IsEnabled() &&
-              manager.lock_secret_.Visibility() == Visibility::Visible,
-          "Explicit fallback did not enable the enrolled password");
+    // WinUI can dispatch PasswordChanged after the setter returns. Wait
+    // for the form to process the edit without submitting a request.
+    PumpUntil(
+        [&] {
+          return manager.lock_unlock_.IsEnabled() &&
+                 manager.lock_secret_.Visibility() == Visibility::Visible;
+        },
+        "Explicit fallback did not enable the enrolled password");
+    Check(provider.submissions == hello_attempts,
+          "Editing the fallback field submitted an unlock request");
     access.supports_hardware_auth = false;
     publish();
     Check(!manager.lock_unlock_.IsEnabled() &&
@@ -13837,6 +16881,7 @@ struct SidebarSpacesTest {
     manager.ProtectionForm(column.id, false);
     PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
               "Removal without a device key did not mount");
+    publish();
     Check(
         !manager.dialog_.IsPrimaryButtonEnabled() &&
             manager.form_secrets_.front().Visibility() == Visibility::Collapsed,
@@ -13877,6 +16922,8 @@ struct SidebarSpacesTest {
     manager.ProtectionForm(column.id, false);
     PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
               "Recovery-required removal form did not mount");
+    column.authentication.error = recovery_message.c_str();
+    publish();
     const auto has_recovery_text = [&](auto&& self,
                                        const DependencyObject& node) -> bool {
       if (const auto text = node.try_as<TextBlock>();
@@ -13900,13 +16947,14 @@ struct SidebarSpacesTest {
                           kSpacesStorageReady | kSpacesStorageEncrypted;
     for (const wchar_t* pending :
          {L"Private catalog is busy.",
-          L"Private catalog storage is unavailable."}) {
+          L"Private catalog storage is unavailable.", L""}) {
       access.busy = false;
       result = {};
       publish();
       manager.ProtectionForm(column.id, false);
       PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
                 "Encrypted removal cancel fixture did not mount");
+      publish();
       manager.form_secrets_.at(0).Password(L"owned-passcode");
       const auto submit =
           named(named, manager.dialog_, L"PrimaryButton").as<Button>();
@@ -13931,10 +16979,32 @@ struct SidebarSpacesTest {
       Check(request && manager.active_request_ == request,
             "Removal fixture did not retain its exact request");
       access.busy = true;
+      access.pending_space = column.id;
       result = {request, true, false, pending};
       publish();
-      Check(!manager.dialog_.IsPrimaryButtonEnabled(),
-            "Pending catalog work left removal submission enabled");
+      Check(!manager.dialog_.IsPrimaryButtonEnabled() &&
+                !manager.form_error_.Text().empty(),
+            "Pending catalog work enabled submission or hid progress");
+      if (!*pending) {
+        result = {};
+        access.busy = false;
+        column.capabilities |= kSpacesResetUnlock;
+        publish();
+        column.capabilities &= ~kSpacesResetUnlock;
+        Check(manager.dialog_ == removal_dialog && !manager.active_request_ &&
+                  !manager.form_result_busy_ && secrets.front().IsEnabled() &&
+                  secrets.front().Password().empty() &&
+                  !manager.dialog_.IsPrimaryButtonEnabled() &&
+                  !manager.form_error_.Text().empty(),
+              "Interrupted proof did not return to fresh entry");
+        result = {request, false, true, L""};
+        publish();
+        Check(manager.dialog_ == removal_dialog &&
+                  provider.cancellations == cancellations_before,
+              "Obsolete removal success dismissed the interrupted form");
+        close_form("encrypted_removal_system_lock");
+        continue;
+      }
       close_form("encrypted_removal_catalog_cancel");
       Check(provider.cancellations == cancellations_before + 1 &&
                 !manager.active_request_ &&
@@ -14809,10 +17879,25 @@ struct SidebarSpacesTest {
 int wmain(int argc, wchar_t** argv) {
   if (argc != 3 &&
       (argc != 4 || (std::wstring_view(argv[3]) != L"--spaces-protection" &&
+                     std::wstring_view(argv[3]) != L"--about-release" &&
+                     std::wstring_view(argv[3]) != L"--update-ready" &&
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
+                     std::wstring_view(argv[3]) != L"--chromium-tabs" &&
+                     std::wstring_view(argv[3]) != L"--split-import" &&
+                     std::wstring_view(argv[3]) != L"--command-preview" &&
+                     std::wstring_view(argv[3]) != L"--general-settings" &&
+                     std::wstring_view(argv[3]) != L"--profile-autofill" &&
+                     std::wstring_view(argv[3]) != L"--firefox-import" &&
+                     std::wstring_view(argv[3]) != L"--search-providers" &&
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
+                     std::wstring_view(argv[3]) != L"--frequent-sites" &&
+                     std::wstring_view(argv[3]) != L"--middle-click" &&
+                     std::wstring_view(argv[3]) != L"--application-icons" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
+                     std::wstring_view(argv[3]) != L"--site-editor" &&
+                     std::wstring_view(argv[3]) != L"--empty-search" &&
+                     std::wstring_view(argv[3]) != L"--getting-started" &&
                      std::wstring_view(argv[3]) != L"--spaces-drag"))) {
     std::puts(
         "Pass the absolute AvenWinUI.dll path and owned fixtures directory");
@@ -14824,6 +17909,24 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   aven::winui::SidebarSpacesTest::Fixtures fixtures;
+  fixtures.about_release_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--about-release";
+  fixtures.update_ready_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--update-ready";
+  fixtures.chromium_tabs_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--chromium-tabs";
+  fixtures.split_import_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--split-import";
+  fixtures.command_preview_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--command-preview";
+  fixtures.general_settings_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--general-settings";
+  fixtures.profile_autofill_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--profile-autofill";
+  fixtures.firefox_import_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--firefox-import";
+  fixtures.search_providers_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--search-providers";
   fixtures.site_appearance_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--site-appearance";
   fixtures.sidebar_only =
@@ -14832,8 +17935,20 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--spaces-protection";
   fixtures.library_motion_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--library-motion";
+  fixtures.frequent_sites_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--frequent-sites";
+  fixtures.middle_click_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--middle-click";
+  fixtures.application_icons_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--application-icons";
   fixtures.resize_pointer_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--resize-pointer";
+  fixtures.site_editor_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--site-editor";
+  fixtures.empty_search_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--empty-search";
+  fixtures.getting_started_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--getting-started";
   fixtures.spaces_drag_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--spaces-drag";
   const std::filesystem::path root(argv[2]);

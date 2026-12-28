@@ -25,6 +25,31 @@ final class CommandBarResultTests: XCTestCase {
         XCTAssertEqual(selection.keyboardTarget, 9)
     }
 
+    func testLateInsertionScrollsKeyboardSelectionAfterFirstScrollButLeavesHoverAlone() throws {
+        var session = CommandBarSession()
+        var selection = CommandBarSelection(pointerAtSelection: .zero)
+        let search = CommandRow.destination(.navigation)
+        let suggestion = CommandRow.destination(.suggestion("coffee beans"))
+        let initial = [search, suggestion]
+        let history = try XCTUnwrap(
+            HistoryMatch(snapshot: ["url": "https://coffee.test/", "title": "Coffee", "visited": 1234.0]))
+        let expanded = [search, CommandRow.destination(.history(history)), suggestion]
+        selection.move(&session, by: 1, rowCount: initial.count, pointer: .zero)
+        XCTAssertEqual(selection.keyboardTarget, 1)
+        selection.keyboardTarget = nil
+        selection.refresh(&session, from: initial, in: expanded)
+        XCTAssertEqual(session.selectedIndex, 2)
+        XCTAssertEqual(selection.keyboardTarget, 2)
+        selection.keyboardTarget = nil
+        selection.refresh(&session, from: expanded, in: expanded)
+        XCTAssertNil(selection.keyboardTarget)
+        selection.hover(&session, index: 1, pointer: CGPoint(x: 1, y: 1))
+        selection.hover(&session, index: 2, pointer: CGPoint(x: 1, y: 2))
+        selection.refresh(&session, from: expanded, in: initial)
+        XCTAssertEqual(session.selectedIndex, 1)
+        XCTAssertNil(selection.keyboardTarget)
+    }
+
     @MainActor
     func testCommandBarWidthAdaptsAndKeepsWindowGutters() {
         XCTAssertEqual(CommandBar.width(for: 560), 528)

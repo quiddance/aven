@@ -20,6 +20,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "ui/gfx/animation/animation.h"
 #include "ui/gfx/geometry/cubic_bezier.h"
+#include "ui/gfx/geometry/point_f.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/navigation_controller.h"
@@ -74,7 +75,7 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
       return;
     if (source_.get() == source && target_url_ == url)
       return;
-    Reset(false, true);
+    Reset(/*animate=*/true);
     if (!source || !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
         url.has_password() || !callbacks_.admit.Run(source, true) ||
         !source->GetPrimaryMainFrame())
@@ -82,6 +83,8 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
     source_ = source->GetWeakPtr();
     document_ = source->GetPrimaryMainFrame()->GetWeakDocumentPtr();
     url_ = target_url_ = url;
+    observed_modifier_ = callbacks_.modifier.Run();
+    observed_shift_click_ = callbacks_.shift_click.Run();
     timer_.Start(FROM_HERE, base::Milliseconds(25), this,
                  &PinnedLinkHoverPreview::Tick);
     Tick();
@@ -89,41 +92,69 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
 
   bool Mouse(content::WebContents* source, const blink::WebMouseEvent& event) {
     using Type = blink::WebInputEvent::Type;
+    const bool left =
+        event.button == blink::WebPointerProperties::Button::kLeft;
     if (event.GetType() == Type::kMouseUp && swallowed_press_) {
-      swallowed_press_ = false;
-      POINT point{};
-      const auto press = std::exchange(press_, std::nullopt);
-      if (press && source_.get() == source && page_ && GetCursorPos(&point) &&
-          HoverPressWithin(point.x - press->x, point.y - press->y, Scale()) &&
-          CanExpand(Modifiers(event.GetModifiers())) && Current()) {
-        const auto url = url_;
-        const auto profile = profile_id_;
-        const auto anchor = anchor_;
-        auto page = ReleasePage();
-        Reset();
-        // Ownership moves once. A failed admission destroys the unadopted page.
-        callbacks_.promote.Run(url, profile, anchor, std::move(page));
-      } else {
-        Reset();
+      if (!left) {
+        if (press_)
+          Reset(/*animate=*/true);
+        return false;
       }
+      swallowed_press_ = false;
+      const auto press = std::exchange(press_, std::nullopt);
+      if (!press)
+        return true;
+      // Each owner's admission check only permits capture by its renderer.
+      // ReleaseCapture sends WM_CAPTURECHANGED synchronously. Keep the page
+      // passive until we know the same owner and gesture are still valid.
+      const unsigned flags = Modifiers(event.GetModifiers());
+      const HWND capture = GetCapture();
+      if (!WithinPress(event) || !CanPromote(source, *press, flags) ||
+          GetCapture() != capture) {
+        Reset();
+        return true;
+      }
+      const auto weak = weak_.GetWeakPtr();
+      const auto generation = generation_;
+      if (capture) {
+        const bool released = ReleaseCapture();
+        if (!weak || generation_ != generation)
+          return true;
+        if (!released || GetCapture() || !CanPromote(source, *press, flags)) {
+          Reset();
+          return true;
+        }
+      }
+      const auto url = url_;
+      const auto profile = profile_id_;
+      const auto anchor = anchor_;
+      auto page = ReleasePage();
+      Reset();
+      // Ownership moves once. A failed admission destroys the unadopted page.
+      if (weak)
+        callbacks_.promote.Run(url, profile, anchor, std::move(page));
       return true;
     }
     if (event.GetType() == Type::kMouseDown) {
       POINT point{};
-      if (event.button == blink::WebPointerProperties::Button::kLeft && page_ &&
-          source_.get() == source && Current() && GetCursorPos(&point) &&
+      if (left)
+        swallowed_press_ = false;
+      if (left && page_ && !redirect_pending_ && source_.get() == source &&
+          Current() && GetCursorPos(&point) &&
           HoverPressWithin(point.x - pointer_.x, point.y - pointer_.y,
                            Scale()) &&
           CanExpand(Modifiers(event.GetModifiers()))) {
         press_ = point;
+        press_dip_ = event.PositionInScreen();
         swallowed_press_ = true;
         return true;
       }
       Reset();
-    } else if (swallowed_press_ && event.GetType() == Type::kMouseMove) {
-      // Any drag cancels promotion while retaining consumption of its release.
-      press_.reset();
-      Reset(true);
+    } else if (press_ && event.GetType() == Type::kMouseMove) {
+      // Blink reports both jitter and drags as moves. Check the queued
+      // position too, in case the physical cursor has already returned.
+      if (source_.get() != source || !WithinPress(event))
+        Reset(/*animate=*/true);
       return true;
     }
     return false;
@@ -135,6 +166,9 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
       // A new key starts another gesture; F10 and Alt+Space retain their normal
       // system-menu behavior even while an earlier preview remains visible.
       alt_menu_pending_ = false;
+      // Passive dismissal leaves key routing and focus with the owner.
+      if (message.wParam == VK_ESCAPE && (dwell_ || key_.window))
+        Reset(/*animate=*/true);
     }
   }
 
@@ -145,7 +179,10 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
       RetireFrame();
   }
 
-  void Reset(bool keep_press = false, bool animate = false) {
+  void Reset(bool animate = false) {
+    // Cancel expansion immediately, but pair a consumed down with its left
+    // release even if a timer, Escape or a link change dismissed the card.
+    press_.reset();
     if (animate && key_.window && Current(false) &&
         callbacks_.resolve.Run(url_, profile_id_, false) == profile_id_) {
       CloseRetiring();
@@ -195,10 +232,6 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
     redirect_pending_ = false;
     profile_id_.clear();
     error_.clear();
-    if (!keep_press) {
-      press_.reset();
-      swallowed_press_ = false;
-    }
   }
 
  private:
@@ -248,34 +281,51 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
            !source->IsCrashed() && document_.AsRenderFrameHostIfValid() &&
            document_.AsRenderFrameHostIfValid() ==
                source->GetPrimaryMainFrame() &&
-           callbacks_.admit.Run(source, pointer);
+           callbacks_.admit.Run(source, pointer) && observed_modifier_ &&
+           *observed_modifier_ != 4 &&
+           callbacks_.modifier.Run() == observed_modifier_ &&
+           callbacks_.shift_click.Run() == observed_shift_click_;
   }
   bool CanExpand(unsigned flags) const {
-    const auto modifier = callbacks_.modifier.Run();
-    return modifier &&
-           HoverCanExpand(*modifier, flags, callbacks_.shift_click.Run());
+    return observed_modifier_ &&
+           HoverCanExpand(*observed_modifier_, flags, observed_shift_click_);
+  }
+  bool WithinPress(const blink::WebMouseEvent& event) const {
+    const auto point = event.PositionInScreen();
+    return HoverPressWithin(point.x() - press_dip_.x(),
+                            point.y() - press_dip_.y(), 1);
+  }
+  bool CanPromote(content::WebContents* source,
+                  POINT press,
+                  unsigned flags) const {
+    POINT point{};
+    return source_.get() == source && page_ && !page_->IsCrashed() &&
+           !redirect_pending_ && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) &&
+           GetCursorPos(&point) &&
+           HoverPressWithin(point.x - press.x, point.y - press.y, Scale()) &&
+           CanExpand(flags) && Current() &&
+           callbacks_.resolve.Run(url_, profile_id_, false) == profile_id_;
   }
   void Tick() {
-    if (!Current() || !GetCursorPos(&pointer_)) {
-      Reset(false, true);
+    if (!Current() || !GetCursorPos(&pointer_) ||
+        (press_ && !HoverPressWithin(pointer_.x - press_->x,
+                                     pointer_.y - press_->y, Scale()))) {
+      Reset(/*animate=*/true);
       return;
     }
-    const auto modifier = callbacks_.modifier.Run();
-    if (!modifier || (observed_modifier_ && *observed_modifier_ != *modifier) ||
-        *modifier == 4 ||
-        (!profile_id_.empty() &&
-         callbacks_.resolve.Run(url_, profile_id_, false) != profile_id_)) {
+    if (!profile_id_.empty() &&
+        callbacks_.resolve.Run(url_, profile_id_, false) != profile_id_) {
       Reset();
       return;
     }
-    observed_modifier_ = modifier;
     if (key_.window) {
       EnterFrame();
       return;
     }
     if (preparing_)
       return;
-    if (!HoverModifierMatches(*modifier, ActualModifiers())) {
+    const auto modifier = *observed_modifier_;
+    if (!HoverModifierMatches(modifier, ActualModifiers())) {
       dwell_.reset();
       return;
     }
@@ -302,7 +352,7 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
       Reset();
       return;
     }
-    if (*modifier == 1)
+    if (modifier == 1)
       alt_menu_pending_ = true;
     preparing_ = true;
     const auto generation = generation_;
@@ -396,8 +446,7 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
     if (generation_ != generation)
       return;
     preparing_ = false;
-    const auto modifier = callbacks_.modifier.Run();
-    if (!Current() || !modifier || *modifier == 4 ||
+    if (!Current() ||
         callbacks_.resolve.Run(url_, profile_id_, false) != profile_id_) {
       Reset();
       return;
@@ -458,7 +507,7 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
     web_->SetFocusBehavior(views::View::FocusBehavior::NEVER);
     web_->SetWebContents(page_.get());
     ax_ = web_->DisconnectWebContentsAccessibility();
-    if (!Refresh())
+    if (!ax_ || !Refresh())
       return Reset();
     widget_->ShowInactive();
     page_->WasShown();
@@ -495,9 +544,12 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
     return false;
   }
   void Reopen(uint64_t generation, GURL url, std::string profile) {
-    if (generation != generation_ || !Current() ||
-        callbacks_.resolve.Run(url, profile_id_, true) != profile)
+    if (generation != generation_)
       return;
+    if (!Current() || callbacks_.resolve.Run(url, profile_id_, true) != profile)
+      return Reset();
+    // A press on the former page must never adopt its replacement.
+    press_.reset();
     redirect_pending_ = false;
     redirects_.emplace(url.spec(), profile);
     ++generation_;
@@ -610,9 +662,11 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
   std::string profile_id_;
   POINT pointer_{}, anchor_{};
   std::optional<POINT> press_;
+  gfx::PointF press_dip_;
   bool swallowed_press_ = false, preparing_ = false;
   uint64_t generation_ = 0;
   std::optional<int32_t> observed_modifier_;
+  bool observed_shift_click_ = false;
   std::optional<base::TimeTicks> dwell_;
   base::RepeatingTimer timer_, retire_timer_;
   base::TimeTicks entered_at_;

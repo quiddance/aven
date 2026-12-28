@@ -136,6 +136,15 @@ inline ListViewItem AppendSettingsSection(const ListView& list,
   return row;
 }
 
+inline ListViewItem AppendSettingsSections(const ListView& sections) {
+  using Section = SettingsSection;
+  const auto general = AppendSettingsSection(sections, Section::kGeneral);
+  for (int32_t value = static_cast<int32_t>(Section::kPrivacy);
+       value <= static_cast<int32_t>(Section::kAdvanced); ++value)
+    AppendSettingsSection(sections, static_cast<Section>(value));
+  return general;
+}
+
 // Missing controls are readable cards, never editable preferences with no
 // effect.
 inline StackPanel SettingsPlaceholders(

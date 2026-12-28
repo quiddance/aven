@@ -1,0 +1,4 @@
+module AvenMediaScan {
+    header "media_scan.h"
+    export *
+}

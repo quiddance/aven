@@ -6,7 +6,7 @@ On macOS, open **Aven → Import from Another Browser…** or **Settings → Adv
 
 For file-based import, choose **Advanced → Import from Files…** in this chooser or onboarding. Choose **Bookmarks**, **History**, **Passwords**, or **Cookies** and select a local export. Bookmarks go into a Space. History, passwords, and cookies go into a profile, so Spaces that use that profile share the imported data. Each category has its own confirmation and result.
 
-Bookmarks accept Netscape HTML, Markdown link exports, and Safari bookmark ZIPs. Only HTTP and HTTPS links without embedded credentials become pins. The importer skips duplicate destinations among the Space's existing pins and within the file. It reuses ordinary folders with matching names under the same parent and keeps nested paths intact. Imported pins stay unloaded until selected. Markdown headings become folder paths in the chosen Space.
+Bookmarks accept Netscape HTML, Markdown link exports, and Safari bookmark ZIPs. Only HTTP and HTTPS links without embedded credentials become pins. The importer skips a repeated address only in the same folder or when both copies are loose pins. It reuses ordinary folders with matching names under the same parent and keeps nested paths intact. Imported pins stay unloaded until selected. Markdown headings become folder paths in the chosen Space.
 
 ## Windows bookmarks
 
@@ -22,6 +22,12 @@ Spaces** before you choose **Import**. You can go **Back** to change selections.
   **Opera profile folder** for Opera’s additional roots. Speed Dial, Pinboards
   and Trash are excluded. Choose **Installed browsers → Find browsers** for
   automatic discovery of Edge, Chrome, Brave, Vivaldi, Opera and Zen.
+  Chrome can keep local and account bookmarks in separate files. Aven reads
+  both files from the selected profile, even if only one exists. It keeps
+  the local version when both files list the same address in the same folder. If one file fails, review the
+  readable bookmarks and use **Bookmark file** with a Chrome HTML export
+  for the rest. Choosing a single file reads only that file.
+
 - **Zen profile folder** accepts a browser root, Profiles or a single profile.
   Aven tries the clean backup only if the saved session is missing or
   unreadable. If the selection is too large, retry the profile on its own.
@@ -30,6 +36,13 @@ Spaces** before you choose **Import**. You can go **Back** to change selections.
   export** reads just the chosen JSON or JSONLZ4 file.
 - **Arc sidebar export** accepts sidebar JSON and keeps shared profile links.
   **Dia Markdown export** starts with a separate profile per exported Space.
+  Export tabs, profiles and groups as Markdown in Dia and select that file.
+  Aven cannot read Spaces directly from a Dia folder. Expect host names
+  for titles, collapsed groups and separate copies of repeated tabs.
+  Archived links, original icons and pin flags are unavailable.
+  Aven skips groups called **Pull Requests** or **GitHub Pull Requests**
+  and everything inside them. To keep a manually named group, rename its
+  heading in a copy of the export and choose that copy before importing.
   To share a new profile, choose the export, then **Choose Dia folder**.
   Pick Dia’s data folder, User Data or a single Default or Profile N folder.
   Under **Profiles for your Spaces**, select the same source for the Spaces
@@ -43,6 +56,19 @@ Spaces** before you choose **Import**. You can go **Back** to change selections.
   symbols and tabs where supplied by the format. Passwords, cookies and
   extensions are excluded.
 
+Windows skips saved passwords and cookies. You may need to sign in again.
+Existing passwords stay unchanged.
+
+For new Chromium and Opera profiles in Advanced, optionally check **Review
+extension links for new profiles**. This reads the extension list from the
+preferences of each selected profile included with bookmarks or history.
+Expand **Extension links** in review. Check individual items or use
+**Select all**. After import, open each new Web Store tab in its destination
+profile to check the publisher and permissions. You can decline and return
+to the listing later. Importing links does not install or enable extensions,
+transfer settings or restore accounts. Setup and bookmark-only destinations
+skip extension links.
+
 Close the source browser first. For profile folders, Aven can read matching
 site icons and Zen bookmarks. Choose **Include browsing history for new
 profiles** to include available visits. Zen history and bookmarks belong to
@@ -50,6 +76,13 @@ the default profile. Existing-Space imports add bookmarks only. Check the
 summary before saving. History runs after the new Spaces are saved. If
 history verification fails, inspect the new profile before repeating the
 import. A repeat import creates more profiles with numbered names.
+
+If a file is unavailable, read the warning above the counts and expand
+any additional warnings. You can still import other readable data.
+For example, an oversized bookmark file can leave history available.
+After saving, expand **Results by profile** to compare eligible items with
+confirmed saves. Duplicate visits, unsupported bookmarks and skipped
+items appear separately. Windows leaves sign-ins in the source browser.
 
 The Windows reader accepts closed, local SQLite databases up to 512 MiB
 each with no pending transaction. History review checks up to 100,000
@@ -67,9 +100,12 @@ and retry it separately. New profiles are independent. When importing a
 single standard Chromium profile, you can also choose to add its bookmarks
 to an existing Space.
 
-Aven adds HTTP and HTTPS links as pins. It skips unsafe links and existing
-pinned destinations. Matching folders under the same parent are reused.
-Nested folders remain separate levels. New folders start collapsed.
+Aven adds HTTP and HTTPS links as pins. It counts unsupported links and
+duplicates separately. The same address can appear in several folders.
+Each folder keeps its first copy, including any pin already there. Matching
+folders under the same parent are reused. Nested folders remain separate
+levels. New folders start collapsed. Empty Chromium trees show zero pins.
+Aven creates no new Space for an empty tree alone.
 The source remains unchanged. Import does not open the links or switch
 the current Space. Only regular, unprotected Spaces are offered.
 

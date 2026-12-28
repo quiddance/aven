@@ -175,6 +175,12 @@ final class DesktopIntegrationReads {
         var result = DesktopIntegrations.options(tab)
         result["title"] = source.service.name
         result["count"] = count
+        result["heading"] = source.previewHeading
+        result["checked"] = state.checked?.timeIntervalSince1970
+        result["stale"] = state.stale
+        if case .preview(let activeID, _) = pending?.read, activeID == id {
+            result["refreshing"] = true
+        }
         result["music"] = source.service.music
         let loading = source.service.music ? "Open the player to see what’s playing." : "Checking for updates…"
         result["message"] = state.message ?? state.mediaTitle ?? (state.checked == nil ? loading : "")

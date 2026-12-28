@@ -209,3 +209,85 @@ int main(){
 }
 """
         links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("REGISTER", register))
+
+    def test_popup_returns_focus_only_to_the_current_invoker(self):
+        source = (ROOT / "WinUI/ExtensionToolbar.h").read_text()
+        follow = source[source.index("void FollowPopup()") : source.index("void InvokeExtension(")]
+        fixture = r"""
+#include <cassert>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <string>
+using LONG=long;
+struct ExtensionAnchor {struct {LONG x,y;} center; bool restore_focus;};
+enum class Visibility {Visible};
+enum class FocusState {Keyboard};
+enum class PageTool {kExtensionAnchor};
+int foreground=1,focused=0;
+int GetForegroundWindow(){return foreground;}
+struct Button {
+  int id;
+  Button(int id):id(id){}
+  Button(std::nullptr_t):id(0){}
+  explicit operator bool()const{return id!=0;}
+  bool IsLoaded(){return true;}
+  bool IsEnabled(){return true;}
+  auto Visibility(){return ::Visibility::Visible;}
+  double ActualWidth(){return 30;}
+  double ActualHeight(){return 20;}
+  Button TransformToVisual(std::nullptr_t){return *this;}
+  struct Point {float X,Y;};
+  Point TransformPoint(Point p){p.X+=id*100;return p;}
+  void Focus(FocusState){focused=id;}
+};
+struct Toolbar {
+  Button launcher_{1},anchor_{2},extension_pins_[1]={{3}};
+  std::wstring popup_key_,pin_keys_[1]={L"key"};
+  bool popup_from_pin_=false,popup_from_page_actions_=false;
+  size_t extension_capacity_=1;
+  std::shared_ptr<int> tool_life_=std::make_shared<int>(1);
+  int extension_owner_=5, owner_=1;
+  bool open_=false, menu_owner_=false, permission_token_=false, password_token_=false;
+  std::function<bool()> can_use_extensions=[] {return true;};
+  struct Binding {
+    int owner=1,generation=5;
+    std::function<bool(int,int,PageTool,const wchar_t*,bool,void*,void*)> perform;
+  } toolbar_tools_;
+  struct {void Start(){}} popup_timer_;
+  void RevealLauncher(){}
+  void ForgetPopup(){popup_key_.clear();}
+  FOLLOW
+};
+int main(){
+  Toolbar t;
+  bool open=true,restore=false;
+  long x=0;
+  t.toolbar_tools_.perform=[&](int,int,PageTool,const wchar_t*,bool extended,void* sink,void*){
+    assert(extended);
+    if(!sink)return false;
+    auto* anchor=static_cast<ExtensionAnchor*>(sink);
+    x=anchor->center.x;
+    anchor->restore_focus=restore;
+    return open;
+  };
+  t.TrackPopup(L"key",true,false);
+  assert(x==315 && !focused && !t.popup_key_.empty());
+  open=false;restore=true;t.FollowPopup();
+  assert(focused==3 && t.popup_key_.empty());
+  focused=0;
+  t.TrackPopup(L"key",false,true);assert(focused==2 && x==215);
+  t.TrackPopup(L"key",false,false);assert(focused==1 && x==115);
+  focused=0;restore=false;
+  t.TrackPopup(L"key",false,false);assert(!focused);
+  restore=true;foreground=2;
+  t.TrackPopup(L"key",false,false);assert(!focused);
+  foreground=1;t.permission_token_=true;
+  t.TrackPopup(L"key",false,false);assert(!focused);
+  t.permission_token_=false;t.extension_capacity_=0;
+  t.TrackPopup(L"key",true,false);assert(!focused);
+  t.can_use_extensions=[&]{++t.extension_owner_;return true;};
+  t.TrackPopup(L"key",false,false);assert(!focused);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("FOLLOW", follow))

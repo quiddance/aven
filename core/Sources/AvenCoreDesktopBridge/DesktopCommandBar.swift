@@ -2,7 +2,7 @@ import AvenCore
 import Foundation
 
 private enum ResultKind: Int32 {
-    case provider, navigation, openTab, closedTab, history, suggestion, action, browse
+    case provider, navigation, openTab, closedTab, history, suggestion, action, browse, frequent
 }
 
 private enum Submission: Int32 {
@@ -48,6 +48,7 @@ public typealias CommandBarDecorationVisitor =
 
 private final class DesktopCommandBar {
     private static let historyLimit = 20
+    private static let countedHistoryLimit = 512 + 64
     private static let nativeSearchRowID = "native-search"
 
     private weak var workspace: DesktopWorkspace?
@@ -64,6 +65,17 @@ private final class DesktopCommandBar {
     private let initialSplit: AvenSplit?
     private var workflow = CommandBarSession()
     private var shownResults: [CommandCatalogRow] = []
+    // The horizontal strip follows all list indices in the snapshot ABI.
+    // It never participates in arrow selection, implicit Return or provider Tab.
+    private var shownFrequent: [HistoryMatch] = []
+    private var listCount: Int { shownResults.count + (shownNewDocument ? 1 : 0) }
+
+    private func frequent(at index: Int) -> HistoryMatch? {
+        guard index >= listCount, shownFrequent.indices.contains(index - listCount) else { return nil }
+        return shownFrequent[index - listCount]
+    }
+
+    private var shownLookup: CommandBarSession.Lookup?
     private var catalog: DesktopCommandCatalog?
     private var actionsAllowed: Bool { catalog != nil && !addingSplit && workflow.provider == nil }
     var commandsOnly: Bool {
@@ -147,7 +159,12 @@ private final class DesktopCommandBar {
         if editCurrent, let tab { workflow.query = tab.url.absoluteString }
     }
 
-    var providerName: String? { revisions == nil ? nil : workflow.provider?.name }
+    var providerName: String? {
+        guard let provider = workflow.provider, revisions != nil,
+            current()?.preferences.searchProviders.contains(provider) == true
+        else { return nil }
+        return provider.name
+    }
     private var revisions: DesktopWorkspace.Revisions? {
         isPrivate ? privateWindow?.commandRevisions : workspace?.commandRevisions(in: child)
     }
@@ -160,10 +177,12 @@ private final class DesktopCommandBar {
     func setQuery(_ query: String) {
         guard !visiting, query != workflow.query else { return }
         workflow.query = query
+        shownLookup = nil
         workflow.queryChanged()
         invalidateNativeSearch()
         clearSuggestions()
         pendingHistory = nil
+        shownFrequent = []
         historyContextRevision = nil
         shownRevision = nil
     }
@@ -183,6 +202,7 @@ private final class DesktopCommandBar {
         invalidateNativeSearch()
         clearSuggestions()
         pendingHistory = nil
+        shownFrequent = []
         historyContextRevision = nil
         _ = workflow.beginHistory(for: lookup)
     }
@@ -190,6 +210,7 @@ private final class DesktopCommandBar {
     func beginHistory() -> (token: UUID, profile: UUID, query: String)? {
         let query = workflow.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !commandsOnly, !isPrivate, !visiting, let revisions, current() != nil, workflow.provider == nil,
+            workspace?.profileIsAccessible(profileID) == true,
             query.utf16.count <= 2048,
             let request = workflow.beginHistory(for: lookup)
         else { return nil }
@@ -201,14 +222,17 @@ private final class DesktopCommandBar {
     }
 
     func finishHistory(
-        token: UUID, profile: UUID, count: Int, read: (Int) -> HistoryMatch?
+        token: UUID, profile: UUID, count: Int, counted: Bool, read: (Int) -> HistoryMatch?
     ) -> Bool {
         guard !isPrivate, !visiting, let revisions, current() != nil, profile == profileID,
+            workspace?.profileIsAccessible(profileID) == true,
             historyContextRevision == revisions.context,
-            let pendingHistory, token == pendingHistory.token, (-1...Self.historyLimit).contains(count)
+            let pendingHistory, token == pendingHistory.token,
+            (-1...(counted ? Self.countedHistoryLimit : Self.historyLimit)).contains(count)
         else { return false }
         self.pendingHistory = nil
-        let matches = count < 0 ? nil : (0..<count).compactMap(read)
+        var matches = count < 0 ? nil : (0..<count).compactMap(read)
+        if counted, let rows = matches { matches = HistoryMatch.ranked(rows) }
         workflow.finishHistory(
             matches, request: pendingHistory.request, current: lookup)
         shownRevision = nil
@@ -225,6 +249,8 @@ private final class DesktopCommandBar {
         guard !visiting else { return nil }
         guard !commandsOnly, nativeSearchEnabled, nativeSuggestionsEnabled, !isPrivate, let context = current(),
             let revisions, nativeContextRevision == revisions.context,
+            let nativeSearch, nativeSearch.state == 1, nativeSearch.revision == revisions.rows,
+            nativeSearch.query == workflow.query,
             lookup.canRequestSuggestions(isPrivate: isPrivate),
             case .search = desktopNavigation(workflow.query, searchEngine: context.preferences.searchEngine)
         else { return nil }
@@ -282,7 +308,8 @@ private final class DesktopCommandBar {
             }
             if allowed, nativeEpoch == epoch {
                 for case .suggestion(let text) in results(
-                    workspace: context.workspace, space: context.space, preferences: context.preferences)
+                    workspace: context.workspace, space: context.space, preferences: context.preferences,
+                    includeFrequent: false)
                 {
                     expected.insert(text)
                 }
@@ -334,8 +361,25 @@ private final class DesktopCommandBar {
     func moveSelection(_ offset: Int) {
         guard !visiting, let revisions, shownRevision == revisions.rows else { return }
         let count = shownResults.count + (shownNewDocument ? 1 : 0)
+        // Deleting an offered suffix can restore the exact lookup draft.
+        // Reset explicit selection without restarting its pending requests.
+        if offset == Int(Int32.min) {
+            workflow.resetSelection()
+            return
+        }
         let distance = max(-count, min(offset, count))
         workflow.moveSelection(by: distance, rowCount: count)
+        if distance != 0 { workflow.previewSelection(in: shownResults) }
+    }
+
+    func completion(_ preview: UnsafeMutablePointer<Int32>) -> String? {
+        guard !visiting, let revisions, shownRevision == revisions.rows, current() != nil,
+            shownLookup == lookup,
+            case .fill(let text) = workflow.completion(in: shownResults, tab: false, input: nil),
+            !text.isEmpty, !text.utf8.contains(0)
+        else { return nil }
+        preview.pointee = workflow.previewText(in: shownResults) == nil ? 0 : 1
+        return text
     }
 
     private func current() -> (workspace: Workspace, space: AvenSpace, preferences: ProfilePreferences)? {
@@ -360,10 +404,16 @@ private final class DesktopCommandBar {
     }
 
     private func results(
-        workspace: Workspace, space: AvenSpace, preferences: ProfilePreferences
+        workspace: Workspace, space: AvenSpace, preferences: ProfilePreferences, includeFrequent: Bool
     ) -> [CommandBarResult] {
         let visible = addingSplit ? space.visibleTabIDs : []
-        let excluded = space.tabs.filter { visible.contains($0.id) }.map(\.url)
+        var excluded = space.tabs.filter { visible.contains($0.id) }.map(\.url)
+        if includeFrequent, !isPrivate, !commandsOnly, workflow.query.isEmpty,
+            self.workspace?.profileIsAccessible(profileID) == true
+        {
+            shownFrequent = workflow.mostVisited(for: lookup, excluding: excluded)
+            excluded += shownFrequent.map(\.url)
+        }
         let input = desktopNavigation(workflow.query, searchEngine: preferences.searchEngine)
         let excludedTabs =
             addingSplit
@@ -380,7 +430,9 @@ private final class DesktopCommandBar {
             excluding: excluded,
             suggestions: (nativeSearchEnabled ? nativeSuggestionsEnabled : preferences.suggestions)
                 && suggestions?.revision == revisions?.rows
-                ? suggestions?.request : nil, history: isPrivate ? nil : lookup, ordering: .adaptive(input))
+                ? suggestions?.request : nil,
+            history: isPrivate || (includeFrequent && workflow.query.isEmpty) ? nil : lookup,
+            ordering: .adaptive(input))
     }
 
     // Editing an Essential keeps its search context, but the navigation itself
@@ -430,12 +482,18 @@ private final class DesktopCommandBar {
         }
     }
 
-    func visit(_ visitor: CommandBarVisitor, context: UnsafeMutableRawPointer?) {
+    func visit(_ visitor: CommandBarVisitor, context: UnsafeMutableRawPointer?, includeFrequent: Bool = false) {
         guard !visiting else { return }
+        let previousLookup = shownLookup
+        let previous = shownResults
+        let selectedDocument = shownNewDocument && workflow.selectedIndex == shownResults.count
         shownRevision = nil
+        shownLookup = nil
         shownResults = []
+        shownFrequent = []
         shownNewDocument = false
         guard let revisions, let contextValues = current() else { return }
+        if workflow.retireMissingProvider(in: contextValues.preferences.searchProviders) { clearHistory() }
         if let historyContextRevision, historyContextRevision != revisions.context { clearHistory() }
         var actions: [CommandAction] = []
         if actionsAllowed, var available = catalog {
@@ -449,9 +507,20 @@ private final class DesktopCommandBar {
         shownResults = CommandCatalogRow.rows(
             query: workflow.query, enabled: actionsAllowed, actions: actions,
             destinations: results(
-                workspace: contextValues.workspace, space: contextValues.space, preferences: contextValues.preferences))
+                workspace: contextValues.workspace, space: contextValues.space, preferences: contextValues.preferences,
+                includeFrequent: includeFrequent))
         shownRevision = revisions.rows
         shownNewDocument = offersNewDocument(in: contextValues)
+        shownLookup = lookup
+        if previousLookup == shownLookup {
+            if workflow.hasPreview {
+                workflow.reconcileSelection(in: shownResults)
+            } else if selectedDocument && shownNewDocument {
+                workflow.selectedIndex = shownResults.count
+            } else {
+                workflow.retainSelection(from: previous, in: shownResults)
+            }
+        }
         workflow.clampSelection(rowCount: shownResults.count + (shownNewDocument ? 1 : 0))
         visiting = true
         defer { visiting = false }
@@ -481,6 +550,13 @@ private final class DesktopCommandBar {
                 title: BrowserCommand.newDocument.title, action: "New Document"
             )
             .visit(visitor, context: context, selected: workflow.selectedIndex == shownResults.count)
+        }
+        for (index, match) in shownFrequent.enumerated() {
+            CommandRow(
+                kind: .frequent, id: String(index + 1), title: match.displayTitle,
+                detail: CommandBarResult.displayAddress(match.url), action: "Frequent site",
+                enabled: canOpen(match.url, workspace: contextValues.workspace)
+            ).visit(visitor, context: context, selected: false)
         }
     }
 
@@ -521,14 +597,18 @@ private final class DesktopCommandBar {
         index: Int, context: UnsafeMutableRawPointer?, visitor: CommandBarDecorationVisitor
     ) -> Bool {
         guard !visiting, let revisions, shownRevision == revisions.rows, let values = current(),
-            index >= -1, index < shownResults.count
+            index >= -1, index < listCount + shownFrequent.count
         else { return false }
         let item: CommandBarResult
         if index == -1 {
             guard let provider = workflow.provider else { return false }
             item = .provider(provider)
+        } else if let match = frequent(at: index) {
+            item = .history(match)
         } else {
-            guard case .destination(let destination) = shownResults[index] else { return false }
+            guard shownResults.indices.contains(index),
+                case .destination(let destination) = shownResults[index]
+            else { return false }
             item = destination
         }
         var id = ""
@@ -689,6 +769,7 @@ private final class DesktopCommandBar {
     ) -> (Submission, String?) {
         guard !visiting, let revisions, shownRevision == revisions.rows, let context = current()
         else { return (.none, nil) }
+        let explicit = index != nil
         let index = index ?? workflow.selectedIndex
         if index == shownResults.count, shownNewDocument {
             guard !providerOnly, !asSplit, !preview, offersNewDocument(in: context) else { return (.none, nil) }
@@ -702,8 +783,16 @@ private final class DesktopCommandBar {
             }
             return (.newDocument, BrowserCommand.newDocument.rawValue)
         }
-        guard shownResults.indices.contains(index) else { return (.none, nil) }
-        let selected = shownResults[index]
+        let selected: CommandCatalogRow
+        if let match = frequent(at: index) {
+            guard explicit, !providerOnly, !isPrivate, workflow.query.isEmpty, workflow.provider == nil,
+                workspace?.profileIsAccessible(profileID) == true
+            else { return (.none, nil) }
+            selected = .destination(.history(match))
+        } else {
+            guard shownResults.indices.contains(index) else { return (.none, nil) }
+            selected = shownResults[index]
+        }
         let item: CommandBarResult
         if providerOnly {
             let input = desktopNavigation(workflow.query, searchEngine: context.preferences.searchEngine)
@@ -874,16 +963,41 @@ public func finishCommandBarHistory(
     _ urls: UnsafePointer<UnsafePointer<CChar>?>?, _ titles: UnsafePointer<UnsafePointer<CChar>?>?,
     _ visited: UnsafePointer<Double>?, _ count: Int32
 ) -> Int32 {
+    finishCommandHistory(session, token, profile, urls, titles, visited, nil, count, counted: false)
+}
+
+@c(aven_core_command_finish_counted_history)
+public func finishCountedCommandBarHistory(
+    _ session: UnsafeMutableRawPointer?, _ token: UnsafePointer<CChar>?, _ profile: UnsafePointer<CChar>?,
+    _ urls: UnsafePointer<UnsafePointer<CChar>?>?, _ titles: UnsafePointer<UnsafePointer<CChar>?>?,
+    _ visited: UnsafePointer<Double>?, _ counts: UnsafePointer<Int32>?, _ count: Int32
+) -> Int32 {
+    finishCommandHistory(session, token, profile, urls, titles, visited, counts, count, counted: true)
+}
+
+private func finishCommandHistory(
+    _ session: UnsafeMutableRawPointer?, _ token: UnsafePointer<CChar>?, _ profile: UnsafePointer<CChar>?,
+    _ urls: UnsafePointer<UnsafePointer<CChar>?>?, _ titles: UnsafePointer<UnsafePointer<CChar>?>?,
+    _ visited: UnsafePointer<Double>?, _ counts: UnsafePointer<Int32>?, _ count: Int32, counted: Bool
+) -> Int32 {
     guard let session, let token, let profile,
         let tokenID = String(validatingCString: token).flatMap(UUID.init(uuidString:)),
         let profileID = String(validatingCString: profile).flatMap(UUID.init(uuidString:)),
-        count <= 0 || (urls != nil && visited != nil)
+        count <= 0 || (urls != nil && visited != nil && (!counted || counts != nil))
     else { return 0 }
     let bar = Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue()
-    return bar.finishHistory(token: tokenID, profile: profileID, count: Int(count)) { index in
+    return bar.finishHistory(token: tokenID, profile: profileID, count: Int(count), counted: counted) { index in
+        var title = titles?[index].flatMap(String.init(validatingCString:)) ?? ""
+        // Chromium can use the full URL as a page's title.
+        if let url = URL(string: title), let scheme = url.scheme,
+            ["http", "https", "file"].contains(scheme.lowercased())
+        {
+            title = CommandBarResult.displayAddress(url)
+        }
         guard let address = urls?[index].flatMap(String.init(validatingCString:)), let time = visited?[index],
             let match = HistoryMatch(snapshot: [
-                "url": address, "title": titles?[index].flatMap(String.init(validatingCString:)) ?? "", "visited": time,
+                "url": address, "title": title, "visited": time,
+                "visits": Int(counts?[index] ?? 1),
             ]), isDesktopPage(match.url)
         else { return nil }
         return match
@@ -986,6 +1100,18 @@ public func commandBarProviderName(_ session: UnsafeMutableRawPointer?) -> Unsaf
     return name.map(copyString)
 }
 
+@c(aven_core_command_completion)
+public func commandBarCompletion(
+    _ session: UnsafeMutableRawPointer?, _ preview: UnsafeMutablePointer<Int32>?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let preview else { return nil }
+    preview.pointee = 0
+    guard let session,
+        let text = Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().completion(preview)
+    else { return nil }
+    return copyString(text)
+}
+
 @c(aven_core_command_move_selection)
 public func moveCommandBarSelection(_ session: UnsafeMutableRawPointer?, _ offset: Int32) {
     guard let session else { return }
@@ -998,6 +1124,15 @@ public func visitCommandBar(
 ) {
     guard let session, let visitor else { return }
     Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().visit(visitor, context: context)
+}
+
+@c(aven_core_command_visit_frequent)
+public func visitCommandBarWithFrequent(
+    _ session: UnsafeMutableRawPointer?, _ context: UnsafeMutableRawPointer?, _ visitor: CommandBarVisitor?
+) {
+    guard let session, let visitor else { return }
+    Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().visit(
+        visitor, context: context, includeFrequent: true)
 }
 
 @c(aven_core_command_visit_decoration1)

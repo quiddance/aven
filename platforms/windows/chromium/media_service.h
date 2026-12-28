@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "download_file.h"
+#include "media_scan.h"
 
 #if defined(UNSAFE_BUFFERS_BUILD)
 #include "base/compiler_specific.h"
@@ -146,17 +147,22 @@ inline MediaScanResult ScanMediaFolders(
     const std::vector<std::pair<std::filesystem::path, std::wstring>>& roots,
     const std::atomic_bool& canceled) {
   MediaScanResult result;
-  size_t visited = 0;
+  const auto report = [&](const std::wstring& message) {
+    if (!result.notice.empty())
+      result.notice += L" ";
+    result.notice += message;
+  };
+  AvenMediaScanBudget budget{};
   std::set<std::wstring> paths;
-  bool limited = false;
   for (const auto& [root, source] : roots) {
-    if (canceled)
+    if (canceled || budget.entries_limited)
       break;
     bool unavailable = root.empty();
+    bool readable = false;
     std::vector<std::filesystem::path> pending;
     if (!root.empty())
       pending.push_back(root);
-    while (!pending.empty() && !limited && !canceled) {
+    while (!pending.empty() && !budget.entries_limited && !canceled) {
       const auto directory = std::move(pending.back());
       pending.pop_back();
       // Ancestors stay locked while enumerating, preventing junction races.
@@ -173,16 +179,15 @@ inline MediaScanResult ScanMediaFolders(
           unavailable = true;
         continue;
       }
+      readable = true;
       do {
         if (canceled)
           break;
         const std::wstring_view name(data.cFileName);
         if (name == L"." || name == L"..")
           continue;
-        if (++visited > 50000) {
-          limited = true;
+        if (!AvenMediaScanVisit(&budget))
           break;
-        }
         if (data.dwFileAttributes &
             (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
              FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE))
@@ -201,8 +206,11 @@ inline MediaScanResult ScanMediaFolders(
         if (kind == L"file")
           continue;
         auto file = InspectDownloadPath(path, false);
-        if (file.state != DownloadFileState::kPresent)
+        if (file.state != DownloadFileState::kPresent) {
+          if (file.state == DownloadFileState::kUnverified)
+            unavailable = true;
           continue;
+        }
         auto key = file.canonical_path.native();
         std::transform(key.begin(), key.end(), key.begin(),
                        [](wchar_t ch) { return towlower(ch); });
@@ -210,8 +218,11 @@ inline MediaScanResult ScanMediaFolders(
           continue;
         FILE_BASIC_INFO basic{};
         if (!GetFileInformationByHandleEx(file.handles.back().get(),
-                                          FileBasicInfo, &basic, sizeof(basic)))
+                                          FileBasicInfo, &basic,
+                                          sizeof(basic))) {
+          unavailable = true;
           continue;
+        }
         MediaRecord item;
         item.title = path.filename();
         item.source = source;
@@ -222,26 +233,26 @@ inline MediaScanResult ScanMediaFolders(
             basic.LastWriteTime.QuadPart / 10000000.0 - 11644473600.0;
         result.files.push_back(std::move(item));
       } while (FindNextFileW(search, &data));
-      if (GetLastError() != ERROR_NO_MORE_FILES && !limited && !canceled)
+      if (GetLastError() != ERROR_NO_MORE_FILES && !budget.entries_limited &&
+          !canceled)
         unavailable = true;
       FindClose(search);
     }
     if (unavailable) {
-      if (!result.notice.empty())
-        result.notice += L" ";
-      result.notice += L"Couldn’t read " + source + L".";
+      report((readable ? L"Couldn’t read some items in " : L"Couldn’t read ") +
+             source + L".");
     }
   }
+  if (canceled)
+    return {};
+  if (budget.entries_limited)
+    report(L"Folder scan stopped after 50,000 entries.");
   std::ranges::sort(result.files, [](const auto& a, const auto& b) {
     return a.created == b.created ? a.path < b.path : a.created > b.created;
   });
-  if (result.files.size() > 2000) {
-    result.files.resize(2000);
-    limited = true;
-  }
-  if (limited)
-    result.notice =
-        L"Showing up to 2,000 recent files from a scan of 50,000 entries.";
+  result.files.resize(AvenMediaScanRetain(&budget, result.files.size()));
+  if (budget.files_limited)
+    report(L"Showing the 2,000 most recent files found in these folders.");
   return result;
 }
 

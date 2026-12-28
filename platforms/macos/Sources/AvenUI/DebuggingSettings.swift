@@ -13,6 +13,10 @@ struct DebuggingSettings: View {
     }
 
     var body: some View {
+        let state = presentation
+        // The engine watches loaded profiles only while opted in. With Advanced
+        // focused, also notice restrictions being applied or lifted while off.
+        let availabilityWhileOff = store.settingsWindowVisible && !state.enabled ? state.allowed : nil
         SettingsGroup("Developer tools") {
             SettingsToggle(
                 "Allow remote debugging connections",
@@ -25,14 +29,14 @@ struct DebuggingSettings: View {
                         store.engine?.remoteDebuggingEnabled = enabled
                         store.objectWillChange.send()
                     })
-            ).disabled(!presentation.allowed)
+            ).disabled(!state.allowed)
             Text(
-                presentation.allowed
+                state.allowed
                     ? "When enabled, debugging lasts for this Aven session. Each connection requires your approval. Debugging tools can read and control tabs, including signed-in pages."
                     : "Remote debugging is unavailable or controlled by browser policy or launch options."
             )
             .font(.callout).foregroundStyle(.secondary)
-            switch presentation.status {
+            switch state.status {
             case .off:
                 EmptyView()
             case .endpoint(let endpoint):
@@ -50,9 +54,19 @@ struct DebuggingSettings: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
-        .task(id: presentation.enabled) {
+        .task(id: availabilityWhileOff) {
+            guard let availabilityWhileOff, let engine = store.engine else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                if engine.remoteDebuggingAllowed != availabilityWhileOff {
+                    store.debuggingDidChange()
+                    return
+                }
+            }
+        }
+        .task(id: state.enabled) {
             startupTimedOut = false
-            guard presentation.enabled else { return }
+            guard state.enabled else { return }
             do { try await Task.sleep(for: RemoteDebuggingPresentation.timeout) } catch { return }
             startupTimedOut = true
         }

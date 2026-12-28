@@ -155,7 +155,8 @@ enum class CommandRowType {
 #if BUILDFLAG(IS_WIN)
   kSuggestion,
   kAction,
-  kBrowse
+  kBrowse,
+  kFrequent
 #endif
 };
 
@@ -178,6 +179,8 @@ struct CommandRow {
 #if BUILDFLAG(IS_WIN)
   std::string id;
   std::optional<CommandDecoration> decoration;
+  std::wstring completion;
+  bool preview = false;
 #endif
 };
 
@@ -369,8 +372,9 @@ class Desktop : public content::WebContentsDelegate {
   void ClearCommandProvider();
   std::u16string CommandProvider() const;
   bool CommandHistoryUnavailable() const;
-  std::vector<CommandRow> CommandRows() const;
+  std::vector<CommandRow> CommandRows(bool frequent = false) const;
 #if BUILDFLAG(IS_WIN)
+  void ResetEmptySearch(bool pause, bool clear_provider);
   bool SupportsCommandDecorations() const;
   void ConfigureCommandCatalog(int32_t capabilities);
   std::pair<int32_t, std::string> SubmitCatalogCommand(
@@ -669,6 +673,12 @@ class Desktop : public content::WebContentsDelegate {
   };
   std::optional<bool> GetAutomaticAppUpdates() const;
   bool SetAutomaticAppUpdates(bool);
+  struct ReleaseBlock {
+    int32_t kind;
+    std::string text, url;
+  };
+  std::vector<ReleaseBlock> InstalledRelease(const std::string& receipt,
+                                             const std::string& version) const;
   bool SupportsBrowserUpdateEvents() const;
   std::optional<BrowserUpdateEvent> ParseBrowserUpdateEvent(
       const std::string&,
@@ -1280,6 +1290,9 @@ class Desktop : public content::WebContentsDelegate {
       base::OnceCallback<void(CommandSubmission)> done);
   std::optional<RegularSplitIntent> PrepareSplitResize();
  protected:
+  bool HasLiveTabInAnyWindow(std::string_view id,
+                             bool include_pending = false) const;
+  bool IsLiveSidebarPage(content::WebContents* page) const;
 #if BUILDFLAG(IS_WIN)
   bool SupportsRecentTabs() const;
   bool CanBeginRecentTabs(content::WebContents* source) const;
@@ -1555,6 +1568,8 @@ class Desktop : public content::WebContentsDelegate {
   std::unique_ptr<PinnedPrivateSession> OpenPinnedPrivateSession();
 #endif
   virtual void Update() = 0;
+  // Complete a pending native attachment without showing a covered window.
+  virtual void LayoutSelectedPage(content::WebContents* page) = 0;
   virtual void OpenCommandBar(bool new_tab) = 0;
   virtual void CloseWindow() = 0;
   virtual void RequestWindowClose();
@@ -1932,8 +1947,6 @@ class Desktop : public content::WebContentsDelegate {
   bool IsCurrentSelectedClose(content::WebContents* page) const;
   const TabState* LiveTabState(content::WebContents* page,
                                bool include_pending) const;
-  bool HasLiveTabInAnyWindow(std::string_view id,
-                             bool include_pending = false) const;
 #if BUILDFLAG(IS_WIN)
   std::optional<SidebarFolderPage> CaptureSidebarFolderPage(
       const SidebarFolderSnapshot& snapshot,

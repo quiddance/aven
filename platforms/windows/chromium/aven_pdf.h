@@ -31,8 +31,8 @@ class PdfDocument final : public base::SupportsUserData::Data,
     Get(page)->changed_ = std::move(changed);
   }
 
-  explicit PdfDocument(content::WebContents* page)
-      : WebContentsObserver(page) {}
+  explicit PdfDocument(content::WebContents* page);
+  ~PdfDocument() override;
 
   bool Available() const {
     if (!changed_ || changed_.IsCancelled() || !web_contents() ||
@@ -56,10 +56,9 @@ class PdfDocument final : public base::SupportsUserData::Data,
       return;
     // Browser UI thread only. A menu opened for one stream must not act on
     // its replacement, even after a same-URL reload.
-    static uint64_t next = 0;
     if (stream_ != stream) {
       stream_ = stream;
-      display_.document = ++next;
+      display_.document = ++next_document_;
     }
     display_.page = page;
     display_.count = count;
@@ -76,11 +75,8 @@ class PdfDocument final : public base::SupportsUserData::Data,
   }
 
  private:
-  void PrimaryPageChanged(content::Page&) override { Clear(); }
-
-  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
-    Clear();
-  }
+  void PrimaryPageChanged(content::Page&) override;
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override;
 
   void Clear() {
     if (!display_.document)
@@ -90,7 +86,8 @@ class PdfDocument final : public base::SupportsUserData::Data,
     changed_.Run();
   }
 
-  inline static int key_ = 0;
+  static int key_;
+  static uint64_t next_document_;
   base::RepeatingClosure changed_;
   std::string stream_;
   PdfDisplay display_;

@@ -29,6 +29,8 @@
 #include "DeveloperCapture.h"
 #include "DeviceCaptureList.h"
 #include "SidebarPlayback.h"
+#include "UpdateReadyBadge.h"
+#include "AppRelease.h"
 #include "DownloadViews.h"
 #include "LibraryView.h"
 #include "PageActions.h"
@@ -192,26 +194,37 @@ class AvenView {
 
     empty_.Spacing(16);
     empty_.HorizontalAlignment(HorizontalAlignment::Center);
-    empty_.VerticalAlignment(VerticalAlignment::Center);
-    auto globe = Glyph(L"\uE774", 30);
-    globe.Foreground(style.secondary());
-    globe.Opacity(0.65);
-    empty_.Children().Append(globe);
-    TextBlock headline;
-    headline.Text(L"A little room to explore.");
-    headline.FontSize(17);
-    headline.FontWeight(Windows::UI::Text::FontWeight{500});
-    headline.Foreground(style.primary());
-    empty_.Children().Append(headline);
-    empty_search_ = style.MakeButton(L"Search or enter a URL (Ctrl+T)");
-    empty_search_.Content(box_value(L"Search or enter a URL (Ctrl+T)"));
-    empty_search_.Height(36);
-    empty_search_.Foreground(style.secondary());
-    empty_search_.HorizontalAlignment(HorizontalAlignment::Center);
-    empty_search_.Click([this](auto&&, auto&&) { Perform(Action::kNewTab); });
+    if ((pinned_primary_footer || pinned_regular_child_footer) &&
+        callbacks_.command_results && callbacks_.command_submit) {
+      BuildEmptySearch(style);
+    } else {
+      // The disconnected preview has no profile-aware ranked session.
+      empty_.VerticalAlignment(VerticalAlignment::Center);
+      auto globe = Glyph(L"\uE774", 30);
+      globe.Foreground(style.secondary());
+      globe.Opacity(0.65);
+      empty_.Children().Append(globe);
+      TextBlock headline;
+      headline.Text(L"A little room to explore.");
+      headline.FontSize(17);
+      headline.FontWeight(Windows::UI::Text::FontWeight{500});
+      headline.Foreground(style.primary());
+      empty_.Children().Append(headline);
+      empty_search_ = style.MakeButton(L"Search or enter a URL (Ctrl+T)");
+      empty_search_.Content(box_value(L"Search or enter a URL (Ctrl+T)"));
+      empty_search_.Height(36);
+      empty_search_.Foreground(style.secondary());
+      empty_search_.HorizontalAlignment(HorizontalAlignment::Center);
+      empty_search_.Click([this](auto&&, auto&&) { Perform(Action::kNewTab); });
+    }
     empty_.Children().Append(empty_search_);
     browsing_.Children().Append(split_board_.Root());
     browsing_.Children().Append(empty_);
+    release_.Bind(style, [this] {
+      UpdateReleaseNavigation();
+      LayoutPage();
+    });
+    browsing_.Children().Append(release_.Reader());
     pdf_host_.VerticalAlignment(VerticalAlignment::Top);
     pdf_host_.Height(kPdfHeight);
     pdf_host_.Visibility(Visibility::Collapsed);
@@ -234,7 +247,7 @@ class AvenView {
         });
     sidebar_.Padding({appearance::kSidebarDividerWidth / 2.0, 0,
                       appearance::kSidebarDividerWidth / 2.0, 0});
-    for (int index = 0; index < 5; ++index) {
+    for (int index = 0; index < 7; ++index) {
       RowDefinition row;
       row.Height(index == 1 ? GridLength{1, GridUnitType::Star}
                             : GridLength{0, GridUnitType::Auto});
@@ -333,7 +346,11 @@ class AvenView {
     sidebar_.Children().Append(captures_.Root());
     Grid::SetRow(playback_.Root(), 3);
     sidebar_.Children().Append(playback_.Root());
-    Grid::SetRow(footer_, 4);
+    Grid::SetRow(update_ready_.Root(), 4);
+    sidebar_.Children().Append(update_ready_.Root());
+    Grid::SetRow(release_.Row(), 5);
+    sidebar_.Children().Append(release_.Row());
+    Grid::SetRow(footer_, 6);
     sidebar_.Children().Append(footer_);
     downloads_.MountHover(sidebar_, footer_);
     sidebar_host_.Content(sidebar_);
@@ -561,7 +578,9 @@ class AvenView {
       if (FolderEditor())
         return;
       if (args.Key() == VirtualKey::Escape &&
-          downloads_.DismissFocusedHover()) {
+          (downloads_.DismissFocusedHover() ||
+           spaces_.DismissEssentialPreview() ||
+           update_ready_.DismissFocused())) {
         args.Handled(true);
         return;
       }
@@ -681,6 +700,7 @@ class AvenView {
                     space_picker_.SettleMotion();
                   if (!life.expired() &&
                       !sidebar_motion_settings_.AnimationsEnabled()) {
+                    update_ready_.SettleMotion();
                     background_.SettleMotion();
                     PreviewDrawer(0);
                     library_.CancelReturn();
@@ -764,6 +784,8 @@ class AvenView {
     spaces_.SetNewTabShortcut(binding);
     if (footer_new_tab_ && !pinned_create_query_)
       title_bar_.SetButtonHint(footer_new_tab_, L"New Tab", "newTab");
+    if (empty_label_)
+      return;
     title_bar_.SetButtonHint(empty_search_, L"Search or enter a URL", "newTab");
     empty_search_.Content(box_value(title));
     Name(empty_search_, title);
@@ -983,6 +1005,8 @@ class AvenView {
         return true;
       if (library_.SpacesModalPresented())
         return library_.DismissSpacesModal();
+      if (spaces_.DismissEssentialPreview())
+        return true;
       if (quick_view_.presented())
         quick_view_.Close();
       else if (command_bar_.presented())
@@ -996,7 +1020,8 @@ class AvenView {
       else if (spaces_.CancelDrag() || spaces_.DismissFolderPreview())
         return true;
       else if (!find_open_ &&
-               (page_actions_.DismissReader() || spaces_.DeselectTabs() ||
+               (page_actions_.DismissReader() ||
+                update_ready_.DismissFocused() || spaces_.DeselectTabs() ||
                 DismissSidebarReveal()))
         return true;
       else if (callbacks_.dismiss_find)
@@ -1089,6 +1114,8 @@ class AvenView {
         background_.command_surface(), root_.ActualTheme(),
         Windows::UI::ViewManagement::AccessibilitySettings().HighContrast());
     command_bar_.ApplyTheme(background_.command_surface());
+    if (empty_label_)
+      command_bar_.StyleEmptySearch(empty_search_);
     find_bar_.ApplyTheme(background_.command_surface());
     downloads_.ApplyTheme(background_.command_surface(), background_.surface());
     library_.ApplyTheme(background_.command_surface(), root_.ActualTheme());
@@ -1116,6 +1143,10 @@ class AvenView {
       OutputDebugStringW(error.message().c_str());
       return false;
     }
+  }
+
+  bool TryFrequentShortcut(uint64_t ticket, uint32_t key, bool repeat) {
+    return command_bar_.TryFrequentShortcut(ticket, key, repeat);
   }
 
   bool BindCommandPresentation(const CommandPresentationCallbacks& callbacks) {
@@ -1323,7 +1354,7 @@ class AvenView {
 
   bool CanUsePageHistory(bool opening_page_actions = false) const {
     return !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
-           has_page_ &&
+           !release_.selected() && has_page_ &&
            BrowsingSurfaceAvailable(
                /*allow_tooltips=*/true, /*allow_current_quick_view=*/false,
                /*allow_current_folder=*/opening_page_actions &&
@@ -1362,12 +1393,13 @@ class AvenView {
                                     /*allow_current_media_preview=*/true,
                                     /*allow_current_page_actions=*/true,
                                     /*allow_reader=*/false,
-                                    /*allow_current_find=*/false,
+                                    /*allow_current_find=*/true,
                                     /*allow_current_library=*/false,
                                     /*allow_current_form=*/true,
                                     /*allow_current_tab_menu=*/true,
                                     /*allow_space_editor=*/true,
-                                    /*allow_website=*/true);
+                                    /*allow_website=*/true,
+                                    /*allow_current_recent=*/true);
   }
   void ClosePageActions() { page_actions_.Close(); }
 
@@ -1956,6 +1988,44 @@ class AvenView {
     });
   }
 
+  void SetRelease(const hstring& version,
+                  const hstring& engine,
+                  std::span<const ReleaseBlockDisplay> blocks,
+                  void* context,
+                  OpenReleaseLink open,
+                  bool first_delivery) {
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    const bool select = release_idle_ && !command_bar_.presented() &&
+                        !library_.open() && !HasCompetingCommandSurface() &&
+                        !application_quit_key_;
+    title_bar_.about = [this, life, version, engine] {
+      if (!life.expired() && native_ && !application_quit_key_)
+        about_.Show(native_, version, engine);
+    };
+    if (!blocks.empty()) {
+      title_bar_.whats_new = [this, life] {
+        if (!life.expired() && !application_quit_key_)
+          release_.Select();
+      };
+      release_.Install(version, blocks, context, open, first_delivery, select);
+    }
+  }
+
+  void SetUpdateReady(void* context,
+                      const UpdateReadyDisplay& display,
+                      UpdateReadyRequest request) {
+    update_ready_.Update(
+        background_.style(), native_, context, display, request,
+        [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_)] {
+          return !life.expired() && !regular_child_ && !application_quit_key_ &&
+                 native_ && GetForegroundWindow() == native_ &&
+                 IsWindowVisible(native_) && IsWindowEnabled(native_) &&
+                 (store_.sidebar_visible() || store_.sidebar_revealed()) &&
+                 BrowsingFocusAvailable(true);
+        },
+        sidebar_toggle_);
+  }
+
   void SetPlayback(void* owner,
                    PlaybackAction send,
                    std::span<const PlaybackRow> rows) {
@@ -2078,8 +2148,13 @@ class AvenView {
   }
 
   bool CloseSidebarSelection() {
-    return !command_bar_.presented() && !library_.open() &&
-           !quick_view_.presented() && spaces_.CloseSelection();
+    if (command_bar_.presented() || library_.open() || quick_view_.presented())
+      return false;
+    if (release_.selected()) {
+      release_.Close();
+      return true;
+    }
+    return spaces_.CloseSelection();
   }
 
   void BindSpacesManager(void* context, SpacesManagerCallback action,
@@ -2884,6 +2959,15 @@ class AvenView {
                             : tabs_.SetFavicons(rows);
   }
 
+  void UpdateReleaseNavigation() {
+    const bool page = !release_.selected();
+    address_.Update(page ? page_address_ : hstring(L"What’s New"),
+                    page && page_insecure_);
+    back_.IsEnabled(page && page_back_);
+    forward_.IsEnabled(page && page_forward_);
+    reload_.IsEnabled(page && has_page_ && reload_eligible_);
+  }
+
   void SetReloadEligibility(bool enabled) { reload_eligible_ = enabled; }
 
   void Update(const TabDisplay* tabs,
@@ -2898,10 +2982,12 @@ class AvenView {
     const bool insecure = text.starts_with(kInsecure);
     if (insecure)
       text.remove_prefix(kInsecure.size());
-    address_.Update(hstring(text), insecure);
-    back_.IsEnabled(back);
-    forward_.IsEnabled(forward);
-    reload_.IsEnabled(has_page && reload_eligible_);
+    if (has_page_ && std::wstring_view(page_address_) != text)
+      release_idle_ = false;
+    page_address_ = hstring(text);
+    page_insecure_ = insecure;
+    page_back_ = back;
+    page_forward_ = forward;
     const hstring reload_label(loading ? L"Stop Loading" : L"Reload");
     Name(reload_, reload_label);
     title_bar_.SetLoading(loading);
@@ -2918,8 +3004,13 @@ class AvenView {
     }
     const bool same_source =
         has_page_ == has_page && selected == sidebar_page_id_;
+    if (has_page_ && !same_source)
+      release_idle_ = false;
     sidebar_page_id_ = selected;
     has_page_ = has_page;
+    if (!same_source)
+      release_.Browse(false);
+    UpdateReleaseNavigation();
     if (regular_child_) {
       const auto visibility =
           has_page ? Visibility::Collapsed : Visibility::Visible;
@@ -3038,6 +3129,10 @@ class AvenView {
                  : BrowsingSurfaceAvailable(
                        true,
                        /*allow_current_quick_view=*/true))) {
+          if (action == PinnedSidebarAction::kSelect) {
+            release_idle_ = false;
+            release_.Browse();
+          }
           dispatch(context, action, ticket);
         }
       };
@@ -3136,6 +3231,12 @@ class AvenView {
     if (detached_window_) {
       title_bar_.spaces.clear();
       return;
+    }
+    for (const auto& row : std::span(rows, count)) {
+      if (row.kind == SidebarRowKind::kSpace && row.selected && row.id) {
+        release_.SetSpace(row.id);
+        break;
+      }
     }
     spaces_.SetSpaceOrder(std::span(rows, count));
     space_picker_.Update(std::span<const SidebarRowDisplay>(rows, count),
@@ -3357,10 +3458,14 @@ class AvenView {
     space_editor_.Close();
     downloads_.Close();
     CancelReveal();
+    release_idle_ = false;
     store_.ShowCommandBar(!new_tab, has_page_);
     pinned_regular_child_command_ =
         regular_child_ && native_ && island_owner == native_;
-    command_bar_.Open(text, regular_child_ && !has_page_, island_owner);
+    const bool empty = std::exchange(activating_empty_, false) && new_tab &&
+                       !has_page_ && !*text &&
+                       empty_.Visibility() == Visibility::Visible;
+    command_bar_.Open(text, regular_child_ && !has_page_, island_owner, empty);
   }
 
   void FocusPinnedChildCommand(std::function<bool()> can_focus) {
@@ -3752,6 +3857,8 @@ class AvenView {
   void SetSidebarInteraction(bool shown) {
     sidebar_host_.IsHitTestVisible(shown);
     sidebar_.IsHitTestVisible(shown);
+    if (!shown)
+      update_ready_.Collapse();
     sidebar_host_.IsEnabled(shown);
     Automation::AutomationProperties::SetAccessibilityView(
         sidebar_host_, shown ? Automation::Peers::AccessibilityView::Content
@@ -3941,6 +4048,13 @@ class AvenView {
   }
 
   void Perform(Action action, size_t index = 0) {
+    release_idle_ = false;
+    // A native reader has no navigable address. Treat Location like New
+    // Tab and keep the reader selected until a tab actually opens.
+    if (action == Action::kLocation && release_.selected())
+      action = Action::kNewTab;
+    if (action == Action::kSelect)
+      release_.Browse();
     if (action == Action::kReload && index == kRegularExplicitReloadArgument &&
         (!CanUsePageHistory() ||
          (native_ &&
@@ -4006,6 +4120,13 @@ class AvenView {
     if (space != pinned_create_space_) {
       pinned_create_space_ = std::move(space);
       ClosePinnedCreateMenu();
+      if (command_bar_.empty_search() || activating_empty_) {
+        // A prepared quit may suspend dismissal until a later veto. Even
+        // switching away and back must retire the old draft.
+        empty_search_retired_ = true;
+        if (command_bar_.empty_search() && !application_quit_key_)
+          command_bar_.Dismiss(false, false);
+      }
     }
   }
 
@@ -4578,7 +4699,8 @@ class AvenView {
   }
 
   bool PageFocusAvailable(bool allow_tooltips) const {
-    return has_page_ && BrowsingFocusAvailable(allow_tooltips);
+    return !release_.selected() && has_page_ &&
+           BrowsingFocusAvailable(allow_tooltips);
   }
 
   bool BrowsingFocusAvailable(bool allow_tooltips) const {
@@ -4608,14 +4730,15 @@ class AvenView {
                                 bool allow_current_form = false,
                                 bool allow_current_tab_menu = false,
                                 bool allow_space_editor = false,
-                                bool allow_website = false) const {
+                                bool allow_website = false,
+                                bool allow_current_recent = false) const {
     const auto root = root_.XamlRoot();
     const bool command_popup =
         allow_current_command && command_bar_.covers_page();
     if (!root || (command_bar_.presented() && !command_popup) ||
         HasCompetingCommandSurface(allow_current_quick_view,
                                    allow_space_editor) ||
-        recent_tabs_.open() ||
+        (recent_tabs_.open() && !allow_current_recent) ||
         (library_.blocks_page() && !allow_current_library &&
          !(allow_current_media_preview && library_.media_open())) ||
         (!allow_current_page_actions && page_actions_.open()) ||
@@ -4626,6 +4749,7 @@ class AvenView {
          Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root)) {
       const auto child = popup.Child();
       if ((allow_website && website.OwnsPopup(child)) ||
+          (allow_current_recent && recent_tabs_.OwnsPopup(child)) ||
           toast_.OwnsPopup(child) || split_board_.OwnsPopup(child) ||
           split_resize_.OwnsPopup(child) ||
           (allow_current_find && find_open_ && find_bar_.OwnsPopup(child)) ||
@@ -4644,6 +4768,61 @@ class AvenView {
         return false;
     }
     return true;
+  }
+
+  void BuildEmptySearch(const SidebarStyle& style) {
+    empty_.VerticalAlignment(VerticalAlignment::Top);
+    empty_search_ = style.MakeButton(L"Search or enter a URL");
+    ToolTipService::SetToolTip(empty_search_, nullptr);
+    empty_search_.Padding({0, 0, 0, 0});
+    empty_search_.Height(EmptySearchLayout::kHeight);
+    empty_search_.BorderThickness({0.5, 0.5, 0.5, 0.5});
+    empty_search_.CornerRadius(Radius(appearance::kCommandBarCornerRadius));
+    empty_search_.Shadow(ThemeShadow());
+    empty_search_.Translation({0, 0, 12});
+    empty_search_.HorizontalAlignment(HorizontalAlignment::Center);
+    empty_search_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    empty_search_.VerticalContentAlignment(VerticalAlignment::Stretch);
+    Grid surface;
+    auto hover = Border();
+    hover.CornerRadius(empty_search_.CornerRadius());
+    hover.Background(style.primary());
+    hover.Opacity(0);
+    surface.Children().Append(hover);
+    empty_contents_ = StackPanel();
+    empty_contents_.Orientation(Orientation::Horizontal);
+    empty_contents_.Spacing(10);
+    empty_contents_.VerticalAlignment(VerticalAlignment::Center);
+    const auto glass = Glyph(L"\uE721", 17);
+    glass.Foreground(style.secondary());
+    empty_contents_.Children().Append(glass);
+    empty_label_ = TextBlock();
+    empty_label_.FontSize(16);
+    empty_label_.Foreground(style.secondary());
+    empty_label_.TextTrimming(TextTrimming::CharacterEllipsis);
+    empty_contents_.Children().Append(empty_label_);
+    surface.Children().Append(empty_contents_);
+    Automation::AutomationProperties::SetAccessibilityView(
+        surface, Automation::Peers::AccessibilityView::Raw);
+    empty_search_.Content(surface);
+    empty_search_.PointerEntered(
+        [hover](auto&&, auto&&) { SidebarOpacity(hover, 0.04); });
+    empty_search_.PointerExited(
+        [hover](auto&&, auto&&) { SidebarOpacity(hover, 0); });
+    empty_search_.Click([this, life = std::weak_ptr<int>(
+                                   sidebar_motion_lifetime_)](auto&&, auto&&) {
+      if (life.expired() || activating_empty_ || has_page_ ||
+          empty_.Visibility() != Visibility::Visible ||
+          !browsing_.IsHitTestVisible() || !BrowsingFocusAvailable(true))
+        return;
+      // The regular owner synchronously re-enters OpenCommandBar only
+      // after it has admitted the new, profile-scoped command session.
+      activating_empty_ = true;
+      empty_search_retired_ = false;
+      Perform(Action::kNewTab);
+      if (!life.expired())
+        activating_empty_ = false;
+    });
   }
 
   void SetBrowsingInputBlocked(bool blocked) {
@@ -4672,10 +4851,12 @@ class AvenView {
   }
 
   void CommandBarVisibilityChanged(bool presented, bool restore_focus) {
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    const bool from_empty = command_bar_.from_empty_page();
     if (!presented)
       store_.DismissCommandBar();
     Resize(width_, height_, caption_inset_);
-    if (presented)
+    if (presented || life.expired() || command_bar_.presented())
       return;
 
     const auto can_restore = [this] {
@@ -4685,8 +4866,13 @@ class AvenView {
     };
     restore_focus = restore_focus && can_restore();
     Perform(Action::kDismiss, restore_focus ? 0 : 1);
-    if (restore_focus && !has_page_ && can_restore()) {
-      if (store_.sidebar_visible())
+    if (restore_focus && !life.expired() && !has_page_ &&
+        !command_bar_.presented() && can_restore()) {
+      if (from_empty) {
+        if (empty_.Visibility() == Visibility::Visible &&
+            BrowsingFocusAvailable(true))
+          empty_search_.Focus(FocusState::Programmatic);
+      } else if (store_.sidebar_visible())
         address_.Control().Focus(FocusState::Programmatic);
       else
         empty_search_.Focus(FocusState::Programmatic);
@@ -4825,12 +5011,43 @@ class AvenView {
     toast_.Layout(left_inset, width_ - right_inset, top, height_);
     const auto locked = library_.LockedSpaceRoot();
     locked.Margin({left_inset, top, right_inset, 0});
-    empty_.Visibility(has_page_ || locked.Visibility() == Visibility::Visible
-                          ? Visibility::Collapsed
-                          : Visibility::Visible);
-    empty_.Margin({left_inset, top, right_inset, 0});
+    const bool reading =
+        release_.selected() && locked.Visibility() != Visibility::Visible;
+    release_.Reader().Margin({left_inset, top, right_inset, 0});
+    release_.Reader().Visibility(reading ? Visibility::Visible
+                                         : Visibility::Collapsed);
+    const bool empty =
+        !reading && !has_page_ && locked.Visibility() != Visibility::Visible;
+    if (command_bar_.empty_search() && (!empty || empty_search_retired_)) {
+      // A tab may also be selected from another surface during this session.
+      empty_search_retired_ = true;
+      if (!application_quit_key_) {
+        command_bar_.Dismiss(false, has_page_);
+        return;
+      }
+    }
+    empty_.Visibility(empty && !command_bar_.empty_search()
+                          ? Visibility::Visible
+                          : Visibility::Collapsed);
+    if (empty_label_) {
+      const auto field = EmptySearchLayout::Page(width_, height_, left_inset,
+                                                 right_inset, top);
+      empty_.Margin({left_inset, field.y, right_inset, 0});
+      empty_search_.Width(field.width);
+      const hstring label(field.label());
+      empty_label_.Text(label);
+      empty_label_.Visibility(label.empty() ? Visibility::Collapsed
+                                            : Visibility::Visible);
+      empty_contents_.HorizontalAlignment(label.empty()
+                                              ? HorizontalAlignment::Center
+                                              : HorizontalAlignment::Left);
+      empty_contents_.Margin({label.empty() ? 0.0 : 16.0, 0, 0, 0});
+      command_bar_.PlaceEmptySearch(field);
+    } else {
+      empty_.Margin({left_inset, top, right_inset, 0});
+    }
     const bool page_visible =
-        has_page_ && locked.Visibility() != Visibility::Visible &&
+        !reading && has_page_ && locked.Visibility() != Visibility::Visible &&
         !library_.takeover() &&
         (!command_bar_.presented() || command_bar_.covers_page()) &&
         !unload_prompt_presented_ && !naming_presented_ &&
@@ -4945,7 +5162,7 @@ class AvenView {
               (!native_ || GetForegroundWindow() != native_ ||
                !IsWindowVisible(native_) || !IsWindowEnabled(native_) ||
                spaces_.InlineTabRenameActive() || quick_view_.presented() ||
-               library_.blocks_page() || page_actions_.open() ||
+               find_open_ || library_.blocks_page() || page_actions_.open() ||
                (!flush_space_editor &&
                 (command_bar_.presented() || command_bar_.covers_page() ||
                  !CanPresentRegularPages())))) {
@@ -5072,6 +5289,10 @@ class AvenView {
   TabSidebar tabs_;
   DeviceCaptureList captures_;
   SidebarPlayback playback_;
+  bool release_idle_ = true;
+  AboutAven about_;
+  AppRelease release_;
+  UpdateReadyBadge update_ready_;
   DownloadViews downloads_;
   SidebarSpaces spaces_;
   SpaceEditor space_editor_;
@@ -5094,6 +5315,10 @@ class AvenView {
   ScaleTransform sidebar_icon_scale_;
   Button setup_import_{nullptr};
   StackPanel empty_;
+  StackPanel empty_contents_{nullptr};
+  TextBlock empty_label_{nullptr};
+  bool activating_empty_ = false;
+  bool empty_search_retired_ = false;
   Button empty_search_{nullptr}, add_{nullptr};
   SidebarReveal reveal_;
   double width_ = 0;
@@ -5104,6 +5329,8 @@ class AvenView {
   double resize_origin_ = 0;
   double resize_start_ = 0;
   bool has_page_ = false;
+  hstring page_address_;
+  bool page_insecure_ = false, page_back_ = false, page_forward_ = false;
   bool reload_eligible_ = true;
   bool unload_prompt_presented_ = false;
   bool resizing_ = false;

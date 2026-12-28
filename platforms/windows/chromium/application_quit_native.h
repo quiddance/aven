@@ -80,6 +80,9 @@ void ApplicationQuitStateChanged(PreparedCloseKey key, bool pending) override {
     if (application_quit_key_)
       return;
     application_quit_key_ = key;
+    DebuggingSession::Get().DenyForWindow(host_);
+    if (!weak)
+      return;
     application_quit_ui_ready_ = true;
     // Synchronously release the global registration/lease before consent.
     RefreshAllLinksEffects();

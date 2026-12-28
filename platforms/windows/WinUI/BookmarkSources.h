@@ -44,7 +44,8 @@ inline bool LocalBookmarkPath(const std::wstring& path, bool folder = false) {
 inline HRESULT PickImportPath(HWND owner,
                               std::wstring& selected,
                               bool folder,
-                              bool organization) {
+                              bool organization,
+                              bool dia = false) {
   winrt::com_ptr<IFileOpenDialog> dialog;
   HRESULT result =
       CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
@@ -52,11 +53,15 @@ inline HRESULT PickImportPath(HWND owner,
   if (FAILED(result))
     return result;
   const COMDLG_FILTERSPEC filters[] = {
-      {organization ? L"Arc, Zen or Dia export" : L"Bookmark files",
-       organization ? L"*.json;*.jsonlz4;*.md;*.markdown"
-                    : L"*.html;*.htm;*.md;*.markdown;*.json"},
+      {dia            ? L"Dia Markdown export"
+       : organization ? L"Arc or Zen export"
+                      : L"Bookmark files",
+       dia            ? L"*.md;*.markdown"
+       : organization ? L"*.json;*.jsonlz4;*.md;*.markdown"
+                      : L"*.html;*.htm;*.md;*.markdown;*.json"},
       {L"All files", L"*.*"}};
   dialog->SetTitle(folder         ? L"Choose a browser data or profile folder"
+                   : dia          ? L"Choose a Dia Markdown export"
                    : organization ? L"Choose a browser organization export"
                                   : L"Choose a bookmark export");
   if (!folder)
@@ -89,7 +94,8 @@ inline HRESULT PickBookmarkFile(HWND owner, BookmarkSource& out) {
   auto format = AVEN_BOOKMARK_HTML;
   if (!_wcsicmp(ext, L".md") || !_wcsicmp(ext, L".markdown"))
     format = AVEN_BOOKMARK_MARKDOWN;
-  else if (!_wcsicmp(ext, L".json") || !_wcsicmp(name.c_str(), L"Bookmarks"))
+  else if (!_wcsicmp(ext, L".json") || !_wcsicmp(name.c_str(), L"Bookmarks") ||
+           !_wcsicmp(name.c_str(), L"AccountBookmarks"))
     format = AVEN_BOOKMARK_CHROMIUM;
   else if (_wcsicmp(ext, L".html") && _wcsicmp(ext, L".htm"))
     return E_INVALIDARG;
@@ -99,19 +105,18 @@ inline HRESULT PickBookmarkFile(HWND owner, BookmarkSource& out) {
 
 struct BookmarkRead {
   std::shared_ptr<void> draft;
-  std::wstring error;
+  std::wstring message;
+  bool omissions = false;
 };
 
-inline std::vector<uint8_t> ReadLocalImport(const std::wstring& path,
-                                            DWORD maximum,
-                                            bool& oversized) {
+inline winrt::handle OpenLocalImport(const std::wstring& path,
+                                     BY_HANDLE_FILE_INFORMATION& info) {
   if (!LocalBookmarkPath(path))
     return {};
   winrt::handle file(CreateFileW(
       path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
       OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
       nullptr));
-  BY_HANDLE_FILE_INFORMATION info{};
   if (!file || GetFileType(file.get()) != FILE_TYPE_DISK ||
       !GetFileInformationByHandle(file.get(), &info) ||
       (info.dwFileAttributes &
@@ -127,6 +132,18 @@ inline std::vector<uint8_t> ReadLocalImport(const std::wstring& path,
       CompareStringOrdinal(resolved.c_str(), -1, (L"\\\\?\\" + path).c_str(),
                            -1, TRUE) != CSTR_EQUAL)
     return {};
+  return file;
+}
+
+inline std::vector<uint8_t> ReadLocalImport(
+    const std::wstring& path,
+    DWORD maximum,
+    bool& oversized,
+    BY_HANDLE_FILE_INFORMATION* reviewed = nullptr) {
+  BY_HANDLE_FILE_INFORMATION info{};
+  auto file = OpenLocalImport(path, info);
+  if (!file)
+    return {};
   if (info.nFileSizeHigh || info.nFileSizeLow > maximum) {
     oversized = true;
     return {};
@@ -136,6 +153,8 @@ inline std::vector<uint8_t> ReadLocalImport(const std::wstring& path,
   if (!ReadFile(file.get(), bytes.data(), info.nFileSizeLow, &read, nullptr) ||
       read != info.nFileSizeLow)
     return {};
+  if (reviewed)
+    *reviewed = info;
   return bytes;
 }
 
@@ -145,7 +164,7 @@ inline BookmarkRead ReadBookmarks(const BookmarkSource& source,
   auto bytes = ReadLocalImport(source.path, 16 * 1024 * 1024, oversized);
   if (bytes.empty())
     return {{},
-            oversized ? L"Choose a bookmark file of 16 MB or less."
+            oversized ? L"Choose a bookmark file of 16 MiB or less."
                       : L"Choose a readable local file. Close the source "
                         L"browser and try again."};
   auto* value = callbacks.parse(source.format, bytes.data(),

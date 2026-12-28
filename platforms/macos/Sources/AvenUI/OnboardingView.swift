@@ -678,11 +678,13 @@ struct OnboardingView: View {
                 }.value
                 let imported: Int
                 let skipped: Int
+                var detail: String?
                 switch contents {
                 case .bookmarks(let bookmarks):
                     let summary = try store.importBookmarks(bookmarks, into: space)
                     imported = summary.pins
-                    skipped = summary.skipped + summary.duplicates
+                    skipped = summary.skipped
+                    detail = summary.duplicateDetail
                 case .history(let history):
                     let summary = try await store.importHistory(history, into: target.profile)
                     imported = summary.imported
@@ -692,7 +694,7 @@ struct OnboardingView: View {
                     imported = summary.imported
                     skipped = summary.skipped
                 }
-                report.rows.append(.init(category, .imported(imported, skipped: skipped)))
+                report.rows.append(.init(category, .imported(imported, skipped: skipped), detail: detail))
             } catch {
                 report.rows.append(.init(category, .failed(error.localizedDescription)))
             }

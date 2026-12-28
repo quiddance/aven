@@ -152,10 +152,14 @@ Set up an Apple Silicon macOS guest with Python 3.11 or newer and Tart Guest Age
 mkdir -p .local/smoke-share
 tart set aven-test --display 1920x1200pt
 tart run aven-test --no-graphics --dir "aven-smoke:$(pwd -P)/.local/smoke-share:ro"
-python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --pip-only
+python3 tools/smoke.py /path/to/Aven.app 159.0.8154.113 --pip-only
 ```
 
-The runner stages the signed runtime and fixtures through a read-only share, runs from a temporary guest directory and returns the guest exit status. Missing tooling or guest setup stops the run without opening host UI. Use `--headed` on the host only after explaining why both hidden options are unsuitable. It bypasses guest routing and conflicts with `--headless`.
+The runner archives the signed runtime and fixtures together so framework symlinks survive the read-only VirtioFS share. It unpacks them in a temporary guest directory, checks the app signature and returns the guest exit status. Use a test signature valid in the guest. A development profile limited to the host may prevent guest launch. The runner does not re-sign the app. Missing tooling or guest setup stops the run without opening host UI. Use `--headed` on the host only after explaining why neither hidden mode can reproduce the behavior.
+
+For a disposable guest without multicast name resolution or an audio output device, use `AVEN_SMOKE_VM_MEDIA=1 python3 tools/smoke.py "$CANDIDATE_APP" "$ENGINE_VERSION"`. Use the standard virtual network with a default route. This option affects the full guest suite only. Its local WebRTC peers use numeric guest addresses and Chromium clocks playback without a hardware sink. The fixture still tests real permission prompts, negotiation, decoding and playback. It does not verify mDNS privacy or audible sound.
+
+The full macOS suite and `--extension-actions-only` load the same three-frame page. Run `--meeting-pip-only` to isolate meeting controls, focus transfer and reopening after a lock. Check the full suite with both normal and reduced motion. The 28 December 2026 fixture updates follow [EngineSmoke](../platforms/macos/Sources/AvenUI/EngineSmoke.swift), [Glance title checks](../platforms/macos/Tests/AvenUITests/GlanceWindowListTests.swift), [pane clipping tests](../platforms/macos/Tests/AvenUITests/BrowserPaneTests.swift) and the [Aven prompt](../platforms/macos/Sources/AvenUI/AvenPrompt.swift).
 
 Run core and reviewed offscreen tests locally. The full `swift test`, `engine.py dev` and `engine.py verify` commands include visible AppKit tests. Run them in an isolated desktop session on the Mac host so compilation stays on the host. A filtered run leaves real focus behavior unverified.
 
@@ -186,6 +190,44 @@ Rollback validates the previous receipt against the current inputs and saved art
 Use **Settings → Advanced → Allow remote debugging connections** to start Chromium's loopback server for the current session. Copy the displayed browser WebSocket endpoint into a CDP client and approve the connection in Aven. The approval flow uses a direct WebSocket connection. Clients that require HTTP `/json/version` or `/json/list` discovery need direct-endpoint support. A connected client can read and control signed-in pages. Disabling the setting disconnects clients and stops the server. The opt-in resets when Aven relaunches.
 
 Aven's normal DevTools command opens Chromium's inspector in the web area and supports undocking. View Page Source opens a separate Aven tab. [Developer controls](UI_BEHAVIOR.md#developer-mode-and-screenshots) · [Debugging settings](../platforms/macos/Sources/AvenUI/DebuggingSettings.swift) · [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)
+
+## Chromium 159 for Linux ARM64
+
+On 28 December 2026, QUI-399 moved the Mac-hosted Linux preview to
+[Chromium 159.0.8154.113](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/).
+The Wayland blur patch now applies around Chromium's `SupportsAckGlobalRemove()`
+check. The protected profile settings guard covers both branches of the
+refreshed default route. Chromium also consolidated its [Views button color overrides](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/ui/views/controls/button/md_text_button.h)
+into `ui::ColorVariant`. The Linux sidebar resolves the optional background
+against its current color provider before testing transparency. The editor
+and manager preserve their physical colors and theme IDs.
+Use `.local/aven-linux-cross/159/src`, its pinned Linux dependencies,
+Debian ARM64 sysroot and matching Clang builtins from `DEPS`. Regenerate the
+release Core destination and Custos wrappers against those same inputs.
+The legacy CEF prototype has an independent SDK and no role in this build.
+
+The macOS host generated the ARM64 graph and cross-compiled release Core
+and Custos. Ubuntu ran 855 Swift tests with one TPM skip and no failures,
+plus 66 passing Custos tests. The complete 159 component build linked on
+macOS. The Ubuntu GNOME guest verified 803 package files and 558 ELF objects.
+Qt backends were unavailable. The pinned browser smoke covered Space and
+profile storage, command and Find, a late unload veto, clean relaunch and
+navigation preflight. The Spaces manager suite passed eight checks, including
+live light and dark appearance changes. The editor passed ten checks on
+a fresh run. An earlier editor launch timed out opening the menu during
+guest GPU context loss. The retry completed without a GPU restart.
+
+Chromium 159’s [XDG portal integration](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/components/dbus/xdg/systemd.cc)
+can move descendants from the test service to the browser's application scope.
+The pinned smoke test follows that exact PID-specific scope and the original
+service, verifies the browser identity and checks for renderer retirement.
+
+Two managed `make linux-build` runs installed the tested package and verified
+the incremental path. The second build reused the Chromium output. Both
+package manifests matched. Ubuntu retained the same preview profile and an
+independent 159 rollback copy.
+Hardware TPM mounts, x86-64 and distribution
+remain outside this preview qualification.
 
 ## Linux optimized engine qualification — 1 December 2026
 

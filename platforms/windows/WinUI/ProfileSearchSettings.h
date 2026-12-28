@@ -46,6 +46,7 @@ class ProfileSearchSettings {
     if (calling_ || owner_.expired())
       return false;
     if (profile.empty()) {
+      snapshot_ = {};
       readable_ = false;
       local_error_ =
           L"Could not read these search settings. Select this "
@@ -74,6 +75,7 @@ class ProfileSearchSettings {
       if (!unchanged)
         Render();
     } else {
+      snapshot_ = {};
       readable_ = false;
       local_error_ =
           L"Could not read these search settings. Select this "
@@ -84,6 +86,7 @@ class ProfileSearchSettings {
   }
 
  private:
+  friend struct SidebarSpacesTest;
   struct Engine {
     std::wstring keyword;
     std::wstring name;

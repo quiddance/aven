@@ -2,10 +2,12 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "aven_desktop/site_style.mojom.h"
 #include "aven_desktop/aven_youtube_player.h"
+#include "aven_desktop/site_tint.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/values.h"
@@ -57,7 +59,9 @@ class SiteStyleObserver final
     if (document.IsNull() || document.DocumentElement().IsNull() ||
         !GURL(document.Url()).SchemeIsHTTPOrHTTPS())
       return;
-    const auto payload = base::WriteJson(base::Value(css_));
+    std::string_view css(css_);
+    document.SetAvenSiteTint(aven::TakeSiteTint(css));
+    const auto payload = base::WriteJson(base::Value(css));
     if (!payload)
       return;
     // Adopted author sheets preserve normal and !important custom CSS priority.
@@ -92,13 +96,17 @@ class SiteStyleObserver final
       next_css_ = css;
       return;
     }
+    // A current-document update also retires any aborted commit.
+    next_css_.reset();
     css_ = css;
     Apply();
   }
   void SetPlayerAdFilteringForNextDocument(bool enabled) override {
     filter_next_player_ads_ = enabled;
   }
-  void DidCreateDocumentElement() override {
+  void DidCreateNewDocument() override {
+    // Consume the queued sheet before a post-commit update can arrive.
+    // The root element may still be waiting for streamed HTML.
     // A new document never inherits another site's sheet without its own
     // associated navigation-commit message from the browser.
     css_ = std::move(next_css_).value_or("");

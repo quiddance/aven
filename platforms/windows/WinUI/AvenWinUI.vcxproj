@@ -46,17 +46,24 @@
     </ItemGroup>
     <Copy SourceFiles="@(AvenApplicationIcon)" DestinationFolder="$(OutDir)AvenIcons" SkipUnchangedFiles="true" />
   </Target>
+  <Target Name="CopyWindowsAppSDKNotices" AfterTargets="Build">
+    <Error Condition="'$(PkgMicrosoft_WindowsAppSDK)' == ''" Text="Restore the Windows App SDK before staging its notices." />
+    <Copy SourceFiles="$(PkgMicrosoft_WindowsAppSDK)\license.txt;$(PkgMicrosoft_WindowsAppSDK)\NOTICE.txt"
+          DestinationFiles="$(OutDir)WindowsAppSDK-LICENSE.txt;$(OutDir)WindowsAppSDK-NOTICE.txt"
+          SkipUnchangedFiles="true" />
+  </Target>
   <Target Name="CopyAvenSharedIcons" AfterTargets="Build">
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\..\assets\icons\AvenIcons.ttf" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\..\assets\icons\LICENSE" DestinationFiles="$(OutDir)AvenIcons-LICENSE.txt" SkipUnchangedFiles="true" />
   </Target>
   <ItemGroup>
     <PackageReference Include="Microsoft.Windows.CppWinRT" Version="3.0.260818.1" />
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.5" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.5" GeneratePathProperty="true" />
     <ClCompile Include="window.cpp" />
     <ClInclude Include="AppIcon.h" />
     <ClInclude Include="AddressBar.h" />
     <ClInclude Include="AvenView.h" />
+    <ClInclude Include="AppRelease.h" />
     <ClInclude Include="AvenPrompt.h" />
     <ClInclude Include="AvenPromptUi.h" />
     <ClInclude Include="PageActions.h" />
@@ -90,6 +97,8 @@
     <ClInclude Include="DeveloperCapture.h" />
     <ClInclude Include="DeviceCaptureList.h" />
     <ClInclude Include="SidebarPlayback.h" />
+    <ClInclude Include="UpdateReadyBadge.h" />
+    <ClInclude Include="..\chromium\update_ready_bridge.h" />
     <ClInclude Include="..\chromium\device_capture_bridge.h" />
     <ClInclude Include="DownloadArtwork.h" />
     <ClInclude Include="DownloadFlight.h" />
@@ -105,6 +114,9 @@
     <ClInclude Include="SidebarScroll.h" />
     <ClInclude Include="SidebarSpaces.h" />
     <ClInclude Include="SpaceEditor.h" />
+    <ClInclude Include="SiteScriptControl.h" />
+    <ClInclude Include="SiteTintControl.h" />
+    <ClInclude Include="SiteTransparencySettings.h" />
     <ClInclude Include="TabSidebar.h" />
     <ClInclude Include="..\..\desktop\prototype\appearance.h" />
     <ClInclude Include="..\..\desktop\prototype\aven_store.h" />

@@ -1,5 +1,6 @@
 #include "aven_desktop/desktop.h"
 #include "aven_desktop/aven_core_bridge.h"
+#include "aven_desktop/media_scan.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -400,7 +401,7 @@ void AddLibraryColorMixer(ui::ColorProvider* provider,
 void ConfigureLibraryButton(views::MdTextButton* button) {
   button->SetStyle(ui::ButtonStyle::kText);
   button->SetEnabledTextColors(kColorLibraryText);
-  button->SetBgColorIdOverride(kColorLibraryButton);
+  button->SetBgColorOverride(kColorLibraryButton);
   views::FocusRing::Get(button)->SetColorId(kColorLibraryFocus);
   views::InkDrop::Get(button)->SetBaseColorCallback(base::BindRepeating(
       [](views::MdTextButton* view) {
@@ -453,8 +454,9 @@ void ConfigureSidebarButton(views::MdTextButton* button,
           return SK_ColorTRANSPARENT;
         if (KeepNativeBackdrop(view))
           return colors->GetColor(ui::kColorSysStateHoverOnSubtle);
-        if (view->GetBgColorOverrideDeprecated().value_or(
-                SK_ColorTRANSPARENT) != SK_ColorTRANSPARENT) {
+        const auto background = view->GetBgColorOverride();
+        if (background &&
+            background->ResolveToSkColor(colors) != SK_ColorTRANSPARENT) {
           return SK_ColorTRANSPARENT;
         }
         return SidebarHighlight(*colors, appearance::kTabRowHoverOpacity);
@@ -543,33 +545,47 @@ struct LibraryMediaFile {
   std::string mime;
 };
 
-std::vector<LibraryMediaFile> ReadLibraryMediaFolders() {
-  constexpr size_t kVisitLimit = 50000;
-  constexpr size_t kRecentLimit = 2000;
-  size_t visited = 0;
+using LibraryMediaScan =
+    std::pair<std::vector<LibraryMediaFile>, std::u16string>;
+
+LibraryMediaScan ReadLibraryMediaFolders() {
+  AvenMediaScanBudget budget{};
   base::flat_set<base::FilePath> seen;
-  std::vector<LibraryMediaFile> files;
+  LibraryMediaScan result;
+  auto& [files, notice] = result;
+  const auto report = [&](const std::u16string& message) {
+    if (!notice.empty())
+      notice += u" ";
+    notice += message;
+  };
   for (const auto& [name, fallback] : {std::pair{"PICTURES", "Pictures"},
                                        {"VIDEOS", "Videos"},
                                        {"MUSIC", "Music"}}) {
+    if (budget.entries_limited)
+      break;
     const auto root = base::nix::GetXDGUserDirectory(name, fallback);
     if (root.empty() || root == base::GetHomeDir())
       continue;
     std::vector pending{root};
-    while (!pending.empty() && visited < kVisitLimit) {
+    bool unreadable = false;
+    while (!pending.empty() && AvenMediaScanHasRoom(&budget)) {
       auto directory = std::move(pending.back());
       pending.pop_back();
       struct stat info;
       if (lstat(directory.value().c_str(), &info) != 0 ||
-          !S_ISDIR(info.st_mode))
+          !S_ISDIR(info.st_mode)) {
+        unreadable = true;
         continue;
-      base::FileEnumerator entries(directory, false,
-                                   base::FileEnumerator::FILES |
-                                       base::FileEnumerator::DIRECTORIES |
-                                       base::FileEnumerator::SHOW_SYM_LINKS);
-      for (auto path = entries.Next(); !path.empty() && visited < kVisitLimit;
-           path = entries.Next()) {
-        ++visited;
+      }
+      base::FileEnumerator entries(
+          directory, false,
+          base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES |
+              base::FileEnumerator::SHOW_SYM_LINKS,
+          {}, base::FileEnumerator::FolderSearchPolicy::MATCH_ONLY,
+          base::FileEnumerator::ErrorPolicy::STOP_ENUMERATION);
+      for (auto path = entries.Next(); !path.empty(); path = entries.Next()) {
+        if (!AvenMediaScanVisit(&budget))
+          break;
         if (path.BaseName().value().starts_with('.') ||
             !seen.insert(path).second)
           continue;
@@ -586,12 +602,19 @@ std::vector<LibraryMediaFile> ReadLibraryMediaFolders() {
                            std::move(mime)});
         }
       }
+      if (!budget.entries_limited && entries.GetError() != base::File::FILE_OK)
+        unreadable = true;
     }
+    if (unreadable)
+      report(u"Couldn’t read all of " + base::ASCIIToUTF16(fallback) + u".");
   }
+  if (budget.entries_limited)
+    report(u"Folder scan stopped after 50,000 entries.");
   std::ranges::sort(files, std::greater{}, &LibraryMediaFile::modified);
-  if (files.size() > kRecentLimit)
-    files.resize(kRecentLimit);
-  return files;
+  files.resize(AvenMediaScanRetain(&budget, files.size()));
+  if (budget.files_limited)
+    report(u"Showing the 2,000 most recent files found in these folders.");
+  return result;
 }
 
 enum class LibrarySection { kMedia, kDownloads, kArchive, kSpaces };
@@ -1361,7 +1384,7 @@ class SidebarCloseButton final : public views::MdTextButton {
     SetSharedButtonText(this, u"×");
     SetFocusBehavior(FocusBehavior::ALWAYS);
     SetStyle(ui::ButtonStyle::kText);
-    SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
+    SetBgColorOverride(SK_ColorTRANSPARENT);
     views::InkDrop::Get(this)->SetMode(views::InkDropHost::InkDropMode::OFF);
   }
 
@@ -2043,6 +2066,10 @@ class Surface final : public views::View,
   void SetParked(bool parked);
   void RestoreBrowsingFocus();
   bool HasRegularTabHost() const;
+  bool HasSinglePage(content::WebContents* page) const {
+    return !split_layout_ && page_ && page_->web_contents() == page &&
+           page_->IsDrawn();
+  }
   bool IsBrowsingAvailable() const { return !HasModalOverlay(); }
   void FocusRegularTab(content::WebContents* page);
   bool SidebarOwnsPointer(gfx::Point widget_point) const;
@@ -2568,6 +2595,7 @@ class Surface final : public views::View,
   std::u16string archive_status_;
   views::ViewTracker download_return_focus_;
   bool media_folders_loading_ = false;
+  std::u16string media_folders_notice_;
   std::vector<LibraryMediaFile> media_files_;
   size_t media_file_limit_ = 100;
   std::map<base::FilePath, ui::ImageModel> media_thumbnails_;
@@ -3009,6 +3037,11 @@ class LinuxWindow final : public Desktop,
       surface_->Update();
   }
 
+  void LayoutSelectedPage(content::WebContents* page) override {
+    if (RegularBrowsingContainerAvailable() && surface_->HasSinglePage(page))
+      widget_->LayoutRootViewIfNecessary();
+  }
+
   void OpenCommandBar(bool new_tab) override {
     if (surface_)
       surface_->OpenCommandBar(new_tab);
@@ -3383,7 +3416,7 @@ Surface::Surface(LinuxWindow& window, Profile* profile)
        {toggle_sidebar_.get(), back_.get(), forward_.get(), reload_.get(),
         minimize_.get(), maximize_.get(), close_.get()}) {
     icon->SetCustomPadding(gfx::Insets::VH(0, 2));
-    icon->SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
+    icon->SetBgColorOverride(SK_ColorTRANSPARENT);
     icon->SetEnabledTextColors(ui::kColorSysOnSurface);
     icon->SetTextColor(views::Button::STATE_DISABLED,
                        ui::kColorSysStateDisabled);
@@ -3565,7 +3598,7 @@ Surface::Surface(LinuxWindow& window, Profile* profile)
       control->SetHorizontalAlignment(gfx::ALIGN_CENTER);
       control->SetImageLabelSpacing(0);
       control->SetStyle(ui::ButtonStyle::kText);
-      control->SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
+      control->SetBgColorOverride(SK_ColorTRANSPARENT);
       views::InkDrop::Get(control)->SetBaseColor(SK_ColorWHITE);
       views::InkDrop::Get(control)->SetHighlightOpacity(.12f);
       control->SetCustomPadding(gfx::Insets());
@@ -3620,7 +3653,7 @@ Surface::Surface(LinuxWindow& window, Profile* profile)
   empty_ = button(empty_state_, u"Search or enter a URL (Ctrl+T)",
                   command(Command::kNewTab));
   ConfigureSidebarButton(empty_, ui::kColorSysOnSurfaceVariant);
-  empty_->SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
+  empty_->SetBgColorOverride(SK_ColorTRANSPARENT);
   empty_->SetPreferredSize(gfx::Size(1, appearance::kAddressHeight));
   browsing_->SetBackground(
       views::CreateSolidBackground(ui::kColorWindowBackground));
@@ -3867,7 +3900,7 @@ Surface::Surface(LinuxWindow& window, Profile* profile)
                       base::BindRepeating(&Surface::CloseDownloadLibrary,
                                           base::Unretained(this)));
   ConfigureLibraryButton(back);
-  back->SetBgColorIdOverride(kColorLibraryControl);
+  back->SetBgColorOverride(kColorLibraryControl);
   SetLibraryButtonIcon(back, u"", "arrow.left");
   back->GetViewAccessibility().SetName(u"Back to Browser");
   back->SetTooltipText(u"Back to Browser");
@@ -4105,7 +4138,7 @@ void Surface::UpdateSpacePicker() {
       button->SetFocusBehavior(FocusBehavior::ALWAYS);
       button->SetStyle(ui::ButtonStyle::kText);
       SetSidebarForeground(button, ui::kColorSysOnSurface);
-      button->SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
+      button->SetBgColorOverride(SK_ColorTRANSPARENT);
       views::InkDrop::Get(button)->SetMode(
           views::InkDropHost::InkDropMode::OFF);
       button->set_context_menu_controller(this);
@@ -4151,7 +4184,7 @@ void Surface::OnThemeChanged() {
         views::Button::STATE_DISABLED,
         PageActionsIcon(colors->GetColor(ui::kColorSysStateDisabled)));
     SetSidebarForeground(inspector_button_, ui::kColorSysOnSurface);
-    inspector_button_->SetBgColorOverrideDeprecated(
+    inspector_button_->SetBgColorOverride(
         KeepNativeBackdrop(this) ? std::nullopt
                                  : std::optional(SK_ColorTRANSPARENT));
     UpdateSidebarPaint(/*theme_changed=*/true);
@@ -7286,8 +7319,8 @@ void Surface::UpdateSidebarPaint(bool theme_changed) {
   const bool native_contrast = KeepNativeBackdrop(this);
   const std::optional<SkColor> idle =
       native_contrast ? std::nullopt : std::optional(SK_ColorTRANSPARENT);
-  new_tab_button_->SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
-  edit_space_button_->SetBgColorOverrideDeprecated(idle);
+  new_tab_button_->SetBgColorOverride(SK_ColorTRANSPARENT);
+  edit_space_button_->SetBgColorOverride(idle);
   if (theme_changed) {
     SetSidebarForeground(empty_, ui::kColorSysOnSurfaceVariant);
     SetSidebarForeground(new_tab_button_, ui::kColorSysOnSurfaceVariant);
@@ -7301,9 +7334,9 @@ void Surface::UpdateSidebarPaint(bool theme_changed) {
       if (active && segment.page.get() == active)
         selected_segment = static_cast<int>(index);
       segment.select->SetStyle(ui::ButtonStyle::kText);
-      segment.select->SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
+      segment.select->SetBgColorOverride(SK_ColorTRANSPARENT);
       if (segment.pin_return)
-        segment.pin_return->SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
+        segment.pin_return->SetBgColorOverride(SK_ColorTRANSPARENT);
       if (theme_changed) {
         SetSidebarForeground(segment.select, ui::kColorSysOnSurface);
         SetSidebarForeground(segment.close, ui::kColorSysOnSurfaceVariant);
@@ -7327,7 +7360,7 @@ void Surface::SetDisclosure(views::MdTextButton* button,
   button->SetFocusBehavior(FocusBehavior::ALWAYS);
   button->SetElideBehavior(gfx::ELIDE_TAIL);
   button->SetStyle(ui::ButtonStyle::kText);
-  button->SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
+  button->SetBgColorOverride(SK_ColorTRANSPARENT);
   button->SetEnabledTextColors(ui::kColorSysOnSurface);
   SetSharedButtonIcon(button, title,
                       collapsed ? "chevron.right" : "chevron.down");
@@ -7426,8 +7459,8 @@ void Surface::UpdateEssentials(const std::vector<EssentialTab>& essentials) {
         essential.page && essential.page.get() == window_->active();
     const std::u16string title =
         essential.title.empty() ? u"New Tab" : essential.title;
-    tile->SetBgColorIdOverride(selected ? ui::kColorSysTonalContainer
-                                        : ui::kColorSysSurfaceVariant);
+    tile->SetBgColorOverride(selected ? ui::kColorSysTonalContainer
+                                      : ui::kColorSysSurfaceVariant);
     auto favicon = window_->SidebarFavicon(essential.id, essential.page.get());
     const auto& icon =
         essential.icon.empty() ? favicon.custom_icon : essential.icon;
@@ -8651,8 +8684,8 @@ void Surface::ShowLibrarySection(LibrarySection section) {
         std::pair{archive_rail_button_.get(), LibrarySection::kArchive},
         std::pair{spaces_rail_button_.get(), LibrarySection::kSpaces}}) {
     const bool selected = section == item_section;
-    button->SetBgColorIdOverride(selected ? kColorLibrarySelection
-                                          : kColorLibraryButton);
+    button->SetBgColorOverride(selected ? kColorLibrarySelection
+                                        : kColorLibraryButton);
     button->GetViewAccessibility().SetIsSelected(selected);
   }
   if (IsDownloadsSection()) {
@@ -9572,12 +9605,12 @@ void Surface::RefreshMediaFolders() {
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(&ReadLibraryMediaFolders),
       base::BindOnce(
-          [](base::WeakPtr<Surface> surface,
-             std::vector<LibraryMediaFile> files) {
+          [](base::WeakPtr<Surface> surface, LibraryMediaScan result) {
             if (!surface)
               return;
             surface->media_folders_loading_ = false;
-            surface->media_files_ = std::move(files);
+            surface->media_files_ = std::move(result.first);
+            surface->media_folders_notice_ = std::move(result.second);
             surface->media_thumbnails_.clear();
             ++surface->media_thumbnail_revision_;
             if (surface->download_library_open_ && surface->IsMediaSection())
@@ -9805,7 +9838,7 @@ void Surface::RefreshDownloadSurfaces() {
                                          &Surface::ShowClipboardPreview,
                                          weak_factory_.GetWeakPtr(), entry.id));
       ConfigureLibraryButton(clip);
-      clip->SetBgColorIdOverride(kColorLibraryClipboard);
+      clip->SetBgColorOverride(kColorLibraryClipboard);
       clip->SetHorizontalAlignment(gfx::ALIGN_LEFT);
       clip->SetElideBehavior(gfx::ELIDE_TAIL);
       clip->SetPreferredSize(gfx::Size(1, 54));
@@ -9843,6 +9876,10 @@ void Surface::RefreshDownloadSurfaces() {
         u"Refresh Pictures, Videos, Music and Aven Downloads");
     refresh->GetViewAccessibility().SetName(u"Refresh Media Folders");
     refresh->SetPreferredSize(gfx::Size(28, 28));
+    if (!media_folders_loading_ && !media_folders_notice_.empty()) {
+      refresh->GetViewAccessibility().SetDescription(media_folders_notice_);
+      add_label(download_results_, media_folders_notice_)->SetMultiLine(true);
+    }
     if (media_folders_loading_ && media_files_.empty())
       add_media_placeholder(u"Loading media…");
     auto* tiles =
@@ -9871,7 +9908,7 @@ void Surface::RefreshDownloadSurfaces() {
       preview->set_drag_controller(this);
       media_drag_files_.emplace(preview, path);
       preview->SetPreferredSize(gfx::Size(1, 94));
-      preview->SetBgColorIdOverride(kColorLibraryTile);
+      preview->SetBgColorOverride(kColorLibraryTile);
       if (mime.starts_with("image/")) {
         media_thumbnail_buttons_.emplace(path, preview);
         const auto image = media_thumbnails_.find(path);
@@ -9950,8 +9987,10 @@ void Surface::RefreshDownloadSurfaces() {
   }
   if (!matches && !(IsMediaSection() && media_folders_loading_)) {
     if (IsMediaSection()) {
-      add_media_placeholder(query.empty() ? u"No recent media"
-                                          : u"No matching files");
+      add_media_placeholder(!query.empty() ? u"No matching files"
+                            : !media_folders_notice_.empty()
+                                ? u"No available media"
+                                : u"No recent media");
     } else {
       auto* gap =
           download_results_->AddChildView(std::make_unique<views::View>());

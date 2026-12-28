@@ -25,9 +25,11 @@ class GlobalGlanceHotKey final {
       return false;
     if (!desired)
       return true;
+    // An already queued WM_HOTKEY can outlive a recording pause or rebind,
+    // even when the same virtual key is registered again.
     if (!desired->key || !EnsureWindow() ||
-        !RegisterHotKey(window_, kId, desired->modifiers | MOD_NOREPEAT,
-                        desired->key)) {
+        !RegisterHotKey(window_, ++registration_id_,
+                        desired->modifiers | MOD_NOREPEAT, desired->key)) {
       failed_.Run(
           L"The Glance shortcut is already in use or could not be registered. "
           L"Choose another shortcut or disable the other app's global "
@@ -46,7 +48,6 @@ class GlobalGlanceHotKey final {
   bool released() const { return !registered_; }
 
  private:
-  static constexpr int kId = 0x4156;
   static LRESULT CALLBACK Message(HWND window,
                                   UINT message,
                                   WPARAM wparam,
@@ -59,8 +60,8 @@ class GlobalGlanceHotKey final {
       SetWindowLongPtrW(window, GWLP_USERDATA,
                         reinterpret_cast<LONG_PTR>(self));
     }
-    if (self && message == WM_HOTKEY && wparam == kId && self->registered_ &&
-        self->armed_ && self->chord_ &&
+    if (self && message == WM_HOTKEY && wparam == self->registration_id_ &&
+        self->registered_ && self->armed_ && self->chord_ &&
         LOWORD(lparam) == self->chord_->modifiers &&
         HIWORD(lparam) == self->chord_->key) {
       const auto generation = self->chord_->generation;
@@ -70,11 +71,20 @@ class GlobalGlanceHotKey final {
     }
     if (self && message == WM_NCDESTROY) {
       self->window_ = nullptr;
+      self->registered_ = self->armed_ = false;
+      self->chord_.reset();
       SetWindowLongPtrW(window, GWLP_USERDATA, 0);
     }
     return DefWindowProcW(window, message, wparam, lparam);
   }
   bool EnsureWindow() {
+    // Win32 reserves IDs above 0xbfff. Retire the old message target before
+    // issuing the first ID on a new one.
+    if (registration_id_ == 0xbfff) {
+      if (window_ && !DestroyWindow(window_))
+        return false;
+      registration_id_ = 0;
+    }
     if (window_)
       return true;
     const auto instance = GetModuleHandleW(nullptr);
@@ -94,7 +104,8 @@ class GlobalGlanceHotKey final {
   }
   bool Unregister(bool report) {
     armed_ = false;
-    if (registered_ && window_ && !UnregisterHotKey(window_, kId) &&
+    if (registered_ && window_ &&
+        !UnregisterHotKey(window_, registration_id_) &&
         GetLastError() != ERROR_HOTKEY_NOT_REGISTERED) {
       if (report)
         failed_.Run(
@@ -108,6 +119,7 @@ class GlobalGlanceHotKey final {
     return true;
   }
   HWND window_ = nullptr;
+  UINT registration_id_ = 0;
   std::optional<Chord> chord_;
   bool registered_ = false, armed_ = false;
   base::RepeatingCallback<void(uint64_t)> pressed_;

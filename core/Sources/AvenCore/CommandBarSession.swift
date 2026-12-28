@@ -43,6 +43,8 @@ package struct CommandBarSession {
     private let windowSession = UUID()
     package var query = ""
     package var selectedIndex = 0
+    private var preview: CommandPreview?
+    package var hasPreview: Bool { preview != nil }
     package private(set) var provider: SearchProvider?
     private var history: (lookup: Lookup, rows: [HistoryMatch])?
     package private(set) var historyUnavailable = false
@@ -68,8 +70,13 @@ package struct CommandBarSession {
             addingSplit: addingSplit)
     }
 
-    package mutating func queryChanged() {
+    package mutating func resetSelection() {
         selectedIndex = 0
+        preview = nil
+    }
+
+    package mutating func queryChanged() {
+        resetSelection()
         suggestions = nil
         history = nil
         historyUnavailable = false
@@ -77,7 +84,25 @@ package struct CommandBarSession {
 
     package mutating func clearProvider() {
         provider = nil
-        selectedIndex = 0
+        resetSelection()
+    }
+
+    @discardableResult
+    package mutating func retireMissingProvider(in providers: [SearchProvider]) -> Bool {
+        guard let provider, !providers.contains(provider) else { return false }
+        clearProvider()
+        return true
+    }
+
+    // History can arrive after a user has selected a suggestion or closed tab.
+    // Keep Return on the same result when earlier rows are inserted.
+    package mutating func retainSelection(from previous: [CommandCatalogRow], in rows: [CommandCatalogRow]) {
+        guard previous.indices.contains(selectedIndex) else { return }
+        switch previous[selectedIndex] {
+        case .destination(.suggestion), .destination(.closed):
+            selectedIndex = rows.firstIndex(of: previous[selectedIndex]) ?? 0
+        default: break
+        }
     }
 
     package mutating func clampSelection(rowCount: Int) { selectedIndex = min(selectedIndex, max(0, rowCount - 1)) }
@@ -88,6 +113,46 @@ package struct CommandBarSession {
 
     package func selected(from rows: [CommandBarResult]) -> CommandBarResult? {
         rows.indices.contains(selectedIndex) ? rows[selectedIndex] : nil
+    }
+
+    // Only explicit selection previews a result. The draft still owns all lookups and Return.
+    package mutating func previewSelection(in rows: [CommandCatalogRow]) {
+        preview = rows.indices.contains(selectedIndex) ? rows[selectedIndex].preview : nil
+    }
+
+    package func previewText(in rows: [CommandCatalogRow]) -> String? {
+        guard let preview, rows.contains(where: { $0.preview == preview }) else { return nil }
+        return preview.text
+    }
+
+    // Late history can insert rows before the selection. Never substitute the new occupant.
+    @discardableResult
+    package mutating func reconcileSelection(in rows: [CommandCatalogRow]) -> Bool {
+        guard let preview else {
+            clampSelection(rowCount: rows.count)
+            return true
+        }
+        guard let index = rows.firstIndex(where: { $0.preview == preview }) else {
+            resetSelection()
+            return false
+        }
+        selectedIndex = index
+        return true
+    }
+
+    package enum Completion: Equatable {
+        case provider(SearchProvider)
+        case fill(String)
+    }
+
+    package func completion(in rows: [CommandCatalogRow], tab: Bool, input: NavigationInput?) -> Completion? {
+        guard rows.indices.contains(selectedIndex) else { return nil }
+        let row = rows[selectedIndex]
+        if tab, let provider = CommandCatalogRow.providerForTab(row, rows: rows, input: input) {
+            return .provider(provider)
+        }
+        guard let text = row.preview?.text, text != query || preview != nil else { return nil }
+        return .fill(text)
     }
 
     package mutating func beginHistory(for lookup: Lookup) -> HistoryRequest? {
@@ -199,7 +264,7 @@ package struct CommandBarSession {
             provider = selected
             query = ""
             suggestions = nil
-            selectedIndex = 0
+            resetSelection()
             return .none
         case .navigation:
             guard canNavigate else { return .none }
@@ -209,6 +274,37 @@ package struct CommandBarSession {
         case .history(let match): return .navigate(match.url.absoluteString, split: addingSplit)
         case .closed(let tab): return .navigate(tab.url.absoluteString, split: addingSplit)
         case .suggestion(let text): return .search(text, provider: nil, split: addingSplit)
+        }
+    }
+}
+
+// Match destinations independently of live metadata such as title, favicon and visit count.
+private enum CommandPreview: Equatable {
+    case tab(UUID, URL)
+    case closed(UUID, URL)
+    case history(URL)
+    case suggestion(String)
+
+    var text: String {
+        switch self {
+        case .tab(_, let url), .closed(_, let url), .history(let url):
+            NavigationInput.withoutCredentials(url).absoluteString
+        case .suggestion(let text): text
+        }
+    }
+}
+
+extension CommandCatalogRow {
+    fileprivate var preview: CommandPreview? {
+        guard case .destination(let result) = self else { return nil }
+        switch result {
+        case .tab(let tab): return tab.folioID == nil ? .tab(tab.id, tab.url) : nil
+        case .closed(let tab): return tab.folioID == nil ? .closed(tab.id, tab.url) : nil
+        case .history(let entry): return .history(entry.url)
+        case .suggestion(let text):
+            guard text.rangeOfCharacter(from: .newlines) == nil else { return nil }
+            return .suggestion(text)
+        case .navigation, .provider: return nil
         }
     }
 }

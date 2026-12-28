@@ -1427,6 +1427,16 @@ class AvenWindow {
       view_->UpdateSplitTabs(tabs, count, groups, group_count, context, action);
   }
 
+  bool TryFrequentShortcut(HWND owner,
+                           void* context,
+                           uint64_t ticket,
+                           uint32_t key,
+                           bool repeat) {
+    return OwnsPinnedTabFocus(context, owner) && primary_ready_ &&
+           !primary_close_queued_ && !regular_close_queued_ && view_ &&
+           view_->TryFrequentShortcut(ticket, key, repeat);
+  }
+
   bool BindCommandPresentation(HWND owner,
                                void* context,
                                const CommandPresentationCallbacks& callbacks) {
@@ -1435,6 +1445,36 @@ class AvenWindow {
         (callbacks.context && callbacks.context != context))
       return false;
     return view_->BindCommandPresentation(callbacks);
+  }
+
+  bool PublishRelease(HWND owner,
+                      void* context,
+                      const wchar_t* version,
+                      const wchar_t* engine,
+                      const ReleaseBlockDisplay* blocks,
+                      size_t count,
+                      bool first_delivery,
+                      OpenReleaseLink open) {
+    if (!OwnsPinnedTabFocus(context, owner) || IsRegularSecondary() ||
+        !primary_ready_ || primary_close_queued_ || regular_close_queued_ ||
+        !view_ || !version || !engine || (count && (!blocks || !open)) ||
+        count > 512)
+      return false;
+    view_->SetRelease(version, engine, {blocks, count}, context, open,
+                      first_delivery);
+    return true;
+  }
+
+  bool PublishUpdateReady(HWND owner,
+                          void* context,
+                          const UpdateReadyDisplay& display,
+                          UpdateReadyRequest request) {
+    if (!OwnsPinnedTabFocus(context, owner) || IsRegularSecondary() ||
+        !primary_ready_ || primary_close_queued_ || regular_close_queued_ ||
+        !view_)
+      return false;
+    view_->SetUpdateReady(context, display, request);
+    return true;
   }
 
   bool PublishPlayback(HWND owner,
@@ -6702,7 +6742,9 @@ const PinnedSettingsGeneralApi pinned_settings_general_api = {
        SearchProviderSettingsCallbacks providers,
        NativeSearchSettingsCallbacks search,
        NativeDownloadSettingsCallbacks downloads,
-       GeneralSettingsCallbacks general) {
+       GeneralSettingsCallbacksV2 legacy) {
+      const auto general =
+          legacy.WithStyles(SiteStyleSettingsCallbacks{legacy.styles});
       if (!pinned_browser_application ||
           !winui::GeneralSettings::Available(general))
         return false;
@@ -8343,8 +8385,8 @@ const PinnedRecentTabsApi pinned_recent_tabs_api = {
       try {
         if (const auto target = FindPinnedRegularOwner(owner, context))
           return target->OpenPinnedRecentTabs(owner, context, action);
-        if (private_window && private_window->OwnsRecentOwner(owner, context))
-          return private_window->OpenPinnedRecentTabs(owner, context, action);
+        if (const auto child = private_window)
+          return child->OpenPinnedRecentTabs(owner, context, action);
       } catch (const hresult_error&) {
       }
       return PinnedRecentTabsKey{};
@@ -8372,9 +8414,10 @@ const PinnedRecentTabsApi pinned_recent_tabs_api = {
         if (const auto target = FindPinnedRegularOwner(key.owner, context))
           return target->ClosePinnedRecentTabs(context, key, focus_context,
                                                can_restore);
-        return private_window &&
-               private_window->OwnsRecentOwner(key.owner, context) &&
-               private_window->ClosePinnedRecentTabs(context, key);
+        const auto child = private_window;
+        return child && child->OwnsRecentOwner(key.owner, context) &&
+               child->ClosePinnedRecentTabs(context, key, focus_context,
+                                            can_restore);
       } catch (const hresult_error&) {
         return false;
       }
@@ -8464,6 +8507,15 @@ const CommandPresentationApi command_presentation_api = {
                GetWindowThreadProcessId(key.window, nullptr) ==
                    GetCurrentThreadId() &&
                target->BindCommandPresentation(key, callbacks);
+      } catch (...) {
+        return false;
+      }
+    },
+    [](HWND owner, void* context, uint64_t ticket, uint32_t key, bool repeat) {
+      try {
+        const auto target = FindPinnedRegularOwner(owner, context);
+        return target &&
+               target->TryFrequentShortcut(owner, context, ticket, key, repeat);
       } catch (...) {
         return false;
       }
@@ -9193,6 +9245,39 @@ extern "C" __declspec(dllexport) bool AvenSetPrivateReader1(
            child->SetReader(*data, blocks);
   } catch (const winrt::hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenWindowRelease2(
+    HWND owner,
+    void* context,
+    const wchar_t* version,
+    const wchar_t* engine,
+    const aven::ReleaseBlockDisplay* blocks,
+    size_t count,
+    bool first_delivery,
+    aven::OpenReleaseLink open) {
+  try {
+    auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target &&
+           target->PublishRelease(owner, context, version, engine, blocks,
+                                  count, first_delivery, open);
+  } catch (...) {
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenWindowUpdateReady1(
+    HWND owner,
+    void* context,
+    const aven::UpdateReadyDisplay& display,
+    aven::UpdateReadyRequest request) {
+  try {
+    auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target && (!display.offer || request) &&
+           target->PublishUpdateReady(owner, context, display, request);
+  } catch (...) {
     return false;
   }
 }
@@ -10468,6 +10553,26 @@ AvenGetSpacesManagerApi3() {
 extern "C" __declspec(dllexport) const aven::PinnedSettingsGeneralApi*
 AvenGetPinnedSettingsGeneralApi1() {
   return &aven::pinned_settings_general_api;
+}
+
+extern "C" __declspec(dllexport) bool AvenOpenSettingsWithSiteEditor1(
+    HWND owner,
+    void* context,
+    aven::SettingsValues values,
+    uint32_t supported,
+    bool (*apply)(void*, aven::Setting, bool),
+    void (*closed)(void*),
+    aven::SearchProviderSettingsCallbacks providers,
+    aven::NativeSearchSettingsCallbacks search,
+    aven::NativeDownloadSettingsCallbacks downloads,
+    aven::GeneralSettingsCallbacks general) {
+  if (!aven::pinned_browser_application ||
+      !aven::winui::GeneralSettings::Available(general))
+    return false;
+  const auto target = aven::FindPinnedRegularOwner(owner, context);
+  return target && target->OpenPinnedGeneralSettings(
+                       owner, context, values, supported, apply, closed,
+                       providers, search, downloads, general);
 }
 
 extern "C" __declspec(dllexport) const aven::DebuggingSettingsApi*

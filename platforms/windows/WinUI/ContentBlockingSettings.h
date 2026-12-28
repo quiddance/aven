@@ -107,30 +107,12 @@ class ContentBlockingSettings {
   bool Refresh() {
     if (calling_ || owner_.expired())
       return false;
-    struct Snapshot {
-      bool ads = false, trackers = false, available = false;
-      unsigned calls = 0;
-      std::vector<Row> rows;
-    } next;
+    Snapshot next;
     const auto life = std::weak_ptr<int>(lifetime_);
-    calling_ = true;
-    const bool read = callbacks_.read(
-        context_, settings_, &next,
-        [](void* sink, bool ads, bool trackers, bool available) {
-          auto& value = *static_cast<Snapshot*>(sink);
-          ++value.calls;
-          value.ads = ads;
-          value.trackers = trackers;
-          value.available = available;
-        },
-        [](void* sink, const char* host, bool ads, bool trackers) {
-          if (host)
-            static_cast<Snapshot*>(sink)->rows.push_back({host, ads, trackers});
-        });
+    const bool read = Read(next);
     if (life.expired() || owner_.expired())
       return false;
-    calling_ = false;
-    readable_ = read && next.calls == 1;
+    readable_ = read;
     available_ = readable_ && next.available;
     rendering_ = true;
     ads_.IsOn(readable_ && next.ads);
@@ -168,11 +150,38 @@ class ContentBlockingSettings {
   }
 
  private:
+  friend struct SidebarSpacesTest;
   struct Row {
     std::string host;
     bool ads, trackers;
     bool operator==(const Row&) const = default;
   };
+  struct Snapshot {
+    bool ads = false, trackers = false, available = false;
+    unsigned calls = 0;
+    std::vector<Row> rows;
+  };
+  bool Read(Snapshot& next) {
+    const auto life = std::weak_ptr<int>(lifetime_);
+    calling_ = true;
+    const bool read = callbacks_.read(
+        context_, settings_, &next,
+        [](void* sink, bool ads, bool trackers, bool available) {
+          auto& value = *static_cast<Snapshot*>(sink);
+          ++value.calls;
+          value.ads = ads;
+          value.trackers = trackers;
+          value.available = available;
+        },
+        [](void* sink, const char* host, bool ads, bool trackers) {
+          if (host)
+            static_cast<Snapshot*>(sink)->rows.push_back({host, ads, trackers});
+        });
+    if (life.expired() || owner_.expired())
+      return false;
+    calling_ = false;
+    return read && next.calls == 1;
+  }
   void UpdateAdd() {
     const auto text = site_.Text();
     add_.IsEnabled(available_ && !composing_ &&
@@ -188,32 +197,76 @@ class ContentBlockingSettings {
       site_.Focus(FocusState::Programmatic);
     }
   }
+  void ChangeSite(const std::string& host, bool ads, bool enabled) {
+    if (calling_ || rendering_ || owner_.expired())
+      return;
+    // Another profile can edit the same host before this row refreshes.
+    // Merge the one switch the user touched into the current saved rule.
+    const auto life = std::weak_ptr<int>(lifetime_);
+    Snapshot latest;
+    if (!Read(latest) || !latest.available) {
+      if (!life.expired())
+        Refresh();
+      return;
+    }
+    const auto row =
+        std::find_if(latest.rows.begin(), latest.rows.end(),
+                     [&](const Row& item) { return item.host == host; });
+    if (row == latest.rows.end()) {
+      error_text_ =
+          L"This exception was removed. Add the site again to change it.";
+      Refresh();
+      return;
+    }
+    Change(ContentBlockingAction::kSetSite, host, ads ? enabled : row->ads,
+           ads ? row->trackers : enabled);
+  }
+  void AnnounceSaved() {
+    using namespace Automation::Peers;
+    try {
+      auto peer = FrameworkElementAutomationPeer::CreatePeerForElement(site_);
+      if (peer)
+        peer.RaiseNotificationEvent(
+            AutomationNotificationKind::ActionCompleted,
+            AutomationNotificationProcessing::MostRecent,
+            L"Content blocking settings saved. Reload open pages to apply "
+            L"changes.",
+            L"Aven.ContentBlocking");
+    } catch (const hresult_error&) {
+      // The refreshed controls still show the saved state without UIA.
+    }
+  }
   bool Change(ContentBlockingAction action,
               const std::string& host = {},
               bool ads = false,
               bool trackers = false) {
-    if (calling_ || rendering_ || owner_.expired() || !available_ ||
-        !admitted_())
+    if (calling_ || rendering_ || owner_.expired())
       return false;
+    if (!available_ || !admitted_()) {
+      Refresh();
+      return false;
+    }
     const auto life = std::weak_ptr<int>(lifetime_);
-    error_text_.clear();
+    std::wstring error;
     calling_ = true;
     const bool saved = callbacks_.change(
         context_, settings_, action, host.c_str(),
         action == ContentBlockingAction::kAds ? ads_.IsOn() : ads,
         action == ContentBlockingAction::kTrackers ? trackers_.IsOn()
                                                    : trackers,
-        &error_text_, [](void* sink, const wchar_t* message) {
+        &error, [](void* sink, const wchar_t* message) {
           if (message)
             *static_cast<std::wstring*>(sink) = message;
         });
     if (life.expired() || owner_.expired())
       return false;
     calling_ = false;
+    error_text_ = std::move(error);
     if (!saved && error_text_.empty())
       error_text_ = L"Could not save content blocking settings. Try again.";
-    Refresh();
-    return saved;
+    if (Refresh() && saved && !life.expired() && available_)
+      AnnounceSaved();
+    return saved && !life.expired();
   }
   void BuildRows() {
     rows_panel_.Children().Clear();
@@ -239,14 +292,14 @@ class ContentBlockingSettings {
         if (!life.expired() && Change(ContentBlockingAction::kRemoveSite, host))
           site_.Focus(FocusState::Programmatic);
       });
-      const auto changed = [this, life, host = row.host, ads, trackers](
-                               auto&&, auto&&) {
+      ads.Toggled([this, life, host = row.host](auto&& sender, auto&&) {
         if (!life.expired() && !rendering_)
-          Change(ContentBlockingAction::kSetSite, host, ads.IsOn(),
-                 trackers.IsOn());
-      };
-      ads.Toggled(changed);
-      trackers.Toggled(changed);
+          ChangeSite(host, true, sender.template as<ToggleSwitch>().IsOn());
+      });
+      trackers.Toggled([this, life, host = row.host](auto&& sender, auto&&) {
+        if (!life.expired() && !rendering_)
+          ChangeSite(host, false, sender.template as<ToggleSwitch>().IsOn());
+      });
       rows_panel_.Children().Append(SettingsCard(controls));
     }
   }

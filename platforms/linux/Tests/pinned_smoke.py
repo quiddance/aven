@@ -178,6 +178,23 @@ def self_test(output, distinct_origins=False):
     with tempfile.TemporaryDirectory(prefix="aven-pinned-seed-") as root, page_fixtures(distinct_origins) as fixtures:
         server, personal_origin = fixtures
         data = Path(root)
+        service = data / "test.service"
+        scope = data / "app-org.chromium.Chromium-42.scope"
+        service.mkdir()
+        scope.mkdir()
+        (service / "cgroup.procs").write_text("42 43")
+        assert smoke_processes(service, service, 42) == {"42", "43"}
+        (service / "cgroup.procs").write_text("43")
+        (scope / "cgroup.procs").write_text("42 44")
+        assert smoke_processes(service, scope, 42) == {"42", "43", "44"}
+        (scope / "cgroup.procs").write_text("44")
+        for wrong in (scope, service, data / "app-org.chromium.Chromium-41.scope"):
+            try:
+                smoke_processes(service, wrong, 42)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("Unowned process group accepted")
         origin = origin_for(server)
         spaces = seed_workspace(data, origin, personal_origin=personal_origin)
         path = data / "Default" / "Workspace.json"
@@ -237,6 +254,23 @@ def process_start(pid):
         return int(fields[19])
     except FileNotFoundError:
         return None
+
+
+def smoke_processes(cgroup, browser_group, pid):
+    """Collect just the test service and the browser's exact XDG application scope."""
+    members = set((cgroup / "cgroup.procs").read_text(encoding="utf-8").split())
+    scope = cgroup.with_name(f"app-org.chromium.Chromium-{pid}.scope")
+    if browser_group == cgroup:
+        if str(pid) not in members:
+            raise RuntimeError("The browser is missing from its test service.")
+        return members
+    if browser_group != scope or str(pid) in members:
+        raise RuntimeError("The browser moved outside its expected application scope.")
+    # Chromium 159 can move existing renderer processes as well as the UI process.
+    moved = set((scope / "cgroup.procs").read_text(encoding="utf-8").split())
+    if str(pid) not in moved:
+        raise RuntimeError("The application scope does not own the test browser.")
+    return members | moved
 
 
 def process_arguments(command_line):
@@ -428,8 +462,11 @@ def browser_driver():
             if not unit_cgroup.endswith("/" + self.unit + ".service"):
                 raise RuntimeError("Could not identify the isolated browser cgroup.")
             cgroup = Path("/sys/fs/cgroup") / unit_cgroup.lstrip("/")
+            browser = Path(f"/proc/{self.pid}")
+            browser_group = (browser / "cgroup").read_text(encoding="utf-8").strip().removeprefix("0::")
+            group = Path("/sys/fs/cgroup") / browser_group.lstrip("/")
             processes = {}
-            for value in (cgroup / "cgroup.procs").read_text(encoding="utf-8").split():
+            for value in smoke_processes(cgroup, group, self.pid):
                 pid = int(value)
                 started = process_start(pid)
                 if started is None:
@@ -443,18 +480,12 @@ def browser_driver():
                     "browser" if pid == self.pid else "other",
                 )
                 processes[pid] = {"role": role, "start": started}
-            browser = Path(f"/proc/{self.pid}")
-            browser_group = (browser / "cgroup").read_text(encoding="utf-8").strip().removeprefix("0::")
-            # GNOME can move the UI process to an application scope after its first window maps.
-            app_group = str(Path(unit_cgroup).with_name(f"app-org.chromium.Chromium-{self.pid}.scope"))
             browser_arguments = process_arguments((browser / "cmdline").read_bytes())
             role_is_browser = not any(arg.startswith(b"--type=") for arg in browser_arguments)
-            browser_recorded = self.pid in processes
             if (
                 process_start(self.pid) != self.browser_start
                 or not role_is_browser
-                or browser_group not in {unit_cgroup, app_group}
-                or browser_recorded != (browser_group == unit_cgroup)
+                or self.pid not in processes
                 or (browser / "exe").resolve() != self.executable
                 or not os.path.samestat((browser / "exe").stat(), self.executable_stat)
                 or os.fsencode(f"--user-data-dir={self.data}") not in browser_arguments

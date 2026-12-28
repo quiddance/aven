@@ -1296,6 +1296,9 @@ class SettingsWindow {
            general.styles.preview != general_callbacks_.styles.preview ||
            general.styles.preview_active !=
                general_callbacks_.styles.preview_active ||
+           general.styles.editor != general_callbacks_.styles.editor ||
+           general.styles.set_tint != general_callbacks_.styles.set_tint ||
+           general.styles.script != general_callbacks_.styles.script ||
            general.styles.close_draft != general_callbacks_.styles.close_draft))
         return false;
       const auto lifetime = std::weak_ptr<int>(pinned_apply_lifetime_);
@@ -1357,8 +1360,13 @@ class SettingsWindow {
       {
         const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
         window_.Activated([this, life](auto&&, const auto& args) {
-          if (life.expired() || args.WindowActivationState() ==
-                                    WindowActivationState::Deactivated)
+          if (life.expired())
+            return;
+          const bool active = args.WindowActivationState() !=
+                              WindowActivationState::Deactivated;
+          if (site_styles_)
+            site_styles_->WindowActivationChanged(active);
+          if (!active || life.expired())
             return;
           if (general_settings_)
             general_settings_->RefreshDefaultBrowser();
@@ -2635,10 +2643,7 @@ class SettingsWindow {
     sections.BorderThickness({0, 0, 0, 0});
     sections.Padding({0, 0, 0, 0});
     Name(sections, L"Settings sections");
-    const auto general = AppendSettingsSection(sections, Section::kGeneral);
-    for (int32_t value = static_cast<int32_t>(Section::kPrivacy);
-         value <= static_cast<int32_t>(Section::kAdvanced); ++value)
-      AppendSettingsSection(sections, static_cast<Section>(value));
+    const auto general = AppendSettingsSections(sections);
     const bool search_providers = SearchProvidersAvailable();
     Grid::SetRow(sections, 1);
     root_.Children().Append(sections);

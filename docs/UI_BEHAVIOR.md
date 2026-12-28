@@ -448,6 +448,12 @@ The 20 December 2026 user report was reproduced with Aven’s offscreen tab list
 
 ### Windows sidebar motion and focus
 
+**Accessible feedback and first focus, 28 December 2026.** The inline tab rename field uses the WinUI system focus visual. When a save fails, the draft remains editable. Press Enter to retry or Escape to cancel. The sidebar creates an automation peer for the first nonempty status if necessary and raises one polite live-region change. Showing the same status again without clearing it does not repeat the event. Clearing is silent. The visible result survives a disconnected listener. This adds no movement or delay, including with reduced motion.
+
+The Page Actions panel and its initial close button identify the active request to UI Automation. The close button tooltip matches its accessible name. A site prompt uses **Site Permission Request** and **Dismiss Site Permission Request**. A save or update prompt uses **Password Prompt** and **Dismiss Password Prompt**. Dismissal makes no affirmative choice. Ordinary browsing restores **Page Actions panel** and **Close Page Actions**. No origin, account or field value is added to these names. Anchor, Escape, permission timing and focus return rules are unchanged.
+
+[QUI-166](https://linear.app/quiddance/issue/QUI-166) covers [sidebar status and rename](../platforms/windows/WinUI/SidebarSpaces.h) and [prompt focus](../platforms/windows/WinUI/PageActions.h). [Host peers](../platforms/windows/Tests/sidebar_automation_test.py) reproduce the missing first announcement and stale action before the fix. The [WinUI fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) checks the prompt transitions. Real Narrator speech, contrast, mixed DPI, enlarged text, input methods and focus return still require a Windows session.
+
 **Remembering the list position.** In each regular window, scroll the pins, folders and tabs away from the selected page. Hide the sidebar with the title button or **Ctrl+S**, or leave a temporary reveal. On either dock, showing the sidebar again or returning to that Space restores its position in logical units. A new Space starts at the top. Scrolling back to the top clears its position. A shorter list stops at its new bottom. Closing the window discards all its positions. Private tabs, detached windows, the Spaces manager and the horizontal footer keep their own scrolling behavior.
 
 After measurement, WinUI requests the offset without animation, including with reduced motion. Cancelling before the list reaches the target preserves the saved position. While the incoming list waits for its position, its hidden rows and scroll controls ignore pointer input. Hiding or unloading the viewer retires an outstanding request. If WinUI drops a measurement or scroll notification, a one-shot 250 ms deadline ends that wait. A waiting successor then measures its own range. A failed restore leaves the list visible and its saved offset intact. A swipe preview uses the destination Space’s position in this browser window, independently of where the Spaces manager was scrolled. Restoration leaves page identity, keyboard focus and selection alone. The accessible **Scroll to Selected Tab** button remains a separate action. If the loaded Core bridge lacks scroll support, the native viewer keeps its existing behavior.
@@ -510,6 +516,39 @@ The owning window asks once, names the Space and explains that unsaved changes m
 Use the existing confirmation sheet and result toast. Announce the pending Space and result. Return focus to the invoking control when it still belongs to the foreground window. A shortcut can return to the original surviving renderer. Refresh the rows together without individual removal animations. The existing prompt and toast motion preferences apply, including reduced motion.
 
 **Basis and verification, 24 December 2026.** [QUI-197](https://linear.app/quiddance/issue/QUI-197), [Aven’s earlier Windows confirmation](https://github.com/quiddance/aven/commit/b253cc77da09a152d8b00a3ab48b168196e21b7f) and the macOS Tabs command at `2be61c13` inform the [shared pin selection](../core/Sources/AvenCore/BrowserCommands.swift), [transaction](../core/Sources/AvenCoreDesktopBridge/DesktopSpaceTransactions.swift), [Windows consent flow](../platforms/windows/chromium/spaces_manager_native.h) and [Space menu](../platforms/windows/WinUI/SpacesManager.h). [Transaction cases](../core/Tests/AvenCoreDesktopBridgeTests/SpaceTransactionTests.swift), [native ownership](../tools/tests/test_windows_sidebar_selection.py), [shortcut dispatch](../platforms/windows/Tests/shortcut_dispatch_test.py) and [menu checks](../platforms/windows/Tests/space_pin_reset_ui_test.py) cover shared decisions and adapter behavior. Narrator and reduced motion require live verification.
+
+### Windows and Linux page handoff
+
+When a row, tab shortcut or Space change selects a live single page, the
+window updates the selection and address and attaches the existing page.
+If Chromium still reports the attached page as hidden, the client runs its
+pending layout before the usual load and focus requests. This also applies
+to a Windows sidebar swipe once accepted. Sidebar motion can finish separately.
+The page gets no slide, fade or additional timer, including with reduced motion.
+Cold tabs follow the existing load and error paths. Empty Spaces retain their
+empty state. Split panes and Quick View keep their own presentation paths.
+
+The command still decides whether to move focus. For example, a relative
+Space shortcut requests focus and a numbered Space shortcut keeps its
+existing focus policy. An intervening selection, changed owner or lost
+access cancels the old handoff. The ordinary page must be in the active
+Space, accessible and no longer hidden to receive the focus request.
+Layout uses the existing page host and accessibility tree. It neither raises
+a covered window nor stores a copy of the previous page.
+
+**Basis and verification, 28 December 2026.** Aven requirements QUI-4 and
+QUI-6, the Mac handoff below and Aven `9ac05c9d`. Chromium 159.0.8154.113
+[`NativeViewHost::Attach`](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/ui/views/controls/native/native_view_host.cc)
+schedules the layout that updates visibility. The
+[shared handoff](../platforms/desktop/chromium/desktop.cc) and
+[Windows](../platforms/windows/chromium/window.cc) and
+[Linux](../platforms/linux/chromium/window.cc) layout adapters are exercised by
+[controlled host tests](../tools/tests/test_desktop_page_handoff.py).
+They cover repeated switches, load counts, focus and interruption. The
+[Windows swipe tests](../platforms/windows/Tests/space_swipe_test.py)
+cover dispatch before motion completes. Live frame continuity, first
+keystroke timing, playback, physical gestures, Settings transitions and
+screen reader focus still need verification on each client.
 
 ### Immediate Mac page handoff and accepted Space swipes
 
@@ -669,6 +708,12 @@ The sharing, profile and rollback rules above apply. Private and detached window
 Source and verification · [QUI-237](https://linear.app/quiddance/issue/QUI-237) and Aven’s [approved macOS behavior](https://github.com/quiddance/aven/commit/7365c22d3241131f22bfc08f679d26b81cd9bfc2). The [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopSharedEssentials.swift) uses the shared rules above. [Chromium page ownership](../platforms/desktop/chromium/desktop.cc), [WinUI Settings](../platforms/windows/WinUI/IntegrationSettings.h), [sidebar](../platforms/windows/WinUI/SidebarSpaces.h) and [menus](../platforms/windows/WinUI/SpacesManager.h) provide the Windows adapters. [Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopSharedEssentialsTests.swift) cover two windows, persistence, profile changes, pending navigation and failed saves. Host tests exercise the [panel](../platforms/windows/Tests/live_folder_panel_test.py) and [placeholder checks](../platforms/windows/Tests/shared_essentials_test.py) against controlled peers. Guest appearance, focus, touch, Narrator and independent live sign-ins still need Windows verification.
 
 ### Dynamic Essentials
+
+**Windows, 28 December 2026 · [QUI-379](https://linear.app/quiddance/issue/QUI-379).** In the regular sidebar, hover an enabled service tile for 320 ms to open its preview without selecting the tab or moving keyboard focus. Leave the tile and preview for 220 ms to dismiss. The preview replaces the tile tooltip. Other tiles keep their tooltips. The flyout opens toward the page on either sidebar side. WinUI can adjust placement near the screen edge and hosts the preview and editor outside the clipped sidebar so web content cannot cover their controls. Native open and close motion follows Windows animation settings. Escape, outside dismissal and removing the tile close the flyout.
+
+The rounded card uses the sidebar command surface and a width up to 340 DIPs. The service and view appear beside named **Refresh Preview** and **Customize Preview** icons. During a read the card shows **Updating…** and disables refresh. Dividers separate the header, scrolling results and footer. Each row shows up to two lines each of title and detail and opens the validated item. The body can instead show loading, account guidance, an empty result or player information. Failed updates can retain saved rows and their last successful update time. **Open [service]** uses the tile's selection action. The trailing age updates without rebuilding unchanged rows. Customization also opens from the tile menu. **Save** applies the settings or reports the error inline and **Cancel** discards changes. No shortcut changes.
+
+Nick reported the overlap on 28 December and requested the hierarchy of Aven’s [macOS preview](../platforms/macos/Sources/AvenUI/DynamicEssentialPreview.swift). The [Windows preview](../platforms/windows/WinUI/EssentialPreview.h) follows the [Downloads flyout](../platforms/windows/WinUI/DownloadViews.h) at `9ac05c9d`. [AvenCore](../core/Sources/AvenCore/DynamicEssentials.swift) supplies the view heading to both clients. [Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/IntegrationSettingsTests.swift) exercise loading, successful, stale and reset states. The [WinUI component test](../platforms/windows/Tests/sidebar_spaces_test.cpp) checks both sides, empty and populated layouts and stable scrolling. An isolated ARM64 Windows test verified popup hit testing over a native child window. Live Chromium, authenticated services and Narrator remain unverified. Linux lacks this preview.
 
 **Message rows and item activation on macOS, 13 December 2026.** Gmail previews and their count include only visible conversation rows with a thread identifier or a mailbox thread link. The title comes from visible subject text. A sender can appear below it. Gmail labels, categories, settings and menu descriptions are excluded. The existing unread, starred and all-mail filters still apply. If a list has no recognized messages, the existing empty state appears.
 
@@ -858,6 +903,12 @@ presentation and VoiceOver were not exercised in this change.
 - A split is one 37 point sidebar row with 4 point gaps and padding and an 11 point rounded outline. Clicking a segment focuses/selects its pane. The active group uses primary 16%, with the selected segment at 15% and other segments at 8%. An inactive group shows internal separators and a 10% hover fill. Hover exposes per-pane close controls for an active split, or a whole-group close control at the end of an inactive row. A split row context menu provides Unsplit Tabs and Close Split View. Incoming split targets use a tinted dashed segment cue. [Tab, Clear and split row appearance](../platforms/macos/Sources/AvenUI/TabSidebar.swift#L304) · [Pinned row hint](../platforms/macos/Sources/AvenUI/TabSidebar.swift#L559) · [Closing and reset behavior](../platforms/macos/Sources/AvenKit/AvenStore.swift#L1300)
 - On macOS, a single middle-click on a tab row, Essential, split segment or recent tab switcher item closes only the pointed tab, even within a multi-selection or inactive split. It never activates a background tab first. The normal close flow honors page cancellation, archives ordinary tabs, removes live folder items and chooses a successor when the active tab closes. Saved pins and Essentials keep their shortcuts. Middle-click has no effect on an unloaded shortcut, a row being renamed or a drop preview. Existing keyboard shortcuts, accessible close controls, focus rules, appearance and reduced-motion behavior are unchanged. There is no new animation.
 - The middle-click behavior follows the 21 December 2026 Aven request and the existing Aven close flow at `64d2c0f8`. The [AppKit recognizer](../platforms/macos/Sources/AvenUI/TabSelection.swift) uses the middle button mask documented in the macOS 26.5 SDK’s `NSClickGestureRecognizer.h`. [Sidebar targets](../platforms/macos/Sources/AvenUI/TabSidebar.swift) and [switcher items](../platforms/macos/Sources/AvenUI/TabSwitcher.swift) use SwiftUI gesture integration on macOS 26 and a filtered AppKit overlay on earlier versions. [Focused tests](../platforms/macos/Tests/AvenUITests/TabMiddleClickTests.swift) cover the button mask, individual targeting, split handling, cancellation and saved pins through [AvenStore](../platforms/macos/Sources/AvenKit/AvenStore.swift#L1504). Physical mouse delivery and the older OS fallback remain unverified.
+
+On Windows, press and release the middle mouse button over the same live sidebar row, Essential tile, split segment or Recent Tabs choice. Aven asks to close that single page without first selecting it, including when it belongs to a multi-selection or an inactive split. Private rows stay in their own window. Spaces manager sends the visible split’s ticket with the exact pane ID, even when that pane has its own hidden record. A pending close can finish only for the original manager session, accessible Space and unchanged page, with no competing close. Refusing leaves the tab open. The switcher keeps its existing close and resume behavior, with Ctrl+W still targeting the highlighted entry. The normal page close can be refused. On success ordinary tabs follow the usual archive policy, while pins and Essentials keep their saved shortcuts. The foreground tab keeps focus and its current-item announcement unless it closes, in which case normal successor selection applies.
+
+Leaving the target, losing capture, a canceled press, an intervening target change, an inline tab rename or drag cancels the sidebar gesture. Sleeping shortcuts and inert previews do nothing. A row with no authorized live page cannot close a saved record. Page link gestures, visible close controls, keyboard actions and accessible names are unchanged. There is no new layout, feedback layer or motion. Normal close reflow honors reduced motion.
+
+Windows provenance for QUI-24, 28 December 2026. The Aven requirement above and Aven at `9334e76f` informed the [WinUI gesture](../platforms/windows/WinUI/TabMiddleClick.h), using [Windows App SDK pointer updates](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.input.pointerupdatekind?view=windows-app-sdk-1.8). [Sidebar rows](../platforms/windows/WinUI/SidebarSpaces.h), [classic rows](../platforms/windows/WinUI/TabSidebar.h) and [Recent Tabs](../platforms/windows/WinUI/RecentTabs.h) route to [native window checks](../platforms/windows/chromium/window.cc) and the [shared desktop close flow](../platforms/desktop/chromium/desktop.cc). [Host tests](../platforms/windows/Tests/tab_middle_click_test.py) exercise synthetic pointer events, ticket replacement, explicit ID dispatch and unload refusal, then approval. The [WinUI component fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) uses `--middle-click` and synthetic callbacks. Neither test establishes physical mouse delivery, Narrator output, actual page prompts or reduced-motion rendering.
 
 The native Chromium Windows sidebar uses custom icon → current live favicon → saved favicon → globe for ordinary rows, pins, folder tabs, Essentials, Split panes, drag previews and outgoing Space snapshots. Icons remain decorative; row names, focus, menus and target identities are unchanged. Page-owned handlers reuse Chromium’s standard/touch largest-icon lookup, including manifest candidates, up to 192 physical pixels. Regular saved images use existing Core tab data and atomic navigation saves with owner, profile, document and prior-URL checks; profile HTTP caching handles repeat requests. Private pages use memory only and never read regular saved icons. Existing smaller saved icons upgrade when their site becomes live again; inactive tabs are not fetched in the background. A fresh smaller live icon may briefly precede a larger touch icon.
 
@@ -1174,6 +1225,8 @@ Switching Spaces blends the two diagonal colors, bottom fade, alpha and grain fr
 
 The [Linux Chromium editor](../platforms/linux/chromium/space_editor.h) keeps its existing controls and receives the same Core hue projection through [Desktop](../platforms/desktop/chromium/desktop.cc) and the [Linux window](../platforms/linux/chromium/window.cc). The [Linux CEF prototype](../platforms/linux/prototype/window.cc) links the resolver with the Core bridge and retains the [existing backdrop](../platforms/linux/prototype/browser_background.h). These Linux sources were reviewed from Aven at `30910beb` on 24 December 2026. Unavailable projection leaves a neutral preset swatch. Without the resolver the Chromium editor shows “Gradient editing is unavailable.” Gradient commands and sliders are disabled while saved backdrops, tint edits and other controls remain available. Six Swift gradient checks and the [Linux host peer](../platforms/linux/Tests/space_gradient_test.py) passed on macOS. The latter uses a controlled resolver with AddressSanitizer and UndefinedBehaviorSanitizer. The [Space editor smoke case](../platforms/linux/Tests/pinned_space_editor_smoke.py) covers Dusk, adding a color, Ember, reopening, removing a color and restoring Sand while keeping the document. The [prototype workspace case](../platforms/linux/Tests/workspace_e2e.py) covers CEF. Linux Chromium and CEF builds, Wayland interaction and AT-SPI remain unverified.
 
+**Linux button colors, 28 December 2026.** The [Space editor](../platforms/linux/chromium/space_editor.h), [Spaces manager](../platforms/linux/chromium/spaces_manager.h) and [sidebar and Library](../platforms/linux/chromium/window.cc) use Chromium 159’s color overrides. Theme colors follow the current color provider. The editor clears custom overrides in high contrast. Sidebar hover keeps the native contrast treatment and suppresses the extra highlight on a filled button. The migration keeps the existing color values and selection rules.
+
 ## Navigation, search, and page content
 
 ### Back to the opening tab (macOS)
@@ -1336,6 +1389,70 @@ At four panes, an attempted addition does not append a hidden fifth tab, navigat
 
 The editor stays above the scrollable results during refresh. A fresh opening or a changed query starts the list at the top. Mouse movement selects a row without scrolling it, including a partially visible row. A stationary pointer leaves the keyboard selection alone when results arrive. Up and Down bring the selection into view immediately. A new query invalidates stale submissions and late history responses. Duplicate history destinations are suppressed. The input keeps focus and rows expose their selection through UI Automation. Enter and Alt+Enter act once per press and leave Return to the IME during composition. At four panes the warning described below can still scroll into view. Escape or pressing outside the panel dismisses it and returns focus to the originating surface without forwarding the press. The editor opens with a 150 ms fade and slide from 6 DIPs above. The closing fade now applies only to the native dimmer, as described below.
 
+**Windows frequent sites, 28 December 2026 (QUI-41).** Open Ctrl+T or clear the regular Ctrl+L field. An empty, unscoped editor shows up to five distinct destinations from the accessible profile, ordered by visits and then by most recent visit. Add a Tab omits visible panes. Other history stays out of the empty results list. Private windows and provider searches have no tiles. Each button shows a centered favicon or fallback, a single-line site title with ellipsis when needed and a number. Hover help and UI Automation give the title, display address and Ctrl+number shortcut. Click or press Ctrl+1 through Ctrl+5 for a displayed site. With editor focus these shortcuts take precedence over tab shortcuts and custom bindings. Composition and held-key repeats cannot launch a site. Alt+click requests a split. Up, Down and Return still address the list. When only tiles remain, Return has no target.
+
+Typing removes the strip immediately. The input stays anchored while the list expands. Windows hides the strip when there is too little width or too little height to keep a list row usable. Tiles follow the panel's motion setting and have no separate animation. Cancelling an activation keeps the editor open. Successful navigation, dismissal, profile lock and a changed context retire the old targets. Unavailable history shows “Browsing history is temporarily unavailable.” An empty history shows no warning. Typed history scores divide visits by one plus age in 30-day units. Tracking variants collapse to one result. Addresses and URL titles omit credentials, query and fragment from display. Activation uses the original eligible destination.
+
+Implementation and verification basis are the QUI-41 requirements and Aven sources at `35d2de56`. Windows and macOS share `aven::QueryCommandHistory` in `platforms/desktop/chromium/command_history.h`. It queries up to 512 history results, omits hidden entries and excludes 404 visits. Empty queries also check up to 64 Top Sites candidates for visible visits to each exact URL. The desktop adapter rechecks access and the original loaded profile on completion. Legacy desktop bridges retain the 20-result query and list presentation. `DesktopCommandBar.swift` uses AvenCore’s `CommandBarSession.mostVisited`, `HistoryMatch.ranked` and `CommandBarResult` rules. `DesktopCommandRankingTests`, `test_command_history.py` and `shortcut_dispatch_test.py` exercise synthetic data and shortcut dispatch. The Windows `--frequent-sites` fixture mounts `WinUI/CommandBar.h` with synthetic callbacks for focus, layout, unavailable history and accessible activation. These checks do not measure physical keyboard or screen reader behavior.
+
+**Custom searches and delayed results, 28 December 2026.** On Windows and macOS, Tab from a web search enters the first matching provider. A selected provider also accepts Tab. The editor clears and stays focused, with a named badge and an empty search prompt. Domain-like terms in that mode go to the provider literally. Empty Backspace or the badge’s remove button exits. Removing the active provider from its profile clears the badge on refresh and keeps the typed text available for ordinary navigation or search. An old selection cannot submit to the removed provider.
+
+If history arrives after a user highlights a suggestion or recently closed result, the selection follows the same result when it moves. This includes the first closed tab in an empty search. On macOS, the [command bar](../platforms/macos/Sources/AvenUI/CommandBar.swift) scrolls a relocated keyboard selection back into view even after the initial scroll completed. [Hover selection](../platforms/macos/Tests/AvenUITests/CommandBarResultTests.swift) keeps the pointer’s target without requesting a scroll. The desktop bridge also keeps a selected New Document action at the end of the list. A changed query resets selection. Windows starts the existing 80 ms suggestion countdown only for an eligible engine and checks the current profile, active query, consent and engine state again before requesting suggestions. Private and custom-provider searches stay excluded. The existing keyboard, pointer, accessibility and reduced-motion behavior above and in the Windows presentation section remains in place.
+
+On 28 December the [bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopCommandRankingTests.swift) reproduced a deleted provider still accepting searches and a late history row taking Enter from a suggestion on Aven `ecbfc2a3`. During review of `518be114`, the same bridge tests reproduced a history URL opening instead of the first closed tab after Down then Up. The [shared session](../core/Sources/AvenCore/CommandBarSession.swift), [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopCommandBar.swift) and [macOS command bar](../platforms/macos/Sources/AvenUI/CommandBar.swift) now reconcile these changes. The Linux ranked field consumes the same desktop bridge where supported. Native iOS already follows the highlighted result by identity. The checks use synthetic addresses and responses. Physical input, live engine requests and screen reader output remain unverified.
+
+**Preview and edit results on Windows.** In New Tab, Open Location or Add
+to Split, typing leaves the draft visible. Move with Up or Down, or move
+the pointer to a different row, to preview the selected open tab, history
+entry, closed tab or search suggestion in the same field. Addresses retain
+their path, query and fragment with URL credentials removed. The field
+selects the suffix when the draft is an exact prefix. Otherwise it selects
+the entire replacement. A direct input, provider, command, unavailable row
+or missing result restores the draft. Empty and multiline suggestions have
+no completion.
+
+The original draft still drives lookups and the result list. Frequent
+site tiles and their numbered shortcuts stay available on an empty draft. Moving among
+rows does not start another search. A later history response or title or
+icon change follows the same destination. A changed or missing destination
+clears its preview. If a background refresh cannot run, the field returns
+to the draft. A click after reactivation still works when the displayed
+results match the current source. If the previewed tab has disappeared,
+Return refreshes the list without submitting the fallback result.
+Native search revalidation keeps an empty editor’s frequent sites in
+the displayed order for both normal and split activation. Return runs
+the selected action, including switching to an existing tab. Alt+Enter retains split behavior.
+Escape closes without saving the preview.
+
+Press Right at the offered selection or at the end of the original draft,
+or Tab, to fill an eligible result for editing. The caret moves to the end.
+Accepting a result clears any previous split warning, just like typing.
+Tab on a provider or direct search retains provider activation. A real
+edit becomes the new lookup. Delete the selected suffix to return to the
+original draft. Modified cursor movement, IME composition and native text
+selection take priority. Intermediate composition text leaves the draft
+intact. Canceling keeps the preview. Committing just the original draft
+removes the preview. The focused single-line field keeps its native
+horizontal scrolling and accessible selection. Only keyboard result moves
+request vertical scrolling. No extra controls, animation or changes to
+light, dark, private, narrow or reduced-motion layouts are introduced.
+Older Core or presentation adapters retain the existing draft-only editor.
+
+[QUI-301](https://linear.app/quiddance/issue/QUI-301), 28 December 2026,
+uses the shared [selection behavior](../core/Sources/AvenCore/CommandBarSession.swift)
+and [tests](../core/Tests/AvenCoreTests/CommandBarCompletionTests.swift)
+from Aven’s pending [QUI-300](https://linear.app/quiddance/issue/QUI-300)
+working copy at `255c34a3`, reconciled with `64a68daf`. The
+[desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopCommandBar.swift)
+provides optional completion text to the
+[Windows presentation](../platforms/windows/chromium/native_command_presentation.h)
+and [WinUI editor](../platforms/windows/WinUI/CommandBar.h).
+[Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopCommandRankingTests.swift),
+the [native search and selection checks](../platforms/windows/Tests/command_bar_selection_test.py)
+and the [mounted fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+(`--command-preview`) use synthetic results. Physical keyboard, mouse,
+IME and Narrator behavior still need live verification.
+
 **Windows command interruption, 26 December 2026 (source candidate).** Regular and private windows accept input during entry. Refreshing results or reseeding an open editor keeps its current entrance. Escape, an outside click or an accepted result removes the editor and results from keyboard, pointer and accessibility navigation immediately. Aven starts the existing guarded focus return or action handoff as soon as the popup closes. A different document, a new command or intervening input can still cancel a queued renderer focus return. The outside click stays consumed. If a press is still down when the editor closes, the native dimmer stays just visible enough for Windows to deliver the matching release or capture cancellation. Reopening before release uses the new popup’s own dimmer. The old one stays at minimum opacity and consumes the original release.
 
 Only the native dimmer fades for 90 ms. It passes new input through to the window underneath. Reopening during that fade restores the dimmer’s input handling and brightens it from the last displayed opacity. In a regular WinUI Island, Ctrl+L after Escape focuses the reopened editor and selects the address once. Aven requests native keyboard focus as soon as both the popup and text field are ready, including when the editor is already loaded. Late callbacks cannot reselect the address after typing or revive a dismissed editor. The previous close cannot dismiss the new editor. A menu can end the remaining fade. If the dimmer cannot pass input through, the window uses an inline overlay, or the animation cannot start, dismissal finishes immediately. Reduced motion uses opacity alone. Switching motion off during the entrance settles the editor in place on the next rendering tick. No outgoing page, query or result image is saved.
@@ -1387,6 +1504,12 @@ The 20 December 2026 investigation of excess Aven helpers reproduced one retaine
 
 ### Find, recent tabs, and the renderer surface
 
+**Windows and Linux Chromium, 28 December 2026 (QUI-50, QUI-51).** When a regular tab shortcut changes the active page, the previous Find session clears its highlights and closes without returning focus to the old pane. Refreshing the same pane keeps the session. On Windows, the primary and full secondary windows can repaint the page behind their own Find and Recent Tabs panels. Unrelated popups still block presentation. This does not grant page navigation through the chooser.
+
+In a private Windows window, Ctrl+Tab defers to active Find or Library text composition. While the chooser is open, Find keeps its query and selection with pointer and accessibility interaction blocked. Escape restores the field without selecting its text again only if the same foreground window, page, document and renderer are still current and no new input or other surface intervened. Choosing a tab skips this focus return. The controls, geometry and immediate reduced-motion behavior are unchanged.
+
+The requirements come from QUI-50 and Aven’s existing Find and Recent Tabs behavior at `763f9b87`. Host tests exercise the [desktop selection path](../platforms/desktop/chromium/desktop.cc), [Windows owner checks](../platforms/windows/chromium/window.cc) and [private field handoff](../platforms/windows/WinUI/PrivateWindow.h) with synthetic [pages](../tools/tests/test_desktop_page_handoff.py), [focus and count controls](../tools/tests/test_windows_recent_find.py) and [popup owners](../platforms/windows/Tests/local_form_test.py). These checks do not verify live focus, physical input, Narrator, reduced motion or browser rendering.
+
 **Windows private Find and shared field refinement, confirmed by Nick on 7 December 2026.** Ctrl+F opens the existing Windows Find bar for the selected, loaded private tab and focuses/selects its query. Ctrl+G and Ctrl+Shift+G advance and go back, including reopening a dismissed bar with that private window's last query. Enter/Shift+Enter and the labeled next/previous buttons move through matches and wrap; the counter shows the active match and total, including `0 of 0` for no matches. An empty query clears highlights and disables the arrows. Escape or Close Find clears highlights and returns focus to the same private page through the guarded native focus handoff. Changing the selected tab, replacing its document, opening Location/New Tab, presenting a page-covering surface, or closing the window dismisses Find without moving focus back to the old page. Query text belongs only to that private-window instance and is discarded when it closes; it is not written to workspace state or shared with regular Find. Search replies from an old request/page are ignored.
 
 The private client reuses `PageFindBar` rather than introducing another design: upper-right placement within the content bounds, a responsive 144–360 DIP width, existing private-theme/high-contrast colors, labeled input/buttons, keyboard navigation, and no additional animation or reduced-motion override. IME composition suppresses Find shortcuts. The Recent Tabs chooser temporarily blocks the bar's pointer and accessibility exposure. Find is unavailable for an empty/unready private page, during command entry, Library takeover, close/prompt handling, or when its keyed owner is no longer current. Auxiliary/Glance Find is outside this delivery. The delivered producer uses the existing default accelerator path; the current source also connects the shared private shortcut route.
@@ -1404,6 +1527,14 @@ The user reported excess space and an unreadable count on 14 December 2026. Aven
 The Recent Tabs switcher (default Control-Tab) overlays a 16% black scrim and opens a scrollable native panel with **Recent Tabs**, tab favicon/title and Space context. Repeated keyboard movement advances through a held snapshot, so the workspace stays in place while previewing choices. Releasing the modifier commits. A row can be clicked directly. Outside click or dismissal cancels. The 440-point-wide panel uses regular material, a 16-point radius, a 12% half-point border and a black 22% shadow with radius 24 and offset 10. Rows are 46 points high, selected fill is 10% primary, and the list is capped at 414 points. [Recent Tabs state](../core/Sources/AvenCore/BrowserCommands.swift) · [Panel](../platforms/macos/Sources/AvenUI/PageFindBar.swift) · [Native input](../platforms/macos/Sources/AvenUI/AvenWindow.swift)
 
 The page area normally hosts the selected live Chromium view. The content radius is 10 points and becomes square in native fullscreen. The same page can transfer between windows or into another host with its navigation and form state intact. One active host shows it. A window that selects a page actively hosted elsewhere can show **This tab is showing in another window.** A pending page shows a small centered spinner. A failed page shows its message over regular material. An empty regular window shows the paper plane from Glance above **A little room to explore.** and the New Tab action. The private empty view states **Private Browsing** and says cookies and activity clear when the window closes. The engine-free preview identifies itself and says Chromium is disconnected. [PageHost.swift](../platforms/macos/Sources/AvenUI/PageHost.swift) · [SplitBoard.swift](../platforms/macos/Sources/AvenUI/SplitBoard.swift) · [AvenView.swift](../platforms/macos/Sources/AvenUI/AvenView.swift)
+
+**Empty regular Spaces on Windows, 28 December 2026 (QUI-346).** With no selected tab in an unlocked Space, the Windows Chromium client shows a magnifier and **Search or enter a URL** on the Space background. Closing the final tab restores this button. It does no lookup and does not start editing until activated. Existing window focus restoration may focus the button. New Tab (Ctrl+T) and Open Location (Ctrl+L) keep their ordinary command panel. The setup import action, locked Spaces, release notes, private windows, disconnected previews and Glance keep their own entry points.
+
+Click the button or focus it and press Space or Enter. The command bar’s single-line editor replaces it immediately, without dimming the page or leaving an extra button in the focus or accessibility tree. Blank or whitespace-only text has no rows, tiles, history lookup, suggestion request or Enter action. Clearing the field cancels pending work while keeping a selected provider. A blank IME preedit hides rows and pauses lookups. Canceling composition restores a still-valid preview and its selection. Committing blank text clears them. Type to show the usual ranked results below the editor. Up and Down move selection. Tab can choose a provider. Enter or a result click accepts the choice after composition finishes. A phrase uses the active profile’s preferred engine, an address opens a new tab and a strong tab match can select an existing tab. History failure leaves direct input and the usual warning. Unavailable or disabled suggestions stay absent. Escape or a click outside discards the draft and restores the button when the page remains empty. A Space change retires the draft too.
+
+The [field](../platforms/windows/WinUI/EmptySearch.h) centers in the page beside either sidebar, 43% down the available height. It uses a 52 DIP height, 16 DIP side margins, a 520 DIP width cap, 16 DIP corners, a fine outline, a theme shadow and the command surface palette. The 16 DIP resting label shortens to **Search** below 240 DIPs and hides below 120 DIPs while retaining the full accessible name. The native focus indicator remains visible for keyboard activation. Hover uses a reversible 4% overlay with the sidebar’s 140 ms transition, immediate with system animations disabled. Below 320 DIPs the editor uses the regular window placement. Results scroll within the available height and the usual panel limit. Entry, result changes and exit have no added motion.
+
+The [Windows requirement](https://linear.app/quiddance/issue/QUI-346) and Aven source at `14fada16` informed [the regular view](../platforms/windows/WinUI/AvenView.h), [editor](../platforms/windows/WinUI/CommandBar.h) and Windows-only [request reset](../platforms/desktop/chromium/desktop.cc). [Host checks](../platforms/windows/Tests/empty_search_test.py) cover placement, Unicode whitespace and cancellation. [Desktop bridge cases](../core/Tests/AvenCoreDesktopBridgeTests/DesktopCommandRankingTests.swift) use synthetic profiles and destinations. The [mounted fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) runs with `--empty-search`. It checks accessibility invocation, focus, clearing, stale projections, provider selection, history warnings, dismissal and ordinary New Tab. It does not simulate physical input, Narrator or live engine navigation.
 
 **Empty regular windows on macOS, 15 December 2026.** With no selected tab, the illustration sits centered in the available page area over the Space background. It scales down proportionally when the sidebar leaves less room. The artwork is static in both appearances, ignores pointer input and is hidden from assistive technology. Activating **Search or enter a URL** or using New Tab (default ⌘T) focuses the command bar. Dismissing it leaves the empty view in place. Selecting a tab replaces the view. Locked Spaces, release notes, private windows, the engine-free preview and other platforms retain their existing presentation.
 
@@ -1469,7 +1600,7 @@ A live permission request changes the sliders button from secondary to accent an
 
 **Windows site-permission requests (7 December 2026).** Eligible regular primary and secondary windows now attach Chromium’s permission-request manager to their pages and display its pending requests through Page Actions. The selected, settled, visible page must be the same live document and regular profile, with one pane and no competing presentation. The toolbar action becomes **Site Permission Request**, uses the existing accent outside High Contrast, and exposes the same accessible name and tooltip. Ordinary requests open automatically when the owner is foreground and available; Chromium quiet requests remain an indicator until explicitly opened. A background owner or competing surface hides presentation without granting or denying the pending request. Returning to an already-shown request uses its indicator. Navigation, page retirement, owner/profile changes and request replacement invalidate stale callbacks; tab switching uses Chromium’s destroy-prompt/keep-request-pending behavior.
 
-The Windows popup replaces ordinary Page Actions controls with the full wrapping requesting origin, optional **Embedded in** origin, request text and Chromium’s Allow/Don’t Allow labels. **Allow This Time** appears only when every request supports temporary grants; notification requests do not offer it. The existing Windows panel stays anchored to the toolbar, at up to 304 effective pixels wide, with 10-pixel section spacing and 34-pixel permission buttons. It preserves the live web content. Opening focuses **Close Page Actions**, and decision buttons remain disabled for 500 ms to prevent accidental activation. The pending adapter refreshes availability every 100 ms. These values belong to the Windows client. Escape, close or an outside click dismisses without granting; the same source page receives focus when still eligible. Each decision revalidates the document, request token, owner and foreground presentation and resolves at most once. The popup retains WinUI keyboard controls, house styling and system High Contrast behavior. It adds no custom transition or reduced-motion timing.
+The Windows popup replaces ordinary Page Actions controls with the full wrapping requesting origin, optional **Embedded in** origin, request text and Chromium’s Allow/Don’t Allow labels. **Allow This Time** appears only when every request supports temporary grants; notification requests do not offer it. The existing Windows panel stays anchored to the toolbar, at up to 304 effective pixels wide, with 10-pixel section spacing and 34-pixel permission buttons. It preserves the live web content. Opening focuses **Dismiss Site Permission Request**, and decision buttons remain disabled for 500 ms to prevent accidental activation. The pending adapter refreshes availability every 100 ms. These values belong to the Windows client. Escape, close or an outside click dismisses without granting; the same source page receives focus when still eligible. Each decision revalidates the document, request token, owner and foreground presentation and resolves at most once. The popup retains WinUI keyboard controls, house styling and system High Contrast behavior. It adds no custom transition or reduced-motion timing.
 
 [Chromium adapter and lifetime](../platforms/windows/chromium/site_permission.h) · [Native owner/decision routing](../platforms/windows/chromium/window.cc) · [WinUI presentation](../platforms/windows/WinUI/PageActions.h) · [Pinned Chromium factory integration](../platforms/windows/chromium/site_permissions.patch). The actual-source [host regression](../platforms/windows/Tests/site_permission_test.py) covers stale page/document/delegate/origin, request replacement, decision timing, temporary-grant eligibility, geolocation options and synchronous destruction while answering, under ASan/UBSan. Final Windows ARM64 execution verified distinct primary/secondary notification origins, Allow and Don’t Allow persisted through reload, inactive-owner hiding with the request pending, quiet manual opening, Escape without a grant, retained document/draft, and normal Quit. [Build, runtime and provenance record](../.local/windows-site-permissions/STATUS.md). Nick confirmed this bounded regular-window delivery on 7 December: “works. let’s go with the next one”. Private, split and auxiliary presentation and camera/microphone request integration are not added. Embedded cross-origin presentation, actual temporary/geolocation grants, x64, mixed DPI, High Contrast and screen-reader interaction remain unqualified.
 
@@ -1506,6 +1637,14 @@ Tab reaches each visible, enabled pin and then Extensions before Reader. Click o
 The launcher keeps its 30 DIP slot even when transparent. Without visible pins it stays visible. Otherwise, strip hover, keyboard focus or a popup from this strip reveals it. Only the launcher fades. Reduced motion makes the change immediate. The transparent button ignores pointer input. Navigation and pin hit targets stay fixed throughout the transition. Resizing drops whole trailing buttons, keeping the flyout reachable. If a focused pin stops fitting, focus moves to Extensions. A popup follows its source and closes if the source pin disappears. Changing owners invalidates the menu and pending actions. A failed launch or pin change shows a message in the flyout.
 
 **Basis and verification, 27 December 2026.** [QUI-90](https://linear.app/quiddance/issue/QUI-90), the [macOS behavior](../platforms/macos/Sources/AvenUI/ExtensionActions.swift) and Aven at `0810f441` informed the [WinUI strip](../platforms/windows/WinUI/ExtensionToolbar.h), [title layout](../platforms/windows/WinUI/TitleBar.h), [native owner checks](../platforms/windows/chromium/page_tools_native.h) and [shared pin rules](../core/Sources/AvenCore/Preferences.swift). The action title uses Chromium 159’s public ExtensionAction API at `d5259508`. [Host checks](../platforms/windows/Tests/extension_toolbar_test.py), [command tests](../platforms/windows/Tests/page_tools_test.py), [profile tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopProfileSettingsTests.swift) and [protected restore](../core/Tests/AvenCoreTests/ExtensionPinMigrationTests.swift) cover simulated layouts, cancellation, profile selection, private isolation, migration and source loss. The [mounted fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) checks title geometry. WinUI passed ARM64 syntax checking. A linked Windows build, popup placement on a real display, physical pointer and keyboard input, live badge updates, Narrator and reduced motion still need guest verification.
+
+### Windows extension popups
+
+Open an enabled action from a pin, **Extensions** or **Page Actions**. A popup follows the pin or the button that opened the list. Windows waits for the renderer's first nonempty size before showing the named dialog and focusing its web content. It accepts later sizes while resources load. Chromium requests 120 × 80 to 800 × 600 DIPs and Aven fits the bubble within the source page. Aven requests 120 ms of native visibility motion and disables it for reduced motion. A renderer that never supplies a size is released after ten seconds. A replacement page, competing prompt or different foreground window cannot receive a delayed opening.
+
+After Escape or the extension's own Close action, Windows waits for the popup to release its window before returning keyboard focus to the original button. The button must still be available in the foreground window. An outside click dismisses the popup without reclaiming focus. A hidden or closing popup cannot request a tab. An accepted HTTP(S) tab keeps its profile and foreground or background placement after the popup closes. Installation and permission dialogs identify the extension and list the requested permissions. Cancel remains the default and acceptance stays disabled for the first 550 ms. During an additional permission request the popup hides. It returns after a valid decision, including denial. Losing the owner cancels the decision and retires the hidden popup. Private access still requires Chromium's opt-in, and regular-profile tab creation and installation remain unavailable there.
+
+**Basis and verification, 28 December 2026.** [QUI-89](https://linear.app/quiddance/issue/QUI-89), Aven at `0d760356`, the [macOS popup](../platforms/macos/chromium/embedder/aven_extensions.mm) and Chromium 159 at `d5259508` (`ExtensionViewViews`, `WebView`, `BubbleDialogDelegate` and `Widget`) informed the [Windows popup](../platforms/windows/chromium/page_tools.h), [renderer sizing](../platforms/windows/chromium/window.cc), [owner checks](../platforms/windows/chromium/page_tools_native.h) and [launcher](../platforms/windows/WinUI/ExtensionToolbar.h). [Host tests](../platforms/windows/Tests/extension_routes_test.py) cover delayed resize, focus checks during teardown, stale sources and consent. [Toolbar tests](../platforms/windows/Tests/extension_toolbar_test.py) cover focus return and source loss. The [local fixture](../platforms/windows/Tests/fixtures/extension_popup/manifest.json) separates popup and worker tab lookup, nested frame discovery, denial and tab creation with immediate close. Live renderer, tab and frame APIs, Web Store completion, third-party sign-in, keyboard, pointer, Narrator and reduced motion need separate Windows verification.
 
 ### macOS extension toolbar
 
@@ -1763,7 +1902,7 @@ Windows modifier link preview — source candidate, 30 November 2026: the regula
 
 Windows client values are a maximum 348 × 204 DIP live viewport with a 32 DIP title, an 8 DIP owner edge margin and 16 DIP cursor gap; placement flips below the cursor when needed and clamps inside the owner. Its independent whole-window presentation uses the Mac source's 160 ms cubic `(0.22, 1, 0.36, 1)` entry from 40% opacity and a 5 DIP offset, and 120 ms ease-out exit to transparent with a 5 DIP offset. Reduced Motion keeps the opacity change and removes the offset. At most one closing card retains its inert live page while fading. Profile/access revocation and owner loss close it immediately, including through the existing profile-consumer drain hook; no SDK, authentication or encryption behavior changes. Website Profile redirects reopen only when the existing navigation handle proves a safe GET and shared `HoverPreviewTarget.canFollowRedirect` admits the assigned accessible profile. The original link/source/anchor stay retained; an unassigned redirect keeps the preview's current profile. Unsafe submissions, stale callbacks, repeated profile/URL redirect cycles and a 21st distinct URL/profile visit (including the initial preview) fail without navigating in another profile.
 
-Shift-click, or Shift plus the configured modifier, promotes the current live page into Quick View when Shift-click is enabled. A drag or movement beyond 2 DIP cancels the consumed press/release, and only the exact source's native capture may be released after the actual mouse-up. Promotion removes temporary zoom/muting and transfers the existing page without loading it again. Regular previews retain distinct source and preview profiles, preserving protected-Space admission; private previews always use the already enrolled OTR context and the existing private generation. Private Quick View uses the same WinUI component and motion API shape, retains/inerts the original source, approves unload before closing, and restores source focus afterward. Escape, Ctrl+W and its close control dismiss it; maximize stages the exact live page in the existing private page owner, checks native attachment while retaining the original preview, commits its in-memory Core adoption once, then publishes the selected private tab. Stage/Core refusal rolls that same page back into the original preview. A later publication refusal retains every native-owned page, retires the Quick View/modal/input holds and uses the existing “Could not update private tabs” projection-failure surface. Ordinary tab actions fail closed, while normal private-window close still gathers every retained page for its usual unload approval; no second Core commit or new tab is created. Private tab identity/order remain ephemeral; no regular Workspace file, pins, Essentials, profile or Space UI is added.
+Shift-click, or Shift plus the configured modifier, promotes the current live page into Quick View when Shift-click is enabled. Movement beyond 2 DIP cancels the consumed press/release, and only the exact source's native capture may be released after the actual mouse-up. Promotion removes temporary zoom/muting and transfers the existing page without loading it again. Regular previews retain distinct source and preview profiles, preserving protected-Space admission; private previews always use the already enrolled OTR context and the existing private generation. Private Quick View uses the same WinUI component and motion API shape, retains/inerts the original source, approves unload before closing, and restores source focus afterward. Escape, Ctrl+W and its close control dismiss it; maximize stages the exact live page in the existing private page owner, checks native attachment while retaining the original preview, commits its in-memory Core adoption once, then publishes the selected private tab. Stage/Core refusal rolls that same page back into the original preview. A later publication refusal retains every native-owned page, retires the Quick View/modal/input holds and uses the existing “Could not update private tabs” projection-failure surface. Ordinary tab actions fail closed, while normal private-window close still gathers every retained page for its usual unload approval; no second Core commit or new tab is created. Private tab identity/order remain ephemeral; no regular Workspace file, pins, Essentials, profile or Space UI is added.
 
 Source/verification basis: Aven's own [Mac hover controller](../platforms/macos/Sources/AvenUI/LinkHoverPreview.swift), [popover motion](../platforms/macos/Sources/AvenUI/AvenPopover.swift), [Mac auxiliary browsing](../platforms/macos/Sources/AvenUI/Glance.swift), [shared hover admission](../core/Sources/AvenCoreDesktopBridge/DesktopHoverPreview.swift), [native preview](../platforms/windows/chromium/pinned_link_hover_preview.h), [private ownership](../platforms/windows/chromium/pinned_private_tab_pages.h), [private Quick View](../platforms/windows/chromium/pinned_private_quick_view.h), [WinUI card](../platforms/windows/WinUI/LinkHoverPreview.h), [modifier/geometry checks](../platforms/windows/Tests/link_hover_policy_test.cpp), [actual owner-method refusal checks](../platforms/windows/Tests/private_hover_adoption_test.py) and [Core bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/HoverPreviewBridgeTests.swift). All four final focused Core cases pass, including redirect admission and the ephemeral private lifecycle. The native policy and extracted actual Stage/Rollback/Commit/source-affinity methods pass ASan/UBSan with controlled peers. The [WinUI component fixture](../platforms/windows/Tests/link_hover_component_test.cpp) is prepared, not executed. The current source has not been compiled or tested on Windows; real Chromium/WinUI focus, native capture, redirected profile opening, private unload/promotion/refusals, protected-profile drain, motion, accessibility, DPI/edge/theme cases, x86-64 and minimum Windows versions remain unverified. This paragraph records a candidate, not delivered parity or council acceptance.
 
@@ -1772,6 +1911,46 @@ Windows regular hover qualification, 10 December 2026 (delivered for confirmatio
 Windows regular hover focus correction, 10 December 2026: a passive preview follows the pointer over an eligible page even when keyboard focus remains on browser controls after Settings or tab selection. It does not require clicking the page first and does not move native or accessible keyboard focus. Admission still requires the exact live source/document, hit-tested source pane, accessible profile, foreground regular owner and available browsing surface; competing dialogs, Settings, command surfaces and unrelated capture continue to block or retire the preview. Modifier selection, dwell, layout, animation, reduced-motion and private-window availability are unchanged. The previous runtime checks focused a page field before hovering and missed this case. An isolated Windows ARM64 reproduction failed with both Shift and Alt from browser-control focus and succeeded from page-field focus. The corrected [regular hover admission](../platforms/windows/chromium/window.cc) passes both focus cases and Settings dismissal without changing focus. The nine-case modifier/adoption runtime suite and a cold restart with Alt selected also pass on the same candidate (15 checks total including the new focus cases). Regression scripts and before/after receipts are retained in `.local/windows-hover-activation/` and `.local/windows-e2e/windows-hover-activation/`. The fresh native build is installed and its loaded identity is verified after a normal personal-browser relaunch; physical-input confirmation remains pending.
 
 Sources are Aven's own files linked above, the existing qualified Windows implementation, Nick's requested Settings parity workflow and 10 December Shift/Alt activation report, and Microsoft's public [WM_SYSCOMMAND contract](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-syscommand) (reviewed 10 December 2026). A disposable Windows ARM64 reproduction recorded the exact owner's native menu/capture flags during the Alt dismissal stall; it contained no personal browsing data. The native promotion correction follows the existing shared hover-profile resolver instead of the active-Space-only navigation check. The focus correction uses Aven's own admission path and disposable UI observations; no proprietary implementation research was used.
+
+**Passive preview dismissal and promotion on Windows and macOS, 28 December 2026 (QUI-60 and QUI-386).**
+Escape in the owning window cancels a pending dwell or dismisses the
+visible card without moving focus or taking the key from the focused
+control. A stationary link does not reopen from the canceled timer.
+The next eligible hover can start a fresh dwell. macOS leaves repeated
+keys, marked text, shortcut recording, sheets, modal windows and anchored
+popovers to their existing handlers. An earlier press cannot expand a
+different preview after dismissal or a profile redirect.
+
+In regular and private Windows windows, a Shift-click must finish with
+the matching left release. Small movements up to 2 DIP are allowed.
+An excursion beyond that distance cancels expansion even if the pointer
+returns. Windows checks both queued mouse positions and the physical
+cursor. A canceled press still consumes its matching release. A different
+button's release keeps its normal routing. Before handing over the live
+page, Aven checks that the left button is up and that any capture belongs
+to the source renderer. After releasing that capture, it rechecks the
+source, document, pointer, profile and owner. A competing capture, a
+pending profile change or a crashed preview prevents transfer.
+The passive page stays muted and input-disabled, and a missing
+accessibility disconnect closes the card before it displays web content.
+Dwell, placement, display states, motion and reduced motion are unchanged.
+
+Implementation and verification use Aven at `ee40a4a8`, the linked
+controllers, [Windows input checks](../platforms/windows/Tests/links_settings_test.py)
+and [macOS input checks](../platforms/macos/Tests/link_hover_input_test.py).
+The pinned Chromium [Windows mouse event builder](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/ui/events/blink/web_input_event_builders_win.cc)
+and [event translation](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/ui/events/blink/web_input_event.cc)
+establish screen DIP coordinates and the shared move event for motion
+and dragging. Chromium's [hover target updates](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/third_party/blink/renderer/core/exported/web_view_impl.cc)
+skip repeated notifications for the unchanged target. All five
+[Core bridge checks](../core/Tests/AvenCoreDesktopBridgeTests/HoverPreviewBridgeTests.swift)
+passed. Controlled handlers verify one initial load and transfer
+of the same object, cancellation, source changes and keyboard routing.
+The isolated Windows ARM64 component fixture verified both themes,
+geometry, loading and failure states, hit testing and focus. These checks
+do not establish live browser request counts, physical modifier and
+capture behavior, monitor crossings, Narrator, VoiceOver or reduced-motion
+playback. Linux passive preview remains tracked under QUI-61.
 
 Glance opens a separate 860 × 620-point resizable window, with 480 × 360 minimum, native window buttons and a 40-point header. New Glance defaults to ⌥⌘N. The optional global shortcut is off by default. With their preferences enabled, Option-Command link clicks and incoming URLs can open in Glance. Incoming links first apply the first matching Traffic Control rule, then Glance preference, then configured destination Space or current Space. A duplicate nonblank Glance in the same profile raises the existing window. The header shows a profile capsule, address and security, Back and Reload while editing, and **Open in [Space]** with a Space menu and ⌘O shortcut. A blank Glance focuses its address field. Its own permission bubble, loading, error and Quick View presentation follow that window. Same-profile promotion moves the live page into the Space. Cross-profile promotion requires reload confirmation. Ordinary Glances can restore with the session and archive on close or after the configured inactivity interval, six hours by default. A key window or a page that is audible, in a meeting, in PiP or unload-protected is exempt from periodic auto-archive. Quick View is transient. [Glance policy](../core/Sources/AvenCore/AuxiliaryBrowsing.swift) · [Native Glance](../platforms/macos/Sources/AvenUI/Glance.swift) · [Preferences](../core/Sources/AvenCore/Preferences.swift)
 
@@ -1911,7 +2090,7 @@ Controls have accessible names and tooltips. The page field participates in nati
 
 **Motion and appearance.** Buttons and menus use WinUI theme and focus visuals. There is no toolbar entrance animation. The shared viewer samples pinch position and scale once per animation frame without easing, reuses painted content and rerenders at the final scale. The reduced-motion media preference removes thumbnail-panel transitions.
 
-**Sources and checks, 27 December 2026.** [QUI-108](https://linear.app/quiddance/issue/QUI-108), Aven’s macOS toolbar and [Chromium 159.0.8154.113](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/) informed the [WinUI controls](../platforms/windows/WinUI/PdfToolbar.h), [stream registration](../platforms/windows/chromium/aven_pdf.h), [owner checks](../platforms/windows/chromium/pdf_native.h) and [shared commands](../platforms/desktop/chromium/pdf_commands.h). [Synthetic host checks](../platforms/windows/Tests/pdf_viewer_test.py) cover response selection, invalid input, split changes, cancellation and stale commands. [Shortcut checks](../platforms/windows/Tests/zoom_shortcuts_test.py) exercise zoom routing. All 12 shared patch targets passed apply and reverse checks against the pinned source. Windows compilation and live verification of document rendering, precision touchpad input, keyboard and pointer focus, accessibility, visual themes and real output dialogs remain pending.
+**Sources and checks, 27 December 2026.** [QUI-108](https://linear.app/quiddance/issue/QUI-108), Aven’s macOS toolbar and [Chromium 159.0.8154.113](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/) informed the [WinUI controls](../platforms/windows/WinUI/PdfToolbar.h), [stream registration](../platforms/windows/chromium/aven_pdf.h), [owner checks](../platforms/windows/chromium/pdf_native.h) and [shared commands](../platforms/desktop/chromium/pdf_commands.h). [Synthetic host checks](../platforms/windows/Tests/pdf_viewer_test.py) cover response selection, invalid input, split changes, cancellation and stale commands. [Shortcut checks](../platforms/windows/Tests/zoom_shortcuts_test.py) exercise zoom routing. All 12 shared patch targets passed apply and reverse checks against the pinned source. On 28 December 2026, the Windows Chromium ARM64 compiler rejected the inline observer implementation and mutable shared state. The [Windows window implementation](../platforms/windows/chromium/window.cc) now defines the PDF observer lifecycle, user-data key and document counter once for all viewer hooks. A full browser build and live verification of document rendering, precision touchpad input, keyboard and pointer focus, accessibility, visual themes and real output dialogs remain pending.
 
 ## Library, downloads, and media
 
@@ -2102,6 +2281,10 @@ The [approval monitor](../platforms/macos/Sources/AvenUI/FolioApprovals.swift) c
 
 Public and invited viewers subscribe from the displayed revision. An update fetches the latest encrypted snapshot, preserves manual pan and zoom and keeps unchanged embedded players alive. The default fitted view adjusts to new content. Updates have no transition in either motion setting. Connection interruptions announce a retry. Losing access clears the canvas. Refresh remains available. The local aven-web folio-api service and tests/guest.mjs exercise public and signed subscriptions with native FolioSharingTests. The viewer test covers unchanged media across revisions. The [owner client](../platforms/macos/Sources/AvenUI/FolioSharing.swift) verifies lost acknowledgements against the sealed write and protects newer remote changes.
 
+**Folio live transport, local preview, 27 December 2026.** [QUI-368](https://linear.app/quiddance/issue/QUI-368) and [QUI-367](https://linear.app/quiddance/issue/QUI-367) cover Nick’s request to move cursor and unfinished drawing updates to WebSockets and Core NATS. In an already shared Folio, [AvenCore](../core/Sources/AvenCore/FolioLiveWire.swift) selects the socket advertised by the signed lease. [The macOS adapter](../platforms/macos/Sources/AvenUI/FolioSocket.swift) opens it on the first sample and retires it on exit or lease replacement. A disconnected viewer can briefly lose the cursor or unfinished gesture. Fresh samples resume on reconnection without replay. Local edits, saves, revision recovery and access changes continue independently. Older services retain the existing transport. Private Folios stay local. The read-only viewer, focus, keyboard controls, visual feedback and reduced-motion behavior are unchanged.
+
+Based on Aven 0810f441 and Aven Web 462bea8. Verification uses [wire tests](../core/Tests/AvenCoreTests/FolioLiveWireTests.swift), the [synthetic Swift owner](../platforms/macos/Tests/AvenUITests/FolioSharingTests.swift) and the Aven Web headless viewer and HTTPS rehearsal. Other native clients and hosted rollout remain separate.
+
 **Collaboration preview, 22 December 2026.** Opening an accessible, already shared Folio in the Library, a tab or a split connects the [live session](../platforms/macos/Sources/AvenUI/FolioLive.swift). Aven loads the local file immediately. On connection and each newer committed revision, it reconciles local work and saves the result on disk. The camera remains in place. A remote drawing change replaces the editor session, clearing selection and local undo history. Active drags, inline text editing and media import defer that replacement. No command, new panel, focus request or animation accompanies an update. Incompatible edits keep the local file and shared version separate and show the existing pending indicator. Open Share and use Get Changes to retry. See the recovery choices below for overlapping edits. Closing the pane stops its live subscription. Private windows and inaccessible workspaces do not participate.
 
 **Owner recovery, macOS Debug sharing preview, 25 December 2026.** After a disconnect, Aven reads the shared revision before uploading saved changes. A lost reply to first publication can be retried from Share Folio after reopening. Later saved edits, including renames, sync against the accepted revision. Failed saves, missing media, private documents and interrupted withdrawals cannot publish edits. Provisional gestures are temporary and require a saved working file. Closing the editor stops queued cursor and preview sends. A shared drawing replacement waits until drawing, text editing and import finish.
@@ -2251,6 +2434,10 @@ The [drop handler](../platforms/macos/Sources/AvenUI/FolioDrop.swift), [local ca
 All macOS Library sections (Media, Downloads, Spaces and Archived Tabs) use a shared 12 pt top inset and 12 pt horizontal outer content margins, matching Media. Scroll content reserves 20 pt at the bottom; searchable sections separate their 42 pt header from results by 12 pt. Downloads starts its first day heading at the results edge; later day groups retain their 20 pt separation. Internal row/card padding retains its existing role. Search/header content does not reserve a separate titlebar gap; window buttons retain their own rail reservation. Native controls and text editors in the top window-drag band receive their own pointer gestures, preserving selection and editing. Sources: `LibraryView`, `MediaPanel`, `DownloadList`, `ArchivedTabs`, `SpacesManager` and `AvenBrowserWindow`. The earlier top-inset change passed all 318 tests in `.local/library-inset-tests.log`; current shared-header verification is recorded below.
 
 **Sources and mixed content.** Search filters both the current session's clipboard entries and recent local files. Clipboard text/file rows show content or a filename, relative copy time and a Temporary marker when applicable; image/file rows have thumbnails. Recent files use adaptive thumbnail tiles with audio/video indicators. Common sources are Pictures, Movies, Music, Desktop and Downloads, including accessible descendants; hidden files, symlinks and packages (including Photos libraries) are skipped. Completed, safe, identity-verified media from Aven's download index is merged and deduplicated. Opening/Refresh and a 30-second visible-panel refresh scan folders off the UI thread. The scan visits at most 50,000 entries and shows up to 2,000 recent files; the download index contributes up to 500 media records. Limits, unreadable folders, loading, empty and no-match states are visible. No whole-home or Photos-library database scan is performed.
+
+**Media scan warnings, 28 December 2026.** On macOS, a missing or unreadable folder stays listed when the scan also reaches its traversal or file limit. The panel only shows a limit when at least one additional entry or file was omitted. While Refresh is pending, its accessible value reports loading. On completion it exposes the same warnings as Recent Files. If a scan warning accompanies an empty list or search, Media refers to the available files and suggests checking the scan details before refreshing. A successful retry clears obsolete warnings. These updates leave folder selection, query, keyboard focus and motion unchanged.
+
+[QUI-385](https://linear.app/quiddance/issue/QUI-385) reproduced the lost warning in Aven `ee3a6f28`. The [macOS scanner](../platforms/macos/Sources/AvenKit/MediaLibrary.swift) and [panel](../platforms/macos/Sources/AvenUI/MediaPanel.swift) use the same [scan limits](../core/Sources/AvenMediaScan/media_scan.h) as Windows and Linux. [MediaLibraryTests](../platforms/macos/Tests/AvenKitTests/MediaLibraryTests.swift) use synthetic files and [shared tests](../tools/tests/test_media_scan.py) check exact and exceeded limits. VoiceOver and live folder permission prompts remain unverified.
 
 Media, Downloads and Archived Tabs use one macOS `LibrarySearchField` mounted in `LibraryView`, outside the keyed results transition: 42 pt height, 14 pt medium system text, matching search/clear symbols, 13 pt horizontal inner padding and corner radius, and a primary-color 7.5% background. Changing searchable sections updates the prompt and result source while retaining the native text editor, query, focus and selection; ordinary panel-width changes and the Downloads Filter menu still relayout the header. The query starts from the existing Downloads query when Library opens, then belongs to that window's Library presentation. Media and Archive search do not change Downloads filters; entering or typing in Downloads applies the query while preserving Profile, Status and File Type filters. While Downloads is active, incoming query changes from another regular window update the field as well as the shared results. Media/Archive queries remain local while those sections are active. All Downloads resets those filters while retaining the query. Spaces intentionally has no search, releases the editor when entered, and retains the query for a return to a searchable section. Nonempty queries expose Clear Search, which retains search focus. Native editing, composition and accessibility naming follow the field and visible prompt. Only results participate in the existing section fade/offset; Reduce Motion keeps its immediate path. This implements the explicit 24 November padding/editor-continuity requirements using Aven's own Media spacing, shared field, Downloads filtering and Settings clear/focus behavior. Implementation: `LibraryView.swift`, `MediaPanel.swift`, `DownloadViews.swift`, `SpacesManager.swift`. Verification basis: `LibraryViewTests.testSectionChangesKeepTheNativeSearchEditorQueryAndDownloadFilters`, existing `MediaPanelTests` renders and `ButtonLayoutTests`; all 319 tests passed (`.local/library-header-tests.log`), followed by a focused rerun with actual-file layout captures (`.local/library-header-render-tests.log`). Captures cover all four sections in light/dark; Media also retains the existing narrow/wide and preview captures. The final 319-test rerun includes the two-window correction. The editor regression checks the actual native field/editor identity and selected range across all three searchable sections, query retention through Spaces, download filter preservation, and two-window query/result synchronization with Media/Archive isolation. Scoped lint passed; full-file format checks retain unrelated existing findings. Live verification in the signed build (`.local/macos-library-header-build.json`) retained the same search field and focus while carrying a query from Media to Downloads to Archive, verified Clear Search focus, confirmed Spaces has no search, then restored unfiltered Downloads and returned to Media. The saved personal workspace reopened. The initial launch waited in the system code-signature loader and exited before UI observation; the later registered app process restored the workspace. Exact startup-transition cause is not established. Manual OS input-method composition and Reduce Motion changes were not repeated. No third-party research or assets were used.
 
@@ -2549,13 +2736,35 @@ Restart is offered only for a ready release and enabled in the sole eligible pri
 
 As of 30 November, verification covered source and host checks only. Five General preference tests and four [shared-protocol adapter tests](../core/Tests/AvenCoreDesktopBridgeTests/BrowserUpdateProtocolTests.swift) pass. The existing `GeneralSettingsControls` fixture prepares automatic-write refusal/readback, missing-capability, check/ready/restart and inactive-owner assertions. [Native process host](../platforms/windows/chromium/browser_updates.h), [shared decoder](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserUpdates.swift) and native lifecycle changes have not been Windows-compiled or run. Actual helper/ACL/handle inheritance, updater cancellation and signed update/relaunch/rollback, primary/secondary/Glance/private/windowless matrices, dialog/focus/reduced-motion and assistive technology remain unverified. This is another connected source batch, not acceptance of full General or all ten Settings sections; transparency/style effects and the remaining Settings adapters remain active work.
 
-**Windows Site Appearance ([QUI-253](https://linear.app/quiddance/issue/QUI-253), 26 December 2026).** Open Custom CSS from Page Actions → Transparency and cleanup, or use General → Site Transparency and edit the current site, a selected site or a new entry. Both use a native WinUI dialog. Tab through the website host, background switch, numbered Restore buttons when present, Use custom CSS, the 104–188 DIP multiline monospaced editor, Clear CSS, Preview and the dialog actions. Text, switches and focus follow system appearance. An open editor or Reset confirmation follows the Settings theme without reopening. Changing appearance keeps the draft, selection and keyboard focus in place. The site switch exposes its full label to assistive technology. Clear and Restore change only the draft. Unchecking retains the text. Enabling web transparency globally is immediate. Save validates the domain and 100,000 UTF-8 byte limit. Cancel or Escape discards the draft. Reset asks for confirmation. Unsupported sites start opaque. New CSS is independent of transparency. Existing CSS starts with its previous effective setting. Malformed CSS is left to Chromium. The nearest saved host wins, including empty overrides. Cleanup precedes structural hiding, followed by custom CSS. There is no user script editor.
+**Windows Site Appearance ([QUI-304](https://linear.app/quiddance/issue/QUI-304), 28 December 2026).** Choose **Page Actions → Transparency and cleanup → Edit Site Appearance…** or **Settings → General → Site Transparency → Edit Current Site**. The same WinUI dialog opens on Colors. Settings also lets you add a domain or edit a selected rule. Older builds without the combined editor keep the previous CSS and transparency controls.
 
-Preview requires the same selected, settled HTTP(S) HTML document in an ordinary accessible tab outside protected Spaces and profiles, Reader, Library and Quick View. Ineligible attempts show guidance. End Preview, editing, navigation, losing ownership or closing restores saved styles. Hide Element… uses the active pane’s capture highlight and reduced-motion preference without exporting pixels. Click to preview hiding an element without activating it. Dragging makes no selection. Unsupported targets allow retry. Undo resumes selection, Cancel or Escape discards and Save applies to the site and inheriting subdomains. Explicit dismissal returns focus to the original eligible page. Selection needs a pointer. Both lists offer keyboard Restore. Up to 50 validated structural paths per site use tag names and sibling positions at up to 20 levels. Layout changes may invalidate them or match a same-shaped replacement. Changing styles during selection invalidates Save.
+Tab through the named Colors, CSS and JS buttons. Space or Enter activates a button. A checkmark and selected automation status identify the open section even when focus moves into an editor. The script actions and confirmation buttons stack below 300 DIPs of available width. Switching sections preserves drafts. The dialog follows the Settings theme without replacing the editor. Standard controls retain native keyboard focus and contrast adjustment. The editor adds no animated transitions, including with reduced motion. Cancel, Escape or closing Settings discards uncommitted edits and ends preview. The site list regains focus on normal dialog dismissal. Changes already saved, confirmed script actions and the global web transparency switch take effect independently.
+
+**Colors and CSS.** These share a host, Save and a confirmed Reset. The closest rule applies to the domain and inheriting subdomains. Empty overrides remain meaningful. Host edits never retarget a script. Colors includes the transparency switch and numbered Restore buttons for hidden elements. Global enablement is immediate. Site edits stay in the draft. Unsupported sites start opaque. CSS retains its own enable checkbox, a multiline monospaced field (104–188 DIPs), Clear CSS and Preview. Unchecking keeps the code. Save validates the host and the 100,000 UTF-8 byte CSS limit. Chromium interprets the CSS. Cleanup runs before structural hiding and custom CSS. If JavaScript has unsaved edits, saving or resetting appearance returns to that draft and resumes preview only on the eligible opening document.
+
+Drag around the Space theme wheel to change page hue and outward to increase strength. The opposite marker follows the primary handle. Keyboard users can adjust the named hue and percentage sliders. Zero strength returns to the original palette. **Reset tint** clears only the tint. Neither changes the Space theme. Tint previews as the controls move. The main document's paint mapping adjusts solid text, backgrounds and borders together, preserving alpha and tonal order without changing computed CSS. It skips photos, video and shader paints. Newly painted content uses the current setting. Printing and forced colors bypass the tint.
+
+Preview requires the same selected, settled HTTP(S) HTML document in an ordinary accessible tab outside protected Spaces and profiles, Reader, Library and Quick View. Ineligible attempts show guidance. End Preview, editing the host or CSS, navigation, losing ownership or closing restores saved styles.
+
+**Local JavaScript.** The JS section names the opening HTTPS origin, including a nondefault port, and the profile with its identifier. These are independent of the domain field. The page must still be the matching primary HTML document in an eligible regular tab, with scripts permitted by site settings and the document sandbox. Private and protected contexts, internal pages, subframes, previews and unsupported engines cannot run a script. As soon as Settings loses focus, the editor ends the preview, hides the script and scope, and cancels pending Run, Enable or Delete confirmations. Even a brief switch away requires fresh confirmation. Returning restores an unsaved draft only after the same target is admitted again. A stale or inaccessible document clears the script and scope from the editor. Feedback appears as polite status text.
+
+- Typing and previewing styles never execute code. **Run** requests the current text once, without saving or enabling it. Previously unapproved text requires confirmation. **Keep Editing** cancels without execution. The field is read-only during confirmation and the page, document, permission and exact source are checked again at dispatch.
+- **Save disabled** stores a draft. **Enable** approves the reviewed code for future eligible visits to that exact origin and profile. Edited text does not inherit approval. Old drafts without approval stay disabled. Windows stores local approvals across restarts. No sync, import or sharing is provided. The 100,000 UTF-8 byte script limit is independent of CSS. Code executes in a Chromium isolated world and can read and change the page.
+- **Disable** turns off the saved version without saving edits. **Delete** asks before removing the saved version and draft. A failed revocation disables execution for the current session and offers a retry, with a warning that the prior approval may return on restart. Other write failures leave the draft available for correction or retry.
+
+**Implementation and verification basis.** The written QUI-304 requirements and Aven sources at `789b4e3d` informed this change. The [WinUI editor](../platforms/windows/WinUI/SiteTransparencySettings.h), [tint controls](../platforms/windows/WinUI/SiteTintControl.h) and [script controls](../platforms/windows/WinUI/SiteScriptControl.h) use the existing Space wheel and [native owner checks](../platforms/windows/chromium/site_editor_native.h). [Desktop styles](../core/Sources/AvenCoreDesktopBridge/DesktopSiteStyles.swift), [script decisions](../core/Sources/AvenCore/SiteScripts.swift), [Chromium dispatch](../platforms/desktop/chromium/site_script.h) and [paint mapping](../platforms/desktop/chromium/site_tint.patch) define the behavior. The Windows ARM64 [mounted fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) exercises `--site-editor` with synthetic callbacks and `--site-appearance` for older callbacks. [Native peers](../platforms/windows/Tests/site_editor_native_test.py) and [tint tests](../platforms/desktop/Tests/site_tint_test.py) exercise the corresponding adapters. The component fixture uses simulated script outcomes. It cannot establish final Chromium rendering, browser restart behavior, printing, physical gestures or Narrator speech.
+
+**Windows Hide Element ([QUI-253](https://linear.app/quiddance/issue/QUI-253)).** Hide Element… uses the active pane’s capture highlight and reduced-motion preference without exporting pixels. Click to preview hiding an element without activating it. Dragging makes no selection. Unsupported targets allow retry. Undo resumes selection, Cancel or Escape discards and Save applies to the site and inheriting subdomains. Explicit dismissal returns focus to the original eligible page. Selection needs a pointer. Both lists offer keyboard Restore. Up to 50 validated structural paths per site use tag names and sibling positions at up to 20 levels. Layout changes may invalidate them or match a same-shaped replacement. Changing styles during selection invalidates Save.
 
 Basis and provenance, 26 December 2026. Aven’s QUI-253 requirements, macOS [PR #128](https://github.com/quiddance/aven/pull/128), shared SiteStyleCatalog, SiteElementPath and the existing page_screenshot.h probe on b62fb200, with Chromium 159.0.8154.113 WebContents and WeakDocumentPtr. Windows adapters in SiteTransparencySettings.h, PageTools.h, site_style_page.h and developer_capture.h use DesktopSiteStyles. DesktopSiteStylesTests exercise draft isolation, host matching, invalid paths, restoration and stale writes. Isolated Windows ARM64 checks on a3808e10 covered first opening, CSS preview with transparency off, clearing, saving, reload, reset, pointer selection without activation, Undo, Cancel, Save, keyboard Restore and navigation during selection. Escape initially left focus on the sidebar. The follow-up uses the native renderer focus handoff on dismissal.
 
 **Windows verification, 27 December 2026.** The [site editor](../platforms/windows/WinUI/SiteTransparencySettings.h) follows the [Spaces Manager](../platforms/windows/WinUI/SpacesManager.h) approach to theme changes on Aven `91f349e4`. The macOS host cross-compiled the Windows ARM64 [mounted test](../platforms/windows/Tests/sidebar_spaces_test.cpp). Its `--site-appearance` run in an isolated Windows guest passed light and dark theme changes, CSS selection and keyboard focus, native automation peer names, the validation message and its polite live setting, Restore and reset confirmation. The controls allowed system contrast adjustment. Windows reported high contrast off. Native high contrast, physical touch and Narrator speech remain unverified.
+
+**Windows site style recovery, 28 December 2026.** Changing transparency in General or Page Actions keeps a manual **Update Now** check running. Turning off daily checks cancels the active request. Update progress and failure leave a live preview and the working catalog in place. Retry uses **Update Now**. A partial or oversized cache read falls back to the bundled styles. Search accepts up to 4,096 UTF-16 code units so pasting multibyte text keeps the field usable. If Settings loses read access, the unavailable state clears the previous update error. **Reset** requires a fresh exact match for the edited host. A rejected edit cannot reset the previous host.
+
+During a main-frame commit Aven queues the destination style once. On completion or cancellation it reapplies the latest saved rules for the resulting URL, including changes received before the document has a root element. This adds no animation or focus change. The existing editor, Back focus, motion, accessibility, privacy and transparency defaults below still apply.
+
+Basis for QUI-124 and implementation provenance. Aven `5a77af1a`, the Windows sources linked below, the shared [update policy](../core/Sources/AvenCore/SiteStyleUpdatePolicy.swift) and Chromium 159.0.8154.113 `RenderFrameObserver::DidCreateNewDocument` and `RenderFrameImpl` commit notifications. [Host lifecycle tests](../platforms/windows/Tests/site_style_test.py) exercise synthetic navigation, cancellation, failed reads and updates. [Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopSiteStylesTests.swift) exercise offline fallback and invalid style content. [SiteTransparencyControls](../platforms/windows/Tests/sidebar_spaces_test.cpp) covers progress, retry, search, exact reset and Back focus with synthetic callbacks. These checks do not establish live page paint, a real download, physical keyboard and pointer interaction or Narrator output.
 
 Windows site transparency/style connection, source prepared 30 November 2026: the existing unpublished General91 callbacks now connect **Enable web transparency** and **Site Transparency…** to the shared preferences and actual page effects. The nested pane replaces the General controls while open. The integrated Windows header now supplies **Back** to return to General. The pane provides a case-insensitive alphabetical catalog/custom-rule search, supported-site count, MIT credit and explicit **Custom**/**Off** state. No matches show **No sites found**. **Edit Current Site** is visible only for an admitted selected HTTP(S) page; it resolves the host again when invoked. **Add Site** starts an unsaved rule. The native ContentDialog edits host, enabled state and custom CSS, preserves existing cleanup choices, validates the shared 100,000-byte CSS limit and commits only on **Save**. Cancel/Escape discards the draft. An exact saved rule offers **Reset**, whose confirmation defaults to **Keep Editing**; confirmed reset removes only that host and resumes inherited/community behavior. An editor opened while the global preference is off offers **Enable Web Transparency**. Failed writes retain saved state and the editable draft. The ordinary toggle rereads its saved effective value before applying it. Exact Settings owner/context/thread, profile access and action-time foreground admission remain authoritative; refused passive reads clear cached rows and disable actions. Private-window Settings entry remains unavailable.
 
@@ -2568,6 +2777,14 @@ Source coverage is explicit: common `TabState` construction and owner transfer c
 Verification is source/host only: seven [style bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopSiteStylesTests.swift) and five General preference tests pass, covering detached attachment, effective CSS/alpha intent, inheritance, private/internal refusal, draft cancellation/save/reset, whole durable-state refusal, update/cache/304/offline/cancel/redirect policy and preference compatibility. `SiteTransparencyControls` in the [existing WinUI suite](../platforms/windows/Tests/sidebar_spaces_test.cpp) prepares real control/dialog, refusal/readback, draft, reset-safe-default and retired-owner assertions. The [owned HTTP fixture](../platforms/windows/Tests/fixtures/site-styles.html), served by the existing Settings fixture at `/site-styles-fixture?profile=personal` or `work`, reports computed marker/color/background plus document token, draft and profile-storage marker to the existing event collector. Windows qualification must demonstrate adding `#style-witness { --aven-style-witness: enabled; color: rgb(17,99,177) !important; }`, actual native backdrop visibility, global/per-site off and reset removal with the same token/draft/profile, and navigation/private/internal refusal. A toggle/catalog check alone is insufficient. Windows compilation, component execution, actual author-sheet/alpha/compositor behavior, live fetch/cancellation and all owner/profile/promotion/auxiliary/BFCache cases, appearance/DPI/reduced-transparency and assistive technology remain pending. The source/GN/renderer/assets must be built together against the fixed qualified cohort, preserving its complete rollback; no SDK/toolchain or Hello/API2 promotion is authorized. This connected source batch does not complete General or the remaining ten-section Settings request. [Native service](../platforms/windows/chromium/site_styles.h) · [Page observer](../platforms/windows/chromium/site_style_page.h) · [Renderer transport](../platforms/windows/chromium/site_style_renderer.cc) · [General pane](../platforms/windows/WinUI/SiteTransparencySettings.h)
 
 [General and Settings rows](../platforms/macos/Sources/AvenUI/SettingsWindow.swift#L235) · [Site list and editor](../platforms/macos/Sources/AvenUI/SiteTransparencySettings.swift) · [Style update controls](../platforms/macos/Sources/AvenUI/StyleUpdateControls.swift) · [Transparency behavior](SITE_FEATURES.md#window-appearance-and-site-styles)
+
+### Account availability on desktop (28 December 2026)
+
+- **Windows.** The standalone build has no **Your Aven** section, placeholder, command, shortcut or focus stop. Opening or refreshing General reads local startup preferences and current update status. It starts no account sign-in, credential prompt, registration, subscription or provider request. The existing app update service runs independently. Website profiles and local browsing remain available without an Aven account. The present Linux build also has no connected account host.
+- **macOS.** Account appears in the command bar only when the Settings sidebar can show it. A configured development build keeps the route during a service outage. A stale Account action is checked again before opening Settings and when selecting a pane. A refused selection preserves the current pane and any nested editor. It never moves focus to an empty Account pane. Command discovery reads only local capability information. Other Settings routes, keyboard and pointer interaction, accessibility order and reduced-motion behavior are unchanged. No extra dialog or animation appears.
+- **Windows dependency gap.** The [shared account views](../modules/kit/src/account/mod.rs) describe screens and return user actions. The [bundle builder](../tools/build_modules.py) currently targets macOS. Windows still needs the generated Eidos host object, Rust archive and matching runtime linked into WinUI, a configured provider SDK and adapter, Windows credential custody and recovery-file ownership, owned dialogs and an isolated hosted-page adapter. The [host contract](../modules/identity/README.md) describes the integration. Account setup, recovery, device management and billing on Windows remain unavailable and unverified.
+
+Basis for [QUI-136](https://linear.app/quiddance/issue/QUI-136), [QUI-138](https://linear.app/quiddance/issue/QUI-138) and [QUI-389](https://linear.app/quiddance/issue/QUI-389). Aven source at `3ddc4949` included Account in the macOS command catalog even when the [Settings pane](../platforms/macos/Sources/AvenUI/SettingsWindow.swift) was hidden. The [shared capability check](../core/Sources/AvenCore/SettingsPresentation.swift) now governs [command discovery](../core/Sources/AvenCore/CommandActions.swift), [macOS dispatch](../platforms/macos/Sources/AvenUI/AvenWindow.swift) and [Windows command identifiers](../core/Sources/AvenCoreDesktopBridge/DesktopCommandCatalog.swift). [Core tests](../core/Tests/AvenCoreTests/SettingsCapabilityTests.swift), [macOS navigation tests](../platforms/macos/Tests/AvenUITests/SettingsNavigationTests.swift) and [Windows bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopCommandCatalogTests.swift) use synthetic capabilities and workspaces. The Windows [General fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) mounts the [section list](../platforms/windows/WinUI/SettingsParity.h) and General with local callbacks. It checks two reads and no actions. This and inspection of [ReadPinnedGeneral](../platforms/windows/chromium/window.cc) cover the account entry path only. No live provider, network trace, physical input or screen reader was used.
 
 ### Account (macOS, 13 December 2026)
 
@@ -2628,6 +2845,10 @@ The owned native confirmation names the selected profile and explains that it re
 
 Implementation/provenance: Nick's settings-parity request and confirmed R08 continuation, Aven-authored profile draft transaction, Settings and Library callbacks inspected 10 December 2026. No third-party implementation research. [Core transaction and failure tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopProfileSettingsTests.swift) · [Native Settings callbacks](../platforms/windows/chromium/window.cc) · [Windows archive controls](../platforms/windows/WinUI/ProfileSettings.h). Qualification: 12 shared tests and seven isolated Windows runtime checks passed, including Cancel/Return/Escape, selected-profile deletion, empty/result focus, profile switching, unchanged live page/Back/Forward history and cold persistence. The exact native/UI build is running with the personal profile preserved and a verified rollback retained. Full WinUI, Narrator, physical input/IME, encrypted-profile UI and x64 remain unverified. Detailed results are recorded against R09 in [Windows settings parity](../plans/windows-settings-parity.md); user confirmation remains pending.
 
+
+**Search provider recovery, 28 December 2026.** In Settings → Profiles, Windows and macOS use the same [draft validator](../core/Sources/AvenCore/SearchProvider.swift) as iOS when adding a custom provider. Use `{query}` or `%s` in the HTTP or HTTPS path or query. A placeholder only after `#` leaves Add disabled and shows the existing guidance. A refused save preserves the existing default and provider list. Previously saved templates remain readable. Command bar providers retain their own Add and confirmed Remove controls. On Windows, **Search Settings…** opens Chromium’s editor for the selected profile’s browser engines. A mismatched or unavailable settings snapshot clears the previous engine choices, consent and status, disables actions and shows the read error. A successful read restores the effective values. Managed engine and suggestion controls stay disabled.
+
+Basis for QUI-44, QUI-45 and QUI-388. Aven `ecbfc2a3`, its existing iOS editor checks and the [Windows editor](../platforms/windows/WinUI/ProfileSearchSettings.h) and [macOS editor](../platforms/macos/Sources/AvenUI/SearchProviderSettings.swift). The [desktop provider bridge](../core/Sources/AvenCoreDesktopBridge/DesktopSearchProviders.swift) checks the profile again on save. The synthetic [WinUI fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) exercises managed and refused changes, consent readback and recovery across profiles with `--search-providers`.
 
 The isolated pinned Windows **Profiles** candidate adds only **Command bar search providers** to the existing Settings window. Regular children inherit the optional binding for their own owner and context, and private windows keep this optional pane unavailable. Its optional owner-scoped API requires all four shared read, validate, add and remove callbacks; without them the existing General surface remains available. The selected profile starts at the active Space's profile and stays above the scrolling provider list and native draft fields. Refresh preserves the selected profile and draft text; a rejected explicit profile read keeps the current state and reports an error. Selecting another valid profile resets the drafts and scroll position. Swift supplies validation flags, duplicate-name precedence, canonical saved rows and save results. Add is disabled while either field has an active composition and clears both fields only after a committed save. Validation guidance and save errors use the existing polite live-region pattern.
 
@@ -2801,6 +3022,8 @@ On macOS, **Dia** is a source choice in both onboarding and standalone import, w
 
 A valid export adds **Spaces & tabs** to the existing tile review. Visual profiles become Spaces, Favorites become Essentials (overflow remains pinned), groups become collapsed pinned folders, empty groups survive, and ungrouped links default to ordinary tabs. Only safe web URLs are retained, including complete queries; source pages remain unloaded. Tab titles, ordinary pin flags, collapse state and website-data identifiers are absent from the observed export, so Aven uses host titles and exposes the limits in Import notes. Reserved Pull Requests/GitHub Pull Requests groups are skipped, including descendants; a manually named group with the same name is also skipped because the export has no live-folder marker. Other live-group types cannot be identified reliably. Nested groups retain their parent folders. File/count/path limits and exceptional states are documented in [browser migration](BROWSER_IMPORT.md#dia).
 
+On macOS and Windows the shared Dia parser accepts empty Space and group headings. When an export contains list entries, at least one must include a URL scheme. A plain task list under **Tabs** now follows the existing unsupported export path. Unsupported individual links in a mixed export still count as skipped. See [QUI-325](https://linear.app/quiddance/issue/QUI-325) and [parser tests](../core/Tests/AvenCoreTests/DiaMarkdownImportTests.swift).
+
 **Choose tabs to pin** (macOS, 25 December 2026). In both import flows, a valid Dia export with ungrouped tabs adds a collapsed disclosure after **Profiles for your Spaces** when **Spaces & tabs** is checked. Its label includes the selected count, initially zero. Opening it explains that the export lacks pin flags. Entries appear in file order, ten per page. **Previous** and **Next** appear for longer lists, disabled at either end. Each numbered row shows the web address above the destination Space name and a trailing native checkbox. Truncated labels have tooltips. The list and accessible labels omit queries and fragments. The saved URL retains both. Repeated entries are independent. Groups, Essentials, overflow pins and skipped entries never appear as choices.
 
 Click a label or toggle its checkbox with the pointer or keyboard to switch between a regular tab and a pin. The native checkbox announces the position, address, Space and checked state. Selected rows use the existing checked tile outline. **Profiles for your Spaces** updates the pin and regular tab counts. Paging, closing the disclosure, unchecking and rechecking the category or going Back retain choices for this scan. A new scan clears them. Cancel and Skip Import save nothing. During onboarding, returning to the same scan after Skip Import retains the choices. Only **Import Data** with the category checked saves the new pins. Existing busy, failure, retry, keyboard focus and reduced-motion behavior applies. No additional window, focus request, shortcut or custom animation.
@@ -2835,7 +3058,7 @@ On case-insensitive Mac volumes Aven uses the spelling macOS returns for each co
 
 Verification and provenance, 22 December 2026. Nick reported a remaining Brave failure in Aven 1.0.1. Its exact cause on the affected Mac remains unknown. Synthetic directories reproduced missed profile and file names on the release discovery path. The [shared profile and issue rules](../core/Sources/AvenCore/BrowserImportDiscovery.swift) and [macOS scan](../platforms/macos/Sources/AvenKit/BrowserImportScan.swift) use Aven’s existing import requirements and Foundation file metadata. [Core tests](../core/Tests/AvenCoreTests/BrowserImportDiscoveryTests.swift) and [import tests](../platforms/macos/Tests/AvenKitTests/ChromiumSourceImportTests.swift) exercise strict naming, capitalization, separate destinations, limits, missing and unreadable inputs, linked entries and partial success. Automated checks cover the messages. Live macOS 27 access, picker, retry, keyboard and VoiceOver behavior remain unverified.
 
-Opera review and import include the ordinary user and unsorted bookmark folders alongside the Chromium bookmark roots. Duplicate URLs keep the first pin. Trash, Speed Dial and Pinboards stay out. An empty, well-formed Opera bookmark tree shows zero pins and allows other categories to finish without a bookmark error. Missing or malformed trees still produce the existing preview warning and per-category failure. The chooser, controls, shortcuts, focus, accessibility and motion are unchanged.
+Opera review and import include the ordinary user and unsorted bookmark folders alongside the Chromium bookmark roots. Duplicate URLs in the same folder keep the first pin. Trash, Speed Dial and Pinboards stay out. An empty, well-formed Opera bookmark tree shows zero pins and allows other categories to finish without a bookmark error. Missing or malformed trees still produce the existing preview warning and per-category failure. The chooser, controls, shortcuts, focus, accessibility and motion are unchanged.
 
 Verification and provenance, 21 December 2026. A tester reported empty Brave discovery. Disposable Brave 1.101.67 profile data reproduced the symptom after a directory case change. Opera 142.0.6098.45 produced empty standard bookmark folders on first run. Controlled copies with synthetic links verified the two additional ordinary roots. A later report showed the standard profile path. The exact spelling on disk remains unverified. Aven’s [discovery and apply](../platforms/macos/Sources/AvenKit/ArcBrowserImport.swift), [preview](../platforms/macos/Sources/AvenKit/BrowserImportPreview.swift) and [bookmark reader](../core/Sources/AvenCore/BrowserImportFormats.swift) use Foundation and Aven’s existing data readers. [Regression tests](../platforms/macos/Tests/AvenKitTests/ChromiumSourceImportTests.swift) cover disk spelling, link exclusion, empty and malformed input, root selection, deduplication and profile isolation.
 
@@ -2859,7 +3082,7 @@ Implementation/provenance, 26 November 2026: Nick’s explicit favicon/preset-ma
 
 On macOS, both onboarding and standalone migration follow **browser → summary → encrypted data review (when needed) → import progress → results**. Only onboarding then presents blocking, default-browser and search choices before the ready screen and optional tour. Source selection checks availability and enables **Continue**; categories and detailed selections are on review. File import/backup under More Options keep their existing separate previews. Review takes the full existing 840 × 540 pt import surface, with a 32 pt system-serif heading, a short source/destination/preservation note, a scrollable body and fixed actions. The body has 28 pt horizontal padding and uses the ivory/paper surface, system text and shared licensed icons. Generic sources describe the current destination Space/profile; Arc, Chrome, Dia and Zen explain that new Spaces/profiles are appended. No import, Keychain request, cookie/password read, extension-settings database read or extension installation occurs merely by entering review. Bookmark files/databases are read on a background task to count readable items; a failure normally leaves an unknown count and an expandable note. Chrome reports individual file failures inline while preserving counts from readable files.
 
-**Chrome bookmarks on macOS (QUI-307, 26 December 2026).** During setup and standalone import, choose Chrome and continue to review. A profile containing only account bookmarks is eligible. The existing Bookmarks checkbox starts checked, announces the count and has adjacent text indicating local bookmarks, account bookmarks or both when readable. Counts reflect one combined plan per profile. Matching folder paths share a folder. The first occurrence of a repeated URL wins within a profile. Unchecking Bookmarks excludes both files. A failed file produces a wrapping warning in the scrollable review with the profile name and HTML export fallback. It stays visible when unchecked. If no file is readable, the existing source recovery or unknown count applies according to whether discovery found a candidate.
+**Chrome bookmarks on macOS (QUI-307, 26 December 2026).** During setup and standalone import, choose Chrome and continue to review. A profile containing only account bookmarks is eligible. The existing Bookmarks checkbox starts checked, announces the count and has adjacent text indicating local bookmarks, account bookmarks or both when readable. Counts reflect one combined plan per profile. Matching folder paths share a folder. The first occurrence of a repeated URL wins within each folder. Unchecking Bookmarks excludes both files. A failed file produces a wrapping warning in the scrollable review with the profile name and HTML export fallback. It stays visible when unchecked. If no file is readable, the existing source recovery or unknown count applies according to whether discovery found a candidate.
 
 Import Data processes the selected profiles independently. One progress unit covers both files in each participating profile. Results identify the failed file separately from readable bookmarks and retain the existing Back to Import and finish actions. Empty or unreadable bookmarks alone create no destination. A later profile failure does not undo earlier imports. No new focus target, keyboard command, prompt or animation is introduced. The existing header focus, keyboard navigation, fixed footer, reversible transitions and reduced-motion treatment apply. Windows and Linux have separate integration tickets.
 
@@ -2940,7 +3163,7 @@ Invalid reads or failed application display a red triangle and error message. Du
 
 ### About Aven and acknowledgments
 
-Aven → **About Aven** or Help → **Aven Info…** raises the retained About window. It starts centered with a fixed 560 × 390 pt content rect, native close control, transparent titlebar, and hidden titlebar title. The pane has a centered 80 pt image using the selected Dock icon (native app icon fallback), 23 pt bold Aven label, 13 pt text, and the system window background. Selectable lines show the app version, Chromium engine version or preview status, and **Copyright © 2026 Quiddance, LLC. All rights reserved.** The same owner appears in packaged app and preview metadata; third-party notices retain their original owners. **Open Source Acknowledgments…** opens a 560 × 520 pt sheet with selectable, scrollable sections. The macOS sheet starts with Aven’s MPL 2.0 terms, a build guide and a source link. A packaged release points to its own macOS version on GitHub. A preview, a rehearsal or an absent or malformed version marker uses the repository. OpenConnect and FFmpeg follow with copyright and license information. The FFmpeg entry identifies Apple’s media frameworks. The Mac sheet omits OpenH264 because the build no longer includes that library. The release includes local text links for media and VPN licenses. Missing local documents omit only the corresponding links. These additions stay inside the scroll area and follow the same keyboard, accessibility and reduced-motion behavior as the other acknowledgments. [Source link selection](../platforms/macos/Sources/AvenUI/LibraryAcknowledgments.swift) and [version tests](../platforms/macos/Tests/AvenUITests/LibraryAcknowledgmentsTests.swift) cover release and fallback links. A **Quiddance projects** heading identifies Aven Core, Custos, Aven Updater and Aven VPN with source links. Via is credited as a design reference for the VPN. Only builds compiled with AVEN_TESSERA list Tessera. Custos notices open the bundled text file and VPN notices open the bundled folder when available. Chromium, Swift, SQLite, content blocking and filter lists, Zen Internet styles, Arc migration and Apple frameworks follow. These native links and buttons use the existing keyboard order and accessibility labels. No additional shortcuts, focus changes or animations apply, including with Reduce Motion. Web links open in the active Space’s profile when Chromium is available, otherwise through the system. Bundled notice links appear when their files are present and open locally. **Done** or Escape closes the sheet, and the About window can reopen after closing. [About and acknowledgment views](../platforms/macos/Sources/AvenUI/AboutWindow.swift) · [About tests](../platforms/macos/Tests/AvenUITests/AboutWindowTests.swift)
+Aven → **About Aven** or Help → **Aven Info…** raises the retained About window. It starts centered with a fixed 560 × 390 pt content rect, native close control, transparent titlebar, and hidden titlebar title. The pane has a centered 80 pt image using the selected Dock icon (native app icon fallback), 23 pt bold Aven label, 13 pt text, and the system window background. Selectable lines show the app version, Chromium engine version or preview status, and **Copyright © 2026 Quiddance, LLC. All rights reserved.** The same owner appears in packaged app and preview metadata; third-party notices retain their original owners. **Open Source Acknowledgments…** opens a 560 × 520 pt sheet with selectable, scrollable sections. The macOS sheet starts with the Apache License 2.0 for Aven-owned source, a separate Aven notices link, a build guide and a source link. A packaged release points to its own macOS version on GitHub. A preview, a rehearsal or an absent or malformed version marker uses the repository. OpenConnect and FFmpeg follow with copyright and license information. The FFmpeg entry identifies Apple’s media frameworks. The Mac sheet omits OpenH264 because the build no longer includes that library. The release includes local text links for media and VPN licenses. Missing local documents omit only the corresponding links. These additions stay inside the scroll area and follow the same keyboard, accessibility and reduced-motion behavior as the other acknowledgments. [Source link selection](../platforms/macos/Sources/AvenUI/LibraryAcknowledgments.swift) and [version tests](../platforms/macos/Tests/AvenUITests/LibraryAcknowledgmentsTests.swift) cover release and fallback links. A **Quiddance projects** heading identifies Aven Core, Custos, Aven Updater and Aven VPN with source links. Via is credited as a design reference for the VPN. Only builds compiled with AVEN_TESSERA list Tessera. Custos notices open the bundled text file and VPN notices open the bundled folder when available. Chromium, Swift, SQLite, content blocking and filter lists, Zen Internet styles, Arc migration and Apple frameworks follow. These native links and buttons use the existing keyboard order and accessibility labels. No additional shortcuts, focus changes or animations apply, including with Reduce Motion. Web links open in the active Space’s profile when Chromium is available, otherwise through the system. Bundled notice links appear when their files are present and open locally. **Done** or Escape closes the sheet, and the About window can reopen after closing. [About and acknowledgment views](../platforms/macos/Sources/AvenUI/AboutWindow.swift) · [About tests](../platforms/macos/Tests/AvenUITests/AboutWindowTests.swift)
 
 ### Aven Nightly on macOS
 
@@ -3192,11 +3415,19 @@ Verification basis, 21 December 2026. The [prompt audit](MACOS_PROMPT_AUDIT.md#p
 
 Verification basis, 25 December 2026. [Signing tests](../tools/tests/test_engine.py) cover the profile and resulting entitlement policy. The [native fixture](../platforms/macos/Tests/webauthn_sheet_test.py) exercises discovery, deferred dispatch and page ownership using doubles. [Qualification and sources](MACOS_PROMPT_AUDIT.md#apple-platform-passkeys) distinguish those checks from live Apple registration, sign-in, cancellation and focus return, which remain unverified.
 
+### Passkey chooser on Windows
+
+When Chromium offers **Use Passkey from Another Device** in an active sign-in field, selecting it can open the next supported step as a modal dialog in that regular Aven window. Chromium decides whether to show a device list, QR code, security-key or Bluetooth instructions, progress or an error. The dialog centers on its window and resizes for each step. Chromium supplies the controls, accessible names, keyboard focus, input protection and progress announcements. Chromium and Windows control motion, including reduced motion. Aven adds no shortcut or second prompt.
+
+The initiating document and frame must still belong to the selected visible page in its original unlocked window. A competing prompt, an unavailable window or a different owner prevents presentation. Routine title and loading updates keep the same visible viewport painted beneath the modal while the browser window remains disabled for input. Starting over within the dialog reuses that window. Hiding, replacing, transferring, locking or closing the page dismisses the chooser. Chromium handles user cancellation and can resume conditional suggestions. On return to suggestions Aven waits for native dialog teardown and requests page focus only if the same frame still has focus in the original foreground window. A later attempt supersedes any queued focus return or cancellation. Requests without a Chromium dialog and Windows Hello retain their existing behavior. This integration adds no providers, transports or private-window UI.
+
+Verification basis, 28 December 2026. QUI-80 and Aven d61dc0d2 identified a missing modal host for regular Windows tabs. In [Chromium d5259508](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc), the controller declines presentation without a modal manager. The [Windows overlay](../platforms/windows/chromium/passkey_chooser.patch) connects that controller to the [native owner](../platforms/windows/chromium/window.cc). [Host tests](../platforms/windows/Tests/passkey_chooser_test.py) exercise the owner with synthetic pages, frames and windows. A live Windows build, suggestion availability, system prompts, QR pairing, hardware, keyboard and pointer use, focus return, Narrator and reduced motion remain unverified.
+
 ### Other browser prompts
 
 A browser-generated Save Password or Update Password prompt belongs to the visible, key, eligible page. It displays the origin, describes the current Aven profile, and offers Save Password or Update Password and Cancel. It requires a current matching origin and profile-local credential store. Aven dismisses or rejects a stale prompt after page visibility, lifetime, or eligibility changes. The UI omits credential values. Aven entries are managed locally. Separate buttons open existing Chromium managers in the selected profile. [Password prompt](../platforms/macos/chromium/embedder/aven_engine.mm#L6045) · [Password and autofill behavior](SITE_FEATURES.md#passwords-and-autofill)
 
-A remote-debugging connection request uses Aven’s custom permission card titled **Allow a debugging connection to Aven?**. It explains that the connected tool can read and control signed-in pages. Return defaults to Deny. Allow requires the explicit button after the shared permission-card delay and a still-enabled regular debugging session. A missing eligible window, an attached sheet, private mode, shutdown, or disabled debugging prevents approval. [Debugging approval](../platforms/macos/chromium/embedder/aven_engine.mm#L3758) · [Developer tools](CHROMIUM_UPDATES.md#remote-debugging)
+A remote-debugging connection request uses Aven’s custom permission card titled **Allow a debugging connection to Aven?**. It explains that the connected tool can read and control signed-in pages. Return defaults to Deny. Allow requires the explicit button after the shared permission-card delay and a still-enabled regular debugging session. A missing eligible window, an attached sheet, private mode, shutdown, or disabled debugging prevents approval. The macOS permission card waits 500 ms after appearing. A second request cannot replace an unanswered one. After 45 seconds the request expires, and the next status check dismisses an unanswered sheet. Disabling debugging or losing access under policy also rejects the request, dismisses the sheet and clears the endpoint. Once available again, debugging stays off until explicitly enabled. The native sheet keeps its normal focus, keyboard and motion behavior. [Debugging approval](../platforms/macos/chromium/embedder/aven_engine.mm) · [Consent checks](#windows-session-debugging--14-december-2026) · [Developer tools](CHROMIUM_UPDATES.md#remote-debugging)
 
 Print, Save Page, local-file selection, Share, certificate details, default-browser selection, password and data management, and file preview use the platform or Chromium's owning surface. Chromium determines the available document and site actions. AppKit supplies system panel appearance, chooser placement, keyboard conventions, and animations. Aven owns which window and page receive the action, profile scope, disabled states, and any completion feedback. [Page commands and native handlers](../platforms/macos/chromium/embedder/aven_engine.mm#L2110) · [Open File and Share](../platforms/macos/Sources/AvenUI/AvenWindow.swift#L1048) · [Page Actions](../platforms/macos/Sources/AvenUI/PageActions.swift)
 
@@ -3357,6 +3588,8 @@ Downloads fills the browser body with a searchable list and a separate preview p
 **Archived Tabs** appears when the Swift workspace supports archive listing and restore for the current window. **Search Archived Tabs…** filters the archived results. A row shows its title, source host and local date when available, and has a named restore action. Unavailable rows are disabled. Activation rechecks the selected record and the active Library before restoring into its original profile. Success closes Library and focuses the restored tab. If restoration fails, the drawer stays open with a message and the available actions return. The empty result and detail pane explain how to restore a tab.
 
 Media replaces the regular sidebar. It can be opened from the Library rail or toggled with Ctrl+Shift+M. The left panel defaults to 420 units plus the rail and has a six-unit pointer resize band. The panel clamps the requested content width to 280–560 units and keeps at least 240 units for the page when space permits. The same live page stays mounted and accepts input, and its bounds follow the Media panel using the 260 ms Library curve. **Search Media & Clipboard…** filters **Clipboard** and **Recent Files**. Recent Files merges images, video and audio from XDG Pictures, Videos and Music with eligible completed media downloads from accessible profiles. The worker scans nested folders up to 50,000 entries, skips hidden entries and symlinked directories, and keeps up to 2,000 local files. It combines these files with up to 500 downloads, removes duplicate paths and sorts newest first. Refresh rescans the folders. **Load More** expands the list in batches of 100. Tiles use 94-unit preview faces with adaptive columns. The first 32 eligible images receive bounded thumbnails. Copied PNG rows also receive thumbnails. Failed decodes and other files use file-type glyphs.
+
+**Linux Media scan warnings, 28 December 2026.** After an XDG scan completes, folder read errors and each applicable scan limit appear together under Recent Files and in the accessible description of Refresh Media Folders. With no files and a warning, Media says **No available media**. Search retains **No matching files** alongside the warning. The next successful scan clears those messages. This leaves the current folder selection, search, focus, tile paging and animation unchanged. An XDG location mapped to the home directory remains excluded. The [Linux scanner and controls](../platforms/linux/chromium/window.cc) use the [shared budget](../core/Sources/AvenMediaScan/media_scan.h) and check per-directory enumeration failures. [Host tests](../tools/tests/test_media_scan.py) cover the scanner with simulated XDG roots and confirm the visit limit also stops opening remaining directories. Live Linux presentation and assistive technology still need verification under [QUI-113](https://linear.app/quiddance/issue/QUI-113).
 
 Selecting a Media file opens its preview card from the source tile with 240 ms opacity, translation and scale motion, using cubic (0.22, 1, 0.36, 1). The page and Library become modal during preview. Escape, Ctrl+W, the close button, or the scrim dismisses it. The card previews images, supported audio and video, PDF and selectable UTF-8 text for eligible files, with **Open in Default App** available for files. Completed, eligible downloads support the same preview types in the Downloads detail pane. Text reads up to 1 MiB and displays when truncated. Audio and video use Chromium playback controls and start paused. PDF uses Chromium’s viewer and a fit-to-page starting view. These three formats read up to 64 MiB into a separate sandboxed renderer document. In the modal card, the embedded viewport becomes visible and focusable in the padded content area after the opening motion settles. The card clips its contents and hides the embedded viewport as soon as dismissal begins. Media playback stops when closing or switching sections. Loading, empty text and unavailable states are labeled. Reduced motion applies the final geometry immediately. A closing preview releases page interaction and restores eligible Library focus.
 
@@ -4172,6 +4405,12 @@ Prepared Windows Media explorer, 25 November 2026: regular windows expose Media,
 
 Media's Clipboard area uses compact rows with 42-DIP artwork, 10-DIP padding/gap, 12-DIP text and relative copy times. Its options pause collection or clear the complete session history, including when search has no visible matches; individual rows support Remove from History. A pointer double-click, Return, the accessible button action or Paste into Page requests guarded native plain-text insertion without rewriting the system clipboard. Recent Files uses adaptive tiles with a 120-DIP minimum, 10/12-DIP column/row gaps and 94-DIP thumbnails; only viewport-intersecting rows request decoded thumbnails, and offscreen bitmaps are released. A decoded thumbnail replaces its fallback drawing; clearing or losing that image restores the drawing. Refresh, loading, unreadable/limited-folder notices and empty/no-match states remain visible. Production scans cover Pictures, Videos and Music, plus safe identity-verified media indexed by Aven Downloads; Desktop and a whole Downloads-folder scan are not included in this Windows pass. Search covers titles, sources and full clipboard text through the native service; raw clipboard text and arbitrary paths are not projected into WinUI.
 
+**Windows Media search and resize, 28 December 2026.** [QUI-112](https://linear.app/quiddance/issue/QUI-112) updates the November behavior above. Open Media with Ctrl+Shift+M or from the Library rail. The page stays editable beside the drawer. Drag the right edge or focus **Media Panel Width** and press Left or Right. Both inputs move the panel and page edge immediately, including during opening and with reduced motion. The slider exposes the available range and current width in effective pixels, excluding the 6-DIP handle. In a narrow window the range can collapse to a single width. Widening restores the preferred width unless the user resized the panel. Window geometry changes, leaving Media and closing cancel an unfinished drag. Opening and closing keep the existing motion, page-focus handoff and immediate reduced-motion endpoints.
+
+**Refresh Media Folders** explains its bounds in a tooltip and accessible help. A scan visits at most 50,000 entries across Pictures, Videos and Music and keeps up to 2,000 recent media files. It includes up to 500 Aven downloads. Regular windows check up to 500 indexed entries in accessible profiles. Private windows include up to 500 verified session downloads as their file identities become available. The active search filters results as they arrive. Refresh waits for the folder scan and, in regular windows, the indexed download batch. Private file checks can continue independently. If a pending scan or index reply arrives while the window is minimized or disabled, Media discards that pass and retries on the next active poll without changing the query. Closing or changing sections cancels that retry. The control exposes loading and result status to accessibility clients. When the foreground panel has no preview, it announces changed file counts or empty search results and any scan warnings. An unreadable folder, partially unreadable source or unavailable Aven downloads can appear alongside a limit warning. A failed scan start offers Refresh. Empty or unmatched results with a warning refer only to available files. Closing retires pending results and notices.
+
+Behavioral basis and implementation reviewed on 28 December 2026 against QUI-112 and Aven `ee3a6f28`. The Windows [folder scanner](../platforms/windows/chromium/media_service.h), [native adapter](../platforms/windows/chromium/media_panel_native.h), [panel](../platforms/windows/WinUI/MediaPanel.h) and [Library](../platforms/windows/WinUI/LibraryView.h) use the existing indexed downloads and known folders. [Synthetic Windows scans](../platforms/windows/Tests/media_scan_test.cc), [controlled scan replies](../platforms/windows/Tests/media_refresh_test.py), [MediaPresentationControls and LibrarySearchHandoff](../platforms/windows/Tests/sidebar_spaces_test.cpp) and [focus checks](../platforms/windows/Tests/library_focus_test.py) cover the controls and ownership decisions. These checks leave physical input, Narrator speech and live Chromium page timing unverified.
+
 **Windows session clipboard history, 23 December 2026.** Regular windows share up to 50 entries and 48 MiB in memory. A 750 ms sequence check runs even when Media is closed. Switching profiles in the active window immediately resets the clipboard baseline, including a switch to another unlocked profile and back between checks. Ctrl+Shift+M opens or closes Media without changing collection. A new copy of the same content in the same profile moves it to the top and renews its timestamp. Quitting ends the session. Startup, returning from a private window, unlocking a Space, resuming collection and clearing history establish a fresh sequence baseline so unchanged contents are skipped. Aven leaves the operating system clipboard alone.
 
 A private window, including a popup owned through intermediate windows, neither collects nor shows clipboard history, counts or the regular session’s paused state. Its options are disabled. If private activation monitoring cannot attach, collection stays blocked across windows until that owner closes. A locked Space cannot contribute new entries. Relocking removes that profile’s entries while other accessible profiles remain available. External copies use the last active eligible regular window. Before publishing a delayed read, Aven rechecks the sequence, window, profile access and private status. Confidential and excluded formats are skipped.
@@ -4778,6 +5017,43 @@ rejection, restart, actual hardware loss, a supported device, pointer, keyboard,
 Narrator and reduced motion still need verification. The earlier observations
 below apply only to their recorded builds.
 
+### Windows Private Space setup and removal, 28 December 2026 (QUI-71)
+
+Choose **Private Space** in **New Space** or **Make Space Private** on an
+existing Space. The exclusive profile starts with separate cookies and logins.
+The original profile keeps its data. Canceling the recovery file picker stops
+before storage creation. The provider must save and verify the recovery key
+before creating storage. Keep the key separate from the encrypted backup.
+Recovery needs both.
+
+**Remove Protection** waits for current authentication options, even for an
+open Space. Confirm using the enrolled method. A refusal leaves the original
+Space protected. Aven checks the copied profile and its download history,
+then reads the files again at their final location before changing the
+workspace. An unreadable or changed copy cannot complete that switch. Aven
+preserves the encrypted source. An interrupted copy can leave staging files
+pending recovery.
+
+The existing 410 DIP protection dialog keeps its named fields, Tab order and
+Cancel and Escape actions. It disables repeat submission and reports progress
+and errors through the existing accessible status. A Windows lock, display
+off or sleep clears both password fields. If Windows interrupts a pending
+request, check the Space before trying again. A late reply cannot close
+that form. Closing clears passwords before dismissal. These changes are
+immediate with either motion setting.
+
+Reviewed [QUI-71](https://linear.app/quiddance/issue/QUI-71), Aven
+`0d760356`, the macOS `SpaceProtectionSheet` and Custos `b0bd399` file
+checks on 28 December 2026. The Windows implementation uses
+[SpacesManager](../platforms/windows/WinUI/SpacesManager.h), the
+[native adapter](../platforms/windows/chromium/spaces_manager_native.h) and
+[WindowsVault](../platforms/windows/chromium/vault.h).
+[Host tests](../platforms/windows/Tests/space_protection_recovery_test.py)
+exercise synthetic interruptions, refusals, populated copies and late replies.
+The [mounted forms](../platforms/windows/Tests/sidebar_spaces_test.cpp),
+real provider, restart and recovery, keyboard, pointer, Narrator and reduced
+motion still need Windows verification.
+
 ### Windows Hello through the bundled SDK — source draft, 30 November 2026
 
 This source draft extends the Windows private-Space setup and unlock surfaces; it has not replaced the installed E904 ARM64 password build described above. New protection offers Windows Hello or an Aven password/passcode. Hello has an “Allow password fallback” option: enabled requires a confirmed Aven secret, disabled hides and clears both secret fields. Password protection remains bound to device hardware. Setup refuses unavailable required hardware or Hello support without creating weaker protection. The recovery-file chooser still runs before SDK preparation, and every mode requires exclusive save, flush and readback of the recovery kit. Cancelling the chooser creates no SDK vault or private Workspace publication.
@@ -4847,6 +5123,8 @@ Profile selection, menu/draft entry and exit, Escape/Ctrl+W dismissal, IME guard
 Provenance: Nick's 9 December 2026 request and the written grouping interpretation in this chat; optional visual context is supplied attachment `codex-clipboard-aa0172d0-224f-4db7-b282-bdfe8fdb35bb.png`. No dimensions, assets or implementation details were recovered from that image. Implementation reuses Aven's `ProfileSettings.h`, `SettingsWindow.h` and `SettingsStyle.h`; the existing component fixture receives its picker through the constructor. The macOS-hosted Windows ARM64 UI build passed; six exact-candidate checks passed for normal/narrow geometry, fixed-header scrolling, selected-profile/count updates, dropdown create/edit cancellation and focus return, and picker-to-management keyboard order. Normal and narrow screenshots were reviewed. Evidence is in `.local/windows-profile-layout/` and `.local/windows-e2e/windows-profile-layout/`. The first geometry assertion compared the differently sized native controls by their upper edges; retained bounds and screenshot verified centered alignment, and the corrected assertion passed without a product change. The focused component passes clang-format; the house style runner excludes Windows sources. Physical IME/Narrator, light/high-contrast appearance and x64 were not rerun. The final card-free revision passed the same six checks and visual review, then was normally installed/relaunched as PID 12900 with the expected loaded UI `FEA2A996…` and unchanged native/Core/repository/blocking modules. Personal profile data was preserved. The immediate user-confirmed profile-management UI is retained as rollback. Nick accepted the final layout by requesting the next settings item on 10 December 2026.
 
 ### Windows Profiles and Passwords & Autofill — source candidate, 30 November 2026
+
+**Provider availability, 28 December 2026.** Aven on Windows does not offer iCloud Passwords setup. [Vendor qualification and the profile fallback](AVEN_PROFILES.md#icloud-passwords-on-windows) are tracked in QUI-267. The [WinUI fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) exercises **Manage Saved Passwords** for the selected unlocked profile even when the save switch is unavailable.
 
 The prepared optional Settings93 binding extends the existing regular primary/child Settings window. Profiles keeps its existing exact-profile picker, native Search/suggestions/custom providers and Downloads chooser/ask-location controls, and adds icon and name labels, the number of Spaces using the selected profile, New/Edit Profile, and guarded Remove Profile. Name and icon edits stay in a draft. Save validates and atomically persists before publication. Cancel changes nothing. Removal confirms with Cancel as the default, requires another profile and no referring Space, tab, live auxiliary session or archive entry, removes Aven metadata only, and retains Chromium site data. A stale owner, profile, selection, original name or icon, or confirmation blocks the action. Harmless refresh preserves an open draft and focus. Leaving Profiles closes its draft; Escape/Ctrl+W dismiss that dialog before closing Settings; dialog closure returns focus to Manage Profiles. Locked profiles use the existing redacted metadata and normal Open “[Space]” entry to Aven's locked Space surface. This adds no authentication action and does not widen private-window Settings admission.
 
@@ -5646,6 +5924,46 @@ The Windows request adapter reuses Aven's macOS request policy and the existing 
 Implementation/provenance: explicit Aven P02/P03 requirements and Aven-owned [Mac adapter](../platforms/macos/chromium/embedder/aven_content_blocking.mm), [Mac controls](../platforms/macos/Sources/AvenUI/ContentBlockingSettings.swift), [shared preferences](../core/Sources/AvenCore/ContentBlocking.swift), [licensed engine](../chromium/adblock/src/lib.rs), and the pinned official Chromium URLLoaderFactory/RenderFrame APIs, inspected 8 December 2026. Windows code: [request adapter](../platforms/windows/chromium/content_blocking.cc), [Settings](../platforms/windows/WinUI/ContentBlockingSettings.h), [Core bridge](../core/Sources/AvenCoreDesktopBridge/DesktopContentBlocking.swift). Research used no proprietary implementation material. Three Rust rule tests and eight selected Core preference/exception tests pass, including normalization, duplicate preservation, exact-host separation, save failure and snapshot reentrancy. The [Windows loopback fixture](../platforms/windows/Tests/content_blocking_server.py) passed 15 request/UI checks and three restart/cross-profile checks in a disposable Windows ARM64 browser; the Settings capture was reviewed. The exact built modules are installed and running with the preserved regular profile. Evidence: `.local/windows-content-blocking/` and `.local/windows-e2e/windows-content-blocking/`. Live YouTube ad formats, x64 runtime, physical IME input and the full canonical WinUI suite remain unverified. Nick confirmed P02/P03 on 8 December 2026.
 
 
+**Independent site allowances across windows and profiles, 28 December 2026 (QUI-84).**
+Settings → Privacy reads the current exact-host exception before changing
+either allowance. If another window has changed the other allowance,
+its latest value survives. If another window removed the exception,
+Settings drops the stale row and explains how to add the site again.
+An unchanged list keeps the same switches and draft. A refused save
+restores the saved values and shows the error inline. After a successful
+save and refresh, Settings sends an accessibility notification to reload
+open pages. Successful Settings and Page Actions writes refresh the other
+regular windows. No new shortcut, animation or focus change is introduced.
+
+Regular Page Actions shows each saved allowance independently. If blocking
+is off for a category, that site's switch is disabled with an inline
+explanation and accessibility help pointing to Settings → Privacy. The
+other category remains available when enabled. Counts wrap and describe
+blocked network requests for the current document. A request matching
+both enabled lists counts once in each category. Disabling one category
+does not erase earlier counts. **Reload** starts a new document with fresh
+counts and applies the latest settings. A redirect from a previous document
+cannot add to the new totals. Private browsing still uses the shared rules
+without exposing saved site controls in Page Actions. Existing keyboard,
+dismissal and reduced-motion behavior applies.
+
+The implementation uses the behavior specified in QUI-84 and Aven
+`73edd6cd`, including the existing shared Core policy, the macOS
+[per-switch binding](../platforms/macos/Sources/AvenUI/ContentBlockingSettings.swift)
+and the Windows [owner](../platforms/windows/chromium/window.cc),
+[Settings rows](../platforms/windows/WinUI/ContentBlockingSettings.h),
+[Page Actions](../platforms/windows/WinUI/PageActions.h) and
+[count display](../platforms/windows/WinUI/PageTools.h).
+The [bundled-list checks](../chromium/adblock/src/lib.rs) verify the
+[loopback fixture](../platforms/windows/Tests/content_blocking_server.py)
+request categories. The [Windows policy test](../platforms/windows/Tests/content_blocking_test.py)
+uses controlled documents and rule matches. The [Core tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopContentBlockingTests.swift)
+exercise profile changes, reopening and exact-host persistence. The mounted
+[WinUI fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+covers stale rows, refusal and disabled reasons. Host checks alone do
+not verify live network counts, keyboard input, pointer, Narrator or
+reduced-motion playback.
+
 ### Windows automatic tab archive (10 December 2026)
 
 Settings → Profiles → **Tabs** exposes **Archive inactive tabs after** for the selected accessible profile: Never, 12 hours (default), 24 hours, 7 days or 30 days. The native named ComboBox uses existing keyboard/focus behavior; changes are atomically persisted with expected-value and owner/profile checks and read back before presentation. A refused save restores the saved value and announces the error through the existing polite status. Locked or unavailable profiles cannot be edited. The row uses the existing Windows Settings card, secondary explanatory text and scrolling preference area beneath the fixed profile header. No new motion is introduced; reduced-motion behavior is unchanged. Leaving Settings does not stop the archive schedule.
@@ -5849,6 +6167,44 @@ focus on the source app's desktop with the main window on a different
 desktop. The disposable app quit normally. The relaunched Windows browser
 loaded native `68A4B548…`, WinUI `C3BFED8D…` and Core `763AC660…`.
 Physical keyboard and screen-reader use remain unverified.
+
+**Windows recovery, 28 December 2026 (QUI-64).** If another app owns the
+shortcut at startup, release it there or assign a different key in
+**Settings → Shortcuts**, then turn the global switch back on in **Links**.
+**Open Glance** remains available independently. The conflict appears once
+in the existing polite status region. If Aven could not save the switch as
+off and a later registration succeeds, the old failure clears. Changing
+unrelated link preferences keeps an unresolved conflict visible. Both the
+full Links editor and compact launcher refresh the shortcut label and
+recording status while open. Ending recording clears the pause message
+even when global registration is off. If Windows cannot release the key,
+the warning takes priority until release succeeds.
+
+When the active Windows keyboard layout changes, Aven rechecks the shortcut
+on the next native message in the browser UI loop. Returning to a supported
+layout makes the switch available again without reopening Links. If Aven
+saved the switch as off, it stays off. If the save failed and the preference
+is still on, Aven retries registration when permitted. A queued press
+from an earlier registration cannot open a window after recording or rebinding,
+even when the new key is the same. In regular and private windows, changing
+the hover modifier or Shift-click preference cancels a pending link preview
+without focusing it. Existing Ctrl+Alt priority, Shift-only Quick View,
+explicit menu actions, window placement and reduced-motion behavior remain.
+
+The basis is QUI-64, Aven’s Mac `Glance.swift` and shared
+`AuxiliaryBrowsing.swift` at `bf584d66`. Microsoft documents the
+[registration ID range](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)
+and [input language notifications](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-inputlangchange).
+[Host checks](../platforms/windows/Tests/links_settings_test.py)
+exercise the [registration adapter](../platforms/windows/chromium/global_glance_hotkey.h),
+[recovery and layout checks](../platforms/windows/chromium/window.cc),
+[Links status](../platforms/windows/WinUI/LinksSettings.h) and
+[preview cancellation](../platforms/windows/chromium/pinned_link_hover_preview.h).
+An isolated Windows 11 build 26300 adapter test used real registration and
+synthetic hotkey messages. The old adapter delivered the stale press once.
+The revised adapter ignored it and delivered the current press once. Live
+browser focus, layout switching, Narrator and reduced motion remain unverified
+for this change.
 
 ### Windows Glance destination focus — 12 December 2026
 
@@ -6545,7 +6901,62 @@ and copy action have accessible names. Status updates use a polite live
 region. Builds without the Windows adapter retain the informational
 placeholder.
 
+**Consent and availability, 28 December 2026.** The Windows prompt requests
+foreground focus and focuses **Deny**. If the owner cannot come forward,
+the request is refused. The 600 ms delay starts when the dialog opens.
+Starting Quit rejects a pending request even if Quit is later canceled.
+The 45-second deadline starts with the request and is checked again on
+completion. Motion settings do not shorten either guard. The dialog checks
+for cancellation every 100 ms and closes if the owner is minimized or a
+conflicting popup appears. These checks add no shortcuts or animation.
+
+On Windows and macOS, closing Settings leaves the opt-in active. The
+browser observes changes to debugging preferences and checks loaded
+profiles every 500 ms while enabled. A private session, missing regular
+profile or policy restriction cancels the request and clears the opt-in.
+Removing the restriction does not restore consent. Windows exposes the
+disabled reason as switch help text. It clears the address when leaving
+Advanced or receiving a state without an eligible endpoint, including
+failed reads. With an older Core bridge missing the status function,
+the Windows switch stays unavailable.
+
+While Settings has focus on macOS and Advanced is open with debugging
+off, the pane rechecks availability every 500 ms. A profile policy change
+updates the switch and its explanation without reopening Settings.
+Restoring availability leaves the switch off. Leaving Advanced or closing
+Settings stops this check. The display accepts Chromium’s numeric loopback
+addresses with a valid port. Missing, malformed or nonlocal values keep
+the endpoint and Copy action hidden and use the same startup and retry
+messages. Neither change moves focus or adds motion.
+
 #### Sources and checks
+
+**28 December 2026.** [QUI-137](https://linear.app/quiddance/issue/QUI-137)
+and [QUI-377](https://linear.app/quiddance/issue/QUI-377) cover Windows
+and macOS. Aven at `9ac05c9d` supplied the existing prompt and session
+behavior. [Chromium 159 preference handling](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/components/prefs/pref_service.cc)
+supplies the user preference reset. The [shared consent checks](../platforms/desktop/chromium/debugging_consent.h)
+govern both the [Windows session](../platforms/windows/chromium/debugging_session.h)
+and [macOS engine](../platforms/macos/chromium/embedder/aven_engine.mm).
+[Core status](../core/Sources/AvenCore/SettingsPresentation.swift) reaches
+[Windows Advanced settings](../platforms/windows/WinUI/DebuggingSettings.h)
+through the [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopDebugging.swift).
+[WinUI approval](../platforms/windows/WinUI/DebuggingApproval.h) owns focus
+and native presentation. Host [status tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopDebuggingTests.swift)
+and [controlled desktop tests](../platforms/windows/Tests/debugging_session_test.py)
+cover startup, refusal, revocation, expiry and late replies. They use
+synthetic peers. Linked builds, native prompts, managed devices, keyboard,
+pointer, Narrator, VoiceOver and reduced motion need current live checks.
+Linux lacks this Advanced control. The mobile inspector remains separate.
+
+The 28 December review of `b02f6cf4` found that profile policy changes
+could go unnoticed while debugging was off. The [macOS pane](../platforms/macos/Sources/AvenUI/DebuggingSettings.swift)
+uses [Settings focus](../platforms/macos/Sources/AvenUI/SettingsWindow.swift)
+to limit that check. Its Core display formatter uses Foundation URL
+components and the loopback forms from Chromium 159 at `d5259508`
+(`chrome/browser/devtools/remote_debugging_server.cc` and
+`net/base/ip_address.cc`). The status tests cover both address families
+and invalid input without making a connection.
 
 The behavior follows Aven's D02 Settings map, `DebuggingSettings.swift`,
 `AvenRequestDebuggingConnection` in the macOS embedder and the
@@ -6645,7 +7056,7 @@ unsupported layout or a folder with too many profiles gives an inline retry
 message. A missing profile-import capability leaves the bookmark picker usable.
 
 One to three columns of named profile tiles fit the available width. A trailing
-check shows selection. One available profile starts checked. With several,
+check shows selection. A single profile starts checked except for Firefox. With several,
 choose one or more before continuing. Selected profiles are added in display
 order as new profiles, with Spaces in source order. A selected profile with
 a local History or places.sqlite file offers **Include browsing history for
@@ -6654,8 +7065,8 @@ Only a checked selection reads visits. A closed Zen places database can also
 supply bookmarks for the default profile. Container Spaces stay separate.
 Aven reads available site icons for exact imported URLs in each selected
 profile. Open or unsupported databases can yield partial results. Explicit
-exports give no permission to inspect sibling files. Passwords, cookies,
-sign-ins and extensions are excluded. A
+exports give no permission to inspect sibling files. Windows skips passwords,
+cookies, sign-ins, extension installation and settings. A
 single standard Chromium profile can instead add bookmarks to an existing
 Space. The **Bookmark file** choice always uses an existing Space.
 **Destination Space and profile** lists only regular, unprotected destinations
@@ -6675,15 +7086,15 @@ review names any folder missing its database. A Dia folder supplies names
 only and never triggers this hint, including after Back. Setup and existing-Space
 bookmark imports do not add history.
 
-A review that reaches a limit keeps the visits that fit. The polite summary
+A review that reaches a limit keeps the visits that fit. The warning
 names each affected profile, shows the number of newest matches checked or
 says its history was left out, and repeats this information after saving.
 An additional matching row signals incomplete history. No full count of
 older visits is attempted. Duplicates and skipped rows count separately
 inside the reviewed range. **Back** lets the user choose fewer profiles
 before saving. The hint and results use the existing wrapping Settings
-text, focus order, scrolling, theme and motion behavior. There is no new
-focus stop, shortcut or animation.
+text, scrolling, theme and motion behavior. The warning and results focus
+stops are described below.
 
 [QUI-335](https://linear.app/quiddance/issue/QUI-335), 27 December 2026.
 [Core's query](../core/Sources/AvenCore/BrowserHistoryDatabaseImport.swift)
@@ -6696,10 +7107,10 @@ layouts, reduced motion and restart with a saved profile await target checks.
 
 **Review** runs file reads and parsing in the background with selection disabled
 and **Cancel** focused. The polite status region raises a live-region event
-for discovery, reading, saving and results. Unreadable, empty or invalid sources are named as excluded,
-with advice to retry separately. Zen can use its clean backup only when a
+for discovery, reading, saving and results. Review names unavailable sources
+and offers recovery steps. Zen can use its clean backup only when a
 current session is missing or unreadable. Exceeding a file or selection
-limit excludes that source instead of substituting an older session.
+limit excludes that layout without substituting an older session.
 If none can be imported, the form stays editable. Otherwise a summary shows
 new profiles, Spaces, Essentials, ordinary
 tabs, pins, folders, duplicates and skipped items. Expand **Review Spaces** to
@@ -6713,6 +7124,387 @@ containing a null character count as skipped. Single-Space bookmark
 review names the origin, destination and bookmark counts. No new pins in
 that mode leads directly to **Done** with no write.
 
+**Windows sign-ins and extension links, 28 December 2026.** Setup and
+Advanced explain that saved passwords and cookies stay behind. Existing
+passwords stay unchanged. Review and results remind the user that websites
+may require another sign-in. Windows has no protected import adapter, so
+it offers no password prompt or authorization step. Setup directs users
+with a compatible build to Advanced for extension links.
+
+In Advanced, **Review extension links for new profiles** starts unchecked.
+It applies to Chromium and Opera folders included through bookmarks or
+history, including selections under **Installed browsers**. A different
+source, profile selection or existing-Space destination clears the opt-in.
+Exports, Zen, existing-Space import, setup and older builds without both
+Core callbacks skip these links. Extension metadata alone creates no
+profile. Only after opt-in and **Review** does the worker read preference
+metadata in accepted folders. Unavailable, malformed or over-limit input
+leaves other categories available. Limits are 16 MiB per preference file,
+64 MiB total and 256 listing rows. There is no package, artwork, extension
+storage or account transfer.
+
+Expand **Extension links** to see source profile, extension name, ID and
+source status. An empty disable-reasons list, zero mask or explicit enabled
+state indicates enabled. An explicit disabled state or positive disable
+reasons take precedence. Missing status or malformed fields leave the
+source status unknown. Unavailable rows explain why and stay disabled.
+Available rows start unchecked. **Select all** and **Clear selection** affect only
+available rows. The header and reviewed tab count update immediately.
+Use Tab and Space or the pointer. Native controls expose their labels and
+states. A warning takes focus first, otherwise the disclosure receives
+focus when available. Back retains the opt-in and restores choices only
+for matching reviewed rows. Cancel saves nothing. Stale and busy actions
+cannot select links. No new keyboard shortcut or animation is added.
+The existing wrapping, scrolling, themes and reduced-motion transition apply.
+
+**Import** saves one unloaded Web Store tab per chosen listing in its new
+profile. The results disclosure reports added tabs, deliberate skips and
+unavailable entries. No extension is installed or enabled during import,
+including source-disabled entries. Open the tab to check the publisher
+and permissions, then approve or decline in the store. Reopen the listing
+to retry independently of import. Store availability is unknown until opened.
+
+**Basis and checks.** [QUI-143](https://linear.app/quiddance/issue/QUI-143)
+and Aven at `b363bb26` supplied the scope and existing Mac eligibility
+rules. [Chrome’s public store link example](https://developer.chrome.com/blog/extension-news-october-2023)
+supplied the listing address format on 28 December 2026.
+[Shared metadata](../core/Sources/AvenCore/ChromiumExtensionMetadata.swift)
+also serves the [Mac adapter](../platforms/macos/Sources/AvenKit/ChromiumExtensionImport.swift).
+[Core review](../core/Sources/AvenCore/BrowserExtensionReview.swift),
+[desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift),
+[Windows reader](../platforms/windows/WinUI/BrowserProfileSources.h) and
+[editor](../platforms/windows/WinUI/BrowserImport.h) use Aven-owned code.
+[Synthetic Core tests](../core/Tests/AvenCoreTests/BrowserExtensionReviewTests.swift),
+[workspace tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+and [host reader tests](../platforms/windows/Tests/history_import_window_test.py)
+cover filtering, cancellation, review and saved destinations. The
+[native fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+passed twice on Windows 11 ARM64 with synthetic entries. A separate
+ARM64 Core check verified enabled, disabled and unknown source states,
+rejection of unavailable entries and persistence of only the chosen link.
+Physical keyboard, Narrator, narrow width, appearance,
+motion and store approval, cancellation and retry remain unverified.
+
+**Windows import warnings and results, 28 December 2026.** In setup
+and Advanced, a partial review puts keyboard focus on **Some data is
+unavailable** above the counts. The heading and first warning wrap in a
+single tab stop with the system focus outline. Its accessible name includes
+both lines. The counts remain a polite live region. A named expander lists
+any remaining warnings. Tab to it and use the native disclosure keys or
+click its header. Its state persists through saving.
+A clean review focuses **Extension links** when offered, otherwise **Import**.
+A failed read with no usable data keeps the source controls available for
+retry. Back, Cancel and a fresh scan clear the previous report. Review still ignores stale reads
+and disables repeat submissions while applying.
+
+For supported profile folders, a rejected bookmark file or saved Zen
+layout can leave usable visits. Unavailable visits can leave usable pins.
+A missing optional layout is normal. An unreadable, linked, empty or
+oversized file discovered alongside readable data gets a warning with
+recovery guidance. A valid, empty bookmark tree shows counts instead.
+Warnings also identify partial folder scans, history limits and rejected
+site icons. They use category and source labels, without diagnostics,
+paths, URLs or visit titles. Only new-profile imports can include history.
+Declining available history shows **Skipped by choice**. Windows excludes
+sign-ins, cookies and passwords in all modes.
+
+After saving, focus moves to the result heading. Enter there invokes
+**Done**. Tab reaches the available disclosures and **Done**. The Windows
+editor retains its existing Escape dismissal and never reopens a saved
+draft. **Results by profile** keeps the reviewed Spaces and adds source
+counts where available. Eligible bookmark pins are saved with the
+workspace. Visits show confirmed saves against the reviewed eligible
+count. Duplicates, unsupported bookmarks, pre-import filters and skips at
+save stay separate. If an older Core only reports total skips, the
+profile summary shows that total without estimating unsupported
+bookmarks. No total is assumed for unreadable data. Unverified
+history is flagged alongside any confirmed saves. The warning repeats
+on the result even when other data was saved. Repeating a profile import
+creates new profiles. Existing-Space review only reports bookmarks.
+Text wraps in the scrolling card. No new shortcut or custom motion is
+introduced. The existing reverse transition on Back and fade-only reduced
+motion still apply.
+
+[QUI-333](https://linear.app/quiddance/issue/QUI-333) and the written
+[QUI-310](https://linear.app/quiddance/issue/QUI-310) requirements describe
+the intended behavior. In Aven at `0d760356`, a Chromium bookmark size
+rejection could drop independently reviewed history. The
+[profile adapter](../platforms/windows/WinUI/BrowserProfileSources.h)
+and [WinUI editor](../platforms/windows/WinUI/BrowserImport.h) use the
+[Core batch](../core/Sources/AvenCore/BrowserImportBatch.swift) and
+[desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift).
+[Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+and the [SQLite peer](../platforms/windows/Tests/history_import_window_test.py)
+exercise synthetic sources and save outcomes.
+
+On Windows ARM64 build 26300, the synthetic
+[setup fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) at
+`5a77af1a` crashed when the first warning appeared. Keeping the WinUI
+`InfoBar` collapsed let the preview continue. For
+[QUI-387](https://linear.app/quiddance/issue/QUI-387), the editor uses a
+`ContentControl` with the same wrapping text as Settings. The fixture checks
+the warning, focus and live setting on review, the saved result and cleanup
+on dismissal. It waits for the focused Dia menu to be visible and sized
+before opening it. Narrow layouts, theme, physical keyboard, Narrator,
+motion and restart still require Windows verification.
+macOS tracks its own review. Linux lacks this picker
+([QUI-334](https://linear.app/quiddance/issue/QUI-334)). iPhone and iPad
+Files import has no local browser profile scan.
+
+**Bookmark placement and empty trees, 28 December 2026.** In Windows setup,
+Advanced and file import, a loose pin and a pin in a folder are separate
+placements. Two folders called Links under different parents also keep
+independent copies. A matching saved address in the same folder counts as
+a duplicate, even if that pin now displays another page. An existing pin
+takes precedence. Retry into the same Space adds only missing placements.
+New-profile import still creates separate destinations on each confirmed run.
+
+A Chromium file with a recognized folder root and no links shows zero pins.
+Empty folders create no sidebar rows. A missing root, a link in place of
+the root or a folder without children data fails review. A readable tree
+with only unsupported links shows zero pins and its skipped count. In
+Advanced, a profile with no pins creates no destination unless selected
+visits need one. If no profiles remain, the status lists the counts, keeps
+the selection editable and returns focus to the source. With other data,
+the counts accompany review and results. Back and Cancel keep their existing
+behavior. No changes to keyboard commands, focus order, the polite status
+region, wrapping layout, appearance or reduced-motion transitions.
+
+The same placement rule applies to macOS import and iPhone and iPad Files.
+The mobile action stays disabled at zero pins. During macOS setup and
+standalone import, a Chromium bookmark tree alone creates no Space when
+empty or unreadable. The existing result row shows duplicates separately
+from skipped links. Other selected data can still create its own destination.
+No new controls, alerts or animation.
+
+**Basis and checks.** [QUI-332](https://linear.app/quiddance/issue/QUI-332),
+[QUI-309](https://linear.app/quiddance/issue/QUI-309) and
+[QUI-378](https://linear.app/quiddance/issue/QUI-378) describe the expected
+behavior. Aven at `9ac05c9d` compared pins by address alone and Windows
+profile review grouped empty trees with failures. The
+[planner](../core/Sources/AvenCore/BookmarkImport.swift),
+[Chromium reader](../core/Sources/AvenCore/BrowserImportFormats.swift),
+[Windows review](../platforms/windows/WinUI/BrowserProfileSources.h) and
+[Mac coordinator](../platforms/macos/Sources/AvenKit/ArcBrowserImport.swift)
+use Aven-owned code and synthetic fixtures.
+[Shared](../core/Tests/AvenCoreTests/ChromeBookmarkTests.swift),
+[desktop bridge](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift),
+[Mac](../platforms/macos/Tests/AvenKitTests/ChromiumSourceImportTests.swift)
+and [mobile file](../platforms/ios/Tests/AvenBrowserTests/WorkspaceFileTests.swift)
+tests cover planning, zero counts, persistence and retry on the host.
+The [WinUI fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+requires target execution. Live assistive technology, keyboard and motion
+checks remain open. Linux has no equivalent picker yet
+([QUI-331](https://linear.app/quiddance/issue/QUI-331)).
+
+**Chrome bookmarks on Windows.** In setup and Advanced, the same profile
+checkbox selects local and account bookmarks. Its label and accessible name
+identify profiles with account data. **Installed browsers** checks Chrome’s
+standard location. **Chromium profile folder** also recognizes an
+`AccountBookmarks` file in the chosen profile, or in standard profiles
+within a selected data folder. A single **Bookmark file** never includes
+another file automatically. No account sign-in or network request is needed.
+
+**Review** combines the two files per profile, local first, with one pin per
+normalized address in each folder and matching folder paths reused. Review lists
+readable stores and names any unavailable store alongside the HTML export
+option. A damaged file leaves its readable sibling available. Empty or failed
+bookmarks alone create no Space. **Back** keeps the selection. **Import**
+rechecks the accepted files in the background and saves only the reviewed
+plan. If a file has moved, changed identity, size or write time, or become
+inaccessible, review again. The result repeats the store information.
+The existing single-Space and new-profile controls, focus, keyboard access,
+scrolling, cancellation, themes and reduced-motion transitions apply.
+
+[QUI-327](https://linear.app/quiddance/issue/QUI-327), 27 December 2026.
+[Windows profile discovery](../platforms/windows/WinUI/BrowserProfileSources.h)
+and the [local reader](../platforms/windows/WinUI/ChromeBookmarkSources.h)
+pass bounded inputs to [the desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBookmarkImport.swift).
+[Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopChromeBookmarkTests.swift)
+cover store isolation, review, commit and reopening a synthetic workspace.
+
+**Chrome and Brave saved tabs on Windows.** In Settings → Advanced →
+Import Browser Data, choose **Chrome or Brave saved tabs** to use the latest
+regular snapshot in each selected profile. **Chrome or Brave previous tabs**
+instead requests the previous snapshot, which may contain older pages.
+Aven never switches copies automatically. These options require a matching
+desktop Core. Setup and Installed browsers do not search for saved tabs.
+Other clients and the separate bookmark importer are unchanged.
+
+Close the source browser and select its local **User Data** directory,
+**Default** or one **Profile N** folder. Aven lists profiles with a snapshot
+for that choice. A single available profile starts checked. Multiple
+profiles start unchecked and offer the existing **Select all profiles**
+and **Clear profiles** actions. **Review** needs a selection. History and
+existing Space destinations are unavailable. Each accepted profile gets
+its own new profile. A missing, encrypted or unreadable snapshot is
+unavailable. If only some profiles can be read, a warning accompanies
+the usable results. If none can be read, return to the picker and retry.
+A failed tab review does not affect importing bookmarks separately.
+
+Review shows profile, Space, pin, tab and skipped counts. Expand **Review
+Spaces** to see the destinations. Numbered windows become Spaces in order.
+A named group gets its own Space within that sequence. Ordinary tabs
+after a group continue in another Space for the same window. Repeated
+addresses stay separate. **Back** keeps the selected rows and the next
+review reads them again. Cancel discards the draft. **Import** saves only
+the reviewed pages, preserving existing data and the selected Space.
+The new pages stay unloaded. Results show the counts and the snapshot
+choice. A failed save returns to selection. **Done** returns to the
+launcher.
+
+The existing native picker, wrapping labels, scrollable panel, theme
+and high-contrast focus visuals apply. Use Tab and Space to select rows.
+Reading focuses Cancel. Review focuses a warning or Import, and results
+focus the heading. A polite live region announces the summary. Reduced
+motion suppresses directional movement. No new transitions are added.
+
+[QUI-319](https://linear.app/quiddance/issue/QUI-319), 28 December 2026.
+[Supported snapshots and limits](BROWSER_IMPORT.md#windows-chrome-and-brave-saved-tabs)
+document the [shared reader](../core/Sources/AvenCore/ChromiumSessionImport.swift),
+[Windows adapter](../platforms/windows/WinUI/ChromiumTabSources.h) and
+[WinUI review](../platforms/windows/WinUI/BrowserImport.h).
+[Core tests](../core/Tests/AvenCoreTests/ChromiumSessionImportTests.swift)
+and [bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopChromiumSessionTests.swift)
+use synthetic inputs. The [Windows component](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+has a dedicated `--chromium-tabs` check for isolated profile discovery,
+recovery, a mixed result, Back, keyboard focus and workspace reopening.
+Live source compatibility, physical keyboard and Narrator are unverified.
+
+**Choose Spaces on Windows.** In Advanced, **Select all profiles** and
+**Clear profiles** appear above a list of multiple source profiles. They
+change the checkmarks and selected count together. Setup still appends bookmarks from a
+single source to one existing Space. Installed and folder imports remain
+profile-wide so their bookmark, icon and optional history destinations
+stay together. Changing the profile selection, including with either
+button, clears the opt-in to review extension links. Eligible new profiles
+can receive unopened store tabs. Extension installation and settings
+are excluded.
+
+In Advanced, review an **Arc sidebar export**, **Zen session export** or
+**Dia Markdown export**. Setup also supports the Dia export. Expand
+**Choose Spaces** for the selected and total counts, **Select all Spaces**,
+**Clear Spaces** and a numbered checkbox per Space. All start checked.
+Each row names its destination profile and shows Essentials, pins, tabs
+and folders. The summary follows the checked rows. Skipped and duplicate
+counts describe the whole scan, even when all Spaces are cleared or you
+return from **Back**. A shared profile is added once. A profile used only
+by a selected Zen tab is retained. Other unused profiles are omitted.
+Excluded Dia rows disable the profile menu and hide their pin choices.
+Selecting the Space again restores its choices. **Reset profiles** still
+resets links for every row. **Import** is disabled at zero Spaces.
+
+**Back** retains the scan and its selections. Returning to an empty
+selection expands the chooser and requests focus on the first checkbox.
+Replacing the file, changing the source or the optional Dia folder, or
+canceling discards the scan. A failed selection read returns to source
+review without writing. A successful import consumes the draft once.
+Older Core builds without the selection capability keep whole-export
+review. The native controls use Tab, Space, visible focus and wrapping
+row labels. The polite summary announces changes. The existing scroll,
+theme and reduced-motion behavior apply without new animation.
+
+[QUI-317](https://linear.app/quiddance/issue/QUI-317), 28 December 2026,
+and Aven’s Windows importer at `763f9b87` inform the
+[WinUI review](../platforms/windows/WinUI/BrowserImport.h),
+[shared selection](../core/Sources/AvenCore/BrowserImportBatch.swift)
+and [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift).
+[Synthetic batch tests](../core/Tests/AvenCoreTests/BrowserImportBatchTests.swift)
+and [bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+cover ownership, duplicate names, Back, pin edits, empty selection,
+single commit and reopening. The [Windows fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+covers bulk choices, empty review totals, keyboard focus, menu dismissal
+and stale rows. Physical keyboard, Narrator, narrow layout and reduced-motion
+checks remain pending.
+
+**Firefox tabs on Windows, 28 December 2026.** In first-run setup or
+**Settings → Advanced → Import Browser Data**, close Firefox and select
+**Firefox profile folder** for saved tabs. **Firefox recovery folder** is
+a separate choice for a potentially older recovery copy. Both accept a local
+Firefox folder, Profiles folder or single profile. Aven never searches installed
+browsers for these files or switches to another copy automatically. These
+choices require a matching desktop Core and are absent from private windows.
+
+Choose one or more named profile tiles by clicking or using Tab and Space.
+Even a single profile starts unchecked. Switching sources clears selection.
+**Review** reads just the selected snapshots and available container labels.
+Regular web tabs retain their selected address, title and pin status. Each
+window, group and container combination gets its own Space. Each source
+profile and each container gets its own Aven profile by default. Private
+tabs, unsafe links, closed tabs, bookmarks, browsing history, extensions and
+sign-ins are excluded. No login or session is restored.
+
+In Advanced, when one source is selected, **Use the selected Space’s profile
+for the new Spaces** offers an existing unprotected destination. Aven creates
+new Spaces and keeps that Space intact. A selection containing eligible
+container tabs requires separate profiles. A refused review explains how to
+retry. Expand **Review Spaces** to check Space and profile names, pins and
+ordinary tab counts. The summary identifies saved or recovery data and the
+skipped total. **Back** keeps the choices and discards the scan. **Cancel**
+leaves the workspace unchanged. **Import** saves the reviewed additions
+once. Repeating the import creates new Spaces. **Done** returns to the
+launcher. The existing scrolling layout, named controls, polite status,
+warning focus and reduced-motion transitions apply.
+
+The [Windows picker](../platforms/windows/WinUI/BrowserImport.h) and
+[shared plan](../core/Sources/AvenCore/BrowserImportBatch.swift) follow
+[QUI-321](https://linear.app/quiddance/issue/QUI-321). Synthetic [parser](../core/Tests/AvenCoreTests/FirefoxSessionImportTests.swift),
+[bridge](../core/Tests/AvenCoreDesktopBridgeTests/DesktopFirefoxImportTests.swift)
+and [folder](../platforms/windows/Tests/firefox_profile_sources_test.py) tests
+cover privacy filtering, scope, isolation, stale destinations and reopening.
+The [WinUI component](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+uses synthetic callbacks in both modes. Installed Firefox compatibility,
+physical keyboard, Narrator and reduced motion remain unverified.
+[Source limits and provenance](BROWSER_IMPORT.md#windows-profile-review).
+**Split Views and archived links on Windows.** In Advanced → Import
+Browser Data, review an Arc sidebar export or a Zen session. Zen profiles
+with a supported session use the same conversion. The summary shows how
+many Split Views Aven can keep. A separate count explains when eligible
+pages stay in individual tabs. A group spanning Spaces counts once per
+source file while any affected Space is selected. Both counts follow the
+selected Spaces, including after **Back**, and stay visible in the results
+when nonzero.
+Ordinary tabs, pins and folders count their original members. For a
+complete compatible group of two to four pages, one Split View row in
+Tabs opens the panes in source order. Pins keep their membership and
+return to their saved positions and folders when the view is unsplit.
+Aven retains supported Space symbols. It does not copy artwork or custom
+geometry. See the [portable layout rules](BROWSER_IMPORT.md#windows-split-views-and-archived-links).
+
+Choose **Arc archived links** separately in **Import from**. Select one
+local HTML bookmark export, Markdown file or Chromium bookmark JSON
+containing just the links you want to archive. Aven cannot read a native
+Arc archive. It reads no adjacent files or browsing history. **Review**
+shows counts of eligible links, duplicates, skipped links and any beyond
+the 500-link limit. The summary names the new Space and profile.
+They share the name **Arc archive**, numbered when necessary. **Import**
+adds the reviewed links to Archived Tabs with the import date. They stay
+closed. Existing archives, tabs and pins are unchanged. The results keep
+the counts and destination under **Results by profile**.
+
+An empty, unreadable or unsupported selection returns to file choice
+without adding a profile. **Back** keeps the same review. Cancel, replacing
+the file or changing the source drops the draft. A failed save returns to
+the chosen source for another review. A successful save consumes the draft.
+The native picker and review keep the existing Tab order, visible focus,
+automatic scroll into view and polite announcements. Review focuses
+**Import**, a warning or the first checkbox for an empty selection.
+Results focus the heading. **Done** or **Cancel** returns to the launcher.
+The same wrapping, theme and motion settings apply, including no directional
+movement under reduced motion. These choices are in Advanced only. Older
+Core versions without the optional readers omit the archive option and
+split counts. macOS import behavior is unchanged.
+
+[QUI-323](https://linear.app/quiddance/issue/QUI-323), 28 December 2026.
+[WinUI](../platforms/windows/WinUI/BrowserImport.h) uses the
+[Core bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift).
+[Parser tests](../core/Tests/AvenCoreTests/BrowserSplitImportTests.swift)
+and [bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+exercise authored inputs, cancellation, limits and saved workspaces.
+The [Windows component](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+has a dedicated `--split-import` mode for synthetic review, Back,
+retry and result counts. Physical keyboard and Narrator remain unverified.
+
 **Dia Markdown export** in Advanced or first-run setup imports Spaces and
 tabs into new profiles. The export omits profile links. After choosing the
 file, optionally use **Choose Dia folder** to select a local Dia root,
@@ -6723,6 +7515,27 @@ prefix. **Remove folder** returns to the export alone. An unreadable folder
 or too many profiles prompts another selection or removal. An invalid
 export needs a new file. The Windows flow has no other category switches
 and copies no site data, extensions or sign-ins from these folders.
+
+In both flows, the source explains that the folder alone cannot supply
+Spaces. The native file picker offers Dia Markdown files (.md and
+.markdown) and **All files**. Cancel returns to the current selection.
+An unreadable, oversized or unsupported export gives distinct guidance
+to choose a readable copy, a smaller file or a fresh Markdown export.
+Review and results explain host names as titles, repeated tabs kept
+separately, and unavailable archived links, icons, group expansion and
+pin flags. The existing wrapping status region also explains that skipped
+items can include unsupported links and entire **Pull Requests** or
+**GitHub Pull Requests** groups. A manually named group can be renamed
+in a copy and reviewed again before import. The same keyboard navigation,
+focus, announcements and reduced-motion behavior apply.
+
+[QUI-325](https://linear.app/quiddance/issue/QUI-325), 28 December 2026.
+[Export evidence and limits](BROWSER_IMPORT.md#windows-profile-review) ·
+[picker](../platforms/windows/WinUI/BrowserImport.h) ·
+[read errors](../platforms/windows/WinUI/BrowserProfileSources.h) ·
+[adapter test](../platforms/windows/Tests/history_import_window_test.py) ·
+[native fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) ·
+[desktop bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift).
 
 **Profiles for your Spaces** shows each Space, its reviewed destination and
 live counts above **Choose tabs to pin**. The export omits icons, so the
@@ -6997,6 +7810,65 @@ suite remain unverified. Local records are in
 `.local/windows-recovery-folder/` and
 `.local/windows-e2e/windows-recovery-folder/`.
 
+## Windows About Aven and What’s New — 28 December 2026
+
+Open **Aven menu → About Aven** or **Help → Aven Info…** in the primary
+regular browser. Both commands activate the same auxiliary window. Close it
+with the native close button or Escape. The 72 DIP artwork follows applied
+App Icon changes while About is open. Missing previews leave the same
+space available. The window starts at 560 × 500 DIPs, allows
+resizing and scrolls. It shows selectable Aven and Chromium versions, Windows
+architecture and copyright. Development builds without release configuration
+show a preview label. **Copy version information** copies the three build
+lines only. Its status is a polite live region. **Open Source Acknowledgments**
+expands to show project credits, the Aven source link and available bundled
+notice files. Select and copy text or expand a notice with the keyboard.
+Absent optional files are omitted. A read error stays beside its notice.
+
+The updater records release notes only after a restart passes the existing
+veto checks and the helper receives installation approval. On the next
+launch the primary browser consumes the bounded receipt under the updater
+lock. If the previous installer still holds that lock, startup retries on
+the worker up to 20 times, 250 ms apart, without blocking the window.
+Aven Core checks that its version matches the installed version and
+lays out the text. A canceled restart, reported failure, missing, oversized
+or invalid receipt, version mismatch or second launch cannot trigger
+another automatic selection. The receipt grants no installation authority.
+
+A matching receipt automatically selects **What’s New** in the current
+Space while startup is idle. When navigation has already begun, the row
+appears without changing focus. Recreating the primary window restores
+About and the session’s Help entry without automatically opening notes
+again. The reader takes the page area, leaves the underlying tab intact
+and places focus in a named main landmark. The heading and artwork compact
+below 510 DIPs. Text is selectable, code keeps indentation and scrolls
+horizontally, and explicit HTTPS actions open a new tab through Aven. No
+web content loads just by reading the notes. The address button and Ctrl+L
+start a new-tab command while reading. Cancel leaves the reader intact.
+Opening the first tab or selecting any tab restores browsing and leaves the
+row available. Switching Spaces hides it until returning. Activate **Close
+What’s New** or use the close-tab shortcut while reading to return to the
+current page. No workspace page or archived tab is created by the reader.
+**Help → What’s New** reopens that session’s notes. The row uses a 140 ms
+hover transition on its always-visible Close button. Reduced motion makes
+this immediate. All controls retain native keyboard and focus feedback.
+
+**Source and verification.** QUI-158, Aven `6611f61e`, the existing
+[update policy](../core/Sources/AvenCore/BrowserUpdatePolicy.swift),
+[Markdown layout](../core/Sources/AvenCore/ReleaseNotes.swift) and
+[Windows package notice list](../tools/package_update.py) informed this
+Windows adaptation. See [AppRelease](../platforms/windows/WinUI/AppRelease.h),
+[AvenView](../platforms/windows/WinUI/AvenView.h) and
+[WindowsBrowserUpdates](../platforms/windows/chromium/browser_updates.h).
+[BrowserUpdateProtocolTests](../core/Tests/AvenCoreDesktopBridgeTests/BrowserUpdateProtocolTests.swift)
+and [synthetic receipt tests](../platforms/windows/Tests/installed_release_test.py)
+cover layout, link policy, approval, failure, lock contention, one-time
+consumption and primary window recreation.
+The [WinUI fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+uses `--about-release` with a disposable owner and synthetic callbacks.
+A configured install through two launches, clipboard, physical input, Narrator
+and reduced-motion behavior remain to be verified.
+
 ## Windows Nightly candidates
 
 Opening a Nightly build of Aven.exe without arguments uses
@@ -7109,30 +7981,108 @@ Nick confirmed G08 on 15 December 2026 after a normal Windows relaunch.
 The confirmation covers the Settings change. Release distribution and
 end-to-end Windows replacement still need a configured release.
 
+### Windows Update Ready badge — 28 December 2026
+
+**Aven Update Ready** appears below playback and above the footer in the
+main regular window when the staged offer is live and the window can
+request restart. The sidebar uses the same browser-wide preference and
+guarded restart as General. Secondary and private windows have no badge.
+Older Windows presentations without the optional badge interface retain
+General. The existing update watch checks the live offer and restart
+eligibility every second. An invalid offer disappears as soon as detected.
+Activation rechecks the exact window, foreground state and offer before
+accepting an action. If Glance keeps Aven open while the main window
+closes, a reopened main window shows the still-live offer. Use General to
+check again after expiry.
+
+Click the named button or press Enter or Space to toggle details. Hover
+opens them after 240 ms and leaving closes them after 90 ms unless the
+keyboard is still operating the badge. Collapsing after a pointer action
+preserves pointer focus so the next hover can close normally. Reversing
+direction cancels the pending change. Tab and Shift+Tab move through the
+native controls.
+Escape from expanded controls returns focus to the button. Hiding the
+sidebar resets the disclosure. A new offer requests one accessibility
+announcement without taking focus. If the offer disappears while focused,
+focus returns to the sidebar toggle when the window is still active.
+
+**Automatic Updates** mirrors General. A failed save restores the saved
+value and shows a retry message. **Restart to Update** uses ordinary quit
+warnings and page checks. Pending restart disables both actions. If quit
+is cancelled or refused, a still-valid offer supports another attempt.
+The card uses wrapping text, a measured height with a short damped spring
+and 180 ms opening and 100 ms closing fades. Disabled animations apply
+the final layout and opacity immediately.
+
+[QUI-156](https://linear.app/quiddance/issue/QUI-156) and Aven's
+[macOS badge](../platforms/macos/Sources/AvenUI/BrowserUpdates.swift)
+at `93036594` supplied the behavior. Windows uses
+[UpdateReadyBadge.h](../platforms/windows/WinUI/UpdateReadyBadge.h),
+`AvenView.h`, `window.cpp` and the existing
+[update owner](../platforms/windows/chromium/browser_updates.h) and
+[quit integration](../platforms/windows/chromium/window.cc).
+[Mounted controls](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+use synthetic callbacks with `--update-ready`.
+[Host checks](../platforms/windows/Tests/application_quit_restart_test.py)
+exercise generation, ownership, preference, veto and shutdown guards.
+Physical input, Narrator and a configured release restart remain unverified.
+Linux integration is tracked by [QUI-157](https://linear.app/quiddance/issue/QUI-157).
+
 ## Windows App Icon — 15 December 2026
 
-Open **Settings → App Icon** from a regular window. The two-column grid
-shows Aven’s Ivory, Cobalt, Midnight and Ember artwork with a label below
-each preview. Ivory is the default. The saved option carries an accent
-outline, a check mark and selected accessibility status. Choosing a
-different option moves the indicator without moving the buttons or focus.
-The native buttons support Tab navigation and activation by Space or
-Enter. Switching sections hides the controls and returning rereads the
-choice. Escape or closing Settings leaves the choice in effect. No new
-shortcut or animation is required, including with reduced motion.
+**Preview and Apply, 28 December 2026 (QUI-153).** Open **Settings →
+App Icon** from a regular window. The labeled two-column grid shows available
+Ivory, Cobalt, Midnight and Ember icons. Each native button has a 56 DIP
+preview and a name. Click a choice or use Tab and Space or Enter. The
+accent outline, check mark and accessible selected state move together.
+A polite text summary identifies the current icon and a different preview
+so selection remains legible without color. Preview does not save, move
+focus, change a window icon or resize the grid.
 
-Aven saves the browser-wide choice and applies it immediately to registered
-windows. New windows inherit it, and Aven restores it on launch. Aven
-also requests a running taskbar icon where Windows supports it. Windows
-may keep cached artwork for pinned shortcuts. Aven leaves shortcuts,
-Start entries and file associations alone.
+Choose **Apply** to save the preview for the browser. **Reset to default**
+previews Ivory and waits for Apply. Switching sections, closing Settings or
+pressing Escape discards a pending preview. Reopening reads the saved
+choice. Native focus indicators and keyboard behavior apply. There is no
+restart or decorative animation, including with reduced motion.
 
-A missing preview is labeled. A missing ICO, stale selection or failed
-write leaves the saved choice unchanged and shows a polite error.
-A partial Windows apply failure attempts to restore the old icons and
-preference, with a warning if some windows need reopening. Failed reads
-disable selection. Older Core builds without the icon preference can still
-expose Shortcuts. Private browsing has no separate icon preference.
+Aven applies saved changes immediately to registered windows and updates
+the fixed-size artwork on open About and What’s New surfaces. New windows
+inherit the choice. Aven restores the preference at startup. Private
+browsing has no separate preference. Windows controls running taskbar
+icon support and shell caches. Start and pinned shortcuts may keep their
+original artwork. Aven keeps its app identity, launcher, registrations,
+shortcuts and file associations unchanged.
+
+A missing preview is labeled. Choices with a missing or unreadable ICO are
+hidden, including Reset if Ivory is unavailable. A failed preference read
+disables editing and shows retry guidance. A stale request or refused write
+reloads the current saved choice with a polite error. A partial Windows
+apply failure attempts to restore the prior icons and saved preference.
+The warning distinguishes a failed rollback from windows that may need
+reopening. A build without icon support retains its Settings explanation
+and independent Shortcuts capability.
+
+**Current sources and tests.** The QUI-153 requirements and Aven at
+`14fada16` informed the Windows changes. macOS reads the saved choice
+through `AboutWindow.swift`. Windows uses `ApplicationIconSettings.h`
+for preview and `AppIcon.h` for owned windows and weak artwork notifications
+to `AppRelease.h`. Existing `DesktopApplicationIcon.swift` and
+`BrowserPreferences` own validation and persistence. The four
+`ApplicationIconSettingsTests` exercise disposable workspace reload,
+refusal and default restoration. `application_icon_test.py` uses controlled
+window peers for partial failure, rollback and artwork notifications.
+`test_windows_icon.py` checks Aven’s packaged variants against their masters.
+The focused `--application-icons` mode in `sidebar_spaces_test.cpp` uses the
+packaged files beside its executable, synthetic settings callbacks, keyboard
+focus and UI Automation invocation with no registered shell targets.
+The focused Windows ARM64 fixture passed, as did the Windows Core persistence
+check with a file-sharing denial. The synthetic update test in
+`test_windows_updater_package.py` verifies that ARM64 and x64 archives keep
+the supplied launcher icon and all eight variant files byte for byte.
+These checks do not qualify shell caching through a packaged update, pinned
+shortcut display, physical input, high contrast or Narrator.
+
+**Previous selector, 15 December 2026.**
 
 **Behavioral sources.** Nick’s Windows Settings parity request, I01,
 Aven’s macOS Dock Icon settings and the Windows icon adapter reviewed on
@@ -7150,7 +8100,7 @@ The earlier Windows development build had shortcut callbacks but stubbed
 icon operations. The new build includes both the icon integration and
 the eight [packaged files](../platforms/windows/README.md#build-and-run).
 
-**Verification.** The final ARM64 build passed 14 checks across three
+**Previous verification.** The December 15 ARM64 build passed 14 checks across three
 disposable Windows launches. The checks compared the rendered large and
 small window icons of the main and Settings windows with the four ICO
 references. They covered selection by keyboard, accessible state, switching

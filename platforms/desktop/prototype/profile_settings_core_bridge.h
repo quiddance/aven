@@ -136,6 +136,18 @@ typedef void (*AvenBookmarkSummary)(void*,
                                     int32_t skipped);
 int32_t aven_core_bookmark_targets(void*, void*, AvenBookmarkDestination);
 void* aven_core_bookmark_parse(int32_t format, const uint8_t*, int32_t size);
+// One Chrome profile. Null and zero means absent. Use -1 for a failed
+// read. Readable bits include valid empty trees. Close the returned plan
+// with aven_core_bookmark_close, including after adding it to a profile.
+enum AvenChromeBookmarkStore {
+  AVEN_CHROME_LOCAL = 1,
+  AVEN_CHROME_ACCOUNT = 2,
+};
+void* aven_core_chrome_bookmarks(const uint8_t* local,
+                                 int32_t local_size,
+                                 const uint8_t* account,
+                                 int32_t account_size,
+                                 int32_t* readable);
 void aven_core_bookmark_close(void*);
 int32_t aven_core_bookmark_apply(void* workspace,
                                  void* draft,
@@ -155,6 +167,8 @@ enum AvenBrowserFormat {
   AVEN_BROWSER_DIA,
   AVEN_BROWSER_DATABASE,
   AVEN_BROWSER_DATABASE_WITH_VISITS,
+  AVEN_BROWSER_FIREFOX = 7,
+  AVEN_BROWSER_CHROMIUM_TABS = 8,
 };
 typedef void (*AvenBrowserSpace)(void*,
                                  const char* space,
@@ -166,13 +180,39 @@ typedef void (*AvenBrowserSpace)(void*,
                                  int32_t total_profiles,
                                  int32_t duplicates,
                                  int32_t skipped);
+// Opt-in listing links only. The worker supplies bounded Chromium metadata
+// immediately after an accepted source. UI choices replace the selection
+// on a live reviewed draft. Neither operation installs or enables software.
+typedef void (*AvenExtensionListing)(void*,
+                                     int32_t index,
+                                     const char* id,
+                                     const char* name,
+                                     int32_t enabled,  // -1 when unknown
+                                     int32_t eligible);
+int32_t aven_core_browser_import_extension_listings(void* draft,
+                                                    const uint8_t* preferences,
+                                                    int32_t size,
+                                                    const uint8_t* overrides,
+                                                    int32_t override_size,
+                                                    void*,
+                                                    AvenExtensionListing);
+int32_t aven_core_browser_import_extension_choices(void* draft,
+                                                   const int32_t* indices,
+                                                   int32_t count,
+                                                   void*,
+                                                   AvenBrowserSpace);
 int32_t aven_core_browser_import_setup(void* workspace);
 int32_t aven_core_browser_import_candidate(const char* name, int32_t standard);
+// Optional saved-tab capability. Zero excludes this filename.
+int64_t aven_core_browser_import_snapshot_time(const char* name);
 enum AvenBrowserAddResult {
   AVEN_BROWSER_LIMIT = -1,
   AVEN_BROWSER_INVALID = 0,
   AVEN_BROWSER_ADDED = 1,
   AVEN_BROWSER_UNREADABLE_SESSION = 2,
+  // A readable tree with no pins returns this value plus its skipped count.
+  // It does not allocate a draft or change earlier additions.
+  AVEN_BROWSER_NO_PINS = 3,
 };
 int32_t aven_core_browser_import_add(void** draft,
                                      int32_t format,
@@ -183,8 +223,13 @@ int32_t aven_core_browser_import_add(void** draft,
                                      int32_t prefs_size,
                                      const uint8_t* containers,
                                      int32_t containers_size,
-                                     void* gecko_bookmarks);
-// Preview/commit (0/1) or setup-only Dia preview/commit (2/3).
+                                     void* detached_bookmarks);
+// Optionally request an existing regular profile for one container-free
+// Firefox source. Only the reviewing workspace may authorize this binding.
+int32_t aven_core_browser_import_firefox_target(void* draft,
+                                                const char* space,
+                                                const char* profile);
+// Preview/commit (0/1) or setup-only Dia / Firefox preview/commit (2/3).
 enum AvenDiaImportAction { AVEN_DIA_PREVIEW = 2, AVEN_DIA_COMMIT = 3 };
 typedef void (*AvenDiaPin)(void*,
                            int32_t position,
@@ -220,6 +265,26 @@ int32_t aven_core_browser_import_dia_profiles(void* draft,
                                               void* sink,
                                               AvenDiaProfile row,
                                               AvenBrowserSpace summary);
+// -1 selects or clears all Spaces, 0 reads, positive rows are one-based.
+typedef void (*AvenBrowserSpaceChoice)(void*,
+                                       int32_t position,
+                                       int32_t included);
+int32_t aven_core_browser_import_spaces(void* draft,
+                                        int32_t position,
+                                        int32_t checked,
+                                        void* sink,
+                                        AvenBrowserSpaceChoice row,
+                                        AvenBrowserSpace summary);
+// A separately chosen portable file produces a browser draft. Release it
+// with aven_core_browser_import_close. No live browser stores are consulted.
+void* aven_core_browser_import_archive(int32_t format,
+                                       const uint8_t* bytes,
+                                       int32_t count);
+int32_t aven_core_browser_import_layout(void* draft,
+                                        int32_t* preserved,
+                                        int32_t* separate,
+                                        int32_t* archived,
+                                        int32_t* excess);
 int32_t aven_core_browser_import_apply(void* workspace,
                                        void* draft,
                                        int32_t commit,
@@ -231,6 +296,11 @@ typedef void (*AvenBrowserSource)(void*,
 int32_t aven_core_browser_import_source(void* draft,
                                         void* sink,
                                         AvenBrowserSource visit);
+// Optional. Query only after AVEN_BROWSER_ADDED on the worker. Returns zero
+// for a source without a readable bookmark tree or a sealed draft.
+int32_t aven_core_browser_import_bookmark_summary(void* draft,
+                                                  void* sink,
+                                                  AvenBookmarkSummary visit);
 int32_t aven_core_browser_import_icon(void* draft,
                                       const char* url,
                                       const uint8_t* png,

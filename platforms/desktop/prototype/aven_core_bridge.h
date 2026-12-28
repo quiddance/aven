@@ -1246,6 +1246,15 @@ int32_t aven_core_browser_update_parse_event(const uint8_t* bytes,
                                              void* context,
                                              AvenCoreBrowserUpdateSink sink);
 
+// Installed-release layout, borrowed per call. Kinds 0...7 are title,
+// paragraph, section, heading, bullet, callout, code and HTTPS action.
+typedef void (*AvenCoreReleaseSink)(void*, int32_t, const char*, const char*);
+int32_t aven_core_browser_update_installed(const uint8_t* bytes,
+                                           size_t count,
+                                           const char* version,
+                                           void* context,
+                                           AvenCoreReleaseSink sink);
+
 typedef void* AvenCoreRecentTabsHandle;
 
 // One held recency snapshot. Open applies the initial forward/backward step.
@@ -2204,6 +2213,7 @@ enum AvenCoreCommandBarRowKind {
   AVEN_COMMAND_SUGGESTION,
   AVEN_COMMAND_ACTION,
   AVEN_COMMAND_BROWSE,
+  AVEN_COMMAND_FREQUENT,
 };
 
 // NAVIGATION.id marks an opted-in native DEFAULT search independently of its
@@ -2310,7 +2320,24 @@ int32_t aven_core_command_finish_history(AvenCoreCommandBarHandle session,
                                          const char* const* titles,
                                          const double* visited,
                                          int32_t count);
+// Optional counted result path: up to 512 recent and 64 verified Top Sites
+// candidates. Counts are borrowed like visited and required for nonempty input.
+int32_t aven_core_command_finish_counted_history(
+    AvenCoreCommandBarHandle session,
+    const char* token,
+    const char* profile_id,
+    const char* const* urls,
+    const char* const* titles,
+    const double* visited,
+    const int32_t* counts,
+    int32_t count);
 int32_t aven_core_command_history_unavailable(AvenCoreCommandBarHandle session);
+// Optional. The selected row's editable text after the latest visit, or
+// null. Release with aven_core_dispose_string. Preview is 1 only after an
+// explicit selection. With this capability, INT32_MIN resets the selection
+// to the unchanged draft without issuing another lookup.
+char* aven_core_command_completion(AvenCoreCommandBarHandle session,
+                                   int32_t* preview);
 void aven_core_command_move_selection(AvenCoreCommandBarHandle session,
                                       int32_t offset);
 typedef void (*AvenCoreCommandBarVisitor)(void* context,
@@ -2326,6 +2353,12 @@ typedef void (*AvenCoreCommandBarVisitor)(void* context,
 void aven_core_command_visit(AvenCoreCommandBarHandle session,
                              void* context,
                              AvenCoreCommandBarVisitor visitor);
+// Optional visit variant. Up to five AVEN_COMMAND_FREQUENT rows follow
+// the selectable list. Their explicit indices support decoration and submit
+// but remain outside arrow selection, provider Tab and default Return.
+void aven_core_command_visit_frequent(AvenCoreCommandBarHandle session,
+                                      void* context,
+                                      AvenCoreCommandBarVisitor visitor);
 // Optional presentation-only metadata for a row in the last valid visit.
 // index -1 addresses the selected provider. Returns 0 for a stale session or
 // missing row/provider. Bytes are bounded to 1 MiB and always empty in private.

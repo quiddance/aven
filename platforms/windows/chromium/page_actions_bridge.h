@@ -76,7 +76,12 @@ enum class PageTool {
   kReadStreaming,
   // Toolbar only. sink is the center of the source in client DIPs, or
   // null if the source no longer fits. Returns whether the popup remains.
+  // With enabled=true the caller provides an ExtensionAnchor for focus return.
   kExtensionAnchor
+};
+struct ExtensionAnchor {
+  POINT center;  // First for older hosts that read only the center.
+  bool restore_focus;
 };
 struct PageToolChoice {
   const wchar_t* key;

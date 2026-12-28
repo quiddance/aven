@@ -154,28 +154,29 @@ final class WorkspaceFileMigrationTests: XCTestCase {
         try current.saveMobile(to: file)
         let bookmarks = try BookmarkImport { collect in
             try collect("https://example.test", "Example", ["Work", "Links"])
-            try collect("https://example.test/", "Duplicate", [])
+            try collect("https://example.test/", "Duplicate", ["Work", "Links"])
+            try collect("https://example.test/", "Loose", [])
             try collect("javascript:alert(1)", "Unsupported", [])
         }
 
         let change = WorkspaceFileMigration.Change.bookmarks(bookmarks, space: target)
         let result = try WorkspaceFileMigration.apply(change, current: current, file: file, canSave: true)
         guard case .bookmarks(let summary) = result.outcome else { return XCTFail("Expected an import summary") }
-        XCTAssertEqual(summary.pins, 1)
+        XCTAssertEqual(summary.pins, 2)
         XCTAssertEqual(summary.duplicates, 1)
         XCTAssertEqual(summary.skipped, 1)
         XCTAssertTrue(summary.hasNestedFolders)
         XCTAssertEqual(result.workspace.selectedSpaceID, selected)
         let updated = try Workspace.loadMobile(from: file)
         XCTAssertTrue(updated.spaces[0].tabs.isEmpty)
-        XCTAssertEqual(updated.spaces[1].tabs.map(\.displayTitle), ["Example"])
+        XCTAssertEqual(updated.spaces[1].tabs.map(\.displayTitle), ["Example", "Loose"])
         XCTAssertEqual(updated.spaces[1].folders.map(\.name), ["Work", "Links"])
         let noChange = try WorkspaceFileMigration.apply(change, current: updated, file: file, canSave: true)
         guard case .bookmarks(let repeatSummary) = noChange.outcome else {
             return XCTFail("Expected an import summary")
         }
         XCTAssertEqual(repeatSummary.pins, 0)
-        XCTAssertEqual(repeatSummary.duplicates, 2)
+        XCTAssertEqual(repeatSummary.duplicates, 3)
         XCTAssertEqual(noChange.workspace, updated)
     }
 

@@ -29,6 +29,9 @@ def main() -> None:
         "ENTER": enter,
         "POINTER": pointer,
         "SELECT_DEFAULT": body(desktop, "  void SelectAvailableDefault("),
+        "PROJECT_SEARCH": body(desktop, "bool Desktop::SwiftWorkspace::ProjectNativeSearch(").replace(
+            "Desktop::SwiftWorkspace::", ""
+        ),
         "HAS_TARGET": body(presentation, "  static bool HasEnabledTarget("),
         "SPLIT_MODIFIER": body(source, "  bool SplitModifier()"),
         "CLICK_ROW": body(source, "    control->button.Click(") + ");",
@@ -61,6 +64,54 @@ struct Window {
   SELECT_DEFAULT
   HAS_TARGET
 };
+namespace search {
+enum { AVEN_NATIVE_SEARCH_LOADING, AVEN_NATIVE_SEARCH_READY, AVEN_NATIVE_SEARCH_UNAVAILABLE,
+       AVEN_COMMAND_SUGGESTION };
+constexpr auto AVEN_COMMAND_NATIVE_SEARCH_ID = "native-search";
+struct Command {
+  bool frequent = true;
+  std::string term;
+};
+using AvenCoreCommandBarHandle = Command*;
+struct NativeSearchState {
+  bool loaded = true, available = true, suggestions = true;
+  uint64_t revision = 7;
+  NativeSearchState Read() const { return *this; }
+  auto Resolve(uint64_t epoch, const std::vector<std::string>& terms) {
+    assert(epoch == revision);
+    return std::optional(terms);
+  }
+};
+struct Adapter {
+  void visit_(Command* command, void* sink, auto row) const {
+    command->frequent = false;
+    if (!command->term.empty())
+      row(sink, AVEN_COMMAND_NAVIGATION, AVEN_COMMAND_NATIVE_SEARCH_ID, command->term.c_str(),
+          "", "", 1, 1);
+  }
+  bool set_native_search_(Command* command, const char*, const char*, const char* const* terms,
+                          const char* const*, int count, int state, bool, uint64_t) const {
+    if (state == AVEN_NATIVE_SEARCH_READY && !command->term.empty())
+      return count == 1 && terms[0] == command->term;
+    return count == 0;
+  }
+  PROJECT_SEARCH
+};
+void VerifyProjection() {
+  NativeSearchState state;
+  Adapter adapter;
+  std::optional<uint64_t> epoch;
+  Command command;
+  const auto project = [&] {
+    return adapter.ProjectNativeSearch(&command, command.term, "profile", state, epoch);
+  };
+  assert(project() && epoch == state.revision);
+  command.frequent = true;
+  assert(project() && command.frequent);
+  command.term = "coffee";
+  assert(project() && !command.frequent);
+}
+}  // namespace search
 struct PrivateSplitRequest {
   static constexpr int kCloseGroup = 15;
   static constexpr int kDuplicatePane = 16;
@@ -267,6 +318,7 @@ struct Bar {
   }
 };
 int main() {
+  search::VerifyProjection();
   Bar bar;
   Row first, partial;
   bar.Render("fast", &first, false);

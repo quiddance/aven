@@ -58,7 +58,9 @@ class MediaPanel {
     refresh_.Click(
         [this](auto&&, auto&&) { Send(MediaPanelAction::kRefresh); });
     const hstring folders =
-        L"Refresh media from Pictures, Videos, Music and Aven Downloads.";
+        L"Refresh media from Pictures, Videos, Music and Aven Downloads. "
+        L"Check up to 50,000 folder entries for 2,000 recent media files "
+        L"and include up to 500 Aven downloads.";
     ToolTipService::SetToolTip(refresh_, box_value(folders));
     Automation::AutomationProperties::SetHelpText(refresh_, folders);
     files_header.Children().Append(refresh_);
@@ -277,14 +279,21 @@ class MediaPanel {
                           : L"Copy text, images or files");
     clipboard_empty_.Visibility(clips.empty() ? Visibility::Visible
                                               : Visibility::Collapsed);
-    files_empty_text_.Text(loading          ? L"Loading media…"
-                           : query_.empty() ? L"No recent media"
-                                            : L"No matching files");
+    const auto empty = loading ? L"Loading media…"
+                       : *notice
+                           ? (query_.empty() ? L"No available media"
+                                             : L"No matches in available files")
+                       : query_.empty() ? L"No recent media"
+                                        : L"No matching files";
+    files_empty_text_.Text(empty);
     files_empty_.Visibility(files.empty() ? Visibility::Visible
                                           : Visibility::Collapsed);
     LayoutFiles();
     QueueDragContinuation();
+    const auto life = std::weak_ptr<int>(lifetime_);
     FinishClipboardUpdate(clips, replacement, private_window, removed != 0);
+    if (!life.expired())
+      UpdateFileStatus(files.size(), loading, empty, notice);
   }
 
   bool Contains(uint64_t token) const { return entries_.contains(token); }
@@ -295,6 +304,13 @@ class MediaPanel {
   }
   void Clear() {
     last_clipboard_status_.clear();
+    last_files_status_.clear();
+    Automation::AutomationProperties::SetItemStatus(refresh_, L"");
+    notice_.Text(L"");
+    notice_.Visibility(Visibility::Collapsed);
+    loading_.IsActive(false);
+    loading_.Visibility(Visibility::Collapsed);
+    refresh_.IsEnabled(true);
     removing_clip_ = 0;
     CancelDragGesture();
     InvalidatePreview();
@@ -552,6 +568,39 @@ class MediaPanel {
     }
     if (!life.expired())
       AnnounceClipboardCount(clips.size());
+  }
+
+  void UpdateFileStatus(size_t count,
+                        bool loading,
+                        const wchar_t* empty,
+                        const wchar_t* notice) {
+    std::wstring message = empty;
+    if (!loading && count) {
+      message = std::to_wstring(count) +
+                (count == 1 ? L" media file" : L" media files");
+      if (!query_.empty())
+        message += L" matching the search";
+    }
+    if (!loading && *notice)
+      message += std::wstring(L". ") + notice;
+    if (message == last_files_status_)
+      return;
+    // Initial binding can precede the first scan. Do not announce an empty
+    // result until the refresh has had a chance to run.
+    const bool announce = !loading && !last_files_status_.empty();
+    last_files_status_ = message;
+    Automation::AutomationProperties::SetItemStatus(refresh_, message);
+    if (!announce || !root_.IsLoaded() || preview_open_ || !owner_ ||
+        GetForegroundWindow() != owner_)
+      return;
+    using namespace Automation::Peers;
+    auto peer = FrameworkElementAutomationPeer::FromElement(refresh_);
+    if (!peer)
+      peer = FrameworkElementAutomationPeer::CreatePeerForElement(refresh_);
+    if (peer)
+      peer.RaiseNotificationEvent(AutomationNotificationKind::Other,
+                                  AutomationNotificationProcessing::MostRecent,
+                                  message, L"Aven.MediaFiles");
   }
 
   void AnnounceClipboardCount(size_t count) {
@@ -1113,7 +1162,7 @@ class MediaPanel {
   std::optional<DragGesture> drag_;
   uint64_t drag_ticket_ = 0;
   uint64_t removing_clip_ = 0, retired_clip_ = 0;
-  std::wstring last_clipboard_status_;
+  std::wstring last_clipboard_status_, last_files_status_;
   std::wstring query_;
   bool paused_ = false, has_clips_ = false;
   std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);

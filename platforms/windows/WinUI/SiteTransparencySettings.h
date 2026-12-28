@@ -14,6 +14,8 @@
 #include "AvenPrompt.h"
 #include "../chromium/settings_site_styles_bridge.h"
 #include "SettingsStyle.h"
+#include "SiteScriptControl.h"
+#include "SiteTintControl.h"
 
 namespace aven::winui {
 
@@ -49,10 +51,12 @@ class SiteTransparencySettings {
     summary_.Children().Append(SettingsCard(summary_rows));
     root_.Spacing(12);
     root_.Visibility(Visibility::Collapsed);
-    root_.Children().Append(
-        Label(L"Search website styles or add your own CSS. Subdomains inherit "
-              L"the closest site rule."));
+    root_.Children().Append(Label(
+        L"Search website styles or edit the current site. Subdomains inherit "
+        L"the closest site rule."));
     search_.Header(box_value(L"Search sites"));
+    // Keep even multibyte pasted host names within Core's 16 KiB read limit.
+    search_.MaxLength(4096);
     Name(search_, L"Search site transparency rules");
     root_.Children().Append(search_);
     StackPanel actions;
@@ -165,6 +169,13 @@ class SiteTransparencySettings {
     return !!dialog_;
   }
   bool dialog_open() const { return !!dialog_; }
+  void WindowActivationChanged(bool active) {
+    active_ = active;
+    if (script_)
+      script_->WindowActivationChanged(active);
+    if (!active)
+      EndPreview();
+  }
   void BackToGeneral() {
     if (shown_ && !dialog_) {
       Show(false);
@@ -278,10 +289,7 @@ class SiteTransparencySettings {
     } else
       status = L"Using the included website styles.";
     status_.Text(status);
-    if (!next.error.empty())
-      error_.Text(to_hstring(next.error));
-    else if (readable_)
-      error_.Text(L"");
+    error_.Text(readable_ ? to_hstring(next.error) : hstring{});
     rendering_ = false;
     return readable_;
   }
@@ -425,16 +433,17 @@ class SiteTransparencySettings {
         if (!life.expired())
           Validate();
       });
-      StackPanel actions;
-      actions.Orientation(Orientation::Horizontal);
-      actions.Spacing(8);
-      Button clear;
+      actions_ = StackPanel();
+      actions_.Orientation(Orientation::Horizontal);
+      actions_.Spacing(8);
+      clear_css_ = Button();
+      auto clear = clear_css_;
       clear.Content(box_value(L"Clear CSS"));
       clear.Click([this, life](auto&&, auto&&) {
         if (!life.expired() && !composing_)
           css_.Text(L"");
       });
-      actions.Children().Append(clear);
+      actions_.Children().Append(clear);
       preview_ = Button();
       if (legacy_)
         preview_.Visibility(Visibility::Collapsed);
@@ -448,36 +457,25 @@ class SiteTransparencySettings {
         }
         if (!Validate() || life.expired())
           return;
-        if (callbacks_.preview && callbacks_.preview(draft_, true)) {
-          if (!life.expired()) {
-            previewing_ = true;
-            if (callbacks_.preview_active) {
-              preview_timer_ = preview_.DispatcherQueue().CreateTimer();
-              preview_timer_.Interval(std::chrono::milliseconds(250));
-              preview_timer_.Tick([this, life](auto&&, auto&&) {
-                if (!life.expired() && previewing_ &&
-                    !callbacks_.preview_active(draft_))
-                  EndPreview();
-              });
-              preview_timer_.Start();
-            }
-            preview_.Content(box_value(L"End Preview"));
-          }
-        } else if (!life.expired()) {
-          editor_error_.Text(
-              L"Preview needs the matching, loaded web page in a regular, "
-              L"unprotected tab outside Reader and Library.");
-        }
+        StartPreview();
       });
-      actions.Children().Append(preview_);
+      actions_.Children().Append(preview_);
       editor_error_ = Label(L"");
       Automation::AutomationProperties::SetLiveSetting(
           editor_error_, Automation::Peers::AutomationLiveSetting::Polite);
+      if (!legacy_ && callbacks_.editor)
+        BuildTabs(life);
+      editor_.Children().Append(host_);
+      if (script_) {
+        editor_.Children().Append(inheritance_);
+        editor_.Children().Append(colors_);
+      }
       for (const auto& control : std::vector<UIElement>{
-               host_, enabled_, hidden_, custom_, css_, actions, editor_error_})
+               enabled_, hidden_, custom_, css_, actions_, editor_error_})
         editor_.Children().Append(control);
       if (!transparent_.IsOn()) {
-        Button enable;
+        enable_global_ = Button();
+        auto enable = enable_global_;
         enable.Content(box_value(L"Enable Web Transparency"));
         enable.Click([this, life, enable](auto&&, auto&&) {
           if (life.expired())
@@ -495,10 +493,17 @@ class SiteTransparencySettings {
         });
         editor_.Children().Append(enable);
       }
+      if (script_) {
+        editor_.Children().Append(script_->root());
+        SelectPage(Page::kColors);
+      }
       dialog_.Content(editor_);
       for (const auto& field : {host_, css_}) {
         field.TextChanged([this, life](auto&&, auto&&) {
-          if (!life.expired())
+          // A rebase can enqueue TextChanged after its replacement fields
+          // were validated. That event must not end the new live preview.
+          if (!life.expired() &&
+              (host_.Text() != checked_host_ || css_.Text() != checked_css_))
             Validate();
         });
         field.TextCompositionStarted([this, life](auto&&, auto&&) {
@@ -522,7 +527,7 @@ class SiteTransparencySettings {
       dialog_.PrimaryButtonClick([this, life](auto&&, const auto& event) {
         if (life.expired())
           return;
-        const bool saved = Save(reset_confirm_);
+        const bool saved = page_ != Page::kScript && Save(reset_confirm_);
         event.Cancel(!saved);
       });
       dialog_.SecondaryButtonClick([this, life](auto&&, const auto& event) {
@@ -557,6 +562,138 @@ class SiteTransparencySettings {
       error_.Text(L"Could not open the site editor. Try again.");
     }
   }
+  enum class Page { kColors, kCSS, kScript };
+  void BuildTabs(const std::weak_ptr<int>& life) {
+    script_ =
+        std::make_unique<SiteScriptControl>(draft_, callbacks_, [this, life] {
+          return !life.expired() && !owner_.expired() && !reset_confirm_ &&
+                 page_ == Page::kScript && admitted_();
+        });
+    Grid tabs;
+    tabs.ColumnSpacing(6);
+    const wchar_t* labels[] = {L"Colors", L"CSS", L"JS"};
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      tabs.ColumnDefinitions().Append(ColumnDefinition());
+      auto button = Button();
+      Name(button, labels[i]);
+      button.Padding({6, 4, 6, 4});
+      button.HorizontalAlignment(HorizontalAlignment::Stretch);
+      button.Click([this, life, page = static_cast<Page>(i)](auto&&, auto&&) {
+        if (!life.expired())
+          SelectPage(page);
+      });
+      Grid::SetColumn(button, static_cast<int>(i));
+      tabs.Children().Append(button);
+      tabs_[i] = button;
+    }
+    editor_.Children().Append(tabs);
+    inheritance_ = Label(
+        L"Colors and CSS apply to this domain and inheriting subdomains. "
+        L"JavaScript has its own permissions.");
+    colors_ = StackPanel();
+    colors_.Spacing(4);
+    if (callbacks_.set_tint && script_->has_snapshot()) {
+      colors_.Children().Append(Label(L"Page tint", 14, true));
+      tint_ = std::make_unique<SiteTintControl>([this, life](double hue,
+                                                             double strength) {
+        if (life.expired())
+          return;
+        if (page_ != Page::kColors || reset_confirm_ || composing_ ||
+            owner_.expired() || !draft_ || !admitted_() ||
+            !callbacks_.set_tint(draft_, hue, strength)) {
+          tint_->Set(tint_hue_, tint_strength_);
+          EndPreview();
+          editor_error_.Text(L"Could not change the tint. Reopen this editor.");
+          return;
+        }
+        tint_hue_ = hue;
+        tint_strength_ = strength;
+        // As with manual Preview, recheck the current draft and document.
+        // A script snapshot can predate a corrected host or CSS edit.
+        if (preview_.IsEnabled())
+          StartPreview();
+      });
+      ReadTint();
+      colors_.Children().Append(tint_->root());
+    } else {
+      colors_.Children().Append(
+          Label(L"Page tint is unavailable in this build."));
+    }
+  }
+
+  void ReadTint() {
+    tint_hue_ = script_->hue();
+    tint_strength_ = script_->strength();
+    tint_->Set(tint_hue_, tint_strength_);
+  }
+
+  void SelectPage(Page page) {
+    if (!script_ || composing_ || script_->composing() || reset_confirm_)
+      return;
+    page_ = page;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      const bool selected = static_cast<Page>(i) == page;
+      const auto label = Automation::AutomationProperties::GetName(tabs_[i]);
+      tabs_[i].Content(box_value(selected ? L"\u2713 " + label : label));
+      Automation::AutomationProperties::SetItemStatus(
+          tabs_[i], selected ? L"Selected" : L"");
+    }
+    const auto colors =
+        page == Page::kColors ? Visibility::Visible : Visibility::Collapsed;
+    const auto css =
+        page == Page::kCSS ? Visibility::Visible : Visibility::Collapsed;
+    const bool js = page == Page::kScript;
+    const auto appearance = js ? Visibility::Collapsed : Visibility::Visible;
+    host_.Visibility(appearance);
+    inheritance_.Visibility(appearance);
+    actions_.Visibility(appearance);
+    colors_.Visibility(colors);
+    enabled_.Visibility(colors);
+    hidden_.Visibility(colors);
+    if (enable_global_)
+      enable_global_.Visibility(colors);
+    custom_.Visibility(css);
+    css_.Visibility(css);
+    clear_css_.Visibility(css);
+    editor_error_.Visibility(appearance);
+    dialog_.PrimaryButtonText(js ? L"" : L"Save");
+    dialog_.SecondaryButtonText(!js && exact_ ? L"Reset" : L"");
+    dialog_.DefaultButton(js ? ContentDialogButton::None
+                             : ContentDialogButton::Primary);
+    script_->Show(js);
+  }
+
+  void StartPreview() {
+    if (!active_)
+      return;
+    const auto life = std::weak_ptr<int>(editor_life_);
+    const bool started = callbacks_.preview && callbacks_.preview(draft_, true);
+    if (life.expired())
+      return;
+    if (!started) {
+      EndPreview();
+      editor_error_.Text(
+          L"Preview needs the matching, loaded web page in a regular, "
+          L"unprotected tab outside Reader and Library.");
+      return;
+    }
+    editor_error_.Text(L"");
+    if (previewing_)
+      return;
+    previewing_ = true;
+    if (callbacks_.preview_active) {
+      preview_timer_ = preview_.DispatcherQueue().CreateTimer();
+      preview_timer_.Interval(std::chrono::milliseconds(250));
+      preview_timer_.Tick([this, life](auto&&, auto&&) {
+        if (!life.expired() && previewing_ &&
+            !callbacks_.preview_active(draft_))
+          EndPreview();
+      });
+      preview_timer_.Start();
+    }
+    preview_.Content(box_value(L"End Preview"));
+  }
+
   void EndPreview() {
     if (std::exchange(previewing_, false)) {
       if (preview_timer_)
@@ -595,18 +732,25 @@ class SiteTransparencySettings {
         }
         HiddenElements();
         Validate();
-        custom_.Focus(FocusState::Programmatic);
+        if (script_)
+          enabled_.Focus(FocusState::Programmatic);
+        else
+          custom_.Focus(FocusState::Programmatic);
       });
       hidden_.Children().Append(restore);
     }
     return choice;
   }
-  bool Validate() {
+  bool Validate(bool* exact = nullptr) {
+    if (refreshing_)
+      return false;
     EndPreview();
     if (!draft_ || reset_confirm_ || composing_ || owner_.expired())
       return false;
     DraftValues values;
-    const auto host = to_string(host_.Text()), css = to_string(css_.Text());
+    checked_host_ = host_.Text();
+    checked_css_ = css_.Text();
+    const auto host = to_string(checked_host_), css = to_string(checked_css_);
     const bool read =
         (legacy_ ||
          callbacks_.appearance(draft_, custom_.IsChecked().Value() ? 1 : 0,
@@ -615,10 +759,14 @@ class SiteTransparencySettings {
                               enabled_.IsOn(), css.c_str(), &values,
                               DraftSink) &&
         values.calls == 1;
+    exact_ = read && values.exact;
+    if (exact)
+      *exact = exact_;
     const bool valid = read && values.valid;
     preview_.IsEnabled(valid && callbacks_.preview);
     dialog_.IsPrimaryButtonEnabled(valid);
-    dialog_.SecondaryButtonText(read && values.exact ? L"Reset" : L"");
+    dialog_.SecondaryButtonText(page_ != Page::kScript && exact_ ? L"Reset"
+                                                                 : L"");
     editor_error_.Text(
         !read ? L"Site settings are unavailable. Close and reopen this editor."
         : valid
@@ -627,14 +775,46 @@ class SiteTransparencySettings {
     return valid;
   }
   bool Save(bool reset) {
-    if (owner_.expired() || !admitted_() || (!reset && !Validate()))
+    if (page_ == Page::kScript || owner_.expired() || !admitted_() ||
+        (!reset && !Validate()))
       return false;
-    const auto life = std::weak_ptr<int>(lifetime_);
+    const auto life = std::weak_ptr<int>(editor_life_);
     std::wstring error;
     const bool saved = callbacks_.save_draft(context_, settings_, draft_, reset,
                                              &error, Error);
     if (life.expired())
       return saved;
+    // Saving the domain is independent of any unsaved exact-origin script.
+    // Rebase on the saved rule without reopening on a newer tab or document.
+    if (saved && script_ && script_->dirty()) {
+      DraftValues values;
+      const bool reloaded = callbacks_.read_draft(context_, settings_, draft_,
+                                                  &values, DraftSink) &&
+                            values.calls == 1;
+      if (life.expired())
+        return false;
+      if (reset_confirm_)
+        ReturnToEditor(false);
+      if (!reloaded) {
+        editor_error_.Text(
+            L"Appearance saved. Reopen the editor to refresh this site.");
+        dialog_.IsPrimaryButtonEnabled(false);
+        return false;
+      }
+      refreshing_ = true;
+      host_.Text(to_hstring(values.host));
+      css_.Text(to_hstring(values.css));
+      enabled_.IsOn(values.enabled);
+      custom_.IsChecked(HiddenElements() == 1);
+      if (script_->Read() && tint_)
+        ReadTint();
+      refreshing_ = false;
+      if (Validate() && script_->can_preview())
+        StartPreview();
+      SelectPage(Page::kScript);
+      tabs_[2].Focus(FocusState::Programmatic);
+      return false;
+    }
     saved_ = saved;
     if (!saved) {
       if (reset_confirm_)
@@ -648,11 +828,11 @@ class SiteTransparencySettings {
   void ConfirmReset() {
     if (composing_ || !draft_ || owner_.expired())
       return;
-    Validate();
-    DraftValues values;
-    if (!callbacks_.read_draft(context_, settings_, draft_, &values,
-                               DraftSink) ||
-        values.calls != 1 || !values.exact)
+    // A rejected edit can leave Core's draft pointing at the previous host.
+    // Require the current edit's response before offering destructive reset.
+    bool exact = false;
+    Validate(&exact);
+    if (!exact)
       return;
     reset_confirm_ = true;
     dialog_.Title(box_value(L"Reset Site Style?"));
@@ -666,7 +846,7 @@ class SiteTransparencySettings {
     dialog_.DefaultButton(ContentDialogButton::Close);
     dialog_.IsPrimaryButtonEnabled(true);
   }
-  void ReturnToEditor() {
+  void ReturnToEditor(bool validate = true) {
     reset_confirm_ = false;
     dialog_.Title(box_value(L"Site Appearance"));
     winui::AvenPrompt::Decorate(dialog_, PromptKind::kNormal, true);
@@ -674,10 +854,21 @@ class SiteTransparencySettings {
     dialog_.PrimaryButtonText(L"Save");
     dialog_.CloseButtonText(L"Cancel");
     dialog_.DefaultButton(ContentDialogButton::Primary);
-    Validate();
+    if (validate)
+      Validate();
   }
   void DisposeDraft() {
     editor_life_.reset();
+    script_.reset();
+    tint_.reset();
+    checked_host_.clear();
+    checked_css_.clear();
+    page_ = Page::kColors;
+    exact_ = refreshing_ = false;
+    tabs_.fill(nullptr);
+    colors_ = actions_ = nullptr;
+    enable_global_ = clear_css_ = nullptr;
+    inheritance_ = nullptr;
     if (preview_timer_)
       preview_timer_.Stop();
     preview_timer_ = nullptr;
@@ -726,8 +917,18 @@ class SiteTransparencySettings {
   CheckBox custom_{nullptr};
   Button preview_{nullptr};
   Microsoft::UI::Dispatching::DispatcherQueueTimer preview_timer_{nullptr};
+  std::unique_ptr<SiteScriptControl> script_;
+  std::unique_ptr<SiteTintControl> tint_;
+  std::array<Button, 3> tabs_{nullptr, nullptr, nullptr};
+  Page page_ = Page::kColors;
+  hstring checked_host_, checked_css_;
+  double tint_hue_ = 0, tint_strength_ = 0;
+  StackPanel colors_{nullptr}, actions_{nullptr};
+  TextBlock inheritance_{nullptr};
+  Button clear_css_{nullptr}, enable_global_{nullptr};
+  bool refreshing_ = false, exact_ = false;
   bool legacy_ = false;
-  bool previewing_ = false;
+  bool active_ = true, previewing_ = false;
   TextBlock editor_error_{nullptr};
 };
 

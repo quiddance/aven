@@ -14,6 +14,10 @@ targets:
       - path: Assets.xcassets
       - path: ../../assets/aven-icon/fold/ivory.png
         buildPhase: resources
+      - path: ../../LICENSE
+        buildPhase: resources
+      - path: ../../NOTICE
+        buildPhase: resources
       - path: Resources/MobileReleaseNotes.json
         buildPhase: resources
       - path: ../../chromium/adblock/lists

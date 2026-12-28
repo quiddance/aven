@@ -314,6 +314,7 @@ global.documentPictureInPicture = {requestWindow: async () => {
   const panel = {
     document: {body: {}, getElementById(id) { if (!elements.has(id)) elements.set(id, {}); return elements.get(id); }},
     innerWidth: 420, innerHeight: 480,
+    requestAnimationFrame: callback => queueMicrotask(callback),
     addEventListener: (name, action) => events.set(name, action),
     close() { this.closed = true; events.get('pagehide')?.(); }
   };
@@ -344,9 +345,13 @@ global.documentPictureInPicture = {requestWindow: async () => {
   control('chat').oninput({target:{value:'draft'}}); assert.equal(document.title, 'chat-draft');
   control('report').onclick(); assert.equal(document.title, 'meeting-viewport:420:480');
   control('back').onclick(); assert.equal(window.focused, true); assert.equal(panel.closed, true);
-  await openMeetingPip({enterPictureInPictureReason:'useraction'}); assert.equal(document.title, 'meeting-manual-pip');
-  panels[1].document.getElementById('hangup').onclick();
-  assert.equal(document.title, 'meeting-ended'); assert.equal(panels[1].closed, true);
+  await openMeetingPip({enterPictureInPictureReason:'useraction'});
+  assert.equal(document.title, 'meeting-manual-pip-1');
+  panels[1].close();
+  await openMeetingPip({enterPictureInPictureReason:'useraction'});
+  assert.equal(document.title, 'meeting-manual-pip-2');
+  panels[2].document.getElementById('hangup').onclick();
+  assert.equal(document.title, 'meeting-ended'); assert.equal(panels[2].closed, true);
   assert.equal(handlers.get('enterpictureinpicture'), null);
   documentPictureInPicture.requestWindow = async () => { throw Error('refused'); };
   await openMeetingPip({enterPictureInPictureReason:'useraction'}); assert.match(document.title, /^meeting-pip-error:/);

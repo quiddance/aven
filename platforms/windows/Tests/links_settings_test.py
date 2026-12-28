@@ -94,10 +94,17 @@ int main() {
         lease = method(native, "  void SyncLinksKeepAlive(")
         closed = method(desktop, "  void WindowClosed() {")
         failure = method(native, "  void GlobalGlanceRegistrationFailed(")
+        refresh = method(native, "  void RefreshLinksEffects(")
+        layout = method(native, "  void RefreshLinksLayout(")
+        publish = method(native, "  void PublishLinksSettings(")
+        refresh_bound = method(native, "  void RefreshBoundLinksSettings(")
+        full_read = method(native, "  bool ReadPinnedLinks(")
+        compact_read = method(native, "  bool ReadGlanceShortcut(")
         windows = r"""
 #pragma once
 #include <cstdint>
 #include <cwchar>
+#include <cassert>
 using UINT=unsigned; using DWORD=unsigned long; using BOOL=int; using WORD=unsigned short;
 using WPARAM=uintptr_t; using LPARAM=intptr_t; using LRESULT=intptr_t; using LONG_PTR=intptr_t;
 using HINSTANCE=void*; using HMENU=void*;
@@ -113,7 +120,12 @@ struct WNDCLASSW { WNDPROC lpfnWndProc=nullptr; HINSTANCE hInstance=nullptr; con
 struct CREATESTRUCTW { void* lpCreateParams; };
 inline WNDCLASSW registered_class; inline Window owned_window; inline DWORD error=0;
 inline unsigned registers=0, unregisters=0; inline bool fail_register=false, fail_unregister=false, os_registered=false;
+inline unsigned windows_created=0;
 inline UINT current_modifiers=0,current_key=0;
+using HKL = int;
+inline HKL layout = 1;
+inline HKL GetKeyboardLayout(int) { return layout; }
+inline int current_id = 0;
 inline LONG_PTR GetWindowLongPtrW(HWND w,int) { return w->data; }
 inline LONG_PTR SetWindowLongPtrW(HWND w,int,LONG_PTR value) { w->data=value; return 0; }
 inline LRESULT DefWindowProcW(HWND,UINT,WPARAM,LPARAM) { return 1; }
@@ -122,12 +134,27 @@ inline unsigned short RegisterClassW(const WNDCLASSW* type) { registered_class=*
 inline DWORD GetLastError() { return error; }
 inline BOOL GetClassInfoW(HINSTANCE,const wchar_t*,WNDCLASSW* type) { *type=registered_class; return 1; }
 inline HWND CreateWindowExW(DWORD,const wchar_t*,const wchar_t*,DWORD,int,int,int,int,HWND,HMENU,HINSTANCE,void* value) {
+  ++windows_created;
   CREATESTRUCTW create{value}; registered_class.lpfnWndProc(&owned_window,WM_NCCREATE,0,reinterpret_cast<LPARAM>(&create)); return &owned_window;
 }
 inline BOOL DestroyWindow(HWND window) { registered_class.lpfnWndProc(window,WM_NCDESTROY,0,0); return 1; }
-inline BOOL RegisterHotKey(HWND,int,UINT modifiers,UINT key) { ++registers; if(fail_register)return 0; os_registered=true;current_modifiers=modifiers&~MOD_NOREPEAT;current_key=key;return 1; }
-inline BOOL UnregisterHotKey(HWND,int) { ++unregisters; if(fail_unregister){error=5;return 0;} os_registered=false;return 1; }
-inline void Press(UINT key,UINT modifiers) { registered_class.lpfnWndProc(&owned_window,WM_HOTKEY,0x4156,static_cast<LPARAM>((key<<16)|modifiers)); }
+inline BOOL RegisterHotKey(HWND,int id,UINT modifiers,UINT key) {
+  assert((modifiers & MOD_NOREPEAT) && !os_registered && id >= 0 && id <= 0xbfff);
+  ++registers;
+  if(fail_register)return 0;
+  os_registered=true;current_id=id;current_modifiers=modifiers&~MOD_NOREPEAT;current_key=key;
+  return 1;
+}
+inline BOOL UnregisterHotKey(HWND,int id) {
+  assert(os_registered && id==current_id);
+  ++unregisters;
+  if(fail_unregister){error=5;return 0;}
+  os_registered=false;
+  return 1;
+}
+inline void Press(UINT key,UINT modifiers,int id=current_id) {
+  registered_class.lpfnWndProc(&owned_window,WM_HOTKEY,id,static_cast<LPARAM>((key<<16)|modifiers));
+}
 """
         callback = r"""
 #pragma once
@@ -166,7 +193,22 @@ using aven::GlobalGlanceHotKey;
 unsigned keepalives=0;
 enum class KeepAliveOrigin { BROWSER }; enum class KeepAliveRestartOption { DISABLED };
 struct ScopedKeepAlive { ScopedKeepAlive(KeepAliveOrigin,KeepAliveRestartOption){++keepalives;} ~ScopedKeepAlive(){--keepalives;} };
-struct Values { std::array<bool,4> flags{}; };
+struct Values { std::array<bool,4> flags{}; int archive_hours=6; };
+struct LinksSettingsDisplay {
+  bool global_glance,modifier_glance,external_glance,pinned_quick_view;
+  int archive_hours;
+  bool can_open_glance,can_use_global;
+  const wchar_t* shortcut_label;
+  const wchar_t* status;
+};
+enum class LinksSettingsAction {kRead};
+using LinksSettingsSnapshot=void(*)(void*,const LinksSettingsDisplay&);
+using GlanceShortcutSnapshot=void(*)(void*,bool,bool,const wchar_t*,const wchar_t*);
+struct Binding { int id; std::u16string key; uint64_t modifiers; };
+namespace base { std::u16string UTF8ToUTF16(std::u16string key){return key;} }
+std::wstring DesktopShortcutText(Binding binding) {
+  return std::wstring(binding.key.begin(),binding.key.end());
+}
 struct Core { void* workspace; int(*set)(void*,int,int,int,char**); void(*dispose)(char*); };
 constexpr int AVEN_LINKS_GLOBAL_GLANCE=0,AVEN_WORKSPACE_OK=0;
 bool global_preference=true, refuse=false; unsigned writes=0;
@@ -175,15 +217,83 @@ struct WindowsWindow {
   std::unique_ptr<GlobalGlanceHotKey> links_hotkey_;
   std::unique_ptr<ScopedKeepAlive> links_keep_alive_;
   std::wstring links_status_; unsigned notifications=0,publications=0;
-  std::optional<Core> GetLinksPreferencesCore() {
+  HKL links_layout_=0;
+  bool links_unsupported_status_=false;
+  bool links_recording_=false;
+  uint64_t links_shortcut_generation_=0, policy=7;
+  bool links_syncing_=false, recording=false, quitting=false;
+  WindowsWindow* primary=this;
+  WindowsWindow* ApplicationPrimaryOwner()const {return primary;}
+  bool ShortcutRecording()const{return primary->recording;}
+  uint64_t ShortcutGeneration()const{return primary->policy;}
+  std::optional<Binding> GlobalGlanceBinding()const{
+    return Binding{0,ShortcutGeneration()==7?u"N":u"Y",3};
+  }
+  bool ApplicationQuitPending(){return quitting;}
+  std::optional<GlobalGlanceHotKey::Chord> GlobalGlanceChord()const{
+    if(layout==3)return std::nullopt;
+    return GlobalGlanceHotKey::Chord{layout==1 && ShortcutGeneration()==7 ? 78u : 89u,3,ShortcutGeneration()};
+  }
+  bool full_core=true, pinned_glance_bound_=true, pinned_glance_ui_=true;
+  bool pinned_glance_factory_=true, pinned_traffic_=true;
+  bool SupportsGlobalGlanceShortcut()const{return true;}
+  bool SupportsPinnedGlance()const{return true;}
+  bool SupportsBrowserShortcuts()const{return true;}
+  bool AdmitLinksSettings(HWND,LinksSettingsAction)const{return full_core;}
+  std::optional<Core> GetLinksSettingsCore()const{
+    return full_core?GetLinksPreferencesCore():std::nullopt;
+  }
+  std::optional<Core> GetLinksPreferencesCore()const {
     return Core{nullptr,+[](void*,int,int expected,int value,char**){++writes;if(refuse||global_preference!=bool(expected))return 1;global_preference=value;return 0;},+[](char*){}};
   }
   void NotifyOtherWindowOfWorkspaceChange(){++notifications;}
-  void PublishLinksSettings(){++publications;}
+  struct Editor {
+    bool available=false, enabled=false;
+    std::wstring status,label;
+    int reads=0;
+    static void display(void* sink,bool enabled,bool available,const wchar_t* key,const wchar_t* text){
+      auto* editor=static_cast<Editor*>(sink);
+      ++editor->reads;
+      editor->available=available;
+      editor->enabled=enabled;
+      editor->status=text;
+      editor->label=key;
+    }
+    void refresh(HWND hwnd, WindowsWindow* owner){
+      if(this==owner->pinned_settings_links_) {
+        assert(owner->ReadPinnedLinks(hwnd,this,[](void* sink,const LinksSettingsDisplay& value){
+          display(sink,value.global_glance,value.can_use_global,value.shortcut_label,value.status);
+        }));
+      } else {
+        assert(owner->ReadGlanceShortcut(this,display));
+      }
+    }
+  } *pinned_settings_links_=nullptr, *glance_launcher_settings_api_=nullptr;
+  HWND host_=&owned_window;
+  WindowsWindow* PinnedSettingsContext(){return this;}
+  struct Owner {
+    WindowsWindow* window;
+    explicit operator bool()const{return window;}
+    WindowsWindow* get()const{return window;}
+  };
+  std::vector<Owner> owners;
+  auto RegularWindowOwners(){++publications;return owners;}
 """
             + lease
             + "\n"
+            + publish
+            + "\n"
+            + refresh_bound
+            + "\n"
+            + full_read
+            + "\n"
+            + compact_read
+            + "\n"
             + failure
+            + "\n"
+            + refresh
+            + "\n"
+            + layout
             + r"""
 };
 struct Parts {
@@ -224,11 +334,460 @@ int main() {
   refuse=false;assert(hotkey.Sync(GlobalGlanceHotKey::Chord{80,3,4}));
   fail_unregister=true;assert(!hotkey.Sync(std::nullopt));assert(!hotkey.registered()&&!hotkey.released());
   Press(80,3);assert(pressed==2);fail_unregister=false;assert(hotkey.Sync(std::nullopt)&&hotkey.released());
+  // A conflict at startup turns the switch off. The next explicit retry can
+  // restore the same key even after a failure to persist the off state.
+  global_preference=true;
+  fail_register=true;
+  owner->RefreshLinksEffects();
+  assert(!global_preference && !owner->links_status_.empty() && !keepalives);
+  const auto attempts=registers;
+  owner->RefreshLinksEffects();
+  assert(registers==attempts && !owner->links_status_.empty());
+  global_preference=true;
+  refuse=true;
+  owner->RefreshLinksEffects();
+  assert(global_preference && !os_registered && owner->links_status_.find(L"could not save")!=std::wstring::npos);
+  fail_register=refuse=false;
+  const auto publications=owner->publications;
+  owner->RefreshLinksEffects();
+  assert(os_registered && owner->links_status_.empty() && owner->publications==publications+1);
+  assert(keepalives==1 && current_key==78);
+  const int old_id=current_id;
+  owner->recording=true;owner->RefreshLinksEffects();
+  assert(!os_registered && keepalives==1);
+  owner->recording=false;owner->RefreshLinksEffects();
+  Press(78,3,old_id);assert(pressed==2);
+  Press(78,3);assert(pressed==3 && generation==7);
+  layout=2;owner->RefreshLinksLayout();
+  assert(os_registered && current_key==89 && keepalives==1);
+  const auto unchanged=registers;
+  owner->RefreshLinksLayout();assert(registers==unchanged);
+  Press(78,3);assert(pressed==3);
+  Press(89,3);assert(pressed==4);
+  layout=1;fail_register=true;owner->RefreshLinksLayout();
+  assert(!os_registered && !global_preference && !keepalives && !owner->links_status_.empty());
+  fail_register=false;global_preference=true;owner->RefreshLinksEffects();
+  owner->links_status_=L"Profile is locked";
+  owner->RefreshLinksEffects();assert(!owner->links_status_.empty());
+  global_preference=false;fail_unregister=true;owner->RefreshLinksEffects();
+  assert(!hotkey.registered() && !hotkey.released() && !keepalives);
+  fail_unregister=false;owner->RefreshLinksEffects();
+  assert(hotkey.released() && owner->links_status_.empty());
+  // Both editors stay open while another layout needs an extra modifier.
+  WindowsWindow secondary;
+  secondary.primary=owner.get();
+  WindowsWindow::Editor full,launcher,unbound;
+  owner->pinned_settings_links_=&full;
+  owner->glance_launcher_settings_api_=&unbound;
+  secondary.full_core=false;
+  secondary.pinned_settings_links_=&unbound;
+  secondary.glance_launcher_settings_api_=&launcher;
+  owner->owners={{owner.get()},{&secondary}};
+  for(bool refuse_off:{false,true}){
+    global_preference=true;refuse=refuse_off;layout=1;
+    owner->RefreshLinksEffects();owner->PublishLinksSettings();
+    assert(os_registered && full.available && launcher.available);
+    layout=3;owner->RefreshLinksLayout();
+    assert(!hotkey.registered() && !os_registered && !keepalives);
+    for(auto* editor:{&full,&launcher})
+      assert(!editor->available && editor->enabled==refuse_off && !editor->status.empty());
+    const auto before=registers, saved=writes;
+    layout=1;owner->RefreshLinksLayout();
+    for(auto* editor:{&full,&launcher})
+      assert(editor->available && editor->enabled==refuse_off && editor->status.empty());
+    assert(global_preference==refuse_off && writes==saved);
+    assert(registers==before+refuse_off && os_registered==refuse_off && keepalives==refuse_off);
+    refuse=false;global_preference=false;owner->RefreshLinksEffects();
+  }
+  const auto off_attempts=registers;
+  layout=3;owner->RefreshLinksLayout();
+  assert(!full.available && !launcher.available);
+  layout=1;owner->RefreshLinksLayout();
+  assert(full.available && launcher.available && !os_registered && registers==off_attempts);
+  for(bool* blocked:{&owner->recording,&owner->quitting}){
+    global_preference=true;refuse=true;owner->RefreshLinksEffects();
+    layout=3;owner->RefreshLinksLayout();
+    const auto before=registers;
+    *blocked=true;layout=1;owner->RefreshLinksLayout();
+    assert(global_preference && !os_registered && registers==before);
+    *blocked=false;owner->RefreshLinksEffects();
+    assert(os_registered && registers==before+1);
+    refuse=false;global_preference=false;owner->RefreshLinksEffects();
+  }
+  for(bool enabled:{false,true}){
+    global_preference=enabled;owner->RefreshLinksEffects();
+    owner->recording=true;owner->RefreshLinksEffects();
+    for(auto* editor:{&full,&launcher})
+      assert(editor->status==L"The global shortcut is paused while recording a shortcut.");
+    layout=2;owner->RefreshLinksLayout();
+    assert(!os_registered && full.status.find(L"paused")!=std::wstring::npos);
+    owner->recording=false;owner->RefreshLinksEffects();
+    assert(os_registered==enabled && full.status.empty() && launcher.status.empty());
+    const auto reads=full.reads;
+    owner->RefreshLinksEffects();
+    assert(full.reads==reads && launcher.reads==reads);
+    layout=1;owner->RefreshLinksLayout();
+  }
+  global_preference=false;owner->RefreshLinksEffects();
+  ++owner->policy;owner->RefreshLinksEffects();
+  assert(full.label==L"Y" && launcher.label==L"Y" && !os_registered);
+  for(bool refuse_off:{false,true}){
+    global_preference=true;refuse=refuse_off;owner->RefreshLinksEffects();
+    fail_unregister=true;owner->recording=true;owner->RefreshLinksEffects();
+    assert(!hotkey.registered() && !hotkey.released());
+    for(auto* editor:{&full,&launcher})
+      assert(editor->status.find(L"could not release")!=std::wstring::npos);
+    layout=2;owner->RefreshLinksLayout();
+    assert(!hotkey.released() && full.status.find(L"could not release")!=std::wstring::npos);
+    fail_unregister=false;owner->RefreshLinksEffects();
+    assert(hotkey.released() && !os_registered);
+    for(auto* editor:{&full,&launcher})
+      assert(editor->status.find(L"paused")!=std::wstring::npos);
+    owner->recording=false;owner->RefreshLinksEffects();
+    assert(os_registered==refuse_off && full.status.empty() && launcher.status.empty());
+    global_preference=refuse=false;layout=1;owner->RefreshLinksEffects();
+  }
+  assert(!unbound.reads && full.reads==launcher.reads && full.reads>0);
+  // The bounded application ID range rolls over only on a fresh message target.
+  const auto original_windows=windows_created;
+  for(uint64_t i=1;i<=0xbfff;++i)
+    assert(hotkey.Sync(GlobalGlanceHotKey::Chord{78,3,i}));
+  assert(windows_created==original_windows+1);
+  Press(78,3);assert(pressed==5 && generation==0xbfff);
   owner->links_hotkey_.reset();owner->SyncLinksKeepAlive(false,false,true);assert(keepalives==0);
+  assert(!os_registered);
 }
 """
         )
         self.compile_run(source, {"windows.h": windows, "base/functional/callback.h": callback})
+
+    def test_global_conflict_is_announced_once_and_removed_on_recovery(self):
+        ui = (ROOT / "platforms/windows/WinUI/LinksSettings.h").read_text()
+        self.compile_run(
+            r"""
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include "platforms/windows/WinUI/GlanceArchiveChoices.h"
+using namespace aven::winui;
+struct LinksSettingsDisplay {
+  bool global_glance=false, modifier_glance=false, external_glance=false, pinned_quick_view=false;
+  int archive_hours=6;
+  bool can_open_glance=true, can_use_global=true;
+  const wchar_t* shortcut_label=L"Ctrl+Alt+N";
+  const wchar_t* status=L"Conflict";
+};
+struct View {
+  std::shared_ptr<int> lifetime_=std::make_shared<int>(1);
+  std::weak_ptr<int> owner_=lifetime_;
+  struct Reader {
+    LinksSettingsDisplay current;
+    bool read(int,int,void* sink,void(*visit)(void*,const LinksSettingsDisplay&)){
+      visit(sink,current);
+      return true;
+    }
+  } callbacks_;
+  int context_=0,settings_=1,hours_=0;
+  std::array<bool,4> values_{};
+  std::wstring local_error_,status_text_,shortcut_;
+  bool calling_=false,readable_=false,can_open_=false,can_global_=false;
+  void Render() {}
+"""
+            + method(ui, "  bool Refresh()")
+            + r"""
+};
+int main(){
+  View view;
+  view.local_error_=L"Conflict";
+  assert(view.Refresh() && view.can_open_ && !view.values_[0] && view.can_global_);
+  assert(view.shortcut_==L"Ctrl+Alt+N" && view.status_text_==L"Conflict" && view.local_error_.empty());
+  auto& current=view.callbacks_.current;
+  current.status=L""; current.global_glance=true;
+  assert(view.Refresh() && view.values_[0] && view.can_open_);
+  assert(view.status_text_.empty() && view.local_error_.empty());
+  view.local_error_=L"Another setting failed";
+  assert(view.Refresh() && !view.local_error_.empty());
+}
+"""
+        )
+
+    def test_waiting_hover_cannot_open_or_promote_after_preference_change(self):
+        native = (ROOT / "platforms/windows/chromium/pinned_link_hover_preview.h").read_text()
+        prepared = method(native, "  void Prepared(")
+        load = prepared[prepared.index("    content::NavigationController::LoadURLParams load(") :]
+        self.compile_run(
+            r"""
+#include <cassert>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include "platforms/windows/chromium/link_hover_policy.h"
+using namespace aven;
+namespace base {
+int now=0;
+struct TimeTicks { static int Now(){return now;} };
+int Milliseconds(int value){return value;}
+int BindOnce(auto...){return 0;}
+}
+#define FROM_HERE 0
+constexpr int VK_LBUTTON=1,VK_MBUTTON=2,VK_RBUTTON=3;
+using HWND=int;
+constexpr int VK_ESCAPE=27,WM_KEYDOWN=10,WM_SYSKEYDOWN=11;
+struct MSG { HWND hwnd; int message,wParam; };
+bool IsChild(HWND parent,HWND child){return parent==1 && child==2;}
+struct POINT { int x=0,y=0; };
+POINT cursor{11,16};
+bool GetCursorPos(POINT* point){*point=cursor;return true;}
+int buttons=0,capture=0,releases=0;
+int GetAsyncKeyState(int key){return key==VK_LBUTTON?buttons:0;}
+HWND GetCapture(){return capture;}
+std::function<void()> on_release;
+bool ReleaseCapture(){
+  assert(capture==2 && !buttons);
+  ++releases;
+  capture=0;
+  if(on_release) on_release();
+  return true;
+}
+namespace gfx {
+struct PointF {
+  float px=0,py=0;
+  float x()const{return px;}
+  float y()const{return py;}
+};
+}
+namespace blink {
+struct WebPointerProperties {enum class Button {kLeft,kRight};};
+struct WebInputEvent {enum class Type {kMouseUp,kMouseDown,kMouseMove};};
+struct WebMouseEvent {
+  WebInputEvent::Type type;
+  WebPointerProperties::Button button=WebPointerProperties::Button::kLeft;
+  int flags=1;
+  gfx::PointF point{};
+  auto PositionInScreen()const{return point;}
+  auto GetType()const{return type;}
+  int GetModifiers()const{return flags;}
+};
+}
+namespace ui { constexpr int PAGE_TRANSITION_LINK=1; }
+namespace url { struct Origin {}; }
+namespace content {
+struct NavigationController {
+  struct LoadURLParams {
+    explicit LoadURLParams(auto url){assert(url.id==1);}
+    int transition_type=0;
+    url::Origin initiator_origin;
+  };
+  int loads=0;
+  void LoadURLWithParams(LoadURLParams){++loads;}
+};
+struct Frame {
+  Frame* GetWeakDocumentPtr(){return this;}
+};
+struct WebContents : std::enable_shared_from_this<WebContents> {
+  Frame frame;
+  NavigationController controller;
+  auto& GetController(){return controller;}
+  bool muted=true;
+  void SetDelegate(void*){}
+  void SetAudioMuted(bool value){muted=value;}
+  auto GetWeakPtr(){return shared_from_this();}
+  Frame* GetPrimaryMainFrame(){return &frame;}
+  bool IsBeingDestroyed(){return false;}
+  bool IsCrashed(){return false;}
+};
+}
+struct GURL {
+  int id;
+  bool operator==(const GURL&)const=default;
+  bool is_empty()const{return !id;}
+  bool SchemeIsHTTPOrHTTPS()const{return true;}
+  bool has_username()const{return false;}
+  bool has_password()const{return false;}
+  int spec()const{return id;}
+};
+struct PinnedLinkHoverPreview {
+  std::shared_ptr<content::WebContents> source_;
+  struct Document {
+    content::Frame* frame=nullptr;
+    auto AsRenderFrameHostIfValid()const{return frame;}
+    void operator=(content::Frame* f){frame=f;}
+  } document_;
+  struct {
+    struct {std::optional<int> value=1; auto Run()const{return value;}} modifier;
+    struct {bool value=true; bool Run()const{return value;}} shift_click;
+    struct {
+      bool visible=true;
+      bool Run(content::WebContents*,bool)const{return visible && (!capture || capture==2);}
+    } admit;
+    struct {
+      std::string profile="own";
+      std::string Run(GURL,std::string,bool)const{return profile;}
+    } resolve;
+    struct {int calls=0; void Run(std::string,int){++calls;}} prepare;
+    struct {
+      std::unique_ptr<content::WebContents> adopted;
+      void Run(GURL url,std::string profile,POINT anchor,std::unique_ptr<content::WebContents> web) {
+        assert(url.id==1 && profile=="own" && anchor.x==11 && anchor.y==16 && !capture);
+        assert(web && !adopted && !web->muted && web->controller.loads==1);
+        adopted=std::move(web);
+      }
+    } promote;
+  } callbacks_;
+  bool owner_hooked_=true,observed_shift_click_=false,preparing_=false,alt_menu_pending_=false;
+  std::optional<int> observed_modifier_,dwell_;
+  GURL url_{},target_url_{};
+  std::string profile_id_;
+  std::set<std::pair<int,std::string>> redirects_;
+  int generation_=0,owner_=1;
+  POINT anchor_{},pointer_{};
+  std::optional<POINT> press_;
+  gfx::PointF press_dip_;
+  bool swallowed_press_=false,redirect_pending_=false;
+  std::unique_ptr<content::WebContents> page_;
+  double Scale()const{return 1;}
+  unsigned Modifiers(int flags)const{return flags;}
+  void Observe(void*){}
+  void ClearZoom(content::WebContents*){}
+  void ReleaseLinkHoverPage(content::WebContents& page){assert(page.muted);}
+  struct Web { void SetWebContents(void*){} } *web_=nullptr;
+  std::optional<int> ax_,input_,widget_;
+  struct {bool window=false;} key_;
+  struct {void Start(int,int,PinnedLinkHoverPreview*,void(PinnedLinkHoverPreview::*)()){}} timer_;
+  struct {int GetWeakPtr(){return 1;}} weak_;
+  void Prepared(){}
+  void Reset(bool=false){
+    press_.reset();page_.reset();profile_id_.clear();
+    ++generation_;dwell_.reset();source_.reset();key_.window=false;preparing_=false;
+  }
+  unsigned modifiers=2;
+  unsigned ActualModifiers(){return modifiers;}
+  bool OpenCard(){key_.window=true; return true;}
+  void EnterFrame(){}
+  void LoadPreparedPage() {
+"""
+            + load
+            + "\n"
+            + "\n".join(
+                method(native, signature)
+                for signature in (
+                    "  void LinkChanged(",
+                    "  bool Current(",
+                    "  bool CanExpand(",
+                    "  bool WithinPress(",
+                    "  bool CanPromote(",
+                    "  bool Mouse(",
+                    "  std::unique_ptr<content::WebContents> ReleasePage(",
+                    "  void ObserveInput(",
+                    "  void Tick(",
+                )
+            )
+            + r"""
+};
+int main(){
+  auto page=std::make_shared<content::WebContents>();
+  for (bool before_open:{true,false}) for (bool shift:{true,false}) {
+    PinnedLinkHoverPreview preview;
+    base::now=0;preview.LinkChanged(page.get(),GURL{1});
+    assert(preview.Current() && preview.dwell_ && preview.CanExpand(3));
+    if(!before_open) {
+      base::now=405;preview.Tick();
+      assert(preview.key_.window && preview.preparing_ && preview.callbacks_.prepare.calls==1);
+    }
+    if(shift) preview.callbacks_.shift_click.value=false;
+    else preview.callbacks_.modifier.value=2;
+    assert(!preview.Current());
+    base::now=410;preview.Tick();
+    assert(!preview.key_.window && !preview.source_ && !preview.dwell_);
+    assert(preview.callbacks_.prepare.calls==!before_open);
+  }
+
+  // Changing the target restarts dwell. A foreign Escape cannot cancel it.
+  PinnedLinkHoverPreview waiting;
+  base::now=0;waiting.LinkChanged(page.get(),GURL{1});
+  base::now=399;waiting.LinkChanged(page.get(),GURL{2});
+  base::now=400;waiting.Tick();
+  assert(!waiting.key_.window);
+  waiting.ObserveInput({3,WM_KEYDOWN,VK_ESCAPE});
+  assert(waiting.Current());
+  waiting.ObserveInput({1,WM_KEYDOWN,VK_ESCAPE});
+  base::now=900;waiting.Tick();
+  assert(!waiting.source_ && !waiting.callbacks_.prepare.calls);
+
+  using Type=blink::WebInputEvent::Type;
+  using Button=blink::WebPointerProperties::Button;
+  const blink::WebMouseEvent down{Type::kMouseDown},up{Type::kMouseUp};
+  enum Scenario { NoCapture, Captured, RightUp, Escape, Drag, AwayBack, NewURL, Navigation,
+                  Modal, Locked, Redirect, StillDown, ForeignCapture, Reentry, NewCapture };
+  for(auto scenario:{NoCapture,Captured,RightUp,Escape,Drag,AwayBack,NewURL,Navigation,Modal,
+                     Locked,Redirect,StillDown,ForeignCapture,Reentry,NewCapture}){
+    PinnedLinkHoverPreview hover;
+    base::now=0;cursor={11,16};buttons=capture=releases=0;on_release={};
+    hover.LinkChanged(page.get(),GURL{1});
+    base::now=399;hover.Tick();
+    assert(!hover.key_.window);
+    base::now=400;hover.Tick();
+    assert(hover.key_.window && hover.callbacks_.prepare.calls==1);
+    hover.page_=std::make_unique<content::WebContents>();
+    hover.LoadPreparedPage();
+    auto* original=hover.page_.get();
+    hover.preparing_=false;
+    hover.modifiers=0;hover.Tick();
+    hover.ObserveInput({2,WM_KEYDOWN,65});
+    assert(hover.key_.window && hover.Mouse(page.get(),down));
+    switch(scenario) {
+      case NoCapture:
+        cursor.x+=1;
+        assert(hover.Mouse(page.get(),{Type::kMouseMove,Button::kLeft,1,{1,0}}));
+        base::now+=25;hover.Tick();
+        cursor.x+=1;
+        assert(hover.Mouse(page.get(),{Type::kMouseMove,Button::kLeft,1,{2,0}}));
+        base::now+=25;hover.Tick();
+        break;
+      case Captured: capture=2;break;
+      case RightUp: assert(!hover.Mouse(page.get(),{Type::kMouseUp,Button::kRight}));break;
+      case Escape:
+        hover.ObserveInput({2,WM_KEYDOWN,VK_ESCAPE});
+        hover.modifiers=2;base::now+=500;hover.Tick();
+        assert(!hover.source_ && !hover.dwell_ && !hover.key_.window);
+        break;
+      case Drag:
+        // The queued excursion matters even if the OS cursor has already returned.
+        assert(hover.Mouse(page.get(),{Type::kMouseMove,Button::kLeft,1,{2,1}}));
+        break;
+      case AwayBack:
+        cursor.x+=3;base::now+=25;hover.Tick();
+        cursor.x-=3;base::now+=25;hover.Tick();
+        break;
+      case NewURL: hover.LinkChanged(page.get(),GURL{2});break;
+      case Navigation: hover.document_.frame=nullptr;break;
+      case Modal: hover.callbacks_.admit.visible=false;break;
+      case Locked: hover.callbacks_.resolve.profile.clear();break;
+      case Redirect: hover.redirect_pending_=true;break;
+      case StillDown: capture=2;buttons=0x8000;break;
+      case ForeignCapture: capture=7;break;
+      case Reentry: capture=2;on_release=[&]{hover.LinkChanged(page.get(),GURL{2});};break;
+      case NewCapture: capture=2;on_release=[]{capture=3;};break;
+    }
+    assert(!hover.callbacks_.promote.adopted);
+    assert(hover.Mouse(page.get(),up));
+    assert(!hover.Mouse(page.get(),up));
+    if(scenario==Captured || scenario==NoCapture)
+      assert(hover.callbacks_.promote.adopted.get()==original);
+    else
+      assert(!hover.callbacks_.promote.adopted);
+    assert(releases==(scenario==Captured || scenario==Reentry || scenario==NewCapture));
+    assert(hover.callbacks_.prepare.calls==1);
+    if(scenario==Reentry) assert(hover.target_url_.id==2 && hover.source_);
+  }
+}
+"""
+        )
 
     def test_actual_owned_page_navigation_tail_loads_or_resumes_the_same_page_once(self):
         native = (ROOT / "platforms/windows/chromium/window.cc").read_text()

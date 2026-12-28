@@ -13,6 +13,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from tools import package_update, windows_custos
 
@@ -44,6 +45,19 @@ class WindowsReleaseTests(unittest.TestCase):
             *package_update.WINDOWS_NOTICES,
         ):
             (root / name).write_bytes(b"fixture")
+        for name in ("LICENSE", "NOTICE"):
+            document = f"Aven-{name}.txt"
+            self.assertIn(document, package_update.WINDOWS_NOTICES)
+            shutil.copyfile(package_update.ROOT / name, root / document)
+        shutil.copyfile(
+            package_update.ROOT / "chromium/adblock/THIRD_PARTY_NOTICES.txt", root / "ContentBlockingNotices.txt"
+        )
+        sdk = {name: hashlib.sha256(b"vendor").hexdigest() for name in package_update.WINDOWS_SDK_NOTICES}
+        for name in sdk:
+            (root / name).write_bytes(b"vendor")
+        replacement = patch.object(package_update, "WINDOWS_SDK_NOTICES", sdk)
+        replacement.start()
+        self.addCleanup(replacement.stop)
         (root / "AvenUpdaterNotices.txt").write_text(package_update.windows_updater_notices(), encoding="utf-8")
         settings = package_update.update_settings(
             "1.0.0", "https://example.test/feed", base64.b64encode(bytes(32)).decode("ascii")
@@ -78,6 +92,7 @@ class WindowsReleaseTests(unittest.TestCase):
     def test_nightly_requires_the_bridges_and_excludes_updater_and_browser_data(self):
         for arch in ("amd64", "arm64"):
             root = self.candidate(arch).root
+            package_update.check_windows_runtime(root, arch, list(root.rglob("*")))
             for name in ("aven-updater.exe", "AvenUpdate.json", "AvenUpdaterNotices.txt"):
                 (root / name).unlink()
 
@@ -88,6 +103,18 @@ class WindowsReleaseTests(unittest.TestCase):
                 validate()
             shutil.copyfile(root / "AvenCoreDesktopBridge.dll", root / "AvenDownloadRepositoryBridge.dll")
             validate()
+            for name in ("Aven-LICENSE.txt", "Aven-NOTICE.txt"):
+                document = root / name
+                original = document.read_bytes()
+                for data in (None, b"outdated"):
+                    with self.subTest(arch=arch, name=name, data=data):
+                        if data is None:
+                            document.unlink()
+                        else:
+                            document.write_bytes(data)
+                        with self.assertRaisesRegex(ValueError, name):
+                            validate()
+                    document.write_bytes(original)
             with self.assertRaisesRegex(ValueError, "aven-updater"):
                 package_update.check_windows_runtime(root, arch, list(root.rglob("*")))
             for name in ("AvenUpdate.JSON", "AVEN-UPDATER.exe", "register_browser.ps1", "History", "WidevineCdm.dll"):
@@ -107,6 +134,25 @@ class WindowsReleaseTests(unittest.TestCase):
                 with tarfile.open(args.output) as archive:
                     self.assertIn("Custos/licenses/THIRD_PARTY.md", archive.getnames())
                     self.assertIn("ContentBlockingNotices.txt", archive.getnames())
+
+    def test_packaged_update_preserves_launcher_and_selectable_icon_artwork(self):
+        assets = package_update.ROOT / "platforms/windows/Assets"
+        names = ["Aven.ico"] + [
+            f"AvenIcons/{variant}.{extension}"
+            for variant in ("ivory", "cobalt", "midnight", "ember")
+            for extension in ("ico", "png")
+        ]
+        for arch in ("arm64", "amd64"):
+            with self.subTest(arch=arch), redirect_stdout(StringIO()):
+                args = self.candidate(arch)
+                (args.root / "AvenIcons").mkdir()
+                for name in names:
+                    shutil.copyfile(assets / name, args.root / name)
+                package_update.pack(args)
+                with tarfile.open(args.output) as archive:
+                    for name in names:
+                        with archive.extractfile(name) as bundled:
+                            self.assertEqual(bundled.read(), (assets / name).read_bytes(), name)
 
     def test_rejects_mixed_or_malformed_images_before_replacing_an_archive(self):
         args = self.candidate()
@@ -142,6 +188,10 @@ class WindowsReleaseTests(unittest.TestCase):
             "AvenIcons.ttf",
             "FoundationXML.dll",
             "ContentBlockingNotices.txt",
+            "Aven-LICENSE.txt",
+            "Aven-NOTICE.txt",
+            "WindowsAppSDK-LICENSE.txt",
+            "WindowsAppSDK-NOTICE.txt",
         ):
             with self.subTest(name=name):
                 path = args.root / name
@@ -154,6 +204,19 @@ class WindowsReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "LICENSE-MIT"):
             package_update.pack(args)
         self.assertFalse(args.output.exists())
+
+    def test_rejects_stale_terms_and_orphaned_dokan(self):
+        args = self.candidate()
+        for name in ("WindowsAppSDK-NOTICE.txt", "Aven-LICENSE.txt", "ContentBlockingNotices.txt"):
+            document = args.root / name
+            saved = document.read_bytes()
+            document.write_text("outdated")
+            with self.assertRaisesRegex(ValueError, name):
+                package_update.pack(args)
+            document.write_bytes(saved)
+        (args.root / "dokan2.dll").write_bytes(b"fixture")
+        with self.assertRaisesRegex(ValueError, "vault location"):
+            package_update.pack(args)
 
     def test_rejects_nested_widevine_files_and_directories(self):
         args = self.candidate()
@@ -217,6 +280,8 @@ class WindowsUpdaterNoticeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "Aven"
             root.mkdir()
+            for name in ("LICENSE", "NOTICE"):
+                shutil.copyfile(package_update.ROOT / name, root / f"Aven-{name}.txt")
             for path in package_update.paths(root, "windows"):
                 path.write_bytes(b"fixture")
             args = SimpleNamespace(

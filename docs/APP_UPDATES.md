@@ -4,7 +4,7 @@ The Go updater supports portable installations on macOS, Windows, and Linux on a
 
 On macOS, Aven checks at startup and every four hours while automatic updates are enabled. The General settings toggle is browser-wide and defaults on. Aven stages updates in the background and shows a sidebar badge once verification and staging finish. Restart to Update checks for unsaved work before quitting. Aven opens a temporary What’s New tab on the first launch of the installed version. Chromium source synchronization and verification continue through the separate [Chromium workflow](CHROMIUM_UPDATES.md).
 
-On Windows, **Settings → General → Updates** shows the saved automatic download preference and the current status. With automatic downloads on, Aven checks at startup, when enabled and every four hours. **Check for Updates** also works when automatic downloads are off. A verified, staged update replaces that action with **Restart to Update**. Only the eligible main window can initiate restart. Aven requests normal quit approval before authorizing installation. A development build shows why updates are unavailable and makes no requests. See [Windows behavior and test limits](UI_BEHAVIOR.md#windows-app-updates--15-december-2026).
+On Windows, **Settings → General → Updates** shows the saved automatic download preference and the current status. With automatic downloads on, Aven checks at startup, when enabled and every four hours. **Check for Updates** also works when automatic downloads are off. A verified, staged update replaces that action with **Restart to Update**. The eligible main window also shows [Aven Update Ready](UI_BEHAVIOR.md#windows-update-ready-badge--28-december-2026) in the sidebar. Both surfaces use the same preference and only the main window can initiate restart. Aven requests normal quit approval before authorizing installation. A development build shows why updates are unavailable and makes no requests. See [Windows behavior and test limits](UI_BEHAVIOR.md#windows-app-updates--15-december-2026).
 
 ## Windows replacement and recovery
 
@@ -64,6 +64,12 @@ On 19 December 2026, macOS ARM64 testing of Aven main `d6d06f48` and launch draf
 Implementation references include [installer transport](../updater/installer.go), [platform checks](../updater/platform.go), [approval tests](../updater/installer_test.go), [packaging](../tools/package_update.py) and [bundle tests](../tools/tests/test_macos_update_package.py). Platform references include Apple’s [file quarantine setting](https://developer.apple.com/documentation/bundleresources/information-property-list/lsfilequarantineenabled), [updating Mac software](https://developer.apple.com/documentation/security/updating-mac-software) and the macOS `open` command.
 
 ## Build a release artifact
+
+Keep `Aven-LICENSE.txt` and `Aven-NOTICE.txt` from the matching source revision
+at the installation root for Windows and Linux and under
+`Contents/Resources/Libraries` for macOS. The updater packager checks both
+against the root LICENSE and NOTICE before writing the archive. For Windows,
+also follow [runtime and provider qualification](../platforms/windows/README.md#release-qualification).
 
 Use a self-contained, user-writable installation directory. Keep profiles, Keychain-backed data, and workspace state in their usual application-data locations outside the installation. For package-manager or administrator-managed installs, updates should go through that distribution channel. The helper runs with the user’s existing permissions.
 

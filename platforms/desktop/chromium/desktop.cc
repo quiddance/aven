@@ -7,6 +7,7 @@
 #endif
 #include "aven_desktop/workspace_create.h"
 
+#include "aven_desktop/command_history.h"
 #include "aven_desktop/download_index.h"
 
 #include <algorithm>
@@ -67,6 +68,7 @@
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/simple_message_box.h"
 #include "components/history/content/browser/history_context_helper.h"
+#include "components/history/core/browser/history_db_task.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/input/native_web_keyboard_event.h"
@@ -348,6 +350,24 @@ struct RendererCreatedSource : base::SupportsUserData::Data {
 constexpr int kPinnedPrivateContextKey = 0;
 constexpr char kProfileSearchSettingsURL[] = "chrome://settings/searchEngines";
 
+void ReadCommandCompletion(decltype(&aven_core_command_completion) read,
+                           decltype(&aven_core_dispose_string) dispose,
+                           AvenCoreCommandBarHandle command,
+                           std::vector<CommandRow>& rows) {
+  if (!read || !command)
+    return;
+  const auto row = std::ranges::find(rows, true, &CommandRow::selected);
+  if (row == rows.end() || !row->enabled)
+    return;
+  int32_t preview = 0;
+  const std::unique_ptr<char, decltype(dispose)> text(read(command, &preview),
+                                                      dispose);
+  if (text && base::IsStringUTF8(text.get())) {
+    row->completion = base::UTF8ToWide(text.get());
+    row->preview = preview == 1;
+  }
+}
+
 std::optional<CommandDecoration> ReadCommandDecoration(
     decltype(&aven_core_command_visit_decoration1) visit,
     AvenCoreCommandBarHandle command,
@@ -415,6 +435,7 @@ struct PrivateSwiftWorkspace {
   raw_ptr<Profile> native_context = nullptr;
   std::string command_profile;
   decltype(&aven_core_private_window_recent_tabs_open) recent_open = nullptr;
+  decltype(&aven_core_command_completion) completion = nullptr;
   decltype(&aven_core_command_move_selection) move_selection = nullptr;
   decltype(&aven_core_command_clear_provider) clear_provider = nullptr;
   decltype(&aven_core_command_provider_name) provider_name = nullptr;
@@ -768,7 +789,6 @@ struct PrivateSwiftWorkspace {
 #endif
 constexpr char kProfileReplacementSwitch[] =
     "aven-desktop-website-profile-replacement";
-constexpr size_t kHistoryLimit = 20;
 constexpr size_t kHistoryURLLimit = 16384;
 constexpr size_t kHistoryTitleLimit = 2048;
 
@@ -2214,6 +2234,8 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_workspace_external_page");
     begin_external_glance_ = Symbol<&aven_core_workspace_begin_external_glance>(
         library, "aven_core_workspace_begin_external_glance");
+    installed_release_ = Symbol<&aven_core_browser_update_installed>(
+        library, "aven_core_browser_update_installed");
     parse_browser_update_ = Symbol<&aven_core_browser_update_parse_event>(
         library, "aven_core_browser_update_parse_event");
 #if BUILDFLAG(IS_WIN)
@@ -2232,6 +2254,20 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_site_styles_close");
     site_styles_core_.visit = Symbol<&aven_core_site_styles_visit>(
         library, "aven_core_site_styles_visit");
+    site_styles_core_.tint_get =
+        Symbol<&aven_core_site_tint_get>(library, "aven_core_site_tint_get");
+    site_styles_core_.tint_set =
+        Symbol<&aven_core_site_tint_set>(library, "aven_core_site_tint_set");
+    site_styles_core_.script_attach = Symbol<&aven_core_site_script_attach>(
+        library, "aven_core_site_script_attach");
+    site_styles_core_.script_bind = Symbol<&aven_core_site_script_bind>(
+        library, "aven_core_site_script_bind");
+    site_styles_core_.script_read = Symbol<&aven_core_site_script_read>(
+        library, "aven_core_site_script_read");
+    site_styles_core_.script_change = Symbol<&aven_core_site_script_change>(
+        library, "aven_core_site_script_change");
+    site_styles_core_.script_approved = Symbol<&aven_core_site_script_approved>(
+        library, "aven_core_site_script_approved");
     site_styles_core_.resolve = Symbol<&aven_core_site_styles_resolve>(
         library, "aven_core_site_styles_resolve");
     site_styles_core_.appearance = Symbol<&aven_core_site_appearance>(
@@ -2670,6 +2706,10 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_command_windows_catalog");
     command_local_ = Symbol<&aven_core_command_is_local>(
         library, "aven_core_command_is_local");
+    visit_frequent_ = Symbol<&aven_core_command_visit_frequent>(
+        library, "aven_core_command_visit_frequent");
+    command_completion_ = Symbol<&aven_core_command_completion>(
+        library, "aven_core_command_completion");
     command_decoration_ = Symbol<&aven_core_command_visit_decoration1>(
         library, "aven_core_command_visit_decoration1");
 #endif
@@ -2677,6 +2717,8 @@ class Desktop::SwiftWorkspace {
         Symbol<&aven_core_command_submit>(library, "aven_core_command_submit");
     begin_history_ = Symbol<&aven_core_command_begin_history>(
         library, "aven_core_command_begin_history");
+    finish_counted_history_ = Symbol<&aven_core_command_finish_counted_history>(
+        library, "aven_core_command_finish_counted_history");
     finish_history_ = Symbol<&aven_core_command_finish_history>(
         library, "aven_core_command_finish_history");
     history_unavailable_ = Symbol<&aven_core_command_history_unavailable>(
@@ -3201,6 +3243,7 @@ class Desktop::SwiftWorkspace {
         nullptr,
         std::move(selected.second),
         SupportsRecentTabs() ? open_private_recent_ : nullptr,
+        command_completion_,
         move_selection_,
         clear_provider_,
         provider_name_,
@@ -5146,6 +5189,21 @@ class Desktop::SwiftWorkspace {
     result.workspace = workspace_;
     return result;
   }
+  std::vector<Desktop::ReleaseBlock> InstalledRelease(
+      const std::string& receipt,
+      const std::string& version) const {
+    std::vector<Desktop::ReleaseBlock> result;
+    if (installed_release_ && !receipt.empty() && !version.empty()) {
+      installed_release_(
+          reinterpret_cast<const uint8_t*>(receipt.data()), receipt.size(),
+          version.c_str(), &result,
+          [](void* sink, int32_t kind, const char* text, const char* url) {
+            static_cast<std::vector<Desktop::ReleaseBlock>*>(sink)->push_back(
+                {kind, text, url ? url : ""});
+          });
+    }
+    return result;
+  }
   bool SupportsBrowserUpdateEvents() const { return parse_browser_update_; }
   std::optional<Desktop::BrowserUpdateEvent> ParseBrowserUpdateEvent(
       const std::string& bytes,
@@ -6049,6 +6107,7 @@ class Desktop::SwiftWorkspace {
   WebsiteProfilesCore website_profiles_core_;
   LinksSettingsCore links_settings_core_;
 #endif
+  decltype(&aven_core_browser_update_installed) installed_release_ = nullptr;
   decltype(&aven_core_browser_update_parse_event) parse_browser_update_ =
       nullptr;
   decltype(&aven_core_workspace_application_quit_stamp)
@@ -6164,6 +6223,8 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_command_set_query) set_query_ = nullptr;
   decltype(&aven_core_command_visit) visit_ = nullptr;
 #if BUILDFLAG(IS_WIN)
+  decltype(&aven_core_command_visit_frequent) visit_frequent_ = nullptr;
+  decltype(&aven_core_command_completion) command_completion_ = nullptr;
   decltype(&aven_core_command_visit_decoration1) command_decoration_ = nullptr;
   decltype(&aven_core_command_settings_allowed) command_settings_allowed_ =
       nullptr;
@@ -6173,6 +6234,8 @@ class Desktop::SwiftWorkspace {
 #endif
   decltype(&aven_core_command_submit) submit_ = nullptr;
   decltype(&aven_core_command_begin_history) begin_history_ = nullptr;
+  decltype(&aven_core_command_finish_counted_history) finish_counted_history_ =
+      nullptr;
   decltype(&aven_core_command_finish_history) finish_history_ = nullptr;
   decltype(&aven_core_command_history_unavailable) history_unavailable_ =
       nullptr;
@@ -6892,18 +6955,22 @@ bool Desktop::SwiftWorkspace::ProjectNativeSearch(
     bool field_only;
     std::vector<std::string> texts;
   } projection{new_epoch, {}};
-  // Own every term before resolving destinations or mutating Core.
-  visit_(command, &projection,
-         [](void* context, int32_t kind, const char* id, const char* title,
-            const char*, const char*, int32_t, int32_t) {
-           auto& rows = *static_cast<Projection*>(context);
-           if ((kind == AVEN_COMMAND_NAVIGATION &&
-                std::string_view(id) == AVEN_COMMAND_NATIVE_SEARCH_ID) ||
-               (!rows.field_only && kind == AVEN_COMMAND_SUGGESTION)) {
-             if (std::ranges::find(rows.texts, title) == rows.texts.end())
-               rows.texts.emplace_back(title);
-           }
-         });
+  // An empty field has no native search terms. Visiting the ordinary list
+  // here would replace the displayed frequent sites before submission.
+  if (!query.empty()) {
+    // Own every term before resolving destinations or mutating Core.
+    visit_(command, &projection,
+           [](void* context, int32_t kind, const char* id, const char* title,
+              const char*, const char*, int32_t, int32_t) {
+             auto& rows = *static_cast<Projection*>(context);
+             if ((kind == AVEN_COMMAND_NAVIGATION &&
+                  std::string_view(id) == AVEN_COMMAND_NATIVE_SEARCH_ID) ||
+                 (!rows.field_only && kind == AVEN_COMMAND_SUGGESTION)) {
+               if (std::ranges::find(rows.texts, title) == rows.texts.end())
+                 rows.texts.emplace_back(title);
+             }
+           });
+  }
   const auto urls = state.Resolve(snapshot.revision, projection.texts);
   if (!urls) {
     if (state.Read().revision != snapshot.revision)
@@ -8354,7 +8421,7 @@ class Desktop::CommandSession {
     navigation->selected = true;
   }
 
-  std::vector<CommandRow> Rows() {
+  std::vector<CommandRow> Rows(bool frequent) {
     if (split_loading_)
       return {{u"Opening browser profile…",
                {},
@@ -8363,6 +8430,8 @@ class Desktop::CommandSession {
                false,
                CommandRowType::kNavigation}};
 #if BUILDFLAG(IS_WIN)
+    if (resume_history_)
+      RequestHistory();
     if (!LocalCommands()) {
       if (!PrepareNative())
         return {};
@@ -8373,7 +8442,12 @@ class Desktop::CommandSession {
       raw_ref<const Desktop> desktop;
       std::vector<CommandRow> rows;
     } projection{raw_ref<const Desktop>(*desktop_), {}};
-    workspace_->visit_(
+    auto visit = workspace_->visit_;
+#if BUILDFLAG(IS_WIN)
+    if (frequent && workspace_->visit_frequent_)
+      visit = workspace_->visit_frequent_;
+#endif
+    visit(
         command_.get(), &projection,
         [](void* context, int32_t kind, const char* id, const char* title,
            const char* detail, const char* action, int32_t selected,
@@ -8396,6 +8470,9 @@ class Desktop::CommandSession {
             case AVEN_COMMAND_NAVIGATION:
               break;
 #if BUILDFLAG(IS_WIN)
+            case AVEN_COMMAND_FREQUENT:
+              type = CommandRowType::kFrequent;
+              break;
             case AVEN_COMMAND_ACTION:
               type = CommandRowType::kAction;
               break;
@@ -8426,6 +8503,8 @@ class Desktop::CommandSession {
         });
     SelectAvailableDefault(projection.rows);
 #if BUILDFLAG(IS_WIN)
+    ReadCommandCompletion(workspace_->command_completion_, workspace_->dispose_,
+                          command_.get(), projection.rows);
     size_t copied = 0;
     for (size_t i = 0; i < projection.rows.size(); ++i) {
       auto data = ReadCommandDecoration(workspace_->command_decoration_,
@@ -8442,6 +8521,26 @@ class Desktop::CommandSession {
   }
 
 #if BUILDFLAG(IS_WIN)
+  // Unlike an ordinary edit to empty text, erasing the last character on
+  // the empty page retires pending work without requesting browsing history.
+  void ResetEmptySearch(bool pause, bool clear_provider) {
+    // On cancellation resume only interrupted requests. Starting fresh lookups
+    // would discard completed history or suggestions under the selection.
+    resume_history_ =
+        pause && (debounce_.IsRunning() || tasks_.HasTrackedTasks());
+    debounce_.Stop();
+    tasks_.TryCancelAll();
+    if (!pause || suggestion_loader_)
+      suggestions_attempted_ = false;
+    CancelSuggestions();
+    if (pause)
+      return;
+    query_.clear();
+    workspace_->set_query_(command_.get(), "");
+    if (clear_provider)
+      workspace_->clear_provider_(command_.get());
+  }
+
   void ConfigureCatalog(int32_t capabilities) {
     if (!adding_split_ && workspace_->command_catalog_ &&
         workspace_->command_local_)
@@ -8650,6 +8749,7 @@ class Desktop::CommandSession {
   void RequestHistory() {
     tasks_.TryCancelAll();
 #if BUILDFLAG(IS_WIN)
+    resume_history_ = false;
     if (LocalCommands()) {
       debounce_.Stop();
       return;
@@ -8657,6 +8757,42 @@ class Desktop::CommandSession {
 #endif
     debounce_.Start(FROM_HERE, base::Milliseconds(100), this,
                     &CommandSession::QueryHistory);
+  }
+
+  class HistoryTask final : public history::HistoryDBTask {
+   public:
+    using Completion =
+        base::OnceCallback<void(const std::vector<history::URLResult>&, bool)>;
+
+    HistoryTask(std::u16string query, bool counted, Completion callback)
+        : query_(std::move(query)),
+          counted_(counted),
+          callback_(std::move(callback)) {}
+
+    bool RunOnDBThread(history::HistoryBackend* backend,
+                       history::HistoryDatabase* db) override {
+      failed_ = !QueryCommandHistory(backend, db, query_, counted_, rows_);
+      return true;
+    }
+
+    void DoneRunOnMainThread() override {
+      std::move(callback_).Run(rows_, failed_);
+    }
+
+   private:
+    const std::u16string query_;
+    const bool counted_;
+    std::vector<history::URLResult> rows_;
+    bool failed_ = false;
+    Completion callback_;
+  };
+
+  // Recheck identity as well as access. A profile can be locked or recreated
+  // under the same ID while its database task is running.
+  bool CanReadHistory(const std::string& id, Profile* profile) const {
+    return profile && desktop_->LoadedProfile(id) == profile &&
+           !profile->IsOffTheRecord() &&
+           desktop_->IsWorkspaceProfileAccessible(id);
   }
 
   void QueryHistory() {
@@ -8672,57 +8808,65 @@ class Desktop::CommandSession {
     if (!token || !requested_profile || !search) {
       return;
     }
+    const auto weak = weak_.GetWeakPtr();
     update_.Run();
+    if (!weak)
+      return;
     auto* profile = desktop_->LoadedProfile(requested_profile.get());
-    auto* service = profile ? HistoryServiceFactory::GetForProfile(
-                                  profile, ServiceAccessType::EXPLICIT_ACCESS)
-                            : nullptr;
+    auto* service = CanReadHistory(requested_profile.get(), profile)
+                        ? HistoryServiceFactory::GetForProfile(
+                              profile, ServiceAccessType::EXPLICIT_ACCESS)
+                        : nullptr;
     if (!service) {
-      if (workspace_->finish_history_(command_.get(), token.get(),
-                                      requested_profile.get(), nullptr, nullptr,
-                                      nullptr, -1)) {
-        update_.Run();
-      }
+      OnHistory(token.get(), requested_profile.get(), {}, {}, true);
       return;
     }
-    history::QueryOptions options;
-    options.max_count = kHistoryLimit;
-    options.matching_algorithm =
-        query_parser::MatchingAlgorithm::ALWAYS_PREFIX_SEARCH;
-    options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
-    service->QueryHistory(
-        base::UTF8ToUTF16(search.get()), options,
-        base::BindOnce(&CommandSession::OnHistory, weak_.GetWeakPtr(),
-                       std::string(token.get()),
-                       std::string(requested_profile.get())),
+    service->ScheduleDBTask(
+        FROM_HERE,
+        std::make_unique<HistoryTask>(
+            base::UTF8ToUTF16(search.get()),
+            workspace_->finish_counted_history_ != nullptr,
+            base::BindOnce(
+                &CommandSession::OnHistory, weak, std::string(token.get()),
+                std::string(requested_profile.get()), profile->GetWeakPtr())),
         &tasks_);
   }
 
   void OnHistory(const std::string& token,
                  const std::string& profile_id,
-                 history::QueryResults results) {
-    std::array<const char*, kHistoryLimit> urls;
-    std::array<std::string, kHistoryLimit> labels;
-    std::array<const char*, kHistoryLimit> titles;
-    std::array<double, kHistoryLimit> visited;
-    size_t count = 0;
+                 base::WeakPtr<Profile> profile,
+                 const std::vector<history::URLResult>& results,
+                 bool failed) {
+    if (!failed && !CanReadHistory(profile_id, profile.get()))
+      return;
+    std::vector<const char*> urls, titles;
+    std::vector<std::string> labels;
+    std::vector<double> visited;
+    std::vector<int32_t> counts;
+    labels.reserve(results.size());
     for (const auto& row : results) {
       if (!IsPageURL(row.url()) || row.url().spec().size() > kHistoryURLLimit)
         continue;
-      urls[count] = row.url().spec().c_str();
-      labels[count] =
-          base::UTF16ToUTF8(row.title().substr(0, kHistoryTitleLimit));
-      titles[count] =
-          labels[count].contains('\0') ? nullptr : labels[count].c_str();
-      visited[count++] = row.visit_time().InSecondsFSinceUnixEpoch();
-      if (count == kHistoryLimit)
-        break;
+      urls.push_back(row.url().spec().c_str());
+      const auto& label = labels.emplace_back(
+          base::UTF16ToUTF8(row.title().substr(0, kHistoryTitleLimit)));
+      titles.push_back(label.contains('\0') ? nullptr : label.c_str());
+      visited.push_back(row.visit_time().InSecondsFSinceUnixEpoch());
+      counts.push_back(row.visit_count());
     }
-    if (workspace_->finish_history_(
-            command_.get(), token.c_str(), profile_id.c_str(), urls.data(),
-            titles.data(), visited.data(), static_cast<int32_t>(count))) {
+    const int32_t count =
+        failed ? -1 : base::checked_cast<int32_t>(urls.size());
+    const bool accepted =
+        workspace_->finish_counted_history_
+            ? workspace_->finish_counted_history_(
+                  command_.get(), token.c_str(), profile_id.c_str(),
+                  urls.data(), titles.data(), visited.data(), counts.data(),
+                  count)
+            : workspace_->finish_history_(command_.get(), token.c_str(),
+                                          profile_id.c_str(), urls.data(),
+                                          titles.data(), visited.data(), count);
+    if (accepted)
       update_.Run();
-    }
   }
 
   const raw_ref<SwiftWorkspace> workspace_;
@@ -8741,6 +8885,7 @@ class Desktop::CommandSession {
   std::optional<uint64_t> native_epoch_;
   base::CallbackListSubscription native_subscription_;
   bool native_subscribed_ = false;
+  bool resume_history_ = false;
   bool suggestions_attempted_ = false;
   base::OneShotTimer suggestion_debounce_;
   std::unique_ptr<network::SimpleURLLoader> suggestion_loader_;
@@ -8954,6 +9099,7 @@ class Desktop::TabState final
     CloseLease lease;
     base::RepeatingCallback<bool()> may_finish;
     base::OnceCallback<void(bool, std::u16string)> done;
+    bool manager;
   };
   std::optional<WorkspaceClose> workspace_close;
 #endif
@@ -9388,7 +9534,8 @@ void Desktop::CloseWorkspaceTab(
           {std::move(token), frame->GetWeakDocumentPtr(),
            page->GetLastCommittedURL()},
           std::move(may_finish),
-          std::move(done)};
+          std::move(done),
+          manager};
       // The actual display owner owns the prompt; no selection or rehosting.
       state->preserve_pin_close_focus = true;
       owner->space_switch_canceled_ = true;
@@ -9412,7 +9559,8 @@ void Desktop::CloseWorkspaceTab(
   const auto operation = base::Uuid::GenerateRandomV4().AsLowercaseString();
   auto [token, error] =
       swift_workspace_->BeginTabClose(regular_window_.get(), id, operation);
-  const bool approved = may_finish.Run();
+  const bool approved =
+      (!manager || CanTraversePageFocus()) && may_finish.Run();
   if (!token.empty())
     error = swift_workspace_->FinishTabClose(regular_window_.get(), id,
                                              operation, token, approved);
@@ -9436,8 +9584,15 @@ bool Desktop::FinishWorkspaceTabClose(content::WebContents* page,
                          : WorkspaceSpace{};
   const auto row =
       std::ranges::find(space.tabs, state->id, &WorkspaceSpace::Tab::id);
+  // A manager close reserves this exact page before asking for consent.
+  // Keep every other focus gate, including a separate requester's idle state.
+  const bool manager_ready =
+      !pending.manager ||
+      (requester && PageFocusStateAvailable() && tab_closes_.size() == 1 &&
+       IsPendingTabCloseCheck(page) &&
+       (requester.get() == this || requester->CanTraversePageFocus()));
   const bool valid =
-      requester && pending.may_finish.Run() &&
+      requester && manager_ready && pending.may_finish.Run() &&
       requester->swift_workspace_ == swift_workspace_ && !closing_ &&
       !unloading_ && !switching_space_ && !profile_replacement_ &&
       !retiring_profile_page_ && page->GetDelegate() == this &&
@@ -9633,7 +9788,8 @@ bool Desktop::CloseManagerTab(const SpacesManagerSnapshot& expected,
     base::OnceCallback<void(bool, std::u16string)> done) {
   const auto current = ReadSpacesManager();
   if (!current || current->revision != expected.revision ||
-      current->rows_revision != expected.rows_revision || !may_finish || !may_finish.Run())
+      current->rows_revision != expected.rows_revision ||
+      !CanTraversePageFocus() || !may_finish || !may_finish.Run())
     return false;
   const auto column = std::ranges::find(current->columns, space,
                                         &SpacesManagerSnapshot::Column::id);
@@ -11791,6 +11947,9 @@ Desktop::OpenPinnedPrivateSession() {
                     });
                 if (!result.valid)
                   return std::vector<CommandRow>();
+                ReadCommandCompletion(state->workspace->completion,
+                                      state->workspace->dispose,
+                                      state->handle.get(), result.rows);
                 for (size_t index = 0; index < result.rows.size(); ++index) {
                   auto image = ReadCommandDecoration(
                       state->workspace->decoration, state->handle.get(), index);
@@ -12960,8 +13119,8 @@ bool Desktop::CommandHistoryUnavailable() const {
   return command_->HistoryUnavailable();
 }
 
-std::vector<CommandRow> Desktop::CommandRows() const {
-  return command_->Rows();
+std::vector<CommandRow> Desktop::CommandRows(bool frequent) const {
+  return command_->Rows(frequent);
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -12981,6 +13140,11 @@ std::pair<int32_t, std::string> Desktop::SubmitCatalogCommand(
   if (!command_ || regular_restore_busy_ || closing_)
     return {AVEN_COMMAND_NONE, {}};
   return command_->Submit(row, false);
+}
+
+void Desktop::ResetEmptySearch(bool pause, bool clear_provider) {
+  if (command_)
+    command_->ResetEmptySearch(pause, clear_provider);
 }
 
 bool Desktop::SupportsCommandDecorations() const {
@@ -17568,6 +17732,13 @@ bool Desktop::SetAutomaticAppUpdates(bool value) {
   return true;
 }
 
+std::vector<Desktop::ReleaseBlock> Desktop::InstalledRelease(
+    const std::string& receipt,
+    const std::string& version) const {
+  return swift_workspace_ ? swift_workspace_->InstalledRelease(receipt, version)
+                          : std::vector<ReleaseBlock>{};
+}
+
 bool Desktop::SupportsBrowserUpdateEvents() const {
   return swift_workspace_ && swift_workspace_->SupportsBrowserUpdateEvents();
 }
@@ -20015,14 +20186,16 @@ bool Desktop::SelectRegularTab(const std::string& id) {
     return true;
   }
 #endif
+  const auto owner = weak_.GetWeakPtr();
   RestoreSpace(swift_workspace_->Space({}, regular_window_.get()), false);
-  if (!active_ || TabState::Get(active_)->id != id)
+  if (!owner || !active_ || TabState::Get(active_)->id != id)
     return false;
 #if BUILDFLAG(IS_WIN)
   ArmPendingWebNavigationRetry(active_->GetWeakPtr(), false);
 #endif
   FocusActive(true);
-  NotifyOtherWindowOfWorkspaceChange();
+  if (owner)
+    NotifyOtherWindowOfWorkspaceChange();
   return true;
 }
 
@@ -22208,25 +22381,64 @@ void Desktop::SelectFocusedPane(content::WebContents* page) {
 }
 
 void Desktop::FocusActive(bool focus_page) {
+  const auto owner = weak_.GetWeakPtr();
   ReconcileRegularPageHosts();
-  Update();
-  if (active_) {
-    LoadVisiblePage(active_);
-    if (const auto split = GetActiveSplit()) {
-      for (auto page : split->pages) {
-        if (page != active_)
-          LoadVisiblePage(page);
-      }
-    }
-    if (focus_page) {
-      if (quick_view_ && CanFocusQuickView(quick_view_->page()))
-        FocusQuickView(*quick_view_->page());
-      else
-        active_->Focus();
-    }
-  } else if (focus_page) {
-    FocusEmptyPage();
+  if (!owner)
+    return;
+  const bool empty = !active_;
+  const auto selected = active_ ? active_->GetWeakPtr() : nullptr;
+  // A workspace shortcut can restore a different pane without SelectPage.
+  if (find_ && (empty || find_->web_contents() != selected.get())) {
+    DismissFind(false);
+    if (!owner || closing_ || (!empty && !selected) ||
+        active_ != selected.get())
+      return;
   }
+  Update();
+  if (!owner || closing_)
+    return;
+  if (empty) {
+    if (!active_ && focus_page)
+      FocusEmptyPage();
+    return;
+  }
+  const auto current = [&] {
+    return owner && selected && !closing_ && active_ == selected.get() &&
+           InActiveSpace(selected.get());
+  };
+  if (!current())
+    return;
+  // NativeViewHost::Attach invalidates layout. A reused WebView can still
+  // have a hidden native child when Update returns, even on a warm switch.
+  if (selected->GetVisibility() == content::Visibility::HIDDEN) {
+    if (!IsWorkspacePageAccessible(selected.get()))
+      return;
+    LayoutSelectedPage(selected.get());
+    if (!current() || !IsWorkspacePageAccessible(selected.get()))
+      return;
+  }
+  LoadVisiblePage(selected.get());
+  if (!current())
+    return;
+  bool in_split = false;
+  if (const auto split = GetActiveSplit()) {
+    in_split = true;
+    for (auto page : split->pages) {
+      if (page != selected.get())
+        LoadVisiblePage(page);
+      if (!current())
+        return;
+    }
+  }
+  if (!focus_page)
+    return;
+  if (quick_view_ && CanFocusQuickView(quick_view_->page()))
+    FocusQuickView(*quick_view_->page());
+  else if (current() && CanFocusAfterSpaceSwitch() &&
+           (in_split ||
+            selected->GetVisibility() != content::Visibility::HIDDEN) &&
+           IsWorkspacePageAccessible(selected.get()))
+    selected->Focus();
 }
 
 void Desktop::CloseTab(size_t index) {
@@ -22489,6 +22701,10 @@ const Desktop::TabState* Desktop::LiveTabState(content::WebContents* page,
        !(include_pending && state->pending_web_navigation)))
     return nullptr;
   return state;
+}
+
+bool Desktop::IsLiveSidebarPage(content::WebContents* page) const {
+  return page && (!swift_workspace_ || LiveTabState(page, false));
 }
 
 bool Desktop::HasLiveTabInAnyWindow(std::string_view id,

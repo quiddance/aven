@@ -4,7 +4,7 @@
 // Included in WindowsWindow: this keeps native page ownership at the existing
 // host, rather than adding a second browser or persistence model.
 struct NativeMediaDownloadBatch {
-  bool queried = false;
+  bool queried = false, unavailable = false, limited = false;
   size_t count = 0, pending = 0;
   std::vector<windows::MediaRecord> files;
 };
@@ -24,7 +24,7 @@ struct NativeMediaPageClose {
 };
 struct NativeMediaState {
   std::vector<windows::MediaRecord> files, downloads;
-  std::wstring query, notice;
+  std::wstring query, notice, folder_notice, download_notice;
   std::shared_ptr<std::atomic_bool> canceled;
   std::shared_ptr<NativeMediaDownloadBatch> download_batch;
   std::optional<NativeMediaFocusReturn> focus_return;
@@ -32,7 +32,7 @@ struct NativeMediaState {
   uint64_t generation = 0, preview = 0, preview_request = 0, published = 0,
            privacy_preview = 0;
   double refreshed = 0;
-  bool bound = false, loading = false;
+  bool bound = false, loading = false, refresh_on_resume = false;
   double preview_motion = 0, preview_from = 0, preview_to = 0;
   base::TimeTicks preview_started;
   base::RepeatingTimer preview_clock;
@@ -758,6 +758,10 @@ void RetireNativeMedia(bool is_private) {
     *state.canceled = true;
   ++state.generation;
   state.loading = false;
+  state.refresh_on_resume = false;
+  state.notice.clear();
+  state.folder_notice.clear();
+  state.download_notice.clear();
   state.files.clear();
   state.downloads.clear();
   state.download_batch.reset();
@@ -819,17 +823,40 @@ void PublishNativeMedia(bool is_private) {
                     item.kind.c_str(), item.created, item.expires,
                     item.clipboard, !item.path.empty()});
   }
-  const auto notice = state.notice;
+  auto notice = state.notice;
+  for (const auto* source : {&state.folder_notice, &state.download_notice}) {
+    if (!source->empty()) {
+      if (!notice.empty())
+        notice += L" ";
+      notice += *source;
+    }
+  }
   state.published = native_clipboard_->revision;
-  media_panel_api_->update(
-      NativeMediaOwner(is_private), NativeMediaContext(is_private), rows.data(),
-      rows.size(), state.loading, !is_private && native_clipboard_->paused,
-      has_clips, is_private, notice.c_str());
+  media_panel_api_->update(NativeMediaOwner(is_private),
+                           NativeMediaContext(is_private), rows.data(),
+                           rows.size(), state.loading || state.download_batch,
+                           !is_private && native_clipboard_->paused, has_clips,
+                           is_private, notice.c_str());
 }
+// Check the generation or batch identity before calling. A minimized or
+// disabled owner can still have an open panel, but cannot publish or resolve
+// more files. Discard this pass and retry once the owner is current again.
+bool CanFinishNativeMediaRefresh(bool is_private) {
+  if (NativeMediaCurrent(is_private))
+    return true;
+  auto& state = NativeMedia(is_private);
+  if (state.canceled)
+    *state.canceled = true;
+  state.loading = false;
+  state.download_batch.reset();
+  state.refresh_on_resume = true;
+  return false;
+}
+
 void CompleteNativeMediaDownloads(
     const std::shared_ptr<NativeMediaDownloadBatch>& batch) {
   if (native_media_.download_batch != batch || !batch->queried ||
-      batch->pending || !NativeMediaCurrent(false))
+      batch->pending || !CanFinishNativeMediaRefresh(false))
     return;
   for (auto& item : batch->files) {
     const auto old =
@@ -844,31 +871,55 @@ void CompleteNativeMediaDownloads(
     return a.created > b.created;
   });
   native_media_.downloads = std::move(batch->files);
+  auto& notice = native_media_.download_notice;
+  notice.clear();
+  if (batch->unavailable)
+    notice = native_media_.downloads.empty()
+                 ? L"Couldn’t read Aven Downloads."
+                 : L"Couldn’t read some items in Aven Downloads.";
+  if (batch->limited) {
+    if (!notice.empty())
+      notice += L" ";
+    notice += L"Checked only the first 500 Aven downloads.";
+  }
   native_media_.download_batch.reset();
   PublishNativeMedia(false);
 }
 void ReadNativeMediaDownloads(
     std::shared_ptr<NativeMediaDownloadBatch> batch,
     std::optional<DesktopDownloadIndex::Cursor> before = std::nullopt) {
-  auto* index = PinnedLibraryDownloadIndex();
-  if (!index || !index->library_ready())
+  if (native_media_.download_batch != batch ||
+      !CanFinishNativeMediaRefresh(false))
     return;
+  auto* index = PinnedLibraryDownloadIndex();
   DesktopDownloadIndex::LibraryFilter filter;
   filter.media = true;
   filter.state = 1;
-  for (const auto& profile : PinnedLibraryProfiles())
-    filter.profiles.push_back(profile.id);
-  if (filter.profiles.empty())
+  if (index && index->library_ready()) {
+    for (const auto& profile : PinnedLibraryProfiles())
+      filter.profiles.push_back(profile.id);
+  }
+  if (filter.profiles.empty()) {
+    batch->unavailable = true;
+    batch->queried = true;
+    CompleteNativeMediaDownloads(batch);
     return;
+  }
   index->ReadLibrary(
       std::move(filter), std::move(before),
       base::BindOnce(
           [](base::WeakPtr<WindowsWindow> owner,
              std::shared_ptr<NativeMediaDownloadBatch> batch,
              DesktopDownloadIndex::LibraryPage page) {
-            if (!owner || !owner->NativeMediaCurrent(false) ||
-                owner->native_media_.download_batch != batch)
+            if (!owner || owner->native_media_.download_batch != batch ||
+                !owner->CanFinishNativeMediaRefresh(false))
               return;
+            if (page.status != 0) {
+              batch->unavailable = true;
+              batch->queried = true;
+              owner->CompleteNativeMediaDownloads(batch);
+              return;
+            }
             for (auto& row : page.rows) {
               if (++batch->count > 500)
                 break;
@@ -877,8 +928,12 @@ void ReadNativeMediaDownloads(
                   (row.kind != "image" && row.kind != "video" &&
                    row.kind != "audio"))
                 continue;
-              ++batch->pending;
               auto* index = owner->PinnedLibraryDownloadIndex();
+              if (!index || !index->library_ready()) {
+                batch->unavailable = true;
+                break;
+              }
+              ++batch->pending;
               index->OpenLibraryFile(
                   row.profile, row.id, {}, row.name, row.started,
                   base::BindOnce(
@@ -887,7 +942,8 @@ void ReadNativeMediaDownloads(
                          DesktopDownloadIndex::LibraryRow row,
                          DesktopDownloadIndex::LibraryFileResult file) {
                         if (!owner ||
-                            owner->native_media_.download_batch != batch)
+                            owner->native_media_.download_batch != batch ||
+                            !owner->CanFinishNativeMediaRefresh(false))
                           return;
                         --batch->pending;
                         if (file.stream && !file.identity.empty() &&
@@ -902,14 +958,20 @@ void ReadNativeMediaDownloads(
                           item.profile = row.profile;
                           item.created = row.started;
                           batch->files.push_back(std::move(item));
+                        } else if (owner->NativeMediaProfileAccessible(
+                                       row.profile)) {
+                          batch->unavailable = true;
                         }
                         owner->CompleteNativeMediaDownloads(batch);
                       },
                       owner, batch, row));
+              if (!owner || owner->native_media_.download_batch != batch)
+                return;
             }
-            if (page.status == 0 && page.next && batch->count < 500)
+            if (page.next && batch->count < 500)
               owner->ReadNativeMediaDownloads(batch, page.next);
             else {
+              batch->limited = batch->count > 500 || page.next.has_value();
               batch->queried = true;
               owner->CompleteNativeMediaDownloads(batch);
             }
@@ -917,6 +979,8 @@ void ReadNativeMediaDownloads(
           weak_factory_.GetWeakPtr(), std::move(batch)));
 }
 void RefreshNativePrivateDownloads() {
+  auto& notice = native_private_media_.download_notice;
+  notice.clear();
   if (!private_media_ || !private_session_)
     return;
   ObservePrivateMediaFiles();
@@ -941,6 +1005,10 @@ void RefreshNativePrivateDownloads() {
     record.kind = windows::MediaKind(record.path);
     if (record.kind == L"file")
       continue;
+    if (files.size() == 500) {
+      notice = L"Showing only the first 500 Aven downloads.";
+      break;
+    }
     record.identity = identity->second;
     record.title = item->GetFileNameToReportUser().BaseName().value();
     record.source = L"Aven Downloads";
@@ -953,13 +1021,31 @@ void RefreshNativePrivateDownloads() {
                        ? windows::NextMediaToken()
                        : old->token;
     files.push_back(std::move(record));
-    if (files.size() == 500)
-      break;
   }
   std::ranges::sort(files, [](const auto& a, const auto& b) {
     return a.created > b.created;
   });
   native_private_media_.downloads = std::move(files);
+}
+
+void FinishNativeMediaScan(bool is_private,
+                           uint64_t generation,
+                           windows::MediaScanResult result) {
+  auto& state = NativeMedia(is_private);
+  if (state.generation != generation || !state.loading ||
+      !CanFinishNativeMediaRefresh(is_private))
+    return;
+  state.loading = false;
+  for (auto& item : result.files) {
+    const auto old = std::ranges::find_if(state.files, [&](const auto& old) {
+      return old.path == item.path && old.identity == item.identity;
+    });
+    item.token =
+        old == state.files.end() ? windows::NextMediaToken() : old->token;
+  }
+  state.files = std::move(result.files);
+  state.folder_notice = std::move(result.notice);
+  PublishNativeMedia(is_private);
 }
 
 void RefreshNativeMedia(bool is_private) {
@@ -969,71 +1055,64 @@ void RefreshNativeMedia(bool is_private) {
   if (state.loading)
     return;
   state.loading = true;
+  state.refresh_on_resume = false;
+  state.notice.clear();
+  state.folder_notice.clear();
+  state.download_notice.clear();
   state.refreshed = windows::MediaNow();
   if (state.canceled)
     *state.canceled = true;
   state.canceled = std::make_shared<std::atomic_bool>(false);
+  const auto canceled = state.canceled;
   const auto generation = ++state.generation;
-  if (is_private)
+  const auto owner = weak_factory_.GetWeakPtr();
+  if (is_private) {
     RefreshNativePrivateDownloads();
-  else {
+  } else if (!state.download_batch) {
+    // An indexed read may span multiple folder polls. Keep its callbacks
+    // eligible until the batch completes or this panel retires it.
     state.download_batch = std::make_shared<NativeMediaDownloadBatch>();
     ReadNativeMediaDownloads(state.download_batch);
   }
+  if (!owner || *canceled)
+    return;
   const bool fixture = NativeMediaFixture();
   const auto fixture_root = NativeMediaFixtureRoot();
   PublishNativeMedia(is_private);
-  base::ThreadPool::CreateCOMSTATaskRunner(
+  if (!owner || *canceled)
+    return;
+  const auto runner = base::ThreadPool::CreateCOMSTATaskRunner(
       {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
-       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN})
-      ->PostTaskAndReplyWithResult(
-          FROM_HERE,
-          base::BindOnce(
-              [](bool fixture, base::FilePath root,
-                 std::shared_ptr<std::atomic_bool> canceled) {
-                if (fixture && root.empty())
-                  return windows::MediaScanResult{
-                      {}, L"Media fixture unavailable."};
-                auto roots =
-                    fixture
-                        ? std::vector<std::pair<
-                              std::filesystem::path,
-                              std::wstring>>{{root.AppendASCII("Pictures")
-                                                  .value(),
-                                              L"Pictures"},
-                                             {root.AppendASCII("Videos")
-                                                  .value(),
-                                              L"Videos"},
-                                             {root.AppendASCII("Music").value(),
-                                              L"Music"}}
-                        : windows::MediaKnownFolders();
-                return windows::ScanMediaFolders(roots, *canceled);
-              },
-              fixture, fixture_root, state.canceled),
-          base::BindOnce(
-              [](base::WeakPtr<WindowsWindow> owner, bool is_private,
-                 uint64_t generation, windows::MediaScanResult result) {
-                if (!owner || !owner->NativeMediaCurrent(is_private))
-                  return;
-                auto& state = owner->NativeMedia(is_private);
-                if (state.generation != generation)
-                  return;
-                state.loading = false;
-                for (auto& item : result.files) {
-                  const auto old =
-                      std::ranges::find_if(state.files, [&](const auto& old) {
-                        return old.path == item.path &&
-                               old.identity == item.identity;
-                      });
-                  item.token = old == state.files.end()
-                                   ? windows::NextMediaToken()
-                                   : old->token;
-                }
-                state.files = std::move(result.files);
-                state.notice = std::move(result.notice);
-                owner->PublishNativeMedia(is_private);
-              },
-              weak_factory_.GetWeakPtr(), is_private, generation));
+       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
+  const bool posted = runner->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(
+          [](bool fixture, base::FilePath root,
+             std::shared_ptr<std::atomic_bool> canceled) {
+            if (fixture && root.empty())
+              return windows::MediaScanResult{{},
+                                              L"Media fixture unavailable."};
+            auto roots =
+                fixture
+                    ? std::vector<std::pair<
+                          std::filesystem::path,
+                          std::wstring>>{{root.AppendASCII("Pictures").value(),
+                                          L"Pictures"},
+                                         {root.AppendASCII("Videos").value(),
+                                          L"Videos"},
+                                         {root.AppendASCII("Music").value(),
+                                          L"Music"}}
+                    : windows::MediaKnownFolders();
+            return windows::ScanMediaFolders(roots, *canceled);
+          },
+          fixture, fixture_root, canceled),
+      base::BindOnce(&WindowsWindow::FinishNativeMediaScan, owner, is_private,
+                     generation));
+  if (!posted && owner) {
+    owner->FinishNativeMediaScan(
+        is_private, generation,
+        {{}, L"Couldn’t scan media folders. Try Refresh."});
+  }
 }
 
 void MarkNativePrivateClipboard() {
@@ -1132,6 +1211,12 @@ void NotifyNativeClipboardChanged() {
     if (owner)
       owner->PublishNativeMedia(false);
   }
+}
+
+void PollNativeMediaRefresh(bool is_private, double now) {
+  const auto& state = NativeMedia(is_private);
+  if (state.refresh_on_resume || now - state.refreshed >= 30)
+    RefreshNativeMedia(is_private);
 }
 
 void PollNativeMedia() {
@@ -1270,8 +1355,7 @@ void PollNativeMedia() {
     }
     if (!is_private && state.published != native_clipboard_->revision)
       PublishNativeMedia(is_private);
-    if (now - state.refreshed >= 30)
-      RefreshNativeMedia(is_private);
+    PollNativeMediaRefresh(is_private, now);
   }
 }
 

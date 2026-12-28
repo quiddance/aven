@@ -51,6 +51,22 @@ bool RunExtension(content::WebContents* page,
   return extension_panel_.Run(
       page, id,
       base::BindOnce(
+          [](base::WeakPtr<WindowsWindow> owner,
+             base::WeakPtr<content::WebContents> source, bool priv) {
+            if (!owner || !source || ApplicationQuitPending() ||
+                GetForegroundWindow() !=
+                    (priv ? owner->private_key_.window : owner->host_) ||
+                (priv ? owner->private_page_action_target_.has_value()
+                      : owner->pinned_page_action_target_ ||
+                            owner->pinned_permission_ ||
+                            owner->pinned_password_ || owner->web_prompt_.id()))
+              return false;
+            const auto current = priv ? owner->CurrentPrivatePageActionTarget()
+                                      : owner->CurrentPinnedPanelTarget();
+            return current && current->page.get() == source.get();
+          },
+          weak_factory_.GetWeakPtr(), target, priv),
+      base::BindOnce(
           [](base::WeakPtr<tools::ExtensionDock> dock,
              base::WeakPtr<content::WebContents> source,
              tools::ExtensionDock::Current current,
@@ -80,7 +96,9 @@ static content::WebContents* ExtensionSource(content::WebContents* sender,
           return nullptr;
       } else if (!owner->extension_panel_.Owns(sender))
         continue;
-      else if (!page || owner->extension_panel_.Source(id) != page)
+      else if (!page || sender->GetBrowserContext() != context ||
+               owner->extension_panel_.Source(id) != page ||
+               !owner->extension_panel_.ActiveFor(page))
         return nullptr;
     } else if (GetForegroundWindow() != owner->host_)
       continue;
@@ -161,7 +179,7 @@ static void ShowExtensionConsent(content::WebContents* sender,
       scoped_refptr<const extensions::Extension> requester;
       std::string space;
       ExtensionRoutes::Reply reply;
-      base::OnceClosure restore;
+      base::OnceCallback<void(bool)> restore;
       std::unique_ptr<ScopedDisallowPictureInPicture> disallow_picture;
       bool Current(bool popup_active = false) const {
         if (!owner || !owner->can_use_page_history_ ||
@@ -222,6 +240,8 @@ static void ShowExtensionConsent(content::WebContents* sender,
         SetForegroundWindow(owner->host_);
     }
     if (!pending->Current() || (popup && !pending->restore)) {
+      if (pending->restore)
+        std::move(pending->restore).Run(false);
       std::move(pending->reply).Run(false, false);
       return;
     }
@@ -236,8 +256,8 @@ static void ShowExtensionConsent(content::WebContents* sender,
               std::unique_ptr<Decision> answer(static_cast<Decision*>(opaque));
               const bool restoring = !!answer->restore;
               const bool current = answer->Current();
-              if (current && restoring)
-                std::move(answer->restore).Run();
+              if (restoring)
+                std::move(answer->restore).Run(current);
               const bool approved =
                   yes && current && (!restoring || answer->Current(true));
               std::move(answer->reply).Run(approved, approved && grant);
@@ -245,8 +265,10 @@ static void ShowExtensionConsent(content::WebContents* sender,
       pending.release();
       return;
     }
-    if (pending->Current() && pending->restore)
-      std::move(pending->restore).Run();
+    if (pending->restore) {
+      const bool current = pending->Current();
+      std::move(pending->restore).Run(current);
+    }
     reply = std::move(pending->reply);
     break;
   }
@@ -632,9 +654,23 @@ bool PerformPageTool(uint64_t token,
       command != PageTool::kPicture && command != PageTool::kRunExtension)
     return false;
   switch (command) {
-    case PageTool::kExtensionAnchor:
+    case PageTool::kExtensionAnchor: {
+      if (enabled && sink) {
+        using FocusReturn = tools::ExtensionPanel::FocusReturn;
+        switch (extension_panel_.TakeFocusReturn(text)) {
+          case FocusReturn::kWaiting:
+            return true;
+          case FocusReturn::kReady:
+            static_cast<ExtensionAnchor*>(sink)->restore_focus =
+                GetForegroundWindow() == owner;
+            return false;
+          case FocusReturn::kNone:
+            break;
+        }
+      }
       return extension_panel_.Anchor(page, text, current->viewport,
                                      static_cast<const POINT*>(sink));
+    }
     case PageTool::kReadStreaming: {
       if (!visitor)
         return false;

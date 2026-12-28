@@ -107,6 +107,8 @@ struct Import {
   int operation_ = 0;
   struct Cancellation { void store(bool) {} } *cancelled_ = nullptr;
   Control source_, spaces_, motion_, targets_, selected_, origin_, file_, editor_, landing_, launch_;
+  struct DiaRow { Control menu; };
+  std::initializer_list<DiaRow> dia_controls_{};
   void ClearSources() {}
   void ResetReview() { reset = true; }
 """

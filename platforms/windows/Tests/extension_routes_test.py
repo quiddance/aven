@@ -194,6 +194,8 @@ int GetForegroundWindow() {return foreground;}
 struct Popup {
   content::WebContents* popup = nullptr;
   content::WebContents* source = nullptr;
+  bool active = true;
+  bool ActiveFor(content::WebContents* page) {return active && source==page;}
   bool Owns(content::WebContents* sender) {return sender==popup;}
   content::WebContents* Source(const std::string&) {return source;}
 };
@@ -223,6 +225,12 @@ int main(){
   owners[1]=&owner;
   assert(ExtensionSource(&popup,&a,"enabled")==&page);
   assert(!ExtensionSource(&other,&a,"enabled"));
+  owner.extension_panel_.active=false;
+  assert(!ExtensionSource(&popup,&a,"enabled"));
+  owner.extension_panel_.active=true;
+  popup.profile=&b;
+  assert(!ExtensionSource(&popup,&a,"enabled"));
+  popup.profile=&a;
   Dock dock{{&other,&page}};
   owner.extension_dock_=&dock;
   assert(ExtensionSource(&other,&a,"enabled")==&page);
@@ -365,7 +373,8 @@ struct ExtensionRegistry {};
 struct ExtensionPanel {
   struct {bool alive=true; void InvalidateWeakPtrs(){alive=false;}} weak_;
   struct {bool watching=true; void Reset(){watching=false;}} registry_;
-  bool observing=true;
+  struct {void Stop(){}} layout_timeout_;
+  bool observing=true, closing_=false;
   void Observe(void*){observing=false;}
   struct Host {int extension_id(){return 42;}};
   std::unique_ptr<Host> host_=std::make_unique<Host>();
@@ -387,4 +396,256 @@ int main(){
 """
         links_settings_test.LinksSettingsTests.compile_run(
             self, fixture.replace("RESET", reset).replace("HANDLERS", handlers)
+        )
+
+    def test_popup_waits_for_layout_and_resizes_while_loading(self):
+        header = (ROOT / "page_tools.h").read_text()
+        popup = header[header.index("class PopupView final") : header.index("// Own the extension renderer")]
+        window = (ROOT / "window.cc").read_text()
+        popup += window[window.index("PopupView::PopupView(") : window.index("}  // namespace aven::tools")]
+        fixture = r"""
+#include <algorithm>
+#include <cassert>
+#include <functional>
+#include <utility>
+#define FROM_HERE 0
+#define METADATA_HEADER(type,parent)
+#define BEGIN_METADATA(type)
+#define END_METADATA
+namespace base {
+template<class T> using WeakPtr=T*;
+using OnceClosure=std::function<void()>;
+struct SingleThreadTaskRunner {
+  OnceClosure task;
+  static SingleThreadTaskRunner* GetCurrentDefault(){static SingleThreadTaskRunner runner;return &runner;}
+  void PostTask(int,OnceClosure ready){assert(!task);task=std::move(ready);}
+};
+}
+namespace gfx {
+struct Size {
+  int width=0,height=0;
+  bool IsEmpty() const {return width<=0 || height<=0;}
+};
+struct Rect : Size {
+  void AdjustToFit(Rect area){
+    width=std::min(width,area.width);
+    height=std::min(height,area.height);
+  }
+};
+}
+namespace content {
+struct WebContents {
+  gfx::Rect bounds{{410,245}};
+  WebContents* GetWeakPtr(){return this;}
+  gfx::Rect GetContainerBounds(){return bounds;}
+};
+}
+struct Profile {};
+namespace extensions {struct ExtensionViewHost {content::WebContents page;};}
+namespace views {
+struct WebView {
+  gfx::Size size;
+  virtual void ResizeDueToAutoResize(content::WebContents*,const gfx::Size& next){size=next;}
+  virtual ~WebView()=default;
+};
+struct BubbleBorder {enum Type{TOP_RIGHT,DIALOG_SHADOW};};
+struct BubbleDialogDelegate {
+  BubbleDialogDelegate(void*,int,int,bool autosize){assert(autosize);}
+  virtual ~BubbleDialogDelegate()=default;
+  virtual gfx::Rect GetBubbleBounds(){return {{480,310}};}
+};
+}
+struct ExtensionViewViews:views::WebView {
+  extensions::ExtensionViewHost* host;
+  ExtensionViewViews(Profile*,extensions::ExtensionViewHost* source):host(source){}
+  content::WebContents* web_contents(){return &host->page;}
+};
+POPUP
+int main(){
+  int shown=0;
+  extensions::ExtensionViewHost host;
+  content::WebContents other;
+  PopupView popup(nullptr,&host,[&]{++shown;});
+  auto& task=base::SingleThreadTaskRunner::GetCurrentDefault()->task;
+  popup.ResizeDueToAutoResize(&other,{240,140});
+  popup.ResizeDueToAutoResize(&host.page,{0,140});
+  assert(!task && shown==0);
+  popup.ResizeDueToAutoResize(&host.page,{240,140});
+  popup.ResizeDueToAutoResize(&host.page,{402,180});
+  assert(shown==0 && task && popup.size.width==402);
+  std::exchange(task,{})();
+  popup.ResizeDueToAutoResize(&host.page,{480,310});
+  assert(shown==1 && !task && popup.size.height==310);
+  PopupBubble bubble(&other);
+  auto bounds=bubble.GetBubbleBounds();
+  assert(bounds.width==410 && bounds.height==245);
+  other.bounds={{500,600}};
+  assert(bubble.GetBubbleBounds().width==480);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("POPUP", popup))
+
+    def test_popup_focus_and_hidden_consent_retire_with_owner(self):
+        header = (ROOT / "page_tools.h").read_text()
+        live = header[header.index("  bool ActiveFor") : header.index("  content::WebContents* ConsentParent")]
+        show = header[
+            header.index("  void Show(base::OnceCallback") : header.index("  base::OneShotTimer layout_timeout_;")
+        ]
+        fixture = r"""
+#include <cassert>
+#include <functional>
+#include <string>
+#include <utility>
+namespace base {
+template<class T> using WeakPtr=T*;
+template<class T> struct OnceCallback;
+template<class R, class... T> struct OnceCallback<R(T...)>{
+  std::function<R(T...)> fn;
+  R Run(T... args){return fn(args...);}
+};
+template<class F, class T> auto BindOnce(F fn,T* owner){
+  return OnceCallback<void(bool)>{[=](bool resume){fn(owner,resume);}};
+}
+}
+namespace content {
+struct WebContents {
+  bool pending=false;
+  int frame=1,focus=0;
+  auto& GetController(){return *this;}
+  bool GetPendingEntry(){return pending;}
+  int GetPrimaryMainFrame(){return frame;}
+  void Focus(){++focus;}
+};
+}
+struct ExtensionPanel {
+  struct {int AsRenderFrameHostIfValid()const{return 1;}} document_;
+  struct {ExtensionPanel* self; auto GetWeakPtr(){return self;}} weak_{this};
+  struct Host {
+    content::WebContents page;
+    auto* host_contents(){return &page;}
+    std::string extension_id(){return "ext";}
+  } host;
+  Host* host_=&host;
+  content::WebContents source;
+  auto* web_contents() const {return &source;}
+  struct {bool waiting=true; void Stop(){waiting=false;}} layout_timeout_;
+  bool closing_=false;
+  bool Source(const std::string&) const {return !closing_ && source.frame==1;}
+  struct Widget {
+    int shown=0;
+    bool active=false, closed=false;
+    void Show(){++shown;active=true;}
+    void Hide(){active=false;}
+    void Close(){closed=true;}
+    bool IsClosed(){return closed;}
+    bool IsActive(){return active;}
+  } widget;
+  Widget* widget_=&widget;
+  struct Delegate {
+    int sized=0;
+    bool close=true;
+    void SizeToContents(){++sized;}
+    void set_close_on_deactivate(bool enabled){close=enabled;}
+  } delegate;
+  Delegate* delegate_=&delegate;
+  void Reset(){weak_.self=nullptr;widget_=nullptr;host_=nullptr;}
+  LIVE
+  SHOW
+};
+int main(){
+  ExtensionPanel stale,live,cancelled;
+  stale.Show({[]{return false;}});
+  assert(!stale.widget_ && !stale.widget.shown);
+  live.Show({[]{return true;}});
+  assert(live.ActiveFor(&live.source) && live.host.page.focus==1 && live.delegate.sized==1);
+  assert(!live.ActiveFor(&stale.source));
+  live.source.pending=true;assert(!live.ActiveFor(&live.source));live.source.pending=false;
+  live.source.frame=2;assert(!live.ActiveFor(&live.source));live.source.frame=1;
+  auto denied=live.HideForConsent();
+  assert(!live.ActiveFor(&live.source) && !live.delegate.close);
+  denied.Run(true);
+  assert(live.ActiveFor(&live.source) && live.delegate.close);
+  auto retired=live.HideForConsent();
+  retired.Run(false);
+  assert(live.widget.closed && !live.layout_timeout_.waiting);
+  cancelled.closing_=true;
+  cancelled.Show({[]{return true;}});
+  assert(!cancelled.widget.shown);
+  cancelled.widget.active=true;
+  assert(!cancelled.ActiveFor(&cancelled.source));
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("LIVE", live).replace("SHOW", show))
+
+    def test_popup_focus_tick_waits_for_widget_release(self):
+        header = (ROOT / "page_tools.h").read_text()
+        native = (ROOT / "page_tools_native.h").read_text()
+        start = header.index("  void Reset() {", header.index("class ExtensionPanel final"))
+        reset = header[start : header.index("  bool ActiveFor", start)]
+        focus = header[header.index("  enum class FocusReturn") : header.index("  bool Anchor(")]
+        start = native.index("    case PageTool::kExtensionAnchor: {")
+        tick = native[start : native.index("    case PageTool::kReadStreaming:", start)]
+        fixture = r"""
+#include <cassert>
+#include <functional>
+#include <string>
+struct POINT {};
+struct ExtensionAnchor {POINT center; bool restore_focus=false;};
+enum class PageTool {kExtensionAnchor};
+int foreground=2;
+int GetForegroundWindow(){return foreground;}
+namespace tools {
+struct ExtensionPanel {
+  struct {void InvalidateWeakPtrs(){}} weak_;
+  struct {void Stop(){}} layout_timeout_;
+  struct {void Reset(){}} registry_;
+  struct {void reset(){}} delegate_,host_;
+  struct {std::function<void()> reset;} widget_;
+  void Observe(void*){}
+  bool closing_=true;
+  std::string return_focus_="ext";
+  bool Anchor(int,const std::string&,int,const POINT*){return false;}
+  RESET
+  FOCUS
+};
+}
+struct Window {
+  tools::ExtensionPanel extension_panel_;
+  int owner=1,page=1,viewport=1;
+  bool poll(std::string text,ExtensionAnchor& anchor) {
+    bool enabled=true;
+    void* sink=&anchor;
+    auto* current=this;
+    switch(PageTool::kExtensionAnchor) {
+      TICK
+    }
+    return false;
+  }
+};
+int main(){
+  Window w;
+  ExtensionAnchor anchor;
+  // The close callback has run but its posted Reset hasn't.
+  assert(!w.poll("foreign",anchor));
+  assert(w.poll("ext",anchor) && !anchor.restore_focus);
+  w.extension_panel_.widget_.reset=[&]{
+    // Destruction can pump messages before the browser regains activation.
+    assert(w.poll("ext",anchor) && !anchor.restore_focus);
+    foreground=w.owner;
+  };
+  w.extension_panel_.Reset();
+  assert(!w.poll("ext",anchor) && anchor.restore_focus);
+  anchor.restore_focus=false;
+  assert(!w.poll("ext",anchor) && !anchor.restore_focus);
+  // Switching away does not let a delayed tick steal focus later.
+  Window away;
+  away.extension_panel_.widget_.reset=[]{foreground=3;};
+  away.extension_panel_.Reset();
+  assert(!away.poll("ext",anchor) && !anchor.restore_focus);
+  foreground=away.owner;
+  assert(!away.poll("ext",anchor) && !anchor.restore_focus);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(
+            self, fixture.replace("RESET", reset).replace("FOCUS", focus).replace("TICK", tick)
         )

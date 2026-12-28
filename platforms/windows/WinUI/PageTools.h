@@ -65,7 +65,7 @@ StackPanel body_, overview_, extensions_, options_, subpanel_, privacy_;
 Border protection_, quick_bar_;
 Expander playback_;
 TextBlock playback_detail_;
-TextBlock counts_, failure_, reader_label_, picture_label_;
+TextBlock counts_, blocking_reason_, failure_, reader_label_, picture_label_;
 Button settings_{nullptr};
 Button appearance_{nullptr}, picture_{nullptr}, back_{nullptr},
     css_edit_{nullptr}, reset_{nullptr}, enable_{nullptr}, update_{nullptr},
@@ -219,8 +219,13 @@ void RunTool(PageTool action,
     return;
   auto current = std::weak_ptr<int>(open_);
   const auto binding = tools_;
+  const auto launcher = extension_owner_;
+  auto life = std::weak_ptr<int>(tool_life_);
   const bool ok = binding.perform(binding.owner, binding.generation, action,
                                   key.c_str(), enabled, nullptr, nullptr);
+  if (ok && action == PageTool::kRunExtension && !life.expired() && launcher &&
+      launcher == extension_owner_)
+    TrackPopup(key, false, true);
   if (current.expired() || tools_.generation != binding.generation)
     return;
   if (!ReadTools()) {
@@ -489,6 +494,11 @@ void BuildOverview() {
       Line(L"shield.lefthalf.filled", Caption(L"Content blocking", 12, true)));
   counts_ = Caption(L"", 11);
   counts_.Foreground(style_.secondary());
+  counts_.TextWrapping(TextWrapping::Wrap);
+  counts_.TextTrimming(TextTrimming::None);
+  Automation::AutomationProperties::SetHelpText(
+      counts_,
+      L"Blocked network requests on this page. Categories can overlap.");
   counts_.Margin({0, 4, 0, 2});
   ToolTipService::SetToolTip(
       counts_,
@@ -500,6 +510,12 @@ void BuildOverview() {
   privacy_.Children().Append(Switch(L"Allow trackers on this site",
                                     trackers_switch_,
                                     PageTool::kAllowTrackers));
+  blocking_reason_ = Caption(L"", 11);
+  blocking_reason_.Foreground(style_.secondary());
+  blocking_reason_.TextWrapping(TextWrapping::Wrap);
+  blocking_reason_.TextTrimming(TextTrimming::None);
+  Visible(blocking_reason_, false);
+  privacy_.Children().Append(blocking_reason_);
   auto reload = Link(L"Reload");
   reload.Content(Line(L"arrow.clockwise", Caption(L"Reload", 11)));
   Name(reload, L"Reload Page");
@@ -904,6 +920,8 @@ void BuildChoices() {
 }
 std::vector<ToggleSwitch> cleanup_switches_;
 void Counts(uint64_t ads, uint64_t trackers) {
+  model_.ads_count = ads;
+  model_.tracker_count = trackers;
   counts_.Text(hstring(std::to_wstring(ads) + L"  Ads blocked       " +
                        std::to_wstring(trackers) + L"  Trackers blocked"));
 }
@@ -927,6 +945,11 @@ void ReflectTools(bool refresh_extensions) {
   playback_detail_.Text(model_.playback);
   Visible(playback_, show_playback);
   Visible(protection_, model_.blocking && !model_.priv);
+  const hstring editor_name =
+      appearance_editor_ ? L"Edit Site Appearance…" : L"Custom CSS…";
+  css_edit_.Content(box_value(editor_name));
+  Name(css_edit_, editor_name);
+  ToolTipService::SetToolTip(css_edit_, box_value(editor_name));
   Visible(hide_element_, appearance_editor_);
   Visible(appearance_, model_.styles && !model_.priv);
   ReflectPicture();

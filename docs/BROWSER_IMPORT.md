@@ -8,7 +8,7 @@ On macOS, the existing onboarding and standalone import chooser read current Zen
 
 On macOS the Chrome picker recognizes a selected profile or a data directory containing standard profiles. Aven reads the local `Bookmarks` and account `AccountBookmarks` files on disk, in that order, under a single Bookmarks choice. No network sign-in or account lookup is involved. The scan captures file paths within the selected scope. Import reads those paths again, so counts can change if Chrome writes between review and import. Re-scan to discover newly added files.
 
-Each file has the existing 16 MiB and 20,000 entry limits. A missing sibling is normal. A valid empty folder contributes zero items. A malformed, oversized, linked or inaccessible file cannot suppress a readable sibling. For missing data, export the bookmarks as HTML in Chrome and choose **More Options → Import from Files**. Aven retains the existing URL deduplication policy within a destination, including across different folders. Preserving multiple placements is tracked separately in QUI-309.
+Each file has the existing 16 MiB and 20,000 entry limits. A missing sibling is normal. A valid empty folder contributes zero items. A malformed, oversized, linked or inaccessible file cannot suppress a readable sibling. For missing data, export the bookmarks as HTML in Chrome and choose **More Options → Import from Files**. Aven keeps a pin for each different folder path containing the same address. For matching paths and addresses, an existing pin wins, then the local copy, then the account copy.
 
 Provenance, 26 December 2026. The maintainer requested the import comparison and subsequent fixes. A synthetic two-file probe against Aven 41f2e135 reproduced the missing account tree. [Crest release notes](https://crestbrowser.com/releases/mac/) document account bookmark support. Aven uses its own Chromium bookmark reader, folder planner and profile discovery. See [shared tests](../core/Tests/AvenCoreTests/ChromeBookmarkTests.swift) and [macOS tests](../platforms/macos/Tests/AvenKitTests/ChromeBookmarkImportTests.swift). Verification uses synthetic data. Windows and Linux client work remains open under QUI-327 and QUI-328.
 
@@ -36,7 +36,7 @@ Pin review follow-up, 25 December 2026 · [QUI-251](https://linear.app/quiddance
 
 All ordinary directories under `Application Support/zen/Profiles` are inspected independently. Standard `profiles.ini` names label their destination profiles. Symlinked profiles/files are rejected. Current `zen-sessions.jsonlz4` is preferred; a readable `zen-sessions-backup/clean.jsonlz4` is the fallback. Aven does not combine generations. Missing/invalid layouts show a recovery note while standard bookmarks/history/cookies remain available. Older `zen.sqlite` organization layouts, automatic discovery of absolute profile paths, unsynced/private windows outside the saved sidebar, and arbitrary recovery snapshots are not imported by this version.
 
-Saved workspaces become Spaces in source order. Essentials, pins, ordinary tabs, current entries and original pinned URLs are retained. Essentials shared across workspaces retain their source container identity; the separate-Essentials preference is honored. Folder order, empty folders and explicit collapse state survive; unknown collapse state defaults to collapsed. Nested folders retain their parent relationships. Split children remain adjacent tabs rather than recreating source split geometry. Live folders and their children are omitted. Local/internal URLs, private pages, Glances and placeholder tabs are omitted. Source artwork, themes, extensions, web form input and session storage are not copied.
+Saved workspaces become Spaces in source order. Essentials, pins, ordinary tabs, current entries and original pinned URLs are retained. Essentials shared across workspaces retain their source container identity; the separate-Essentials preference is honored. Folder order, empty folders and explicit collapse state survive; unknown collapse state defaults to collapsed. Nested folders retain their parent relationships. macOS keeps split children as individual tabs. See [Windows split conversion](#windows-split-views-and-archived-links). Live folders and their children are omitted. Local/internal URLs, private pages, Glances and placeholder tabs are omitted. Source artwork, themes, extensions, web form input and session storage are not copied.
 
 Each source profile/container gets a fresh Aven profile. A Space uses its source default container; a tab from another container carries an explicit profile override. Container cookies are queried separately, accepting only an empty origin-attribute string for the default container or exactly `^userContextId=N` for a named container. Other origin attributes and partitioned cookies are excluded. Shared Gecko history/bookmarks import once into that source profile's new Default destination, rather than being silently duplicated across containers. Saved passwords use the existing CSV import under Advanced. Cookies remain opt-in.
 
@@ -118,6 +118,70 @@ The shared rules in `BrowserImportDiscovery.swift` use filesystem evidence suppl
 
 ## Windows profile review
 
+**Firefox tab review, 28 December 2026.** [QUI-321](https://linear.app/quiddance/issue/QUI-321)
+extends the Windows picker at Aven `5b4ea03c`. The [folder adapter](../platforms/windows/WinUI/FirefoxProfileSources.h)
+recognizes `sessionstore.jsonlz4` or, by separate request,
+`sessionstore-backups/recovery.jsonlz4`. Discovery uses directory names
+and stays within the chosen folder. It does not read a parent profiles.ini.
+It limits enumeration to 4,096 entries and 256 profiles. Each selected
+snapshot is limited to 16 MiB and its optional containers.json to 1 MiB.
+Existing local path and open-handle checks apply.
+
+The [shared parser](../core/Sources/AvenCore/FirefoxSessionImport.swift)
+uses Aven’s MozillaLZ4 (64 MiB decoded limit), Arc web URL validation and
+the existing protected query and fragment checks. Only the selected web
+entry contributes a URL and title. Explicit private or ambiguous privacy
+markers exclude the affected records. A private or ambiguous group excludes
+its tabs throughout that window, even if another record repeats its ID.
+Missing labels leave ordinary groups eligible. The reader preserves supported
+string group IDs as separate Spaces because Aven folders require pins.
+Unknown container names use numbered labels. The batch admits at most
+256 profiles, 256 Spaces and 20,000 tabs. The [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift)
+seals reviewed values to their owner, without rereading source files on
+commit. Existing profile reuse requires one source with only default-context
+results, matching regular destination identities and unchanged names.
+
+The written issue and Aven’s Zen metadata, organization mapping and
+WinUI bookmark readers supplied the behavioral and implementation basis.
+Testing used independently authored synthetic layouts and disposable workspaces.
+No source browser files, account stores or external implementation research
+were used. [QUI-314](https://linear.app/quiddance/issue/QUI-314) and
+[QUI-322](https://linear.app/quiddance/issue/QUI-322) track macOS and Linux
+separately. Neither client gains a new picker here.
+
+27 December 2026, [QUI-327](https://linear.app/quiddance/issue/QUI-327).
+The Windows profile picker at `7c029ea4` checked only `Bookmarks`. The
+[macOS fix](https://github.com/quiddance/aven/pull/156) established the
+shared `ChromeBookmarks` plan. Windows reads `Bookmarks` and
+`AccountBookmarks` separately within the selected profile. Each has its
+own 16 MiB and 20,000-entry limit. The desktop bridge returns the readable
+stores and one detached plan for the existing destination or profile batch.
+Only a new review can change its contents. Tests use synthetic data.
+
+28 December 2026, [QUI-325](https://linear.app/quiddance/issue/QUI-325).
+Dia documents Markdown export of tabs, profiles and groups for
+[Windows 1.7.0](https://www.diabrowser.com/changelog/windows/1-7-0) and
+[macOS 1.58.0](https://www.diabrowser.com/changelog/mac/1-58-0).
+The macOS 1.58.2 (91529) observations recorded above establish the
+heading layout, Favorites, groups and bare addresses for that sample.
+Neither announcement establishes a direct organization reader, a Windows
+file layout or a reliable distinction between live and manually named
+Pull Requests groups. A live Windows export and a documented direct
+source for original titles, icons, pin state, group expansion and archived
+links remain unverified. No private application data was inspected.
+
+Windows at `ce6c0dc6` already used an explicit local export and optional
+profile labels. Keep that boundary and manual pin review. The shared
+[parser](../core/Sources/AvenCore/DiaMarkdownImport.swift) rejects lists
+of plain tasks without any address, preserves empty Spaces and records
+skips within supported layouts. The Windows picker explains the export
+path, omitted data and how to preserve a manually named group in a copy.
+See [Windows behavior](UI_BEHAVIOR.md) and [migration steps](MIGRATION.md).
+Synthetic parser and desktop bridge fixtures cover partial profile
+selection, repeated tabs, nested reserved groups, a renamed group,
+unsupported layouts, retry and workspace reload. The adapter fixture
+checks error messages without opening a browser or a real profile.
+
 24 December 2026. QUI-144 requests an opt-in setup and Advanced review of
 profiles and portable organization. Behavioral references are Aven’s macOS
 `BrowserImportReview`, `BrowserImportPreview`, `ZenBrowserImport`, `ArcBrowserImport`,
@@ -170,3 +234,113 @@ exceeds the SQLite work limit can remain unavailable. No new source files
 are opened and no source data is logged. Other clients retain their own
 import entry points and overflow behavior. Mac and Linux parity are tracked
 independently in QUI-311 and QUI-336.
+
+### Windows Chrome and Brave saved tabs
+
+In Advanced, the [local folder adapter](../platforms/windows/WinUI/ChromiumTabSources.h)
+accepts one explicitly chosen standard profile or the direct standard
+profiles under a selected User Data directory. It enumerates regular
+`Sessions/Session_<timestamp>` filenames. The numeric timestamp selects
+the newest or, by a separate choice, second-newest snapshot per profile.
+Review checks that the requested path is still current for that choice.
+It never substitutes an older snapshot after a failed read. Missing
+previous snapshots, nonstandard folders, linked files and encrypted
+stores are unsupported. There is no access to recently closed tab stores,
+private or guest profiles, authentication data or browser accounts.
+The source browser should be closed.
+
+The [shared reader](../core/Sources/AvenCore/ChromiumSessionImport.swift)
+accepts unencrypted SNSS version 3 with a completion marker. It tracks
+regular window membership, tab positions, pin changes, selected navigation
+indices, pruning, group labels and closure records. Only eligible current
+web addresses and titles survive. Aven uses its existing public-link
+filter to skip local, credential-bearing and protected addresses. It
+does not transfer navigation stacks, page state, forms, scripts or
+authentication state. Malformed framing, unknown commands and unsupported
+versions fail that profile. This compatibility path does not open an
+encrypted snapshot or request decryption.
+
+[BrowserImportBatch](../core/Sources/AvenCore/BrowserImportBatch.swift)
+allocates fresh profiles. It never combines these files with history,
+bookmarks or site icons. Regular windows keep their encounter order and
+tabs follow their saved positions. Each contiguous group or run of
+ungrouped tabs becomes an ordered Space within its window. The window
+number and group label describe the source grouping. There is no
+reconstruction of native windows, geometry, group colors or active pages.
+No profile or Space is created from a snapshot without eligible pages.
+The [desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift)
+saves the reviewed additions only once.
+
+Discovery is limited to 4,096 directory entries per listing and 256
+standard profiles. Review reads at most 16 MiB per snapshot and 64 MiB
+in all. Each snapshot permits 200,000 records, 20,000 distinct tabs, 256
+windows and 500,000 navigation entries visited during pruning. The batch
+retains the normal limits of 256 profiles, 256 Spaces and 20,000 tabs.
+Use fewer profiles when a limit is reached.
+
+**Basis, 28 December 2026.** [QUI-319](https://linear.app/quiddance/issue/QUI-319)
+and [QUI-313](https://linear.app/quiddance/issue/QUI-313) specify regular
+window restoration, ordering, separate consent and fallback. Aven
+`2e0ea2ab` supplies the existing profile picker, isolated additions,
+link policy and workspace save. The independent Swift reader and authored
+tests use the public open-source Chromium 159.0.8154.113 storage format.
+See [session files and records](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.113/components/sessions/core/)
+including `session_constants.cc`, `command_storage_backend.cc`,
+`session_command.cc`, `session_service_commands.cc`,
+`base_session_service_commands.cc`, `serialized_navigation_entry.cc`
+and `session_types.h`, plus [string fields](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.113/base/pickle.cc)
+and [group identifiers](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.113/base/token.cc).
+The pinned source and its BSD license were consulted locally. No new
+dependency or artwork was added. Verification used synthetic data only.
+Chrome and Brave releases can vary in format or encryption support.
+
+### Windows Split Views and archived links
+
+The Advanced importer opts into group conversion through
+[BrowserImportBatch](../core/Sources/AvenCore/BrowserImportBatch.swift).
+[ArcSidebarImport](../core/Sources/AvenCore/ArcSidebarImport.swift) accepts
+a portable sidebar group with an explicit `data.splitView` object and
+ordered tab children, following `childrenIds` or the existing parent
+records. [ZenSessionImport](../core/Sources/AvenCore/ZenSessionImport.swift)
+uses the existing `splitViewGroup` marker, `groupId` and session tab order.
+These are the supported portable inputs. There is no assertion that every
+source version exports this metadata. Aven never infers a group from
+matching labels, URLs or proximity.
+
+[BrowserOrganizationImport](../core/Sources/AvenCore/BrowserOrganizationImport.swift)
+retains complete groups of two to four ordinary tabs or pins with the same
+Space, effective profile, folder and pin state. A group inside a folder
+can be preserved. A split inside another split cannot. The first pane
+anchors the row. A portable `layout` string on the group can name an
+[Aven layout](../core/Sources/AvenCore/SplitLayout.swift) for the right
+number of panes. With no layout, Aven uses side by side for two, columns
+for three and a grid for four. An unsupported layout, a partial group or
+mixed ownership leaves eligible pages separate. Imported groups get new
+identifiers along with their members. Space icons use the existing symbol
+mapping. Artwork, theme files, precise source geometry, live folders and
+executable content are excluded.
+
+**Arc archived links** takes one independently selected list of links in
+an existing [portable bookmark format](../core/Sources/AvenCoreDesktopBridge/DesktopBookmarkFile.swift).
+Native archive databases and automatic archive discovery are unsupported.
+The existing file and record ceilings are 16 MiB and 20,000 entries.
+[BookmarkImport](../core/Sources/AvenCore/BookmarkImport.swift) flattens
+folders in export order, retains the first title for each normalized URL
+and uses Aven’s [public link filter](../core/Sources/AvenCore/LinkCollection.swift)
+to skip local, credential-bearing and protected addresses. Up to 500
+eligible distinct links are appended in one workspace save. Extra links
+are reported separately. Existing records are never evicted by import.
+A separate new profile and Space own these links. The file supplies
+neither source profile assignments nor reliable close times. Aven uses
+the import date and shows the newest additions first. No browser visit,
+pin or open tab is created.
+
+**Basis, 28 December 2026.** [QUI-323](https://linear.app/quiddance/issue/QUI-323)
+and [QUI-316](https://linear.app/quiddance/issue/QUI-316) specify ordering,
+boundaries, appearance and separate archive consent. Implementation uses
+Aven `8e5458b3` and its existing readers, layout and archive models,
+[Arc fixture](../tools/fixtures/arc-import-sidebar.json) and authored test
+inputs. The portable split marker and layout mapping are Aven compatibility
+choices verified with synthetic data. Live exports and native Arc archives
+were not examined. No new dependency or source artwork was used.
+See [Windows verification](UI_BEHAVIOR.md) for the review and test surfaces.

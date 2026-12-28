@@ -72,9 +72,8 @@ struct DesktopCommandCatalog: OptionSet {
                 restriction: restriction)
         }
         if contains(.settings), !isPrivate {
-            actions += CommandAction.settings.compactMap { item in
+            actions += CommandAction.settings().map { item in
                 switch item.target {
-                case .settings(.account): nil
                 case .settings(.icon):
                     CommandAction(.settings(.icon), "App Icon", category: item.category)
                 default: item
@@ -112,6 +111,7 @@ struct DesktopCommandCatalog: OptionSet {
     static func identifier(_ target: CommandAction.Target) -> String? {
         switch target {
         case .command(let command): command.rawValue
+        case .settings(let section) where !section.isAvailable(account: .excluded): nil
         case .settings(.icon): "settings/App Icon"
         case .settings(let section): "settings/" + section.rawValue
         case .chromium(let address): address

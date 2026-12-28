@@ -68,13 +68,13 @@ enum class SpacesManagerAction : uint32_t {
   kCheckSelection = 50,
   kMoveSelection,
   kCloseSelection,
+  kCloseLiveTab,
 };
 
 constexpr uint64_t SpacesManagerCapability(SpacesManagerAction action) {
-  static_assert(static_cast<uint32_t>(SpacesManagerAction::kCloseSelection) <
-                56);
+  static_assert(static_cast<uint32_t>(SpacesManagerAction::kCloseLiveTab) < 56);
   const auto value = static_cast<uint32_t>(action);
-  return value <= static_cast<uint32_t>(SpacesManagerAction::kCloseSelection)
+  return value <= static_cast<uint32_t>(SpacesManagerAction::kCloseLiveTab)
              ? uint64_t{1} << value
              : 0;
 }
@@ -82,7 +82,7 @@ constexpr uint64_t SpacesManagerCapability(SpacesManagerAction action) {
 // Presentation facts share the existing mask without changing its ABI shape.
 inline constexpr uint64_t kSpacesSharedEssential = uint64_t{1} << 54;
 static_assert(kSpacesSharedEssential >
-              SpacesManagerCapability(SpacesManagerAction::kCloseSelection));
+              SpacesManagerCapability(SpacesManagerAction::kCloseLiveTab));
 inline constexpr uint64_t kSpacesStorageRequired = uint64_t{1} << 56;
 inline constexpr uint64_t kSpacesStorageReady = uint64_t{1} << 57;
 inline constexpr uint64_t kSpacesStorageEncrypted = uint64_t{1} << 58;
@@ -92,13 +92,13 @@ inline constexpr uint64_t kSpacesStorageSealing = uint64_t{1} << 60;
 // This is a presentation fact, never an action or an accepted old ticket.
 inline constexpr uint64_t kSpacesEditorCurrent = uint64_t{1} << 61;
 static_assert(kSpacesEditorCurrent > kSpacesStorageSealing &&
-              kSpacesEditorCurrent > SpacesManagerCapability(
-                                         SpacesManagerAction::kCloseSelection));
+              kSpacesEditorCurrent >
+                  SpacesManagerCapability(SpacesManagerAction::kCloseLiveTab));
 inline constexpr uint64_t kSpacesStorageRetrying = uint64_t{1} << 55;
 inline constexpr uint64_t kSpacesStorageSealed = uint64_t{1} << 62;
 inline constexpr uint64_t kSpacesResetUnlock = uint64_t{1} << 63;
-static_assert(kSpacesStorageRetrying > SpacesManagerCapability(
-                                           SpacesManagerAction::kCloseSelection));
+static_assert(kSpacesStorageRetrying >
+              SpacesManagerCapability(SpacesManagerAction::kCloseLiveTab));
 
 enum class SpacesManagerPlacement : uint32_t {
   kUnchanged,

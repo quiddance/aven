@@ -2,6 +2,7 @@ Aven content blocking — third-party notices
 
 Brave adblock-rust 0.13.10 (MPL-2.0)
 https://github.com/brave/adblock-rust
+Source: https://static.crates.io/crates/adblock/adblock-0.13.10.crate
 
 EasyList and EasyPrivacy, unmodified snapshots version 202611081056
 Copyright The EasyList authors (https://easylist.to/)
@@ -5840,6 +5841,8 @@ DEALINGS IN THE SOFTWARE.
 
 
 === seahash 4.1.0 — MIT ===
+Authors listed in the published crate: ticki and Tom Almeida
+Source: https://static.crates.io/crates/seahash/seahash-4.1.0.crate
 https://gitlab.redox-os.org/redox-os/seahash
 
 Upstream LICENSE

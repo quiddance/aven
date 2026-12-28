@@ -82,13 +82,7 @@ class PinnedPrivateQuickView final : private content::WebContentsDelegate,
         !owner->CanHover(source_.get()) ||
         page->GetBrowserContext() != source_->GetBrowserContext())
       return false;
-    if (GetAsyncKeyState(VK_LBUTTON) & 0x8000)
-      return false;
-    const HWND viewport = views::HWNDForWidget(source_widget_.get());
-    const HWND capture = GetCapture();
-    if (capture && capture != viewport && !IsChild(viewport, capture))
-      return false;
-    if (capture && (!ReleaseCapture() || GetCapture()))
+    if (GetCapture() || (GetAsyncKeyState(VK_LBUTTON) & 0x8000))
       return false;
     document_ = source_->GetPrimaryMainFrame()->GetWeakDocumentPtr();
     source_id_ = base::ToUpperASCII(source_id->AsLowercaseString());

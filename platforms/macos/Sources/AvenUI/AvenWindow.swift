@@ -1545,7 +1545,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                     .menu(item.title), item.title,
                     category: item.menu?.title ?? "Menu", unavailable: enabled ? nil : "Unavailable here"))
         }
-        actions += CommandAction.settings
+        actions += CommandAction.settings(account: SettingsNavigation.accountStatus(managedProvider))
         let tab = store.selectedTab
         if !store.isPrivate {
             actions += CommandAction.chromium
@@ -1622,6 +1622,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             else { return }
             root.invokeMenuAction(item)
         case .settings(let section):
+            guard section.isAvailable(account: SettingsNavigation.accountStatus(managedProvider)) else { return }
             root.showSettings(from: store)
             root.settingsWindow?.select(section)
         case .chromium(let address):

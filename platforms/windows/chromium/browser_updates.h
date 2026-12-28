@@ -16,6 +16,8 @@
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
 #include "base/process/launch.h"
@@ -39,9 +41,14 @@ class WindowsBrowserUpdates {
   WindowsBrowserUpdates(base::FilePath support,
                         bool automatic,
                         Parse parse,
-                        base::RepeatingClosure changed);
+                        base::RepeatingCallback<void(bool)> changed);
   ~WindowsBrowserUpdates();
 
+  const std::string& installed_version() const { return installed_version_; }
+  bool TakeReleasePublication() {
+    return std::exchange(release_pending_, false);
+  }
+  std::string TakeReceipt() { return std::exchange(receipt_, {}); }
   bool available() const { return !!slot_; }
   bool busy() const {
     return launch_pending_ || (phase_ == Phase::kIdle && request_) ||
@@ -52,6 +59,7 @@ class WindowsBrowserUpdates {
     return configured_ && !busy() && phase_ != Phase::kReady && !restarting_;
   }
   bool restarting() const { return restarting_; }
+  uint64_t ready_offer() const { return Ready() ? generation_ : 0; }
   bool Ready() const {
     return phase_ == Phase::kReady && request_ &&
            request_->approval.is_valid() &&
@@ -67,7 +75,7 @@ class WindowsBrowserUpdates {
     polling_.Stop();
     if (!enabled)
       check_after_cancel_ = false;
-    if (!enabled && busy()) {
+    if (!enabled && busy() && phase_ != Phase::kSetup) {
       Cancel();
       status_ = L"Automatic downloads are off.";
     }
@@ -145,6 +153,13 @@ class WindowsBrowserUpdates {
                                 sizeof(approval) - 1, &written, nullptr) &&
                       written == sizeof(approval) - 1;
     request_->approval.Close();
+    if (sent && !event_.notes.empty() && event_.notes.size() <= 16384) {
+      base::DictValue receipt;
+      receipt.Set("version", event_.version);
+      receipt.Set("markdown", event_.notes);
+      if (const auto bytes = base::WriteJson(receipt))
+        SaveReceipt(request_->slot->directory, *bytes);
+    }
     request_.reset();
     return sent;
   }
@@ -157,9 +172,9 @@ class WindowsBrowserUpdates {
   };
   struct SetupResult {
     std::shared_ptr<Slot> slot;
-    bool configured = false;
+    bool configured = false, guard_busy = false;
     std::wstring error;
-    std::string failure;
+    std::string failure, version, receipt;
   };
   struct Request {
     std::shared_ptr<Slot> slot;
@@ -177,6 +192,51 @@ class WindowsBrowserUpdates {
            !!(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == directory;
   }
 
+  // The helper lock and private directory are held across shutdown. This
+  // advisory record is never installation authority. On the next launch the
+  // installed version must match, and any failure takes precedence.
+  static void SaveReceipt(const base::FilePath& directory,
+                          const std::string& bytes) {
+    base::win::ScopedHandle file(CreateFileW(
+        directory.AppendASCII("Release.json").value().c_str(),
+        GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!Regular(file.get()))
+      return;
+    DWORD written = 0;
+    if (!WriteFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()),
+                   &written, nullptr) ||
+        written != bytes.size() || !FlushFileBuffers(file.get())) {
+      FILE_DISPOSITION_INFO dispose{TRUE};
+      SetFileInformationByHandle(file.get(), FileDispositionInfo, &dispose,
+                                 sizeof(dispose));
+    }
+  }
+
+  static std::string ConsumeReceipt(const base::FilePath& directory) {
+    // One exclusive handle owns both the bounded read and the deletion.
+    base::win::ScopedHandle file(
+        CreateFileW(directory.AppendASCII("Release.json").value().c_str(),
+                    GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    FILE_DISPOSITION_INFO dispose{TRUE};
+    if (!Regular(file.get()) ||
+        !SetFileInformationByHandle(file.get(), FileDispositionInfo, &dispose,
+                                    sizeof(dispose)))
+      return {};
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file.get(), &size) || size.QuadPart <= 0 ||
+        size.QuadPart > 131072)
+      return {};
+    std::string bytes(static_cast<size_t>(size.QuadPart), '\0');
+    DWORD read = 0;
+    if (!ReadFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()),
+                  &read, nullptr) ||
+        read != bytes.size())
+      return {};
+    return bytes;
+  }
+
   static SetupResult PrepareSlot(const base::FilePath& support) {
     SetupResult result;
     base::FilePath executable;
@@ -192,6 +252,17 @@ class WindowsBrowserUpdates {
         !base::PathExists(root.AppendASCII("AvenUpdate.json"))) {
       result.error = L"This Aven release has no update configuration.";
       return result;
+    }
+    std::string config;
+    if (base::ReadFileToStringWithMaxSize(root.AppendASCII("AvenUpdate.json"),
+                                          &config, 8192)) {
+      const auto metadata =
+          base::JSONReader::ReadDict(config, base::JSON_PARSE_RFC);
+      const auto* version =
+          metadata ? metadata->FindString("version") : nullptr;
+      if (version && !version->empty() && version->size() <= 32 &&
+          version->find_first_not_of("0123456789.") == std::string::npos)
+        result.version = *version;
     }
     result.configured = true;
     result.error = L"Could not prepare the private updater folder. Try again.";
@@ -223,10 +294,17 @@ class WindowsBrowserUpdates {
             descriptor->ToSddl(DACL_SECURITY_INFORMATION))
       return result;
     attributes.bInheritHandle = FALSE;
-    slot->guard.Set(CreateFileW(
-        slot->directory.AppendASCII("helper.lock").value().c_str(),
-        GENERIC_READ | GENERIC_WRITE, 0, &attributes, OPEN_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    const auto lock_path = slot->directory.AppendASCII("helper.lock");
+    HANDLE guard = CreateFileW(
+        lock_path.value().c_str(), GENERIC_READ | GENERIC_WRITE, 0, &attributes,
+        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (guard == INVALID_HANDLE_VALUE) {
+      const auto error = GetLastError();
+      result.guard_busy =
+          error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION;
+    }
+    slot->guard.Set(guard);
     if (!Regular(slot->guard.get())) {
       result.error = L"An update may still be finishing. Try again shortly.";
       return result;
@@ -267,6 +345,7 @@ class WindowsBrowserUpdates {
     if (base::ReadFileToStringWithMaxSize(slot->failure, &result.failure,
                                           32768))
       base::DeleteFile(slot->failure);
+    result.receipt = ConsumeReceipt(slot->directory);
     result.slot = std::move(slot);
     result.error.clear();
     return result;
@@ -352,9 +431,23 @@ class WindowsBrowserUpdates {
                        weak_.GetWeakPtr(), generation));
   }
   void SetupFinished(uint64_t generation, SetupResult result) {
-    if (generation != generation_)
+    if (generation != generation_ || stopping_)
       return;
+    // The installer may relaunch Aven before releasing its inherited guard.
+    // Retry the complete setup on its worker without opening a second helper
+    // or letting another check intervene. Only startup has a retry budget.
+    if (result.guard_busy && handoff_retries_) {
+      --handoff_retries_;
+      setup_retry_.Start(FROM_HERE, base::Milliseconds(250), this,
+                         &WindowsBrowserUpdates::Setup);
+      return;
+    }
+    handoff_retries_ = 0;
     phase_ = Phase::kIdle;
+    release_pending_ = true;
+    installed_version_ = std::move(result.version);
+    if (result.failure.empty())
+      receipt_ = std::move(result.receipt);
     configured_ = result.configured;
     slot_ = std::move(result.slot);
     status_ = std::move(result.error);
@@ -496,12 +589,18 @@ class WindowsBrowserUpdates {
       }
     }
     if (!available &&
-        WaitForSingleObject(request_->process.Handle(), 0) != WAIT_TIMEOUT)
+        WaitForSingleObject(request_->process.Handle(), 0) != WAIT_TIMEOUT) {
       Fail(L"The updater stopped before returning a result.");
+      return;
+    }
+    // A transient non-Aven window or lease can change restart eligibility
+    // without a workspace event. Reuse the live offer's one-second watch.
+    if (phase_ == Phase::kReady)
+      Notify(false);
   }
-  void Notify() {
+  void Notify(bool state_changed = true) {
     if (changed_)
-      changed_.Run();
+      changed_.Run(state_changed);
   }
 
   void Schedule() {
@@ -522,6 +621,7 @@ class WindowsBrowserUpdates {
   }
   void Cancel() {
     ++generation_;
+    setup_retry_.Stop();
     if (launch_cancelled_)
       launch_cancelled_->store(true);
     reading_.Stop();
@@ -542,13 +642,17 @@ class WindowsBrowserUpdates {
   Phase phase_ = Phase::kIdle;
   uint64_t generation_ = 0;
   Parse parse_;
-  base::RepeatingClosure changed_;
+  base::RepeatingCallback<void(bool)> changed_;
   scoped_refptr<base::SequencedTaskRunner> worker_;
   std::shared_ptr<Slot> slot_;
   std::unique_ptr<Request> request_;
   Desktop::BrowserUpdateEvent event_;
   std::wstring status_, last_failure_;
+  bool release_pending_ = false;
+  std::string installed_version_, receipt_;
   base::TimeTicks deadline_;
+  unsigned handoff_retries_ = 20;
+  base::OneShotTimer setup_retry_;
   base::RepeatingTimer reading_, polling_;
   base::WeakPtrFactory<WindowsBrowserUpdates> weak_{this};
 };

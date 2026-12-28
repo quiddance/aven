@@ -255,11 +255,17 @@ struct Bar {
   } transition_;
   CompositionTarget::Rendering_revoker popup_opened_, popup_loaded_, transition_rendering_;
   std::optional<int> popup_focus_generation_;
-  struct { void IsReadOnly(bool) {} hstring Text() const { return "draft"; } } input_;
+  bool empty_search_ = false;
+  void ResetEmptyRows() {}
+  struct {
+    void IsReadOnly(bool) {}
+    hstring Text() const { return "draft"; }
+    void Text(const wchar_t*) {}
+  } input_;
   struct {
     Bar* context;
     void action(Bar* b, Action, int) {
-      assert(!b->presented_ && b->root_.visibility == Visibility::Visible);
+      assert(!b->presented_ && !b->frequent && b->root_.visibility == Visibility::Visible);
       b->events += 'E';
       if (b->on_end) b->on_end();
     }
@@ -275,6 +281,9 @@ struct Bar {
   std::string events;
   bool SidebarAnimationsEnabled() const { return motion; }
   void ShowPopup() { popup_.open = native_scrim_.shown = true; }
+  bool frequent = true;
+  void ClearFrequent() { frequent = false; }
+  void ClearCompletion() {}
   void CancelPendingInlineFocus() {}
   void visibility_changed_(bool shown, bool restore) {
     assert(!shown && !popup_.open && !root_.hit && root_.visibility == Visibility::Collapsed);

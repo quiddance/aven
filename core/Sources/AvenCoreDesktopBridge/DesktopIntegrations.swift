@@ -69,7 +69,10 @@ public func desktopIntegrationQuery(
         }
         response = ["error": message]
     }
-    guard let data = try? JSONSerialization.data(withJSONObject: response) else { return nil }
+    // A preview poll must not replace focused controls just because dictionary
+    // iteration changed the order of otherwise identical response fields.
+    let options: JSONSerialization.WritingOptions = input.string("op") == "preview" ? .sortedKeys : []
+    guard let data = try? JSONSerialization.data(withJSONObject: response, options: options) else { return nil }
     return copyString(String(decoding: data, as: UTF8.self))
 }
 

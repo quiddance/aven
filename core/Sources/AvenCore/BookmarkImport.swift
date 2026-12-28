@@ -39,6 +39,11 @@ public struct BookmarkImport: Sendable {
         public fileprivate(set) var skipped = 0
         public fileprivate(set) var hasNestedFolders = false
         public fileprivate(set) var sampleTitles = [String]()
+
+        package var duplicateDetail: String? {
+            guard duplicates > 0 else { return nil }
+            return duplicates == 1 ? "1 duplicate" : "\(duplicates) duplicates"
+        }
     }
 
     private let entries: [Entry]
@@ -103,8 +108,17 @@ public struct BookmarkImport: Sendable {
 
     var hasPins: Bool { !entries.isEmpty }
 
+    package var emptySummary: Summary? {
+        hasPins ? nil : Summary(skipped: skipped)
+    }
+
     public func preview(in space: AvenSpace) -> Summary {
         plan(for: space).summary
+    }
+
+    private struct Placement: Hashable {
+        let folder: UUID?
+        let address: String
     }
 
     private struct FolderKey: Hashable {
@@ -115,7 +129,10 @@ public struct BookmarkImport: Sendable {
     private func plan(for space: AvenSpace) -> (tabs: [AvenTab], folders: [AvenFolder], summary: Summary) {
         var summary = Summary()
         summary.skipped = skipped
-        var pinned = Set(space.tabs.filter(\.pinned).map { Self.urlKey($0.pinnedURL ?? $0.url) })
+        var pinned = Set(
+            space.tabs.filter(\.pinned).map {
+                Placement(folder: $0.folderID, address: Self.urlKey($0.pinnedURL ?? $0.url))
+            })
         let existing = space.folders.filter { $0.live == nil }
         var ids = Dictionary(
             existing.map { (FolderKey(parent: $0.parentID, name: $0.name), $0.id) },
@@ -125,12 +142,12 @@ public struct BookmarkImport: Sendable {
         var folders = [AvenFolder]()
         var tabs = [AvenTab]()
         for entry in entries {
-            guard pinned.insert(entry.key).inserted else { summary.duplicates += 1; continue }
+            var existingPath = [UUID]()
             var parent: UUID?
             for name in entry.path {
                 let key = FolderKey(parent: parent, name: name)
                 if let id = ids[key] {
-                    if !created.contains(id) { reused.insert(id) }
+                    if !created.contains(id) { existingPath.append(id) }
                     parent = id
                 } else {
                     var folder = AvenFolder(name: name)
@@ -142,6 +159,13 @@ public struct BookmarkImport: Sendable {
                     parent = folder.id
                 }
             }
+            // A new folder cannot contain an existing placement. Resolve the entire
+            // path before comparing pins, including those from an earlier store.
+            guard pinned.insert(Placement(folder: parent, address: entry.key)).inserted else {
+                summary.duplicates += 1
+                continue
+            }
+            reused.formUnion(existingPath)
             var tab = AvenTab(url: entry.url, title: entry.title, pinned: true)
             tab.folderID = parent
             tabs.append(tab)
@@ -159,6 +183,21 @@ public struct BookmarkImport: Sendable {
         space.folders += additions.folders
         space.tabs += additions.tabs
         return additions.summary
+    }
+
+    // A portable list has no reliable close times or profile identities.
+    // Flatten in export order, keeping the first label for a repeated URL.
+    func archivePlan() -> (tabs: [AvenTab], duplicates: Int, skipped: Int, excess: Int) {
+        var seen = Set<String>(), tabs = [AvenTab]()
+        var duplicates = 0, skipped = self.skipped, excess = 0
+        for entry in entries {
+            guard CollectionDocument.allowed(entry.url.absoluteString), !entry.title.utf8.contains(0)
+            else { skipped += 1; continue }
+            guard seen.insert(entry.key).inserted else { duplicates += 1; continue }
+            guard tabs.count < 500 else { excess += 1; continue }
+            tabs.append(AvenTab(url: entry.url, title: entry.title))
+        }
+        return (tabs, duplicates, skipped, excess)
     }
 
     private static func urlKey(_ url: URL) -> String {

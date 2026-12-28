@@ -57,15 +57,21 @@ inline std::string Origin(content::WebContents& page) {
   return frame->GetLastCommittedOrigin().Serialize();
 }
 
-inline void Run(content::WebContents& page,
+inline bool Run(content::WebContents& page,
                 content::WeakDocumentPtr document,
                 const std::string& origin,
-                const std::u16string& code) {
+                const std::u16string& code,
+                bool repeatable = false) {
   auto* frame = document.AsRenderFrameHostIfValid();
   if (!frame || frame != page.GetPrimaryMainFrame() || origin.empty() ||
       code.empty() || Origin(page) != origin)
-    return;
-  frame->ExecuteJavaScriptInIsolatedWorld(code, base::NullCallback(), kWorld);
+    return false;
+  // Repeated Run actions share this document's isolated world. Give each
+  // invocation fresh lexical bindings without changing legacy load scripts.
+  frame->ExecuteJavaScriptInIsolatedWorld(
+      repeatable ? u"(() => {\n" + code + u"\n})();" : code,
+      base::NullCallback(), kWorld);
+  return true;
 }
 
 }  // namespace aven::site_script

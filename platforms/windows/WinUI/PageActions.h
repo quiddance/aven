@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include <objidl.h>
 #include <shcore.h>
@@ -735,14 +736,46 @@ class PageActions {
     media_label_.Text(label);
     Label(media_, label);
     settings_.IsEnabled(!private_page_ && tools->site_settings);
+    const auto was_reflecting = std::exchange(reflecting_, true);
+    model_.ads = tools->allow_ads;
+    model_.trackers = tools->allow_trackers;
+    ads_switch_.IsOn(model_.ads);
+    trackers_switch_.IsOn(model_.trackers);
+    reflecting_ = was_reflecting;
     ads_switch_.IsEnabled(tools->blocking && tools->block_ads);
     trackers_switch_.IsEnabled(tools->blocking && tools->block_trackers);
+    const wchar_t* reason =
+        !tools->block_ads && !tools->block_trackers
+            ? L"Ad and tracker blocking are off in Settings → Privacy."
+        : !tools->block_ads ? L"Ad blocking is off in Settings → Privacy."
+        : !tools->block_trackers
+            ? L"Tracker blocking is off in Settings → Privacy."
+            : L"";
+    blocking_reason_.Text(reason);
+    Visible(blocking_reason_, tools->blocking && *reason);
+    Automation::AutomationProperties::SetHelpText(
+        ads_switch_, tools->block_ads ? L"" : reason);
+    Automation::AutomationProperties::SetHelpText(
+        trackers_switch_, tools->block_trackers ? L"" : reason);
     if (*tools->error)
       Fail(tools->error);
   }
 
   void RefreshHeader() {
     const bool prompt = permission_token_ || password_token_;
+    // Focus can move to Close as soon as a request replaces a tools page.
+    // Give it the right action before that first focus announcement.
+    const auto describe = [this](const hstring& title, const hstring& action) {
+      Name(panel_, title);
+      Name(close_, action);
+      ToolTipService::SetToolTip(close_, box_value(action));
+    };
+    if (password_token_)
+      describe(L"Password Prompt", L"Dismiss Password Prompt");
+    else if (permission_token_)
+      describe(L"Site Permission Request", L"Dismiss Site Permission Request");
+    else
+      describe(L"Page Actions panel", L"Close Page Actions");
     icon_.Visibility(!prompt && has_tools_ ? Visibility::Visible
                                            : Visibility::Collapsed);
     if (section_ != Section::kOverview && (prompt || !has_tools_)) {

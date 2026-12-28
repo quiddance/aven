@@ -17,6 +17,7 @@
 #include "base/task/thread_pool.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/browser_process.h"
+#include "crypto/hash.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "net/base/load_flags.h"
 #include "net/base/net_errors.h"
@@ -86,11 +87,16 @@ class WindowsSiteStyles {
           });
     return css;
   }
-  void PreferencesChanged() {
+  void PreferencesChanged(bool automatic_changed = false) {
+    // An explicit Update Now can be in flight even with daily checks off.
+    if (!automatic_changed) {
+      RulesChanged();
+      return;
+    }
     if (!Automatic())
       Cancel(false);
-    Notify();
-    Check(false);
+    if (!Check(false))
+      changed_.Run();
   }
   void RulesChanged() { Notify(); }
   bool Check(bool force) {
@@ -148,11 +154,19 @@ class WindowsSiteStyles {
             .get(),
         base::BindOnce(&WindowsSiteStyles::Downloaded, weak_.GetWeakPtr()),
         8000000);
-    Notify();
+    changed_.Run();
     return true;
   }
 
  private:
+  static std::string ReadCatalogFile(const base::FilePath& path, size_t limit) {
+    // A failed bounded read can leave a parseable prefix. Never publish
+    // that prefix in place of the intact bundle or validated cache.
+    std::string bytes;
+    if (!base::ReadFileToStringWithMaxSize(path, &bytes, limit))
+      return {};
+    return bytes;
+  }
   bool Automatic() const {
     if (!available())
       return false;
@@ -166,6 +180,20 @@ class WindowsSiteStyles {
     if (service->value && !service->core.attach(service->value, workspace_))
       return;
     service->core.workspace = workspace_;
+    // Missing script support or an unreadable local store does not disable
+    // the existing site styles, preview or editor.
+    const auto& core = service->core;
+    if (service->value && core.script_attach && core.script_bind &&
+        core.script_read && core.script_change && core.script_approved) {
+      core.script_attach(service->value, [](const uint8_t* bytes, size_t count,
+                                            uint8_t* output) {
+        // SAFETY: Core borrows exactly count input bytes and provides
+        // 32 writable bytes for this synchronous digest operation.
+        const auto digest =
+            ::crypto::hash::Sha256(UNSAFE_BUFFERS(base::span(bytes, count)));
+        UNSAFE_BUFFERS(base::span(output, digest.size())).copy_from(digest);
+      });
+    }
     service_ = std::move(service);
     Notify();
     if (available()) {
@@ -185,14 +213,18 @@ class WindowsSiteStyles {
       request_.reset();
     }
   }
+  void FailUpdate() {
+    Cancel(true);
+    // Only a published catalog should interrupt a page's live preview.
+    changed_.Run();
+  }
   void Redirect(const GURL& before,
                 const net::RedirectInfo& redirect,
                 const network::mojom::URLResponseHead&,
                 std::vector<std::string>*) {
     if (!service_->core.redirect_allowed(before.spec().c_str(),
                                          redirect.new_url.spec().c_str())) {
-      Cancel(true);
-      Notify();
+      FailUpdate();
     }
   }
   void Downloaded(std::optional<std::string> bytes) {
@@ -207,13 +239,12 @@ class WindowsSiteStyles {
             : "";
     const auto url = loader_->GetFinalURL().spec();
     if (loader_->NetError() != net::OK || (status != 304 && !bytes)) {
-      Cancel(true);
-      Notify();
+      FailUpdate();
       return;
     }
     loader_.reset();
     auto request = request_;
-    base::ThreadPool::PostTaskAndReplyWithResult(
+    const bool posted = base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
         base::BindOnce(
             [](std::shared_ptr<Request> request, std::string url, int status,
@@ -233,6 +264,8 @@ class WindowsSiteStyles {
             request, url, status, bytes.value_or(""), etag, ui_),
         base::BindOnce(&WindowsSiteStyles::PreparedUpdate, weak_.GetWeakPtr(),
                        request));
+    if (!posted)
+      FailUpdate();
   }
   void PreparedUpdate(std::shared_ptr<Request> request,
                       std::shared_ptr<Prepared> prepared) {
@@ -242,10 +275,10 @@ class WindowsSiteStyles {
     if (!prepared->value ||
         service_->core.update_commit(service_->value, request->value,
                                      prepared->value, path.c_str()) == 0) {
-      Cancel(true);
-    } else {
-      request_.reset();
+      FailUpdate();
+      return;
     }
+    request_.reset();
     Notify();
   }
 
@@ -280,20 +313,18 @@ inline WindowsSiteStyles::WindowsSiteStyles(SiteStylesCore core,
                   });
               service->core = std::move(core);
               base::FilePath executable;
-              std::string styles, cleanup, saved, notice;
+              std::string notice;
               if (!base::PathService::Get(base::DIR_EXE, &executable) ||
                   !base::ReadFileToStringWithMaxSize(
                       executable.AppendASCII("ZenInternetStyles-LICENSE.txt"),
                       &notice, 65536) ||
                   notice.empty())
                 return service;
-              base::ReadFileToStringWithMaxSize(
-                  executable.AppendASCII("AvenSiteTransparency.json"), &styles,
-                  8000000);
-              base::ReadFileToStringWithMaxSize(
-                  executable.AppendASCII("AvenSiteCleanup.json"), &cleanup,
-                  8000000);
-              base::ReadFileToStringWithMaxSize(cache, &saved, 12000000);
+              const auto styles = ReadCatalogFile(
+                  executable.AppendASCII("AvenSiteTransparency.json"), 8000000);
+              const auto cleanup = ReadCatalogFile(
+                  executable.AppendASCII("AvenSiteCleanup.json"), 8000000);
+              const auto saved = ReadCatalogFile(cache, 12000000);
               service->value = service->core.open(
                   nullptr, reinterpret_cast<const uint8_t*>(styles.data()),
                   styles.size(),

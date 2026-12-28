@@ -276,15 +276,15 @@ extension AvenStore {
             categories.removeAll { $0 == .passwords || $0 == .cookies }
             guard !categories.isEmpty else { return report }
         }
-        // Chrome has no organization layout. Read one profile at a time before
-        // reserving its destination, so an empty or failed tree creates no Space.
-        let deferChrome = source.isChrome && categories.contains(.bookmarks)
+        // Without an organization import, read each profile before reserving
+        // its destination so an empty or failed tree creates no Space.
+        let deferBookmarks = categories.contains(.bookmarks) && !categories.contains(.spaces)
         let destinations: [String: (profile: UUID, space: UUID)]
         var faviconBudget = 8 * 1024 * 1024
         if categories.contains(.spaces) { progress?(.started(.category(.spaces))) }
         do {
             destinations =
-                deferChrome ? [:] : try prepareArcImport(source, categories: categories, extensionIDs: selectionIDs)
+                deferBookmarks ? [:] : try prepareArcImport(source, categories: categories, extensionIDs: selectionIDs)
         } catch {
             report.failure = error.localizedDescription
             return report
@@ -315,19 +315,38 @@ extension AvenStore {
             var rows = [BrowserImportReport.Row]()
             var target = destinations[profile.id]
             var chrome: ChromeBookmarks?
-            if deferChrome {
+            var pendingBookmarks: BookmarkImport?
+            if deferBookmarks {
                 if let stores = profile.chromeBookmarks {
                     progress?(.started(.category(.bookmarks)))
                     let result = await Task.detached(priority: .userInitiated) { stores.read() }.value
                     if result.hasPins {
                         chrome = result
+                        pendingBookmarks = result.bookmarks
                     } else {
                         if let empty = result.emptyRow { rows.append(empty) }
                         rows += result.failures.map(\.failure)
                         progress?(.finished(.category(.bookmarks), failed: !result.failures.isEmpty))
                     }
+                } else if let file = profile.files[.bookmarks]?.first {
+                    progress?(.started(.category(.bookmarks)))
+                    do {
+                        let tree = try await Task.detached(priority: .userInitiated) {
+                            try source.readBookmarks(file)
+                        }.value
+                        if let empty = tree.emptySummary {
+                            rows.append(.init(.bookmarks, .imported(0, skipped: empty.skipped)))
+                            progress?(.finished(.category(.bookmarks), failed: false))
+                        } else {
+                            pendingBookmarks = tree
+                        }
+                    } catch {
+                        rows.append(.init(.bookmarks, .failed(error.localizedDescription)))
+                        progress?(.finished(.category(.bookmarks), failed: true))
+                    }
                 }
-                if chrome != nil || profile.hasData(categories.filter { $0 != .bookmarks }, extensionIDs: selectionIDs)
+                if pendingBookmarks != nil
+                    || profile.hasData(categories.filter { $0 != .bookmarks }, extensionIDs: selectionIDs)
                 {
                     do {
                         try validateArcImport(categories)
@@ -349,7 +368,7 @@ extension AvenStore {
                 continue
             }
             for category in categories where category != .spaces {
-                if category == .bookmarks && deferChrome && chrome == nil { continue }
+                if category == .bookmarks && deferBookmarks && pendingBookmarks == nil { continue }
                 if category == .extensions {
                     for item in profile.extensions where selectionIDs?.contains("\(profile.id)/\(item.id)") ?? true {
                         progress?(.started(.category(.extensions)))
@@ -360,17 +379,18 @@ extension AvenStore {
                     continue
                 }
                 guard let files = profile.files[category], let file = files.first else { continue }
-                if category != .bookmarks || !deferChrome { progress?(.started(.category(category))) }
+                if category != .bookmarks || !deferBookmarks { progress?(.started(.category(category))) }
                 var failures = [BrowserImportReport.Row]()
                 do {
                     let imported: Int, skipped: Int
+                    var detail: String?
                     switch category {
                     case .spaces, .extensions: continue
                     case .bookmarks:
                         let bookmarks: BookmarkImport
-                        if let chrome, let tree = chrome.bookmarks {
-                            bookmarks = tree
-                            failures = chrome.failures.map(\.failure)
+                        if let pendingBookmarks {
+                            bookmarks = pendingBookmarks
+                            failures = chrome?.failures.map(\.failure) ?? []
                         } else {
                             bookmarks = try await Task.detached(priority: .userInitiated) {
                                 try source.readBookmarks(file)
@@ -382,7 +402,9 @@ extension AvenStore {
                             .subtracting(previous)
                         faviconBudget -= try await importFavicons(
                             profile.favicons, profile: target.profile, tabs: added, byteLimit: faviconBudget)
-                        imported = summary.pins; skipped = summary.skipped + summary.duplicates
+                        imported = summary.pins
+                        skipped = summary.skipped
+                        detail = summary.duplicateDetail
                     case .history:
                         let history = try await Task.detached(priority: .userInitiated) {
                             try BrowserHistoryImport(file: file, live: true)
@@ -405,7 +427,7 @@ extension AvenStore {
                         imported = summary.imported; skipped = summary.skipped
                     }
                     let title = category == .bookmarks ? chrome?.importedTitle : nil
-                    rows.append(.init(category, .imported(imported, skipped: skipped), title: title))
+                    rows.append(.init(category, .imported(imported, skipped: skipped), title: title, detail: detail))
                 } catch {
                     rows.append(.init(category, .failed(error.localizedDescription)))
                 }

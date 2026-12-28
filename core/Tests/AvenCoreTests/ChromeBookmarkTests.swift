@@ -24,6 +24,67 @@ final class ChromeBookmarkTests: XCTestCase {
         XCTAssertTrue(result.failures.isEmpty)
     }
 
+    func testPlacementUsesTheEntireFolderPathAndKeepsTheFirstCopy() throws {
+        let local = Data(
+            #"""
+            {"roots":{"bookmark_bar":{"type":"folder","name":"Bar","children":[
+              {"type":"folder","name":"Work","children":[
+                {"type":"folder","name":"Links","children":[
+                  {"type":"url","name":"Local","url":"https://EXAMPLE.test:443"}]}]},
+              {"type":"folder","name":"Empty","children":[]}]}}}
+            """#.utf8)
+        let account = Data(
+            #"""
+            {"roots":{"bookmark_bar":{"type":"folder","name":"Bar","children":[
+              {"type":"folder","name":"Work","children":[
+                {"type":"folder","name":"Links","children":[
+                  {"type":"url","name":"Account","url":"https://example.test/"}]}]},
+              {"type":"folder","name":"Home","children":[
+                {"type":"folder","name":"Links","children":[
+                  {"type":"url","name":"Personal","url":"https://example.test/"},
+                  {"type":"url","name":"Unsupported","url":"file:///local"}]}]}]}}}
+            """#.utf8)
+        let result = ChromeBookmarks { $0 == .local ? local : account }
+        let plan = try XCTUnwrap(result.bookmarks)
+        var space = AvenSpace(name: "Test", profileID: UUID())
+        let loose = AvenTab(url: try XCTUnwrap(URL(string: "https://example.test/")), pinned: true)
+        space.tabs.append(loose)
+        let bar = AvenFolder(name: "Bar")
+        space.folders.append(bar)
+        let review = plan.preview(in: space)
+        XCTAssertEqual(
+            [review.pins, review.duplicates, review.skipped, review.folders, review.reusedFolders], [2, 1, 1, 4, 1])
+        XCTAssertEqual(plan.addPins(to: &space), review)
+        XCTAssertEqual(space.tabs.first, loose)
+        XCTAssertEqual(space.tabs.dropFirst().map(\.title), ["Local", "Personal"])
+        XCTAssertEqual(space.folders.map(\.name), ["Bar", "Work", "Links", "Home", "Links"])
+        XCTAssertEqual(space.tabs[1].folderID, space.folders[2].id)
+        XCTAssertEqual(space.tabs[2].folderID, space.folders[4].id)
+        XCTAssertEqual(space.folders[2].parentID, space.folders[1].id)
+        XCTAssertEqual(space.folders[4].parentID, space.folders[3].id)
+        space.tabs[1].url = try XCTUnwrap(URL(string: "https://current.test/"))
+        let saved = space
+        let retry = plan.addPins(to: &space)
+        XCTAssertEqual([retry.pins, retry.duplicates, retry.skipped, retry.reusedFolders], [0, 3, 1, 0])
+        XCTAssertEqual(saved, space)
+    }
+
+    func testEveryChromiumReaderDistinguishesEmptyFoldersFromMalformedRoots() throws {
+        let space = AvenSpace(name: "Test", profileID: UUID())
+        for opera in [false, true] {
+            let empty = try BookmarkImport.chromium(tree([]), opera: opera)
+            XCTAssertEqual(empty.preview(in: space), BookmarkImport.Summary())
+            for json in [
+                #"{"roots":{}}"#,
+                #"{"roots":{"bookmark_bar":{"type":"url","name":"Root","url":"https://example.test/"}}}"#,
+                #"{"roots":{"other":{"type":"folder","name":"Other"}}}"#,
+                #"{"roots":{"other":{"type":"folder","name":"Other","children":[{"type":"url","name":"Missing URL"}]}}}"#,
+            ] {
+                XCTAssertThrowsError(try BookmarkImport.chromium(Data(json.utf8), opera: opera))
+            }
+        }
+    }
+
     func testMissingAndEmptyAreDistinctFromMalformedOrUnsupported() throws {
         for store in ChromeBookmarkStore.allCases {
             for other in [nil, tree([])] {

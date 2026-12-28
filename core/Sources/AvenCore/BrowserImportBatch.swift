@@ -18,14 +18,89 @@ package struct BrowserSpaceCounts {
 /// Detached additions. Each source file gets its own profile namespace, even when
 /// two Zen sessions use the same container IDs. No destination exists until consent.
 package struct BrowserImportBatch {
-    package enum Format: Int32 { case chromium, opera, zen, arc, dia, database, databaseWithVisits }
+    package struct NoPins: Error {
+        package let skipped: Int
+    }
+
+    package enum Format: Int32 {
+        case chromium, opera, zen, arc, dia, database, databaseWithVisits
+        case firefox = 7
+        case chromiumTabs = 8
+    }
+    private var importingChromiumTabs = false
+
+    package private(set) var firefoxOnly = false
+    package private(set) var canReuseFirefoxProfile = false
+    package private(set) var firefoxDestination: FirefoxDestination?
+
+    /// Existing profiles receive new Spaces. The selected Space is an ownership
+    /// check, never a destination for merging or replacing tabs.
+    package struct FirefoxDestination {
+        let space: UUID
+        let spaceName: String
+        let profile: UUID
+        package let profileName: String
+
+        func available(in workspace: Workspace) -> Bool {
+            workspace.spaces.contains {
+                $0.id == space && $0.name == spaceName && $0.profileID == profile && $0.protection == nil
+            } && workspace.profiles.contains { $0.id == profile && $0.name == profileName }
+                && workspace.canUseProfile(profile, inSpace: space)
+        }
+    }
+
+    package mutating func assignFirefoxProfile(space: UUID, profile: UUID, in workspace: Workspace) -> Bool {
+        guard canReuseFirefoxProfile, let owner = workspace.spaces.first(where: { $0.id == space }),
+            let destination = workspace.profiles.first(where: { $0.id == profile })
+        else { return false }
+        let target = FirefoxDestination(
+            space: space, spaceName: owner.name, profile: profile, profileName: destination.name)
+        guard target.available(in: workspace) else { return false }
+        for index in spaces.indices { spaces[index].profileID = profile }
+        profiles.removeAll()
+        firefoxDestination = target
+        canReuseFirefoxProfile = false
+        return true
+    }
+
     package private(set) var profiles = [AvenProfile]()
     package private(set) var spaces = [AvenSpace]()
     package private(set) var duplicates = 0
     package private(set) var skipped = 0
+    private var fallbackGroupSpaces = [Set<UUID>]()
+    private var archived = [AvenTab]()
+    package private(set) var excess = 0
+
+    package var archiveCount: Int { archived.count }
+    package var splitCounts: (preserved: Int, separate: Int) {
+        var preserved = 0
+        for space in spaces where !excludedSpaces.contains(space.id) {
+            preserved += space.splits.count
+        }
+        let separate = fallbackGroupSpaces.lazy.filter { !$0.isSubset(of: excludedSpaces) }.count
+        return (preserved, separate)
+    }
+
+    package init?(archive: BookmarkImport) {
+        let plan = archive.archivePlan()
+        guard !plan.tabs.isEmpty else { return nil }
+        let profile = AvenProfile(name: "Arc archive")
+        profiles = [profile]
+        spaces = [AvenSpace(name: profile.name, profileID: profile.id)]
+        archived = plan.tabs
+        duplicates = plan.duplicates
+        skipped = plan.skipped
+        excess = plan.excess
+    }
+
+    package func archivedTabs(now: Date = Date()) -> [ArchivedTab] {
+        guard let space = spaces.first else { return [] }
+        return archived.map { ArchivedTab(tab: $0, spaceID: space.id, profileID: space.profileID, closedAt: now) }
+    }
 
     // One selected source at a time. Site icons must never match by URL
     // across different source profiles. A Zen database belongs to context 0.
+    package private(set) var bookmarkSummary: BookmarkImport.Summary?
     package private(set) var historyDestination: UUID?
     package private(set) var historyProfiles = Set<UUID>()
     package private(set) var iconTargets = [String: [(Int, Int)]]()
@@ -35,7 +110,48 @@ package struct BrowserImportBatch {
     // through review, even when two links have identical titles and URLs.
     package private(set) var diaLayout: BrowserOrganizationImport?
 
+    // Only a standalone organization export can be narrowed after scanning.
+    // Keep the complete ordered draft so Back and reselect never need another read.
+    package private(set) var allowsSpaceSelection = false
+    package private(set) var excludedSpaces = Set<UUID>()
+
+    package mutating func selectSpace(_ position: Int, included: Bool) -> Bool {
+        guard allowsSpaceSelection, (-1...spaces.count).contains(position) else { return false }
+        if position < 0 {
+            excludedSpaces = included ? [] : Set(spaces.map(\.id))
+        } else if position > 0 {
+            let id = spaces[position - 1].id
+            if included {
+                excludedSpaces.remove(id)
+            } else {
+                excludedSpaces.insert(id)
+            }
+        }
+        return true
+    }
+
+    package var selectedProfiles: [AvenProfile] {
+        guard !excludedSpaces.isEmpty else { return profiles }
+        var owners = Set<UUID>()
+        for space in spaces where !excludedSpaces.contains(space.id) {
+            owners.insert(space.profileID)
+            // Zen tabs can use a different container from the Space.
+            owners.formUnion(space.tabs.compactMap(\.profileID))
+        }
+        return profiles.filter { owners.contains($0.id) }
+    }
+
+    package var selectedDiaReview: DiaPinReview? {
+        guard var layout = diaLayout else { return nil }
+        layout.spaces = zip(spaces, layout.spaces).compactMap { excludedSpaces.contains($0.id) ? nil : $1 }
+        return DiaPinReview(layout)
+    }
+
     package func spacesForImport(pinning selection: Set<UUID>) -> [AvenSpace] {
+        applyingPins(selection).filter { !excludedSpaces.contains($0.id) }
+    }
+
+    private func applyingPins(_ selection: Set<UUID>) -> [AvenSpace] {
         guard let diaLayout, !selection.isEmpty else { return spaces }
         let source = DiaPinReview.applying(selection, to: diaLayout)
         // OrganizationImport remaps IDs one-to-one without reordering rows.
@@ -120,22 +236,34 @@ package struct BrowserImportBatch {
     }
 
     package func canAppend(to workspace: Workspace) -> Bool {
+        if let firefoxDestination { return firefoxDestination.available(in: workspace) }
         let names = Set(workspace.profiles.map { $0.name.lowercased() })
-        return profiles.allSatisfy { !names.contains($0.name.lowercased()) }
+        guard excludedSpaces.count < spaces.count else { return false }
+        return selectedProfiles.allSatisfy { !names.contains($0.name.lowercased()) }
     }
 
     package mutating func add(
         format: Format, name: String, data: Data, preferences: Data? = nil, containers: Data? = nil,
         gecko: BookmarkImport? = nil
     ) throws {
+        guard archived.isEmpty, spaces.isEmpty || importingChromiumTabs == (format == .chromiumTabs)
+        else { throw WorkspaceMigrationError.invalidBookmarks }
         guard data.count <= BookmarkImport.maximumFileSize else { throw WorkspaceMigrationError.oversizedFile }
-        guard name.utf8.count <= 4096, !name.isEmpty else {
+        guard name.utf8.count <= 4096, !name.isEmpty,
+            firefoxDestination == nil, spaces.isEmpty || firefoxOnly == (format == .firefox)
+        else {
             throw WorkspaceMigrationError.invalidBookmarks
         }
         let layout: BrowserOrganizationImport?
         let sources: [(id: String, name: String)]
         var bookmarks: BookmarkImport?
         switch format {
+        case .chromiumTabs:
+            guard preferences == nil, containers == nil, gecko == nil else {
+                throw WorkspaceMigrationError.invalidBookmarks
+            }
+            layout = try ChromiumSessionImport.read(data)
+            sources = [("regular", name)]
         case .database, .databaseWithVisits:
             // The desktop reader confirmed detached bookmarks or selected
             // history before requesting a database-only destination.
@@ -146,11 +274,24 @@ package struct BrowserImportBatch {
             layout = nil
             sources = [(name, name)]
             bookmarks = try .chromium(data, opera: format == .opera)
+        case .firefox:
+            guard preferences == nil, gecko == nil else { throw WorkspaceMigrationError.invalidBookmarks }
+            var windows = try FirefoxSessionImport(data: data).organization
+            for i in windows.spaces.indices {
+                windows.spaces[i].space.name = "\(name) · \(windows.spaces[i].space.name)"
+            }
+            layout = windows
+            let names = ZenSessionImport.containerNames(containers)
+            sources = windows.profileIDs.map { id in
+                let label = id == "0" ? "Default" : names[Int(id) ?? -1] ?? "Container \(id)"
+                return (id, "\(name) · \(label)")
+            }
         case .zen:
             let session: ZenSessionImport
             do {
                 session = try ZenSessionImport(
-                    data: data, containerSpecificEssentials: ZenSessionImport.separateEssentials(preferences))
+                    data: data, containerSpecificEssentials: ZenSessionImport.separateEssentials(preferences),
+                    preservingSplits: true)
             } catch WorkspaceMigrationError.oversizedFile {
                 throw WorkspaceMigrationError.oversizedFile
             } catch {
@@ -165,7 +306,7 @@ package struct BrowserImportBatch {
                 return (String(context), "\(name) · \(label)")
             }
         case .arc:
-            let sidebar = try ArcSidebarImport(data: data)
+            let sidebar = try ArcSidebarImport(data: data, preservingSplits: true)
             layout = sidebar.layout
             sources = sidebar.profileIDs.map { id in
                 let label = id.hasPrefix("Unassigned ") ? sidebar.profileName(id) ?? "Separate profile" : id
@@ -175,6 +316,9 @@ package struct BrowserImportBatch {
             let dia = try DiaMarkdownImport(data: data)
             layout = dia.layout
             sources = dia.layout.spaces.map { ($0.profile, "Dia — \($0.space.name)") }
+        }
+        if layout == nil, format != .databaseWithVisits, let empty = bookmarks?.emptySummary {
+            throw NoPins(skipped: empty.skipped)
         }
         guard profiles.count + sources.count <= 256 else { throw WorkspaceMigrationError.oversizedFile }
         guard !sources.isEmpty, Set(sources.map(\.id)).count == sources.count else {
@@ -211,18 +355,32 @@ package struct BrowserImportBatch {
         switch format {
         case .chromium, .opera, .database, .databaseWithVisits: historyDestination = additions.profiles.first?.id
         case .zen: historyDestination = additions.destinations["0"]
-        case .dia, .arc: historyDestination = nil
+        case .dia, .arc, .firefox, .chromiumTabs: historyDestination = nil
         }
+        bookmarkSummary = summary
         if let historyDestination { historyProfiles.insert(historyDestination) }
         iconTargets.removeAll()
-        for (index, space) in additions.spaces.enumerated() {
+        importingChromiumTabs = format == .chromiumTabs
+        for (index, space) in additions.spaces.enumerated() where format != .firefox && !importingChromiumTabs {
             for (tabIndex, tab) in space.tabs.enumerated() {
                 let address = tab.pinnedURL ?? tab.url
                 guard ["https", "http"].contains(address.scheme?.lowercased() ?? "") else { continue }
                 iconTargets[address.absoluteString, default: []].append((spaces.count + index, tabIndex))
             }
         }
+        firefoxOnly = format == .firefox
+        canReuseFirefoxProfile = firefoxOnly && spaces.isEmpty && sources.map(\.id) == ["0"]
+        allowsSpaceSelection = !firefoxOnly && !importingChromiumTabs && spaces.isEmpty && layout != nil && gecko == nil
         diaLayout = format == .dia && spaces.isEmpty ? layout : nil
+        if let layout {
+            // A partial group can have eligible pages in several Spaces.
+            // Its ID is meaningful only within the file currently being added.
+            var affected = [String: Set<UUID>]()
+            for (source, destination) in zip(layout.spaces, additions.spaces) {
+                for group in source.separateGroups { affected[group, default: []].insert(destination.id) }
+            }
+            fallbackGroupSpaces += affected.values
+        }
         profiles += additions.profiles
         spaces += additions.spaces
         duplicates += summary?.duplicates ?? 0

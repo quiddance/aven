@@ -1158,6 +1158,21 @@ bool PreTranslateBrowserShortcut(const MSG& message,
       shortcut_composing_ || RecentTabsComposition(route->scope == 1) ||
       ((GetKeyState(VK_RMENU) & 0x8000) && (GetKeyState(VK_CONTROL) & 0x8000)))
     return false;
+  // A mounted command editor has first refusal before the same digit is
+  // consumed by a tab shortcut, a custom binding or a retired default.
+  if (!from_renderer && route->scope == 0 && message.wParam >= '1' &&
+      message.wParam <= '5' &&
+      windows::ShortcutModifiers() == windows::kShortcutControl &&
+      command_presentation_bound_ && command_presentation_api_ &&
+      command_presentation_api_->version >= 4 && CanUseCommandPresentation()) {
+    if (command_presentation_api_->frequent_shortcut(
+            host_, PinnedSettingsContext(), command_presentation_.ticket(),
+            static_cast<uint32_t>(message.wParam),
+            (message.lParam & (1L << 30)) != 0))
+      return true;
+    if (!weak)
+      return false;
+  }
   const int32_t scope = route->scope == 4   ? 0
                         : route->scope == 6 ? 1
                         : route->scope == 7 ? 0

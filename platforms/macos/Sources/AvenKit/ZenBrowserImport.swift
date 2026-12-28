@@ -179,6 +179,7 @@ extension AvenStore {
                 progress?(.started(.category(category)))
                 do {
                     let imported: Int, skipped: Int
+                    var detail: String?
                     switch category {
                     case .bookmarks:
                         let bookmarks = try await Task.detached(priority: .userInitiated) {
@@ -190,7 +191,9 @@ extension AvenStore {
                             .subtracting(previous)
                         faviconBudget -= try await importFavicons(
                             profile.favicons, profile: target.profile, tabs: added, byteLimit: faviconBudget)
-                        imported = summary.pins; skipped = summary.skipped + summary.duplicates
+                        imported = summary.pins
+                        skipped = summary.skipped
+                        detail = summary.duplicateDetail
                     case .history:
                         let history = try await Task.detached(priority: .userInitiated) {
                             try BrowserHistoryImport(file: file, live: true)
@@ -205,7 +208,7 @@ extension AvenStore {
                         imported = summary.imported; skipped = summary.skipped
                     case .spaces, .passwords, .extensions: continue
                     }
-                    rows.append(.init(category, .imported(imported, skipped: skipped)))
+                    rows.append(.init(category, .imported(imported, skipped: skipped), detail: detail))
                 } catch { rows.append(.init(category, .failed(error.localizedDescription))) }
                 progress?(.finished(.category(category), failed: rows.last?.failed == true))
             }

@@ -56,6 +56,12 @@ struct Surface {
   void Close(){assert(false);}
   bool CancelDrag(){return false;}
   bool DismissFolderPreview(){return false;}
+  bool essential = false;
+  bool DismissEssentialPreview(){
+    if (!essential) return false;
+    essential = false;
+    return true;
+  }
   bool DeselectTabs(){return false;}
 };
 enum class PageAction { kExitReader };
@@ -145,6 +151,8 @@ int main(){
   view.developer_capture_ = &capture;
   assert(window.Perform("dismissFeature") && capture.dismissed && !find_dismissals);
   view.developer_capture_ = nullptr;
+  view.spaces_.essential = true;
+  assert(window.Perform("dismissFeature") && !view.spaces_.essential && !find_dismissals);
   assert(window.Perform("dismissFeature") && find_dismissals == 1 && view.downloads_.hover_open_);
   native_focus = true;
   focused = 3;
@@ -168,6 +176,9 @@ int main(){
   key.handled = false;
   outside.Preview(key);
   assert(!key.handled && outside.downloads_.hover_open_);
+  outside.spaces_.essential = true;
+  outside.Preview(key);
+  assert(key.handled && !outside.spaces_.essential && outside.revealed);
   Hover hover;
   Actions reader;
   Private priv{&hover, &reader};

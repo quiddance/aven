@@ -127,6 +127,29 @@ mod tests {
     }
 
     #[test]
+    fn loopback_fixture_matches_each_enabled_list() {
+        for (path, expected) in [
+            ("banner-ads-rotator/fixture.js", 1),
+            ("a8c-analytics.js", 2),
+            ("banner-ads-rotator/a8c-analytics.js", 3),
+            ("application.js", 0),
+        ] {
+            for host in ["example.test", "sub.example.test", "localhost", "127.0.0.1"] {
+                let source = format!("http://{host}:63486/");
+                let url = format!("{source}{path}");
+                let request = Request::new(&url, &source, "script", "GET").unwrap();
+                for mask in 0..4 {
+                    assert_eq!(
+                        match_categories(engines(), &request, mask & 1 != 0, mask & 2 != 0),
+                        expected & mask,
+                        "{url}, enabled mask {mask}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn youtube_blocks_ad_only_requests_but_preserves_playback() {
         let category = |url, kind, method, ads| {
             let request =

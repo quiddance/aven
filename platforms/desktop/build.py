@@ -171,6 +171,7 @@ def stage(
             patches.append(client / "chromium/mac_host_gperf.patch")
     apply_patch_series(chromium, patches)
     if platform == "windows":
+        apply_patch_series(chromium, [DESKTOP / "chromium/site_tint.patch"])
         # Independent permissions component files can upgrade an existing
         # desktop overlay without reapplying the browser patch series.
         apply_patch_series(chromium, [DESKTOP / "chromium/site_permission_documents.patch"])
@@ -178,6 +179,7 @@ def stage(
         apply_patch_series(chromium, [client / "chromium/pinned_save_page.patch"])
         apply_patch_series(chromium, [client / "chromium/devtools_dock.patch"])
         apply_patch_series(chromium, [client / "chromium/web_prompts.patch"])
+        apply_patch_series(chromium, [client / "chromium/passkey_chooser.patch"])
         apply_patch_series(chromium, [client / "chromium/extension_routes.patch"])
         apply_patch_series(chromium, [client / "chromium/playback.patch"])
         apply_patch_series(chromium, [DESKTOP / "chromium/pdf_viewer.patch"])
@@ -261,9 +263,12 @@ def stage(
         overlay / "aven_download_repository_bridge.h",
     )
     copy_if_changed(DESKTOP / "prototype/appearance.h", overlay / "appearance.h")
+    copy_if_changed(PLATFORMS.parent / "core/Sources/AvenMediaScan/media_scan.h", overlay / "media_scan.h")
     for source in (DESKTOP / "icons").glob("*.h"):
         copy_if_changed(source, overlay / source.name)
     (chromium / output).mkdir(parents=True, exist_ok=True)
+    for name in ("LICENSE", "NOTICE"):
+        copy_if_changed(PLATFORMS.parent / name, chromium / output / f"Aven-{name}.txt")
     copy_if_changed(PLATFORMS.parent / "assets/icons/LICENSE", chromium / output / "AvenIcons-LICENSE.txt")
     copy_if_changed(
         PLATFORMS.parent / "assets/licenses/Arc-Import-LICENSE.txt", chromium / output / "Arc-Import-LICENSE.txt"
