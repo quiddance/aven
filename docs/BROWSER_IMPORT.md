@@ -127,6 +127,30 @@ own 16 MiB and 20,000-entry limit. The desktop bridge returns the readable
 stores and one detached plan for the existing destination or profile batch.
 Only a new review can change its contents. Tests use synthetic data.
 
+28 December 2026, [QUI-325](https://linear.app/quiddance/issue/QUI-325).
+Dia documents Markdown export of tabs, profiles and groups for
+[Windows 1.7.0](https://www.diabrowser.com/changelog/windows/1-7-0) and
+[macOS 1.58.0](https://www.diabrowser.com/changelog/mac/1-58-0).
+The macOS 1.58.2 (91529) observations recorded above establish the
+heading layout, Favorites, groups and bare addresses for that sample.
+Neither announcement establishes a direct organization reader, a Windows
+file layout or a reliable distinction between live and manually named
+Pull Requests groups. A live Windows export and a documented direct
+source for original titles, icons, pin state, group expansion and archived
+links remain unverified. No private application data was inspected.
+
+Windows at `ce6c0dc6` already used an explicit local export and optional
+profile labels. Keep that boundary and manual pin review. The shared
+[parser](../core/Sources/AvenCore/DiaMarkdownImport.swift) rejects lists
+of plain tasks without any address, preserves empty Spaces and records
+skips within supported layouts. The Windows picker explains the export
+path, omitted data and how to preserve a manually named group in a copy.
+See [Windows behavior](UI_BEHAVIOR.md) and [migration steps](MIGRATION.md).
+Synthetic parser and desktop bridge fixtures cover partial profile
+selection, repeated tabs, nested reserved groups, a renamed group,
+unsupported layouts, retry and workspace reload. The adapter fixture
+checks error messages without opening a browser or a real profile.
+
 24 December 2026. QUI-144 requests an opt-in setup and Advanced review of
 profiles and portable organization. Behavioral references are Aven’s macOS
 `BrowserImportReview`, `BrowserImportPreview`, `ZenBrowserImport`, `ArcBrowserImport`,

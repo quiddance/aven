@@ -2938,6 +2938,8 @@ On macOS, **Dia** is a source choice in both onboarding and standalone import, w
 
 A valid export adds **Spaces & tabs** to the existing tile review. Visual profiles become Spaces, Favorites become Essentials (overflow remains pinned), groups become collapsed pinned folders, empty groups survive, and ungrouped links default to ordinary tabs. Only safe web URLs are retained, including complete queries; source pages remain unloaded. Tab titles, ordinary pin flags, collapse state and website-data identifiers are absent from the observed export, so Aven uses host titles and exposes the limits in Import notes. Reserved Pull Requests/GitHub Pull Requests groups are skipped, including descendants; a manually named group with the same name is also skipped because the export has no live-folder marker. Other live-group types cannot be identified reliably. Nested groups retain their parent folders. File/count/path limits and exceptional states are documented in [browser migration](BROWSER_IMPORT.md#dia).
 
+On macOS and Windows the shared Dia parser accepts empty Space and group headings. When an export contains list entries, at least one must include a URL scheme. A plain task list under **Tabs** now follows the existing unsupported export path. Unsupported individual links in a mixed export still count as skipped. See [QUI-325](https://linear.app/quiddance/issue/QUI-325) and [parser tests](../core/Tests/AvenCoreTests/DiaMarkdownImportTests.swift).
+
 **Choose tabs to pin** (macOS, 25 December 2026). In both import flows, a valid Dia export with ungrouped tabs adds a collapsed disclosure after **Profiles for your Spaces** when **Spaces & tabs** is checked. Its label includes the selected count, initially zero. Opening it explains that the export lacks pin flags. Entries appear in file order, ten per page. **Previous** and **Next** appear for longer lists, disabled at either end. Each numbered row shows the web address above the destination Space name and a trailing native checkbox. Truncated labels have tooltips. The list and accessible labels omit queries and fragments. The saved URL retains both. Repeated entries are independent. Groups, Essentials, overflow pins and skipped entries never appear as choices.
 
 Click a label or toggle its checkbox with the pointer or keyboard to switch between a regular tab and a pin. The native checkbox announces the position, address, Space and checked state. Selected rows use the existing checked tile outline. **Profiles for your Spaces** updates the pin and regular tab counts. Paging, closing the disclosure, unchecking and rechecking the category or going Back retain choices for this scan. A new scan clears them. Cancel and Skip Import save nothing. During onboarding, returning to the same scan after Skip Import retains the choices. Only **Import Data** with the category checked saves the new pins. Existing busy, failure, retry, keyboard focus and reduced-motion behavior applies. No additional window, focus request, shortcut or custom animation.
@@ -7340,6 +7342,27 @@ prefix. **Remove folder** returns to the export alone. An unreadable folder
 or too many profiles prompts another selection or removal. An invalid
 export needs a new file. The Windows flow has no other category switches
 and copies no site data, extensions or sign-ins from these folders.
+
+In both flows, the source explains that the folder alone cannot supply
+Spaces. The native file picker offers Dia Markdown files (.md and
+.markdown) and **All files**. Cancel returns to the current selection.
+An unreadable, oversized or unsupported export gives distinct guidance
+to choose a readable copy, a smaller file or a fresh Markdown export.
+Review and results explain host names as titles, repeated tabs kept
+separately, and unavailable archived links, icons, group expansion and
+pin flags. The existing wrapping status region also explains that skipped
+items can include unsupported links and entire **Pull Requests** or
+**GitHub Pull Requests** groups. A manually named group can be renamed
+in a copy and reviewed again before import. The same keyboard navigation,
+focus, announcements and reduced-motion behavior apply.
+
+[QUI-325](https://linear.app/quiddance/issue/QUI-325), 28 December 2026.
+[Export evidence and limits](BROWSER_IMPORT.md#windows-profile-review) ·
+[picker](../platforms/windows/WinUI/BrowserImport.h) ·
+[read errors](../platforms/windows/WinUI/BrowserProfileSources.h) ·
+[adapter test](../platforms/windows/Tests/history_import_window_test.py) ·
+[native fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp) ·
+[desktop bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift).
 
 **Profiles for your Spaces** shows each Space, its reviewed destination and
 live counts above **Choose tabs to pin**. The export omits icons, so the

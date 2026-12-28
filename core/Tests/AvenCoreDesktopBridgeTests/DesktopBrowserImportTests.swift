@@ -436,6 +436,53 @@ final class DesktopBrowserImportTests: XCTestCase {
         }
     }
 
+    func testDiaUnsupportedInputAndRetryWithReservedGroupsAndDuplicateTabs() throws {
+        try withWorkspace { owner, url in
+            let workspace = Unmanaged.passUnretained(owner).toOpaque()
+            let original = try XCTUnwrap(owner.snapshot)
+            let before = try Data(contentsOf: url)
+            var draft: UnsafeMutableRawPointer?
+            defer { desktopBrowserImportClose(draft) }
+            func scan(_ text: String) -> Int32 {
+                Array(text.utf8).withUnsafeBufferPointer {
+                    desktopBrowserImportAdd(&draft, 4, "Dia.md", $0.baseAddress, Int32($0.count), nil, 0, nil, 0)
+                }
+            }
+            XCTAssertEqual(scan("# Notes\n## Tabs\n- task"), 0)
+            XCTAssertNil(draft)
+            XCTAssertEqual(try Data(contentsOf: url), before)
+            let text = """
+                # Home
+                ## Tabs
+                - https://example.test/page
+                - https://example.test/page
+                ### Pull Requests
+                - https://example.test/excluded
+                # Work
+                ## Favorites
+                - https://example.test/work
+                """
+            XCTAssertEqual(scan(text), 1)
+            let preview: DesktopBrowserSpace = { _, _, _, _, _, _, _, profiles, duplicates, skipped in
+                XCTAssertEqual([profiles, duplicates, skipped], [2, 0, 2])
+            }
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 0, nil, preview), 1)
+            var selected: Int32 = 0
+            XCTAssertEqual(desktopBrowserImportDiaPins(draft, 0, 2, 1, &selected, nil, nil, nil), 2)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 0, nil, preview), 1)
+            XCTAssertEqual(try Data(contentsOf: url), before)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 1, nil, nil), 1)
+            let saved = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: url))
+            XCTAssertEqual(saved.selectedSpaceID, original.selectedSpaceID)
+            XCTAssertEqual(Array(saved.spaces.prefix(original.spaces.count)), original.spaces)
+            let spaces = Array(saved.spaces.suffix(2))
+            XCTAssertNotEqual(spaces[0].profileID, spaces[1].profileID)
+            XCTAssertEqual(spaces[0].tabs.map(\.pinned), [false, true])
+            XCTAssertEqual(spaces[0].tabs.map(\.url.path), ["/page", "/page"])
+            XCTAssertEqual(spaces[1].tabs.first?.isEssential, true)
+        }
+    }
+
     func testReviewBindsWorkspaceAndFreezesAcceptedProfilesUntilSingleCommit() throws {
         try withWorkspace { owner, url in
             let workspace = Unmanaged.passUnretained(owner).toOpaque()

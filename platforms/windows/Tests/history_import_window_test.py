@@ -99,7 +99,8 @@ std::vector<uint8_t> ReadLocalImport(const std::wstring& path, size_t, bool& lar
   }
   if (path.ends_with(L"clean.jsonlz4"))
     ++backups;
-  if (path.ends_with(L"Bookmarks") || path.ends_with(L"zen-sessions.jsonlz4")) {
+  if (path.ends_with(L"Bookmarks") || path.ends_with(L"zen-sessions.jsonlz4") ||
+      path.ends_with(L"Dia.md")) {
     large = oversize;
     if (!oversize)
       return {1};
@@ -204,6 +205,18 @@ void CheckMixedResults() {
     visit(sink, "Destination", "https://example.invalid/?private");
     return 1;
   };
+  BrowserProfileSource dia{L"Dia", L"Dia.md", AVEN_BROWSER_DIA, {}};
+  const auto check_dia_error = [&](const wchar_t* expected) {
+    BrowserExtras failed;
+    auto result = ReadBrowserProfiles(failed, false, {dia}, callbacks, cancelled);
+    assert(!result.draft && result.message.find(expected) != std::wstring::npos);
+  };
+  oversize = false;
+  check_dia_error(L"Unsupported Dia layout");
+  oversize = true;
+  check_dia_error(L"smaller Dia Markdown export");
+  dia.path = L"Missing.md";
+  check_dia_error(L"readable local copy");
   BrowserProfileSource profile{L"First", L"Bookmarks", AVEN_BROWSER_CHROMIUM,
                                L"Folder", true, true};
   oversize = true;
