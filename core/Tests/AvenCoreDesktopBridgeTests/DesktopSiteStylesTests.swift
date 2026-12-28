@@ -329,6 +329,31 @@ final class DesktopSiteStylesTests: XCTestCase {
         }
     }
 
+    func testCorruptCacheAndInvalidUpdateLeaveBundledSitesAvailableForRetry() throws {
+        try withWorkspace { owner, _ in
+            let service = try open(owner, cache: Data("truncated".utf8))
+            defer { closeDesktopSiteStyles(service) }
+            let sites = ["example.test", "sub.example.test"]
+            XCTAssertEqual(read(service).rows, sites)
+            let (first, info) = begin(service)
+            let pending = try XCTUnwrap(first)
+            defer { closeDesktopSiteStyleUpdate(pending) }
+            for css in ["   ", String(repeating: "x", count: 100_001)] {
+                let data = Data(#"{"website":{"new.test.css":{"transparency":"\#(css)"}}}"#.utf8)
+                XCTAssertNil(prepare(pending, url: info.url, bytes: data))
+            }
+            cancelDesktopSiteStyleUpdate(service, pending, 1)
+            XCTAssertEqual(read(service).rows, sites)
+            XCTAssertFalse(read(service).error.isEmpty)
+            XCTAssertFalse(read(service).updating)
+            let retry = try XCTUnwrap(begin(service).0)
+            defer { closeDesktopSiteStyleUpdate(retry) }
+            XCTAssertTrue(read(service).error.isEmpty)
+            XCTAssertFalse(read(service).automatic)
+            cancelDesktopSiteStyleUpdate(service, retry, 0)
+        }
+    }
+
     func testCancelledMalformedForeignAndFailedCacheDoNotReplaceCurrentCatalog() throws {
         try withWorkspace { owner, directory in
             let service = try open(owner); defer { closeDesktopSiteStyles(service) }

@@ -7615,6 +7615,8 @@ struct SidebarSpacesTest {
            automatic = false, updating = false, refuse = false, exact = false;
       unsigned writes = 0, updates = 0, saves = 0, closes = 0;
       bool appearance = false;
+      double checked = 0;
+      const char* update_error = "";
       std::string saved_css;
       struct Draft {
         State* state;
@@ -7633,7 +7635,7 @@ struct SidebarSpacesTest {
           if (!state.readable)
             return false;
           state_visit(sink, state.transparent, state.automatic, state.updating,
-                      0, 1, "");
+                      state.checked, 1, state.update_error);
           if (!query || !*query ||
               std::string("example.test").find(query) != std::string::npos)
             row(sink, "example.test", state.exact, true);
@@ -7653,6 +7655,7 @@ struct SidebarSpacesTest {
         +[](void* context, HWND) {
           auto& state = *static_cast<State*>(context);
           ++state.updates;
+          state.update_error = "";
           state.updating = true;
           return true;
         },
@@ -7666,7 +7669,7 @@ struct SidebarSpacesTest {
             AvenCoreSiteStyleDraftVisitor visit) {
           auto& draft = *static_cast<State::Draft*>(value);
           visit(sink, draft.host.c_str(), draft.enabled, draft.css.c_str(),
-                draft.state->exact,
+                draft.state->exact && draft.host == "example.test",
                 draft.host.find('.') != std::string::npos &&
                     draft.css.size() <= 100000);
           return true;
@@ -7674,10 +7677,13 @@ struct SidebarSpacesTest {
         +[](void*, HWND, void* value, const char* host, bool enabled,
             const char* css, void* sink, AvenCoreSiteStyleDraftVisitor visit) {
           auto& draft = *static_cast<State::Draft*>(value);
+          if (std::string_view(host).size() > 16384)
+            return false;
           draft.host = host;
           draft.enabled = enabled;
           draft.css = css;
-          visit(sink, host, enabled, css, draft.state->exact,
+          visit(sink, host, enabled, css,
+                draft.state->exact && draft.host == "example.test",
                 draft.host.find('.') != std::string::npos &&
                     draft.css.size() <= 100000);
           return true;
@@ -7749,6 +7755,49 @@ struct SidebarSpacesTest {
     styles.Show(true);
     Check(nested && styles.root().Visibility() == Visibility::Visible,
           "Nested transparency pane did not preserve General navigation");
+    PumpUntil([&] { return styles.update_.IsLoaded(); });
+    const auto update = [&] {
+      using namespace Microsoft::UI::Xaml::Automation::Peers;
+      using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+      FrameworkElementAutomationPeer::CreatePeerForElement(styles.update_)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] { return state.updating && !styles.update_.IsEnabled(); });
+    };
+    styles.sites_.SelectedIndex(0);
+    update();
+    Check(!state.automatic && state.updates == 1 &&
+              styles.status_.Text() == L"Updating website styles\u2026",
+          "Manual update changed consent or missed its progress status");
+    state.updating = false;
+    state.update_error = "Fixture offline";
+    Check(styles.Refresh() && styles.update_.IsEnabled() &&
+              styles.error_.Text() == L"Fixture offline" &&
+              styles.sites_.SelectedIndex() == 0 &&
+              styles.sites_.Items().GetAt(0) == first_style_item,
+          "Failure lost the selection or left Update Now unavailable");
+    update();
+    state.updating = false;
+    state.checked = 1700000000;
+    Check(styles.Refresh() && state.updates == 2 && !state.automatic &&
+              styles.error_.Text().empty() &&
+              std::wstring_view(styles.status_.Text())
+                  .starts_with(L"Last checked: "),
+          "Retry failed to publish a successful manual check");
+    styles.automatic_.IsOn(true);
+    Check(state.automatic, "Daily style checks did not opt in");
+    styles.automatic_.IsOn(false);
+    Check(!state.automatic, "Daily style checks did not opt out");
+    styles.search_.Text(L"missing.test");
+    PumpUntil([&] { return styles.rows_.empty(); });
+    Check(styles.search_.MaxLength() > 0 &&
+              styles.search_.MaxLength() * 3 <= 16384 &&
+              styles.empty_.Visibility() == Visibility::Visible,
+          "Host search did not support a recoverable empty result");
+    styles.search_.Text(L"");
+    PumpUntil([&] { return styles.rows_.size() == 1; },
+              "Clearing search did not restore sites");
     styles.OpenEditor("example.test", false);
     PumpUntil([&] { return styles.dialog_ && styles.dialog_.IsLoaded(); });
     styles.css_.Text(L"main { color: blue; }");
@@ -7776,6 +7825,14 @@ struct SidebarSpacesTest {
     PumpUntil([&] { return !styles.dialog_; });
     styles.OpenEditor("example.test", false);
     PumpUntil([&] { return styles.dialog_ && styles.dialog_.IsLoaded(); });
+    styles.host_.Text(L"child.example.test");
+    styles.ConfirmReset();
+    Check(!styles.reset_confirm_, "Inherited style offered a parent reset");
+    styles.host_.Text(L"example.test");
+    styles.host_.Text(hstring(std::wstring(7000, L'\u4e2d')));
+    styles.ConfirmReset();
+    Check(!styles.reset_confirm_, "Rejected host edit reused a stale reset");
+    styles.host_.Text(L"example.test");
     styles.ConfirmReset();
     Check(styles.reset_confirm_ &&
               styles.dialog_.DefaultButton() == ContentDialogButton::Close &&
@@ -7798,9 +7855,17 @@ struct SidebarSpacesTest {
           "Confirmed Reset did not remove the exact saved fixture rule");
     styles.dialog_.Hide();
     PumpUntil([&] { return !styles.dialog_; });
+    styles.BackToGeneral();
+    PumpUntil(
+        [&] { return styles.launcher_.FocusState() != FocusState::Unfocused; },
+        "Back did not restore focus to the site settings launcher");
+    Check(!nested && styles.root().Visibility() == Visibility::Collapsed,
+          "Back left the nested site settings pane visible");
+    state.update_error = "Fixture offline";
+    styles.Refresh();
     state.readable = false;
     Check(!styles.Refresh() && !styles.transparent_.IsEnabled() &&
-              styles.rows_.empty(),
+              styles.rows_.empty() && styles.error_.Text().empty(),
           "Refused owner snapshot retained active style controls/catalog rows");
     lifetime.reset();
     Check(!styles.Refresh(), "Retired Settings retained style read authority");

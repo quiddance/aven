@@ -53,6 +53,8 @@ class SiteTransparencySettings {
         Label(L"Search website styles or add your own CSS. Subdomains inherit "
               L"the closest site rule."));
     search_.Header(box_value(L"Search sites"));
+    // Keep even multibyte pasted host names within Core's 16 KiB read limit.
+    search_.MaxLength(4096);
     Name(search_, L"Search site transparency rules");
     root_.Children().Append(search_);
     StackPanel actions;
@@ -278,10 +280,7 @@ class SiteTransparencySettings {
     } else
       status = L"Using the included website styles.";
     status_.Text(status);
-    if (!next.error.empty())
-      error_.Text(to_hstring(next.error));
-    else if (readable_)
-      error_.Text(L"");
+    error_.Text(readable_ ? to_hstring(next.error) : hstring{});
     rendering_ = false;
     return readable_;
   }
@@ -601,7 +600,7 @@ class SiteTransparencySettings {
     }
     return choice;
   }
-  bool Validate() {
+  bool Validate(bool* exact = nullptr) {
     EndPreview();
     if (!draft_ || reset_confirm_ || composing_ || owner_.expired())
       return false;
@@ -615,6 +614,8 @@ class SiteTransparencySettings {
                               enabled_.IsOn(), css.c_str(), &values,
                               DraftSink) &&
         values.calls == 1;
+    if (exact)
+      *exact = read && values.exact;
     const bool valid = read && values.valid;
     preview_.IsEnabled(valid && callbacks_.preview);
     dialog_.IsPrimaryButtonEnabled(valid);
@@ -648,11 +649,11 @@ class SiteTransparencySettings {
   void ConfirmReset() {
     if (composing_ || !draft_ || owner_.expired())
       return;
-    Validate();
-    DraftValues values;
-    if (!callbacks_.read_draft(context_, settings_, draft_, &values,
-                               DraftSink) ||
-        values.calls != 1 || !values.exact)
+    // A rejected edit can leave Core's draft pointing at the previous host.
+    // Require the current edit's response before offering destructive reset.
+    bool exact = false;
+    Validate(&exact);
+    if (!exact)
       return;
     reset_confirm_ = true;
     dialog_.Title(box_value(L"Reset Site Style?"));
