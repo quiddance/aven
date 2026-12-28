@@ -16,37 +16,18 @@ public struct ChromiumExtensionImport: Identifiable, Sendable {
     static func discover(in directory: URL, scan: BrowserImportScan = BrowserImportScan()) -> [Self] {
         var settings = [String: [String: Any]]()
         for name in ["Preferences", "Secure Preferences"] {
-            guard
-                let data = scan.read(in: directory, named: name, limit: 16 * 1024 * 1024),
-                let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let entries = (root["extensions"] as? [String: Any])?["settings"] as? [String: [String: Any]],
-                entries.count <= 1024
-            else { continue }
-            settings.merge(entries) { _, secure in secure }
+            if let data = scan.read(in: directory, named: name, limit: 16 * 1024 * 1024) {
+                ChromiumExtensionMetadata.merge(data, into: &settings)
+            }
         }
-        return settings.keys.sorted().compactMap { id in
-            guard validID(id), let info = settings[id], let manifest = info["manifest"] as? [String: Any],
-                manifest["theme"] == nil, manifest["app"] == nil, info["location"] as? Int != 5
-            else { return nil }
-            let raw = (manifest["name"] as? String ?? id).trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = raw.isEmpty || raw.hasPrefix("__MSG_") ? id : String(raw.prefix(256))
-            let updateURL = manifest["update_url"] as? String
-            let compatibleUpdate =
-                updateURL.map { value in
-                    guard let url = URL(string: value) else { return false }
-                    return url.scheme == "https" && url.host == "clients2.google.com"
-                } ?? true
-            let store = info["from_webstore"] as? Bool == true && compatibleUpdate
-            let location = info["location"] as? Int
-            let allowedLocation = location == 1
-            let reasons = info["disable_reasons"]
-            let disabled =
-                (reasons as? Int ?? 0) != 0 || (reasons as? [Any])?.isEmpty == false || info["state"] as? Int == 0
+        return ChromiumExtensionMetadata.listings(settings).compactMap { item in
+            guard let info = settings[item.id], let manifest = info["manifest"] as? [String: Any] else { return nil }
             return .init(
-                id: id, name: name, disabled: disabled,
-                unavailableReason: store && allowedLocation
+                id: item.id, name: item.name, disabled: item.disabled,
+                unavailableReason: item.storeEligible
                     ? nil : "Only extensions installed from the Chrome Web Store can be migrated.",
-                directory: directory, iconFiles: iconFiles(info: info, manifest: manifest, profile: directory, id: id))
+                directory: directory,
+                iconFiles: iconFiles(info: info, manifest: manifest, profile: directory, id: item.id))
         }
     }
 
@@ -106,10 +87,6 @@ public struct ChromiumExtensionImport: Identifiable, Sendable {
             return output as Data
         }
         return nil
-    }
-
-    static func validID(_ id: String) -> Bool {
-        id.utf8.count == 32 && id.utf8.allSatisfy { (97...112).contains($0) }
     }
 
     /// Copy only isolated Storage API databases. Never open a source LevelDB with a repairing writer.

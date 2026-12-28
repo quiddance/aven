@@ -7,6 +7,7 @@ private final class DesktopBrowserImport {
     var sealed = false
     var diaReview: DiaPinReview?
     var selectedPins = Set<UUID>()
+    var extensionReview = BrowserExtensionReview()
     var diaProfiles: DiaProfileReview?
     var assignments = [UUID: String]()
     weak var committed: DesktopWorkspace?
@@ -103,6 +104,57 @@ public func desktopBrowserBookmarkSummary(
     return 1
 }
 
+public typealias DesktopExtensionListing =
+    @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>, UnsafePointer<CChar>, Int32, Int32) -> Void
+
+// Called on the detached worker for a newly accepted Chromium source.
+// Only projected labels and identifiers survive this call.
+@c(aven_core_browser_import_extension_listings)
+public func desktopBrowserExtensionListings(
+    _ handle: UnsafeMutableRawPointer?, _ first: UnsafePointer<UInt8>?, _ firstSize: Int32,
+    _ second: UnsafePointer<UInt8>?, _ secondSize: Int32, _ sink: UnsafeMutableRawPointer?,
+    _ visit: DesktopExtensionListing?
+) -> Int32 {
+    guard let handle, let visit, firstSize > 0 || secondSize > 0 else { return 0 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.sealed, let profile = draft.additions.historyDestination else { return 0 }
+    var entries = [String: [String: Any]]()
+    for (bytes, size) in [(first, firstSize), (second, secondSize)] {
+        if bytes == nil && size == 0 { continue }
+        guard let bytes, (1...16 * 1024 * 1024).contains(size),
+            ChromiumExtensionMetadata.merge(Data(bytes: bytes, count: Int(size)), into: &entries)
+        else { return 0 }
+    }
+    let listings = ChromiumExtensionMetadata.listings(entries)
+    let start = draft.extensionReview.rows.count
+    guard draft.extensionReview.append(listings, to: profile) else { return 0 }
+    for (offset, item) in listings.enumerated() {
+        item.id.withCString { id in
+            item.listingName.withCString { name in
+                visit(
+                    sink, Int32(start + offset), id, name, item.stateKnown ? (item.disabled ? 0 : 1) : -1,
+                    item.storeEligible ? 1 : 0)
+            }
+        }
+    }
+    return 1
+}
+
+@c(aven_core_browser_import_extension_choices)
+public func desktopBrowserExtensionChoices(
+    _ handle: UnsafeMutableRawPointer?, _ positions: UnsafePointer<Int32>?, _ count: Int32,
+    _ sink: UnsafeMutableRawPointer?, _ visit: DesktopBrowserSpace?
+) -> Int32 {
+    guard let handle, let visit, (0...256).contains(count), count == 0 || positions != nil else { return 0 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard draft.sealed, let owner = draft.owner, !owner.visiting, !draft.extensionReview.rows.isEmpty else { return 0 }
+    let selected = Array(UnsafeBufferPointer(start: positions, count: Int(count)))
+    guard draft.extensionReview.select(selected, in: draft.additions.spaces) else { return 0 }
+    owner.visiting = true
+    defer { owner.visiting = false }
+    return visitSpaces(draft, sink, visit)
+}
+
 @c(aven_core_browser_import_icon)
 public func desktopBrowserImportIcon(
     _ handle: UnsafeMutableRawPointer?, _ address: UnsafePointer<CChar>?, _ png: UnsafePointer<UInt8>?, _ count: Int32
@@ -142,8 +194,11 @@ public func desktopBrowserImportApply(
                 guard batch.canAppend(to: owner.protectedAccess.presentation(state)) else {
                     throw WorkspaceStatus.invalid
                 }
+                guard
+                    let spaces = draft.extensionReview.applying(to: batch.spacesForImport(pinning: draft.selectedPins))
+                else { throw WorkspaceStatus.invalid }
                 state.profiles += batch.profiles
-                state.spaces += batch.spacesForImport(pinning: draft.selectedPins)
+                state.spaces += spaces
             }
             draft.committed = owner
             draft.pendingHistory = batch.historyProfiles
@@ -174,7 +229,8 @@ private func visitSpaces(
 ) -> Int32 {
     let batch = draft.additions
     let selected = draft.diaReview?.selectedCounts(draft.selectedPins) ?? [:]
-    for (index, space) in batch.spaces.enumerated() {
+    guard let spaces = draft.extensionReview.applying(to: batch.spaces) else { return 0 }
+    for (index, space) in spaces.enumerated() {
         let added = batch.diaLayout.map { selected[$0.spaces[index].space.id] ?? 0 } ?? 0
         guard let profile = batch.profiles.first(where: { $0.id == space.profileID }) else { return 0 }
         let counts = BrowserSpaceCounts(space)
