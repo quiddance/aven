@@ -66,14 +66,20 @@ private func windowsLegacyKey(_ key: String) -> String? {
     return nil
 }
 
-func desktopWindowsShortcuts(
+func desktopWindowsShortcutController(
     _ overrides: [String: ShortcutOverride]?, scope: DesktopShortcutScope
-) -> [BrowserCommand: [ShortcutBinding]] {
+) -> ShortcutController {
     ShortcutController(
         platform: .windows, scope: ShortcutScope(rawValue: scope.rawValue)!,
         overrides: ShortcutController.resolvingLegacyKeys(in: overrides, position: windowsLegacyKey),
         available: scope.accepts
-    ).bindings
+    )
+}
+
+func desktopWindowsShortcuts(
+    _ overrides: [String: ShortcutOverride]?, scope: DesktopShortcutScope
+) -> [BrowserCommand: [ShortcutBinding]] {
+    desktopWindowsShortcutController(overrides, scope: scope).bindings
 }
 
 private func desktopShortcutToken(_ overrides: [String: ShortcutOverride]?) throws -> String {

@@ -1082,6 +1082,36 @@ class FolioPanel {
     error_.Children().Append(retry_canvas_);
     stage_.Children().Append(error_);
     editor_.Children().Append(stage_);
+    const auto match = [this, life](WPARAM key) -> hstring {
+      if (life.expired() || !pane_ || !visible_ || failed_ || composing() ||
+          !canvas_.window() || GetFocus() != canvas_.window())
+        return {};
+      const auto id = tools_.Match(key);
+      // Keep both chords local for the duration of a multi-selection. A
+      // held Group key must not fall through to browser Find Next as soon
+      // as the selection becomes grouped. Group() checks the direction.
+      if ((id == L"group" || id == L"ungroup") && !inspector_.CanGroup(false) &&
+          !inspector_.CanGroup(true))
+        return {};
+      return id;
+    };
+    canvas_.claims_shortcut = [match](WPARAM key) {
+      return !match(key).empty();
+    };
+    canvas_.shortcut = [this, life, match](WPARAM key, bool repeat) {
+      if (life.expired())
+        return false;
+      const auto id = match(key);
+      if (id.empty())
+        return tools_.SuppressFallback(key);
+      if (repeat && id != L"zoomIn" && id != L"zoomOut")
+        return true;
+      if (id == L"group" || id == L"ungroup")
+        inspector_.Group(id == L"ungroup");
+      else
+        tools_.Perform(id);
+      return true;
+    };
     canvas_.tab = [this, life](bool reverse) {
       if (life.expired() || !visible_ || !pane_)
         return;
@@ -1157,13 +1187,15 @@ class FolioPanel {
       }
       SaveStatus(info.GetNamedBoolean(L"unsaved"));
       const auto state = info.GetNamedObject(L"status");
+      tools_.Shortcuts(info);
       tools_.Update(state);
       // Setting the title can synchronously lay out and fit the drawing.
       // Position owns the initial readback. Never replace it with the
       // pre-layout camera from the opening snapshot.
       if (!initial)
         tools_.ZoomLevel(info.GetNamedNumber(L"zoom", 0));
-      inspector_.Update(state);
+      inspector_.Update(state, tools_.Label(L"group"),
+                        tools_.Label(L"ungroup"));
       inspector_.Layout(stage_.ActualWidth(), tools_.Height());
       return true;
     } catch (const hresult_error&) {

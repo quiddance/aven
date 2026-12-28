@@ -6,12 +6,15 @@
 #include <cmath>
 #include <initializer_list>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
 #include <winrt/Windows.Data.Json.h>
 
 #include "../chromium/folio_bridge.h"
+#include "../chromium/shortcut_keys.h"
 #include "FolioCanvas.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -56,16 +59,16 @@ class FolioPanelTools {
         Menu(index, {kArrow, kConnect});
       Icon(index);
     }
-    Zoom(L"Zoom out", L"minus", FolioZoom, 0.8);
+    Zoom(kZoomOut);
     ZoomPresets();
-    Zoom(L"Zoom in", L"plus", FolioZoom, 1.25);
+    Zoom(kZoomIn);
     Border separator;
     separator.Background(style_.divider());
     separator.Width(1);
     separator.Height(16);
     separator.Margin({4, 0, 4, 0});
     navigation_.Children().Append(separator);
-    Zoom(L"Recenter canvas", L"scope", FolioRecenter, 1);
+    Zoom(kRecenter);
     zoom.Margin({14, 14, 14, 14});
     Reset();
   }
@@ -73,6 +76,8 @@ class FolioPanelTools {
   ~FolioPanelTools() { life_.reset(); }
 
   void Reset() {
+    // Versions are scoped to a pane.
+    shortcuts_version_ = -1;
     actions_[kPointer] = kSelect;
     actions_[kShape] = kRectangle;
     prefer_connect_ = false;
@@ -83,6 +88,111 @@ class FolioPanelTools {
     Icon(kPointer);
     Icon(kShape);
     UpdateSelection();
+  }
+
+  // The bridge supplies effective bindings in command precedence order.
+  // Keep aliases for dispatch but show just the primary label in each hint.
+  void Shortcuts(const Windows::Data::Json::JsonObject& info) {
+    const bool configured = info.HasKey(L"shortcuts");
+    const double version = info.GetNamedNumber(L"shortcutsVersion", -1);
+    if (configured == configured_ &&
+        (!configured || (version >= 0 && version == shortcuts_version_)))
+      return;
+    std::vector<Binding> bindings;
+    if (configured) {
+      for (const auto& value : info.GetNamedArray(L"shortcuts")) {
+        auto item = value.GetObject();
+        auto key = item.GetNamedString(L"key");
+        bindings.push_back(
+            {item.GetNamedString(L"action"),
+             std::u16string(key.begin(), key.end()),
+             static_cast<uint64_t>(item.GetNamedNumber(L"modifiers")),
+             item.GetNamedString(L"display")});
+      }
+    }
+    configured_ = configured;
+    shortcuts_version_ = version;
+    bindings_ = std::move(bindings);
+    for (size_t i = 0; i < buttons_.size(); ++i)
+      Icon(i);
+    for (const auto& choice : choices_) {
+      const auto key = Label(choice.action.id);
+      choice.item.KeyboardAcceleratorTextOverride(key);
+      Automation::AutomationProperties::SetAcceleratorKey(choice.item, key);
+    }
+    for (const auto& [action, button] : navigation_buttons_) {
+      Automation::AutomationProperties::SetAcceleratorKey(button,
+                                                          Label(action.id));
+      ToolTipService::SetToolTip(button, box_value(Hint(action)));
+    }
+    for (const auto& [id, item] : preset_items_) {
+      const auto key = Label(id);
+      item.KeyboardAcceleratorTextOverride(key);
+      Automation::AutomationProperties::SetAcceleratorKey(item, key);
+    }
+  }
+
+  hstring Label(const wchar_t* id) const {
+    for (const auto& binding : bindings_)
+      if (binding.action == id)
+        return binding.display;
+    if (!configured_ && std::wstring_view(id) == L"connect")
+      return L"C";
+    return {};
+  }
+
+  hstring Match(WPARAM key) const {
+    const auto modifiers = windows::ShortcutModifiers();
+    if ((modifiers & windows::kShortcutControl) &&
+        (GetKeyState(VK_RMENU) & 0x8000))
+      return {};  // AltGr
+    for (const auto& binding : bindings_)
+      if (binding.modifiers == modifiers &&
+          windows::ShortcutKeyMatches(binding.key, modifiers,
+                                      static_cast<UINT>(key)))
+        return binding.action;
+    return {};
+  }
+
+  // A remap or disable must not fall through to the standalone HWND defaults.
+  // This only suppresses fallback after the browser has had its chance.
+  bool SuppressFallback(WPARAM key) const {
+    if (!configured_)
+      return false;
+    const auto modifiers = windows::ShortcutModifiers();
+    if (modifiers & (windows::kShortcutAlt | windows::kShortcutWin))
+      return false;
+    if (modifiers & windows::kShortcutControl)
+      return key == 'V' || key == 'Z' || key == 'Y' || key == '0' ||
+             key == VK_NUMPAD0 || key == VK_OEM_PLUS || key == VK_ADD ||
+             key == VK_OEM_MINUS || key == VK_SUBTRACT;
+    return key == VK_DELETE || key == VK_BACK ||
+           (!modifiers && (key == 'C' || key == 'V'));
+  }
+
+  void Perform(const hstring& id) {
+    if (id == L"paste") {
+      canvas_.Paste();
+      return;
+    }
+    for (const auto& choice : choices_) {
+      if (id == choice.action.id) {
+        Choose(choice.index, choice.action);
+        return;
+      }
+    }
+    for (size_t i = 0; i < actions_.size(); ++i) {
+      if (id == actions_[i].id) {
+        Press(i);
+        return;
+      }
+    }
+    for (const auto action : {kZoomOut, kZoomIn, kRecenter, kActualSize}) {
+      if (id == action.id) {
+        Navigate(action.event, action.factor);
+        return;
+      }
+    }
   }
 
   void ZoomLevel(double scale) {
@@ -164,28 +274,53 @@ class FolioPanelTools {
     FolioEvent event;
     const wchar_t* name;
     const wchar_t* symbol;
+    const wchar_t* id;
+    double factor = 1;
+  };
+  struct Choice {
+    size_t index;
+    Action action;
+    ToggleMenuFlyoutItem item;
+  };
+  struct Binding {
+    hstring action;
+    std::u16string key;
+    uint64_t modifiers;
+    hstring display;
   };
   static constexpr double kSize = 36;
-  static constexpr Action kSelect{FolioSelect, L"Select", L""};
-  static constexpr Action kPan{FolioPan, L"Pan", L"hand.raised"};
-  static constexpr Action kRectangle{FolioRectangle, L"Rectangle", L""};
-  static constexpr Action kEllipse{FolioEllipse, L"Ellipse", L"circle"};
-  static constexpr Action kDiamond{FolioDiamond, L"Diamond", L""};
-  static constexpr Action kArrow{FolioArrow, L"Arrow", L"arrow.up.right"};
+  static constexpr Action kSelect{FolioSelect, L"Select", L"", L"select", 1};
+  static constexpr Action kPan{FolioPan, L"Pan", L"hand.raised", L"hand", 1};
+  static constexpr Action kRectangle{FolioRectangle, L"Rectangle", L"",
+                                     L"rectangle", 1};
+  static constexpr Action kEllipse{FolioEllipse, L"Ellipse", L"circle", L"oval",
+                                   1};
+  static constexpr Action kDiamond{FolioDiamond, L"Diamond", L"", L"diamond",
+                                   1};
+  static constexpr Action kArrow{FolioArrow, L"Arrow", L"arrow.up.right",
+                                 L"arrow", 1};
   static constexpr Action kConnect{FolioArmConnection, L"Connect objects",
-                                   L"arrow.triangle.branch"};
+                                   L"arrow.triangle.branch", L"connect", 1};
+  static constexpr Action kZoomOut{FolioZoom, L"Zoom out", L"minus", L"zoomOut",
+                                   .8};
+  static constexpr Action kZoomIn{FolioZoom, L"Zoom in", L"plus", L"zoomIn",
+                                  1.25};
+  static constexpr Action kRecenter{FolioRecenter, L"Recenter canvas", L"scope",
+                                    L"recenter", 1};
+  static constexpr Action kActualSize{FolioSetZoom, L"Actual size · 100%", L"",
+                                      L"actualSize", 1};
   std::array<Action, 11> actions_{{
       kSelect,
-      {FolioPlaceText, L"Text", L"textformat.size"},
-      {FolioPlaceNote, L"Sticky note", L""},
+      {FolioPlaceText, L"Text", L"textformat.size", L"text"},
+      {FolioPlaceNote, L"Sticky note", L"", L"note"},
       kRectangle,
-      {FolioPen, L"Freehand", L"pencil"},
+      {FolioPen, L"Freehand", L"pencil", L"pen"},
       kArrow,
-      {FolioGrid, L"Snap to grid", L""},
-      {FolioFit, L"Fit all", L"arrow.up.left.and.arrow.down.right"},
-      {FolioUndo, L"Undo", L"arrow.counterclockwise"},
-      {FolioRedo, L"Redo", L"arrow.clockwise"},
-      {FolioDelete, L"Delete", L"trash"},
+      {FolioGrid, L"Snap to grid", L"", L"snap"},
+      {FolioFit, L"Fit all", L"arrow.up.left.and.arrow.down.right", L"fit"},
+      {FolioUndo, L"Undo", L"arrow.counterclockwise", L"undo"},
+      {FolioRedo, L"Redo", L"arrow.clockwise", L"redo"},
+      {FolioDelete, L"Delete", L"trash", L"delete"},
   }};
 
   void Frame(const Border& frame,
@@ -200,22 +335,26 @@ class FolioPanelTools {
     frame.Child(child);
   }
 
-  void Zoom(const wchar_t* name,
-            const wchar_t* symbol,
-            FolioEvent event,
-            double factor) {
-    auto button = style_.MakeButton(name, true);
+  void Navigate(FolioEvent event, double factor) {
+    const auto life = std::weak_ptr<int>(life_);
+    if (canvas_.window()) {
+      canvas_.Invoke(event, factor);
+      if (!life.expired())
+        canvas_.Focus();
+    }
+  }
+
+  void Zoom(Action action) {
+    auto button = style_.MakeButton(action.name, true);
     button.Width(28);
     button.Height(28);
-    button.Content(NamedGlyph(symbol));
-    button.Click([this, life = std::weak_ptr<int>(life_), event, factor](
-                     auto&&, auto&&) {
-      if (!life.expired() && canvas_.window()) {
-        canvas_.Invoke(event, factor);
-        if (!life.expired())
-          canvas_.Focus();
-      }
-    });
+    button.Content(NamedGlyph(action.symbol));
+    button.Click(
+        [this, life = std::weak_ptr<int>(life_), action](auto&&, auto&&) {
+          if (!life.expired())
+            Navigate(action.event, action.factor);
+        });
+    navigation_buttons_.emplace_back(action, button);
     navigation_.Children().Append(button);
   }
 
@@ -230,21 +369,22 @@ class FolioPanelTools {
     ZoomLevel(0);
     MenuFlyout menu;
     menu.ShouldConstrainToRootBounds(false);
-    const auto add = [&](const hstring& label, FolioEvent event, double scale) {
+    const auto add = [&](const hstring& label, FolioEvent event, double scale,
+                         const wchar_t* id = nullptr) {
       MenuFlyoutItem item;
       item.Text(label);
       item.Click([this, life = std::weak_ptr<int>(life_), event, scale](
                      auto&&, auto&&) {
-        if (!life.expired() && canvas_.window()) {
-          canvas_.Invoke(event, scale);
-          if (!life.expired())
-            canvas_.Focus();
-        }
+        if (!life.expired())
+          Navigate(event, scale);
       });
+      if (id)
+        preset_items_.emplace_back(id, item);
       menu.Items().Append(item);
     };
-    add(L"Fit all", FolioFit, 1);
-    add(L"Actual size · 100%", FolioSetZoom, 1);
+    add(L"Fit all", FolioFit, 1, L"fit");
+    add(kActualSize.name, kActualSize.event, kActualSize.factor,
+        kActualSize.id);
     menu.Items().Append(MenuFlyoutSeparator());
     for (int level : {25, 50, 75, 125, 150, 200, 400})
       add(to_hstring(level) + L"%", FolioSetZoom, level / 100.);
@@ -271,10 +411,11 @@ class FolioPanelTools {
     for (const auto& action : choices) {
       ToggleMenuFlyoutItem item;
       item.Text(action.name);
+      choices_.push_back({index, action, item});
       if (action.event == FolioArmConnection) {
         connect_ = item;
         constexpr auto hint =
-            L"Connect two objects (C). Add at least two objects first.";
+            L"Connect two objects. Add at least two objects first.";
         Automation::AutomationProperties::SetHelpText(item, hint);
         ToolTipService::SetToolTip(item, box_value(hint));
       }
@@ -350,6 +491,12 @@ class FolioPanelTools {
     return shape;
   }
 
+  hstring Hint(Action action) const {
+    const auto key = Label(action.id);
+    return key.empty() ? hstring(action.name)
+                       : hstring(action.name) + L" (" + key + L")";
+  }
+
   void Icon(size_t index) {
     auto action = actions_[index];
     auto button = buttons_[index];
@@ -359,9 +506,9 @@ class FolioPanelTools {
     face.Height(30);
     auto glyph = ToolGlyph(action, inks_[index]);
     face.Children().Append(glyph);
-    hstring hint(action.name);
-    if (action.event == FolioArmConnection)
-      hint = hint + L" (C)";
+    auto hint = Hint(action);
+    Automation::AutomationProperties::SetAcceleratorKey(button,
+                                                        Label(action.id));
     if (index == kPointer || index == kShape || index == kLines) {
       auto caret = NamedGlyph(L"chevron.down", 7);
       caret.Foreground(inks_[index]);
@@ -370,12 +517,23 @@ class FolioPanelTools {
       caret.Margin({0, 0, 2, 2});
       face.Children().Append(caret);
       hint = hint + (index == kLines && action.event == FolioArrow
-                         ? L"\nHold or right-click for Connect objects (C)"
+                         ? L"\nHold or right-click for " + Hint(kConnect)
                          : L"\nHold or right-click for more");
       Automation::AutomationProperties::SetHelpText(
           button, index == kLines
                       ? L"Press Down or Shift+F10 for arrows and connectors."
                       : L"Press Down or Shift+F10 for more tools.");
+    }
+    if (action.event == FolioPen) {
+      const hstring help = L"Hold at the end of a stroke to fit a shape.";
+      hint = hint + L"\n" + help;
+      Automation::AutomationProperties::SetHelpText(button, help);
+    } else if (action.event == FolioSelect) {
+      hint = hint + L"\nCtrl-click to toggle objects. Alt-drag to copy.";
+      Automation::AutomationProperties::SetHelpText(
+          button,
+          L"Ctrl-click to toggle objects. Alt-drag to copy. "
+          L"Press Down or Shift+F10 for more tools.");
     }
     ToolTipService::SetToolTip(button, box_value(hint));
     button.Content(face);
@@ -449,6 +607,12 @@ class FolioPanelTools {
   const SidebarStyle& style_;
   FolioCanvas& canvas_;
   std::shared_ptr<int> life_ = std::make_shared<int>(0);
+  std::vector<Choice> choices_;
+  std::vector<std::pair<Action, Button>> navigation_buttons_;
+  std::vector<std::pair<const wchar_t*, MenuFlyoutItem>> preset_items_;
+  std::vector<Binding> bindings_;
+  bool configured_ = false;
+  double shortcuts_version_ = -1;
   std::array<Button, 11> buttons_;
   std::array<bool, 11> highlighted_{};
   std::array<SolidColorBrush, 11> inks_;

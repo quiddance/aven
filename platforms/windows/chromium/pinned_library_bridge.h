@@ -20,6 +20,10 @@ inline bool IsDownloadPrintDialog(HWND owner, HWND candidate) {
          GetWindowThreadProcessId(candidate, nullptr) == GetCurrentThreadId();
 }
 
+// Synchronous query to the focused native Folio child only. WPARAM carries
+// the virtual key. No pointer or document data crosses the window boundary.
+inline constexpr UINT kFolioClaimsShortcut = WM_APP + 0x269;
+
 // Optional, regular-window-only extension. Resolve the current handles
 // immediately before use. The pane owns any pending save retry.
 using FolioOwner = bool (*)(void* context, void** workspace, void** child);

@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 
+#include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.UI.Text.h>
@@ -36,6 +37,31 @@ class FolioPanelInspector {
     card.Padding({5, 5, 5, 5});
     card.Child(controls_);
     const auto life = std::weak_ptr<int>(life_);
+    selection_.Orientation(Orientation::Horizontal);
+    selection_.Spacing(10);
+    count_.Foreground(style_.secondary());
+    count_.FontSize(13);
+    count_.VerticalAlignment(VerticalAlignment::Center);
+    count_.TextAlignment(TextAlignment::Center);
+    count_.TextTrimming(TextTrimming::CharacterEllipsis);
+    Automation::AutomationProperties::SetLiveSetting(
+        count_, Automation::Peers::AutomationLiveSetting::Polite);
+    selection_.Children().Append(count_);
+    Border divider;
+    divider.Background(style_.divider());
+    divider.Width(1);
+    divider.Height(16);
+    selection_.Children().Append(divider);
+    group_button_ = style_.MakeButton(L"Group");
+    group_button_.Height(28);
+    group_button_.Width(84);
+    group_button_.CornerRadius(Radius(6));
+    group_button_.FontWeight(Windows::UI::Text::FontWeight{600});
+    group_button_.Click([this, life](auto&&, auto&&) {
+      if (!life.expired())
+        Group(grouped_);
+    });
+    selection_.Children().Append(group_button_);
     for (size_t i = 0; i < kFields.size(); ++i) {
       const auto& field = kFields[i];
       auto button = style_.MakeButton(field.name);
@@ -97,7 +123,25 @@ class FolioPanelInspector {
   bool composing() const { return connections_.composing(); }
   bool Escape() { return connections_.Escape(); }
 
+  bool CanGroup(bool ungroup) const {
+    return multi_ && grouped_ == ungroup && canvas_.tool() == FolioSelect &&
+           canvas_.window() && !canvas_.composing() && !canvas_.manipulating();
+  }
+
+  void Group(bool ungroup) {
+    if (!CanGroup(ungroup))
+      return;
+    const auto life = std::weak_ptr<int>(life_);
+    canvas_.Invoke(FolioSetGroup, ungroup ? -1 : 1);
+    if (!life.expired())
+      canvas_.Focus();
+  }
+
   void Dismiss() {
+    if (multi_) {
+      multi_ = false;
+      card.Child(controls_);
+    }
     if (connection_) {
       connection_ = false;
       connections_.Dismiss();
@@ -113,6 +157,11 @@ class FolioPanelInspector {
 
   void Layout(double width, double palette_height) {
     card.Margin({8, 0, 8, 18 + palette_height + 10});
+    if (multi_) {
+      // Match the 205-point selection bar, giving the count less room first.
+      count_.Width(std::clamp(width - 133., 0., 100.));
+      return;
+    }
     if (connection_) {
       connections_.Layout(width);
       return;
@@ -140,8 +189,42 @@ class FolioPanelInspector {
     }
   }
 
-  void Update(const Json& state) {
+  void Update(const Json& state,
+              const hstring& group_key = {},
+              const hstring& ungroup_key = {}) {
     const auto active = canvas_.tool();
+    const auto multiple = state.GetNamedNumber(L"multiple", 0);
+    if (active == FolioSelect && multiple > 1) {
+      const bool grouped = state.GetNamedBoolean(L"grouped", false);
+      const auto& key = grouped ? ungroup_key : group_key;
+      const auto count =
+          to_hstring(static_cast<uint32_t>(multiple)) + L" selected";
+      if (!multi_) {
+        Dismiss();
+        Name(card, L"Selection");
+        card.Child(selection_);
+      }
+      if (count != count_.Text()) {
+        count_.Text(count);
+        Automation::AutomationProperties::SetHelpText(group_button_, count);
+      }
+      if (!multi_ || grouped != grouped_ || key != group_key_) {
+        grouped_ = grouped;
+        group_key_ = key;
+        const hstring action(grouped ? L"Ungroup" : L"Group");
+        Name(group_button_, action);
+        group_button_.Content(box_value(action));
+        Automation::AutomationProperties::SetAcceleratorKey(group_button_, key);
+        ToolTipService::SetToolTip(
+            group_button_,
+            box_value(key.empty() ? action : action + L" (" + key + L")"));
+      }
+      multi_ = true;
+      card.Visibility(Visibility::Visible);
+      return;
+    }
+    if (multi_)
+      Dismiss();
     const bool creating = active == FolioArmConnection;
     if (creating ||
         (active == FolioSelect && Has(state, L"selection", Type::Number) &&
@@ -379,6 +462,11 @@ class FolioPanelInspector {
   uint64_t generation_ = 0;
   std::array<Button, 7> buttons_;
   Canvas controls_;
+  StackPanel selection_;
+  TextBlock count_;
+  Button group_button_{nullptr};
+  hstring group_key_;
+  bool multi_ = false, grouped_ = false;
   TextBlock family_label_{nullptr};
   Json current_{nullptr};
   Array papers_{nullptr};

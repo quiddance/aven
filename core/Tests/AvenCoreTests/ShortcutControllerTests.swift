@@ -48,6 +48,27 @@ final class ShortcutControllerTests: XCTestCase {
         }
     }
 
+    func testFocusedWindowsFolioBindingsRespectAliasesOverridesAndDisabledCommands() {
+        let control = ShortcutBinding.control
+        let shifted = control | ShortcutBinding.shift
+        let defaults = FolioShortcuts(ShortcutController(platform: .windows))
+        XCTAssertEqual(defaults.action(for: .init("g", modifiers: 0)), .snap)
+        XCTAssertEqual(defaults.action(for: .init("g", modifiers: control)), .group)
+        XCTAssertEqual(defaults.action(for: .init("g", modifiers: shifted)), .ungroup)
+        XCTAssertEqual(defaults.action(for: .init("\u{8}", modifiers: 0)), .delete)
+        XCTAssertEqual(defaults.action(for: .init("\u{f728}", modifiers: 0)), .delete)
+        XCTAssertEqual(defaults.action(for: .init("y", modifiers: control)), .redo)
+        XCTAssertEqual(defaults.action(for: .init("z", modifiers: shifted)), .redo)
+        let custom = ShortcutBinding("j", modifiers: ShortcutBinding.option)
+        let overrides = ["redo": ShortcutOverride(binding: custom), "resetZoom": ShortcutOverride(binding: nil)]
+        let edited = FolioShortcuts(ShortcutController(platform: .windows, overrides: overrides))
+        XCTAssertEqual(edited.action(for: custom), .redo)
+        XCTAssertNil(edited.action(for: .init("y", modifiers: control)))
+        XCTAssertNil(edited.action(for: .init("z", modifiers: shifted)))
+        XCTAssertNil(edited.action(for: .init("0", modifiers: control)))
+        XCTAssertEqual(edited.action(for: .init("z", modifiers: control)), .undo)
+    }
+
     func testOverrideReplacesDefaultsAndDisableSurvivesRestart() throws {
         var workspace = Workspace()
         let custom = ShortcutBinding("j", modifiers: 1 << 19)

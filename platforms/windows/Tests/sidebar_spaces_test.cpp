@@ -10913,6 +10913,71 @@ struct SidebarSpacesTest {
       SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, destination);
       SendMessageW(canvas, WM_LBUTTONUP, 0, destination);
     };
+    // Use thread-local key state in the disposable test window only.
+    const auto chord = [&](bool control, bool shift, bool alt, auto action) {
+      struct Keys {
+        BYTE saved[256];
+        ~Keys() { SetKeyboardState(saved); }
+      } keys{};
+      Check(GetKeyboardState(keys.saved), "No test keyboard");
+      BYTE simulated[256]{};
+      simulated[VK_CONTROL] = control ? 0x80 : 0;
+      simulated[VK_SHIFT] = shift ? 0x80 : 0;
+      simulated[VK_MENU] = alt ? 0x80 : 0;
+      Check(SetKeyboardState(simulated), "Cannot set test keyboard state");
+      action();
+    };
+    const auto press = [&](WPARAM key, bool control = false,
+                           bool shift = false) {
+      chord(control, shift, false, [&] {
+        Check(SendMessageW(canvas, kFolioClaimsShortcut, key, 0),
+              "Canvas did not claim a supported shortcut");
+        SendMessageW(canvas, WM_KEYDOWN, key, 0);
+        SendMessageW(canvas, WM_KEYUP, key, 0);
+      });
+    };
+    for (const auto [key, tool] : {std::pair{'H', FolioPan},
+                                   {'T', FolioPlaceText},
+                                   {'N', FolioPlaceNote},
+                                   {'R', FolioRectangle},
+                                   {'O', FolioEllipse},
+                                   {'D', FolioDiamond},
+                                   {'P', FolioPen},
+                                   {'A', FolioArrow},
+                                   {'V', FolioSelect}}) {
+      press(key);
+      Check(panel.canvas_.tool() == tool, "Wrong tool after shortcut");
+    }
+    press('G');
+    SendMessageW(canvas, WM_KEYDOWN, 'G', 1L << 30);
+    Check(tools.snap_, "Repeated key toggled snap twice");
+    press('G');
+    Check(!tools.snap_, "Grid shortcut did not toggle off");
+    Check(Automation::AutomationProperties::GetAcceleratorKey(
+              tools.buttons_[tools.kPointer]) == L"V",
+          "Select has no accelerator hint");
+    press('P');
+    // Use one pen contact. A system-generated mouse move during the nested
+    // event loop must not become part of the synthetic stroke.
+    const auto ink = [&](UINT message, LONG x, LONG y) {
+      POINT point{x, y};
+      Check(ClientToScreen(canvas, &point), "Missing pen coordinates");
+      SendMessageW(canvas, message, 12, MAKELPARAM(point.x, point.y));
+    };
+    ink(WM_POINTERDOWN, area.right / 4, area.bottom / 4);
+    ink(WM_POINTERUPDATE, area.right / 2, area.bottom / 4 + 2);
+    ink(WM_POINTERUPDATE, area.right * 3 / 4, area.bottom / 4);
+    const auto hold_began = GetTickCount64();
+    PumpUntil([&] { return GetTickCount64() - hold_began >= 900; });
+    Check(state().GetNamedNumber(L"count") == 1,
+          "A held Pencil preview was committed before release");
+    ink(WM_POINTERUP, area.right * 3 / 4, area.bottom / 4);
+    Check(panel.canvas_.tool() == FolioSelect &&
+              state().GetNamedNumber(L"count") == 2,
+          "Held Pencil did not accept a fitted line");
+    press('Z', true);
+    Check(state().GetNamedNumber(L"count") == 1,
+          "Held Pencil did not undo as one edit");
     Check(!tools.connect_.IsEnabled() &&
               !panel.canvas_.Invoke(FolioArmConnection, 0),
           "A single note offered a connector");
@@ -10923,6 +10988,45 @@ struct SidebarSpacesTest {
     Check(panel.canvas_.Invoke(FolioNote) && tools.connect_.IsEnabled(),
           "Lines did not offer Connect objects for the second note");
     move_note(right);
+    click(left);
+    chord(true, false, false, [&] { click(right); });
+    Check(state().GetNamedNumber(L"multiple", 0) == 2,
+          "Ctrl-click did not extend selection");
+    press('G', true);
+    Check(state().GetNamedBoolean(L"grouped", false), "Group did not commit");
+    root.UpdateLayout();
+    PumpUntil([&] { return panel.inspector_.group_button_.IsLoaded(); },
+              "Group controls not available");
+    Check(panel.inspector_.count_.Text() == L"2 selected" &&
+              Automation::AutomationProperties::GetAcceleratorKey(
+                  panel.inspector_.group_button_) == L"Ctrl+Shift+G",
+          "Missing selection count or ungroup hint");
+    chord(true, false, false, [&] {
+      Check(SendMessageW(canvas, kFolioClaimsShortcut, 'G', 0),
+            "Group repeat escaped to the browser");
+      SendMessageW(canvas, WM_KEYDOWN, 'G', 1L << 30);
+    });
+    const auto copy_target = MAKELPARAM(area.right / 4, area.bottom / 2);
+    chord(false, false, true,
+          [&] { SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, left); });
+    SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, copy_target);
+    SendMessageW(canvas, WM_LBUTTONUP, 0, copy_target);
+    Check(state().GetNamedNumber(L"count") == 4 &&
+              state().GetNamedBoolean(L"grouped", false),
+          "Alt-drag did not copy the group after modifier release");
+    press('Z', true);
+    Check(state().GetNamedNumber(L"count") == 2,
+          "One undo did not remove just the copy");
+    click(left);
+    press('G', true, true);
+    Check(!state().GetNamedBoolean(L"grouped", false),
+          "Ungroup did not commit");
+    invoke(panel.inspector_.group_button_);
+    PumpUntil([&] { return state().GetNamedBoolean(L"grouped", false); },
+              "Group button did not commit");
+    invoke(panel.inspector_.group_button_);
+    PumpUntil([&] { return !state().GetNamedBoolean(L"grouped", false); },
+              "Ungroup button did not commit");
     click(MAKELPARAM(3, 3));
     SendMessageW(canvas, WM_KEYDOWN, 'C', 0);
     Check(state().GetNamedBoolean(L"connecting") &&

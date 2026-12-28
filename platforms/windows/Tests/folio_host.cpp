@@ -2,6 +2,7 @@
 // The caller supplies an empty disposable directory and removes it afterwards.
 #include "../../desktop/prototype/folio_core_bridge.h"
 #include "../../desktop/prototype/profile_settings_core_bridge.h"
+#include "../../desktop/prototype/settings_shortcut_icon_core_bridge.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -54,6 +55,40 @@ std::string DocumentID(const std::string& info) {
 
 std::string Identifier(AvenCoreFolio pane) {
   return DocumentID(Take(aven_core_folio_info(pane)));
+}
+
+void Shortcuts(AvenCoreWorkspaceHandle owner,
+               AvenCoreFolio pane,
+               AvenCoreFolio other) {
+  const auto version = [](const std::string& info) {
+    constexpr std::string_view field = "\"shortcutsVersion\":";
+    const auto offset = info.find(field);
+    REQUIRE(offset != std::string::npos);
+    return std::stoul(info.substr(offset + field.size()));
+  };
+  const auto initial = Take(aven_core_folio_info(pane));
+  REQUIRE(Has(initial, "\"shortcuts\":["));
+  REQUIRE(Has(initial, "\"action\":\"group\"") &&
+          Has(initial, "\"display\":\"Ctrl+G\""));
+  REQUIRE(Has(initial, "\"action\":\"ungroup\"") &&
+          Has(initial, "\"display\":\"Ctrl+Shift+G\""));
+  REQUIRE(Has(initial, "\"display\":\"Backspace\"") &&
+          Has(initial, "\"display\":\"Delete\""));
+  REQUIRE(Has(initial, "\"display\":\"Ctrl+Y\"") &&
+          Has(initial, "\"display\":\"Ctrl+Shift+Z\""));
+  REQUIRE(!Has(initial, "\"action\":\"addFile\"") &&
+          !Has(initial, "\"action\":\"addLink\""));
+  REQUIRE(version(initial) == version(Take(aven_core_folio_info(other))));
+  // The disposable workspace starts with no custom shortcuts. A Settings
+  // edit replaces both aliases on already-open panes in regular windows.
+  REQUIRE(aven_core_workspace_set_shortcut(owner, "{}", 0, "redo", "j",
+                                           1u << 19, nullptr) == 0);
+  const auto changed = Take(aven_core_folio_info(other));
+  REQUIRE(version(changed) != version(initial));
+  REQUIRE(Has(changed, "\"display\":\"Alt+J\"") &&
+          !Has(changed, "\"display\":\"Ctrl+Y\"") &&
+          !Has(changed, "\"display\":\"Ctrl+Shift+Z\""));
+  REQUIRE(version(changed) == version(Take(aven_core_folio_info(pane))));
 }
 
 // The fixture uses simple titles and opaque tokens. Locate the target row
@@ -253,6 +288,7 @@ int Run(const fs::path& directory, bool render) {
   REQUIRE(!aven_core_folio_open(owner, child, id.c_str(), 0));
   auto other = aven_core_folio_open(owner, child, nullptr, 0);
   REQUIRE(other && Identifier(other) != id);
+  Shortcuts(owner, pane, other);
   aven_core_regular_window_close(child);
   REQUIRE(!aven_core_folio_info(other));
   REQUIRE(Edit(other, FolioNote) == 0);

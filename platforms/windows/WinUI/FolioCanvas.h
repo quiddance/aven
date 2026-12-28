@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "../chromium/folio_bridge.h"
+#include "../chromium/pinned_library_bridge.h"
 #include "FolioSurface.h"
 
 #pragma comment(lib, "imm32.lib")
@@ -57,6 +58,8 @@ class FolioCanvas {
     std::function<void()> back;
     std::function<void(bool)> tab;
     std::function<bool(WPARAM)> toggle_style;
+    std::function<bool(WPARAM)> claims_shortcut;
+    std::function<bool(WPARAM, bool)> shortcut;
     HWND window = nullptr;
     std::optional<FolioSurface> surface;
     FolioEvent tool = FolioSelect;
@@ -65,6 +68,11 @@ class FolioCanvas {
     uint32_t preview = 0;
     Drag drag = Drag::kNone;
     POINT last{}, second{};
+    std::optional<POINT> copy_start;
+    std::optional<POINT> hold_origin;
+    bool recognized = false;
+    UINT_PTR pencil_timer = 0;
+    ULONGLONG morph_start = 0;
     UINT32 first_id = 0, second_id = 0;
     bool middle = false, space = false;
     bool painting = false;
@@ -158,7 +166,21 @@ class FolioCanvas {
       }
     }
 
+    void StopPencilTimer() {
+      if (pencil_timer && window)
+        KillTimer(window, pencil_timer);
+      pencil_timer = 0;
+    }
+
+    void ResetDraft() {
+      StopPencilTimer();
+      hold_origin.reset();
+      recognized = false;
+      copy_start.reset();
+    }
+
     void Release() {
+      ResetDraft();
       first_id = second_id = 0;
       drag = Drag::kNone;
       middle = false;
@@ -213,8 +235,7 @@ class FolioCanvas {
       Edit(FolioCancel);
     }
 
-    uint32_t SelectedLink() {
-      const auto info = Info();
+    static uint32_t SelectedLink(const Json& info) {
       if (!info)
         return 0;
       const auto status = info.GetNamedObject(L"status");
@@ -242,7 +263,7 @@ class FolioCanvas {
         return true;
       }
       if (!Ready() || tool != FolioSelect || editor || drag != Drag::kNone ||
-          json.empty() || (preview != id && SelectedLink() != id))
+          json.empty() || (preview != id && SelectedLink(Info()) != id))
         return false;
       const auto result =
           Edit(temporary ? FolioConnectionPreview : FolioConnectionStyle, 1, 0,
@@ -423,22 +444,34 @@ class FolioCanvas {
       } else if (Down(VK_SHIFT)) {
         drag = Drag::kHand;
       } else {
+        const bool additive = tool == FolioSelect && Down(VK_CONTROL);
         uint32_t result = surface->Pointer(
-            tool, pt.x, pt.y, tool == FolioSelect && !Down(VK_CONTROL) ? 0 : 1);
+            tool, pt.x, pt.y, tool == FolioSelect && !additive ? 0 : 1);
         if (result == 3)
           drag = Drag::kObject;
         else
           Release();
-        const bool remove = Down(VK_MENU);
-        if (tool == FolioSelect && !Down(VK_CONTROL) && result &&
-            (twice || remove)) {
-          if (SelectedLink()) {
+        const bool alt = Down(VK_MENU);
+        if (tool == FolioSelect && !additive && result && (twice || alt)) {
+          const auto info = Info();
+          if (SelectedLink(info)) {
             // Select starts a tentative segment, bend, label or endpoint
             // drag. Discard it before asking Canvas to hit-test the bend.
             Cancel();
             if (!Ready())
               return;
-            result = surface->Pointer(FolioBend, pt.x, pt.y, remove ? 2 : 3);
+            result = surface->Pointer(FolioBend, pt.x, pt.y, alt ? 2 : 3);
+          } else if (alt && result == 3) {
+            // Latch Alt at press. Empty-space marquees and transform handles
+            // keep their own gestures even when the modifier is held.
+            if (!info ||
+                !info.GetNamedObject(L"status").HasKey(L"movingObjects")) {
+              Cancel();
+              result = 0;
+            } else if (info.GetNamedObject(L"status").GetNamedBoolean(
+                           L"movingObjects")) {
+              copy_start = pt;
+            }
           } else if (twice) {
             Cancel();
             BeginText();
@@ -446,6 +479,60 @@ class FolioCanvas {
         }
         Notify(result);
       }
+    }
+
+    void StartPencilTimer(UINT interval) {
+      // KillTimer leaves queued WM_TIMER messages in place. A fresh ID
+      // keeps an old hold from recognizing the next stroke or its next leg.
+      static thread_local UINT_PTR serial = 0;
+      const auto id = ++serial;
+      pencil_timer = SetTimer(window, id, interval, nullptr) ? id : 0;
+    }
+
+    uint32_t DrawPencil(POINT pt) {
+      // Measure from a fixed point so gradual drift restarts the hold.
+      if (hold_origin &&
+          std::hypot(pt.x - hold_origin->x, pt.y - hold_origin->y) <=
+              4 * surface->scale())
+        return recognized ? 1 : surface->Pointer(FolioMove, pt.x, pt.y);
+      StopPencilTimer();
+      recognized = false;
+      hold_origin = pt;
+      const auto result = surface->Pointer(FolioMove, pt.x, pt.y);
+      if (result)
+        StartPencilTimer(600);
+      return result;
+    }
+
+    void PencilTick() {
+      if (!Ready() || drag != Drag::kObject || tool != FolioPen ||
+          (!first_id && GetCapture() != window)) {
+        StopPencilTimer();
+        Cancel();
+        return;
+      }
+      if (!recognized) {
+        StopPencilTimer();
+        if (Edit(FolioRecognize) != 3)
+          return;
+        recognized = true;
+        // Canvas already shows the fitted vector. Only rewind the preview
+        // when animation is enabled and a clock is available to finish it.
+        BOOL animate = FALSE;
+        if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) &&
+            animate) {
+          morph_start = GetTickCount64();
+          StartPencilTimer(16);
+          if (pencil_timer && Edit(FolioMorph, 0) != 3)
+            StopPencilTimer();
+        }
+      } else {
+        const double t = std::min(1., (GetTickCount64() - morph_start) / 180.);
+        const double eased = 1 - (1 - t) * (1 - t) * (1 - t);
+        if (Edit(FolioMorph, eased) != 3 || t >= 1)
+          StopPencilTimer();
+      }
+      Redraw();
     }
 
     void Move(POINT pt) {
@@ -463,7 +550,21 @@ class FolioCanvas {
       } else if (drag == Drag::kTransform) {
         result = surface->Pointer(FolioMoveTransform, pt.x, pt.y,
                                   Down(VK_SHIFT) + 2 * Down(VK_MENU));
+      } else if (tool == FolioPen) {
+        result = DrawPencil(pt);
       } else {
+        if (copy_start) {
+          const auto start = *copy_start;
+          if (std::hypot(pt.x - start.x, pt.y - start.y) < 3 * surface->scale())
+            return;
+          if (surface->Pointer(FolioBeginCopy, start.x, start.y) != 3) {
+            // Never fall back to moving the originals on a refused copy.
+            Cancel();
+            Notify(1);
+            return;
+          }
+          copy_start.reset();
+        }
         result = surface->Pointer(FolioMove, pt.x, pt.y);
       }
       last = pt;
@@ -482,6 +583,7 @@ class FolioCanvas {
         return;
       }
       const auto before = drag;
+      const bool converted = recognized;
       Release();
       if (before == Drag::kText)
         Notify(1);
@@ -489,7 +591,7 @@ class FolioCanvas {
         return;
       const auto result = Edit(FolioCommit);
       const bool edit_text = tool == FolioPlaceNote || tool == FolioPlaceText;
-      if (tool != FolioPen)
+      if (tool != FolioPen || converted)
         tool = FolioSelect;
       if (edit_text && (result == 2 || result == 4))
         BeginText();
@@ -524,6 +626,7 @@ class FolioCanvas {
         } else if (first_id && id != first_id && !second_id) {
           if (drag == Drag::kObject || drag == Drag::kTransform)
             Edit(FolioCancel);
+          ResetDraft();
           drag = Drag::kPinch;
           second = pt;
           second_id = id;
@@ -1062,6 +1165,7 @@ class FolioCanvas {
       if (drag != Drag::kNone) {
         Cancel();
         Disarm();
+        tool = FolioSelect;
         Notify(1);
       } else if (editor) {
         EndText();
@@ -1073,7 +1177,11 @@ class FolioCanvas {
       } else if (tool != FolioSelect) {
         Tool(FolioSelect);
       } else {
-        return false;
+        const auto info = Info();
+        if (!info ||
+            info.GetNamedObject(L"status").GetNamedNumber(L"multiple", 0) <= 1)
+          return false;
+        Notify(Edit(FolioClearSelection));
       }
       return true;
     }
@@ -1081,14 +1189,21 @@ class FolioCanvas {
     void Key(WPARAM key, LPARAM flags) {
       if (GetFocus() != window || !Ready())
         return;
-      if (key == VK_SPACE)
+      if (key == VK_SPACE && !Down(VK_CONTROL) && !Down(VK_MENU) &&
+          !Down(VK_LWIN) && !Down(VK_RWIN))
         space = true;
       if (key == VK_ESCAPE) {
         if (!(flags & (1L << 30)) && !Escape() && back)
           back();
         return;
       }
-      if (drag != Drag::kNone || Down(VK_MENU))
+      if (drag != Drag::kNone || composing || editor || space)
+        return;
+      // The panel resolves the active workspace bindings. Older bridges and
+      // standalone canvases still have the original built-in controls.
+      if (shortcut && shortcut(key, (flags & (1L << 30)) != 0))
+        return;
+      if (Down(VK_MENU) || Down(VK_LWIN) || Down(VK_RWIN))
         return;
       if (key == VK_TAB && tab) {
         tab(Down(VK_SHIFT));
@@ -1127,6 +1242,12 @@ class FolioCanvas {
 
     LRESULT Dispatch(HWND child, UINT message, WPARAM key, LPARAM data) {
       switch (message) {
+        case WM_TIMER:
+          if (pencil_timer && key == pencil_timer) {
+            PencilTick();
+            return 0;
+          }
+          break;
         case WM_PAINT: {
           PAINTSTRUCT paint{};
           const auto dc = BeginPaint(child, &paint);
@@ -1161,7 +1282,10 @@ class FolioCanvas {
                 message == WM_LBUTTONDBLCLK);
           return 0;
         case WM_MOUSEMOVE:
-          if (!first_id && drag != Drag::kNone)
+          // A layout or capture change can queue a hover move with no
+          // button held. It must not extend a draft or restart its timer.
+          if (!first_id && drag != Drag::kNone &&
+              (key & (middle ? MK_MBUTTON : MK_LBUTTON)))
             Move(Point(data));
           else if (drag == Drag::kNone)
             Hover(Point(data));
@@ -1209,10 +1333,21 @@ class FolioCanvas {
         case WM_PASTE:
           Paste();
           return 0;
+        case WM_SYSKEYUP:
+          if (key != VK_SPACE)
+            break;
+          [[fallthrough]];
         case WM_KEYUP:
           if (key == VK_SPACE)
             space = false;
           return 0;
+        case kFolioClaimsShortcut:
+          return GetFocus() == window && Ready() && !editor && !composing &&
+                 claims_shortcut && claims_shortcut(key);
+        case WM_SYSKEYDOWN:
+          if (!claims_shortcut || !claims_shortcut(key))
+            break;
+          [[fallthrough]];
         case WM_KEYDOWN:
           Key(key, data);
           return 0;
@@ -1284,6 +1419,8 @@ class FolioCanvas {
 
   std::function<void(bool)> tab;
   std::function<bool(WPARAM)> toggle_style;
+  std::function<bool(WPARAM)> claims_shortcut;
+  std::function<bool(WPARAM, bool)> shortcut;
 
   bool Attach(HWND parent,
               const FolioApi& api,
@@ -1296,6 +1433,8 @@ class FolioCanvas {
     auto next = std::make_shared<Session>(api, pane, std::move(edited),
                                           std::move(back), tab);
     next->toggle_style = toggle_style;
+    next->claims_shortcut = claims_shortcut;
+    next->shortcut = shortcut;
     next->window = CreateWindowExW(
         0, L"STATIC", L"Folio canvas",
         WS_CHILD | WS_TABSTOP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | SS_NOTIFY,
@@ -1342,6 +1481,10 @@ class FolioCanvas {
   void Detach() {
     if (auto session = std::exchange(session_, nullptr))
       session->Detach();
+  }
+  void Paste() {
+    if (const auto session = session_)
+      session->Paste();
   }
   HWND window() const { return session_ ? session_->window : nullptr; }
   void Tool(FolioEvent event) {
