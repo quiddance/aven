@@ -104,6 +104,8 @@ struct Window {
   }
   Route RegularApplicationQuitSource() { return {host_, 0, this, 0, 0}; }
   bool valid = true, save = true, automatic = true;
+  bool list_updates = true;
+  void SetAutomaticListUpdates(bool enabled) { list_updates = enabled; }
   bool ValidApplicationQuitSource(Route) { return valid && !pending; }
   bool SetAutomaticAppUpdates(bool value) {
     if (save) automatic = value;
@@ -202,11 +204,14 @@ int main() {
   assert(badge.display.offer == 12);
   badge.save = false;
   assert(!request(badge.PresentationContext(), 7, 12, automatic, false) && badge.updates.automatic);
+  assert(badge.list_updates);
   badge.save = true;
   assert(request(badge.PresentationContext(), 7, 12, automatic, false) && !badge.updates.automatic);
+  assert(!badge.list_updates);
   assert(!badge.Read().automatic_updates && !badge.ChangePinnedAutomaticUpdates(42, true, nullptr, nullptr));
   foreground = 42;
   assert(badge.ChangePinnedAutomaticUpdates(42, true, nullptr, nullptr));
+  assert(badge.list_updates);
   badge.PublishUpdateReady(true);
   assert(badge.display.automatic && badge.updates.automatic);
   foreground = 7;

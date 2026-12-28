@@ -1,10 +1,16 @@
-//! Optional process-wide update worker for builds provisioned with a signed feed.
+//! One per-process worker. Restore verified data even when automatic checks are off.
 //! The browser loads this library for its lifetime. Tests never start a real worker.
 use lorica::{
     EASYLIST, EASYPRIVACY, Filter, Source,
-    update::{Updater, read_limited},
+    update::{INDEX_LIMIT, INTERVAL, MAX_BYTES, RETRY, Updater},
 };
-use std::{path::PathBuf, sync::Once, thread, time::Duration};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{Condvar, Mutex, Once},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 fn verification_key(hex: &str) -> Option<[u8; 32]> {
     if hex.len() != 64 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -38,17 +44,134 @@ fn catalog(optional: &str) -> Option<Vec<Source<'static>>> {
     Some(selected)
 }
 
-fn fetch(url: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+type Failure = Box<dyn std::error::Error>;
+const PUBLIC: &str = "40374591ea8c259cbb445e84fde05ca6af8d9c49379d5787a77a58f9c44fa4a6";
+const INDEX: &str =
+    "https://raw.githubusercontent.com/quiddance/lorica/refs/heads/list-channel/v1.bin";
+const RELEASES: &str = "https://github.com/quiddance/lorica/releases/download/";
+static AUTOMATIC: Mutex<bool> = Mutex::new(false);
+static CHANGED: Condvar = Condvar::new();
+
+pub(super) fn enable(value: bool) {
+    let mut automatic = AUTOMATIC.lock().unwrap_or_else(|e| e.into_inner());
+    if *automatic != value {
+        *automatic = value;
+        CHANGED.notify_one();
+    }
+}
+
+fn allowed() -> Result<(), Failure> {
+    if *AUTOMATIC.lock().unwrap_or_else(|e| e.into_inner()) {
+        Ok(())
+    } else {
+        Err("automatic updates disabled".into())
+    }
+}
+
+fn asset_url(location: &str) -> Result<&str, Failure> {
+    if location.starts_with(
+        "https://release-assets.githubusercontent.com/github-production-release-asset/",
+    ) {
+        Ok(location)
+    } else {
+        Err("unexpected release redirect".into())
+    }
+}
+
+fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, Failure> {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     let config = ureq::Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
         .https_only(true)
         .max_redirects(0)
+        .proxy(None)
         .timeout_global(Some(Duration::from_secs(45)))
         .build();
-    let mut response = ureq::Agent::new_with_config(config).get(url).call()?;
-    if response.status() != 200 {
-        return Err("expected a complete list bundle".into());
+    let agent = ureq::Agent::new_with_config(config);
+    allowed()?;
+    let mut response = agent.get(url).call()?;
+    if url.starts_with(RELEASES) && response.status() == 302 {
+        let location = response
+            .headers()
+            .get("location")
+            .ok_or("missing location")?
+            .to_str()?;
+        allowed()?;
+        response = agent.get(asset_url(location)?).call()?;
     }
-    Ok(read_limited(response.body_mut().as_reader())?)
+    if response.status() != 200 {
+        return Err("expected complete response".into());
+    }
+    let mut data = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut data)?;
+    if data.len() > limit {
+        return Err("response too large".into());
+    }
+    allowed()?;
+    Ok(data)
+}
+
+fn refresh(worker: &mut Updater<'_>, custom: Option<&str>) -> Result<bool, Failure> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    if let Some(url) = custom {
+        return Ok(worker.apply(&fetch(url, MAX_BYTES)?, now)?);
+    }
+    let index = fetch(INDEX, INDEX_LIMIT)?;
+    worker
+        .refresh(&index, now, |revision| {
+            fetch(
+                &format!("{RELEASES}lists-v1-{revision}/lorica.bin"),
+                MAX_BYTES,
+            )
+        })
+        .map_err(|_| "signed list refresh failed".into())
+}
+
+fn remaining(cache: &Path, restored: bool) -> Duration {
+    let delay = |name: &str, interval: Duration| {
+        cache
+            .join(name)
+            .symlink_metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|time| time.elapsed().ok())
+            .map(|age| interval.saturating_sub(age))
+            .unwrap_or_default()
+    };
+    let retry = delay("attempt", RETRY);
+    if restored {
+        retry.max(delay("success", INTERVAL))
+    } else {
+        retry
+    }
+}
+
+fn mark(cache: &Path, name: &str) {
+    let path = cache.join(name);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::File::create_new(path);
+}
+
+fn wait_until_due(delay: Duration) {
+    let automatic = AUTOMATIC.lock().unwrap_or_else(|e| e.into_inner());
+    if !*automatic {
+        let _guard = CHANGED
+            .wait_while(automatic, |v| !*v)
+            .unwrap_or_else(|e| e.into_inner());
+    } else if !delay.is_zero() {
+        let _result = CHANGED
+            .wait_timeout_while(automatic, delay, |v| *v)
+            .unwrap_or_else(|e| e.into_inner());
+    }
 }
 
 fn cache_root() -> Option<PathBuf> {
@@ -79,20 +202,21 @@ fn acquire<'a>(
 pub(super) fn start(filter: &'static Filter) {
     static START: Once = Once::new();
     START.call_once(|| {
-        let (Some(url), Some(public), Some(root)) = (
+        let Some(root) = cache_root() else { return };
+        let optional = option_env!("AVEN_LORICA_EXTRA_LISTS").unwrap_or("");
+        let (custom, public) = match (
             option_env!("AVEN_LORICA_FEED"),
             option_env!("AVEN_LORICA_PUBLIC_KEY"),
-            cache_root(),
-        ) else {
-            return;
+        ) {
+            (None, None) if optional.is_empty() => (None, PUBLIC),
+            (Some(url), Some(public)) if url.starts_with("https://") && public != PUBLIC => {
+                (Some(url), public)
+            }
+            _ => return,
         };
-        let optional = option_env!("AVEN_LORICA_EXTRA_LISTS").unwrap_or("");
         let (Some(key), Some(sources)) = (verification_key(public), catalog(optional)) else {
             return;
         };
-        if !url.starts_with("https://") {
-            return;
-        }
         let cache = root.join(public).join(if optional.is_empty() {
             "base"
         } else {
@@ -102,19 +226,28 @@ pub(super) fn start(filter: &'static Filter) {
             .name("lorica-lists".into())
             .spawn(move || {
                 let Ok(mut worker) = acquire(filter, &sources, key, &cache, thread::sleep) else {
-                    eprintln!("Lorica list refresh unavailable. Keeping bundled rules.");
+                    eprintln!("Lorica list refresh unavailable. Keeping active rules.");
                     return;
                 };
-                worker.run(
-                    || fetch(url),
-                    |delay, result| {
-                        if result.is_err() {
-                            eprintln!("Lorica refresh failed. Keeping active rules.");
+                let mut delay = remaining(&cache, filter.current().revision() != 0);
+                loop {
+                    wait_until_due(delay);
+                    delay = remaining(&cache, filter.current().revision() != 0);
+                    if allowed().is_err() || !delay.is_zero() {
+                        continue;
+                    }
+                    mark(&cache, "attempt");
+                    delay = match refresh(&mut worker, custom) {
+                        Ok(_) => {
+                            mark(&cache, "success");
+                            INTERVAL
                         }
-                        thread::sleep(delay);
-                        true
-                    },
-                );
+                        Err(_) => {
+                            eprintln!("Lorica refresh failed. Keeping active rules.");
+                            RETRY
+                        }
+                    };
+                }
             });
         if result.is_err() {
             eprintln!("Could not start Lorica list refresh.");
@@ -139,8 +272,26 @@ mod tests {
         assert!(catalog("fanboy-annoyance,fanboy-annoyance").is_none());
     }
     #[test]
-    fn plain_http_is_rejected() {
-        assert!(fetch("http://example.invalid/").is_err());
+    fn redirects_are_scoped_and_updates_wait_for_host_preference() {
+        assert!(allowed().is_err());
+        assert!(asset_url("http://release-assets.githubusercontent.com/github-production-release-asset/example").is_err());
+        assert!(
+            asset_url("https://release-assets.githubusercontent.com.example.org/test").is_err()
+        );
+        assert!(asset_url("https://release-assets.githubusercontent.com/github-production-release-asset/example").is_ok());
+        assert!(verification_key(PUBLIC).is_some());
+    }
+
+    #[test]
+    fn restart_preserves_polling_and_retry_intervals() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path();
+        assert!(remaining(cache, false).is_zero());
+        mark(cache, "attempt");
+        assert!(remaining(cache, false) > RETRY / 2);
+        mark(cache, "success");
+        assert!(remaining(cache, true) > INTERVAL / 2);
+        assert!(remaining(cache, false) <= RETRY);
     }
     #[test]
     fn another_process_can_release_the_cache_after_startup() {

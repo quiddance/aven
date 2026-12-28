@@ -8805,6 +8805,8 @@ class WindowsWindow final : public Desktop,
           if (host) static_cast<BlockingState*>(sink)->exceptions[host] = (ads ? 1 : 0) | (trackers ? 2 : 0);
         }) || state.calls != 1) return std::nullopt;
     SetContentBlocking(state.ads, state.trackers, state.exceptions);
+    if (const auto automatic = GetAutomaticAppUpdates())
+      SetAutomaticListUpdates(*automatic);
     return state;
   }
   bool AdmitBlockingSettings(HWND settings, bool write) {
@@ -10914,6 +10916,7 @@ class WindowsWindow final : public Desktop,
                L"Could not save automatic update preferences. Try again.");
       return false;
     }
+    SetAutomaticListUpdates(value);
     updates->SetAutomatic(value);
     return true;
   }
