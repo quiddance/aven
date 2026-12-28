@@ -7676,6 +7676,64 @@ suite remain unverified. Local records are in
 `.local/windows-recovery-folder/` and
 `.local/windows-e2e/windows-recovery-folder/`.
 
+## Windows About Aven and What’s New — 28 December 2026
+
+Open **Aven menu → About Aven** or **Help → Aven Info…** in the primary
+regular browser. Both commands activate the same auxiliary window. Close it
+with the native close button or Escape. Reopening uses the current app icon
+when the preview is available. The window starts at 560 × 500 DIPs, allows
+resizing and scrolls. It shows selectable Aven and Chromium versions, Windows
+architecture and copyright. Development builds without release configuration
+show a preview label. **Copy version information** copies the three build
+lines only. Its status is a polite live region. **Open Source Acknowledgments**
+expands to show project credits, the Aven source link and available bundled
+notice files. Select and copy text or expand a notice with the keyboard.
+Absent optional files are omitted. A read error stays beside its notice.
+
+The updater records release notes only after a restart passes the existing
+veto checks and the helper receives installation approval. On the next
+launch the primary browser consumes the bounded receipt under the updater
+lock. If the previous installer still holds that lock, startup retries on
+the worker up to 20 times, 250 ms apart, without blocking the window.
+Aven Core checks that its version matches the installed version and
+lays out the text. A canceled restart, reported failure, missing, oversized
+or invalid receipt, version mismatch or second launch cannot trigger
+another automatic selection. The receipt grants no installation authority.
+
+A matching receipt automatically selects **What’s New** in the current
+Space while startup is idle. When navigation has already begun, the row
+appears without changing focus. Recreating the primary window restores
+About and the session’s Help entry without automatically opening notes
+again. The reader takes the page area, leaves the underlying tab intact
+and places focus in a named main landmark. The heading and artwork compact
+below 510 DIPs. Text is selectable, code keeps indentation and scrolls
+horizontally, and explicit HTTPS actions open a new tab through Aven. No
+web content loads just by reading the notes. The address button and Ctrl+L
+start a new-tab command while reading. Cancel leaves the reader intact.
+Opening the first tab or selecting any tab restores browsing and leaves the
+row available. Switching Spaces hides it until returning. Activate **Close
+What’s New** or use the close-tab shortcut while reading to return to the
+current page. No workspace page or archived tab is created by the reader.
+**Help → What’s New** reopens that session’s notes. The row uses a 140 ms
+hover transition on its always-visible Close button. Reduced motion makes
+this immediate. All controls retain native keyboard and focus feedback.
+
+**Source and verification.** QUI-158, Aven `6611f61e`, the existing
+[update policy](../core/Sources/AvenCore/BrowserUpdatePolicy.swift),
+[Markdown layout](../core/Sources/AvenCore/ReleaseNotes.swift) and
+[Windows package notice list](../tools/package_update.py) informed this
+Windows adaptation. See [AppRelease](../platforms/windows/WinUI/AppRelease.h),
+[AvenView](../platforms/windows/WinUI/AvenView.h) and
+[WindowsBrowserUpdates](../platforms/windows/chromium/browser_updates.h).
+[BrowserUpdateProtocolTests](../core/Tests/AvenCoreDesktopBridgeTests/BrowserUpdateProtocolTests.swift)
+and [synthetic receipt tests](../platforms/windows/Tests/installed_release_test.py)
+cover layout, link policy, approval, failure, lock contention, one-time
+consumption and primary window recreation.
+The [WinUI fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+uses `--about-release` with a disposable owner and synthetic callbacks.
+A configured install through two launches, clipboard, physical input, Narrator
+and reduced-motion behavior remain to be verified.
+
 ## Windows app updates — 15 December 2026
 
 In a regular window, open **Settings → General → Updates** below Web

@@ -103,3 +103,57 @@ final class BrowserUpdateProtocolTests: XCTestCase {
         }
     }
 }
+
+extension BrowserUpdateProtocolTests {
+    private final class Page {
+        var content = [(Int32, String)]()
+        var links = [String]()
+    }
+
+    private func installed(_ markdown: String, version: String = "1.0.2") throws -> Page {
+        let page = Page()
+        let bytes = try JSONEncoder().encode(["version": "1.0.2", "markdown": markdown])
+        let status = bytes.withUnsafeBytes { data in
+            version.withCString { expected in
+                desktopInstalledRelease(
+                    data.bindMemory(to: UInt8.self).baseAddress, data.count, expected,
+                    Unmanaged.passUnretained(page).toOpaque()
+                ) { context, kind, value, link in
+                    guard let context else { return }
+                    let result = Unmanaged<Page>.fromOpaque(context).takeUnretainedValue()
+                    result.content.append((kind, String(cString: value)))
+                    if let link { result.links.append(String(cString: link)) }
+                }
+            }
+        }
+        XCTAssertEqual(status == 0, !page.content.isEmpty)
+        return page
+    }
+
+    func testInstalledReleasePreservesLayoutCodeAndOnlyExplicitHTTPSLinks() throws {
+        let page = try installed(
+            """
+            # Aven
+            Read [details](https://example.org/new).
+            ## Tabs
+            ### Shortcuts
+            - [file](file:///tmp/not-a-link)
+            > [old](http://example.org) [user](https://user@example.org)
+            ```
+              [literal](https://example.org/code)
+            ```
+            """)
+        XCTAssertEqual(page.content.map(\.0), [0, 1, 7, 2, 3, 4, 5, 6])
+        XCTAssertEqual(page.content[1].1, "Read details.")
+        XCTAssertEqual(page.content.last?.1, "  [literal](https://example.org/code)")
+        XCTAssertEqual(page.links, ["https://example.org/new"])
+    }
+
+    func testInstalledReleaseRejectsStaleOrUnrenderableNotesWithoutPartialOutput() throws {
+        XCTAssertTrue(try installed("New", version: "1.0.1").content.isEmpty)
+        for text in [" ", "N\0tes", String(repeating: "x", count: 16_385), String(repeating: "- x\n", count: 513)] {
+            XCTAssertTrue(try installed(text).content.isEmpty)
+        }
+        XCTAssertEqual(desktopInstalledRelease(nil, 0, nil, nil, nil), WorkspaceStatus.invalid.rawValue)
+    }
+}

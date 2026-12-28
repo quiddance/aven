@@ -2214,6 +2214,8 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_workspace_external_page");
     begin_external_glance_ = Symbol<&aven_core_workspace_begin_external_glance>(
         library, "aven_core_workspace_begin_external_glance");
+    installed_release_ = Symbol<&aven_core_browser_update_installed>(
+        library, "aven_core_browser_update_installed");
     parse_browser_update_ = Symbol<&aven_core_browser_update_parse_event>(
         library, "aven_core_browser_update_parse_event");
 #if BUILDFLAG(IS_WIN)
@@ -5146,6 +5148,21 @@ class Desktop::SwiftWorkspace {
     result.workspace = workspace_;
     return result;
   }
+  std::vector<Desktop::ReleaseBlock> InstalledRelease(
+      const std::string& receipt,
+      const std::string& version) const {
+    std::vector<Desktop::ReleaseBlock> result;
+    if (installed_release_ && !receipt.empty() && !version.empty()) {
+      installed_release_(
+          reinterpret_cast<const uint8_t*>(receipt.data()), receipt.size(),
+          version.c_str(), &result,
+          [](void* sink, int32_t kind, const char* text, const char* url) {
+            static_cast<std::vector<Desktop::ReleaseBlock>*>(sink)->push_back(
+                {kind, text, url ? url : ""});
+          });
+    }
+    return result;
+  }
   bool SupportsBrowserUpdateEvents() const { return parse_browser_update_; }
   std::optional<Desktop::BrowserUpdateEvent> ParseBrowserUpdateEvent(
       const std::string& bytes,
@@ -6049,6 +6066,7 @@ class Desktop::SwiftWorkspace {
   WebsiteProfilesCore website_profiles_core_;
   LinksSettingsCore links_settings_core_;
 #endif
+  decltype(&aven_core_browser_update_installed) installed_release_ = nullptr;
   decltype(&aven_core_browser_update_parse_event) parse_browser_update_ =
       nullptr;
   decltype(&aven_core_workspace_application_quit_stamp)
@@ -17577,6 +17595,13 @@ bool Desktop::SetAutomaticAppUpdates(bool value) {
     return false;
   NotifyOtherWindowOfWorkspaceChange();
   return true;
+}
+
+std::vector<Desktop::ReleaseBlock> Desktop::InstalledRelease(
+    const std::string& receipt,
+    const std::string& version) const {
+  return swift_workspace_ ? swift_workspace_->InstalledRelease(receipt, version)
+                          : std::vector<ReleaseBlock>{};
 }
 
 bool Desktop::SupportsBrowserUpdateEvents() const {

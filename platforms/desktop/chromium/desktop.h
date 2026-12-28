@@ -669,6 +669,12 @@ class Desktop : public content::WebContentsDelegate {
   };
   std::optional<bool> GetAutomaticAppUpdates() const;
   bool SetAutomaticAppUpdates(bool);
+  struct ReleaseBlock {
+    int32_t kind;
+    std::string text, url;
+  };
+  std::vector<ReleaseBlock> InstalledRelease(const std::string& receipt,
+                                             const std::string& version) const;
   bool SupportsBrowserUpdateEvents() const;
   std::optional<BrowserUpdateEvent> ParseBrowserUpdateEvent(
       const std::string&,

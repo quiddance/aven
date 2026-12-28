@@ -4,8 +4,26 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <cstddef>
 
 namespace aven {
+
+// Borrowed during the synchronous call only. Explicit link activations
+// return through the originating regular browser presentation.
+struct ReleaseBlockDisplay {
+  int32_t kind;
+  const wchar_t* text;
+  const wchar_t* url;
+};
+using OpenReleaseLink = bool (*)(void*, const wchar_t*);
+using SetInstalledRelease = bool (*)(HWND,
+                                     void*,
+                                     const wchar_t*,
+                                     const wchar_t*,
+                                     const ReleaseBlockDisplay*,
+                                     size_t,
+                                     bool first_delivery,
+                                     OpenReleaseLink);
 
 enum class UpdateReadyAction { kAutomatic, kRestart };
 

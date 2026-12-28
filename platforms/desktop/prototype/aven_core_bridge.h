@@ -1246,6 +1246,15 @@ int32_t aven_core_browser_update_parse_event(const uint8_t* bytes,
                                              void* context,
                                              AvenCoreBrowserUpdateSink sink);
 
+// Installed-release layout, borrowed per call. Kinds 0...7 are title,
+// paragraph, section, heading, bullet, callout, code and HTTPS action.
+typedef void (*AvenCoreReleaseSink)(void*, int32_t, const char*, const char*);
+int32_t aven_core_browser_update_installed(const uint8_t* bytes,
+                                           size_t count,
+                                           const char* version,
+                                           void* context,
+                                           AvenCoreReleaseSink sink);
+
 typedef void* AvenCoreRecentTabsHandle;
 
 // One held recency snapshot. Open applies the initial forward/backward step.
