@@ -165,10 +165,40 @@ while not pathlib.Path('release').exists() and time.monotonic()<until:
         self.assertEqual(proc.wait(timeout=10), 0)
         self.assertEqual(self.state()["totals"], {})
 
+    def test_previous_window_cannot_charge_idle_time_to_replacement(self):
+        self.call("start")
+        proc = self.held_command()
+        self.call("stop")
+        self.call("start")
+        for _ in range(2):
+            self.call("run", "test", "--", sys.executable, "-c", "pass")
+        (self.root / "release").touch()
+        self.assertEqual(proc.wait(timeout=10), 0)
+        for row in self.state()["totals"].values():
+            self.assertEqual(row["runs"], 2)
+            self.assertEqual(row["wall_ns"], row["sum_ns"])
+            self.assertNotIn("since", row)
+        self.assertEqual((self.data.parent / "guard").stat().st_size, 0)
+
     def test_refuse_redirected_output(self):
         self.data.parent.parent.symlink_to(self.root, target_is_directory=True)
         self.assertNotEqual(self.call("start", check=False).returncode, 0)
         self.assertFalse(self.data.exists())
+
+    def test_broken_storage_cannot_skip_or_repeat_command(self):
+        self.call("start")
+        for stage in ("before", "after"):
+            program = "print('ran'); raise SystemExit(7)"
+            if stage == "before":
+                self.data.write_text("broken")
+            else:
+                self.data.unlink()
+                self.call("start")
+                program = "open('.local/tool-timing/totals.json', 'w').write('broken'); " + program
+            result = self.call("run", "test", "--", sys.executable, "-c", program, check=False)
+            self.assertEqual((result.returncode, result.stdout), (7, "ran\n"))
+            self.assertIn("timing", result.stderr.lower())
+            self.assertNotIn("broken", result.stderr)
 
     def test_termination_is_forwarded_and_does_not_leak_active_time(self):
         self.call("start")

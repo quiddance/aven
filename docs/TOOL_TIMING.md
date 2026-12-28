@@ -6,7 +6,7 @@ Use a two-week sample to choose which local waits to investigate. The [collector
 
 Check the sample with `python3 tools/tool_timing.py report`. Collection is off in a fresh clone. The maintainer can open a 14-day window with `python3 tools/tool_timing.py start`. Repeating the command leaves the deadline unchanged. Linked worktrees share the same window.
 
-During an active window, wrap representative commands that you already need to run. Keep the original arguments, permissions, working directory and environment. The wrapper passes stdin, stdout and stderr directly to the tool. Check the exit status as usual. Use the underlying command alone for sensitive work and commands that require direct execution.
+During an active window, wrap representative commands that you already need to run. Keep the original arguments, permissions and working directory. The wrapper passes stdin, stdout and stderr directly to the tool and sets `AVEN_TIMING_OFF=1` in the child to prevent nested measurement. If local storage fails, the command still runs once. Check the exit status as usual. Use the underlying command alone for sensitive work and commands that require direct execution.
 
 ```sh
 python3 tools/tool_timing.py run search -- git grep -n -F 'def classify(' -- '*.py'
@@ -24,7 +24,7 @@ Choose one family from `git`, `search`, `style`, `test`, `build`, `benchmark` an
 - `cpu_s` adds user and system CPU time reported by the OS. `peak_MiB` is the largest reported child resource usage peak. Neither measures an entire host or guarantees coverage of detached helpers.
 - `lock_ms` adds measured lock delays. A dash means there were no observations. These delays can overlap tool time. Do not add them to wall time.
 
-Rank families by wall time and check frequency, retries and CPU before choosing an experiment. The sample represents participating commands only. Work in progress can leave provisional totals. A command crossing the deadline does not contribute a completed observation.
+Rank families by wall time and check frequency, retries and CPU before choosing an experiment. The sample represents participating commands only. Work in progress can leave provisional totals. If a wrapper dies or finishes past the cutoff, its own completion is absent. Time already counted through an overlapping command can remain in `wall_s`, which can then exceed `sum_s`.
 
 ## Opt out and retention
 

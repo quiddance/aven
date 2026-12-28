@@ -7,7 +7,7 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,6 +19,7 @@ CACHES = ("unknown", "cold", "warm")
 DAY = 86400
 WINDOW = 14 * DAY
 RETENTION = WINDOW + 7 * DAY
+TIMING_ERRORS = (OSError, ValueError, KeyError, TypeError, OverflowError, subprocess.CalledProcessError)
 
 
 def directory():
@@ -57,6 +58,8 @@ def transaction(root, guard):
         path.with_suffix(".pending").unlink(missing_ok=True)
         previous = path.read_bytes() if path.exists() else None
         state = json.loads(previous) if previous else {}
+        if not isinstance(state, dict):
+            raise ValueError("Invalid timing state")
         now = time.time()
         if state and now >= state["start"] + RETENTION:
             state.clear()
@@ -87,10 +90,16 @@ def bucket(state, family):
     )
 
 
-def alone(guard, family):
+def activity_offset(state, name):
+    # A stopped window may still have live wrappers. Reserve distinct lock ranges per window.
+    # POSIX record locks past EOF do not allocate storage or extend the guard file.
+    return int(state["start"] * 1_000_000) * len(FAMILIES) + FAMILIES.index(name) + 1
+
+
+def alone(guard, offset):
     # A shared byte lock lives only while a wrapper is active. The OS releases it even on a crash.
     try:
-        fcntl.lockf(guard, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, FAMILIES.index(family) + 1)
+        fcntl.lockf(guard, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, offset)
     except (BlockingIOError, PermissionError):
         return False
     return True
@@ -99,9 +108,10 @@ def alone(guard, family):
 def begin(state, guard, family, tick):
     for name in ("all", family):
         row = bucket(state, name)
-        if alone(guard, name) or "since" not in row:
+        offset = activity_offset(state, name)
+        if alone(guard, offset) or "since" not in row:
             row["since"] = tick
-        fcntl.lockf(guard, fcntl.LOCK_SH, 1, FAMILIES.index(name) + 1)
+        fcntl.lockf(guard, fcntl.LOCK_SH, 1, offset)
 
 
 def finish(state, guard, args, start, end, code, usage):
@@ -109,11 +119,12 @@ def finish(state, guard, args, start, end, code, usage):
         row = bucket(state, name)
         # Charge each shared interval to the first finisher, even for nested overlaps.
         row["wall_ns"] += end - row["since"]
-        if alone(guard, name):
+        offset = activity_offset(state, name)
+        if alone(guard, offset):
             del row["since"]
         else:
             row["since"] = end
-        fcntl.lockf(guard, fcntl.LOCK_UN, 1, FAMILIES.index(name) + 1)
+        fcntl.lockf(guard, fcntl.LOCK_UN, 1, offset)
         row["runs"] += 1
         row["failures"] += int(code != 0)
         row["retries"] += int(args.retry)
@@ -175,7 +186,23 @@ def report(state, now):
         )
 
 
-def collect(root, guard, args):
+def prepare(stack, args):
+    if os.environ.get("AVEN_TIMING_OFF") and args.action in ("start", "run", "lock"):
+        return
+    root = directory()
+    if root.parent.is_symlink() or root.is_symlink():
+        raise ValueError("Expected a private timing directory")
+    if args.action == "start":
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not root.exists():
+        if args.action in ("stop", "report"):
+            report({}, 0)
+        return
+    info = root.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Expected a private timing directory")
+    fd = os.open(root / "guard", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    guard = stack.enter_context(os.fdopen(fd, "r+b"))
     with transaction(root, guard) as (state, now):
         if args.action == "stop":
             state.clear()
@@ -195,15 +222,33 @@ def collect(root, guard, args):
         window = state["start"]
         start = time.monotonic_ns()
         begin(state, guard, args.family, start)
+    return root, guard, window, start
 
-    code, usage = execute(args.command)
-    try:
-        with transaction(root, guard) as (state, now):
-            if state.get("start") == window and window <= now < window + WINDOW:
-                finish(state, guard, args, start, time.monotonic_ns(), code, usage)
-    except (OSError, ValueError, KeyError, TypeError):
-        print("Timing update failed. Keeping the command result.", file=sys.stderr)
-    return code
+
+def invoke(args):
+    with ExitStack() as stack:
+        try:
+            sample = prepare(stack, args)
+        except TIMING_ERRORS:
+            stack.close()
+            if args.action != "run":
+                raise SystemExit("Cannot access the local timing sample.") from None
+            print("Local timing unavailable. Running without measurement.", file=sys.stderr)
+            sample = None
+        if args.action != "run":
+            return
+
+        # Keep execution outside both accounting error handlers. Never retry a child.
+        code, usage = execute(args.command)
+        if sample:
+            root, guard, window, start = sample
+            try:
+                with transaction(root, guard) as (state, now):
+                    if state.get("start") == window and window <= now < window + WINDOW:
+                        finish(state, guard, args, start, time.monotonic_ns(), code, usage)
+            except TIMING_ERRORS:
+                print("Timing update failed. Keeping the command result.", file=sys.stderr)
+        return code
 
 
 def main():
@@ -226,25 +271,7 @@ def main():
         parser.error("Lock wait is outside the sample window")
     if sys.platform not in ("linux", "darwin"):
         parser.error("Local timing requires Linux or macOS")
-    if os.environ.get("AVEN_TIMING_OFF") and args.action in ("start", "run", "lock"):
-        return execute(args.command)[0] if args.action == "run" else None
-    root = directory()
-    if root.parent.is_symlink() or root.is_symlink():
-        parser.error("Expected a private timing directory")
-    if args.action == "start":
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if root.exists():
-        info = root.stat()
-        if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            parser.error("Expected a private timing directory")
-        with os.fdopen(os.open(root / "guard", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as guard:
-            code = collect(root, guard, args)
-            if code is not None:
-                return code
-    elif args.action in ("stop", "report"):
-        report({}, 0)
-    if args.action == "run":
-        return execute(args.command)[0]
+    return invoke(args)
 
 
 if __name__ == "__main__":
