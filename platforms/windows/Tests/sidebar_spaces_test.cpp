@@ -13910,9 +13910,16 @@ struct SidebarSpacesTest {
         box_value(true).as<Windows::Foundation::IReference<bool>>());
     manager.UnlockSelected();
     manager.lock_secret_.Password(L"owned-passcode");
-    Check(manager.lock_unlock_.IsEnabled() &&
-              manager.lock_secret_.Visibility() == Visibility::Visible,
-          "Explicit fallback did not enable the enrolled password");
+    // WinUI can dispatch PasswordChanged after the setter returns. Wait
+    // for the form to process the edit without submitting a request.
+    PumpUntil(
+        [&] {
+          return manager.lock_unlock_.IsEnabled() &&
+                 manager.lock_secret_.Visibility() == Visibility::Visible;
+        },
+        "Explicit fallback did not enable the enrolled password");
+    Check(provider.submissions == hello_attempts,
+          "Editing the fallback field submitted an unlock request");
     access.supports_hardware_auth = false;
     publish();
     Check(!manager.lock_unlock_.IsEnabled() &&
