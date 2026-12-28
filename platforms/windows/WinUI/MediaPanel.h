@@ -59,8 +59,8 @@ class MediaPanel {
         [this](auto&&, auto&&) { Send(MediaPanelAction::kRefresh); });
     const hstring folders =
         L"Refresh media from Pictures, Videos, Music and Aven Downloads. "
-        L"Check up to 50,000 folder entries for 2,000 recent media files, "
-        L"plus up to 500 Aven downloads.";
+        L"Check up to 50,000 folder entries for 2,000 recent media files "
+        L"and include up to 500 Aven downloads.";
     ToolTipService::SetToolTip(refresh_, box_value(folders));
     Automation::AutomationProperties::SetHelpText(refresh_, folders);
     files_header.Children().Append(refresh_);

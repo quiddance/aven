@@ -1017,6 +1017,7 @@ class DesktopStagingTests(unittest.TestCase):
                 "assets/licenses/Arc-Import-LICENSE.txt": "import notice",
                 "platforms/desktop/icons/aven_icons.h": "shared icon paths",
                 "core/Sources/AvenDownloadRepositoryABI/aven_download_repository_bridge.h": "canonical Downloads ABI",
+                "core/Sources/AvenMediaScan/media_scan.h": "shared Media scan limits",
             }
             for name, content in sources.items():
                 path = root / name

@@ -13,10 +13,12 @@ class MediaRefreshTests(unittest.TestCase):
         methods = (
             "void RetireNativeMedia(",
             "void PublishNativeMedia(",
+            "bool CanFinishNativeMediaRefresh(",
             "void CompleteNativeMediaDownloads(",
             "void ReadNativeMediaDownloads(",
             "void FinishNativeMediaScan(",
             "void RefreshNativeMedia(",
+            "void PollNativeMediaRefresh(",
         )
         source = r"""
 #include <algorithm>
@@ -87,10 +89,13 @@ struct DesktopDownloadIndex {
   struct LibraryFileResult {bool stream; std::string identity, path;};
   struct LibraryPage {int status; std::vector<LibraryRow> rows; std::optional<Cursor> next;};
   std::function<void(LibraryPage)> reply;
+  std::function<void(LibraryFileResult)> file_reply;
+  bool delay_file = false;
   bool ready = true;
   bool library_ready(){return ready;}
   void ReadLibrary(LibraryFilter, std::optional<Cursor>, auto fn){reply=fn;}
   void OpenLibraryFile(std::string, std::string, std::string, std::string, double, auto fn) {
+    if (delay_file) { file_reply=fn; return; }
     fn(LibraryFileResult{false, {}, {}});
   }
 };
@@ -107,7 +112,7 @@ struct WindowsWindow {
     std::wstring query, notice, folder_notice, download_notice;
     std::shared_ptr<std::atomic_bool> canceled;
     std::shared_ptr<NativeMediaDownloadBatch> download_batch;
-    bool loading=false;
+    bool loading=false, refresh_on_resume=false;
     uint64_t generation=0,published=0,validating_preview=0;
     double refreshed=0;
   } native_media_, private_media;
@@ -194,6 +199,87 @@ int main() {
          ui.notice==L"Couldn’t scan media folders. Try Refresh. Couldn’t read Aven Downloads.");
   window.RefreshNativeMedia(true);
   assert(!ui.busy && ui.notice==L"Couldn’t scan media folders. Try Refresh.");
+
+  runner.accept=true;
+  window.profiles.push_back({"profile"});
+  for (bool priv : {false, true}) {
+    auto& panel=window.NativeMedia(priv);
+    panel.query=L"pic";
+    window.RefreshNativeMedia(priv);
+    auto suspended=runner.finish;
+    auto stale_page=window.index.reply;
+    window.current=false;
+    before=ui.updates;
+    suspended({{audio}, L"hidden"});
+    assert(!panel.loading && !panel.download_batch && panel.refresh_on_resume);
+    window.PollNativeMediaRefresh(priv, 11);
+    assert(ui.updates==before && !panel.loading && panel.refresh_on_resume);
+    window.current=true;
+    window.PollNativeMediaRefresh(priv, 12);
+    assert(panel.loading && ui.busy && !panel.refresh_on_resume);
+    const auto generation=panel.generation;
+    window.current=false;
+    suspended({{audio}, L"retired"});
+    if(!priv) stale_page({-1, {}, {}});
+    assert(panel.loading && !panel.refresh_on_resume);
+    window.current=true;
+    window.PollNativeMediaRefresh(priv, 13);
+    assert(panel.generation==generation);
+    if(!priv) window.index.reply({0, {}, {}});
+    runner.finish({{photo}, L""});
+    assert(!ui.busy && ui.count==1 && ui.notice.empty() && panel.query==L"pic");
+
+    window.RefreshNativeMedia(priv);
+    window.current=false;
+    runner.finish({{}, L"discard"});
+    assert(panel.refresh_on_resume);
+    window.RetireNativeMedia(priv);
+    window.current=true;
+    before=ui.updates;
+    window.PollNativeMediaRefresh(priv, 14);
+    assert(ui.updates==before && !panel.loading && !panel.refresh_on_resume);
+  }
+  for (bool awaiting_file : {false, true}) {
+    window.RefreshNativeMedia(false);
+    runner.finish({{photo}, L""});
+    assert(ui.busy && !state.loading && state.download_batch);
+    auto suspended_page=window.index.reply;
+    window.index.delay_file=awaiting_file;
+    if(awaiting_file) suspended_page({0, {{}}, {}});
+    auto suspended_file=window.index.file_reply;
+    window.current=false;
+    before=ui.updates;
+    if(awaiting_file) suspended_file({true, "old", "stale"});
+    else suspended_page({0, {{}}, {}});
+    assert(!state.download_batch && state.refresh_on_resume && ui.updates==before);
+    window.current=true;
+    window.PollNativeMediaRefresh(false, 15);
+    assert(ui.busy && state.loading && state.download_batch && !state.refresh_on_resume);
+    window.current=false;
+    if(awaiting_file) suspended_file({true, "old", "stale"});
+    else suspended_page({-1, {}, {}});
+    assert(state.loading && state.download_batch && !state.refresh_on_resume);
+    window.current=true;
+    window.index.reply({0, {}, {}});
+    runner.finish({{photo}, L""});
+    assert(!ui.busy && ui.count==1 && ui.notice.empty());
+  }
+  // A slow indexed result can arrive after multiple periodic folder scans.
+  window.RefreshNativeMedia(false);
+  auto original=state.download_batch;
+  auto slow_page=window.index.reply;
+  runner.finish({{photo}, L""});
+  window.PollNativeMediaRefresh(false, 41);
+  assert(state.loading && state.download_batch==original);
+  slow_page({0, {{}}, {}});
+  auto slow_file=window.index.file_reply;
+  runner.finish({{photo}, L""});
+  window.PollNativeMediaRefresh(false, 72);
+  assert(state.loading && state.download_batch==original);
+  runner.finish({{photo}, L""});
+  assert(ui.busy && ui.count==1);
+  slow_file({true, "verified", "slow"});
+  assert(!ui.busy && !state.download_batch && state.downloads.size()==1);
 }
 """
         actual = "\n".join(method(native, signature) for signature in methods)
