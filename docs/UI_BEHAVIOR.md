@@ -5944,6 +5944,37 @@ desktop. The disposable app quit normally. The relaunched Windows browser
 loaded native `68A4B548…`, WinUI `C3BFED8D…` and Core `763AC660…`.
 Physical keyboard and screen-reader use remain unverified.
 
+**Windows recovery, 28 December 2026 (QUI-64).** If another app owns the
+shortcut at startup, release it there or assign a different key in
+**Settings → Shortcuts**, then turn the global switch back on in **Links**.
+**Open Glance** remains available independently. The conflict appears once
+in the existing polite status region. If Aven could not save the switch as
+off and a later registration succeeds, the old failure clears. Changing
+unrelated link preferences keeps an unresolved conflict visible.
+
+When the active Windows keyboard layout changes, Aven rechecks the registered
+shortcut on the next native message in the browser UI loop. A queued press
+from an earlier registration cannot open a window after recording or rebinding,
+even when the new key is the same. In regular and private windows, changing
+the hover modifier or Shift-click preference cancels a pending link preview
+without focusing it. Existing Ctrl+Alt priority, Shift-only Quick View,
+explicit menu actions, window placement and reduced-motion behavior remain.
+
+The basis is QUI-64, Aven’s Mac `Glance.swift` and shared
+`AuxiliaryBrowsing.swift` at `bf584d66`. Microsoft documents the
+[registration ID range](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)
+and [input language notifications](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-inputlangchange).
+[Host checks](../platforms/windows/Tests/links_settings_test.py)
+exercise the [registration adapter](../platforms/windows/chromium/global_glance_hotkey.h),
+[recovery and layout checks](../platforms/windows/chromium/window.cc),
+[Links status](../platforms/windows/WinUI/LinksSettings.h) and
+[preview cancellation](../platforms/windows/chromium/pinned_link_hover_preview.h).
+An isolated Windows 11 build 26300 adapter test used real registration and
+synthetic hotkey messages. The old adapter delivered the stale press once.
+The revised adapter ignored it and delivered the current press once. Live
+browser focus, layout switching, Narrator and reduced motion remain unverified
+for this change.
+
 ### Windows Glance destination focus — 12 December 2026
 
 Choosing **Open in [Space]** in a foreground Glance transfers the live

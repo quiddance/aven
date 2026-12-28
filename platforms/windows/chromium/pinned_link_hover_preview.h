@@ -82,6 +82,8 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
     source_ = source->GetWeakPtr();
     document_ = source->GetPrimaryMainFrame()->GetWeakDocumentPtr();
     url_ = target_url_ = url;
+    observed_modifier_ = callbacks_.modifier.Run();
+    observed_shift_click_ = callbacks_.shift_click.Run();
     timer_.Start(FROM_HERE, base::Milliseconds(25), this,
                  &PinnedLinkHoverPreview::Tick);
     Tick();
@@ -248,34 +250,33 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
            !source->IsCrashed() && document_.AsRenderFrameHostIfValid() &&
            document_.AsRenderFrameHostIfValid() ==
                source->GetPrimaryMainFrame() &&
-           callbacks_.admit.Run(source, pointer);
+           callbacks_.admit.Run(source, pointer) && observed_modifier_ &&
+           *observed_modifier_ != 4 &&
+           callbacks_.modifier.Run() == observed_modifier_ &&
+           callbacks_.shift_click.Run() == observed_shift_click_;
   }
   bool CanExpand(unsigned flags) const {
-    const auto modifier = callbacks_.modifier.Run();
-    return modifier &&
-           HoverCanExpand(*modifier, flags, callbacks_.shift_click.Run());
+    return observed_modifier_ &&
+           HoverCanExpand(*observed_modifier_, flags, observed_shift_click_);
   }
   void Tick() {
     if (!Current() || !GetCursorPos(&pointer_)) {
       Reset(false, true);
       return;
     }
-    const auto modifier = callbacks_.modifier.Run();
-    if (!modifier || (observed_modifier_ && *observed_modifier_ != *modifier) ||
-        *modifier == 4 ||
-        (!profile_id_.empty() &&
-         callbacks_.resolve.Run(url_, profile_id_, false) != profile_id_)) {
+    if (!profile_id_.empty() &&
+        callbacks_.resolve.Run(url_, profile_id_, false) != profile_id_) {
       Reset();
       return;
     }
-    observed_modifier_ = modifier;
     if (key_.window) {
       EnterFrame();
       return;
     }
     if (preparing_)
       return;
-    if (!HoverModifierMatches(*modifier, ActualModifiers())) {
+    const auto modifier = *observed_modifier_;
+    if (!HoverModifierMatches(modifier, ActualModifiers())) {
       dwell_.reset();
       return;
     }
@@ -302,7 +303,7 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
       Reset();
       return;
     }
-    if (*modifier == 1)
+    if (modifier == 1)
       alt_menu_pending_ = true;
     preparing_ = true;
     const auto generation = generation_;
@@ -396,8 +397,7 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
     if (generation_ != generation)
       return;
     preparing_ = false;
-    const auto modifier = callbacks_.modifier.Run();
-    if (!Current() || !modifier || *modifier == 4 ||
+    if (!Current() ||
         callbacks_.resolve.Run(url_, profile_id_, false) != profile_id_) {
       Reset();
       return;
@@ -613,6 +613,7 @@ class PinnedLinkHoverPreview final : private content::WebContentsDelegate,
   bool swallowed_press_ = false, preparing_ = false;
   uint64_t generation_ = 0;
   std::optional<int32_t> observed_modifier_;
+  bool observed_shift_click_ = false;
   std::optional<base::TimeTicks> dwell_;
   base::RepeatingTimer timer_, retire_timer_;
   base::TimeTicks entered_at_;

@@ -4580,6 +4580,8 @@ class WindowsWindow final : public Desktop,
                 [](base::RepeatingCallback<
                        std::vector<base::WeakPtr<Desktop>>()> dispatch,
                    const MSG& message) {
+                  if (const auto& owner = LinksEffectsOwner())
+                    owner->RefreshLinksLayout();
                   if (WebsiteFullscreen::Escape(message))
                     return true;
                   // An island or page may still hold keyboard focus behind
@@ -9028,6 +9030,13 @@ class WindowsWindow final : public Desktop,
     }
     PublishLinksSettings();
   }
+  void RefreshLinksLayout() {
+    // The message-only hotkey window does not receive the focused window's
+    // input-language notification. Check the UI thread before dispatch.
+    if (links_hotkey_ && links_hotkey_->registered() &&
+        links_layout_ != GetKeyboardLayout(0))
+      RefreshLinksEffects();
+  }
   void RefreshLinksEffects() {
     auto* primary = static_cast<WindowsWindow*>(ApplicationPrimaryOwner());
     if (primary && primary != this) {
@@ -9037,6 +9046,7 @@ class WindowsWindow final : public Desktop,
     if (!links_hotkey_ || links_syncing_)
       return;
     links_syncing_ = true;
+    links_layout_ = GetKeyboardLayout(0);
     const auto core = GetLinksPreferencesCore();
     const auto value = core ? ReadLinksSettings(*core) : std::nullopt;
     auto chord = GlobalGlanceChord();
@@ -9049,7 +9059,15 @@ class WindowsWindow final : public Desktop,
     if (!value || !value->flags[0] || ShortcutRecording() ||
         ApplicationQuitPending())
       chord.reset();
-    links_hotkey_->Sync(chord);
+    const bool registering = chord && !links_hotkey_->Matches(chord);
+    const bool retrying_release = value && !value->flags[0] &&
+                                  !links_hotkey_->registered() &&
+                                  !links_hotkey_->released();
+    if (links_hotkey_->Sync(chord) && (registering || retrying_release) &&
+        !links_status_.empty()) {
+      links_status_.clear();
+      PublishLinksSettings();
+    }
     const auto fresh = core ? ReadLinksSettings(*core) : std::nullopt;
     SyncLinksKeepAlive(fresh && fresh->flags[0], ShortcutRecording(),
                        ApplicationQuitPending());
@@ -9173,7 +9191,7 @@ class WindowsWindow final : public Desktop,
     const bool saved =
         ProfileActionErrorForLinks(*core, result, message, sink, report);
     if (saved) {
-      if (primary)
+      if (primary && key == AVEN_LINKS_GLOBAL_GLANCE)
         primary->links_status_.clear();
       RefreshLinksEffects();
       NotifyOtherWindowOfWorkspaceChange();
@@ -27547,6 +27565,7 @@ class WindowsWindow final : public Desktop,
   raw_ptr<const PinnedSettingsProfilesApi> pinned_settings_profiles_ = nullptr;
   raw_ptr<const PinnedSettingsLinksApi> pinned_settings_links_ = nullptr;
   std::unique_ptr<GlobalGlanceHotKey> links_hotkey_;
+  HKL links_layout_ = nullptr;
   std::unique_ptr<ScopedKeepAlive> links_keep_alive_;
   std::wstring links_status_;
   bool links_syncing_ = false;
