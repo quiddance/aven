@@ -36,7 +36,7 @@ Pin review follow-up, 25 December 2026 · [QUI-251](https://linear.app/quiddance
 
 All ordinary directories under `Application Support/zen/Profiles` are inspected independently. Standard `profiles.ini` names label their destination profiles. Symlinked profiles/files are rejected. Current `zen-sessions.jsonlz4` is preferred; a readable `zen-sessions-backup/clean.jsonlz4` is the fallback. Aven does not combine generations. Missing/invalid layouts show a recovery note while standard bookmarks/history/cookies remain available. Older `zen.sqlite` organization layouts, automatic discovery of absolute profile paths, unsynced/private windows outside the saved sidebar, and arbitrary recovery snapshots are not imported by this version.
 
-Saved workspaces become Spaces in source order. Essentials, pins, ordinary tabs, current entries and original pinned URLs are retained. Essentials shared across workspaces retain their source container identity; the separate-Essentials preference is honored. Folder order, empty folders and explicit collapse state survive; unknown collapse state defaults to collapsed. Nested folders retain their parent relationships. Split children remain adjacent tabs rather than recreating source split geometry. Live folders and their children are omitted. Local/internal URLs, private pages, Glances and placeholder tabs are omitted. Source artwork, themes, extensions, web form input and session storage are not copied.
+Saved workspaces become Spaces in source order. Essentials, pins, ordinary tabs, current entries and original pinned URLs are retained. Essentials shared across workspaces retain their source container identity; the separate-Essentials preference is honored. Folder order, empty folders and explicit collapse state survive; unknown collapse state defaults to collapsed. Nested folders retain their parent relationships. macOS keeps split children as individual tabs. See [Windows split conversion](#windows-split-views-and-archived-links). Live folders and their children are omitted. Local/internal URLs, private pages, Glances and placeholder tabs are omitted. Source artwork, themes, extensions, web form input and session storage are not copied.
 
 Each source profile/container gets a fresh Aven profile. A Space uses its source default container; a tab from another container carries an explicit profile override. Container cookies are queried separately, accepting only an empty origin-attribute string for the default container or exactly `^userContextId=N` for a named container. Other origin attributes and partitioned cookies are excluded. Shared Gecko history/bookmarks import once into that source profile's new Default destination, rather than being silently duplicated across containers. Saved passwords use the existing CSV import under Advanced. Cookies remain opt-in.
 
@@ -210,3 +210,54 @@ exceeds the SQLite work limit can remain unavailable. No new source files
 are opened and no source data is logged. Other clients retain their own
 import entry points and overflow behavior. Mac and Linux parity are tracked
 independently in QUI-311 and QUI-336.
+
+### Windows Split Views and archived links
+
+The Advanced importer opts into group conversion through
+[BrowserImportBatch](../core/Sources/AvenCore/BrowserImportBatch.swift).
+[ArcSidebarImport](../core/Sources/AvenCore/ArcSidebarImport.swift) accepts
+a portable sidebar group with an explicit `data.splitView` object and
+ordered tab children, following `childrenIds` or the existing parent
+records. [ZenSessionImport](../core/Sources/AvenCore/ZenSessionImport.swift)
+uses the existing `splitViewGroup` marker, `groupId` and session tab order.
+These are the supported portable inputs. There is no assertion that every
+source version exports this metadata. Aven never infers a group from
+matching labels, URLs or proximity.
+
+[BrowserOrganizationImport](../core/Sources/AvenCore/BrowserOrganizationImport.swift)
+retains complete groups of two to four ordinary tabs or pins with the same
+Space, effective profile, folder and pin state. A group inside a folder
+can be preserved. A split inside another split cannot. The first pane
+anchors the row. A portable `layout` string on the group can name an
+[Aven layout](../core/Sources/AvenCore/SplitLayout.swift) for the right
+number of panes. With no layout, Aven uses side by side for two, columns
+for three and a grid for four. An unsupported layout, a partial group or
+mixed ownership leaves eligible pages separate. Imported groups get new
+identifiers along with their members. Space icons use the existing symbol
+mapping. Artwork, theme files, precise source geometry, live folders and
+executable content are excluded.
+
+**Arc archived links** takes one independently selected list of links in
+an existing [portable bookmark format](../core/Sources/AvenCoreDesktopBridge/DesktopBookmarkFile.swift).
+Native archive databases and automatic archive discovery are unsupported.
+The existing file and record ceilings are 16 MiB and 20,000 entries.
+[BookmarkImport](../core/Sources/AvenCore/BookmarkImport.swift) flattens
+folders in export order, retains the first title for each normalized URL
+and uses Aven’s [public link filter](../core/Sources/AvenCore/LinkCollection.swift)
+to skip local, credential-bearing and protected addresses. Up to 500
+eligible distinct links are appended in one workspace save. Extra links
+are reported separately. Existing records are never evicted by import.
+A separate new profile and Space own these links. The file supplies
+neither source profile assignments nor reliable close times. Aven uses
+the import date and shows the newest additions first. No browser visit,
+pin or open tab is created.
+
+**Basis, 28 December 2026.** [QUI-323](https://linear.app/quiddance/issue/QUI-323)
+and [QUI-316](https://linear.app/quiddance/issue/QUI-316) specify ordering,
+boundaries, appearance and separate archive consent. Implementation uses
+Aven `8e5458b3` and its existing readers, layout and archive models,
+[Arc fixture](../tools/fixtures/arc-import-sidebar.json) and authored test
+inputs. The portable split marker and layout mapping are Aven compatibility
+choices verified with synthetic data. Live exports and native Arc archives
+were not examined. No new dependency or source artwork was used.
+See [Windows verification](UI_BEHAVIOR.md) for the review and test surfaces.

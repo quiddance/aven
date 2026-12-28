@@ -16,6 +16,8 @@ def main() -> None:
     source = (windows / "window.cc").read_text()
     quit_source = (windows / "application_quit_native.h").read_text()
     general = (windows / "settings_general_bridge.h").read_text()
+    badge = (windows / "update_ready_bridge.h").read_text().split("namespace aven {", 1)[1].split("}  //")[0]
+    helper = (windows / "browser_updates.h").read_text()
     shared = (ROOT / "platforms/desktop/chromium/application_quit.h").read_text()
     methods = "\n".join(
         body(source, name)
@@ -23,6 +25,11 @@ def main() -> None:
             "bool ReadPinnedGeneral(",
             "bool CanHostUpdateRestart(",
             "bool ApplicationRestartReady(",
+            "void PublishUpdateReady(",
+            "bool SaveAutomaticUpdates(",
+            "bool ChangePinnedAutomaticUpdates(",
+            "bool RequestUpdateReady(",
+            "bool RestartBrowserUpdate(",
             "bool RestartPinnedUpdate(",
             "void CommitBrowserUpdateAtShutdown(",
         )
@@ -37,8 +44,14 @@ def main() -> None:
 #include <iostream>
 #define LOG(level) std::cerr
 using HWND = int;
-int GetForegroundWindow() { return 42; }
+HWND foreground = 42;
+bool visible = true, enabled = true;
+int GetForegroundWindow() { return foreground; }
+bool IsWindowVisible(HWND) { return visible; }
+bool IsWindowEnabled(HWND) { return enabled; }
+BADGE
 struct Route { HWND window, parent; void* context; int generation, scope; };
+using ShortcutRouteKey = Route;
 DISPLAY
 using GeneralSettingsSnapshot = void (*)(void*, const GeneralSettingsDisplay&);
 WARNING
@@ -60,7 +73,11 @@ struct PinnedGlanceController {
 struct Updates {
   bool ready = true, starting = false;
   int cancelled = 0, committed = 0;
+  uint64_t generation_ = 11;
+  OFFER
   bool Ready() const { return ready; }
+  bool automatic = true;
+  void SetAutomatic(bool value) { automatic = value; }
   bool restarting() const { return starting; }
   bool available() const { return true; }
   bool can_check() const { return false; }
@@ -74,6 +91,36 @@ struct Window {
   struct Weak { bool GetWeakPtr() { return true; } } weak_factory_;
   struct PrivateKey { HWND window = 15; } private_key_;
   HWND host_ = 7;
+  using WindowsWindow = Window;
+  struct Presentation {
+    Window* owner;
+    uint64_t visible_update_offer = 0;
+    bool closed = false, retiring = false;
+  } initial{this}, replacement{this};
+  Presentation* primary_context_ = &initial;
+  void* PresentationContext() { return primary_context_; }
+  template <typename T> static T* CallbackWindow(void* context) {
+    return static_cast<Presentation*>(context)->owner;
+  }
+  Route RegularApplicationQuitSource() { return {host_, 0, this, 0, 0}; }
+  bool valid = true, save = true, automatic = true;
+  bool ValidApplicationQuitSource(Route) { return valid && !pending; }
+  bool SetAutomaticAppUpdates(bool value) {
+    if (save) automatic = value;
+    return save;
+  }
+  int publications = 0;
+  UpdateReadyDisplay display;
+  UpdateReadyRequest request = nullptr;
+  SetUpdateReady set_update_ready_ = +[](HWND owner, void* context,
+                                          const UpdateReadyDisplay& display, UpdateReadyRequest request) {
+    auto& w = *static_cast<Presentation*>(context)->owner;
+    assert(w.host_ == owner && w.PresentationContext() == context);
+    ++w.publications;
+    w.display = display;
+    w.request = request;
+    return true;
+  };
   Updates updates;
   Updates* browser_updates_ = &updates;
   Updates* BrowserUpdates() const { return browser_updates_; }
@@ -89,9 +136,13 @@ struct Window {
   void* PinnedSettingsContext() { return this; }
   std::optional<bool> GetRestoreSession() const { return true; }
   std::optional<bool> GetWarnBeforeQuitting() const { return warning; }
-  std::optional<bool> GetAutomaticAppUpdates() const { return true; }
+  std::optional<bool> GetAutomaticAppUpdates() const { return automatic; }
   bool BeginScopedApplicationQuit(Route route, bool restart) {
-    assert(restart && route.window == 42 && route.parent == host_ && route.context == this && route.scope == 4);
+    assert(restart && route.context == this && route.window == foreground);
+    if (foreground == host_)
+      assert(!route.parent && !route.scope);
+    else
+      assert(route.window == 42 && route.parent == host_ && route.scope == 4);
     ++requests;
     pending = admit;
     return admit;
@@ -109,6 +160,70 @@ struct Window {
   }
 };
 int main() {
+  Window badge;
+  badge.PublishUpdateReady(true);
+  const auto restart = UpdateReadyAction::kRestart;
+  const auto automatic = UpdateReadyAction::kAutomatic;
+  auto request = badge.request;
+  assert(request && badge.display.offer == 11 && badge.display.can_change && badge.display.automatic);
+  assert(!request(badge.PresentationContext(), 7, 11, restart, false));
+  foreground = 7;
+  // Retiring the main window can leave the helper and offer alive for Glance.
+  const int previous = badge.publications;
+  auto* retired = badge.PresentationContext();
+  badge.initial.retiring = true;
+  badge.PublishUpdateReady(true);
+  assert(badge.publications == previous);
+  badge.primary_context_ = &badge.replacement;
+  badge.display = {};
+  badge.PublishUpdateReady(false);
+  badge.PublishUpdateReady(false);
+  assert(badge.publications == previous + 1 && badge.display.offer == 11);
+  assert(!request(retired, 7, 11, restart, false));
+  assert(!request(retired, 7, 11, automatic, false));
+  assert(!request(badge.PresentationContext(), 42, 11, restart, false));
+  assert(!request(badge.PresentationContext(), 7, 0, restart, false));
+  assert(!request(badge.PresentationContext(), 7, 10, restart, false));
+  for (bool* guard : {&badge.primary, &badge.valid, &visible, &enabled, &badge.updates.ready}) {
+    *guard = false;
+    assert(!request(badge.PresentationContext(), 7, 11, restart, false));
+    assert(!request(badge.PresentationContext(), 7, 11, automatic, false));
+    *guard = true;
+  }
+  assert(!badge.requests && !badge.display.offer);
+  badge.updates.generation_++;
+  badge.PublishUpdateReady(false);
+  assert(badge.display.offer == 12 && !request(badge.PresentationContext(), 7, 11, restart, false));
+  KeepAliveRegistry::GetInstance()->browser_only = false;
+  badge.PublishUpdateReady(false);
+  assert(!badge.display.offer);
+  KeepAliveRegistry::GetInstance()->browser_only = true;
+  badge.PublishUpdateReady(false);
+  assert(badge.display.offer == 12);
+  badge.save = false;
+  assert(!request(badge.PresentationContext(), 7, 12, automatic, false) && badge.updates.automatic);
+  badge.save = true;
+  assert(request(badge.PresentationContext(), 7, 12, automatic, false) && !badge.updates.automatic);
+  assert(!badge.Read().automatic_updates && !badge.ChangePinnedAutomaticUpdates(42, true, nullptr, nullptr));
+  foreground = 42;
+  assert(badge.ChangePinnedAutomaticUpdates(42, true, nullptr, nullptr));
+  badge.PublishUpdateReady(true);
+  assert(badge.display.automatic && badge.updates.automatic);
+  foreground = 7;
+  badge.admit = false;
+  assert(!request(badge.PresentationContext(), 7, 12, restart, false) && badge.updates.cancelled == 1);
+  badge.admit = true;
+  assert(request(badge.PresentationContext(), 7, 12, restart, false));
+  badge.PublishUpdateReady(true);
+  assert(badge.display.restarting && !request(badge.PresentationContext(), 7, 12, restart, false));
+  assert(!request(badge.PresentationContext(), 7, 12, automatic, false));
+  badge.pending = false;
+  badge.ApplicationQuitCompleted(1, true, false);
+  assert(badge.updates.cancelled == 2 && !badge.updates.committed);
+  assert(request(badge.PresentationContext(), 7, 12, restart, false));
+  badge.ApplicationQuitCompleted(2, true, true);
+  assert(badge.update_application_quit_serial_ == 2 && !badge.updates.committed);
+  foreground = 42;
   Window w;
   assert(w.Read().warn_before_quitting && !w.Read().can_warn_before_quitting);
   w.warning = false;
@@ -150,6 +265,8 @@ int main() {
   }
 }
 """.replace("DISPLAY", body(general, "struct GeneralSettingsDisplay") + ";")
+        .replace("BADGE", badge)
+        .replace("OFFER", body(helper, "uint64_t ready_offer()"))
         .replace("WARNING", body(shared, "inline bool ShouldWarnBeforeQuitting"))
         .replace("METHODS", methods.replace(" override", ""))
     )

@@ -34,6 +34,11 @@ inline bool HistoryProfileFolder(const BrowserProfileSource& row) {
           row.format == AVEN_BROWSER_OPERA || row.format == AVEN_BROWSER_ZEN);
 }
 
+inline bool SupportsExtensionListings(const BrowserProfileSource& row) {
+  return !row.directory.empty() && (row.format == AVEN_BROWSER_CHROMIUM ||
+                                    row.format == AVEN_BROWSER_OPERA);
+}
+
 struct BrowserSources {
   std::vector<BrowserProfileSource> rows;
   std::wstring error;
@@ -278,7 +283,82 @@ struct ImportProfileReport {
   }
 };
 
+// Both optional symbols must belong to the same Core that owns the draft.
+struct ExtensionListingReader {
+  decltype(&aven_core_browser_import_extension_listings) read = nullptr;
+  decltype(&aven_core_browser_import_extension_choices) choose = nullptr;
+
+  explicit ExtensionListingReader(const BookmarkImportCallbacks& callbacks)
+      : read(BrowserImportReader<decltype(read)>(
+            callbacks,
+            "aven_core_browser_import_extension_listings")),
+        choose(BrowserImportReader<decltype(choose)>(
+            callbacks,
+            "aven_core_browser_import_extension_choices")) {}
+  explicit operator bool() const { return read && choose; }
+};
+
+struct ExtensionListings {
+  struct Row {
+    std::wstring source;
+    int32_t index;
+    std::string id, name;
+    int32_t enabled;
+    bool eligible;
+    bool operator==(const Row&) const = default;
+  };
+  std::vector<Row> rows;
+  size_t remaining = 64 * 1024 * 1024;
+
+  bool Read(void* draft,
+            const BrowserProfileSource& source,
+            ExtensionListingReader reader,
+            const std::shared_ptr<std::atomic_bool>& cancelled) {
+    if (!reader || !SupportsExtensionListings(source) || cancelled->load() ||
+        !LocalBookmarkPath(source.directory, true))
+      return false;
+    std::vector<uint8_t> ordinary, overrides;
+    const auto read = [&](const wchar_t* file, std::vector<uint8_t>& bytes) {
+      const auto path = source.directory + file;
+      if (cancelled->load())
+        return false;
+      if (!ImportFilePresent(path))
+        return true;
+      bool oversized = false;
+      bytes = ReadLocalImport(
+          path,
+          static_cast<uint32_t>(std::min<size_t>(16 * 1024 * 1024, remaining)),
+          oversized);
+      if (bytes.empty())
+        return false;
+      remaining -= bytes.size();
+      return true;
+    };
+    if (!read(L"\\Preferences", ordinary) ||
+        !read(L"\\Secure Preferences", overrides) || cancelled->load())
+      return false;
+    if (ordinary.empty() && overrides.empty())
+      return true;
+    struct Sink {
+      const std::wstring& source;
+      std::vector<Row>& rows;
+    } sink{source.name, rows};
+    return reader.read(draft, ordinary.empty() ? nullptr : ordinary.data(),
+                       static_cast<int32_t>(ordinary.size()),
+                       overrides.empty() ? nullptr : overrides.data(),
+                       static_cast<int32_t>(overrides.size()), &sink,
+                       [](void* context, int32_t index, const char* id,
+                          const char* name, int32_t enabled, int32_t eligible) {
+                         auto& target = *static_cast<Sink*>(context);
+                         target.rows.push_back({target.source, index, id, name,
+                                                enabled, eligible != 0});
+                       }) == 1;
+  }
+};
+
 struct BrowserExtras {
+  bool review_listings = false;
+  ExtensionListings listings;
   std::vector<ImportProfileReport> reports;
   std::vector<std::wstring> warnings;
   int32_t skipped_at_save = 0;
@@ -573,6 +653,12 @@ inline BookmarkRead ReadBrowserProfiles(
               });
     if (row.directory.empty() || cancelled->load())
       continue;
+    if (extras.review_listings && SupportsExtensionListings(row) &&
+        !extras.listings.Read(draft.get(), row,
+                              ExtensionListingReader(callbacks), cancelled))
+      warn(
+          L"Extension list unavailable. Close the source browser and review "
+          L"fewer profiles.");
     if (row.format == AVEN_BROWSER_DIA) {
       if (!ReadDiaProfiles(draft.get(), row.directory, callbacks, cancelled))
         return {

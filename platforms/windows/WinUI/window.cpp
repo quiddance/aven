@@ -1437,6 +1437,18 @@ class AvenWindow {
     return view_->BindCommandPresentation(callbacks);
   }
 
+  bool PublishUpdateReady(HWND owner,
+                          void* context,
+                          const UpdateReadyDisplay& display,
+                          UpdateReadyRequest request) {
+    if (!OwnsPinnedTabFocus(context, owner) || IsRegularSecondary() ||
+        !primary_ready_ || primary_close_queued_ || regular_close_queued_ ||
+        !view_)
+      return false;
+    view_->SetUpdateReady(context, display, request);
+    return true;
+  }
+
   bool PublishPlayback(HWND owner,
                        void* context,
                        void* sender,
@@ -9194,6 +9206,20 @@ extern "C" __declspec(dllexport) bool AvenSetPrivateReader1(
            child->SetReader(*data, blocks);
   } catch (const winrt::hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenWindowUpdateReady1(
+    HWND owner,
+    void* context,
+    const aven::UpdateReadyDisplay& display,
+    aven::UpdateReadyRequest request) {
+  try {
+    auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target && (!display.offer || request) &&
+           target->PublishUpdateReady(owner, context, display, request);
+  } catch (...) {
     return false;
   }
 }

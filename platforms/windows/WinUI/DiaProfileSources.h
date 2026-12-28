@@ -8,6 +8,19 @@
 
 namespace aven::winui {
 
+// Drafts are opaque. Only the library that provided the add callback
+// can project a draft into the optional review controls.
+template <typename Reader>
+Reader BrowserImportReader(const BookmarkImportCallbacks& callbacks,
+                           const char* symbol) {
+  const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+  if (!core || !callbacks.add ||
+      callbacks.add != reinterpret_cast<decltype(callbacks.add)>(GetProcAddress(
+                           core, "aven_core_browser_import_add")))
+    return nullptr;
+  return reinterpret_cast<Reader>(GetProcAddress(core, symbol));
+}
+
 // Optional exports keep setup and settings compatible with older Core DLLs.
 struct DiaProfileReader {
   using Sources = decltype(&aven_core_browser_import_dia_sources);
@@ -16,26 +29,26 @@ struct DiaProfileReader {
   Sources sources = nullptr;
   Profiles profiles = nullptr;
 
-  DiaProfileReader() {
-    if (const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll")) {
-      sources = reinterpret_cast<Sources>(
-          GetProcAddress(core, "aven_core_browser_import_dia_sources"));
-      profiles = reinterpret_cast<Profiles>(
-          GetProcAddress(core, "aven_core_browser_import_dia_profiles"));
-    }
-  }
+  explicit DiaProfileReader(const BookmarkImportCallbacks& callbacks)
+      : sources(BrowserImportReader<Sources>(
+            callbacks,
+            "aven_core_browser_import_dia_sources")),
+        profiles(BrowserImportReader<Profiles>(
+            callbacks,
+            "aven_core_browser_import_dia_profiles")) {}
 
   explicit operator bool() const { return sources && profiles; }
 };
 
 // Read only directory names and an optional Local State label cache directly
 // under the chosen data root. A selected profile never grants parent access.
-inline bool ReadDiaProfiles(
-    void* draft,
-    const std::wstring& root,
-    BookmarkImportCallbacks callbacks,
-    const std::shared_ptr<std::atomic_bool>& cancelled,
-    DiaProfileReader::Sources sources = DiaProfileReader{}.sources) {
+inline bool ReadDiaProfiles(void* draft,
+                            const std::wstring& root,
+                            BookmarkImportCallbacks callbacks,
+                            const std::shared_ptr<std::atomic_bool>& cancelled,
+                            DiaProfileReader::Sources sources = nullptr) {
+  if (!sources)
+    sources = DiaProfileReader(callbacks).sources;
   if (!sources || !callbacks.candidate || cancelled->load() ||
       !LocalBookmarkPath(root, true))
     return false;

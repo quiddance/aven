@@ -81,11 +81,22 @@ ADAPTERS = r"""
 bool oversize = false, backup = false;
 int backups = 0, payload = 0;
 bool icons = false;
+bool inventory = false;
+int preference_reads = 0;
 bool ImportFilePresent(const std::wstring& path) {
+  if (path.ends_with(L"Preferences"))
+    return inventory;
   return path.ends_with(L"clean.jsonlz4") ? backup : icons;
 }
-bool LocalBookmarkPath(const std::wstring&, bool) { return backup; }
+bool LocalBookmarkPath(const std::wstring& path, bool) {
+  return backup || (inventory && path == L"Folder");
+}
 std::vector<uint8_t> ReadLocalImport(const std::wstring& path, size_t, bool& large) {
+  if (path.ends_with(L"Preferences")) {
+    assert(path == L"Folder\\Preferences" || path == L"Folder\\Secure Preferences");
+    ++preference_reads;
+    return {1};
+  }
   if (path.ends_with(L"clean.jsonlz4"))
     ++backups;
   if (path.ends_with(L"Bookmarks") || path.ends_with(L"zen-sessions.jsonlz4")) {
@@ -232,6 +243,10 @@ void CheckMixedResults() {
   assert(denied.reports[0].eligible < 0 && denied.reports[0].Summary(true).empty());
   valid = true;
 
+  // The default profile review does not read extension metadata, even if
+  // present. A cancelled read, non-Chromium source or missing reader also
+  // leaves it alone. Only the two opt-in preference inputs are consumed.
+  inventory = true;
   BrowserExtras separate;
   auto sibling = profile;
   sibling.name = L"Second";
@@ -241,6 +256,29 @@ void CheckMixedResults() {
   assert(separate.warnings.size() == 1 && separate.warnings[0].starts_with(L"Second"));
   separate.RecordSave(separate.history[0], {5, 0, 0, true, false});
   assert(separate.reports[0].saved < 0 && separate.reports[1].saved == 5);
+
+  assert(preference_reads == 0);
+  ExtensionListingReader reader(callbacks);
+  ExtensionListings links;
+  assert(!links.Read(&payload, profile, reader, cancelled));
+  reader.choose = [](auto...) -> int32_t { return 1; };
+  reader.read = [](void*, const uint8_t*, int32_t a, const uint8_t*, int32_t b,
+                   void* sink, AvenExtensionListing emit) -> int32_t {
+    assert(a == 1 && b == 1);
+    emit(sink, 0, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Example", 0, 1);
+    return 1;
+  };
+  *cancelled = true;
+  assert(!links.Read(&payload, profile, reader, cancelled));
+  *cancelled = false;
+  auto other = profile;
+  other.format = AVEN_BROWSER_DIA;
+  assert(!links.Read(&payload, other, reader, cancelled));
+  assert(!preference_reads && links.rows.empty());
+  assert(links.Read(&payload, profile, reader, cancelled));
+  assert(preference_reads == 2 && links.rows.size() == 1);
+  assert(links.rows[0].source == L"First" && !links.rows[0].enabled && links.rows[0].eligible);
+  inventory = false;
 
   BrowserExtras declined;
   callbacks.save_history = [](auto...) -> void* { return nullptr; };
@@ -364,6 +402,8 @@ class HistoryWindowTest(unittest.TestCase):
         history = (WINDOWS / "WinUI/HistorySources.h").read_text()
         profiles = (WINDOWS / "WinUI/BrowserProfileSources.h").read_text()
         read = history[history.index("struct HistoryReview {") : history.index("}  // namespace aven::winui")]
+        dia = (WINDOWS / "WinUI/DiaProfileSources.h").read_text()
+        reader = dia[dia.index("template <typename Reader>") : dia.index("struct DiaProfileReader {")]
         sink = profiles[profiles.index("struct SourceVisits {") : profiles.index("}  // namespace aven::winui")]
         editor = (WINDOWS / "WinUI/BrowserImport.h").read_text()
         counts = editor[editor.index("struct Counts {") : editor.index("static void Configure(")]
@@ -378,7 +418,9 @@ class HistoryWindowTest(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "test.cc"
-            source.write_text(FIXTURE + callbacks + result + ADAPTERS + folder_check + read + sink + counts + CHECKS)
+            source.write_text(
+                FIXTURE + callbacks + result + ADAPTERS + folder_check + read + reader + sink + counts + CHECKS
+            )
             binary = source.with_suffix("")
             include = WINDOWS.parent / "desktop/prototype"
             subprocess.run(

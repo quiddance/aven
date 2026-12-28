@@ -102,6 +102,10 @@ final class DesktopFirefoxImportTests: XCTestCase {
             XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 2, nil, review), 0)
             XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 0, nil, review), 1)
             XCTAssertEqual(try Data(contentsOf: file), before)
+            let choice: DesktopBrowserSpaceChoice = { _, _, _ in XCTFail("Firefox exposed generic Space choices") }
+            let summary: DesktopBrowserSpace = { _, _, _, _, _, _, _, _, _, _ in XCTFail("Unexpected edited plan") }
+            XCTAssertEqual(desktopBrowserImportSpaces(draft, -1, 0, nil, choice, summary), 0)
+            XCTAssertEqual(desktopBrowserExtensionChoices(draft, nil, 0, nil, summary), 0)
             try owner.mutate { $0.spaces[0].name = "Changed" }
             let renamed = try Data(contentsOf: file)
             XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 1, nil, nil), 0)
