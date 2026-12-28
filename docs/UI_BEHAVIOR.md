@@ -511,6 +511,39 @@ Use the existing confirmation sheet and result toast. Announce the pending Space
 
 **Basis and verification, 24 December 2026.** [QUI-197](https://linear.app/quiddance/issue/QUI-197), [Aven’s earlier Windows confirmation](https://github.com/quiddance/aven/commit/b253cc77da09a152d8b00a3ab48b168196e21b7f) and the macOS Tabs command at `2be61c13` inform the [shared pin selection](../core/Sources/AvenCore/BrowserCommands.swift), [transaction](../core/Sources/AvenCoreDesktopBridge/DesktopSpaceTransactions.swift), [Windows consent flow](../platforms/windows/chromium/spaces_manager_native.h) and [Space menu](../platforms/windows/WinUI/SpacesManager.h). [Transaction cases](../core/Tests/AvenCoreDesktopBridgeTests/SpaceTransactionTests.swift), [native ownership](../tools/tests/test_windows_sidebar_selection.py), [shortcut dispatch](../platforms/windows/Tests/shortcut_dispatch_test.py) and [menu checks](../platforms/windows/Tests/space_pin_reset_ui_test.py) cover shared decisions and adapter behavior. Narrator and reduced motion require live verification.
 
+### Windows and Linux page handoff
+
+When a row, tab shortcut or Space change selects a live single page, the
+window updates the selection and address and attaches the existing page.
+If Chromium still reports the attached page as hidden, the client runs its
+pending layout before the usual load and focus requests. This also applies
+to a Windows sidebar swipe once accepted. Sidebar motion can finish separately.
+The page gets no slide, fade or additional timer, including with reduced motion.
+Cold tabs follow the existing load and error paths. Empty Spaces retain their
+empty state. Split panes and Quick View keep their own presentation paths.
+
+The command still decides whether to move focus. For example, a relative
+Space shortcut requests focus and a numbered Space shortcut keeps its
+existing focus policy. An intervening selection, changed owner or lost
+access cancels the old handoff. The ordinary page must be in the active
+Space, accessible and no longer hidden to receive the focus request.
+Layout uses the existing page host and accessibility tree. It neither raises
+a covered window nor stores a copy of the previous page.
+
+**Basis and verification, 28 December 2026.** Aven requirements QUI-4 and
+QUI-6, the Mac handoff below and Aven `9ac05c9d`. Chromium 159.0.8154.113
+[`NativeViewHost::Attach`](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/ui/views/controls/native/native_view_host.cc)
+schedules the layout that updates visibility. The
+[shared handoff](../platforms/desktop/chromium/desktop.cc) and
+[Windows](../platforms/windows/chromium/window.cc) and
+[Linux](../platforms/linux/chromium/window.cc) layout adapters are exercised by
+[controlled host tests](../tools/tests/test_desktop_page_handoff.py).
+They cover repeated switches, load counts, focus and interruption. The
+[Windows swipe tests](../platforms/windows/Tests/space_swipe_test.py)
+cover dispatch before motion completes. Live frame continuity, first
+keystroke timing, playback, physical gestures, Settings transitions and
+screen reader focus still need verification on each client.
+
 ### Immediate Mac page handoff and accepted Space swipes
 
 4 December 2026 follow-up: the user reported a remaining web-page fade and that sidebar swipes waited for their animation before showing an already-open destination page; Space buttons and hotkeys did not. Native page visibility changes now run with zero AppKit animation duration, implicit animation disabled and Core Animation actions disabled, before the page-host update. The browser content wrapper suppresses inherited selection animations when the selected tab or Space changes; unrelated Quick View and media preview effects retain their existing routes. Source: `AvenStore.ensureSelectedPage`, `AvenView.libraryContent` and the existing `PageHost` handoff. The store regression injects an ambient animation and checks both suppression during visibility callbacks and restoration afterward. The real-client tab-switch fixture also checks native-view and ancestor presentation opacity after selection under an inherited animation.

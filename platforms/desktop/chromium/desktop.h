@@ -1555,6 +1555,8 @@ class Desktop : public content::WebContentsDelegate {
   std::unique_ptr<PinnedPrivateSession> OpenPinnedPrivateSession();
 #endif
   virtual void Update() = 0;
+  // Complete a pending native attachment without showing a covered window.
+  virtual void LayoutSelectedPage(content::WebContents* page) = 0;
   virtual void OpenCommandBar(bool new_tab) = 0;
   virtual void CloseWindow() = 0;
   virtual void RequestWindowClose();

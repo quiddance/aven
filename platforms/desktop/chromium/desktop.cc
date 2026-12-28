@@ -20015,14 +20015,16 @@ bool Desktop::SelectRegularTab(const std::string& id) {
     return true;
   }
 #endif
+  const auto owner = weak_.GetWeakPtr();
   RestoreSpace(swift_workspace_->Space({}, regular_window_.get()), false);
-  if (!active_ || TabState::Get(active_)->id != id)
+  if (!owner || !active_ || TabState::Get(active_)->id != id)
     return false;
 #if BUILDFLAG(IS_WIN)
   ArmPendingWebNavigationRetry(active_->GetWeakPtr(), false);
 #endif
   FocusActive(true);
-  NotifyOtherWindowOfWorkspaceChange();
+  if (owner)
+    NotifyOtherWindowOfWorkspaceChange();
   return true;
 }
 
@@ -22208,25 +22210,57 @@ void Desktop::SelectFocusedPane(content::WebContents* page) {
 }
 
 void Desktop::FocusActive(bool focus_page) {
+  const auto owner = weak_.GetWeakPtr();
   ReconcileRegularPageHosts();
+  if (!owner)
+    return;
+  const bool empty = !active_;
+  const auto selected = active_ ? active_->GetWeakPtr() : nullptr;
   Update();
-  if (active_) {
-    LoadVisiblePage(active_);
-    if (const auto split = GetActiveSplit()) {
-      for (auto page : split->pages) {
-        if (page != active_)
-          LoadVisiblePage(page);
-      }
-    }
-    if (focus_page) {
-      if (quick_view_ && CanFocusQuickView(quick_view_->page()))
-        FocusQuickView(*quick_view_->page());
-      else
-        active_->Focus();
-    }
-  } else if (focus_page) {
-    FocusEmptyPage();
+  if (!owner || closing_)
+    return;
+  if (empty) {
+    if (!active_ && focus_page)
+      FocusEmptyPage();
+    return;
   }
+  const auto current = [&] {
+    return owner && selected && !closing_ && active_ == selected.get() &&
+           InActiveSpace(selected.get());
+  };
+  if (!current())
+    return;
+  // NativeViewHost::Attach invalidates layout. A reused WebView can still
+  // have a hidden native child when Update returns, even on a warm switch.
+  if (selected->GetVisibility() == content::Visibility::HIDDEN) {
+    if (!IsWorkspacePageAccessible(selected.get()))
+      return;
+    LayoutSelectedPage(selected.get());
+    if (!current() || !IsWorkspacePageAccessible(selected.get()))
+      return;
+  }
+  LoadVisiblePage(selected.get());
+  if (!current())
+    return;
+  bool in_split = false;
+  if (const auto split = GetActiveSplit()) {
+    in_split = true;
+    for (auto page : split->pages) {
+      if (page != selected.get())
+        LoadVisiblePage(page);
+      if (!current())
+        return;
+    }
+  }
+  if (!focus_page)
+    return;
+  if (quick_view_ && CanFocusQuickView(quick_view_->page()))
+    FocusQuickView(*quick_view_->page());
+  else if (current() && CanFocusAfterSpaceSwitch() &&
+           (in_split ||
+            selected->GetVisibility() != content::Visibility::HIDDEN) &&
+           IsWorkspacePageAccessible(selected.get()))
+    selected->Focus();
 }
 
 void Desktop::CloseTab(size_t index) {
