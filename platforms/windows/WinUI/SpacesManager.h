@@ -905,7 +905,7 @@ class SpacesManager {
       column.protected_space = value.protected_space;
       column.locked = value.locked;
       column.method = value.method;
-      if (value.selected && (value.capabilities & kSpacesResetUnlock))
+      if (value.capabilities & kSpacesResetUnlock)
         reset_unlock = true;
       column.capabilities = value.capabilities & ~kSpacesResetUnlock;
       column.authentication = value.authentication;
@@ -1000,6 +1000,23 @@ class SpacesManager {
     create_.IsEnabled(!busy_ && !ordered_.empty());
     RefreshBrushes();
     RefreshStorageFields();
+    if (reset_unlock && !form_secrets_.empty()) {
+      const auto life = std::weak_ptr<int>(lifetime_);
+      const auto generation = form_generation_;
+      ClearFormSecrets();
+      if (life.expired() || !bound() || generation != form_generation_)
+        return false;
+      // System lock drops a pending native proof without a completion.
+      // Keep a matching result, including a durable creation, authoritative.
+      if (active_request_ && form_result_busy_ && !result.request &&
+          !result.busy) {
+        active_request_ = 0;
+        form_result_busy_ = false;
+        SetStatus(form_error_,
+                  L"Windows interrupted this request. Check the "
+                  L"Space before trying again.");
+      }
+    }
     // A terminal refusal may have disabled the originating control while
     // Windows held focus. Reuse the foreground and ticket guards, never
     // dispatching an automatic retry.
@@ -1023,9 +1040,15 @@ class SpacesManager {
       form_result_busy_ = result.busy;
       // A refused submission is editable again only after checking its
       // source against this publication.
-      if (!result.busy && (result.succeeded || guarded_form_ticket_))
+      if (!result.busy &&
+          (result.succeeded || guarded_form_ticket_ || !form_secrets_.empty()))
         active_request_ = 0;
-      SetStatus(form_error_, result.message ? result.message : L"");
+      const auto message = result.message ? result.message : L"";
+      const bool checking = result.busy && !*message &&
+                            !pending_space_.empty() && !form_secrets_.empty();
+      SetStatus(form_error_, checking
+                                 ? L"Checking Space protection… Keep Aven open."
+                                 : message);
       if (!result.busy && result.succeeded && dialog_) {
         guarded_form_ticket_ = 0;
         dialog_.Hide();
@@ -2849,6 +2872,12 @@ class SpacesManager {
                         : L"The change was not applied. Please try again."));
           }
         });
+    dialog_.Closing([this, life, request, dialog = make_weak(dialog_)](
+                        auto&&, const ContentDialogClosingEventArgs& args) {
+      if (!life.expired() && request == form_generation_ &&
+          dialog.get() == dialog_ && !args.Cancel())
+        ClearFormSecrets();
+    });
     dialog_.Closed(
         [this, life, request, dialog = make_weak(dialog_),
          binding = std::weak_ptr<int>(menu_binding_)](auto&&, auto&&) {
@@ -3497,11 +3526,11 @@ class SpacesManager {
   }
 
   void ProtectionForm(const std::string& space, bool unlock) {
-    form_space_ = space;
     const auto found = entries_.find(space);
     if (dialog_ || found == entries_.end())
       return;
-    const auto& column = *found->second;
+    form_space_ = space;
+    auto& column = *found->second;
     const bool protected_space = column.protected_space;
     const bool remove = column.protected_space && !unlock;
     const auto action = unlock   ? SpacesManagerAction::kUnlockSpace
@@ -3511,6 +3540,9 @@ class SpacesManager {
     form.Spacing(18);
     form.Children().Append(Caption(column.name.c_str()));
     if (remove) {
+      // A previous unlock's cached options cannot enable a new removal.
+      // Wait for the fresh read requested below, even on an open Space.
+      column.authentication = {};
       form.Children().Append(
           Caption(L"Anyone using Aven will be able to open this Space. Its "
                   L"profile will become available to other Spaces."));
@@ -3598,8 +3630,15 @@ class SpacesManager {
           return accepted;
         });
     SetFormWidth(410);
-    if (protected_space)
-      Send(space, SpacesManagerAction::kReadAuthentication);
+    if (protected_space) {
+      const auto life = std::weak_ptr<int>(lifetime_);
+      const auto generation = form_generation_;
+      if (!Send(space, SpacesManagerAction::kReadAuthentication) &&
+          !life.expired() && generation == form_generation_ && dialog_)
+        SetStatus(form_error_,
+                  L"Couldn’t load protection settings. Close "
+                  L"and reopen this dialog to try again.");
+    }
   }
 
   struct ScrollEdge {
@@ -4440,6 +4479,13 @@ class SpacesManager {
             return;
           column->second->sidebar->RenameGroup(group->anchor, {});
         });
+  }
+
+  void ClearFormSecrets() {
+    // PasswordChanged may retire this form while clearing the first field.
+    const auto fields = form_secrets_;
+    for (const auto& field : fields)
+      field.Password(L"");
   }
 
   void ResetFormState() {

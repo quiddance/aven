@@ -1189,8 +1189,9 @@ inline bool WindowsVault::PrepareRemoval(uint64_t token) {
 }
 inline bool WindowsVault::AcceptRemovalIndexCopy() {
   using namespace windows::vault_files;
-  if (!removal_token_ || removal_published_ || removal_discard_only_ ||
-      removal_tree_.empty() || !SameOwnedDirectory(removal_, removal_id_))
+  if (phase_ != "copy" || !removal_token_ || removal_published_ ||
+      removal_discard_only_ || removal_tree_.empty() ||
+      !SameOwnedDirectory(removal_, removal_id_))
     return false;
   const auto actual = ProfileSnapshot(removal_);
   if (!actual)
@@ -1259,17 +1260,22 @@ inline bool WindowsVault::VerifyRemovalCopy(
 }
 inline bool WindowsVault::PublishRemoval() {
   using namespace windows::vault_files;
-  if (!removal_token_ || publication_attempted_ || removal_discard_only_ ||
-      removal_tree_.empty() || !SameOwnedDirectory(removal_, removal_id_))
+  if (phase_ != "copy-ready" || !removal_token_ || publication_attempted_ ||
+      removal_discard_only_ || removal_tree_.empty() ||
+      !SameOwnedDirectory(removal_, removal_id_))
     return false;
-  const auto actual = ProfileSnapshot(removal_);
-  if (!actual || !SameContents(removal_tree_, *actual, true) || !Seal())
+  {
+    const auto actual = ProfileSnapshot(removal_);
+    if (!actual || !SameContents(removal_tree_, *actual, true))
+      return false;
+  }
+  if (!Seal())
     return false;
-  const auto sealed = Snapshot(data_);
+  auto sealed = Snapshot(data_);
   if (!sealed || sealed->empty() || !client_ ||
       client_->status() != CUSTOS_LOCKED || backend_->owns_mount())
     return false;
-  retired_tree_ = *sealed;
+  retired_tree_ = std::move(*sealed);
   if (!SaveRemovalReceipt(removal_, "alias-publishing"))
     return false;
   auto alias = OpenNode(profile_path_.value(), READ_CONTROL | WRITE_DAC,
@@ -1293,7 +1299,12 @@ inline bool WindowsVault::PublishRemoval() {
       OpenNode(profile_path_.value(), FILE_LIST_DIRECTORY | READ_CONTROL,
                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
   if (!ordinary_ || FileIdentity(ordinary_.get()) != removal_id_ ||
-      !PrivateACL(ordinary_.get()) ||
+      !PrivateACL(ordinary_.get()))
+    return Fail(u"The ordinary profile publication could not be verified.");
+  // Sealing and moving the alias separate the staging check from the path
+  // that Core will use. Require a complete readable tree at that path.
+  const auto published = ProfileSnapshot(profile_path_.value());
+  if (!published || !SameContents(removal_tree_, *published, true) ||
       !SaveRemovalReceipt(profile_path_.value(), "published"))
     return Fail(u"The ordinary profile publication could not be verified.");
   // Physical copy witness only; the caller must also prove current ordinary
@@ -1302,7 +1313,8 @@ inline bool WindowsVault::PublishRemoval() {
   return true;
 }
 inline bool WindowsVault::PreserveRemovalPublication() {
-  if (!removal_published_ || !removal_token_ || removal_committed_ ||
+  if (!ordinary_usable_ || phase_ != "published" || !removal_published_ ||
+      !removal_token_ || publication_attempted_ || removal_committed_ ||
       !SameOwnedDirectory(profile_path_.value(), removal_id_))
     return false;
   // A failed receipt write may itself have committed. No rollback afterward.

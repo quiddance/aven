@@ -13444,6 +13444,14 @@ struct SidebarSpacesTest {
       auto secret = manager.form_secrets_.at(0);
       auto confirmation = manager.form_secrets_.at(1);
       secret.Password(L"owned-passcode");
+      confirmation.Password(L"owned-passcode");
+      column.capabilities |= kSpacesResetUnlock;
+      publish();
+      column.capabilities &= ~kSpacesResetUnlock;
+      Check(secret.Password().empty() && confirmation.Password().empty() &&
+                !manager.dialog_.IsPrimaryButtonEnabled(),
+            "Windows lock retained an unsubmitted protection draft");
+      secret.Password(L"owned-passcode");
       confirmation.Password(L"mismatch");
       Check(!manager.dialog_.IsPrimaryButtonEnabled(),
             "Mismatched password enabled submit");
@@ -13695,13 +13703,26 @@ struct SidebarSpacesTest {
           "Escape did not return to the explicit Unlock button");
     column.method = SpacesManagerProtectionMethod::kPassword;
     publish();
+    column.locked = false;
+    publish();
+    const auto reads_before_removal = provider.authentication_reads;
     manager.ProtectionForm(column.id, false);
     PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
               "Remove Protection form did not mount");
+    Check(
+        provider.authentication_reads == reads_before_removal + 1 &&
+            !manager.dialog_.IsPrimaryButtonEnabled() &&
+            manager.form_secrets_.front().Visibility() == Visibility::Collapsed,
+        "Removal reused a previous unlock's options");
+    publish();
+    Check(manager.form_secrets_.front().Visibility() == Visibility::Visible &&
+              !manager.dialog_.IsPrimaryButtonEnabled(),
+          "An unlocked Space did not require fresh proof for removal");
     wait_card(410, "remove_protection");
     Check(std::abs(card_bounds().Width - 410) <= 1,
           "Remove Protection did not use410-DIP form width");
     close_form("remove_protection");
+    column.locked = true;
     access.supports_device_auth = false;
     column.id = "space-password";
     const auto attempts = provider.submissions;
@@ -13891,6 +13912,7 @@ struct SidebarSpacesTest {
     manager.ProtectionForm(column.id, false);
     PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
               "Removal without a device key did not mount");
+    publish();
     Check(
         !manager.dialog_.IsPrimaryButtonEnabled() &&
             manager.form_secrets_.front().Visibility() == Visibility::Collapsed,
@@ -13931,6 +13953,8 @@ struct SidebarSpacesTest {
     manager.ProtectionForm(column.id, false);
     PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
               "Recovery-required removal form did not mount");
+    column.authentication.error = recovery_message.c_str();
+    publish();
     const auto has_recovery_text = [&](auto&& self,
                                        const DependencyObject& node) -> bool {
       if (const auto text = node.try_as<TextBlock>();
@@ -13954,13 +13978,14 @@ struct SidebarSpacesTest {
                           kSpacesStorageReady | kSpacesStorageEncrypted;
     for (const wchar_t* pending :
          {L"Private catalog is busy.",
-          L"Private catalog storage is unavailable."}) {
+          L"Private catalog storage is unavailable.", L""}) {
       access.busy = false;
       result = {};
       publish();
       manager.ProtectionForm(column.id, false);
       PumpUntil([&] { return manager.dialog_ && manager.dialog_.IsLoaded(); },
                 "Encrypted removal cancel fixture did not mount");
+      publish();
       manager.form_secrets_.at(0).Password(L"owned-passcode");
       const auto submit =
           named(named, manager.dialog_, L"PrimaryButton").as<Button>();
@@ -13985,10 +14010,32 @@ struct SidebarSpacesTest {
       Check(request && manager.active_request_ == request,
             "Removal fixture did not retain its exact request");
       access.busy = true;
+      access.pending_space = column.id;
       result = {request, true, false, pending};
       publish();
-      Check(!manager.dialog_.IsPrimaryButtonEnabled(),
-            "Pending catalog work left removal submission enabled");
+      Check(!manager.dialog_.IsPrimaryButtonEnabled() &&
+                !manager.form_error_.Text().empty(),
+            "Pending catalog work enabled submission or hid progress");
+      if (!*pending) {
+        result = {};
+        access.busy = false;
+        column.capabilities |= kSpacesResetUnlock;
+        publish();
+        column.capabilities &= ~kSpacesResetUnlock;
+        Check(manager.dialog_ == removal_dialog && !manager.active_request_ &&
+                  !manager.form_result_busy_ && secrets.front().IsEnabled() &&
+                  secrets.front().Password().empty() &&
+                  !manager.dialog_.IsPrimaryButtonEnabled() &&
+                  !manager.form_error_.Text().empty(),
+              "Interrupted proof did not return to fresh entry");
+        result = {request, false, true, L""};
+        publish();
+        Check(manager.dialog_ == removal_dialog &&
+                  provider.cancellations == cancellations_before,
+              "Obsolete removal success dismissed the interrupted form");
+        close_form("encrypted_removal_system_lock");
+        continue;
+      }
       close_form("encrypted_removal_catalog_cancel");
       Check(provider.cancellations == cancellations_before + 1 &&
                 !manager.active_request_ &&
