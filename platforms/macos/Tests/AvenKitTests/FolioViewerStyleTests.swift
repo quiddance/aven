@@ -13,7 +13,7 @@
             defer { store.shutdown() }
             #if AVEN_FOLIO_DISTRIBUTION
                 let hosts = [try XCTUnwrap(FolioEndpoints.viewer?.host)]
-                let other = try XCTUnwrap(FolioEndpoints.live?.host)
+                let other = "unrelated.invalid"
             #else
                 let hosts = ["aven.space", "127.0.0.1"]
                 let other = "example.com"
