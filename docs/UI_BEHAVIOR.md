@@ -6954,7 +6954,7 @@ unsupported layout or a folder with too many profiles gives an inline retry
 message. A missing profile-import capability leaves the bookmark picker usable.
 
 One to three columns of named profile tiles fit the available width. A trailing
-check shows selection. One available profile starts checked. With several,
+check shows selection. A single profile starts checked except for Firefox. With several,
 choose one or more before continuing. Selected profiles are added in display
 order as new profiles, with Spaces in source order. A selected profile with
 a local History or places.sqlite file offers **Include browsing history for
@@ -7159,6 +7159,46 @@ and the [local reader](../platforms/windows/WinUI/ChromeBookmarkSources.h)
 pass bounded inputs to [the desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBookmarkImport.swift).
 [Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopChromeBookmarkTests.swift)
 cover store isolation, review, commit and reopening a synthetic workspace.
+
+**Firefox tabs on Windows, 28 December 2026.** In first-run setup or
+**Settings → Advanced → Import Browser Data**, close Firefox and select
+**Firefox profile folder** for saved tabs. **Firefox recovery folder** is
+a separate choice for a potentially older recovery copy. Both accept a local
+Firefox folder, Profiles folder or single profile. Aven never searches installed
+browsers for these files or switches to another copy automatically. These
+choices require a matching desktop Core and are absent from private windows.
+
+Choose one or more named profile tiles by clicking or using Tab and Space.
+Even a single profile starts unchecked. Switching sources clears selection.
+**Review** reads just the selected snapshots and available container labels.
+Regular web tabs retain their selected address, title and pin status. Each
+window, group and container combination gets its own Space. Each source
+profile and each container gets its own Aven profile by default. Private
+tabs, unsafe links, closed tabs, bookmarks, browsing history, extensions and
+sign-ins are excluded. No login or session is restored.
+
+In Advanced, when one source is selected, **Use the selected Space’s profile
+for the new Spaces** offers an existing unprotected destination. Aven creates
+new Spaces and keeps that Space intact. A selection containing eligible
+container tabs requires separate profiles. A refused review explains how to
+retry. Expand **Review Spaces** to check Space and profile names, pins and
+ordinary tab counts. The summary identifies saved or recovery data and the
+skipped total. **Back** keeps the choices and discards the scan. **Cancel**
+leaves the workspace unchanged. **Import** saves the reviewed additions
+once. Repeating the import creates new Spaces. **Done** returns to the
+launcher. The existing scrolling layout, named controls, polite status,
+warning focus and reduced-motion transitions apply.
+
+The [Windows picker](../platforms/windows/WinUI/BrowserImport.h) and
+[shared plan](../core/Sources/AvenCore/BrowserImportBatch.swift) follow
+[QUI-321](https://linear.app/quiddance/issue/QUI-321). Synthetic [parser](../core/Tests/AvenCoreTests/FirefoxSessionImportTests.swift),
+[bridge](../core/Tests/AvenCoreDesktopBridgeTests/DesktopFirefoxImportTests.swift)
+and [folder](../platforms/windows/Tests/firefox_profile_sources_test.py) tests
+cover privacy filtering, scope, isolation, stale destinations and reopening.
+The [WinUI component](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+uses synthetic callbacks in both modes. Installed Firefox compatibility,
+physical keyboard, Narrator and reduced motion remain unverified.
+[Source limits and provenance](BROWSER_IMPORT.md#windows-profile-review).
 
 **Dia Markdown export** in Advanced or first-run setup imports Spaces and
 tabs into new profiles. The export omits profile links. After choosing the

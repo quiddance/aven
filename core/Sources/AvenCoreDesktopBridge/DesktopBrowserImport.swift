@@ -5,6 +5,8 @@ private final class DesktopBrowserImport {
     var additions = BrowserImportBatch()
     weak var owner: DesktopWorkspace?
     var sealed = false
+    var firefoxTarget: (space: UUID, profile: UUID)?
+    var setup = false
     var diaReview: DiaPinReview?
     var selectedPins = Set<UUID>()
     var diaProfiles: DiaProfileReview?
@@ -47,12 +49,13 @@ public func desktopBrowserImportAdd(
     guard let output, let format = BrowserImportBatch.Format(rawValue: format),
         let name, let label = String(validatingCString: name),
         (format == .database || format == .databaseWithVisits) ? count == 0 : (bytes != nil && count > 0),
-        prefsCount >= 0, containersCount >= 0
+        prefsCount >= 0, containersCount >= 0,
+        format != .firefox || (gecko == nil && prefs == nil && prefsCount == 0)
     else { return 0 }
     let draft =
         output.pointee.map { Unmanaged<DesktopBrowserImport>.fromOpaque($0).takeUnretainedValue() }
         ?? DesktopBrowserImport()
-    guard !draft.sealed, draft.diaProfiles == nil else { return 0 }
+    guard !draft.sealed, draft.diaProfiles == nil, draft.firefoxTarget == nil else { return 0 }
     do {
         try draft.additions.add(
             format: format, name: label, data: bytes.map { Data(bytes: $0, count: Int(count)) } ?? Data(),
@@ -120,6 +123,21 @@ public typealias DesktopBrowserSpace =
         Int32
     ) -> Void
 
+// Set a destination before review. No binding can be changed after sealing.
+@c(aven_core_browser_import_firefox_target)
+public func desktopBrowserImportFirefoxTarget(
+    _ handle: UnsafeMutableRawPointer?, _ space: UnsafePointer<CChar>?, _ profile: UnsafePointer<CChar>?
+) -> Int32 {
+    guard let handle, let space, let profile,
+        let spaceID = String(validatingCString: space).flatMap(UUID.init(uuidString:)),
+        let profileID = String(validatingCString: profile).flatMap(UUID.init(uuidString:))
+    else { return 0 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.sealed, draft.firefoxTarget == nil, draft.additions.canReuseFirefoxProfile else { return 0 }
+    draft.firefoxTarget = (spaceID, profileID)
+    return 1
+}
+
 @c(aven_core_browser_import_apply)
 public func desktopBrowserImportApply(
     _ workspace: UnsafeMutableRawPointer?, _ handle: UnsafeMutableRawPointer?, _ commit: Int32,
@@ -129,13 +147,21 @@ public func desktopBrowserImportApply(
     let owner = Unmanaged<DesktopWorkspace>.fromOpaque(workspace).takeUnretainedValue()
     let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
     guard !owner.visiting, let workspace = owner.snapshot, !draft.additions.spaces.isEmpty else { return 0 }
-    // Setup may create profiles only from one explicitly selected Dia export.
+    // Setup creates isolated profiles only from a Dia export or Firefox selection.
     let setup = commit == 2 || commit == 3
-    guard !setup || draft.additions.diaLayout != nil else { return 0 }
+    guard !setup || draft.additions.diaLayout != nil || (draft.additions.firefoxOnly && draft.firefoxTarget == nil)
+    else { return 0 }
+    if let target = draft.firefoxTarget {
+        guard
+            DesktopBookmarkImport.destinations(in: owner).contains(where: {
+                $0.0.id == target.space && $0.1.id == target.profile
+            })
+        else { return 0 }
+    }
     let action = setup ? commit - 2 : commit
     if action == 1 {
         let batch = draft.additions
-        guard draft.owner === owner else { return 0 }
+        guard draft.owner === owner, !batch.firefoxOnly || draft.setup == setup else { return 0 }
         draft.owner = nil
         do {
             try owner.mutate { state in
@@ -155,6 +181,10 @@ public func desktopBrowserImportApply(
         // Back can reopen the same detached Dia scan, never a different owner.
         guard draft.diaReview != nil, draft.owner === owner else { return 0 }
     } else {
+        if let target = draft.firefoxTarget {
+            guard draft.additions.assignFirefoxProfile(space: target.space, profile: target.profile, in: workspace)
+            else { return 0 }
+        }
         draft.additions.prepareNames(in: workspace)
         if let layout = draft.additions.diaLayout {
             draft.diaReview = DiaPinReview(layout)
@@ -165,6 +195,7 @@ public func desktopBrowserImportApply(
     owner.visiting = true
     defer { owner.visiting = false }
     guard visitSpaces(draft, sink, visit) == 1 else { return 0 }
+    draft.setup = setup
     draft.owner = owner
     return 1
 }
@@ -176,10 +207,13 @@ private func visitSpaces(
     let selected = draft.diaReview?.selectedCounts(draft.selectedPins) ?? [:]
     for (index, space) in batch.spaces.enumerated() {
         let added = batch.diaLayout.map { selected[$0.spaces[index].space.id] ?? 0 } ?? 0
-        guard let profile = batch.profiles.first(where: { $0.id == space.profileID }) else { return 0 }
+        guard
+            let profileName = batch.firefoxDestination?.profileName
+                ?? batch.profiles.first(where: { $0.id == space.profileID })?.name
+        else { return 0 }
         let counts = BrowserSpaceCounts(space)
         space.name.withCString { title in
-            profile.name.withCString { name in
+            profileName.withCString { name in
                 visit(
                     sink, title, name, Int32(counts.essentials), Int32(counts.pins + added), Int32(counts.tabs - added),
                     Int32(counts.folders), Int32(batch.profiles.count), Int32(batch.duplicates), Int32(batch.skipped))

@@ -167,6 +167,7 @@ enum AvenBrowserFormat {
   AVEN_BROWSER_DIA,
   AVEN_BROWSER_DATABASE,
   AVEN_BROWSER_DATABASE_WITH_VISITS,
+  AVEN_BROWSER_FIREFOX,
 };
 typedef void (*AvenBrowserSpace)(void*,
                                  const char* space,
@@ -199,7 +200,12 @@ int32_t aven_core_browser_import_add(void** draft,
                                      const uint8_t* containers,
                                      int32_t containers_size,
                                      void* detached_bookmarks);
-// Preview/commit (0/1) or setup-only Dia preview/commit (2/3).
+// Optionally request an existing regular profile for one container-free
+// Firefox source. Only the reviewing workspace may authorize this binding.
+int32_t aven_core_browser_import_firefox_target(void* draft,
+                                                const char* space,
+                                                const char* profile);
+// Preview/commit (0/1) or setup-only Dia / Firefox preview/commit (2/3).
 enum AvenDiaImportAction { AVEN_DIA_PREVIEW = 2, AVEN_DIA_COMMIT = 3 };
 typedef void (*AvenDiaPin)(void*,
                            int32_t position,

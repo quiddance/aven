@@ -22,7 +22,42 @@ package struct BrowserImportBatch {
         package let skipped: Int
     }
 
-    package enum Format: Int32 { case chromium, opera, zen, arc, dia, database, databaseWithVisits }
+    package enum Format: Int32 { case chromium, opera, zen, arc, dia, database, databaseWithVisits, firefox }
+
+    package private(set) var firefoxOnly = false
+    package private(set) var canReuseFirefoxProfile = false
+    package private(set) var firefoxDestination: FirefoxDestination?
+
+    /// Existing profiles receive new Spaces. The selected Space is an ownership
+    /// check, never a destination for merging or replacing tabs.
+    package struct FirefoxDestination {
+        let space: UUID
+        let spaceName: String
+        let profile: UUID
+        package let profileName: String
+
+        func available(in workspace: Workspace) -> Bool {
+            workspace.spaces.contains {
+                $0.id == space && $0.name == spaceName && $0.profileID == profile && $0.protection == nil
+            } && workspace.profiles.contains { $0.id == profile && $0.name == profileName }
+                && workspace.canUseProfile(profile, inSpace: space)
+        }
+    }
+
+    package mutating func assignFirefoxProfile(space: UUID, profile: UUID, in workspace: Workspace) -> Bool {
+        guard canReuseFirefoxProfile, let owner = workspace.spaces.first(where: { $0.id == space }),
+            let destination = workspace.profiles.first(where: { $0.id == profile })
+        else { return false }
+        let target = FirefoxDestination(
+            space: space, spaceName: owner.name, profile: profile, profileName: destination.name)
+        guard target.available(in: workspace) else { return false }
+        for index in spaces.indices { spaces[index].profileID = profile }
+        profiles.removeAll()
+        firefoxDestination = target
+        canReuseFirefoxProfile = false
+        return true
+    }
+
     package private(set) var profiles = [AvenProfile]()
     package private(set) var spaces = [AvenSpace]()
     package private(set) var duplicates = 0
@@ -125,6 +160,7 @@ package struct BrowserImportBatch {
     }
 
     package func canAppend(to workspace: Workspace) -> Bool {
+        if let firefoxDestination { return firefoxDestination.available(in: workspace) }
         let names = Set(workspace.profiles.map { $0.name.lowercased() })
         return profiles.allSatisfy { !names.contains($0.name.lowercased()) }
     }
@@ -134,7 +170,9 @@ package struct BrowserImportBatch {
         gecko: BookmarkImport? = nil
     ) throws {
         guard data.count <= BookmarkImport.maximumFileSize else { throw WorkspaceMigrationError.oversizedFile }
-        guard name.utf8.count <= 4096, !name.isEmpty else {
+        guard name.utf8.count <= 4096, !name.isEmpty,
+            firefoxDestination == nil, spaces.isEmpty || firefoxOnly == (format == .firefox)
+        else {
             throw WorkspaceMigrationError.invalidBookmarks
         }
         let layout: BrowserOrganizationImport?
@@ -151,6 +189,18 @@ package struct BrowserImportBatch {
             layout = nil
             sources = [(name, name)]
             bookmarks = try .chromium(data, opera: format == .opera)
+        case .firefox:
+            guard preferences == nil, gecko == nil else { throw WorkspaceMigrationError.invalidBookmarks }
+            var windows = try FirefoxSessionImport(data: data).organization
+            for i in windows.spaces.indices {
+                windows.spaces[i].space.name = "\(name) · \(windows.spaces[i].space.name)"
+            }
+            layout = windows
+            let names = ZenSessionImport.containerNames(containers)
+            sources = windows.profileIDs.map { id in
+                let label = id == "0" ? "Default" : names[Int(id) ?? -1] ?? "Container \(id)"
+                return (id, "\(name) · \(label)")
+            }
         case .zen:
             let session: ZenSessionImport
             do {
@@ -219,18 +269,20 @@ package struct BrowserImportBatch {
         switch format {
         case .chromium, .opera, .database, .databaseWithVisits: historyDestination = additions.profiles.first?.id
         case .zen: historyDestination = additions.destinations["0"]
-        case .dia, .arc: historyDestination = nil
+        case .dia, .arc, .firefox: historyDestination = nil
         }
         bookmarkSummary = summary
         if let historyDestination { historyProfiles.insert(historyDestination) }
         iconTargets.removeAll()
-        for (index, space) in additions.spaces.enumerated() {
+        for (index, space) in additions.spaces.enumerated() where format != .firefox {
             for (tabIndex, tab) in space.tabs.enumerated() {
                 let address = tab.pinnedURL ?? tab.url
                 guard ["https", "http"].contains(address.scheme?.lowercased() ?? "") else { continue }
                 iconTargets[address.absoluteString, default: []].append((spaces.count + index, tabIndex))
             }
         }
+        firefoxOnly = format == .firefox
+        canReuseFirefoxProfile = firefoxOnly && spaces.isEmpty && sources.map(\.id) == ["0"]
         diaLayout = format == .dia && spaces.isEmpty ? layout : nil
         profiles += additions.profiles
         spaces += additions.spaces

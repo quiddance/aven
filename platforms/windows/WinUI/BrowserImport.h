@@ -4,6 +4,7 @@
 #include <map>
 
 #include "BrowserProfileSources.h"
+#include "FirefoxProfileSources.h"
 #include "SettingsStyle.h"
 
 namespace aven::winui {
@@ -37,8 +38,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     launch_.Content(box_value(L"Import Browser Data\u2026"));
     Name(launch_, L"Import Browser Data");
     landing_ = SettingsCard(SettingsRow(
-        setup_ ? (setup_dia ? L"Bookmarks and Dia Spaces" : L"Bookmarks")
-               : L"Bookmarks and browser profiles",
+        setup_ && !firefox_
+            ? (setup_dia ? L"Bookmarks and Dia Spaces" : L"Bookmarks")
+            : L"Bookmarks and browser profiles",
         launch_));
     section.Children().Append(landing_);
     StackPanel body;
@@ -58,7 +60,10 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     body_ = body;
     body.Children().Append(SettingsText(L"Import Browser Data", 14, true));
     body.Children().Append(SettingsText(
-        setup_ && !setup_dia
+        setup_ && firefox_
+            ? L"Add bookmarks to an existing Space or import supported tabs "
+              L"into new profiles. Close the source browser first."
+        : setup_ && !setup_dia
             ? L"Add bookmarks to an existing Space. Close the source browser "
               L"first. Your original bookmarks stay in place."
         : setup_dia
@@ -85,6 +90,11 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                                L"Arc sidebar export", L"Dia Markdown export",
                                L"Zen session export", L"Installed browsers"})
         source_.Items().Append(box_value(name));
+    }
+    if (firefox_) {
+      firefox_index_ = static_cast<int32_t>(source_.Items().Size());
+      source_.Items().Append(box_value(L"Firefox profile folder"));
+      source_.Items().Append(box_value(L"Firefox recovery folder"));
     }
     for (auto combo : {source_, spaces_}) {
       combo.HorizontalAlignment(HorizontalAlignment::Stretch);
@@ -423,18 +433,27 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     kArc,
     kDia,
     kSession,
-    kInstalled
+    kInstalled,
+    kFirefox,
+    kFirefoxRecovery
   };
   Source Choice() const {
     const auto index = source_.SelectedIndex();
+    if (firefox_ && firefox_index_ >= 0 && index >= firefox_index_)
+      return index == firefox_index_ ? Source::kFirefox
+                                     : Source::kFirefoxRecovery;
     if (setup_ && index == 2)
       return Source::kInstalled;
     if (setup_ && index == 3)
       return Source::kDia;
     return static_cast<Source>(index);
   }
+  bool Firefox() const {
+    return Choice() == Source::kFirefox || Choice() == Source::kFirefoxRecovery;
+  }
   bool Folder() const {
-    return Choice() >= Source::kChromium && Choice() <= Source::kZen;
+    return Firefox() ||
+           (Choice() >= Source::kChromium && Choice() <= Source::kZen);
   }
 
   void EnableInputs(bool enabled) {
@@ -466,6 +485,13 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     ++operation_;
     ClearSources();
     const bool installed = Choice() == Source::kInstalled;
+    const auto destination =
+        Firefox() ? L"Use the selected Space’s profile for the new Spaces"
+                  : L"Add these bookmarks to an existing Space";
+    existing_.Content(SettingsText(destination));
+    Name(existing_, destination);
+    Name(spaces_, Firefox() ? L"Use profile from Space"
+                            : L"Destination Space and profile");
     const bool standalone = Choice() == Source::kBookmarks;
     EnableInputs(true);
     const wchar_t* title = installed  ? L"Find browsers"
@@ -479,6 +505,14 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
             ? L"Find bookmarks in Chrome, Edge, Brave or Vivaldi."
         : installed ? L"Look for available local bookmark and Zen session "
                       L"files. Select which profiles to read."
+        : Choice() == Source::kFirefox
+            ? L"Choose Firefox, Profiles or one profile to read the saved "
+              L"tabs. "
+              L"For a recovery copy, choose Firefox recovery folder instead."
+        : Choice() == Source::kFirefoxRecovery
+            ? L"Choose Firefox, Profiles or one profile. Read only the "
+              L"recovery copy of open tabs. "
+              L"It may be older than the last saved tabs."
         : Choice() == Source::kChromium ? L"Choose User Data or one profile "
                                           L"for Chrome, Edge, Brave or Vivaldi."
         : Choice() == Source::kOpera ? L"Choose Opera Stable or one profile. "
@@ -530,7 +564,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
 
   void ShowSources(BrowserSources result) {
     ClearSources();
-    if (setup_ && Choice() != Source::kDia) {
+    if (setup_ && Choice() != Source::kDia && !Firefox()) {
       std::erase_if(result.rows, [](const auto& row) {
         return row.format != AVEN_BROWSER_CHROMIUM || !row.has_bookmarks;
       });
@@ -551,7 +585,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       auto label = SettingsText(title.c_str());
       label.FlowDirection(FlowDirection::LeftToRight);
       check.Content(label);
-      check.IsChecked(rows_.size() == 1);
+      check.IsChecked(!Firefox() && rows_.size() == 1);
       Name(check, hstring(title));
       const auto update = [weak = weak_from_this()](auto&&, auto&&) {
         if (auto self = weak.lock(); self && self->Editing())
@@ -570,6 +604,18 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       Message(result.error);
     else if (Choice() == Source::kDia && dia_reader_ && !rows_.empty())
       SetDiaFolder({});
+    else if (Firefox())
+      Message(rows_.empty() ? (Choice() == Source::kFirefoxRecovery
+                                   ? L"No recovery copy found. Try Firefox "
+                                     L"profile folder for saved tabs."
+                                   : L"No saved tabs found. Try Firefox "
+                                     L"recovery folder for a recovery copy.")
+                            : L"Select the profiles to review. Each profile "
+                              L"and container starts separately. "
+                              L"Windows and groups become Spaces. Only regular "
+                              L"web tabs and pins are included. "
+                              L"Private tabs, sign-ins, history, bookmarks and "
+                              L"extensions are excluded.");
     else if (setup_ && Choice() != Source::kDia)
       Message(rows_.empty() ? L"No supported bookmarks found. Choose a file "
                               L"or another folder."
@@ -725,6 +771,10 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       co_await resume_background();
       if (choice == Source::kInstalled) {
         found = AvailableBrowserProfiles(callbacks, cancelled, bookmarks_only);
+      } else if (choice == Source::kFirefox ||
+                 choice == Source::kFirefoxRecovery) {
+        found = FindFirefoxProfiles(path, choice == Source::kFirefoxRecovery,
+                                    callbacks, cancelled);
       } else {
         const bool opera = choice == Source::kOpera;
         const bool zen = choice == Source::kZen;
@@ -765,12 +815,22 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   }
 
   bool Existing() const {
+    if (Firefox())
+      return false;
     return (setup_ && Choice() != Source::kDia) ||
            Choice() == Source::kBookmarks ||
            (existing_.IsChecked() && existing_.IsChecked().Value());
   }
 
+  bool ReuseFirefoxProfile() const {
+    return Firefox() && !setup_ && existing_.IsChecked() &&
+           existing_.IsChecked().Value();
+  }
+
   bool CanAppend(const std::vector<BrowserProfileSource>& rows) const {
+    if (Firefox())
+      return !setup_ && rows.size() == 1 &&
+             rows.front().format == AVEN_BROWSER_FIREFOX && !targets_.empty();
     return rows.size() == 1 && rows.front().format == AVEN_BROWSER_CHROMIUM &&
            rows.front().has_bookmarks && !targets_.empty();
   }
@@ -778,7 +838,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   bool Ready(const std::vector<BrowserProfileSource>& rows) const {
     if (!Editing())
       return false;
-    if (Existing() &&
+    if (ReuseFirefoxProfile() && !CanAppend(rows))
+      return false;
+    if ((Existing() || ReuseFirefoxProfile()) &&
         static_cast<size_t>(spaces_.SelectedIndex()) >= targets_.size())
       return false;
     if (Choice() == Source::kBookmarks)
@@ -793,8 +855,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                                     : Visibility::Collapsed);
     if (!can_append && existing_.IsChecked() && existing_.IsChecked().Value())
       existing_.IsChecked(false);
-    spaces_.Visibility(Existing() ? Visibility::Visible
-                                  : Visibility::Collapsed);
+    spaces_.Visibility(Existing() || ReuseFirefoxProfile()
+                           ? Visibility::Visible
+                           : Visibility::Collapsed);
     const bool history =
         !Existing() && callbacks_.history() &&
         std::any_of(selected.begin(), selected.end(),
@@ -837,6 +900,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         return;
       BookmarkSource file;
       selected_ = {};
+      firefox_target_ =
+          ReuseFirefoxProfile() ? targets_[spaces_.SelectedIndex()] : Target{};
       if (Existing()) {
         selected_ = targets_[spaces_.SelectedIndex()];
         file = rows.empty()
@@ -877,6 +942,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         co_return;
       if (rows.empty()) {
         result = ReadBookmarks(file, callbacks);
+      } else if (rows.front().format == AVEN_BROWSER_FIREFOX) {
+        result = ReadFirefoxProfiles(*extras, rows, callbacks, cancelled);
       } else if (!file.path.empty()) {
         const auto& row = rows.front();
         result = ReadChromeBookmarks(row.directory, row.chrome_stores,
@@ -1173,6 +1240,18 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   }
 
   using DiaPins = decltype(&aven_core_browser_import_dia_pins);
+  using FirefoxTarget = decltype(&aven_core_browser_import_firefox_target);
+  FirefoxTarget ResolveFirefoxTarget() const {
+    const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+    if (!core || !callbacks_.profiles() ||
+        callbacks_.add !=
+            reinterpret_cast<decltype(callbacks_.add)>(
+                GetProcAddress(core, "aven_core_browser_import_add")))
+      return nullptr;
+    return reinterpret_cast<FirefoxTarget>(
+        GetProcAddress(core, "aven_core_browser_import_firefox_target"));
+  }
+
   static DiaPins ResolveDiaPins() {
     const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
     return core ? reinterpret_cast<DiaPins>(
@@ -1393,13 +1472,15 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     }
     if (owner_.expired() || token != operation_)
       return;
-    if (!profiles) {
+    const bool reuse = Firefox() && !firefox_target_.id.empty();
+    if (!profiles || reuse) {
       // Recheck both identities and both rendered names after the worker
       // returns, and again immediately before consuming the reviewed draft.
       const auto current = ReadTargets();
       if (owner_.expired() || token != operation_)
         return;
-      if (std::find(current.begin(), current.end(), selected_) ==
+      const auto& destination = reuse ? firefox_target_ : selected_;
+      if (std::find(current.begin(), current.end(), destination) ==
           current.end()) {
         Dismiss(false);
         if (Begin() && !targets_.empty())
@@ -1408,6 +1489,15 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
               L"again.");
         return;
       }
+    }
+    if (reuse && !commit &&
+        (!firefox_ || !firefox_(data.get(), firefox_target_.id.c_str(),
+                                firefox_target_.profile.c_str()))) {
+      Retry(
+          L"An existing profile can only receive tabs from one Firefox profile "
+          L"without containers. "
+          L"Clear the profile option to create separate profiles.");
+      return;
     }
     const bool ok =
         profiles
@@ -1569,8 +1659,20 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     }
     if (extras_)
       title += extras_->bookmark_summary;
-    title +=
-        L"\nSign-ins are excluded. Repeating this import creates new profiles.";
+    if (Firefox()) {
+      if (!firefox_target_.id.empty())
+        title += L"\nNew Spaces use the existing profile from " +
+                 firefox_target_.Label() + L".";
+      title += Choice() == Source::kFirefoxRecovery
+                   ? L"\nFrom the Firefox recovery copy."
+                   : L"\nFrom saved Firefox tabs.";
+      title +=
+          L" Sign-ins are excluded. Repeating this import creates new Spaces.";
+    } else {
+      title +=
+          L"\nSign-ins are excluded. Repeating this import creates new "
+          L"profiles.";
+    }
     Message(title);
   }
 
@@ -1660,7 +1762,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   BookmarkSource bookmark_;
   std::vector<BrowserProfileSource> rows_;
   std::vector<CheckBox> checks_;
-  Target selected_;
+  Target selected_, firefox_target_;
+  FirefoxTarget firefox_ = ResolveFirefoxTarget();
+  int32_t firefox_index_ = -1;
   std::wstring origin_, discovery_warning_;
   ProfileCounts profile_counts_;
   std::shared_ptr<void> draft_;
