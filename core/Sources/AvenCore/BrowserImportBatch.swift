@@ -30,6 +30,7 @@ package struct BrowserImportBatch {
 
     // One selected source at a time. Site icons must never match by URL
     // across different source profiles. A Zen database belongs to context 0.
+    package private(set) var bookmarkSummary: BookmarkImport.Summary?
     package private(set) var historyDestination: UUID?
     package private(set) var historyProfiles = Set<UUID>()
     package private(set) var iconTargets = [String: [(Int, Int)]]()
@@ -220,6 +221,7 @@ package struct BrowserImportBatch {
         case .zen: historyDestination = additions.destinations["0"]
         case .dia, .arc: historyDestination = nil
         }
+        bookmarkSummary = summary
         if let historyDestination { historyProfiles.insert(historyDestination) }
         iconTargets.removeAll()
         for (index, space) in additions.spaces.enumerated() {

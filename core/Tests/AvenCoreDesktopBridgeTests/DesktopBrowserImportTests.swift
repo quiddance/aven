@@ -167,6 +167,28 @@ final class DesktopBrowserImportTests: XCTestCase {
         }
     }
 
+    func testBookmarkCountsDescribeOnlyTheLastAcceptedProfileBeforeReview() throws {
+        try withWorkspace { owner, url in
+            let workspace = Unmanaged.passUnretained(owner).toOpaque()
+            let before = try Data(contentsOf: url)
+            var batch: UnsafeMutableRawPointer?
+            defer { desktopBrowserImportClose(batch) }
+            let check: DesktopBookmarkSummary = { _, pins, folders, duplicates, unsupported in
+                XCTAssertEqual([pins, folders, duplicates, unsupported], [1, 2, 1, 1])
+            }
+            XCTAssertEqual(desktopBrowserBookmarkSummary(batch, nil, check), 0)
+            XCTAssertEqual(add(&batch, source: "First", json: chromium), 1)
+            XCTAssertEqual(desktopBrowserBookmarkSummary(batch, nil, check), 1)
+            XCTAssertEqual(desktopBrowserImportAdd(&batch, 6, "History", nil, 0, nil, 0, nil, 0), 1)
+            XCTAssertEqual(desktopBrowserBookmarkSummary(batch, nil, check), 0)
+            XCTAssertEqual(add(&batch, source: "Next", json: chromium), 1)
+            XCTAssertEqual(desktopBrowserBookmarkSummary(batch, nil, check), 1)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, batch, 0, nil) { _, _, _, _, _, _, _, _, _, _ in }, 1)
+            XCTAssertEqual(desktopBrowserBookmarkSummary(batch, nil, check), 0)
+            XCTAssertEqual(try Data(contentsOf: url), before)
+        }
+    }
+
     func testReviewBindsWorkspaceAndFreezesAcceptedProfilesUntilSingleCommit() throws {
         try withWorkspace { owner, url in
             let workspace = Unmanaged.passUnretained(owner).toOpaque()

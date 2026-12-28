@@ -26,7 +26,7 @@ struct ReviewedChromeFile {
 
 // Discovery examines names only. An unavailable entry is still evidence,
 // so an offline, linked or inaccessible sibling gets a visible explanation.
-inline bool ChromeStorePresent(const std::wstring& path) {
+inline bool ImportFilePresent(const std::wstring& path) {
   if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
     return true;
   const auto error = GetLastError();
@@ -37,10 +37,10 @@ struct ChromeFileInput {
   ReviewedChromeFile file;
   std::vector<uint8_t> bytes;
   int32_t count = 0;
+  bool oversized = false;
 
   void Read(const std::wstring& path) {
     file.path = path;
-    bool oversized = false;
     bytes = ReadLocalImport(path, 16 * 1024 * 1024, oversized, &file.info);
     count = bytes.empty() ? -1 : static_cast<int32_t>(bytes.size());
   }
@@ -63,7 +63,8 @@ inline BookmarkRead ReadChromeBookmarks(
   if (!callbacks.close || ((!parse || generic_local) && !callbacks.parse))
     return {{},
             L"This build cannot combine Chrome bookmarks. Import a "
-            L"bookmark HTML export instead."};
+            L"bookmark HTML export instead.",
+            true};
   ChromeFileInput local, account;
   if (stores & AVEN_CHROME_LOCAL)
     local.Read(directory + L"\\Bookmarks");
@@ -100,12 +101,15 @@ inline BookmarkRead ReadChromeBookmarks(
     result.message += label;
     if (readable & bit)
       reviewed.push_back(input.file);
+    else if (input.oversized)
+      result.message += L" exceed 16 MiB";
     else
       result.message += L" unavailable";
   };
   describe(AVEN_CHROME_LOCAL, local, L"Local bookmarks");
   describe(AVEN_CHROME_ACCOUNT, account, L"Account bookmarks");
-  if (readable != stores)
+  result.omissions = readable != stores;
+  if (result.omissions)
     result.message += L". Try a bookmark HTML export using Bookmark file.";
   return result;
 }

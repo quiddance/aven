@@ -6675,15 +6675,15 @@ review names any folder missing its database. A Dia folder supplies names
 only and never triggers this hint, including after Back. Setup and existing-Space
 bookmark imports do not add history.
 
-A review that reaches a limit keeps the visits that fit. The polite summary
+A review that reaches a limit keeps the visits that fit. The warning
 names each affected profile, shows the number of newest matches checked or
 says its history was left out, and repeats this information after saving.
 An additional matching row signals incomplete history. No full count of
 older visits is attempted. Duplicates and skipped rows count separately
 inside the reviewed range. **Back** lets the user choose fewer profiles
 before saving. The hint and results use the existing wrapping Settings
-text, focus order, scrolling, theme and motion behavior. There is no new
-focus stop, shortcut or animation.
+text, scrolling, theme and motion behavior. The warning and results focus
+stops are described below.
 
 [QUI-335](https://linear.app/quiddance/issue/QUI-335), 27 December 2026.
 [Core's query](../core/Sources/AvenCore/BrowserHistoryDatabaseImport.swift)
@@ -6696,10 +6696,10 @@ layouts, reduced motion and restart with a saved profile await target checks.
 
 **Review** runs file reads and parsing in the background with selection disabled
 and **Cancel** focused. The polite status region raises a live-region event
-for discovery, reading, saving and results. Unreadable or invalid sources are named as excluded,
-with advice to retry separately. Zen can use its clean backup only when a
+for discovery, reading, saving and results. Review names unavailable sources
+and offers recovery steps. Zen can use its clean backup only when a
 current session is missing or unreadable. Exceeding a file or selection
-limit excludes that source instead of substituting an older session.
+limit excludes that layout without substituting an older session.
 If none can be imported, the form stays editable. Otherwise a summary shows
 new profiles, Spaces, Essentials, ordinary
 tabs, pins, folders, duplicates and skipped items. Expand **Review Spaces** to
@@ -6712,6 +6712,59 @@ System and guest profile subfolders are excluded. Invalid bookmark labels
 containing a null character count as skipped. Single-Space bookmark
 review names the origin, destination and bookmark counts. No new pins in
 that mode leads directly to **Done** with no write.
+
+**Windows import warnings and results, 28 December 2026.** In setup
+and Advanced, the first warning appears immediately in a native warning
+bar above the counts. A named expander lists any remaining warnings.
+Tab to it and use the native disclosure keys or click its header. Its
+state persists through saving. A partial review focuses the warning.
+A clean review keeps focus on **Import**. A failed read with no usable
+data keeps the source controls available for retry. Back, Cancel and
+a fresh scan clear the previous report. Review still ignores stale reads
+and disables repeat submissions while applying.
+
+For supported profile folders, a rejected bookmark file or saved Zen
+layout can leave usable visits. Unavailable visits can leave usable pins.
+A missing optional layout is normal. An unreadable, linked, empty or
+oversized file discovered alongside readable data gets a warning with
+recovery guidance. A valid, empty bookmark tree shows counts instead.
+Warnings also identify partial folder scans, history limits and rejected
+site icons. They use category and source labels, without diagnostics,
+paths, URLs or visit titles. Only new-profile imports can include history.
+Declining available history shows **Skipped by choice**. Windows excludes
+sign-ins, cookies and passwords in all modes.
+
+After saving, focus moves to the result heading. Enter there invokes
+**Done**. Tab reaches the available disclosures and **Done**. The Windows
+editor retains its existing Escape dismissal and never reopens a saved
+draft. **Results by profile** keeps the reviewed Spaces and adds source
+counts where available. Eligible bookmark pins are saved with the
+workspace. Visits show confirmed saves against the reviewed eligible
+count. Duplicates, unsupported bookmarks, pre-import filters and skips at
+save stay separate. No total is assumed for unreadable data. Unverified
+history is flagged alongside any confirmed saves. The warning repeats
+on the result even when other data was saved. Repeating a profile import
+creates new profiles. Existing-Space review only reports bookmarks.
+Text wraps in the scrolling card. No new shortcut or custom motion is
+introduced. The existing reverse transition on Back and fade-only reduced
+motion still apply.
+
+[QUI-333](https://linear.app/quiddance/issue/QUI-333) and the written
+[QUI-310](https://linear.app/quiddance/issue/QUI-310) requirements describe
+the intended behavior. In Aven at `0d760356`, a Chromium bookmark size
+rejection could drop independently reviewed history. The
+[profile adapter](../platforms/windows/WinUI/BrowserProfileSources.h)
+and [WinUI editor](../platforms/windows/WinUI/BrowserImport.h) use the
+[Core batch](../core/Sources/AvenCore/BrowserImportBatch.swift) and
+[desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift).
+[Bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+and the [SQLite peer](../platforms/windows/Tests/history_import_window_test.py)
+exercise synthetic sources and save outcomes. The
+[setup fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp),
+narrow layouts, theme, keyboard, Narrator, motion and restart still require
+Windows execution. macOS tracks its own review. Linux lacks this picker
+([QUI-334](https://linear.app/quiddance/issue/QUI-334)). iPhone and iPad
+Files import has no local browser profile scan.
 
 **Bookmark placement and empty trees, 28 December 2026.** In Windows setup,
 Advanced and file import, a loose pin and a pin in a folder are separate
@@ -6768,7 +6821,7 @@ within a selected data folder. A single **Bookmark file** never includes
 another file automatically. No account sign-in or network request is needed.
 
 **Review** combines the two files per profile, local first, with one pin per
-normalized address in each folder and matching folder paths reused. The status region lists
+normalized address in each folder and matching folder paths reused. Review lists
 readable stores and names any unavailable store alongside the HTML export
 option. A damaged file leaves its readable sibling available. Empty or failed
 bookmarks alone create no Space. **Back** keeps the selection. **Import**

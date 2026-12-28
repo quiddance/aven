@@ -101,6 +101,7 @@ inline HRESULT PickBookmarkFile(HWND owner, BookmarkSource& out) {
 struct BookmarkRead {
   std::shared_ptr<void> draft;
   std::wstring message;
+  bool omissions = false;
 };
 
 inline winrt::handle OpenLocalImport(const std::wstring& path,
@@ -158,7 +159,7 @@ inline BookmarkRead ReadBookmarks(const BookmarkSource& source,
   auto bytes = ReadLocalImport(source.path, 16 * 1024 * 1024, oversized);
   if (bytes.empty())
     return {{},
-            oversized ? L"Choose a bookmark file of 16 MB or less."
+            oversized ? L"Choose a bookmark file of 16 MiB or less."
                       : L"Choose a readable local file. Close the source "
                         L"browser and try again."};
   auto* value = callbacks.parse(source.format, bytes.data(),

@@ -109,6 +109,33 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     inputs_.Children().Append(history_);
     inputs_.Children().Append(history_hint_);
     inputs_.Children().Append(spaces_);
+    result_heading_.Visibility(Visibility::Collapsed);
+    result_heading_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    result_heading_.IsTabStop(true);
+    result_heading_.UseSystemFocusVisuals(true);
+    result_heading_.KeyDown(
+        [weak = weak_from_this()](auto&&,
+                                  const Input::KeyRoutedEventArgs& event) {
+          if (event.Key() == Windows::System::VirtualKey::Enter) {
+            if (auto self = weak.lock(); self && self->step_ == Step::kDone) {
+              event.Handled(true);
+              self->Advance();
+            }
+          }
+        });
+    body.Children().Append(result_heading_);
+    warning_.IsClosable(false);
+    warning_.IsTabStop(true);
+    warning_.UseSystemFocusVisuals(true);
+    warning_.Severity(InfoBarSeverity::Warning);
+    warning_.Visibility(Visibility::Collapsed);
+    body.Children().Append(warning_);
+    warnings_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    warnings_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    warnings_.Content(warning_rows_);
+    warning_rows_.Spacing(8);
+    warnings_.Visibility(Visibility::Collapsed);
+    body.Children().Append(warnings_);
     body.Children().Append(inputs_);
     disclosure_.HorizontalAlignment(HorizontalAlignment::Stretch);
     disclosure_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
@@ -275,14 +302,16 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                      int32_t skipped) {
       *static_cast<Counts*>(sink) = {pins, folders, duplicates, skipped};
     }
-    std::wstring Summary() const {
-      return Number(pins, L"pin") + L"  \u00b7  " +
-             Number(folders, L"new folder") + L"\n" +
-             Number(duplicates, L"duplicate") + L"  \u00b7  " +
-             std::to_wstring(skipped) + L" skipped";
-    }
-    static std::wstring Number(int32_t n, const wchar_t* noun) {
-      return std::to_wstring(n) + L" " + noun + (n == 1 ? L"" : L"s");
+    std::wstring Summary(int32_t unsupported, bool commit = false) const {
+      auto count = ImportNumber(pins, L"pin");
+      if (commit)
+        count = std::to_wstring(pins) + L" of " + count + L" imported";
+      auto text = count + L"  ·  " + ImportNumber(folders, L"new folder") +
+                  L"\n" + ImportNumber(duplicates, L"duplicate") + L"  ·  " +
+                  std::to_wstring(unsupported) + L" unsupported";
+      if (skipped > unsupported)
+        text += L"  ·  " + std::to_wstring(skipped - unsupported) + L" skipped";
+      return text;
     }
   };
   static void Configure(const ComboBox& box, const wchar_t* name) {
@@ -420,6 +449,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
 
   void ClearSources() {
     saved_dia_.reset();
+    discovery_warning_.clear();
     dia_folder_.Visibility(Visibility::Collapsed);
     bookmark_ = {};
     rows_.clear();
@@ -502,6 +532,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         return row.format != AVEN_BROWSER_CHROMIUM || !row.has_bookmarks;
       });
     }
+    discovery_warning_ = result.error;
     rows_ = std::move(result.rows);
     for (const auto& row : rows_) {
       CheckBox check;
@@ -848,8 +879,12 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         result = ReadChromeBookmarks(row.directory, row.chrome_stores,
                                      callbacks, extras->chrome_files, cancelled,
                                      row.generic_local);
-        if (result.draft)
-          extras->bookmark_summary = L"\n" + result.message;
+        if (result.draft) {
+          if (!result.omissions)
+            extras->bookmark_summary = L"\n" + result.message;
+          else
+            extras->warnings.push_back(row.name + L" — " + result.message);
+        }
       } else {
         result =
             ReadBrowserProfiles(*extras, history, rows, callbacks, cancelled);
@@ -869,7 +904,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
           }
           self->extras_ = extras;
           self->include_history_ = history;
-          self->excluded_ = result.message;
+          if (!self->discovery_warning_.empty())
+            extras->warnings.push_back(self->discovery_warning_);
           self->Apply(false);
         });
   }
@@ -883,7 +919,12 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     saved_visits_ = 0;
     extras_.reset();
     draft_.reset();
-    excluded_.clear();
+    result_heading_.Visibility(Visibility::Collapsed);
+    warning_.IsOpen(false);
+    warning_.Visibility(Visibility::Collapsed);
+    warnings_.Visibility(Visibility::Collapsed);
+    warnings_.IsExpanded(false);
+    warning_rows_.Children().Clear();
     ClearPins();
     ClearDiaProfiles();
     profile_counts_ = {};
@@ -942,17 +983,17 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       self.counts.skipped = skipped;
       self.details.push_back(std::wstring(to_hstring(space)) + L"  ·  " +
                              std::wstring(to_hstring(profile)) + L"\n" +
-                             Counts::Number(essentials, L"Essential") +
-                             L"  ·  " + Counts::Number(pins, L"pin") +
-                             L"  ·  " + Counts::Number(tabs, L"tab") +
-                             L"  ·  " + Counts::Number(folders, L"folder"));
+                             ImportNumber(essentials, L"Essential") + L"  ·  " +
+                             ImportNumber(pins, L"pin") + L"  ·  " +
+                             ImportNumber(tabs, L"tab") + L"  ·  " +
+                             ImportNumber(folders, L"folder"));
     }
 
-    std::wstring Summary() const {
-      return Counts::Number(profiles, L"new profile") + L"  ·  " +
-             Counts::Number(static_cast<int32_t>(details.size()), L"Space") +
-             L"\n" + Counts::Number(essentials, L"Essential") + L"  ·  " +
-             Counts::Number(tabs, L"tab") + L"\n" + counts.Summary();
+    std::wstring Summary(int32_t unsupported) const {
+      return ImportNumber(profiles, L"new profile") + L"  ·  " +
+             ImportNumber(static_cast<int32_t>(details.size()), L"Space") +
+             L"\n" + ImportNumber(essentials, L"Essential") + L"  ·  " +
+             ImportNumber(tabs, L"tab") + L"\n" + counts.Summary(unsupported);
     }
   };
 
@@ -1410,8 +1451,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       AdvanceHistory();
     } catch (const hresult_error&) {
       if (!owner_.expired() && operation_ == token) {
-        excluded_ +=
-            L"\nCould not confirm history. Check History before retrying.";
+        extras_->warnings.push_back(
+            L"Could not confirm history. Check History before retrying.");
         FinishHistory();
       }
     }
@@ -1449,13 +1490,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         return;
       history_job_.reset();
     }
-    if (!status.done || status.failed)
-      excluded_ +=
-          L"\n" + source.source +
-          L" — could not verify all visits. Check History before retrying.";
-    saved_visits_ += status.saved;
-    data->duplicates += status.duplicates;
-    data->skipped += status.skipped;
+    data->RecordSave(source, status);
+    if (status.done)
+      saved_visits_ += status.saved;
     if (++history_index_ == data->history.size())
       FinishHistory();
   }
@@ -1467,36 +1504,84 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     ShowResult(true, {});
   }
 
+  void ShowWarnings() {
+    if (!extras_ || extras_->warnings.empty())
+      return;
+    const auto& messages = extras_->warnings;
+    warning_.Title(L"Some data is unavailable");
+    warning_.Message(messages.front());
+    Name(warning_, hstring(messages.front()));
+    warning_.Visibility(Visibility::Visible);
+    warning_.IsOpen(true);
+    if (messages.size() == 1)
+      return;
+    const auto header = ImportNumber(static_cast<int32_t>(messages.size() - 1),
+                                     L"more warning");
+    warnings_.Header(box_value(hstring(header)));
+    Name(warnings_, hstring(header));
+    warning_rows_.Children().Clear();
+    for (size_t i = 1; i < messages.size(); ++i)
+      warning_rows_.Children().Append(SettingsText(messages[i].c_str(), 13));
+    warnings_.Visibility(Visibility::Visible);
+  }
+
   void ShowProfileCounts(bool commit) {
-    if (!commit) {
+    if (!commit)
       RefreshDiaRows();
-      details_.Children().Clear();
-      for (const auto& line : profile_counts_.details)
-        details_.Children().Append(SettingsText(line.c_str(), 13));
-      disclosure_.Visibility(Visibility::Visible);
+    details_.Children().Clear();
+    for (const auto& line : profile_counts_.details)
+      details_.Children().Append(SettingsText(line.c_str(), 13));
+    int32_t unsupported = 0;
+    if (extras_) {
+      for (const auto& report : extras_->reports) {
+        unsupported += report.unsupported;
+        const auto text = report.Summary(commit);
+        if (!text.empty())
+          details_.Children().Append(SettingsText(text.c_str(), 13));
+      }
     }
-    std::wstring title = commit ? L"Imported\n" : L"Ready to import\n";
-    title += profile_counts_.Summary();
+    const auto header = commit ? L"Results by profile" : L"Review Spaces";
+    disclosure_.Header(box_value(header));
+    Name(disclosure_, header);
+    disclosure_.Visibility(Visibility::Visible);
+    std::wstring title = commit ? L"" : L"Ready to import\n";
+    title += profile_counts_.Summary(unsupported);
     if (extras_ && extras_->icons)
-      title += L"\n" + Counts::Number(extras_->icons, L"site icon");
-    if (extras_ && include_history_)
-      title +=
-          L"\nHistory — " +
-          Counts::Number(commit ? saved_visits_ : extras_->visits, L"visit") +
-          (commit ? L" saved" : L" to check") + L", " +
-          Counts::Number(extras_->duplicates, L"duplicate") + L", " +
-          std::to_wstring(extras_->skipped) + L" skipped";
+      title += L"\n" + ImportNumber(extras_->icons, L"site icon");
+    if (extras_ && include_history_ && (extras_->visits || extras_->examined)) {
+      title += L"\nHistory — ";
+      if (commit)
+        title += std::to_wstring(saved_visits_) + L" confirmed saved of ";
+      title += ImportNumber(extras_->visits, L"visit") +
+               (commit ? L" eligible, " : L" to check, ") +
+               ImportNumber(extras_->duplicates, L"duplicate") + L", " +
+               std::to_wstring(extras_->skipped) + L" filtered before import";
+      if (commit && extras_->skipped_at_save)
+        title += L", " + std::to_wstring(extras_->skipped_at_save) +
+                 L" skipped at save";
+    }
     if (extras_)
       title += extras_->bookmark_summary;
-    Message(title + (excluded_.empty() ? L"" : L"\n\n" + excluded_));
+    title +=
+        L"\nSign-ins are excluded. Repeating this import creates new profiles.";
+    Message(title);
   }
 
   void ShowResult(bool commit, const Counts& counts) {
     const bool profiles = selected_.id.empty();
     const bool done = commit || (!profiles && !counts.pins);
+    ShowWarnings();
     step_ = done ? Step::kDone : Step::kReview;
     inputs_.Visibility(Visibility::Collapsed);
     if (done) {
+      const auto heading = !commit ? L"No new pins"
+                           : extras_ && !extras_->warnings.empty()
+                               ? L"Imported with warnings"
+                               : L"Imported";
+      auto text = SettingsText(heading, 14, true);
+      result_heading_.Content(text);
+      Name(result_heading_, heading);
+      result_heading_.Visibility(Visibility::Visible);
       draft_.reset();
       cancel_.Visibility(Visibility::Collapsed);
     }
@@ -1512,15 +1597,19 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       }
       ShowProfileCounts(commit);
     } else {
-      std::wstring title = commit        ? L"Imported into "
-                           : counts.pins ? L"Import into "
-                                         : L"No new pins for ";
+      std::wstring title = done ? L"Destination — " : L"Import into ";
       Message(title + selected_.Label() + L"\n" + origin_ + L"\n\n" +
-              counts.Summary() + (extras_ ? extras_->bookmark_summary : L""));
+              counts.Summary(counts.skipped, commit) +
+              (extras_ ? extras_->bookmark_summary : L"") +
+              L"\nOnly bookmarks are included. Sign-ins are excluded.");
     }
     action_.Content(box_value(done ? L"Done" : L"Import"));
     action_.IsEnabled(true);
-    action_.Focus(FocusState::Programmatic);
+    const bool focused =
+        done ? result_heading_.Focus(FocusState::Programmatic)
+             : warning_.IsOpen() && warning_.Focus(FocusState::Programmatic);
+    if (!focused)
+      action_.Focus(FocusState::Programmatic);
     Animate(false);
   }
 
@@ -1565,7 +1654,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   std::vector<BrowserProfileSource> rows_;
   std::vector<CheckBox> checks_;
   Target selected_;
-  std::wstring origin_, excluded_;
+  std::wstring origin_, discovery_warning_;
   ProfileCounts profile_counts_;
   std::shared_ptr<void> draft_;
   std::shared_ptr<std::atomic_bool> cancelled_;
@@ -1599,7 +1688,10 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   std::shared_ptr<void> saved_dia_;
   uint64_t pin_generation_ = 0;
   int32_t pin_total_ = 0, pin_offset_ = 0;
-  Expander disclosure_, pins_;
+  ContentControl result_heading_;
+  InfoBar warning_;
+  StackPanel warning_rows_;
+  Expander disclosure_, pins_, warnings_;
   StackPanel pin_rows_, paging_;
   Button previous_, next_;
   Button launch_, pick_, action_, cancel_, back_;

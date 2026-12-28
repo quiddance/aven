@@ -246,6 +246,11 @@ typedef void (*AvenBrowserSource)(void*,
 int32_t aven_core_browser_import_source(void* draft,
                                         void* sink,
                                         AvenBrowserSource visit);
+// Optional. Query only after AVEN_BROWSER_ADDED on the worker. Returns zero
+// for a source without a readable bookmark tree or a sealed draft.
+int32_t aven_core_browser_import_bookmark_summary(void* draft,
+                                                  void* sink,
+                                                  AvenBookmarkSummary visit);
 int32_t aven_core_browser_import_icon(void* draft,
                                       const char* url,
                                       const uint8_t* png,

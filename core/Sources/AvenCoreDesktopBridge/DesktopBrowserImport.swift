@@ -90,6 +90,19 @@ public func desktopBrowserImportSource(
     return 1
 }
 
+// Only query immediately after an accepted source, before sealing the plan.
+// The existing bookmark projection omits sample titles and URLs.
+@c(aven_core_browser_import_bookmark_summary)
+public func desktopBrowserBookmarkSummary(
+    _ handle: UnsafeMutableRawPointer?, _ sink: UnsafeMutableRawPointer?, _ visit: DesktopBookmarkSummary?
+) -> Int32 {
+    guard let handle, let visit else { return 0 }
+    let draft = Unmanaged<DesktopBrowserImport>.fromOpaque(handle).takeUnretainedValue()
+    guard !draft.sealed, let summary = draft.additions.bookmarkSummary else { return 0 }
+    visit(sink, Int32(summary.pins), Int32(summary.folders), Int32(summary.duplicates), Int32(summary.skipped))
+    return 1
+}
+
 @c(aven_core_browser_import_icon)
 public func desktopBrowserImportIcon(
     _ handle: UnsafeMutableRawPointer?, _ address: UnsafePointer<CChar>?, _ png: UnsafePointer<UInt8>?, _ count: Int32
