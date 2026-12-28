@@ -36,25 +36,34 @@ inline Image ReleaseArtwork() {
   Image image;
   image.Width(72);
   image.Height(72);
-  Name(image, L"Aven icon");
+  // The artwork slot has fixed dimensions even when a preview is missing.
+  auto refresh =
+      ObserveApplicationIcon([weak = make_weak(image)](std::string_view name) {
+        const auto current = weak.get();
+        if (!current)
+          return;
+        try {
+          const auto path = ApplicationIconPath(name, true);
+          if (!path.empty() && std::filesystem::is_regular_file(path)) {
+            Imaging::BitmapImage source;
+            source.DecodePixelWidth(216);
+            source.UriSource(
+                Windows::Foundation::Uri(L"file:///" + path.generic_wstring()));
+            current.Source(source);
+            Name(current, L"Aven icon");
+            return;
+          }
+        } catch (...) {
+        }
+        current.Source(nullptr);
+        Name(current, L"Aven icon unavailable");
+      });
   image.ImageFailed([weak = make_weak(image)](auto&&, auto&&) {
-    if (const auto sender = weak.get())
-      sender.Visibility(Visibility::Collapsed);
+    if (const auto current = weak.get())
+      Name(current, L"Aven icon unavailable");
   });
-  try {
-    const auto path = ApplicationIconPath(ApplicationIcons().selected, true);
-    if (path.empty() || !std::filesystem::is_regular_file(path)) {
-      image.Visibility(Visibility::Collapsed);
-    } else {
-      Imaging::BitmapImage source;
-      source.DecodePixelWidth(216);
-      source.UriSource(
-          Windows::Foundation::Uri(L"file:///" + path.generic_wstring()));
-      image.Source(source);
-    }
-  } catch (...) {
-    image.Visibility(Visibility::Collapsed);
-  }
+  image.Loaded(
+      [refresh](auto&&, auto&&) { (*refresh)(ApplicationIcons().selected); });
   return image;
 }
 

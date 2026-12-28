@@ -38,6 +38,7 @@
 #include "../WinUI/PrivateWindow.h"
 #include "../WinUI/SidebarSpaces.h"
 #include "../WinUI/SpacePicker.h"
+#include "../WinUI/AppRelease.h"
 #include "../WinUI/ApplicationIconSettings.h"
 #include "../WinUI/GeneralSettings.h"
 #include "../WinUI/SettingsParity.h"
@@ -190,6 +191,7 @@ struct SidebarSpacesTest {
     bool library_motion_only = false;
     bool spaces_drag_only = false;
     bool middle_click_only = false;
+    bool application_icons_only = false;
     bool resize_pointer_only = false;
     std::vector<uint8_t> png, tiff, png64, png192, png_wide, png_tall;
   };
@@ -8664,13 +8666,26 @@ struct SidebarSpacesTest {
   }
 
   static void ApplicationIconControls(OwnedWindow& owner,
-                                      const Grid& application_host) {
+                                      const Grid& application_host,
+                                      bool packaged = false) {
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Media::Imaging::BitmapImage;
+    const auto invoke = [](const Button& button) {
+      Check(button.Focus(FocusState::Keyboard), "App Icon button lost focus");
+      ButtonAutomationPeer(button)
+          .GetPattern(PatternInterface::Invoke)
+          .as<Automation::Provider::IInvokeProvider>()
+          .Invoke();
+    };
     struct State {
       std::string selected = "ivory";
       std::wstring status;
       bool allowed = true, refuse = false, readable = true;
+      bool packaged = false;
+      std::string missing;
       unsigned saves = 0;
     } state;
+    state.packaged = packaged;
     auto life = std::make_shared<int>(0);
     const SettingsShortcutIconCallbacks callbacks{
         +[](void* context, HWND, void* sink, ApplicationIconSnapshot visit) {
@@ -8687,14 +8702,43 @@ struct SidebarSpacesTest {
             report(sink, L"The icon could not be saved.");
             return false;
           }
+          if (state.packaged && (!ApplicationIcons().windows.empty() ||
+                                 !ApplyApplicationIcon(choice)))
+            return false;
           state.selected = choice;
           ++state.saves;
           return true;
         }};
     HWND hwnd = nullptr;
     check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
-    ApplicationIconSettings icons(&state, hwnd, callbacks, life,
-                                  [&state] { return state.allowed; });
+    ApplicationIconSettings icons(
+        &state, hwnd, callbacks, life, [&state] { return state.allowed; },
+        [&](std::string_view name) {
+          return name != state.missing &&
+                 (!packaged || ValidateApplicationIcon(name));
+        });
+    Image about{nullptr};
+    if (packaged) {
+      Check(ApplicationIcons().windows.empty() &&
+                ApplicationIcons().selected == "ivory",
+            "Icon fixture must have no shell window targets");
+      about = ReleaseArtwork();
+      icons.root().Children().Append(about);
+    }
+    const auto verify_about = [&](std::wstring_view filename) {
+      if (!packaged)
+        return;
+      PumpUntil(
+          [&] {
+            const auto source = about.Source().try_as<BitmapImage>();
+            return source && source.PixelWidth() > 0 &&
+                   std::wstring_view(source.UriSource().AbsoluteUri())
+                       .ends_with(filename);
+          },
+          "Open About artwork did not follow the saved choice");
+      Check(about.Width() == 72 && about.Height() == 72,
+            "The About artwork changed its dimensions");
+    };
     owner.value.Content(icons.root());
     PumpUntil([&] { return icons.root().IsLoaded(); },
           "Application Icon controls did not load");
@@ -8703,34 +8747,112 @@ struct SidebarSpacesTest {
     Check(Automation::AutomationProperties::GetItemStatus(icons.buttons_[0]) ==
               L"Selected",
           "Application Icon selection was not accessible");
-    icons.Choose("cobalt");
-    Check(state.saves == 1 && icons.selected_ == "cobalt" &&
+    if (packaged) {
+      for (const auto& button : icons.buttons_) {
+        Check(button.IsEnabled() && button.Visibility() == Visibility::Visible,
+              "A packaged application icon failed ICO validation");
+        auto content =
+            button.Content().as<Grid>().Children().GetAt(0).as<StackPanel>();
+        auto art = content.Children().GetAt(0).as<Grid>();
+        auto image = art.Children().GetAt(0).as<Image>();
+        auto bitmap = image.Source().as<BitmapImage>();
+        PumpUntil([&] { return bitmap.PixelWidth() > 0; },
+                  "A packaged application icon preview did not decode");
+        Check(image.Width() == 56 && image.Height() == 56,
+              "Application icon preview size changed");
+      }
+    }
+    verify_about(L"ivory.png");
+    icons.root().UpdateLayout();
+    const auto height = icons.grid_.ActualHeight();
+    invoke(icons.buttons_[1]);
+    PumpUntil([&] { return icons.preview_ == "cobalt"; });
+    icons.root().UpdateLayout();
+    Check(state.saves == 0 && icons.selected_ == "ivory" &&
               icons.indicators_[0].Visibility() == Visibility::Collapsed &&
-              icons.indicators_[1].Visibility() == Visibility::Visible,
-          "Application Icon did not publish a successful callback result");
+              icons.indicators_[1].Visibility() == Visibility::Visible &&
+              icons.buttons_[1].FocusState() != FocusState::Unfocused &&
+              icons.grid_.ActualHeight() == height &&
+              Automation::AutomationProperties::GetItemStatus(
+                  icons.buttons_[1]) == L"Selected",
+          "Preview changed the saved icon, focus, layout or accessible "
+          "selection");
+    verify_about(L"ivory.png");
+    Check(icons.Refresh() && icons.preview_ == "ivory" && !state.saves,
+          "Reopening App Icon retained an unapplied preview");
+    invoke(icons.buttons_[1]);
+    PumpUntil([&] { return icons.preview_ == "cobalt"; });
+    invoke(icons.apply_);
+    PumpUntil([&] { return icons.selected_ == "cobalt"; });
+    Check(
+        state.saves == 1 && icons.apply_.FocusState() != FocusState::Unfocused,
+        "Apply lost focus or saved more than once");
+    verify_about(L"cobalt.png");
     state.refuse = true;
-    icons.Choose("ember");
+    invoke(icons.buttons_[3]);
+    PumpUntil([&] { return icons.preview_ == "ember"; });
+    invoke(icons.apply_);
+    PumpUntil([&] { return !icons.error_text_.empty(); });
     Check(state.saves == 1 && icons.selected_ == "cobalt" &&
-              !icons.error_text_.empty(),
+              icons.preview_ == "cobalt" &&
+              icons.error_.Visibility() == Visibility::Visible,
           "Application Icon optimistically selected a refused choice");
+    verify_about(L"cobalt.png");
     state.refuse = false;
+    icons.Preview(3);
+    state.selected = "midnight";
+    if (packaged)
+      Check(ApplicationIcons().windows.empty() &&
+                ApplyApplicationIcon("midnight"),
+            "Concurrent icon change failed");
+    icons.Apply();
+    Check(state.saves == 1 && icons.preview_ == "midnight" &&
+              icons.selected_ == "midnight" && !icons.error_text_.empty(),
+          "Stale Apply replaced a newer choice");
+    verify_about(L"midnight.png");
+    state.missing = "midnight";
     state.status = L"Artwork is unavailable. Reinstall Aven and try again.";
-    Check(icons.Refresh() && icons.status_.Visibility() == Visibility::Visible,
-          "Application Icon lost the missing-artwork explanation");
+    Check(icons.Refresh() &&
+              icons.status_.Visibility() == Visibility::Visible &&
+              icons.buttons_[2].Visibility() == Visibility::Collapsed &&
+              !icons.apply_.IsEnabled(),
+          "Missing artwork retained an actionable choice");
+    icons.Preview(2);
+    icons.Apply();
+    Check(state.saves == 1, "Unavailable icon was saved");
+    state.status.clear();
+    state.missing.clear();
+    Check(icons.Refresh(), "Restored choices did not return");
+    invoke(icons.reset_);
+    PumpUntil([&] { return icons.preview_ == "ivory"; });
+    Check(state.saves == 1 && icons.selected_ == "midnight",
+          "Reset wrote the choice before Apply");
+    invoke(icons.apply_);
+    PumpUntil([&] { return icons.selected_ == "ivory"; });
+    Check(state.saves == 2 && icons.error_text_.empty() &&
+              icons.indicators_[0].Visibility() == Visibility::Visible,
+          "Apply did not restore the default icon");
+    icons.Preview(3);
+    verify_about(L"ivory.png");
     state.allowed = false;
-    icons.Choose("midnight");
-    Check(state.saves == 1,
+    icons.Apply();
+    Check(state.saves == 2,
           "Inactive Application Icon controls retained write authority");
     state.allowed = true;
     state.readable = false;
-    Check(!icons.Refresh() && !icons.buttons_[0].IsEnabled(),
+    Check(!icons.Refresh() && !icons.buttons_[0].IsEnabled() &&
+              !icons.apply_.IsEnabled() && !icons.reset_.IsEnabled() &&
+              !icons.status_text_.empty(),
           "Application Icon controls stayed enabled after a refused read");
     state.readable = true;
+    Check(icons.Refresh(),
+          "Application Icon did not recover after read refusal");
+    icons.Preview(3);
     life.reset();
     Check(!icons.Refresh(),
           "Retired Application Icon controls retained read authority");
-    icons.Choose("ivory");
-    Check(state.saves == 1,
+    icons.Apply();
+    Check(state.saves == 2,
           "Retired Application Icon controls retained write authority");
     owner.value.Content(application_host);
     PumpUntil([&] { return !icons.root().IsLoaded(); });
@@ -13681,6 +13803,13 @@ struct SidebarSpacesTest {
           std::puts("Middle-click tests passed");
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->application_icons_only) {
+          ApplicationIconControls(owner, application_host, true);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Application icons passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->resize_pointer_only) {
           SplitResizeControlsFixture(owner, application_host, true);
           owner.Close();
@@ -16521,6 +16650,7 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
                      std::wstring_view(argv[3]) != L"--middle-click" &&
+                     std::wstring_view(argv[3]) != L"--application-icons" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
                      std::wstring_view(argv[3]) != L"--getting-started" &&
                      std::wstring_view(argv[3]) != L"--spaces-drag"))) {
@@ -16556,6 +16686,8 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--library-motion";
   fixtures.middle_click_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--middle-click";
+  fixtures.application_icons_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--application-icons";
   fixtures.resize_pointer_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--resize-pointer";
   fixtures.getting_started_only =

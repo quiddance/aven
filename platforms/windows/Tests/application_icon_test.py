@@ -109,6 +109,15 @@ int main(int argc,char** argv) {
   assert(ValidateApplicationIcon("ivory"));assert(loaded==1&&destroyed==1);
   bad_image=true;assert(!ValidateApplicationIcon("ivory"));
   assert(loaded==1&&destroyed==1);bad_image=false;
+  std::vector<std::string> observed;
+  auto retired=ObserveApplicationIcon([](auto){assert(false);});
+  retired.reset();
+  auto closing=ObserveApplicationIcon([](auto){throw std::runtime_error("closing");});
+  auto about=ObserveApplicationIcon([&](auto name){
+    assert(name==ApplicationIcons().selected);
+    observed.emplace_back(name);
+  });
+  assert(ApplicationIcons().artwork.size()==2);
   AppWindow first(1),second(2);
   SetAppIcon(first);SetAppIcon(second);
   assert(ApplicationIcons().windows.size()==2);
@@ -129,6 +138,7 @@ int main(int argc,char** argv) {
   assert(first.state()->taskbar.filename()=="cobalt.ico");
   assert(second.state()->icon.filename()=="cobalt.ico");
   assert(second.state()->taskbar.filename()=="cobalt.ico");
+  assert(observed==std::vector<std::string>{"cobalt"});
   first.state()->destroying();assert(ApplicationIcons().windows.size()==1);
   const auto closed_calls=first.state()->icon_calls;
   assert(ApplyApplicationIcon("ivory"));
@@ -136,6 +146,9 @@ int main(int argc,char** argv) {
   assert(second.state()->icon.filename()=="ivory.ico");
   AppWindow later(3);SetAppIcon(later);
   assert(later.state()->taskbar.filename()=="ivory.ico");
+  assert((observed==std::vector<std::string>{"cobalt","ivory"}));
+  about.reset();
+  assert(ApplyApplicationIcon("cobalt")&&observed.size()==2);
   assert(loaded==destroyed);
 }
 """.replace("ACTUAL_HEADER", str(ROOT / "platforms/windows/WinUI/AppIcon.h"))

@@ -7680,8 +7680,9 @@ suite remain unverified. Local records are in
 
 Open **Aven menu → About Aven** or **Help → Aven Info…** in the primary
 regular browser. Both commands activate the same auxiliary window. Close it
-with the native close button or Escape. Reopening uses the current app icon
-when the preview is available. The window starts at 560 × 500 DIPs, allows
+with the native close button or Escape. The 72 DIP artwork follows applied
+App Icon changes while About is open. Missing previews leave the same
+space available. The window starts at 560 × 500 DIPs, allows
 resizing and scrolls. It shows selectable Aven and Chromium versions, Windows
 architecture and copyright. Development builds without release configuration
 show a preview label. **Copy version information** copies the three build
@@ -7877,28 +7878,59 @@ Linux integration is tracked by [QUI-157](https://linear.app/quiddance/issue/QUI
 
 ## Windows App Icon — 15 December 2026
 
-Open **Settings → App Icon** from a regular window. The two-column grid
-shows Aven’s Ivory, Cobalt, Midnight and Ember artwork with a label below
-each preview. Ivory is the default. The saved option carries an accent
-outline, a check mark and selected accessibility status. Choosing a
-different option moves the indicator without moving the buttons or focus.
-The native buttons support Tab navigation and activation by Space or
-Enter. Switching sections hides the controls and returning rereads the
-choice. Escape or closing Settings leaves the choice in effect. No new
-shortcut or animation is required, including with reduced motion.
+**Preview and Apply, 28 December 2026 (QUI-153).** Open **Settings →
+App Icon** from a regular window. The labeled two-column grid shows available
+Ivory, Cobalt, Midnight and Ember icons. Each native button has a 56 DIP
+preview and a name. Click a choice or use Tab and Space or Enter. The
+accent outline, check mark and accessible selected state move together.
+A polite text summary identifies the current icon and a different preview
+so selection remains legible without color. Preview does not save, move
+focus, change a window icon or resize the grid.
 
-Aven saves the browser-wide choice and applies it immediately to registered
-windows. New windows inherit it, and Aven restores it on launch. Aven
-also requests a running taskbar icon where Windows supports it. Windows
-may keep cached artwork for pinned shortcuts. Aven leaves shortcuts,
-Start entries and file associations alone.
+Choose **Apply** to save the preview for the browser. **Reset to default**
+previews Ivory and waits for Apply. Switching sections, closing Settings or
+pressing Escape discards a pending preview. Reopening reads the saved
+choice. Native focus indicators and keyboard behavior apply. There is no
+restart or decorative animation, including with reduced motion.
 
-A missing preview is labeled. A missing ICO, stale selection or failed
-write leaves the saved choice unchanged and shows a polite error.
-A partial Windows apply failure attempts to restore the old icons and
-preference, with a warning if some windows need reopening. Failed reads
-disable selection. Older Core builds without the icon preference can still
-expose Shortcuts. Private browsing has no separate icon preference.
+Aven applies saved changes immediately to registered windows and updates
+the fixed-size artwork on open About and What’s New surfaces. New windows
+inherit the choice. Aven restores the preference at startup. Private
+browsing has no separate preference. Windows controls running taskbar
+icon support and shell caches. Start and pinned shortcuts may keep their
+original artwork. Aven keeps its app identity, launcher, registrations,
+shortcuts and file associations unchanged.
+
+A missing preview is labeled. Choices with a missing or unreadable ICO are
+hidden, including Reset if Ivory is unavailable. A failed preference read
+disables editing and shows retry guidance. A stale request or refused write
+reloads the current saved choice with a polite error. A partial Windows
+apply failure attempts to restore the prior icons and saved preference.
+The warning distinguishes a failed rollback from windows that may need
+reopening. A build without icon support retains its Settings explanation
+and independent Shortcuts capability.
+
+**Current sources and tests.** The QUI-153 requirements and Aven at
+`14fada16` informed the Windows changes. macOS reads the saved choice
+through `AboutWindow.swift`. Windows uses `ApplicationIconSettings.h`
+for preview and `AppIcon.h` for owned windows and weak artwork notifications
+to `AppRelease.h`. Existing `DesktopApplicationIcon.swift` and
+`BrowserPreferences` own validation and persistence. The four
+`ApplicationIconSettingsTests` exercise disposable workspace reload,
+refusal and default restoration. `application_icon_test.py` uses controlled
+window peers for partial failure, rollback and artwork notifications.
+`test_windows_icon.py` checks Aven’s packaged variants against their masters.
+The focused `--application-icons` mode in `sidebar_spaces_test.cpp` uses the
+packaged files beside its executable, synthetic settings callbacks, keyboard
+focus and UI Automation invocation with no registered shell targets.
+The focused Windows ARM64 fixture passed, as did the Windows Core persistence
+check with a file-sharing denial. The synthetic update test in
+`test_windows_updater_package.py` verifies that ARM64 and x64 archives keep
+the supplied launcher icon and all eight variant files byte for byte.
+These checks do not qualify shell caching through a packaged update, pinned
+shortcut display, physical input, high contrast or Narrator.
+
+**Previous selector, 15 December 2026.**
 
 **Behavioral sources.** Nick’s Windows Settings parity request, I01,
 Aven’s macOS Dock Icon settings and the Windows icon adapter reviewed on
@@ -7916,7 +7948,7 @@ The earlier Windows development build had shortcut callbacks but stubbed
 icon operations. The new build includes both the icon integration and
 the eight [packaged files](../platforms/windows/README.md#build-and-run).
 
-**Verification.** The final ARM64 build passed 14 checks across three
+**Previous verification.** The December 15 ARM64 build passed 14 checks across three
 disposable Windows launches. The checks compared the rendered large and
 small window icons of the main and Settings windows with the four ICO
 references. They covered selection by keyboard, accessible state, switching
