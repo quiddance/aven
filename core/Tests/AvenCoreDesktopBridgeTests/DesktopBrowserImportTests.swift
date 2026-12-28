@@ -25,6 +25,73 @@ final class DesktopBrowserImportTests: XCTestCase {
         try run(DesktopWorkspace(path: url.path), url)
     }
 
+    func testSpaceSelectionSurvivesBackAndSavesOnlyTheReviewedOccurrenceOnce() throws {
+        try withWorkspace { owner, url in
+            let workspace = Unmanaged.passUnretained(owner).toOpaque()
+            let original = try XCTUnwrap(owner.snapshot)
+            let before = try Data(contentsOf: url)
+            var draft: UnsafeMutableRawPointer?
+            defer { desktopBrowserImportClose(draft) }
+            let text = "# Same\n## Tabs\n- https://first.test/\n# Same\n## Tabs\n- https://second.test/"
+            let added = Array(text.utf8).withUnsafeBufferPointer {
+                desktopBrowserImportAdd(&draft, 4, "Export", $0.baseAddress, Int32($0.count), nil, 0, nil, 0)
+            }
+            XCTAssertEqual(added, 1)
+            var rows = [Int32]()
+            let summary: DesktopBrowserSpace = { sink, _, _, _, pins, tabs, _, profiles, _, _ in
+                sink?.assumingMemoryBound(to: [Int32].self).pointee += [pins, tabs, profiles]
+            }
+            func edit(_ position: Int32, _ checked: Int32) -> Int32 {
+                rows = []
+                return withUnsafeMutablePointer(to: &rows) {
+                    desktopBrowserImportSpaces(
+                        draft, position, checked, $0,
+                        { sink, _, flag in sink?.assumingMemoryBound(to: [Int32].self).pointee.append(flag) }, summary)
+                }
+            }
+            XCTAssertEqual(edit(0, 0), 0)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 2, nil, summary), 1)
+            XCTAssertEqual(edit(3, 0), 0)
+            XCTAssertEqual(edit(-1, 2), 0)
+            XCTAssertEqual(edit(-1, 0), 1)
+            XCTAssertEqual(rows, [0, 0])
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 3, nil, nil), 0)
+            XCTAssertEqual(edit(2, 1), 1)
+            XCTAssertEqual(rows, [0, 1, 0, 1, 1])
+            var pins: Int32 = 0
+            XCTAssertEqual(desktopBrowserImportDiaPins(draft, 0, 1, 1, &pins, nil, nil, nil), 1)
+            XCTAssertEqual(edit(-1, 1), 1)
+            XCTAssertEqual(rows, [1, 1, 0, 1, 2, 1, 0, 2])
+            XCTAssertEqual(edit(2, 0), 1)
+            XCTAssertEqual(desktopBrowserImportDiaPins(draft, 0, 0, 0, &pins, nil, nil, nil), 1)
+            XCTAssertEqual(pins, 0)
+            rows = []
+            let profile: DesktopDiaProfile = { _, _, _, _ in }
+            XCTAssertEqual(desktopBrowserImportDiaProfiles(draft, 2, 0, nil, profile, summary), 0)
+            let status = withUnsafeMutablePointer(to: &rows) {
+                desktopBrowserImportDiaProfiles(draft, 1, 0, $0, profile, summary)
+            }
+            XCTAssertEqual(status, 1)
+            XCTAssertEqual(rows, [0, 1, 2, 1, 0, 2])
+            XCTAssertEqual(edit(-1, 1), 1)
+            XCTAssertEqual(edit(1, 0), 1)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 2, nil, summary), 1)
+            XCTAssertEqual(edit(0, 0), 1)
+            XCTAssertEqual(rows, [0, 1, 1, 0, 1])
+            XCTAssertEqual(try Data(contentsOf: url), before)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 3, nil, nil), 1)
+            XCTAssertEqual(edit(-1, 1), 0)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 3, nil, nil), 0)
+            let copy = url.deletingLastPathComponent().appendingPathComponent("Reopened.json")
+            try FileManager.default.copyItem(at: url, to: copy)
+            let saved = try XCTUnwrap(DesktopWorkspace(path: copy.path).snapshot)
+            XCTAssertEqual(saved.spaces.count, original.spaces.count + 1)
+            XCTAssertEqual(saved.profiles.count, original.profiles.count + 1)
+            XCTAssertEqual(saved.spaces.last?.profileID, saved.profiles.last?.id)
+            XCTAssertEqual(saved.spaces.last?.tabs.first?.pinnedURL?.absoluteString, "https://second.test/")
+        }
+    }
+
     func testDiaProfileOwnershipIsExplicitBoundToOneScanAndPreservesPins() throws {
         try withWorkspace { owner, url in
             let workspace = Unmanaged.passUnretained(owner).toOpaque()
