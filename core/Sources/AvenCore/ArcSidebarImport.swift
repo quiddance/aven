@@ -13,7 +13,7 @@ public struct ArcSidebarImport: Sendable {
     public var hasUnassignedProfiles: Bool { spaces.contains { $0.profile.hasPrefix("Unassigned ") } }
     package func profileName(_ id: String) -> String? { spaces.first { $0.profile == id }?.space.name }
 
-    package init(data: Data, windowData: Data? = nil) throws {
+    package init(data: Data, windowData: Data? = nil, preservingSplits: Bool = false) throws {
         guard data.count <= 16 * 1024 * 1024 else { throw WorkspaceMigrationError.oversizedFile }
         let expanded = Self.expandedFolders(windowData)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -41,6 +41,17 @@ public struct ArcSidebarImport: Sendable {
             return ids
         }
         var skipped = 0
+        var separateGroups = Set<String>()
+        func splitMarker(_ id: String) -> Any? {
+            guard preservingSplits, let data = items[id]?["data"] as? [String: Any] else { return nil }
+            return data["splitView"]
+        }
+        func completedSpace(_ space: AvenSpace, _ profile: String) -> SourceSpace {
+            var row = SourceSpace(space: space, profile: profile)
+            row.separateGroups = separateGroups
+            separateGroups = []
+            return row
+        }
         func fill(_ rootID: String, in space: inout AvenSpace, pinned: Bool, essential: Bool = false) throws {
             var visited = Set<String>()
             var roots = space.pinnedOrder ?? []
@@ -92,9 +103,27 @@ public struct ArcSidebarImport: Sendable {
                         space.folders.append(folder)
                         nextFolder = folder.id
                     }
-                    for child in try childIDs(id) {
+                    let children = try childIDs(id)
+                    let start = space.tabs.count
+                    for child in children {
                         try visit(
                             child, parent: id, path: nextPath, folderID: nextFolder, ancestors: ancestors.union([id]))
+                    }
+                    if let marker = splitMarker(id) {
+                        if let attributes = marker as? [String: Any], !isFolder, !essential,
+                            !ancestors.contains(where: { splitMarker($0) != nil }),
+                            (2...SplitLayout.limit).contains(children.count),
+                            children.allSatisfy({ child in
+                                let data = items[child]?["data"] as? [String: Any]
+                                return data?["tab"] != nil && splitMarker(child) == nil
+                            }),
+                            let split = BrowserOrganizationImport.split(
+                                Array(space.tabs[start...]), expected: children.count, layout: attributes["layout"])
+                        {
+                            space.splits.append(split)
+                        } else {
+                            separateGroups.insert(id)
+                        }
                     }
                 }
                 guard space.tabs.count <= 20_000 else { throw WorkspaceMigrationError.oversizedFile }
@@ -149,12 +178,12 @@ public struct ArcSidebarImport: Sendable {
                 rootOwners[root] = profile
                 try fill(root, in: &space, pinned: pinned)
             }
-            result.append(SourceSpace(space: space, profile: profile))
+            result.append(completedSpace(space, profile))
         }
         for profile in favorites.keys.sorted() where !result.contains(where: { $0.profile == profile }) {
             var space = AvenSpace(name: "Arc Favorites", profileID: UUID())
             for root in favorites[profile] ?? [] { try fill(root, in: &space, pinned: true, essential: true) }
-            result.append(SourceSpace(space: space, profile: profile))
+            result.append(completedSpace(space, profile))
         }
         guard !result.isEmpty, result.count <= 256,
             result.reduce(0, { $0 + $1.space.tabs.count }) <= 20_000

@@ -138,7 +138,7 @@ package struct CollectionDocument: Codable, Equatable, Sendable {
         return parents.count == folders.count && (kind != .split || items.first?.split?.tileCount == items.count)
     }
 
-    fileprivate static func allowed(_ address: String) -> Bool {
+    static func allowed(_ address: String) -> Bool {
         guard address.utf8.count <= 8192, let url = URL(string: address), url.absoluteString == address,
             let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
             let host = url.host(percentEncoded: false)?.lowercased(), url.user == nil, url.password == nil,

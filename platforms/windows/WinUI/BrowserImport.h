@@ -85,6 +85,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                                L"Arc sidebar export", L"Dia Markdown export",
                                L"Zen session export", L"Installed browsers"})
         source_.Items().Append(box_value(name));
+      if (archive_reader_ && layout_reader_)
+        source_.Items().Append(box_value(L"Arc archived links"));
     }
     for (auto combo : {source_, spaces_}) {
       combo.HorizontalAlignment(HorizontalAlignment::Stretch);
@@ -205,7 +207,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     back_.Click([weak](auto&&, auto&&) {
       if (auto self = weak.lock();
           self && !self->applying_ && self->step_ == Step::kReview) {
-        if (self->SelectingSpaces() ||
+        if (self->SelectingSpaces() || self->Choice() == Source::kArcArchive ||
             (self->dia_ && self->Choice() == Source::kDia)) {
           self->saved_export_ = self->draft_;
           self->saved_extras_ = self->extras_;
@@ -442,7 +444,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     kArc,
     kDia,
     kSession,
-    kInstalled
+    kInstalled,
+    kArcArchive
   };
   Source Choice() const {
     const auto index = source_.SelectedIndex();
@@ -510,6 +513,11 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         : Choice() == Source::kZen
             ? L"Choose Zen, Profiles or one profile. "
               L"Import sessions, bookmarks and available site icons."
+        : Choice() == Source::kArcArchive
+            ? L"Choose an HTML, Markdown or Chromium bookmark file containing "
+              L"only archived links. The first 500 distinct eligible links go "
+              L"to Archived Tabs in a new profile. No history or native Arc "
+              L"archive files are read."
         : Choice() == Source::kArc ? L"Choose a sidebar JSON export. Missing "
                                      L"profile links use separate profiles."
         : Choice() == Source::kDia
@@ -702,7 +710,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         SetDiaFolder(folder);
       return;
     }
-    if (choice == Source::kBookmarks) {
+    if (choice == Source::kBookmarks || choice == Source::kArcArchive) {
       BookmarkSource file;
       const auto result = PickBookmarkFile(settings_, file);
       if (!Editing() || token != operation_ ||
@@ -819,7 +827,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     if (Existing() &&
         static_cast<size_t>(spaces_.SelectedIndex()) >= targets_.size())
       return false;
-    if (Choice() == Source::kBookmarks)
+    if (Choice() == Source::kBookmarks || Choice() == Source::kArcArchive)
       return !bookmark_.path.empty() && rows.empty();
     return Existing() ? CanAppend(rows) : !rows.empty();
   }
@@ -880,7 +888,17 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         return;
       BookmarkSource file;
       selected_ = {};
-      if (Existing()) {
+      auto readers = callbacks_;
+      const bool archive = Choice() == Source::kArcArchive;
+      if (archive) {
+        // The same bounded picker and worker read one explicitly chosen file.
+        // The optional parser returns a browser draft, never a bookmark draft.
+        if (!archive_reader_ || !layout_reader_ || !rows.empty())
+          return;
+        readers.parse = archive_reader_;
+        readers.close = callbacks_.release;
+        file = bookmark_;
+      } else if (Existing()) {
         selected_ = targets_[spaces_.SelectedIndex()];
         file = rows.empty()
                    ? bookmark_
@@ -890,7 +908,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         if (rows.empty() || !rows.front().chrome_stores)
           rows.clear();
       }
-      StartReading(rows.empty()
+      StartReading(archive ? L"Reading archived links…"
+                   : rows.empty()
                        ? L"Reading bookmarks\u2026"
                        : L"Reading selected profiles and Spaces\u2026");
       if (saved_export_) {
@@ -900,7 +919,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         return;
       }
       Read(weak_from_this(), action_.DispatcherQueue(), operation_,
-           std::move(file), std::move(rows), callbacks_, cancelled_,
+           std::move(file), std::move(rows), readers, cancelled_,
            history_.IsChecked() && history_.IsChecked().Value());
     }
   }
@@ -946,7 +965,11 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
             return;
           self->draft_ = result.draft;
           if (!self->draft_) {
-            self->Retry(result.message);
+            self->Retry(self->Choice() == Source::kArcArchive
+                            ? L"No eligible archived links. Choose a readable "
+                              L"local bookmark export up to 16 MiB with public "
+                              L"web links."
+                            : result.message);
             return;
           }
           self->extras_ = extras;
@@ -976,6 +999,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     ClearPins();
     ClearDiaProfiles();
     ClearSpaceChoices();
+    layout_counts_ = {};
     profile_counts_ = {};
     details_.Children().Clear();
     disclosure_.IsExpanded(false);
@@ -1047,6 +1071,21 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
              ImportNumber(static_cast<int32_t>(details.size()), L"Space") +
              L"\n" + ImportNumber(essentials, L"Essential") + L"  ·  " +
              ImportNumber(tabs, L"tab") + L"\n" + counts.Summary(unsupported);
+    }
+  };
+
+  struct LayoutCounts {
+    int32_t splits = 0, separate = 0, archived = 0, excess = 0;
+
+    std::wstring Summary() const {
+      std::wstring text;
+      if (splits)
+        text += L"\n" + ImportNumber(splits, L"Split View");
+      if (separate)
+        text += L"\n" +
+                ImportNumber(separate, L"incomplete or unsupported group") +
+                L" — eligible pages stay in separate tabs.";
+      return text;
     }
   };
 
@@ -1709,8 +1748,21 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         ClearSpaceChoices();
       }
     }
-    if (!commit)
+    if (!commit) {
       RefreshDiaRows();
+      if (layout_reader_ &&
+          (Choice() == Source::kArc || Choice() == Source::kZen ||
+           Choice() == Source::kSession || Choice() == Source::kInstalled ||
+           Choice() == Source::kArcArchive)) {
+        auto& counts = layout_counts_;
+        if (!layout_reader_(draft_.get(), &counts.splits, &counts.separate,
+                            &counts.archived, &counts.excess) ||
+            (Choice() == Source::kArcArchive) != (counts.archived > 0)) {
+          Retry(L"Could not review this selection. Choose the file again.");
+          return false;
+        }
+      }
+    }
     const bool choosing = !commit && SelectingSpaces();
     if (!choosing) {
       disclosure_.IsEnabled(true);
@@ -1728,8 +1780,25 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                          : visible.details.empty()
                              ? L"Select at least one Space to import.\n"
                              : L"Ready to import\n";
-    title += visible.Summary(extras_ ? extras_->unsupported_bookmarks
-                                     : std::nullopt);
+    if (Choice() == Source::kArcArchive) {
+      if (!visible.space_names.empty())
+        title +=
+            L"New Space and profile — " + visible.space_names.front() + L"\n";
+      title += ImportNumber(layout_counts_.archived, L"archived link") +
+               L"  ·  " +
+               ImportNumber(visible.counts.duplicates, L"duplicate") +
+               L"  ·  " + std::to_wstring(visible.counts.skipped) + L" skipped";
+      if (layout_counts_.excess)
+        title += L"\n" + std::to_wstring(layout_counts_.excess) +
+                 L" more beyond the 500-link limit.";
+      title +=
+          L"\nOpen Archived Tabs in the new Space. Links use the import "
+          L"date. No open tabs, pins or history are added.";
+    } else {
+      title += visible.Summary(extras_ ? extras_->unsupported_bookmarks
+                                       : std::nullopt);
+      title += layout_counts_.Summary();
+    }
     if (extras_ && extras_->icons)
       title += L"\n" + ImportNumber(extras_->icons, L"site icon");
     if (extras_ && include_history_ && (extras_->visits || extras_->examined)) {
@@ -1850,6 +1919,15 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   StackPanel profile_actions_;
   TextBlock profile_status_ = SettingsText(L"", 13);
   bool updating_profiles_ = false, refreshing_spaces_ = false;
+  using ArchiveReader = decltype(&aven_core_browser_import_archive);
+  using LayoutReader = decltype(&aven_core_browser_import_layout);
+  ArchiveReader archive_reader_ =
+      BrowserImportReader<ArchiveReader>(callbacks_,
+                                         "aven_core_browser_import_archive");
+  LayoutReader layout_reader_ =
+      BrowserImportReader<LayoutReader>(callbacks_,
+                                        "aven_core_browser_import_layout");
+  LayoutCounts layout_counts_;
   SpaceReader space_reader_ =
       BrowserImportReader<SpaceReader>(callbacks_,
                                        "aven_core_browser_import_spaces");

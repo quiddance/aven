@@ -27,6 +27,36 @@ package struct BrowserImportBatch {
     package private(set) var spaces = [AvenSpace]()
     package private(set) var duplicates = 0
     package private(set) var skipped = 0
+    private var fallbackGroupSpaces = [Set<UUID>]()
+    private var archived = [AvenTab]()
+    package private(set) var excess = 0
+
+    package var archiveCount: Int { archived.count }
+    package var splitCounts: (preserved: Int, separate: Int) {
+        var preserved = 0
+        for space in spaces where !excludedSpaces.contains(space.id) {
+            preserved += space.splits.count
+        }
+        let separate = fallbackGroupSpaces.lazy.filter { !$0.isSubset(of: excludedSpaces) }.count
+        return (preserved, separate)
+    }
+
+    package init?(archive: BookmarkImport) {
+        let plan = archive.archivePlan()
+        guard !plan.tabs.isEmpty else { return nil }
+        let profile = AvenProfile(name: "Arc archive")
+        profiles = [profile]
+        spaces = [AvenSpace(name: profile.name, profileID: profile.id)]
+        archived = plan.tabs
+        duplicates = plan.duplicates
+        skipped = plan.skipped
+        excess = plan.excess
+    }
+
+    package func archivedTabs(now: Date = Date()) -> [ArchivedTab] {
+        guard let space = spaces.first else { return [] }
+        return archived.map { ArchivedTab(tab: $0, spaceID: space.id, profileID: space.profileID, closedAt: now) }
+    }
 
     // One selected source at a time. Site icons must never match by URL
     // across different source profiles. A Zen database belongs to context 0.
@@ -175,6 +205,7 @@ package struct BrowserImportBatch {
         format: Format, name: String, data: Data, preferences: Data? = nil, containers: Data? = nil,
         gecko: BookmarkImport? = nil
     ) throws {
+        guard archived.isEmpty else { throw WorkspaceMigrationError.invalidBookmarks }
         guard data.count <= BookmarkImport.maximumFileSize else { throw WorkspaceMigrationError.oversizedFile }
         guard name.utf8.count <= 4096, !name.isEmpty else {
             throw WorkspaceMigrationError.invalidBookmarks
@@ -197,7 +228,8 @@ package struct BrowserImportBatch {
             let session: ZenSessionImport
             do {
                 session = try ZenSessionImport(
-                    data: data, containerSpecificEssentials: ZenSessionImport.separateEssentials(preferences))
+                    data: data, containerSpecificEssentials: ZenSessionImport.separateEssentials(preferences),
+                    preservingSplits: true)
             } catch WorkspaceMigrationError.oversizedFile {
                 throw WorkspaceMigrationError.oversizedFile
             } catch {
@@ -212,7 +244,7 @@ package struct BrowserImportBatch {
                 return (String(context), "\(name) · \(label)")
             }
         case .arc:
-            let sidebar = try ArcSidebarImport(data: data)
+            let sidebar = try ArcSidebarImport(data: data, preservingSplits: true)
             layout = sidebar.layout
             sources = sidebar.profileIDs.map { id in
                 let label = id.hasPrefix("Unassigned ") ? sidebar.profileName(id) ?? "Separate profile" : id
@@ -275,6 +307,15 @@ package struct BrowserImportBatch {
         }
         allowsSpaceSelection = spaces.isEmpty && layout != nil && gecko == nil
         diaLayout = format == .dia && spaces.isEmpty ? layout : nil
+        if let layout {
+            // A partial group can have eligible pages in several Spaces.
+            // Its ID is meaningful only within the file currently being added.
+            var affected = [String: Set<UUID>]()
+            for (source, destination) in zip(layout.spaces, additions.spaces) {
+                for group in source.separateGroups { affected[group, default: []].insert(destination.id) }
+            }
+            fallbackGroupSpaces += affected.values
+        }
         profiles += additions.profiles
         spaces += additions.spaces
         duplicates += summary?.duplicates ?? 0

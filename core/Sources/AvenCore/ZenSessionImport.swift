@@ -32,7 +32,7 @@ package struct ZenSessionImport: Sendable {
         return result
     }
 
-    package init(data: Data, containerSpecificEssentials: Bool = false) throws {
+    package init(data: Data, containerSpecificEssentials: Bool = false, preservingSplits: Bool = false) throws {
         let json = data.starts(with: Array("mozLz40\0".utf8)) ? try MozillaLZ4.decode(data) : data
         guard json.count <= 64 * 1024 * 1024 else { throw WorkspaceMigrationError.oversizedFile }
         guard let root = try JSONSerialization.jsonObject(with: json) as? [String: Any]
@@ -86,6 +86,15 @@ package struct ZenSessionImport: Sendable {
                 if useful && (!oldUseful || tab["_zenIsActiveTab"] as? Bool == true) { orderedTabs[index] = tab }
             }
         }
+        // Count original members before excluding private, invalid or
+        // cross-workspace tabs. A partial group must not become a new split.
+        var expected = [String: Int]()
+        if preservingSplits {
+            for tab in tabs {
+                if let group = Self.id(tab["groupId"]) { expected[group, default: 0] += 1 }
+            }
+        }
+        let parentsWithChildren = Set(folders.compactMap { Self.id($0["parentId"]) })
         var result = [BrowserOrganizationImport.Space](), skipped = 0
         for info in spaces {
             guard let id = Self.id(info["uuid"]), spaceIDs.insert(id).inserted,
@@ -124,6 +133,7 @@ package struct ZenSessionImport: Sendable {
             for index in space.folders.indices {
                 space.folders[index].parentID = parents[space.folders[index].id]
             }
+            var members = [String: [AvenTab]](), groupOrder = [String]()
             for tab in orderedTabs {
                 let essential = tab["zenEssential"] as? Bool == true
                 guard let tabContext = Self.context(tab["userContextId"]) else {
@@ -165,11 +175,31 @@ package struct ZenSessionImport: Sendable {
                 }
                 if tabContext != context { tabProfiles[imported.id] = String(tabContext) }
                 space.tabs.append(imported)
+                if preservingSplits, !essential, let group, folderMap[group]?["splitViewGroup"] as? Bool == true {
+                    if members[group] == nil { groupOrder.append(group) }
+                    members[group, default: []].append(imported)
+                }
             }
             guard result.reduce(0, { $0 + $1.space.tabs.count }) + space.tabs.count <= 20_000 else {
                 throw WorkspaceMigrationError.oversizedFile
             }
-            result.append(.init(space: space, profile: profile, tabProfiles: tabProfiles))
+            var row = BrowserOrganizationImport.Space(space: space, profile: profile, tabProfiles: tabProfiles)
+            // Use the source tab order, including within each group.
+            for group in groupOrder {
+                guard let panes = members[group], let folder = folderMap[group]
+                else { continue }
+                if !parentsWithChildren.contains(group),
+                    (paths[group] ?? []).allSatisfy({ folderMap[$0]?["workspaceId"] as? String == id }),
+                    (paths[group] ?? []).dropLast().allSatisfy({ folderMap[$0]?["splitViewGroup"] as? Bool != true }),
+                    let split = BrowserOrganizationImport.split(
+                        panes, expected: expected[group] ?? 0, layout: folder["layout"], profiles: tabProfiles)
+                {
+                    row.space.splits.append(split)
+                } else {
+                    row.separateGroups.insert(group)
+                }
+            }
+            result.append(row)
         }
         let unassigned = orderedTabs.filter {
             $0["zenEssential"] as? Bool != true && !spaceIDs.contains($0["zenWorkspace"] as? String ?? "")

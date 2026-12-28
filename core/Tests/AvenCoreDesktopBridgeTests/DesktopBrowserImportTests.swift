@@ -25,6 +25,92 @@ final class DesktopBrowserImportTests: XCTestCase {
         try run(DesktopWorkspace(path: url.path), url)
     }
 
+    func testArchiveDraftCannotApplyDuringSetupAndPersistsOnceAlongsideExistingArchive() throws {
+        try withWorkspace { owner, url in
+            let workspace = Unmanaged.passUnretained(owner).toOpaque()
+            let summary: DesktopBrowserSpace = { _, _, _, _, _, _, _, _, _, _ in }
+            let before = try Data(contentsOf: url)
+            func parse(_ text: String) -> UnsafeMutableRawPointer? {
+                Array(text.utf8).withUnsafeBufferPointer {
+                    desktopBrowserImportArchive(1, $0.baseAddress, Int32($0.count))
+                }
+            }
+            XCTAssertNil(parse("[Skipped](file:///tmp/example)"))
+            XCTAssertNil(desktopBrowserImportArchive(9, nil, 1))
+            let cancelled = try XCTUnwrap(parse("[Cancelled](https://cancelled.test/)"))
+            XCTAssertEqual(desktopBrowserImportApply(workspace, cancelled, 0, nil, summary), 1)
+            desktopBrowserImportClose(cancelled)
+            XCTAssertEqual(try Data(contentsOf: url), before)
+            var previous = [ArchivedTab]()
+            for i in 1...2 {
+                let draft = try XCTUnwrap(parse("[Page \(i)](https://page\(i).test/)"))
+                defer { desktopBrowserImportClose(draft) }
+                var splits: Int32 = -1, separate: Int32 = -1, archived: Int32 = -1, excess: Int32 = -1
+                func layout() -> Int32 {
+                    desktopBrowserImportLayout(draft, &splits, &separate, &archived, &excess)
+                }
+                XCTAssertEqual(layout(), 0)
+                XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 2, nil, summary), 0)
+                XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 0, nil, summary), 1)
+                XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 0, nil, summary), 1)
+                XCTAssertEqual(layout(), 1)
+                XCTAssertEqual([splits, separate, archived, excess], [0, 0, 1, 0])
+                XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 1, nil, nil), 1)
+                XCTAssertEqual(layout(), 0)
+                XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 1, nil, nil), 0)
+                let snapshot = try XCTUnwrap(owner.snapshot)
+                let archive = try XCTUnwrap(snapshot.archivedTabs)
+                XCTAssertEqual(Array(archive.dropLast()), previous)
+                previous = archive
+            }
+            let copy = url.deletingLastPathComponent().appendingPathComponent("Reopened.json")
+            try FileManager.default.copyItem(at: url, to: copy)
+            let saved = try XCTUnwrap(DesktopWorkspace(path: copy.path).snapshot)
+            let archives = try XCTUnwrap(saved.archivedTabs)
+            XCTAssertEqual(archives.map(\.tab.title), ["Page 1", "Page 2"])
+            XCTAssertEqual(archives.map(\.spaceID), saved.spaces.suffix(2).map(\.id))
+            XCTAssertEqual(archives.map(\.profileID), saved.profiles.suffix(2).map(\.id))
+            XCTAssertTrue(saved.spaces.suffix(2).allSatisfy { $0.tabs.isEmpty })
+            XCTAssertEqual(saved.profiles.suffix(2).map(\.name), ["Arc archive", "Arc archive (2)"])
+        }
+    }
+
+    func testZenSplitCountsFollowSpaceSelectionAndPersistWithRemappedIDs() throws {
+        try withWorkspace { owner, url in
+            let workspace = Unmanaged.passUnretained(owner).toOpaque()
+            let json = """
+                {"spaces":[{"uuid":"a"},{"uuid":"b"}],
+                 "folders":[{"id":"x","splitViewGroup":true,"workspaceId":"a"},
+                            {"id":"y","splitViewGroup":true,"workspaceId":"b"}],
+                 "tabs":[{"zenWorkspace":"a","groupId":"x","entries":[{"url":"https://first.test"}]},
+                         {"zenWorkspace":"a","groupId":"x","entries":[{"url":"https://second.test"}]},
+                         {"zenWorkspace":"b","groupId":"y","entries":[{"url":"https://other.test"}]}]}
+                """
+            var draft: UnsafeMutableRawPointer?
+            defer { desktopBrowserImportClose(draft) }
+            let added = Array(json.utf8).withUnsafeBufferPointer {
+                desktopBrowserImportAdd(&draft, 2, "Zen", $0.baseAddress, Int32($0.count), nil, 0, nil, 0)
+            }
+            XCTAssertEqual(added, 1)
+            let summary: DesktopBrowserSpace = { _, _, _, _, _, _, _, _, _, _ in }
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 0, nil, summary), 1)
+            var splits: Int32 = -1, separate: Int32 = -1, archived: Int32 = -1, excess: Int32 = -1
+            XCTAssertEqual(desktopBrowserImportLayout(draft, &splits, &separate, &archived, &excess), 1)
+            XCTAssertEqual([splits, separate, archived, excess], [1, 1, 0, 0])
+            XCTAssertEqual(desktopBrowserImportSpaces(draft, 2, 0, nil, { _, _, _ in }, summary), 1)
+            XCTAssertEqual(desktopBrowserImportLayout(draft, &splits, &separate, &archived, &excess), 1)
+            XCTAssertEqual([splits, separate], [1, 0])
+            XCTAssertEqual(desktopBrowserImportApply(workspace, draft, 1, nil, nil), 1)
+            let copy = url.deletingLastPathComponent().appendingPathComponent("Reopened.json")
+            try FileManager.default.copyItem(at: url, to: copy)
+            let saved = try XCTUnwrap(DesktopWorkspace(path: copy.path).snapshot)
+            let space = try XCTUnwrap(saved.spaces.last)
+            XCTAssertEqual(space.splits.first?.tabIDs, space.tabs.map(\.id))
+            XCTAssertEqual(space.splits.first?.anchor, space.tabs.first?.id)
+            XCTAssertEqual(space.tabs.map(\.url.host), ["first.test", "second.test"])
+        }
+    }
+
     func testSpaceSelectionSurvivesBackAndSavesOnlyTheReviewedOccurrenceOnce() throws {
         try withWorkspace { owner, url in
             let workspace = Unmanaged.passUnretained(owner).toOpaque()
