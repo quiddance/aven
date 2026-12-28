@@ -12,7 +12,7 @@ import ci_plan as ci
 
 
 class CheckPlanTests(unittest.TestCase):
-    def run_plan(self, paths, event="pull_request"):
+    def run_plan(self, paths, event="pull_request", *, history=True, carry=()):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "output"
             summary = Path(folder) / "summary"
@@ -24,15 +24,98 @@ class CheckPlanTests(unittest.TestCase):
                 patch.dict(os.environ, env),
                 patch.object(ci.rp, "git", return_value="head"),
                 patch.object(ci, "changes", return_value=paths),
+                patch.object(
+                    ci, "pending_paths", return_value=("green", set(paths).union(carry)) if history else None
+                ) as pending,
                 patch.object(ci, "engine_summary", return_value="engine") as engine,
             ):
                 ci.main(scope_only=True)
+                pending.assert_not_called()
                 engine.assert_not_called()
                 ci.main()
+                self.assertEqual(pending.call_count, int(event == "push"))
             scope, jobs = output.read_text().splitlines()
             self.assertIn(scope, ("docs_only=true", "docs_only=false"))
-            self.assertEqual(engine.called, scope == "docs_only=false")
+            self.assertEqual(engine.called, bool(carry) or not history or scope == "docs_only=false")
             return scope == "docs_only=true", json.loads(jobs.removeprefix("jobs="))
+
+    def test_successor_unions_checks_before_docs_shortcut(self):
+        carry = ["network/vpn/main.go"]
+        for paths in (["docs/FAQ.md"], ["changes/next.md"], ["tools/other.py"]):
+            _, jobs = self.run_plan(paths, "push", carry=carry)
+            self.assertEqual(jobs, ci.classify(paths + carry))
+        self.assertTrue(all(self.run_plan(["changes/next.md"], "push", carry=[".github/workflows/ci.yml"])[1].values()))
+
+    def test_missing_main_history_forces_all_jobs_even_for_docs(self):
+        self.assertTrue(all(self.run_plan(["docs/FAQ.md"], "push", history=False)[1].values()))
+        with patch.object(ci.rp, "git", return_value="head\nbase\ngreen"):
+            for failure in [subprocess.TimeoutExpired("gh", 30), ValueError("malformed")]:
+                with patch.object(ci, "actions", side_effect=failure):
+                    self.assertIsNone(ci.pending_paths("base", "head"))
+            with patch.object(ci, "actions", return_value={"workflow_runs": []}) as query:
+                self.assertIsNone(ci.pending_paths("unrelated", "head"))
+                query.assert_not_called()
+                self.assertIsNone(ci.pending_paths("base", "head"))
+
+    def test_cancelled_main_pushes_keep_reverted_renamed_and_deleted_inputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", folder, *args], text=True).strip()
+
+            def commit():
+                git("add", ".")
+                git(
+                    "-c",
+                    "user.name=CI",
+                    "-c",
+                    "user.email=ci@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-qm",
+                    "fixture",
+                )
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            root = Path(folder)
+            for name in ("core", "network/vpn", "docs"):
+                (root / name).mkdir(parents=True)
+            original = root / "core/file.swift"
+            original.write_text("initial")
+            anchor = commit()
+            original.rename(root / "docs/moved.md")
+            vpn = root / "network/vpn/new.go"
+            vpn.touch()
+            cancelled = commit()
+            vpn.unlink()
+            base = commit()
+            (root / "docs/info.md").touch()
+            head = commit()
+            good = dict(head_sha=anchor, event="push", head_branch="main", conclusion="success")
+            runs = [
+                dict(good, head_sha=base, event="pull_request"),
+                dict(good, head_sha=base, head_branch="other"),
+                dict(good, head_sha=cancelled, conclusion="cancelled"),
+                dict(good, head_sha=head),
+                good,
+            ]
+            check_output = subprocess.check_output
+            with (
+                patch.dict(os.environ, GITHUB_REPOSITORY=ci.rp.REPO),
+                patch.object(ci, "actions", return_value={"workflow_runs": runs}),
+                patch.object(
+                    subprocess, "check_output", side_effect=lambda *a, **kw: check_output(*a, cwd=folder, **kw)
+                ),
+            ):
+                start, paths = ci.pending_paths(base, head)
+                self.assertEqual(start, anchor)
+                self.assertEqual(paths, {"core/file.swift", "docs/moved.md", "network/vpn/new.go", "docs/info.md"})
+                self.assertTrue(ci.classify(paths)["vpn"])
+                self.assertTrue(ci.classify(paths)["core"])
+                runs.append(dict(good, head_sha=base))
+                self.assertEqual(ci.pending_paths(base, head), (base, {"docs/info.md"}))
 
     def test_documentation_skips_engine_builds_tests_and_release_preview(self):
         paths = [

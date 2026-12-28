@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import release_plan as rp
+from ci_timing import actions
 
 
 def touches(paths, roots):
@@ -40,6 +41,7 @@ def classify(paths):
             ".github/workflows/ci.yml",
             "tools/ci_swift.py",
             "tools/ci_plan.py",
+            "tools/ci_timing.py",
             "tools/tests/test_ci_plan.py",
         ),
     )
@@ -137,6 +139,40 @@ def changes(base, head):
     return [os.fsdecode(p) for p in raw.split(b"\0") if p]
 
 
+def pending_paths(base, head):
+    """Replay first-parent changes since the last successful main push, even across reverts."""
+    history = rp.git("rev-list", "--first-parent", "--max-count=101", head).splitlines()[1:]
+    if base not in history or os.environ.get("GITHUB_REPOSITORY", rp.REPO).lower() != rp.REPO:
+        return None
+    try:
+        runs = actions("workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=20")
+        green = {
+            run["head_sha"]
+            for run in runs["workflow_runs"]
+            if run["event"] == "push" and run["head_branch"] == "main" and run["conclusion"] == "success"
+        }
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        print("::warning::Cannot read successful main runs. Selecting every check.")
+        return None
+    anchor = next((sha for sha in history[history.index(base) :] if sha in green), None)
+    if not anchor:
+        return None
+    raw = subprocess.check_output(
+        [
+            "git",
+            "log",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--no-renames",
+            "--name-only",
+            "--format=",
+            "-z",
+            f"{anchor}..{head}",
+        ]
+    )
+    return anchor, {os.fsdecode(p) for p in raw.split(b"\0") if p}
+
+
 def engine_summary(base, head, paths):
     before, after = rp.lock_at(base), rp.lock_at(head)
     native = touches(paths, rp.MAC.native)
@@ -154,12 +190,30 @@ def engine_summary(base, head, paths):
 
 def main(*, scope_only=False):
     head = rp.git("rev-parse", "HEAD")
+    event = os.environ["GITHUB_EVENT_NAME"]
     base = os.environ["BASE"]
-    if not base or base == "0" * 40:
-        base = rp.git("rev-parse", "HEAD^1")
-    paths = changes(base, head)
-    manual = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
-    docs_only = not manual and bool(paths) and all(map(is_documentation, paths))
+    full = event == "workflow_dispatch"
+    note = ""
+    if event == "push" and not scope_only:
+        pending = pending_paths(base, head)
+        if pending is None:
+            full = True
+            note = "No verified main baseline. Running every check.\n"
+            base = rp.git("rev-parse", "HEAD^1")
+            paths = changes(base, head)
+        else:
+            anchor, paths = pending
+            current = changes(base, head)
+            paths.update(current)
+            previous = classify(current)
+            added = ", ".join(k for k, enabled in classify(paths).items() if enabled and not previous[k])
+            note = f"Last successful main push `{anchor}`. Additional checks — {added or 'none'}.\n"
+            base = anchor
+    else:
+        if not base or base == "0" * 40:
+            base = rp.git("rev-parse", "HEAD^1")
+        paths = changes(base, head)
+    docs_only = not full and bool(paths) and all(map(is_documentation, paths))
     output = Path(os.environ["GITHUB_OUTPUT"])
     if scope_only:
         with output.open("a") as out:
@@ -173,10 +227,11 @@ def main(*, scope_only=False):
         summary = "### Documentation only\n\nNo builds or tests selected.\n"
     else:
         jobs = classify(paths)
-        if manual:
+        if full:
             jobs = dict.fromkeys(jobs, True)
         selected = ", ".join(name for name, run in jobs.items() if run) or "metadata only"
         summary = f"### Build checks\n\nSelected checks — {selected}\n\n" + engine_summary(base, head, paths)
+    summary += "\n" + note
     print(summary)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as out:
         out.write(summary)
