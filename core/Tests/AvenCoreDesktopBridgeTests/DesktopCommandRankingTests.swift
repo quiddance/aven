@@ -191,6 +191,48 @@ final class DesktopCommandRankingTests: XCTestCase {
         }
     }
 
+    func testEmptySpaceUsesItsEngineAndRejectsRetiredHistoryAndDraft() throws {
+        try withWorkspace { handle, _, file in
+            let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+            try owner.mutate { workspace in
+                workspace.spaces[0].selectedTabID = nil
+                workspace.spaces[0].tabs = []
+            }
+            let before = try Data(contentsOf: file)
+            let profile = try JSONDecoder().decode(Workspace.self, from: before).spaces[0].profileID.uuidString
+            let bar = try XCTUnwrap(openCommandBar(handle, 0))
+            defer { closeCommandBar(bar) }
+            let phrase = "quiet garden"
+            let destination = "https://preferred.test/search?q=quiet+garden"
+            var historyProfile: UnsafeMutablePointer<CChar>?
+            var query: UnsafeMutablePointer<CChar>?
+            setCommandBarQuery(bar, phrase)
+            let token = try XCTUnwrap(beginCommandBarHistory(bar, &historyProfile, &query))
+            defer {
+                disposeString(token)
+                disposeString(historyProfile)
+                disposeString(query)
+            }
+            setCommandBarQuery(bar, "")
+            XCTAssertNil(submit(bar, kind: 0))
+            setCommandBarQuery(bar, phrase)
+            XCTAssertEqual(finishCommandBarHistory(bar, token, historyProfile, nil, nil, nil, -1), 0)
+            phrase.withCString { text in
+                destination.withCString { url in
+                    XCTAssertEqual(setDesktopNativeSearch(bar, profile, text, [text], [url], 1, 1, 0, 1), 1)
+                }
+            }
+            XCTAssertEqual(rows(bar).kinds, [1])
+            XCTAssertEqual(submit(bar, kind: 2), destination)
+            let address = "https://example.test/path?exact=1"
+            setCommandBarQuery(bar, address)
+            XCTAssertEqual(setDesktopNativeSearch(bar, profile, address, nil, nil, 0, 1, 0, 1), 1)
+            XCTAssertEqual(rows(bar).kinds, [1])
+            XCTAssertEqual(submit(bar, kind: 2), address)
+            XCTAssertEqual(try Data(contentsOf: file), before)
+        }
+    }
+
     func testDraftAndSaveRejectFragmentOnlyWithoutChangingDefault() throws {
         try withWorkspace { handle, _, file in
             let before = try Data(contentsOf: file)

@@ -198,6 +198,7 @@ struct SidebarSpacesTest {
     bool middle_click_only = false;
     bool application_icons_only = false;
     bool resize_pointer_only = false;
+    bool empty_search_only = false;
     std::vector<uint8_t> png, tiff, png64, png192, png_wide, png_tall;
   };
 
@@ -10694,6 +10695,340 @@ struct SidebarSpacesTest {
     owner.value.Activate();
   }
 
+  static void EmptySearchControls(OwnedWindow& owner,
+                                  const Grid& application_host) {
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    using Properties = Automation::AutomationProperties;
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    RECT client{};
+    Check(GetClientRect(hwnd, &client), "Empty search has no client bounds");
+    const double scale = GetDpiForWindow(hwnd) / 96.0;
+    const double width = client.right / scale, height = client.bottom / scale;
+    struct Session {
+      AvenView* view = nullptr;
+      unsigned queries = 0, pauses = 0, resets = 0, submissions = 0, ends = 0;
+      bool preview = false;
+      bool suggestion = false;
+      bool provider = false;
+      bool erase_during_query = false;
+    } session;
+    UiCallbacks ui{};
+    ui.context = &session;
+    ui.layout = [](void*, int, int, int, int, bool) {};
+    ui.action = [](void* context, Action action, size_t) {
+      auto& state = *static_cast<Session*>(context);
+      if (action == Action::kNewTab)
+        state.view->OpenCommandBar(true, L"");
+      if (action == Action::kEndCommandSession) {
+        ++state.ends;
+        state.provider = false;
+      }
+    };
+    ui.command_results = [](void* context, const wchar_t* query, int move,
+                            bool clear, void* sink, CommandResults show) {
+      auto& state = *static_cast<Session*>(context);
+      Check(!query, "Empty page fell through to legacy ranking");
+      if (move == kPauseEmptySearch) {
+        ++state.pauses;
+      } else {
+        state.preview = false;
+        ++state.resets;
+      }
+      if (clear)
+        state.provider = false;
+      show(sink, nullptr, 0, state.provider ? L"Synthetic" : L"");
+    };
+    ui.command_submit = [](void*, size_t, bool, bool) {
+      return CommandResult::kNone;
+    };
+    AvenView view(ui, hwnd, false, true, false);
+    session.view = &view;
+    auto& bar = view.command_bar_;
+    CommandPresentationCallbacks presentation{};
+    presentation.context = &session;
+    presentation.query = [](void* context, const wchar_t* query, int move, bool,
+                            void* sink, CommandPresentationResults show) {
+      auto& state = *static_cast<Session*>(context);
+      const uint64_t ticket = ++state.queries;
+      if (std::wstring_view(query) == L"docs") {
+        if (move)
+          state.preview = move > 0;
+        const auto text =
+            state.suggestion ? L"docs guide" : L"https://example.invalid/docs";
+        const CommandPresentationRow rows[] = {
+            {"row",
+             CommandPresentationKind::kNavigation,
+             query,
+             L"",
+             L"Search",
+             !state.preview,
+             true,
+             {"row", 0, ticket}},
+            {"match",
+             state.suggestion ? CommandPresentationKind::kSuggestion
+                              : CommandPresentationKind::kOpenTab,
+             text,
+             L"",
+             L"Open",
+             state.preview,
+             true,
+             {"match", 0, ticket}}};
+        show(sink, {ticket, rows, 2, nullptr, false,
+                    state.preview ? text : nullptr, state.preview});
+        return;
+      }
+      state.preview = false;
+      if (std::exchange(state.erase_during_query, false)) {
+        state.view->command_bar_.input_.Text(L"");
+        state.view->RefreshCommandResults();
+      }
+      const CommandPresentationRow row{
+          "row",     CommandPresentationKind::kNavigation,
+          query,     L"",
+          L"Search", true,
+          true,      {"row", 0, ticket, nullptr, nullptr, 0, nullptr, 0}};
+      show(sink, {ticket, &row, 1, nullptr, true});
+    };
+    presentation.hover = [](void*, uint64_t, size_t) { return false; };
+    presentation.submit = [](void* context, uint64_t ticket, size_t, bool,
+                             bool provider, bool) {
+      auto& state = *static_cast<Session*>(context);
+      Check(ticket == state.queries, "Empty search submitted a stale result");
+      if (state.view->command_bar_.Query() == L"docs")
+        Check(state.preview,
+              "Return submitted the draft instead of the preview");
+      ++state.submissions;
+      state.provider = provider;
+      return provider ? CommandResult::kProvider : CommandResult::kDismiss;
+    };
+    Check(view.BindCommandPresentation(presentation),
+          "Could not bind empty search projection");
+    owner.value.Content(view.Root());
+    view.Resize(width, height, 0);
+    const auto select_space = [&](const char* id) {
+      const SidebarRowDisplay row{
+          SidebarRowKind::kSpace, id, L"Space", L"", true, false, false};
+      view.UpdateSpacePicker(&row, 1, nullptr, [](void*, const char*) {});
+    };
+    select_space("one");
+    view.Update(nullptr, 0, L"", false, false, false, true);
+    Check(view.empty_.Visibility() == Visibility::Collapsed,
+          "Search visible over the page");
+    view.Update(nullptr, 0, L"", false, false, false, false);
+    PumpUntil([&] { return view.empty_search_.IsLoaded(); });
+    const auto activate = [&] {
+      ButtonAutomationPeer(view.empty_search_)
+          .GetPattern(PatternInterface::Invoke)
+          .as<IInvokeProvider>()
+          .Invoke();
+      PumpUntil([&] {
+        return bar.empty_search() && Input::FocusManager::GetFocusedElement(
+                                         view.Root().XamlRoot()) == bar.input_;
+      });
+    };
+    for (const bool right : {false, true}) {
+      view.ConfigureRegularWindow(right, true);
+      SpaceStyleDisplay palette{};
+      palette.appearance =
+          right ? SpaceAppearance::kDark : SpaceAppearance::kLight;
+      palette.effective_opacity = 1;
+      view.background_.SetSpaceStyle(palette);
+      view.ApplyTheme();
+      if (!view.background_.style().high_contrast()) {
+        PumpUntil(
+            [&] {
+              return view.Root().ActualTheme() ==
+                     (right ? ElementTheme::Dark : ElementTheme::Light);
+            },
+            "Empty search did not adopt the requested Space theme");
+        // The component mounts the view without AvenWindow's theme observer.
+        view.ApplyTheme();
+      }
+      view.Root().UpdateLayout();
+      const auto button = view.empty_search_;
+      const auto rgb = [](Windows::UI::Color color) {
+        return essential::RGB{color.R / 255.0, color.G / 255.0,
+                              color.B / 255.0};
+      };
+      const auto fill = rgb(button.Background().as<SolidColorBrush>().Color());
+      const auto contrast = [&](const SolidColorBrush& brush) {
+        const auto ink = brush.Color();
+        return essential::Contrast(
+            fill, essential::Mix(fill, rgb(ink), ink.A / 255.0));
+      };
+      const auto label =
+          contrast(view.empty_label_.Foreground().as<SolidColorBrush>());
+      const auto glass =
+          view.empty_contents_.Children().GetAt(0).as<FontIcon>();
+      const auto icon = contrast(glass.Foreground().as<SolidColorBrush>());
+      std::printf(
+          "empty_search_theme=%s label_contrast=%.2f icon_contrast=%.2f\n",
+          view.background_.style().high_contrast() ? "system"
+          : right                                  ? "dark"
+                                                   : "light",
+          label, icon);
+      if (!view.background_.style().high_contrast())
+        Check((essential::Luminance(fill) < 0.5) == right && label >= 4.5 &&
+                  icon >= 3,
+              "Empty search contrast or appearance changed");
+      Check(view.empty_.Visibility() == Visibility::Visible &&
+                Properties::GetName(button) == L"Search or enter a URL" &&
+                button.IsTabStop() && button.IsEnabled() &&
+                button.Focus(FocusState::Keyboard),
+            "Closing the last tab lost the accessible search field");
+      const auto resting =
+          button.TransformToVisual(view.Root()).TransformPoint({0, 0});
+      const auto queries = session.queries, submissions = session.submissions;
+      activate();
+      view.Root().UpdateLayout();
+      const auto active =
+          bar.panel_.TransformToVisual(view.Root()).TransformPoint({0, 0});
+      Check(!bar.covers_page() && !bar.native_scrim_.visible() &&
+                bar.scrim_.Opacity() == 0 && bar.root_.Opacity() == 1 &&
+                !bar.transition_ &&
+                view.empty_.Visibility() == Visibility::Collapsed &&
+                bar.results_.Visibility() == Visibility::Collapsed &&
+                bar.frequent_.Children().Size() == 0 &&
+                (!bar.empty_field_.anchored() ||
+                 (std::abs(active.X - resting.X) <= 2 &&
+                  std::abs(active.Y - resting.Y) <= 2)),
+            "Empty search moved, dimmed, or retained the resting button");
+      bar.input_.Text(L" \u3000");
+      bar.Resolve(1);
+      Check(!bar.Submit() && session.queries == queries &&
+                session.submissions == submissions,
+            "Blank input queried history or submitted");
+      bar.input_.Text(L"synthetic");
+      bar.Resolve();
+      Check(bar.controls_.size() == 1 && bar.ranked_.Children().Size() == 2 &&
+                bar.results_.Visibility() == Visibility::Visible,
+            "Direct input and the history warning did not coexist");
+      view.Resize(540, 520, 0);
+      Check(!bar.empty_field_.anchored() &&
+                bar.panel_.Width() == appearance::CommandBarWidth(540),
+            "Narrow search lost normal window placement");
+      view.Resize(width, height, 0);
+      bar.input_.Text(L"docs");
+      bar.Resolve(1);
+      Check(session.preview && bar.preview_draft_,
+            "Second result did not preview");
+      bar.composing_ = true;
+      Check(!bar.Submit(), "Composition committed a draft");
+      const auto composing_queries = session.queries;
+      const auto composing_pauses = session.pauses;
+      const auto composing_resets = session.resets;
+      bar.input_.Text(L" ");
+      PumpUntil(
+          [&] {
+            return bar.controls_.empty() &&
+                   bar.results_.Visibility() == Visibility::Collapsed;
+          },
+          "Blank composition retained the previous search");
+      Check(session.queries == composing_queries &&
+                session.pauses == composing_pauses + 1 &&
+                session.resets == composing_resets && !bar.Submit(),
+            "Blank preedit ranked, submitted or cleared the draft");
+      bar.FinishComposition();
+      Check(session.queries == composing_queries &&
+                session.resets == composing_resets + 1 && !session.preview &&
+                !bar.preview_draft_ && !bar.presentation_ticket_ &&
+                !bar.Submit(),
+            "Committing blank text left the selected result active");
+      bar.input_.Text(L"synthetic");
+      bar.Resolve();
+      Check(bar.Submit({}, true) && bar.input_.Text().empty() &&
+                bar.provider_.Text() == L"Synthetic" && !bar.Submit(),
+            "Provider selection queried or accepted blank text");
+      bar.Resolve(0, true);
+      Check(bar.provider_.Text().empty(), "Provider could not be removed");
+      session.erase_during_query = true;
+      bar.input_.Text(L"discard");
+      bar.Resolve();
+      Check(bar.controls_.empty() && !bar.presentation_ticket_ &&
+                bar.input_.Text().empty() && session.resets &&
+                bar.results_.Visibility() == Visibility::Collapsed,
+            "A stale result survived the cleared query");
+      bar.input_.Text(L"cancel");
+      bar.Resolve();
+      bar.Dismiss();
+      Check(!bar.presented() && bar.input_.Text().empty() &&
+                view.empty_.Visibility() == Visibility::Visible &&
+                view.browsing_.IsHitTestVisible(),
+            "Cancellation left a draft or blocked the restored page");
+    }
+    activate();
+    bar.input_.Text(L"first space");
+    bar.Resolve();
+    select_space("two");
+    Check(!bar.presented() && bar.input_.Text().empty(),
+          "Changing Spaces retained the draft");
+    activate();
+    bar.input_.Text(L"retire during quit");
+    bar.Resolve();
+    const PreparedCloseKey key{1, 1};
+    Check(view.SetApplicationQuit(key, true), "Could not suspend empty search");
+    select_space("one");
+    select_space("two");
+    Check(view.SetApplicationQuit(key, false) && !bar.presented() &&
+              bar.input_.Text().empty(),
+          "Canceled quit restored a draft after switching Spaces");
+    view.library_.LockedSpaceRoot().Visibility(Visibility::Visible);
+    view.LayoutPage();
+    Check(view.empty_.Visibility() == Visibility::Collapsed,
+          "Search appeared over a locked Space");
+    view.library_.LockedSpaceRoot().Visibility(Visibility::Collapsed);
+    view.LayoutPage();
+    activate();
+    bar.input_.Text(L"https://example.invalid/");
+    bar.Resolve();
+    Check(bar.Submit() && !bar.presented() && session.ends == 5 &&
+              session.submissions == 3,
+          "Accepted result failed to end exactly one session");
+    activate();
+    bar.input_.Text(L"another synthetic phrase");
+    bar.Resolve();
+    view.Root().UpdateLayout();
+    ButtonAutomationPeer(bar.controls_.at("row")->button)
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    Check(!bar.presented() && session.ends == 6 && session.submissions == 4,
+          "Invoking the displayed result did not close the session");
+    for (const bool suggestion : {false, true}) {
+      activate();
+      session.suggestion = suggestion;
+      bar.input_.Text(L"docs");
+      bar.Resolve(1);
+      const auto preview = bar.input_.Text();
+      Check(session.preview && bar.Query() == L"docs" && preview != bar.Query(),
+            "Missing second result preview");
+      const auto pauses = session.pauses, resets = session.resets;
+      const auto submissions = session.submissions;
+      bar.composing_ = true;
+      bar.input_.Text(L"");
+      PumpUntil([&] { return session.pauses != pauses; },
+                "Blank preedit did not pause lookups");
+      Check(session.resets == resets && bar.controls_.empty() && !bar.Submit(),
+            "Preedit retired the selection or retained an actionable row");
+      bar.input_.Text(preview);
+      bar.FinishComposition();
+      Check(bar.Query() == L"docs" && bar.input_.Text() == preview &&
+                bar.controls_.at("match")->selected && bar.Submit() &&
+                !bar.presented() && session.submissions == submissions + 1,
+            "Canceling composition lost the preview or submitted a search");
+    }
+    const auto before = session.queries;
+    view.OpenCommandBar(true, L"");
+    Check(!bar.empty_search() && session.queries > before &&
+              bar.results_.Visibility() == Visibility::Visible,
+          "Ordinary New Tab lost its empty-query behavior");
+    bar.Dismiss(false);
+    owner.value.Content(application_host);
+    PumpUntil([&] { return !view.Root().IsLoaded(); });
+  }
+
   static void AboutReleaseControls(OwnedWindow& owner,
                                    const Grid& application_host) {
     HWND hwnd = nullptr;
@@ -14677,6 +15012,13 @@ struct SidebarSpacesTest {
           std::puts("Site editor passed");
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->empty_search_only) {
+          EmptySearchControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("Empty search passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->getting_started_only) {
           GettingStartedControls(owner);
           owner.Close();
@@ -14739,6 +15081,7 @@ struct SidebarSpacesTest {
           LinksSettingsControls(owner, application_host);
           GlanceQuickViewControls(owner);
           SiteTransparencyControls(owner, application_host);
+          EmptySearchControls(owner, application_host);
           SharedChromeSurface(owner, application_host);
         }
         std::puts("sidebar_component=continuity_before");
@@ -17517,6 +17860,7 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--application-icons" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
                      std::wstring_view(argv[3]) != L"--site-editor" &&
+                     std::wstring_view(argv[3]) != L"--empty-search" &&
                      std::wstring_view(argv[3]) != L"--getting-started" &&
                      std::wstring_view(argv[3]) != L"--spaces-drag"))) {
     std::puts(
@@ -17563,6 +17907,8 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--resize-pointer";
   fixtures.site_editor_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--site-editor";
+  fixtures.empty_search_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--empty-search";
   fixtures.getting_started_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--getting-started";
   fixtures.spaces_drag_only =

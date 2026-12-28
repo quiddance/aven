@@ -26969,6 +26969,19 @@ class WindowsWindow final : public Desktop,
                       bool clear_provider,
                       void* sink,
                       CommandResults results) {
+    if (!query && command_open_ && ranked_command_open_ && new_tab_) {
+      // No row projection or warmup for an erased empty-page draft. Invalidate
+      // the previous ticket even if the next edit repeats the same text.
+      const bool pause = move == kPauseEmptySearch;
+      if (!pause)
+        last_command_query_.reset();
+      command_presentation_.Clear();
+      RetireCommandIcons();
+      ResetEmptySearch(pause, clear_provider);
+      const auto provider = base::UTF16ToWide(CommandProvider());
+      results(sink, nullptr, 0, provider.c_str());
+      return;
+    }
     if (!PrepareCommandRows(query, move, clear_provider)) {
       results(sink, nullptr, 0, L"");
       return;

@@ -8430,6 +8430,8 @@ class Desktop::CommandSession {
                false,
                CommandRowType::kNavigation}};
 #if BUILDFLAG(IS_WIN)
+    if (resume_history_)
+      RequestHistory();
     if (!LocalCommands()) {
       if (!PrepareNative())
         return {};
@@ -8519,6 +8521,26 @@ class Desktop::CommandSession {
   }
 
 #if BUILDFLAG(IS_WIN)
+  // Unlike an ordinary edit to empty text, erasing the last character on
+  // the empty page retires pending work without requesting browsing history.
+  void ResetEmptySearch(bool pause, bool clear_provider) {
+    // On cancellation resume only interrupted requests. Starting fresh lookups
+    // would discard completed history or suggestions under the selection.
+    resume_history_ =
+        pause && (debounce_.IsRunning() || tasks_.HasTrackedTasks());
+    debounce_.Stop();
+    tasks_.TryCancelAll();
+    if (!pause || suggestion_loader_)
+      suggestions_attempted_ = false;
+    CancelSuggestions();
+    if (pause)
+      return;
+    query_.clear();
+    workspace_->set_query_(command_.get(), "");
+    if (clear_provider)
+      workspace_->clear_provider_(command_.get());
+  }
+
   void ConfigureCatalog(int32_t capabilities) {
     if (!adding_split_ && workspace_->command_catalog_ &&
         workspace_->command_local_)
@@ -8727,6 +8749,7 @@ class Desktop::CommandSession {
   void RequestHistory() {
     tasks_.TryCancelAll();
 #if BUILDFLAG(IS_WIN)
+    resume_history_ = false;
     if (LocalCommands()) {
       debounce_.Stop();
       return;
@@ -8862,6 +8885,7 @@ class Desktop::CommandSession {
   std::optional<uint64_t> native_epoch_;
   base::CallbackListSubscription native_subscription_;
   bool native_subscribed_ = false;
+  bool resume_history_ = false;
   bool suggestions_attempted_ = false;
   base::OneShotTimer suggestion_debounce_;
   std::unique_ptr<network::SimpleURLLoader> suggestion_loader_;
@@ -13116,6 +13140,11 @@ std::pair<int32_t, std::string> Desktop::SubmitCatalogCommand(
   if (!command_ || regular_restore_busy_ || closing_)
     return {AVEN_COMMAND_NONE, {}};
   return command_->Submit(row, false);
+}
+
+void Desktop::ResetEmptySearch(bool pause, bool clear_provider) {
+  if (command_)
+    command_->ResetEmptySearch(pause, clear_provider);
 }
 
 bool Desktop::SupportsCommandDecorations() const {

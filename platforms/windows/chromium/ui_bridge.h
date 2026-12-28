@@ -240,6 +240,10 @@ using CommandResults = void (*)(void*,
                                 size_t,
                                 const wchar_t* provider);
 
+// For a null command query, pause during IME preedit instead of committing
+// an empty draft. The move argument otherwise has no meaning without rows.
+inline constexpr int kPauseEmptySearch = 1;
+
 struct UiCallbacks {
   AVEN_UI_BORROWED void* context;
   void (*action)(void*, Action, size_t);
@@ -252,6 +256,8 @@ struct UiCallbacks {
                            WorkspaceCommand,
                            const char*,
                            const wchar_t*) = nullptr;
+  // Pinned regular windows only. A null query pauses or clears empty-page
+  // search and returns just the provider name. L"" is an ordinary lookup.
   void (*command_results)(void*,
                           const wchar_t*,
                           int move,

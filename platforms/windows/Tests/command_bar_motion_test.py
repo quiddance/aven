@@ -255,7 +255,13 @@ struct Bar {
   } transition_;
   CompositionTarget::Rendering_revoker popup_opened_, popup_loaded_, transition_rendering_;
   std::optional<int> popup_focus_generation_;
-  struct { void IsReadOnly(bool) {} hstring Text() const { return "draft"; } } input_;
+  bool empty_search_ = false;
+  void ResetEmptyRows() {}
+  struct {
+    void IsReadOnly(bool) {}
+    hstring Text() const { return "draft"; }
+    void Text(const wchar_t*) {}
+  } input_;
   struct {
     Bar* context;
     void action(Bar* b, Action, int) {
