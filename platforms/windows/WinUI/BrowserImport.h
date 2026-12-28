@@ -67,10 +67,13 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
               L"new Spaces. Close the source browser first. Your original data "
               L"stays in place. Extensions and their settings are excluded."
             : L"Import bookmarks, supported Spaces and available site icons. "
-              L"Close the source browser first. Sign-ins, cookies, passwords "
-              L"and extensions including their settings are excluded. "
-              L"Source files and existing work stay intact.",
+              L"Close the source browser first. Source files and existing work "
+              L"stay intact.",
         13, false, true));
+    body.Children().Append(SettingsText(
+        L"Windows import skips saved passwords and cookies. Existing passwords "
+        L"stay unchanged. You may need to sign in again on websites.",
+        13));
     source_.Items().Append(box_value(L"Bookmark file"));
     if (setup_) {
       if (callbacks_.candidate) {
@@ -124,6 +127,12 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     Automation::AutomationProperties::SetHelpText(history_, kHistoryLimit);
     inputs_.Children().Append(history_);
     inputs_.Children().Append(history_hint_);
+    review_links_.Content(
+        SettingsText(L"Review extension links for new profiles"));
+    Name(review_links_, L"Review extension links for new profiles");
+    Automation::AutomationProperties::SetHelpText(review_links_, kListingHint);
+    inputs_.Children().Append(review_links_);
+    inputs_.Children().Append(listing_hint_);
     inputs_.Children().Append(spaces_);
     result_heading_.Visibility(Visibility::Collapsed);
     result_heading_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
@@ -163,6 +172,12 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         message_, Automation::Peers::AutomationLiveSetting::Polite);
     body.Children().Append(message_);
     body.Children().Append(disclosure_);
+    links_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    links_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    links_.Content(link_rows_);
+    link_rows_.Spacing(8);
+    links_.Visibility(Visibility::Collapsed);
+    body.Children().Append(links_);
     if (dia_ && dia_reader_)
       MountDiaProfiles(body);
     if (dia_)
@@ -196,6 +211,10 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     spaces_.SelectionChanged(update);
     existing_.Checked(update);
     existing_.Unchecked(update);
+    review_links_.Unchecked([weak](auto&&, auto&&) {
+      if (auto self = weak.lock())
+        self->saved_links_.clear();
+    });
     source_.Loaded([weak](auto&&, auto&&) {
       if (auto self = weak.lock())
         self->FocusSource();
@@ -211,6 +230,11 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
             (self->dia_ && self->Choice() == Source::kDia)) {
           self->saved_export_ = self->draft_;
           self->saved_extras_ = self->extras_;
+        }
+        self->saved_links_.clear();
+        for (size_t i = 0; i < self->link_checks_.size(); ++i) {
+          if (self->link_checks_[i].IsChecked().Value())
+            self->saved_links_.push_back(self->extras_->listings.rows[i]);
         }
         self->Retry(L"");
       }
@@ -468,6 +492,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     dia_remove_.IsEnabled(enabled);
     existing_.IsEnabled(enabled);
     history_.IsEnabled(enabled);
+    review_links_.IsEnabled(enabled);
     for (const auto& child : profile_actions_.Children())
       if (auto button = child.try_as<Button>())
         button.IsEnabled(enabled);
@@ -478,12 +503,14 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   void ClearSources() {
     saved_export_.reset();
     saved_extras_.reset();
+    saved_links_.clear();
     discovery_warning_.clear();
     dia_folder_.Visibility(Visibility::Collapsed);
     bookmark_ = {};
     rows_.clear();
     profile_actions_.Visibility(Visibility::Collapsed);
     checks_.clear();
+    review_links_.IsChecked(false);
     tiles_.Children().Clear();
     history_.IsChecked(false);
     existing_.IsChecked(false);
@@ -596,9 +623,11 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       check.IsChecked(rows_.size() == 1);
       Name(check, hstring(title));
       const auto update = [weak = weak_from_this()](auto&&, auto&&) {
-        if (auto self = weak.lock();
-            self && self->Editing() && !self->updating_profiles_)
-          self->UpdateAction();
+        if (auto self = weak.lock(); self && self->Editing()) {
+          self->review_links_.IsChecked(false);
+          if (!self->updating_profiles_)
+            self->UpdateAction();
+        }
       };
       check.Checked(update);
       check.Unchecked(update);
@@ -861,6 +890,20 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                            : kHistoryLimit);
     history_hint_.Visibility(history || no_database ? Visibility::Visible
                                                     : Visibility::Collapsed);
+    const bool listings = !setup_ && !Existing() && listing_reader_ &&
+                          std::any_of(selected.begin(), selected.end(),
+                                      SupportsExtensionListings);
+    if (!listings && review_links_.IsChecked() &&
+        review_links_.IsChecked().Value())
+      review_links_.IsChecked(false);
+    review_links_.Visibility(listings ? Visibility::Visible
+                                      : Visibility::Collapsed);
+    listing_hint_.Text(
+        listings ? kListingHint
+        : setup_ && listing_reader_
+            ? L"To review extension links for new profiles, use Settings → "
+              L"Advanced after setup."
+            : L"Extensions and their settings are skipped for this selection.");
     action_.IsEnabled(Ready(selected));
   }
 
@@ -875,7 +918,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   }
 
   void Advance() {
-    if (owner_.expired() || applying_)
+    if (owner_.expired() || applying_ || editing_links_)
       return;
     if (step_ == Step::kDone) {
       Dismiss();
@@ -920,7 +963,9 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       }
       Read(weak_from_this(), action_.DispatcherQueue(), operation_,
            std::move(file), std::move(rows), readers, cancelled_,
-           history_.IsChecked() && history_.IsChecked().Value());
+           history_.IsChecked() && history_.IsChecked().Value(),
+           review_links_.Visibility() == Visibility::Visible &&
+               review_links_.IsChecked() && review_links_.IsChecked().Value());
     }
   }
 
@@ -931,9 +976,11 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
                               std::vector<BrowserProfileSource> rows,
                               BookmarkImportCallbacks callbacks,
                               std::shared_ptr<std::atomic_bool> cancelled,
-                              bool history) {
+                              bool history,
+                              bool review_links) {
     BookmarkRead result;
     auto extras = std::make_shared<BrowserExtras>();
+    extras->review_listings = review_links;
     try {
       co_await resume_background();
       if (cancelled->load())
@@ -987,6 +1034,11 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     history_job_.reset();
     history_index_ = 0;
     saved_visits_ = 0;
+    links_.Visibility(Visibility::Collapsed);
+    links_.IsExpanded(false);
+    link_rows_.Children().Clear();
+    link_checks_.clear();
+    selected_links_ = 0;
     extras_.reset();
     draft_.reset();
     result_heading_.Visibility(Visibility::Collapsed);
@@ -1580,6 +1632,7 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       applying_ = true;
       disclosure_.IsEnabled(false);
       pins_.IsEnabled(false);
+      links_.IsEnabled(false);
       EnableDiaProfiles(false);
       action_.IsEnabled(false);
       back_.IsEnabled(false);
@@ -1736,6 +1789,123 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     warnings_.Visibility(Visibility::Visible);
   }
 
+  void SetListingHeader() {
+    const auto title =
+        L"Extension links — " + std::to_wstring(selected_links_) + L" selected";
+    links_.Header(box_value(hstring(title)));
+    Name(links_, hstring(title));
+    const bool all = eligible_links_ > 0 && selected_links_ == eligible_links_;
+    const auto label = all ? L"Clear selection" : L"Select all";
+    all_links_.Content(box_value(label));
+    Name(all_links_, all ? L"Clear extension link selection"
+                         : L"Select all available extension links");
+  }
+
+  void UpdateListings(uint64_t token, bool toggle_all) {
+    if (operation_ != token || !Reviewing("") || busy() || editing_links_ ||
+        !extras_ || !listing_reader_ ||
+        link_checks_.size() != extras_->listings.rows.size())
+      return;
+    editing_links_ = true;
+    const auto data = extras_;
+    std::vector<int32_t> selected;
+    for (size_t i = 0; i < link_checks_.size(); ++i) {
+      const auto& row = data->listings.rows[i];
+      if (!row.eligible)
+        continue;
+      if (toggle_all)
+        link_checks_[i].IsChecked(selected_links_ != eligible_links_);
+      if (link_checks_[i].IsChecked().Value())
+        selected.push_back(row.index);
+    }
+    ProfileCounts counts;
+    const bool ok = listing_reader_.choose(
+        draft_.get(), selected.data(), static_cast<int32_t>(selected.size()),
+        &counts, ProfileCounts::Copy);
+    editing_links_ = false;
+    if (!ok) {
+      Retry(
+          L"Could not add these links. Review fewer items or skip extension "
+          L"links.");
+      return;
+    }
+    counts.counts.skipped += data->skipped_bookmarks;
+    selected_links_ = static_cast<int32_t>(selected.size());
+    profile_counts_ = std::move(counts);
+    SetListingHeader();
+    ShowProfileCounts(false);
+  }
+
+  void ShowListings(bool commit) {
+    links_.IsEnabled(true);
+    if (commit) {
+      link_rows_.Children().Clear();
+      for (size_t i = 0; i < link_checks_.size(); ++i) {
+        const auto& item = extras_->listings.rows[i];
+        const auto text =
+            item.source + L" — " + std::wstring(to_hstring(item.name)) +
+            (!item.eligible                        ? L" · Unavailable"
+             : link_checks_[i].IsChecked().Value() ? L" · Store tab added"
+                                                   : L" · Skipped by choice");
+        link_rows_.Children().Append(SettingsText(text.c_str(), 13));
+      }
+      const auto title =
+          L"Extension links — " + std::to_wstring(selected_links_) + L" added";
+      links_.Header(box_value(hstring(title)));
+      Name(links_, hstring(title));
+      return;
+    }
+    eligible_links_ = 0;
+    link_rows_.Children().Append(
+        SettingsText(L"Choose Web Store pages to add as unloaded tabs. Check "
+                     L"the publisher and permissions in the store before "
+                     L"installing. No extensions or settings are copied.",
+                     13));
+    all_links_ = Button();
+    auto weak = weak_from_this();
+    const auto token = operation_;
+    all_links_.Click([weak, token](auto&&, auto&&) {
+      if (auto self = weak.lock())
+        self->UpdateListings(token, true);
+    });
+    link_rows_.Children().Append(all_links_);
+    for (const auto& row : extras_->listings.rows) {
+      CheckBox check;
+      check.HorizontalAlignment(HorizontalAlignment::Stretch);
+      check.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+      auto label = row.source + L" — " + std::wstring(to_hstring(row.name)) +
+                   (row.enabled < 0 ? L" · Source state unknown"
+                    : row.enabled   ? L" · Enabled at source"
+                                    : L" · Disabled at source");
+      if (!row.eligible)
+        label += L" · No supported Web Store listing";
+      label += L"\n" + std::wstring(to_hstring(row.id));
+      check.Content(SettingsText(label.c_str(), 13));
+      Name(check, hstring(label));
+      check.IsEnabled(row.eligible);
+      check.IsChecked(row.eligible &&
+                      std::find(saved_links_.begin(), saved_links_.end(),
+                                row) != saved_links_.end());
+      if (row.eligible)
+        ++eligible_links_;
+      const auto update = [weak, token](auto&&, auto&&) {
+        if (auto self = weak.lock())
+          self->UpdateListings(token, false);
+      };
+      check.Checked(update);
+      check.Unchecked(update);
+      link_checks_.push_back(check);
+      link_rows_.Children().Append(check);
+    }
+    all_links_.IsEnabled(eligible_links_ > 0);
+    SetListingHeader();
+    links_.Visibility(Visibility::Visible);
+    if (!saved_links_.empty()) {
+      saved_links_.clear();
+      UpdateListings(token, false);
+    }
+  }
+
   bool ShowProfileCounts(bool commit,
                          int32_t position = 0,
                          bool include = false) {
@@ -1815,8 +1985,23 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     }
     if (extras_)
       title += extras_->bookmark_summary;
+    if (extras_ && extras_->review_listings) {
+      if (extras_->listings.rows.empty())
+        title += L"\nNo extension listings available.";
+      else if (!selected_links_)
+        title += eligible_links_ ? L"\nNo extension links selected."
+                                 : L"\nNo eligible Web Store links.";
+      else
+        title += L"\n" + ImportNumber(selected_links_, L"Web Store link") +
+                 (commit ? L" added. Open each tab to review installation."
+                         : L" selected.");
+      title += L" No extensions installed or settings copied.";
+    } else {
+      title += L"\nExtensions and their settings skipped.";
+    }
     title +=
-        L"\nSign-ins are excluded. Repeating this import creates new profiles.";
+        L"\nPasswords and cookies skipped. You may need to sign in again. "
+        L"Repeating this import creates new profiles.";
     Message(title);
     return true;
   }
@@ -1849,6 +2034,11 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
         ClearDiaProfiles();
         ClearPins();
       }
+      if (extras_ && !extras_->listings.rows.empty()) {
+        ShowListings(commit);
+        if (step_ == Step::kChoose || step_ == Step::kClosed)
+          return;
+      }
       if (!ShowProfileCounts(commit))
         return;
     } else {
@@ -1856,7 +2046,8 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
       Message(title + selected_.Label() + L"\n" + origin_ + L"\n\n" +
               counts.Summary(counts.skipped, commit) +
               (extras_ ? extras_->bookmark_summary : L"") +
-              L"\nOnly bookmarks are included. Sign-ins are excluded.");
+              L"\nOnly bookmarks are included. Passwords and cookies are "
+              L"skipped. You may need to sign in again.");
     }
     action_.Content(box_value(done ? L"Done" : L"Import"));
     const bool empty =
@@ -1864,9 +2055,13 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
     action_.IsEnabled(!empty);
     if (empty)
       disclosure_.IsExpanded(true);
-    const bool focused = done ? result_heading_.Focus(FocusState::Programmatic)
-                              : warning_.Visibility() == Visibility::Visible &&
-                                    warning_.Focus(FocusState::Programmatic);
+    bool focused = false;
+    if (done)
+      focused = result_heading_.Focus(FocusState::Programmatic);
+    else if (warning_.Visibility() == Visibility::Visible)
+      focused = warning_.Focus(FocusState::Programmatic);
+    else if (links_.Visibility() == Visibility::Visible)
+      focused = links_.Focus(FocusState::Programmatic);
     if (!focused) {
       if (empty)
         space_checks_.front().Focus(FocusState::Programmatic);
@@ -1943,7 +2138,21 @@ class BrowserImport : public std::enable_shared_from_this<BrowserImport> {
   StackPanel body_{nullptr}, inputs_, details_;
   Grid tiles_;
   ComboBox source_, spaces_;
-  CheckBox existing_, history_;
+  CheckBox existing_, history_, review_links_;
+  static constexpr auto kListingHint =
+      L"Read extension names and status from Chromium and Opera preferences "
+      L"only for profiles included with bookmarks or history. "
+      L"Choose Web Store tabs before saving. Each installation requires "
+      L"separate approval in the store.";
+  TextBlock listing_hint_ = SettingsText(L"", 13, false, true);
+  ExtensionListingReader listing_reader_{callbacks_};
+  Expander links_;
+  StackPanel link_rows_;
+  Button all_links_;
+  std::vector<CheckBox> link_checks_;
+  std::vector<ExtensionListings::Row> saved_links_;
+  int32_t selected_links_ = 0, eligible_links_ = 0;
+  bool editing_links_ = false;
   bool include_history_ = false;
   std::shared_ptr<BrowserExtras> extras_;
   std::shared_ptr<void> history_job_;

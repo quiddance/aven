@@ -178,6 +178,7 @@ struct SidebarSpacesTest {
   struct Fixtures {
     bool sidebar_only = false;
     bool protection_only = false;
+    bool getting_started_only = false;
     bool update_ready_only = false;
     bool site_appearance_only = false;
     bool split_import_only = false;
@@ -9123,6 +9124,7 @@ struct SidebarSpacesTest {
       Check(picker->rows_.size() == 1 && picker->action_.IsEnabled() &&
                 picker->existing_.Visibility() == Visibility::Collapsed &&
                 picker->history_.Visibility() == Visibility::Collapsed &&
+                picker->review_links_.Visibility() == Visibility::Collapsed &&
                 picker->spaces_.Visibility() == Visibility::Visible,
             "Setup must append one supported source to an existing Space");
       picker->Advance();
@@ -9257,6 +9259,80 @@ struct SidebarSpacesTest {
       picker->SelectProfiles(false);
       Check(picker->Chosen().empty() && !picker->action_.IsEnabled(),
             "Clear profiles left an eligible selection");
+      picker->Dismiss(false);
+    }
+    // Exercise the Advanced opt-in without consulting a source browser,
+    // launching the store or installing anything.
+    {
+      auto picker = std::make_shared<BrowserImport>(shown, &state, bookmarks,
+                                                    setup->life_);
+      picker->listing_reader_.read = [](auto...) -> int32_t { return 0; };
+      picker->listing_reader_.choose = [](void*, const int32_t* ids,
+                                          int32_t count, void* sink,
+                                          AvenBrowserSpace visit) -> int32_t {
+        if (count && (count != 1 || *ids != 0))
+          return 0;
+        visit(sink, "Source", "Source", 0, 1, count, 1, 1, 0, 0);
+        return 1;
+      };
+      setup->import_section_.Children().Clear();
+      setup->import_ = picker;
+      picker->Mount(setup->import_section_);
+      Check(picker->Begin(), "Extension review fixture failed to open");
+      picker->source_.SelectedIndex(1);
+      picker->ShowSources({{{L"Alpha", L"a", AVEN_BROWSER_CHROMIUM, L"a"},
+                            {L"Beta", L"b", AVEN_BROWSER_CHROMIUM, L"b"}},
+                           {}});
+      picker->checks_.front().IsChecked(true);
+      picker->review_links_.IsChecked(true);
+      picker->SelectProfiles(true);
+      Check(picker->Chosen().size() == 2 &&
+                picker->review_links_.Visibility() == Visibility::Visible &&
+                !picker->review_links_.IsChecked().Value(),
+            "Selecting all profiles inherited extension access");
+      picker->review_links_.IsChecked(true);
+      picker->SelectProfiles(false);
+      Check(picker->Chosen().empty() &&
+                !picker->review_links_.IsChecked().Value() &&
+                picker->review_links_.Visibility() == Visibility::Collapsed,
+            "Clearing profiles retained extension access");
+      picker->ShowSources({{{L"Source", L"Bookmarks", AVEN_BROWSER_CHROMIUM,
+                             L"Fixture", false, true}},
+                           {}});
+      Check(picker->review_links_.Visibility() == Visibility::Visible &&
+                !picker->review_links_.IsChecked().Value(),
+            "Extension review must start off");
+      picker->review_links_.IsChecked(true);
+      picker->checks_.front().IsChecked(false);
+      Check(!picker->review_links_.IsChecked().Value(),
+            "A changed selection inherited extension access");
+      picker->checks_.front().IsChecked(true);
+      picker->review_links_.IsChecked(true);
+      picker->draft_ = std::make_shared<int>(0);
+      picker->extras_ = std::make_shared<BrowserExtras>();
+      picker->extras_->review_listings = true;
+      picker->extras_->listings.rows = {
+          {L"Source", 0, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Fixture", 0,
+           true},
+          {L"Source", 1, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Unavailable", 1,
+           false}};
+      picker->ShowResult(false, {});
+      Check(picker->link_checks_.size() == 2 && !picker->selected_links_ &&
+                !picker->link_checks_[1].IsEnabled(),
+            "Unchecked and unavailable entries lost their state");
+      picker->UpdateListings(picker->operation_, true);
+      Check(picker->selected_links_ == 1 && picker->profile_counts_.tabs == 1,
+            "Select all included an unavailable listing");
+      picker->link_checks_[0].IsChecked(false);
+      Check(!picker->selected_links_ && !picker->profile_counts_.tabs,
+            "Clearing a listing retained a tab");
+      picker->link_checks_[0].IsChecked(true);
+      picker->ShowResult(true, {});
+      picker->UpdateListings(picker->operation_, true);
+      Check(picker->selected_links_ == 1 && picker->links_.IsEnabled() &&
+                picker->link_rows_.Children().Size() == 2,
+            "Results lost per-extension status or accepted a stale update");
+      std::puts("Extension listing opt-in and review passed");
       picker->Dismiss(false);
     }
     // Mount a deterministic two-page Dia review, including in standalone
@@ -13112,6 +13188,12 @@ struct SidebarSpacesTest {
           PumpUntil([&] { return *closed; });
           return 0;
         }
+        if (static_cast<Fixtures*>(context)->getting_started_only) {
+          GettingStartedControls(owner);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->spaces_drag_only) {
           SpacesManagerDrag(owner, application_host);
           owner.Close();
@@ -15938,6 +16020,7 @@ int wmain(int argc, wchar_t** argv) {
                      std::wstring_view(argv[3]) != L"--sidebar" &&
                      std::wstring_view(argv[3]) != L"--library-motion" &&
                      std::wstring_view(argv[3]) != L"--resize-pointer" &&
+                     std::wstring_view(argv[3]) != L"--getting-started" &&
                      std::wstring_view(argv[3]) != L"--spaces-drag"))) {
     std::puts(
         "Pass the absolute AvenWinUI.dll path and owned fixtures directory");
@@ -15967,6 +16050,8 @@ int wmain(int argc, wchar_t** argv) {
       argc == 4 && std::wstring_view(argv[3]) == L"--library-motion";
   fixtures.resize_pointer_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--resize-pointer";
+  fixtures.getting_started_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--getting-started";
   fixtures.spaces_drag_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--spaces-drag";
   const std::filesystem::path root(argv[2]);

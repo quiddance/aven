@@ -320,6 +320,100 @@ final class DesktopBrowserImportTests: XCTestCase {
         }
     }
 
+    func testListingSourceStatusDistinguishesEnabledDisabledAndUnknown() throws {
+        let cases: [([String: Any], Int32)] = [
+            (["disable_reasons": []], 1), (["disable_reasons": 0], 1), (["state": 1], 1),
+            (["disable_reasons": [1, 8]], 0), (["disable_reasons": 8], 0), (["state": 0], 0),
+            (["state": 0, "disable_reasons": []], 0), (["state": 1, "disable_reasons": [1]], 0),
+            ([:], -1), (["state": 2], -1), (["state": false], -1), (["state": true], -1),
+            (["disable_reasons": true], -1), (["disable_reasons": false], -1),
+            (["disable_reasons": 0.5], -1), (["disable_reasons": UInt64.max], -1),
+            (["disable_reasons": -1], -1), (["disable_reasons": [0]], -1),
+            (["disable_reasons": [true]], -1), (["disable_reasons": ["1"]], -1),
+            (["disable_reasons": "0", "state": 1], -1), (["disable_reasons": [], "state": NSNull()], -1),
+        ]
+        let id = String(repeating: "a", count: 32)
+        for (fields, expected) in cases {
+            var batch: UnsafeMutableRawPointer?
+            defer { desktopBrowserImportClose(batch) }
+            XCTAssertEqual(add(&batch, source: "Browser", json: chromium), 1)
+            var item = fields
+            item["manifest"] = ["name": "Fixture"]
+            let data = try JSONSerialization.data(withJSONObject: ["extensions": ["settings": [id: item]]])
+            var status: Int32 = -2
+            let result = data.withUnsafeBytes { bytes in
+                desktopBrowserExtensionListings(
+                    batch, bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count), nil, 0, &status
+                ) { sink, _, _, _, enabled, _ in
+                    sink?.assumingMemoryBound(to: Int32.self).pointee = enabled
+                }
+            }
+            XCTAssertEqual(result, 1)
+            XCTAssertEqual(status, expected, "\(fields)")
+        }
+    }
+
+    func testListingChoicesRemainDetachedThroughReviewAndCommitOnlyOnce() throws {
+        try withWorkspace { owner, url in
+            let workspace = Unmanaged.passUnretained(owner).toOpaque()
+            let before = try Data(contentsOf: url)
+            var batch: UnsafeMutableRawPointer?
+            defer { desktopBrowserImportClose(batch) }
+            let id = String(repeating: "a", count: 32)
+            let ordinary = """
+                {"extensions":{"settings":{"\(id)":{"manifest":{"name":"Old"},"location":1,"state":1}}}}
+                """
+            let overrides = """
+                {"extensions":{"settings":{"\(id)":{"manifest":{"name":"Fixture"},"location":1,
+                "from_webstore":true,"state":0,"unrelated":"not-for-display"}}}}
+                """
+            func read(_ input: String) -> Int32 {
+                Array(ordinary.utf8).withUnsafeBufferPointer { first in
+                    Array(input.utf8).withUnsafeBufferPointer { second in
+                        desktopBrowserExtensionListings(
+                            batch, first.baseAddress, Int32(first.count), second.baseAddress, Int32(second.count), nil
+                        ) { _, index, _, name, enabled, eligible in
+                            XCTAssertEqual([index, enabled, eligible], [0, 0, 1])
+                            XCTAssertEqual(String(cString: name), "Fixture")
+                        }
+                    }
+                }
+            }
+            let summary: DesktopBrowserSpace = { result, _, _, _, _, tabs, _, _, _, _ in
+                result?.assumingMemoryBound(to: Int32.self).pointee = tabs
+            }
+            var tabs: Int32 = -1
+            func choose(_ positions: [Int32]) -> Int32 {
+                positions.withUnsafeBufferPointer {
+                    desktopBrowserExtensionChoices(batch, $0.baseAddress, Int32($0.count), &tabs, summary)
+                }
+            }
+            XCTAssertEqual(add(&batch, source: "Browser", json: chromium), 1)
+            XCTAssertEqual(read("{"), 0)
+            XCTAssertEqual(read(overrides), 1)
+            XCTAssertEqual(choose([0]), 0)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, batch, 0, &tabs, summary), 1)
+            XCTAssertEqual(tabs, 0)
+            XCTAssertEqual(read(overrides), 0)
+            XCTAssertEqual(choose([0]), 1)
+            XCTAssertEqual(tabs, 1)
+            XCTAssertEqual(choose([]), 1)
+            XCTAssertEqual(tabs, 0)
+            XCTAssertEqual(choose([0]), 1)
+            XCTAssertEqual(choose([1]), 0)
+            XCTAssertEqual(try Data(contentsOf: url), before)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, batch, 1, nil, nil), 1)
+            XCTAssertEqual(choose([]), 0)
+            XCTAssertEqual(desktopBrowserImportApply(workspace, batch, 1, nil, nil), 0)
+            let data = try Data(contentsOf: url)
+            let saved = try JSONDecoder().decode(Workspace.self, from: data)
+            XCTAssertEqual(saved.spaces.last?.tabs.count, 2)
+            XCTAssertEqual(
+                saved.spaces.last?.tabs.last?.url.absoluteString, "https://chromewebstore.google.com/detail/\(id)")
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("not-for-display"))
+        }
+    }
+
     func testBookmarkCountsDescribeOnlyTheLastAcceptedProfileBeforeReview() throws {
         try withWorkspace { owner, url in
             let workspace = Unmanaged.passUnretained(owner).toOpaque()

@@ -178,6 +178,27 @@ typedef void (*AvenBrowserSpace)(void*,
                                  int32_t total_profiles,
                                  int32_t duplicates,
                                  int32_t skipped);
+// Opt-in listing links only. The worker supplies bounded Chromium metadata
+// immediately after an accepted source. UI choices replace the selection
+// on a live reviewed draft. Neither operation installs or enables software.
+typedef void (*AvenExtensionListing)(void*,
+                                     int32_t index,
+                                     const char* id,
+                                     const char* name,
+                                     int32_t enabled,  // -1 when unknown
+                                     int32_t eligible);
+int32_t aven_core_browser_import_extension_listings(void* draft,
+                                                    const uint8_t* preferences,
+                                                    int32_t size,
+                                                    const uint8_t* overrides,
+                                                    int32_t override_size,
+                                                    void*,
+                                                    AvenExtensionListing);
+int32_t aven_core_browser_import_extension_choices(void* draft,
+                                                   const int32_t* indices,
+                                                   int32_t count,
+                                                   void*,
+                                                   AvenBrowserSpace);
 int32_t aven_core_browser_import_setup(void* workspace);
 int32_t aven_core_browser_import_candidate(const char* name, int32_t standard);
 enum AvenBrowserAddResult {

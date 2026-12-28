@@ -6971,8 +6971,8 @@ Only a checked selection reads visits. A closed Zen places database can also
 supply bookmarks for the default profile. Container Spaces stay separate.
 Aven reads available site icons for exact imported URLs in each selected
 profile. Open or unsupported databases can yield partial results. Explicit
-exports give no permission to inspect sibling files. Passwords, cookies,
-sign-ins and extensions are excluded. A
+exports give no permission to inspect sibling files. Windows skips passwords,
+cookies, sign-ins, extension installation and settings. A
 single standard Chromium profile can instead add bookmarks to an existing
 Space. The **Bookmark file** choice always uses an existing Space.
 **Destination Space and profile** lists only regular, unprotected destinations
@@ -7030,6 +7030,67 @@ containing a null character count as skipped. Single-Space bookmark
 review names the origin, destination and bookmark counts. No new pins in
 that mode leads directly to **Done** with no write.
 
+**Windows sign-ins and extension links, 28 December 2026.** Setup and
+Advanced explain that saved passwords and cookies stay behind. Existing
+passwords stay unchanged. Review and results remind the user that websites
+may require another sign-in. Windows has no protected import adapter, so
+it offers no password prompt or authorization step. Setup directs users
+with a compatible build to Advanced for extension links.
+
+In Advanced, **Review extension links for new profiles** starts unchecked.
+It applies to Chromium and Opera folders included through bookmarks or
+history, including selections under **Installed browsers**. A different
+source, profile selection or existing-Space destination clears the opt-in.
+Exports, Zen, existing-Space import, setup and older builds without both
+Core callbacks skip these links. Extension metadata alone creates no
+profile. Only after opt-in and **Review** does the worker read preference
+metadata in accepted folders. Unavailable, malformed or over-limit input
+leaves other categories available. Limits are 16 MiB per preference file,
+64 MiB total and 256 listing rows. There is no package, artwork, extension
+storage or account transfer.
+
+Expand **Extension links** to see source profile, extension name, ID and
+source status. An empty disable-reasons list, zero mask or explicit enabled
+state indicates enabled. An explicit disabled state or positive disable
+reasons take precedence. Missing status or malformed fields leave the
+source status unknown. Unavailable rows explain why and stay disabled.
+Available rows start unchecked. **Select all** and **Clear selection** affect only
+available rows. The header and reviewed tab count update immediately.
+Use Tab and Space or the pointer. Native controls expose their labels and
+states. A warning takes focus first, otherwise the disclosure receives
+focus when available. Back retains the opt-in and restores choices only
+for matching reviewed rows. Cancel saves nothing. Stale and busy actions
+cannot select links. No new keyboard shortcut or animation is added.
+The existing wrapping, scrolling, themes and reduced-motion transition apply.
+
+**Import** saves one unloaded Web Store tab per chosen listing in its new
+profile. The results disclosure reports added tabs, deliberate skips and
+unavailable entries. No extension is installed or enabled during import,
+including source-disabled entries. Open the tab to check the publisher
+and permissions, then approve or decline in the store. Reopen the listing
+to retry independently of import. Store availability is unknown until opened.
+
+**Basis and checks.** [QUI-143](https://linear.app/quiddance/issue/QUI-143)
+and Aven at `b363bb26` supplied the scope and existing Mac eligibility
+rules. [Chrome’s public store link example](https://developer.chrome.com/blog/extension-news-october-2023)
+supplied the listing address format on 28 December 2026.
+[Shared metadata](../core/Sources/AvenCore/ChromiumExtensionMetadata.swift)
+also serves the [Mac adapter](../platforms/macos/Sources/AvenKit/ChromiumExtensionImport.swift).
+[Core review](../core/Sources/AvenCore/BrowserExtensionReview.swift),
+[desktop bridge](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserImport.swift),
+[Windows reader](../platforms/windows/WinUI/BrowserProfileSources.h) and
+[editor](../platforms/windows/WinUI/BrowserImport.h) use Aven-owned code.
+[Synthetic Core tests](../core/Tests/AvenCoreTests/BrowserExtensionReviewTests.swift),
+[workspace tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopBrowserImportTests.swift)
+and [host reader tests](../platforms/windows/Tests/history_import_window_test.py)
+cover filtering, cancellation, review and saved destinations. The
+[native fixture](../platforms/windows/Tests/sidebar_spaces_test.cpp)
+passed twice on Windows 11 ARM64 with synthetic entries. A separate
+ARM64 Core check verified enabled, disabled and unknown source states,
+rejection of unavailable entries and persistence of only the chosen link.
+Physical keyboard, Narrator, narrow width, appearance,
+motion and store approval, cancellation and retry remain unverified.
+
 **Windows import warnings and results, 28 December 2026.** In setup
 and Advanced, a partial review puts keyboard focus on **Some data is
 unavailable** above the counts. The heading and first warning wrap in a
@@ -7037,9 +7098,9 @@ single tab stop with the system focus outline. Its accessible name includes
 both lines. The counts remain a polite live region. A named expander lists
 any remaining warnings. Tab to it and use the native disclosure keys or
 click its header. Its state persists through saving.
-A clean review keeps focus on **Import**. A failed read with no usable
-data keeps the source controls available for retry. Back, Cancel and
-a fresh scan clear the previous report. Review still ignores stale reads
+A clean review focuses **Extension links** when offered, otherwise **Import**.
+A failed read with no usable data keeps the source controls available for
+retry. Back, Cancel and a fresh scan clear the previous report. Review still ignores stale reads
 and disables repeat submissions while applying.
 
 For supported profile folders, a rejected bookmark file or saved Zen
@@ -7173,8 +7234,10 @@ cover store isolation, review, commit and reopening a synthetic workspace.
 change the checkmarks and selected count together. Setup still appends bookmarks from a
 single source to one existing Space. Installed and folder imports remain
 profile-wide so their bookmark, icon and optional history destinations
-stay together. Extensions and their settings are unavailable in this
-Windows importer. It offers no extension selection, approval or install.
+stay together. Changing the profile selection, including with either
+button, clears the opt-in to review extension links. Eligible new profiles
+can receive unopened store tabs. Extension installation and settings
+are excluded.
 
 In Advanced, review an **Arc sidebar export**, **Zen session export** or
 **Dia Markdown export**. Setup also supports the Dia export. Expand
