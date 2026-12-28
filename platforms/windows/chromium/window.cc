@@ -137,6 +137,7 @@
 #include "base/json/json_reader.h"
 #include "aven_desktop/browser_updates.h"
 #include "aven_desktop/update_ready_bridge.h"
+#include "components/version_info/version_info.h"
 #include "aven_desktop/site_style_page.h"
 #include "aven_desktop/content_blocking.h"
 #include "aven_desktop/settings_content_blocking_bridge.h"
@@ -1696,6 +1697,7 @@ class WindowsWindow final : public Desktop,
     uintptr_t token = 0;
     // The updater can survive this presentation while Glance is open.
     uint64_t visible_update_offer = 0;
+    uint64_t release_revision = 0;
     bool closed = false;
     bool retiring = false;
   };
@@ -4075,6 +4077,9 @@ class WindowsWindow final : public Desktop,
     set_reload_eligibility_ = reinterpret_cast<SetPageReloadEligibility>(
         base::GetFunctionPointerFromNativeLibrary(
             library, kSetPageReloadEligibilitySymbol));
+    set_installed_release_ = reinterpret_cast<SetInstalledRelease>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  "AvenWindowRelease2"));
     set_update_ready_ = reinterpret_cast<SetUpdateReady>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   "AvenWindowUpdateReady1"));
@@ -8901,8 +8906,71 @@ class WindowsWindow final : public Desktop,
       primary_context_->visible_update_offer = display.offer;
   }
 
+  struct ReleaseSnapshot {
+    std::string version;
+    std::vector<Desktop::ReleaseBlock> blocks;
+  };
+
+  void PublishInstalledRelease() {
+    // Setup can complete between native presentations. Cache the decoded
+    // release on the longer-lived primary owner before looking for a view.
+    if (browser_updates_ && browser_updates_->TakeReleasePublication()) {
+      const auto& version = browser_updates_->installed_version();
+      auto rows = InstalledRelease(browser_updates_->TakeReceipt(), version);
+      if (!release_snapshot_ ||
+          (release_snapshot_->blocks.empty() && !rows.empty())) {
+        release_snapshot_ = std::make_shared<const ReleaseSnapshot>(
+            ReleaseSnapshot{version, std::move(rows)});
+        ++release_revision_;
+      }
+    }
+    if (!set_installed_release_ || !release_snapshot_ || !host_ ||
+        !IsPinnedRegularOwner() || !primary_context_ ||
+        primary_context_->closed || primary_context_->retiring ||
+        primary_context_->release_revision == release_revision_)
+      return;
+    const auto& rows = release_snapshot_->blocks;
+    const auto& version = release_snapshot_->version;
+    std::vector<std::pair<std::wstring, std::wstring>> strings;
+    std::vector<ReleaseBlockDisplay> blocks;
+    strings.reserve(rows.size());
+    for (const auto& row : rows) {
+      const auto& item = strings.emplace_back(base::UTF8ToWide(row.text),
+                                              base::UTF8ToWide(row.url));
+      blocks.push_back({row.kind, item.first.c_str(), item.second.c_str()});
+    }
+    const auto weak = weak_factory_.GetWeakPtr();
+    void* const presentation = PresentationContext();
+    // Reserve before crossing into WinUI in case layout re-enters publication.
+    primary_context_->release_revision = release_revision_;
+    const bool accepted = set_installed_release_(
+        host_, presentation, base::UTF8ToWide(version).c_str(),
+        base::UTF8ToWide(version_info::GetVersionNumber()).c_str(),
+        blocks.data(), blocks.size(), !release_delivered_,
+        +[](void* context, const wchar_t* link) {
+          auto* owner = CallbackWindow<WindowsWindow>(context);
+          if (!owner || owner->PresentationContext() != context ||
+              !owner->IsPinnedRegularOwner() || !link ||
+              GetForegroundWindow() != owner->host_ ||
+              !IsWindowEnabled(owner->host_))
+            return false;
+          const GURL url(base::WideToUTF8(link));
+          return url.is_valid() && url.SchemeIs("https") &&
+                 !url.has_username() && !url.has_password() &&
+                 owner->Submit(url, true);
+        });
+    if (!weak)
+      return;
+    if (accepted)
+      release_delivered_ = true;
+    else if (primary_context_ && presentation == PresentationContext())
+      primary_context_->release_revision = 0;
+  }
+
   void PublishBrowserUpdateSettings(bool state_changed) {
     PublishUpdateReady(state_changed);
+    if (state_changed)
+      PublishInstalledRelease();
     if (!state_changed)
       return;
     for (const auto& owner : RegularWindowOwners()) {
@@ -8915,8 +8983,13 @@ class WindowsWindow final : public Desktop,
   }
 
   void EnsureBrowserUpdates() {
-    if (ApplicationPrimaryOwner() != this || browser_updates_ ||
-        !pinned_settings_general_ || !SupportsBrowserUpdateEvents() ||
+    if (ApplicationPrimaryOwner() != this)
+      return;
+    if (browser_updates_) {
+      PublishInstalledRelease();
+      return;
+    }
+    if (!pinned_settings_general_ || !SupportsBrowserUpdateEvents() ||
         !GetAutomaticAppUpdates())
       return;
     // Parts retains this owner after its native presentation retires. The
@@ -27968,8 +28041,12 @@ class WindowsWindow final : public Desktop,
   raw_ptr<const DiagnosticsSettingsApi> diagnostics_api_ = nullptr;
   raw_ptr<const ContentBlockingSettingsApi> blocking_settings_api_ = nullptr;
   bool pinned_quit_pending_ = false;
+  SetInstalledRelease set_installed_release_ = nullptr;
   SetUpdateReady set_update_ready_ = nullptr;
   std::unique_ptr<WindowsBrowserUpdates> browser_updates_;
+  std::shared_ptr<const ReleaseSnapshot> release_snapshot_;
+  uint64_t release_revision_ = 0;
+  bool release_delivered_ = false;
   std::unique_ptr<WindowsSiteStyles> site_styles_;
   raw_ptr<const PinnedWebsiteSettingsApi> website_settings_ui_ = nullptr;
   BindGlanceShortcut bind_glance_shortcut_ = nullptr;

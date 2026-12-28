@@ -63,6 +63,7 @@
     <ClInclude Include="AppIcon.h" />
     <ClInclude Include="AddressBar.h" />
     <ClInclude Include="AvenView.h" />
+    <ClInclude Include="AppRelease.h" />
     <ClInclude Include="AvenPrompt.h" />
     <ClInclude Include="AvenPromptUi.h" />
     <ClInclude Include="PageActions.h" />

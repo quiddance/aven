@@ -1437,6 +1437,24 @@ class AvenWindow {
     return view_->BindCommandPresentation(callbacks);
   }
 
+  bool PublishRelease(HWND owner,
+                      void* context,
+                      const wchar_t* version,
+                      const wchar_t* engine,
+                      const ReleaseBlockDisplay* blocks,
+                      size_t count,
+                      bool first_delivery,
+                      OpenReleaseLink open) {
+    if (!OwnsPinnedTabFocus(context, owner) || IsRegularSecondary() ||
+        !primary_ready_ || primary_close_queued_ || regular_close_queued_ ||
+        !view_ || !version || !engine || (count && (!blocks || !open)) ||
+        count > 512)
+      return false;
+    view_->SetRelease(version, engine, {blocks, count}, context, open,
+                      first_delivery);
+    return true;
+  }
+
   bool PublishUpdateReady(HWND owner,
                           void* context,
                           const UpdateReadyDisplay& display,
@@ -9206,6 +9224,25 @@ extern "C" __declspec(dllexport) bool AvenSetPrivateReader1(
            child->SetReader(*data, blocks);
   } catch (const winrt::hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenWindowRelease2(
+    HWND owner,
+    void* context,
+    const wchar_t* version,
+    const wchar_t* engine,
+    const aven::ReleaseBlockDisplay* blocks,
+    size_t count,
+    bool first_delivery,
+    aven::OpenReleaseLink open) {
+  try {
+    auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target &&
+           target->PublishRelease(owner, context, version, engine, blocks,
+                                  count, first_delivery, open);
+  } catch (...) {
     return false;
   }
 }

@@ -179,6 +179,7 @@ struct SidebarSpacesTest {
     bool sidebar_only = false;
     bool protection_only = false;
     bool update_ready_only = false;
+    bool about_release_only = false;
     bool site_appearance_only = false;
     bool general_settings_only = false;
     bool search_providers_only = false;
@@ -9308,6 +9309,164 @@ struct SidebarSpacesTest {
     owner.value.Activate();
   }
 
+  static void AboutReleaseControls(OwnedWindow& owner,
+                                   const Grid& application_host) {
+    HWND hwnd = nullptr;
+    check_hresult(owner.value.as<::IWindowNative>()->get_WindowHandle(&hwnd));
+    RECT client{};
+    Check(GetClientRect(hwnd, &client), "Release component client unavailable");
+    const double scale = GetDpiForWindow(hwnd) / 96.0;
+    struct State {
+      bool page = false;
+      unsigned actions = 0, links = 0;
+      Action last = Action::kSelect;
+    } state;
+    UiCallbacks callbacks{};
+    callbacks.context = &state;
+    callbacks.action = [](void* context, Action action, size_t) {
+      auto& state = *static_cast<State*>(context);
+      state.last = action;
+      ++state.actions;
+    };
+    callbacks.layout = [](void* context, int, int, int, int, bool visible) {
+      static_cast<State*>(context)->page = visible;
+    };
+    callbacks.download_action = [](void*, DownloadAction, uint64_t) {};
+    AvenView view(callbacks, hwnd, false, true, false);
+    owner.value.Content(view.Root());
+    view.Resize(client.right / scale, client.bottom / scale, 0);
+    PumpUntil([&] { return view.Root().IsLoaded(); });
+    TabDisplay tabs[] = {{L"Existing", true, 41}, {L"Another", false, 42}};
+    const auto refresh = [&] {
+      view.Update(tabs, 2, L"https://example.invalid", false, false, false,
+                  true);
+    };
+    refresh();
+    const ReleaseBlockDisplay rows[] = {
+        {0, L"New in Aven", L""},
+        {2, L"Details", L""},
+        {6, L"  code", L""},
+        {7, L"Read more", L"https://example.invalid/new"}};
+    const OpenReleaseLink open = [](void* context, const wchar_t* url) {
+      ++static_cast<State*>(context)->links;
+      Check(std::wstring_view(url) == L"https://example.invalid/new",
+            "Unexpected release link");
+      return true;
+    };
+    view.SetRelease(L"1.0.2", L"155.1", {}, &state, open, true);
+    Check(view.title_bar_.about && !view.title_bar_.whats_new && state.page,
+          "No receipt created a release page");
+    view.title_bar_.about();
+    const auto about = view.about_.window_;
+    view.title_bar_.about();
+    Check(about && view.about_.window_ == about,
+          "About created a duplicate window");
+    const auto panel =
+        about.Content().as<ScrollViewer>().Content().as<StackPanel>();
+    const auto info = panel.Children().GetAt(2).as<TextBlock>();
+    Check(info.IsTextSelectionEnabled() &&
+              std::wstring_view(info.Text())
+                  .starts_with(L"Aven 1.0.2\nChromium 155.1\nWindows"),
+          "Missing or unselectable troubleshooting information");
+    const auto notices = panel.Children().GetAt(6).as<Expander>();
+    notices.IsExpanded(true);
+    PumpUntil([&] { return !!notices.Content(); }, "Notices failed to expand");
+    about.Close();
+    PumpUntil([&] { return !view.about_.window_; });
+    view.SetRelease(L"1.0.2", L"155.1", rows, &state, open, true);
+    auto& release = view.release_;
+    PumpUntil([&] {
+      return release.Reader().IsLoaded() && release.Row().IsLoaded();
+    });
+    Check(release.selected() && !state.page &&
+              release.close_.Visibility() == Visibility::Visible &&
+              Automation::AutomationProperties::GetLandmarkType(
+                  release.Reader()) ==
+                  Automation::Peers::AutomationLandmarkType::Main,
+          "Release receipt did not select the native reader");
+    const auto page = release.Reader().Content().as<StackPanel>();
+    const auto code =
+        page.Children().GetAt(4).as<ScrollViewer>().Content().as<TextBlock>();
+    Check(code.Text() == L"  code" && code.IsTextSelectionEnabled(),
+          "Code indentation or selection lost");
+    tabs[0].selected = false;
+    tabs[1].selected = true;
+    refresh();
+    Check(!release.selected() && state.page &&
+              release.Row().Visibility() == Visibility::Visible,
+          "Selecting a tab lost the release row or failed to restore browsing");
+    view.SetRelease(L"1.0.2", L"155.1", rows, &state, open, true);
+    Check(!release.selected() && release.Reader().Content() == page,
+          "Duplicate receipt selected notes twice");
+    view.title_bar_.whats_new();
+    Check(
+        view.CloseSidebarSelection() && !view.CloseSidebarSelection() &&
+            state.page && release.Row().Visibility() == Visibility::Collapsed &&
+            state.actions == 0 && state.links == 0 &&
+            view.sidebar_page_id_ == 42,
+        "Closing notes dispatched a workspace action or lost the selected tab");
+    view.title_bar_.whats_new();
+    Check(release.selected(), "Help did not reopen the release");
+    const auto link = page.Children().GetAt(5).as<HyperlinkButton>();
+    const auto peer = Automation::Peers::HyperlinkButtonAutomationPeer(link);
+    peer.GetPattern(Automation::Peers::PatternInterface::Invoke)
+        .as<Automation::Provider::IInvokeProvider>()
+        .Invoke();
+    PumpUntil([&] { return state.links == 1 && !release.selected(); },
+              "An explicit HTTPS action did not return to browsing");
+    release.SetSpace("one");
+    release.Select();
+    release.SetSpace("two");
+    Check(!release.selected() &&
+              release.Row().Visibility() == Visibility::Collapsed,
+          "Release row followed an unrelated Space");
+    release.SetSpace("one");
+    Check(!release.selected() &&
+              release.Row().Visibility() == Visibility::Visible,
+          "Returning to a Space reselected or lost its release");
+    view.Update(nullptr, 0, L"Empty", false, false, false, false);
+    view.title_bar_.whats_new();
+    view.Perform(Action::kLocation);
+    Check(state.actions == 1 && state.last == Action::kNewTab &&
+              release.selected(),
+          "Location while reading targeted a hidden page");
+    refresh();
+    Check(!release.selected() && state.page &&
+              release.Row().Visibility() == Visibility::Visible,
+          "First tab after an empty reader remained hidden");
+    view.title_bar_.whats_new();
+    view.Perform(Action::kLocation);
+    Check(state.actions == 2 && state.last == Action::kNewTab &&
+              release.selected() && view.sidebar_page_id_ == 42,
+          "Location navigated the underlying tab or discarded notes on cancel");
+    release.Close();
+    owner.value.Content(application_host);
+
+    for (const bool replacement : {false, true}) {
+      AvenView next(callbacks, hwnd, false, true, false);
+      owner.value.Content(next.Root());
+      next.Resize(client.right / scale, client.bottom / scale, 0);
+      PumpUntil([&] { return next.Root().IsLoaded(); });
+      next.Update(tabs, 2, L"https://example.invalid", false, false, false,
+                  true);
+      if (!replacement)
+        next.Update(tabs, 2, L"https://example.invalid/next", false, false,
+                    false, true);
+      next.SetRelease(L"1.0.2", L"155.1", rows, &state, open, !replacement);
+      Check(
+          next.title_bar_.about && next.title_bar_.whats_new && state.page &&
+              !next.release_.selected() &&
+              next.release_.Row().Visibility() ==
+                  (replacement ? Visibility::Collapsed : Visibility::Visible),
+          "Late receipt or replacement stole focus or lost its menu bindings");
+      next.title_bar_.whats_new();
+      Check(next.release_.selected() && !state.page &&
+                next.CloseSidebarSelection(),
+            "Release unavailable from Help after primary recreation");
+      owner.value.Content(application_host);
+    }
+  }
+
   static void UpdateReadyControls(OwnedWindow& owner,
                                   const Grid& application_host) {
     using namespace Automation::Peers;
@@ -12821,6 +12980,13 @@ struct SidebarSpacesTest {
                 "Protection component public message filter is unavailable");
           std::puts("sidebar_component=protection_house_pretranslate_ready");
         }
+        if (static_cast<Fixtures*>(context)->about_release_only) {
+          AboutReleaseControls(owner, application_host);
+          owner.Close();
+          PumpUntil([&] { return *closed; });
+          std::puts("about_release_checks=passed");
+          return 0;
+        }
         if (static_cast<Fixtures*>(context)->update_ready_only) {
           UpdateReadyControls(owner, application_host);
           owner.Close();
@@ -15686,6 +15852,7 @@ struct SidebarSpacesTest {
 int wmain(int argc, wchar_t** argv) {
   if (argc != 3 &&
       (argc != 4 || (std::wstring_view(argv[3]) != L"--spaces-protection" &&
+                     std::wstring_view(argv[3]) != L"--about-release" &&
                      std::wstring_view(argv[3]) != L"--update-ready" &&
                      std::wstring_view(argv[3]) != L"--site-appearance" &&
                      std::wstring_view(argv[3]) != L"--general-settings" &&
@@ -15704,6 +15871,8 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
   aven::winui::SidebarSpacesTest::Fixtures fixtures;
+  fixtures.about_release_only =
+      argc == 4 && std::wstring_view(argv[3]) == L"--about-release";
   fixtures.update_ready_only =
       argc == 4 && std::wstring_view(argv[3]) == L"--update-ready";
   fixtures.general_settings_only =

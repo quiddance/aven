@@ -30,6 +30,7 @@
 #include "DeviceCaptureList.h"
 #include "SidebarPlayback.h"
 #include "UpdateReadyBadge.h"
+#include "AppRelease.h"
 #include "DownloadViews.h"
 #include "LibraryView.h"
 #include "PageActions.h"
@@ -213,6 +214,11 @@ class AvenView {
     empty_.Children().Append(empty_search_);
     browsing_.Children().Append(split_board_.Root());
     browsing_.Children().Append(empty_);
+    release_.Bind(style, [this] {
+      UpdateReleaseNavigation();
+      LayoutPage();
+    });
+    browsing_.Children().Append(release_.Reader());
     pdf_host_.VerticalAlignment(VerticalAlignment::Top);
     pdf_host_.Height(kPdfHeight);
     pdf_host_.Visibility(Visibility::Collapsed);
@@ -235,7 +241,7 @@ class AvenView {
         });
     sidebar_.Padding({appearance::kSidebarDividerWidth / 2.0, 0,
                       appearance::kSidebarDividerWidth / 2.0, 0});
-    for (int index = 0; index < 6; ++index) {
+    for (int index = 0; index < 7; ++index) {
       RowDefinition row;
       row.Height(index == 1 ? GridLength{1, GridUnitType::Star}
                             : GridLength{0, GridUnitType::Auto});
@@ -336,7 +342,9 @@ class AvenView {
     sidebar_.Children().Append(playback_.Root());
     Grid::SetRow(update_ready_.Root(), 4);
     sidebar_.Children().Append(update_ready_.Root());
-    Grid::SetRow(footer_, 5);
+    Grid::SetRow(release_.Row(), 5);
+    sidebar_.Children().Append(release_.Row());
+    Grid::SetRow(footer_, 6);
     sidebar_.Children().Append(footer_);
     downloads_.MountHover(sidebar_, footer_);
     sidebar_host_.Content(sidebar_);
@@ -1332,7 +1340,7 @@ class AvenView {
 
   bool CanUsePageHistory(bool opening_page_actions = false) const {
     return !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
-           has_page_ &&
+           !release_.selected() && has_page_ &&
            BrowsingSurfaceAvailable(
                /*allow_tooltips=*/true, /*allow_current_quick_view=*/false,
                /*allow_current_folder=*/opening_page_actions &&
@@ -1966,6 +1974,29 @@ class AvenView {
     });
   }
 
+  void SetRelease(const hstring& version,
+                  const hstring& engine,
+                  std::span<const ReleaseBlockDisplay> blocks,
+                  void* context,
+                  OpenReleaseLink open,
+                  bool first_delivery) {
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    const bool select = release_idle_ && !command_bar_.presented() &&
+                        !library_.open() && !HasCompetingCommandSurface() &&
+                        !application_quit_key_;
+    title_bar_.about = [this, life, version, engine] {
+      if (!life.expired() && native_ && !application_quit_key_)
+        about_.Show(native_, version, engine);
+    };
+    if (!blocks.empty()) {
+      title_bar_.whats_new = [this, life] {
+        if (!life.expired() && !application_quit_key_)
+          release_.Select();
+      };
+      release_.Install(version, blocks, context, open, first_delivery, select);
+    }
+  }
+
   void SetUpdateReady(void* context,
                       const UpdateReadyDisplay& display,
                       UpdateReadyRequest request) {
@@ -2103,8 +2134,13 @@ class AvenView {
   }
 
   bool CloseSidebarSelection() {
-    return !command_bar_.presented() && !library_.open() &&
-           !quick_view_.presented() && spaces_.CloseSelection();
+    if (command_bar_.presented() || library_.open() || quick_view_.presented())
+      return false;
+    if (release_.selected()) {
+      release_.Close();
+      return true;
+    }
+    return spaces_.CloseSelection();
   }
 
   void BindSpacesManager(void* context, SpacesManagerCallback action,
@@ -2909,6 +2945,15 @@ class AvenView {
                             : tabs_.SetFavicons(rows);
   }
 
+  void UpdateReleaseNavigation() {
+    const bool page = !release_.selected();
+    address_.Update(page ? page_address_ : hstring(L"What’s New"),
+                    page && page_insecure_);
+    back_.IsEnabled(page && page_back_);
+    forward_.IsEnabled(page && page_forward_);
+    reload_.IsEnabled(page && has_page_ && reload_eligible_);
+  }
+
   void SetReloadEligibility(bool enabled) { reload_eligible_ = enabled; }
 
   void Update(const TabDisplay* tabs,
@@ -2923,10 +2968,12 @@ class AvenView {
     const bool insecure = text.starts_with(kInsecure);
     if (insecure)
       text.remove_prefix(kInsecure.size());
-    address_.Update(hstring(text), insecure);
-    back_.IsEnabled(back);
-    forward_.IsEnabled(forward);
-    reload_.IsEnabled(has_page && reload_eligible_);
+    if (has_page_ && std::wstring_view(page_address_) != text)
+      release_idle_ = false;
+    page_address_ = hstring(text);
+    page_insecure_ = insecure;
+    page_back_ = back;
+    page_forward_ = forward;
     const hstring reload_label(loading ? L"Stop Loading" : L"Reload");
     Name(reload_, reload_label);
     title_bar_.SetLoading(loading);
@@ -2943,8 +2990,13 @@ class AvenView {
     }
     const bool same_source =
         has_page_ == has_page && selected == sidebar_page_id_;
+    if (has_page_ && !same_source)
+      release_idle_ = false;
     sidebar_page_id_ = selected;
     has_page_ = has_page;
+    if (!same_source)
+      release_.Browse(false);
+    UpdateReleaseNavigation();
     if (regular_child_) {
       const auto visibility =
           has_page ? Visibility::Collapsed : Visibility::Visible;
@@ -3063,6 +3115,10 @@ class AvenView {
                  : BrowsingSurfaceAvailable(
                        true,
                        /*allow_current_quick_view=*/true))) {
+          if (action == PinnedSidebarAction::kSelect) {
+            release_idle_ = false;
+            release_.Browse();
+          }
           dispatch(context, action, ticket);
         }
       };
@@ -3161,6 +3217,12 @@ class AvenView {
     if (detached_window_) {
       title_bar_.spaces.clear();
       return;
+    }
+    for (const auto& row : std::span(rows, count)) {
+      if (row.kind == SidebarRowKind::kSpace && row.selected && row.id) {
+        release_.SetSpace(row.id);
+        break;
+      }
     }
     spaces_.SetSpaceOrder(std::span(rows, count));
     space_picker_.Update(std::span<const SidebarRowDisplay>(rows, count),
@@ -3382,6 +3444,7 @@ class AvenView {
     space_editor_.Close();
     downloads_.Close();
     CancelReveal();
+    release_idle_ = false;
     store_.ShowCommandBar(!new_tab, has_page_);
     pinned_regular_child_command_ =
         regular_child_ && native_ && island_owner == native_;
@@ -3968,6 +4031,13 @@ class AvenView {
   }
 
   void Perform(Action action, size_t index = 0) {
+    release_idle_ = false;
+    // A native reader has no navigable address. Treat Location like New
+    // Tab and keep the reader selected until a tab actually opens.
+    if (action == Action::kLocation && release_.selected())
+      action = Action::kNewTab;
+    if (action == Action::kSelect)
+      release_.Browse();
     if (action == Action::kReload && index == kRegularExplicitReloadArgument &&
         (!CanUsePageHistory() ||
          (native_ &&
@@ -4605,7 +4675,8 @@ class AvenView {
   }
 
   bool PageFocusAvailable(bool allow_tooltips) const {
-    return has_page_ && BrowsingFocusAvailable(allow_tooltips);
+    return !release_.selected() && has_page_ &&
+           BrowsingFocusAvailable(allow_tooltips);
   }
 
   bool BrowsingFocusAvailable(bool allow_tooltips) const {
@@ -4854,12 +4925,18 @@ class AvenView {
     toast_.Layout(left_inset, width_ - right_inset, top, height_);
     const auto locked = library_.LockedSpaceRoot();
     locked.Margin({left_inset, top, right_inset, 0});
-    empty_.Visibility(has_page_ || locked.Visibility() == Visibility::Visible
+    const bool reading =
+        release_.selected() && locked.Visibility() != Visibility::Visible;
+    release_.Reader().Margin({left_inset, top, right_inset, 0});
+    release_.Reader().Visibility(reading ? Visibility::Visible
+                                         : Visibility::Collapsed);
+    empty_.Visibility(reading || has_page_ ||
+                              locked.Visibility() == Visibility::Visible
                           ? Visibility::Collapsed
                           : Visibility::Visible);
     empty_.Margin({left_inset, top, right_inset, 0});
     const bool page_visible =
-        has_page_ && locked.Visibility() != Visibility::Visible &&
+        !reading && has_page_ && locked.Visibility() != Visibility::Visible &&
         !library_.takeover() &&
         (!command_bar_.presented() || command_bar_.covers_page()) &&
         !unload_prompt_presented_ && !naming_presented_ &&
@@ -5101,6 +5178,9 @@ class AvenView {
   TabSidebar tabs_;
   DeviceCaptureList captures_;
   SidebarPlayback playback_;
+  bool release_idle_ = true;
+  AboutAven about_;
+  AppRelease release_;
   UpdateReadyBadge update_ready_;
   DownloadViews downloads_;
   SidebarSpaces spaces_;
@@ -5134,6 +5214,8 @@ class AvenView {
   double resize_origin_ = 0;
   double resize_start_ = 0;
   bool has_page_ = false;
+  hstring page_address_;
+  bool page_insecure_ = false, page_back_ = false, page_forward_ = false;
   bool reload_eligible_ = true;
   bool unload_prompt_presented_ = false;
   bool resizing_ = false;
