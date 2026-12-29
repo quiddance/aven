@@ -845,26 +845,6 @@ class CommandBar {
     return submit;
   }
 
-  static void HideInputClearButton(const DependencyObject& parent) {
-    for (int32_t index = 0; index < VisualTreeHelper::GetChildrenCount(parent);
-         ++index) {
-      const auto child = VisualTreeHelper::GetChild(parent, index);
-      const auto button = child.try_as<Button>();
-      if (button && button.Name() == L"DeleteButton") {
-        button.MinWidth(0);
-        button.MaxWidth(0);
-        button.Width(0);
-        button.Margin({0, 0, 0, 0});
-        button.Padding({0, 0, 0, 0});
-        button.Visibility(Visibility::Collapsed);
-        button.IsHitTestVisible(false);
-        button.IsTabStop(false);
-      } else {
-        HideInputClearButton(child);
-      }
-    }
-  }
-
   struct RowData {
     std::string id, icon_id;
     CommandPresentationKind kind;

@@ -120,8 +120,35 @@ class WindowsFolioBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "native linker inputs"):
                 build.canvas(self.args, self.root)
 
+    def raster_fixture(self, sdk):
+        source = sdk / "aven-canvas/render/src"
+        (source / "export").mkdir(parents=True)
+        (source / "export/mod.rs").write_text("// Export")
+        (source / "folio.rs").write_text("// Folio")
+        (source / "native_lib.rs").write_text("mod folio;\npub mod export;\nmod media;\nmod native;\n")
+        (source / "media.rs").write_text(
+            "use crate::drawing::{Image, ImageSource, Scene, TextureId, TextureRegion,};\n"
+            "use canvas_engine::{Id, Point};\n"
+            "fn paint(scene: &mut Scene, id: Id, bounds: Rect, texture: [u32; 2]) {\n"
+            "    let cover = self.cover(bounds, texture);\n"
+            "    scene.set_paint(Image {\n"
+            "        image: ImageSource::external_texture(TextureId(id.into()), TextureRegion::Full, true),\n"
+            "    });\n"
+            "    scene.set_paint_transform(transform);\n"
+            "    scene.fill_rect(&bounds);\n"
+            "}\n"
+        )
+        (source / "native.rs").write_text(
+            "if let Some(size) = gpu.image_size(id) {\n"
+            "    media.paint(scene, id, bounds, size);\n"
+            '}\ngpu.submit(scene).is_ok()\n#[path = "page_compatibility.rs"]\n'
+        )
+        return source
+
     def test_raster_reuses_native_canvas_and_isolates_the_dependency_lock(self):
         sdk = self.root / "pinned sdk"
+        render = self.raster_fixture(sdk)
+        originals = {path: path.read_bytes() for path in render.rglob("*.rs")}
         native = sdk / "aven-canvas/native"
         native.mkdir(parents=True)
         source = native / "Cargo.toml"
@@ -147,13 +174,49 @@ class WindowsFolioBuildTests(unittest.TestCase):
         self.assertIn("dxgi.lib", libraries)
         self.assertEqual(source.read_text(), manifest)
         staged = args[args.index("--manifest-path") + 1]
-        self.assertIn(str(sdk / "aven-canvas/render/src/native_lib.rs"), staged.read_text())
+        self.assertIn('path = "native_lib.rs"', staged.read_text())
+        entry = (staged.parent / "native_lib.rs").read_text()
+        self.assertIn(f'#[path = "{render}/folio.rs"]\nmod folio;', entry)
+        self.assertIn(f'#[path = "{render}/export/mod.rs"]\npub mod export;', entry)
+        self.assertNotIn(str(render / "media.rs"), entry)
+        self.assertNotIn(str(render / "native.rs"), entry)
+        media = (staged.parent / "media.rs").read_text()
+        self.assertIn("image: ImageSource, bounds: Rect", media)
+        self.assertNotIn("external_texture", media)
+        self.assertIn("self.cover(bounds, texture)", media)
+        self.assertIn("scene.set_paint_transform(transform)", media)
+        self.assertIn("scene.fill_rect(&bounds)", media)
+        native_binding = (staged.parent / "native.rs").read_text()
+        self.assertIn("Some((size, image)) = gpu.image_paint(id)", native_binding)
+        self.assertIn("media.paint(scene, image, bounds, size)", native_binding)
+        self.assertIn("gpu.present(scene).is_ok()", native_binding)
+        self.assertEqual({path: path.read_bytes() for path in render.rglob("*.rs")}, originals)
         self.assertIn(str(sdk / "aven-canvas/engine"), staged.read_text())
         self.assertIn('package = "aven-win32-raster"', staged.read_text())
         self.assertIn('name = "vello_cpu"', staged.with_suffix(".lock").read_text())
         source.write_text(manifest.replace("eidos-canvas", "unknown"))
         with self.assertRaisesRegex(ValueError, "Unexpected native Canvas"):
             build.raster_manifest(sdk, self.root)
+
+    def test_raster_rejects_ambiguous_or_changed_bindings_before_staging(self):
+        render = self.raster_fixture(self.root / "sdk")
+        work = self.root / "work"
+        work.mkdir()
+        for name, token in (
+            ("media.rs", "image: ImageSource::external_texture(TextureId(id.into()), TextureRegion::Full, true),"),
+            ("native.rs", "media.paint(scene, id, bounds, size);"),
+            ("native.rs", "gpu.submit(scene).is_ok()"),
+            ("native_lib.rs", "mod media;"),
+        ):
+            path = render / name
+            original = path.read_text()
+            for replacement in ("", f"{token}\n{token}"):
+                with self.subTest(name=name, replacement=replacement):
+                    path.write_text(original.replace(token, replacement))
+                    with self.assertRaisesRegex(ValueError, "Unexpected native Canvas"):
+                        build.raster_sources(render, work)
+                    self.assertEqual(list(work.iterdir()), [])
+            path.write_text(original)
 
     def test_failed_export_audit_never_publishes_the_staged_products(self):
         def write_fixture(args, work):

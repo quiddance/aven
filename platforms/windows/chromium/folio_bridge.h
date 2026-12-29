@@ -27,6 +27,17 @@ struct FolioApi {
   // Libraries built before management still support editing.
   decltype(&aven_core_folio_manage) manage = nullptr;
 
+  // Local images need both insertion and texture restoration.
+  decltype(&aven_core_folio_set_image_decoder) set_image_decoder = nullptr;
+  decltype(&aven_core_folio_insert_image) insert_image = nullptr;
+
+  decltype(&aven_core_folio_images_pending) images_pending = nullptr;
+  decltype(&aven_core_folio_drop_point) drop_point = nullptr;
+
+  bool images() const {
+    return set_image_decoder && insert_image && images_pending && drop_point;
+  }
+
   explicit operator bool() const {
     return list && open && info && edit && rename && paint_windows && detach &&
            flush && close && dispose && input && caret && text_hit;
@@ -65,6 +76,14 @@ inline FolioApi ResolveFolioApi(HMODULE module) {
       GetProcAddress(module, "aven_core_folio_text_hit"));
   api.manage = reinterpret_cast<decltype(api.manage)>(
       GetProcAddress(module, "aven_core_folio_manage"));
+  api.set_image_decoder = reinterpret_cast<decltype(api.set_image_decoder)>(
+      GetProcAddress(module, "aven_core_folio_set_image_decoder"));
+  api.images_pending = reinterpret_cast<decltype(api.images_pending)>(
+      GetProcAddress(module, "aven_core_folio_images_pending"));
+  api.drop_point = reinterpret_cast<decltype(api.drop_point)>(
+      GetProcAddress(module, "aven_core_folio_drop_point"));
+  api.insert_image = reinterpret_cast<decltype(api.insert_image)>(
+      GetProcAddress(module, "aven_core_folio_insert_image"));
   return api;
 }
 

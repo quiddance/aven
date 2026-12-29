@@ -4790,6 +4790,8 @@ class AvenWindow {
         GetWindowThreadProcessId(active, nullptr) != GetCurrentThreadId()) {
       return false;
     }
+    if (winui::FolioImages::OwnsPicker(hwnd_, active))
+      return true;
     const auto style = GetWindowLongPtrW(active, GWL_STYLE);
     return (style & WS_POPUP) && !(style & (WS_CAPTION | WS_THICKFRAME));
   }

@@ -24,7 +24,7 @@
 namespace aven::winui {
 
 // Native controls follow Aven's FolioGroup order, 36-point measures and
-// wrapping from tools/folio-eidos/src/lib.rs. The local host omits media.
+// wrapping from tools/folio-eidos/src/lib.rs.
 class FolioPanelTools {
  public:
   explicit FolioPanelTools(const SidebarStyle& style, FolioCanvas& canvas)
@@ -238,8 +238,17 @@ class FolioPanelTools {
 
   double Height() const { return columns_ ? tools_.Height() + 14 : 50; }
 
+  std::function<void()> choose_image;
+
+  void Images(bool enabled) {
+    image_enabled_ = enabled;
+    buttons_[kImage].Visibility(enabled ? Visibility::Visible
+                                        : Visibility::Collapsed);
+    columns_ = 0;
+  }
+
   void Layout(double width) {
-    const size_t count = buttons_.size();
+    const size_t count = buttons_.size() - !image_enabled_;
     const auto capacity = static_cast<size_t>(
         std::clamp(std::floor((width - 38) / kSize), 1., double(count)));
     const auto rows = (count + capacity - 1) / capacity;
@@ -250,10 +259,11 @@ class FolioPanelTools {
     tools_.Width(kSize * columns);
     tools_.Height(kSize * ((count + columns - 1) / columns));
     for (size_t i = 0; i < count; ++i) {
+      auto& button = buttons_[i + (!image_enabled_ && i >= kImage)];
       const size_t in_row = std::min(columns, count - (i / columns) * columns);
-      Canvas::SetLeft(buttons_[i], (columns - in_row) * kSize * 0.5 +
-                                       i % columns * kSize + 2);
-      Canvas::SetTop(buttons_[i], i / columns * kSize + 2);
+      Canvas::SetLeft(
+          button, (columns - in_row) * kSize * 0.5 + i % columns * kSize + 2);
+      Canvas::SetTop(button, i / columns * kSize + 2);
     }
   }
 
@@ -264,11 +274,14 @@ class FolioPanelTools {
   friend struct SidebarSpacesTest;
   enum Index {
     kPointer = 0,
-    kShape = 3,
-    kLines = 5,
-    kUndo = 8,
-    kRedo = 9,
-    kDelete = 10
+    kImage = 3,
+    kShape = 4,
+    kLines = 6,
+    kSnap = 7,
+    kUndo = 9,
+    kRedo = 10,
+    kDelete = 11,
+    kCount
   };
   struct Action {
     FolioEvent event;
@@ -309,10 +322,11 @@ class FolioPanelTools {
                                     L"recenter", 1};
   static constexpr Action kActualSize{FolioSetZoom, L"Actual size · 100%", L"",
                                       L"actualSize", 1};
-  std::array<Action, 11> actions_{{
+  std::array<Action, kCount> actions_{{
       kSelect,
       {FolioPlaceText, L"Text", L"textformat.size", L"text"},
       {FolioPlaceNote, L"Sticky note", L"", L"note"},
+      {FolioMediaChange, L"Choose Image…", L"photo", L"addFile"},
       kRectangle,
       {FolioPen, L"Freehand", L"pencil", L"pen"},
       kArrow,
@@ -543,6 +557,13 @@ class FolioPanelTools {
     if (!canvas_.window() || !buttons_[index].IsEnabled())
       return;
     const auto life = std::weak_ptr<int>(life_);
+    if (index == kImage) {
+      // Show() can run a nested message loop and destroy this panel.
+      const auto choose = choose_image;
+      if (image_enabled_ && choose)
+        choose();
+      return;
+    }
     const auto event = actions_[index].event;
     if (event == FolioArmConnection) {
       if (connect_.IsEnabled())
@@ -583,7 +604,7 @@ class FolioPanelTools {
                            : Windows::UI::Color{255, 255, 255, 255};
     for (size_t i = 0; i < buttons_.size(); ++i) {
       auto button = buttons_[i];
-      const bool snap = i == 6 && snap_;
+      const bool snap = i == kSnap && snap_;
       const bool selected = actions_[i].event == active;
       button.Background(selected ? style_.accent()
                         : snap   ? style_.selected()
@@ -613,9 +634,9 @@ class FolioPanelTools {
   std::vector<Binding> bindings_;
   bool configured_ = false;
   double shortcuts_version_ = -1;
-  std::array<Button, 11> buttons_;
-  std::array<bool, 11> highlighted_{};
-  std::array<SolidColorBrush, 11> inks_;
+  std::array<Button, kCount> buttons_;
+  std::array<bool, kCount> highlighted_{};
+  std::array<SolidColorBrush, kCount> inks_;
   Canvas tools_;
   StackPanel navigation_;
   Button presets_{nullptr};
@@ -623,6 +644,7 @@ class FolioPanelTools {
   size_t columns_ = 0;
   ToggleMenuFlyoutItem connect_{nullptr};
   bool prefer_connect_ = false;
+  bool image_enabled_ = false;
   bool snap_ = false;
 };
 

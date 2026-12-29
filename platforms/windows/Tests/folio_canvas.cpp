@@ -467,6 +467,7 @@ int main() {
       [&] { canvas.Detach(); }));
   RECT frame{0, 0, 620, 420};
   REQUIRE(canvas.Place(frame));
+  REQUIRE(!canvas.CanImport());  // Older bridges keep their text-only path.
   auto child = canvas.window();
   REQUIRE(GetPropW(child, L"Aven.FolioCanvas") == child);
   const auto down = [&] {
@@ -583,6 +584,62 @@ int main() {
   canvas.Focus();
   SendMessageW(child, WM_KEYDOWN, VK_ESCAPE, 0);
   REQUIRE(!canvas.window() && !IsWindow(child));
+  // Exercise the native clipboard conversion with a private, padded,
+  // bottom-up 24-bit bitmap. No interaction with the system clipboard.
+  using aven::winui::FolioImages;
+  BITMAPINFOHEADER bitmap{};
+  bitmap.biSize = sizeof(bitmap);
+  bitmap.biPlanes = bitmap.biWidth = 1;
+  bitmap.biHeight = 2;
+  bitmap.biBitCount = 24;
+  std::vector<uint8_t> dib(sizeof(bitmap));
+  std::memcpy(dib.data(), &bitmap, sizeof(bitmap));
+  dib.insert(dib.end(), {255, 0, 0, 0, 0, 0, 255, 0});
+  const auto png = FolioImages::EncodeBitmap(dib);
+  FolioImages::Pixels converted;
+  REQUIRE(FolioImages::Decode(png.data(), png.size(), converted));
+  REQUIRE(converted.width == 1 && converted.height == 2 &&
+          converted.rgba ==
+              std::vector<uint8_t>({255, 0, 0, 255, 0, 0, 255, 255}));
+  dib.pop_back();
+  REQUIRE(FolioImages::EncodeBitmap(dib).empty());
+
+  // Probe paste eligibility without opening or replacing the system clipboard.
+  auto images = Callbacks();
+  images.set_image_decoder = [](AvenCoreFolio, AvenCoreFolioImageDecoder fn) {
+    return fn != nullptr;
+  };
+  images.images_pending = [](AvenCoreFolio) { return false; };
+  images.drop_point = [](AvenCoreFolio, double*) { return true; };
+  images.insert_image = [](AvenCoreFolio, const uint8_t*, size_t, uint32_t,
+                           uint32_t, bool, double,
+                           double) -> uint32_t { return 2; };
+  unsigned pastes = 0;
+  canvas.paste_image = [&] {
+    ++pastes;
+    return true;
+  };
+  REQUIRE(canvas.Attach(parent, images, pane, {}, {}) && canvas.Place(frame));
+  canvas.Focus();
+  REQUIRE(canvas.CanImport() && !canvas.CanPasteImage());
+  canvas.Detach();
+  images.info = [](AvenCoreFolio) {
+    return _strdup(R"({"status":{"selection":null,"multiple":0,"count":2}})");
+  };
+  REQUIRE(canvas.Attach(parent, images, pane, {}, {}) && canvas.Place(frame));
+  canvas.Focus();
+  REQUIRE(canvas.CanPasteImage());
+  SendMessageW(canvas.window(), WM_KEYDOWN, VK_SPACE, 0);
+  REQUIRE(!canvas.CanPasteImage());
+  SendMessageW(canvas.window(), WM_KEYUP, VK_SPACE, 0);
+  REQUIRE(canvas.CanPasteImage());
+  SendMessageW(canvas.window(), WM_PASTE, 0, 0);
+  REQUIRE(pastes == 1);
+  REQUIRE(canvas.Invoke(FolioArmConnection, 0));
+  REQUIRE(!canvas.CanPasteImage());
+  canvas.Hide();
+  REQUIRE(!canvas.CanImport() && !canvas.CanPasteImage());
+  canvas.Detach();
   REQUIRE(DestroyWindow(parent));
   winrt::uninit_apartment();
   std::cout

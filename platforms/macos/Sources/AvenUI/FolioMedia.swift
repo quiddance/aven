@@ -1,38 +1,30 @@
 #if AVEN_FOLIO
     import AppKit
+    import AvenCore
     import AvenKit
     import AVFoundation
     import CAvenFolio
     import ImageIO
     import UniformTypeIdentifiers
 
-    struct FolioMedia: Codable, Equatable, Sendable {
-        enum Kind: String, Codable, Sendable {
-            case image, video, audio, youtube, music, apple, spotify, page
-            var title: String {
-                switch self {
-                case .page: "Link"
-                case .image: "Image"
-                case .video: "Video"
-                case .audio: "Audio"
-                case .youtube: "YouTube"
-                case .music: "YouTube Music"
-                case .apple: "Apple Music"
-                case .spotify: "Spotify"
-                }
+    typealias FolioMedia = AvenCore.FolioMediaItem
+
+    extension FolioMedia.Kind {
+        var title: String {
+            switch self {
+            case .page: "Link"
+            case .image: "Image"
+            case .video: "Video"
+            case .audio: "Audio"
+            case .youtube: "YouTube"
+            case .music: "YouTube Music"
+            case .apple: "Apple Music"
+            case .spotify: "Spotify"
             }
-            var local: Bool { self == .image || self == .video || self == .audio || self == .page }
         }
+    }
 
-        let kind: Kind
-        let source: String
-        var name: String
-        var width: Int
-        var height: Int
-        var crop: [Double] = [0, 0, 1, 1]
-        var turns = 0
-        var flipped = false
-
+    extension FolioMedia {
         func samePlayer(as other: Self?) -> Bool {
             kind == other?.kind && source == other?.source
         }
@@ -101,18 +93,6 @@
         var provider: Provider? { kind.local ? nil : Provider.resolve(source, matching: kind) }
         var playerURL: URL? { provider?.url }
 
-        func file(in directory: URL?) -> URL? {
-            guard let directory, kind.local, let dot = source.firstIndex(of: "."),
-                UUID(uuidString: String(source[..<dot])) != nil, !source.contains("/"),
-                directory.resolvingSymlinksInPath().standardizedFileURL.path == directory.standardizedFileURL.path
-            else { return nil }
-            let file = directory.appendingPathComponent(source)
-            guard file.resolvingSymlinksInPath().path == file.path,
-                (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-            else { return nil }
-            return file
-        }
-
         static func readImage(_ file: URL, limit: Int = 2048) -> CGImage? {
             guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
             return CGImageSourceCreateThumbnailAtIndex(
@@ -156,20 +136,10 @@
                     size = (380, 132)
                 }
             }
-            let fm = FileManager.default
-            try fm.createDirectory(
-                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            guard directory.resolvingSymlinksInPath().path == directory.path else {
-                throw CocoaError(.fileWriteNoPermission)
+            let source = try store(ext: ext, in: directory) {
+                try FileManager.default.copyItem(at: url.resolvingSymlinksInPath(), to: $0)
             }
-            let source = UUID().uuidString + "." + ext
-            try fm.copyItem(at: url.resolvingSymlinksInPath(), to: directory.appendingPathComponent(source))
             return Self(kind: kind, source: source, name: url.lastPathComponent, width: size.0, height: size.1)
-        }
-
-        static func fit(width: Int, height: Int) -> (Int, Int) {
-            let scale = min(1, 480 / CGFloat(max(1, width)), 340 / CGFloat(max(1, height)))
-            return (max(1, Int((CGFloat(width) * scale).rounded())), max(1, Int((CGFloat(height) * scale).rounded())))
         }
     }
 

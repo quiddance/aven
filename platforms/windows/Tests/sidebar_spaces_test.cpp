@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <shlobj.h>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -10725,6 +10726,35 @@ struct SidebarSpacesTest {
     owner.value.Activate();
   }
 
+  static void ClearLibrarySearch(const LibrarySearchField& field) {
+    using namespace Microsoft::UI::Xaml::Automation::Peers;
+    using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
+    using Properties = Automation::AutomationProperties;
+    PumpUntil(
+        [&] {
+          return field.clear.Visibility() == Visibility::Visible &&
+                 field.clear.ActualWidth() > 0;
+        },
+        "A populated Library search did not offer Clear Search");
+    Check(Properties::GetName(field.clear) == L"Clear Search" &&
+              field.input.Padding().Right >= field.clear.ActualWidth() &&
+              field.input.Padding().Left == field.input.Padding().Right,
+          "Clear Search overlapped the query or lost its accessible label");
+    Check(field.clear.Focus(FocusState::Keyboard),
+          "Clear Search could not take keyboard focus");
+    ButtonAutomationPeer(field.clear)
+        .GetPattern(PatternInterface::Invoke)
+        .as<IInvokeProvider>()
+        .Invoke();
+    PumpUntil(
+        [&] {
+          return field.input.Text().empty() &&
+                 field.clear.Visibility() == Visibility::Collapsed &&
+                 field.input.FocusState() != FocusState::Unfocused;
+        },
+        "Clear Search did not return to the empty editor");
+  }
+
   static void FolioControls(OwnedWindow& owner, const Grid& host) {
     using namespace Microsoft::UI::Xaml::Automation::Peers;
     using Microsoft::UI::Xaml::Automation::Provider::IInvokeProvider;
@@ -10817,6 +10847,23 @@ struct SidebarSpacesTest {
     auto& panel = *library.folios_;
     Check(panel.entries_.empty() && !panel.editing(),
           "New Folio workspace was not empty");
+    const auto& field = panel.search_field_;
+    Check(field.input != library.search_ &&
+              field.input.Background() == library.search_.Background() &&
+              field.input.CornerRadius() == library.search_.CornerRadius() &&
+              field.input.MinHeight() == library.search_.MinHeight() &&
+              field.input.FontWeight().Weight ==
+                  library.search_.FontWeight().Weight &&
+              field.input.Padding() == library.search_.Padding() &&
+              field.input.PlaceholderText() == L"Search Folios…" &&
+              Automation::AutomationProperties::GetName(field.input) ==
+                  L"Search Folios" &&
+              field.clear.Visibility() == Visibility::Collapsed,
+          "Folio search diverged from the common Library field");
+    panel.search_.Text(L"Find a Folio");
+    ClearLibrarySearch(field);
+    Check(library.ShowingFolios() && library.search_.Text().empty(),
+          "Clearing a Folio search changed another Library section");
     panel.search_.Text(L"missing");
     library.Escape();
     Check(library.ShowingFolios() && panel.search_.Text().empty(),
@@ -11319,6 +11366,123 @@ struct SidebarSpacesTest {
     invoke(panel.entries_.front().button);
     PumpUntil([&] { return panel.placed_ && panel.id_ == id; },
               "Original did not reopen");
+    Check(
+        panel.api_.images() &&
+            tools.buttons_[tools.kImage].Visibility() == Visibility::Visible &&
+            Automation::AutomationProperties::GetAcceleratorKey(
+                tools.buttons_[tools.kImage]) == L"I",
+        "Image action is unavailable");
+    // Synthetic 240 x 144 indexed PNG with four horizontal bands. The last
+    // band is half-transparent to exercise premultiplied texture upload.
+    static constexpr uint8_t bands[] = {
+        0x89, 0x50, 0x4e, 0x47, 0xd,  0xa,  0x1a, 0xa,  0x0,  0x0,  0x0,  0xd,
+        0x49, 0x48, 0x44, 0x52, 0x0,  0x0,  0x0,  0xf0, 0x0,  0x0,  0x0,  0x90,
+        0x2,  0x3,  0x0,  0x0,  0x0,  0x4b, 0xcf, 0xe,  0x5b, 0x0,  0x0,  0x0,
+        0xc,  0x50, 0x4c, 0x54, 0x45, 0x12, 0x5c, 0x83, 0xff, 0x8b, 0x4d, 0xff,
+        0xc5, 0x73, 0x5b, 0x34, 0x5d, 0xba, 0x3c, 0xe4, 0x90, 0x0,  0x0,  0x0,
+        0x1,  0x74, 0x52, 0x4e, 0x53, 0x80, 0xad, 0x5e, 0x5b, 0x46, 0x0,  0x0,
+        0x0,  0x35, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0xed, 0xcb, 0xc1, 0x9,
+        0x0,  0x20, 0xc,  0x4,  0xb0, 0x2e, 0xe9, 0x92, 0x2e, 0x59, 0x87, 0x38,
+        0x50, 0x2c, 0xc9, 0x3f, 0xb5, 0x2,  0x25, 0xcb, 0xf2, 0x9c, 0xbc, 0x3,
+        0xb2, 0x2c, 0xcb, 0xb2, 0x2c, 0xcb, 0xf2, 0xa3, 0xdc, 0x1,  0xf9, 0x9f,
+        0xc,  0x0,  0x0,  0x0,  0x0,  0xd7, 0x1d, 0xbf, 0xac, 0x92, 0xec, 0xf4,
+        0x3d, 0x48, 0x5b, 0x0,  0x0,  0x0,  0x0,  0x49, 0x45, 0x4e, 0x44, 0xae,
+        0x42, 0x60, 0x82};
+    FolioImages::Pixels pixels;
+    Check(FolioImages::Decode(bands, sizeof(bands), pixels, 120) &&
+              pixels.source_width == 240 && pixels.source_height == 144 &&
+              pixels.width == 120 && pixels.height == 72 &&
+              pixels.rgba[0] == 255 && pixels.rgba.back() == 128 &&
+              pixels.rgba[pixels.rgba.size() - 2] <= 66,
+          "Unexpected WIC image size, color or opacity");
+    Check(!FolioImages::Decode(bands, sizeof(bands) - 1, pixels) &&
+              !FolioImages::Decode(bands, 32 * 1024 * 1024 + 1, pixels) &&
+              FolioImages::Read(L"\\\\server\\image.png").empty(),
+          "Accepted invalid image input");
+    const auto image_path = dir / L"bands.png";
+    {
+      std::ofstream file(image_path, std::ios::binary);
+      file.write(reinterpret_cast<const char*>(bands), sizeof(bands));
+      Check(file.good(), "Could not write local image");
+    }
+    const auto drop = [&](const fs::path& path) {
+      const auto target = panel.canvas_.window();
+      RECT box{};
+      Check(GetClientRect(target, &box), "No drawing to drop on");
+      const auto bytes = path.native().size() * sizeof(wchar_t);
+      auto block =
+          GlobalAlloc(GHND, sizeof(DROPFILES) + bytes + 2 * sizeof(wchar_t));
+      auto* files = static_cast<DROPFILES*>(GlobalLock(block));
+      Check(files != nullptr, "No drop buffer");
+      files->pFiles = sizeof(DROPFILES);
+      files->pt = {box.right * 3 / 4, box.bottom / 3};
+      files->fWide = TRUE;
+      std::memcpy(files + 1, path.c_str(), bytes);
+      GlobalUnlock(block);
+      SendMessageW(target, WM_DROPFILES, reinterpret_cast<WPARAM>(block), 0);
+      Check(panel.image_ != nullptr, "Canvas ignored file drop");
+    };
+    const auto before_image = state().GetNamedNumber(L"count");
+    drop(dir / L"missing.png");
+    PumpUntil([&] { return !panel.image_; }, "Missing image did not resolve");
+    Check(panel.image_notice_.Visibility() == Visibility::Visible &&
+              state().GetNamedNumber(L"count") == before_image,
+          "Missing image changed the drawing");
+    root.UpdateLayout();
+    panel.canvas_.Focus();
+    drop(image_path);
+    const auto dropped = panel.image_->at.value();
+    SendMessageW(panel.canvas_.window(), WM_KEYDOWN, VK_RIGHT, 0);
+    SendMessageW(panel.canvas_.window(), WM_KEYUP, VK_RIGHT, 0);
+    PumpUntil([&] { return !panel.image_; }, "Image drop did not resolve");
+    Check(panel.image_notice_.Visibility() == Visibility::Collapsed &&
+              state().GetNamedNumber(L"count") == before_image + 1 &&
+              panel.Flush(),
+          "Image did not save");
+    const auto origin = state().GetNamedArray(L"mediaOrigin");
+    double point[] = {origin.GetNumberAt(0), origin.GetNumberAt(1)};
+    Check(panel.api_.drop_point(panel.pane_, point) &&
+              std::abs(point[0] + 120 - dropped[0]) < 0.01 &&
+              std::abs(point[1] + 72 - dropped[1]) < 0.01,
+          "Panning while reading moved the drop");
+    root.UpdateLayout();
+    verify_tools();
+    Check(fs::remove(image_path), "Image kept the source open");
+    Check(panel.canvas_.Invoke(FolioUndo) &&
+              state().GetNamedNumber(L"count") == before_image,
+          "Image drop did not undo as a single edit");
+    Check(panel.canvas_.Invoke(FolioRedo) &&
+              state().GetNamedNumber(L"count") == before_image + 1 &&
+              panel.Flush(),
+          "Image did not redo");
+    panel.Back();
+    show_list();
+    // A restored rectangle alone does not prove the original was recovered.
+    static unsigned uploads = 0;
+    static auto register_decoder = panel.api_.set_image_decoder;
+    uploads = 0;
+    panel.api_.set_image_decoder = [](AvenCoreFolio pane,
+                                      AvenCoreFolioImageDecoder decoder) {
+      if (!decoder)
+        return register_decoder(pane, nullptr);
+      return register_decoder(
+          pane, [](const uint8_t* data, size_t length, uint32_t limit,
+                   void* context, AvenCoreFolioImageSink sink) {
+            if (!FolioImages::Decoder(data, length, limit, context, sink))
+              return false;
+            ++uploads;
+            return true;
+          });
+    };
+    invoke(panel.entries_.front().button);
+    PumpUntil([&] { return panel.placed_ && panel.id_ == id; },
+              "Image document did not reopen");
+    Check(state().GetNamedNumber(L"count") == before_image + 1,
+          "Reopened image missing");
+    Check(uploads == 1 && panel.canvas_.Paint() && uploads == 1,
+          "Repaint did not reuse the restored texture");
+    verify_tools();
+    drop(dir / L"late.png");
     library.SelectSection(LibrarySection::kArchive, L"");
     Check(!panel.editing() && !panel.visible_, "Switch retained a canvas");
     library.Close();
@@ -13545,6 +13709,13 @@ struct SidebarSpacesTest {
             "Shared Library search did not dispatch to its current section");
         PumpUntil(
             [&] { return !library.outgoing_ && !library.section_motion_; });
+        ClearLibrarySearch(library.search_field_);
+        drain_queries();
+        Check(queries.archive == 2 * (section == LibrarySection::kArchive) &&
+                  queries.downloads ==
+                      2 * (section == LibrarySection::kDownloads) &&
+                  queries.media == 2 * (section == LibrarySection::kMedia),
+              "Clear Search did not dispatch once to the current section");
         Check(card.sidebar->rows_.ChildrenTransitions() == transitions &&
                   card.sidebar->essentials_.ChildrenTransitions() ==
                       essential_transitions,
