@@ -1,6 +1,8 @@
 module aven.mojom;
 
 interface Transparency {
+  // Empty token stages the next commit. Updates carry the committed document token.
+  SetCosmeticStyle(string token, string url, string css);
   SetStyle(string css, bool for_next_document);
   SetPlayerAdFilteringForNextDocument(bool enabled);
 };

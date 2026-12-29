@@ -1,5 +1,7 @@
 #include "aven_embedder/aven_content_blocking.h"
 #include "aven_embedder/aven_engine.h"
+#include "aven_embedder/aven_transparency.mojom.h"
+#include "aven_embedder/cosmetic_page.h"
 #include "aven_embedder/aven_youtube_player.h"
 
 #include <map>
@@ -26,6 +28,15 @@
 
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
 
+extern "C" void aven_adblock_stylesheet(const char*,
+                                        const char*,
+                                        bool,
+                                        bool,
+                                        bool,
+                                        void*,
+                                        void (*)(void*,
+                                                 const uint8_t*,
+                                                 size_t));
 extern "C" void aven_adblock_initialize();
 extern "C" void aven_adblock_automatic_updates(bool enabled);
 extern "C" uint8_t aven_adblock_matches(const char* url,
@@ -82,6 +93,14 @@ int AllowedCategories(const GURL& url) {
   const auto& exceptions = Settings().exceptions;
   const auto exception = exceptions.find(Host(url));
   return exception == exceptions.end() ? 0 : exception->second;
+}
+
+using CosmeticPage = aven::cosmetic::Page<aven::mojom::Transparency>;
+
+aven::cosmetic::Policy CosmeticPolicy(const GURL& top) {
+  const int allowed = AllowedCategories(top);
+  return {aven_adblock_stylesheet, Settings().ads && !(allowed & 1),
+          Settings().trackers && !(allowed & 2)};
 }
 
 const char* RequestType(network::mojom::RequestDestination destination) {
@@ -320,6 +339,10 @@ class BlockingFactory : public network::SelfDeletingURLLoaderFactory {
 };
 }  // namespace
 
+void AvenObserveCosmeticFiltering(content::WebContents* contents) {
+  CosmeticPage::CreateForWebContents(contents, &CosmeticPolicy);
+}
+
 bool AvenShouldFilterYouTubePlayerAds(const GURL& url) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   return AvenIsYouTubePlayerPage(url) && Settings().ads &&
@@ -382,4 +405,5 @@ void AvenSetContentBlocking(BOOL ads,
       next.exceptions[host] = value;
   }
   Settings() = std::move(next);
+  CosmeticPage::PolicyChanged();
 }

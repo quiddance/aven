@@ -1,6 +1,7 @@
 #include "aven_desktop/content_blocking.h"
 #include "aven_desktop/aven_youtube_player.h"
 #include "aven_desktop/site_style.mojom.h"
+#include "aven_desktop/cosmetic_page.h"
 #include "base/base_paths.h"
 #include "base/path_service.h"
 #include "base/scoped_native_library.h"
@@ -48,6 +49,7 @@ struct Engine {
   AutomaticUpdates automatic_updates = nullptr;
   Initialize initialize = nullptr;
   Match match = nullptr;
+  cosmetic::Stylesheet stylesheet = nullptr;
   Engine() {
     base::FilePath directory;
     if (!base::PathService::Get(base::DIR_EXE, &directory))
@@ -58,6 +60,8 @@ struct Engine {
         library.GetFunctionPointer("aven_adblock_initialize"));
     match = reinterpret_cast<Match>(
         library.GetFunctionPointer("aven_adblock_matches"));
+    stylesheet = reinterpret_cast<cosmetic::Stylesheet>(
+        library.GetFunctionPointer("aven_adblock_stylesheet"));
     automatic_updates = reinterpret_cast<AutomaticUpdates>(
         library.GetFunctionPointer("aven_adblock_automatic_updates"));
     if (initialize && match)
@@ -125,6 +129,15 @@ const char* RequestType(network::mojom::RequestDestination destination) {
 
 // Keep only totals on the page that initiated the request. A late redirect
 // must not increment the next page's counters after a navigation.
+using CosmeticPage = aven::cosmetic::Page<windows::mojom::SiteStyle>;
+
+aven::cosmetic::Policy CosmeticPolicy(const GURL& top) {
+  const int allowed = AllowedCategories(top);
+  return {ContentBlockingAvailable() ? Rules().stylesheet : nullptr,
+          Settings().ads && !(allowed & 1),
+          Settings().trackers && !(allowed & 2)};
+}
+
 class PageCounts : public content::PageUserData<PageCounts> {
  public:
   explicit PageCounts(content::Page& page) : PageUserData(page) {}
@@ -380,8 +393,10 @@ bool ContentBlockingAvailable() {
 
 void ConfigureContentBlockingPage(content::WebContents* page) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  if (page)
+  if (page) {
     BlockingPage::CreateForWebContents(page);
+    CosmeticPage::CreateForWebContents(page, &CosmeticPolicy);
+  }
 }
 
 void ProxyContentBlockingFactory(content::RenderFrameHost* frame,
@@ -412,5 +427,6 @@ void SetContentBlocking(bool ads,
                         std::map<std::string, int> exceptions) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   Settings() = {ads, trackers, std::move(exceptions)};
+  CosmeticPage::PolicyChanged();
 }
 }  // namespace aven

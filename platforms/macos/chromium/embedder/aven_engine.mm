@@ -771,6 +771,7 @@ class PageDelegate : public content::WebContentsObserver,
   using content::WebContentsObserver::BeforeUnloadFired;
   explicit PageDelegate(AVPageImpl* page)
       : content::WebContentsObserver(page->_contents.get()), page_(page) {
+    AvenObserveCosmeticFiltering(web_contents());
     favicon::ContentFaviconDriver::FromWebContents(web_contents())
         ->AddObserver(this);
     zoom::ZoomController::FromWebContents(web_contents())->AddObserver(this);

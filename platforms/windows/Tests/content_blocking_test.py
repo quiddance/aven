@@ -66,6 +66,10 @@ struct PageCounts {
   static auto* GetForPage(content::Page& page){return &page;}
   static auto* GetOrCreateForPage(content::Page& page){return &page;}
 };
+struct CosmeticPage {
+  inline static int refreshes = 0;
+  static void PolicyChanged() { ++refreshes; }
+};
 const char* RequestType(int){return "script";}
 uint8_t Match(std::string_view name,const char*,const char*,const char*,bool ads,bool trackers){
   return (ads && (name=="ad" || name=="both") ? 1 : 0) |
@@ -100,7 +104,9 @@ int main() {
     check("example.test",ads,trackers);
   }
   request.request_initiator=&frame;
+  int previous = CosmeticPage::refreshes;
   SetContentBlocking(true,true,{{"example.test",1},{"sub.example.test",2}});
+  assert(CosmeticPage::refreshes == previous + 1);
   check("example.test.",false,true);
   check("sub.example.test",true,false);
   check("other.example.test",true,true);
@@ -135,6 +141,91 @@ int main() {
             offset = adapter.index(start)
             fixture = fixture.replace(key, adapter[offset : adapter.index(end, offset)])
         links_settings_test.LinksSettingsTests.compile_run(self, fixture)
+
+    def test_automatic_sheet_is_owned_by_the_exact_document(self):
+        headers = dict.fromkeys(
+            (
+                "third_party/blink/public/platform/web_security_origin.h",
+                "third_party/blink/public/platform/web_url.h",
+                "third_party/blink/public/web/web_document.h",
+                "url/gurl.h",
+            ),
+            "",
+        )
+        links_settings_test.LinksSettingsTests.compile_run(
+            self,
+            r"""
+#include <cassert>
+#include <string>
+struct GURL {
+  std::string url;
+  const auto& spec() const { return url; }
+  bool SchemeIsHTTPOrHTTPS() const { return url.starts_with("https:"); }
+};
+namespace blink {
+enum class WebCssOrigin { kUser };
+struct WebStyleSheetKey {
+  int value = 0;
+  bool IsNull() const { return !value; }
+};
+struct WebString {
+  static auto FromUtf8(const std::string& s) { return s; }
+};
+struct Origin {
+  bool IsOpaque() const { return false; }
+  bool IsSameOriginWith(Origin) const { return true; }
+};
+struct Document {
+  std::string token, url, css;
+  int key = 0;
+  auto ToString() const { return token; }
+};
+struct WebDocument {
+  Document* state;
+  bool IsNull() const { return !state; }
+  const auto& Token() const { return *state; }
+  GURL Url() const { return {state->url}; }
+  bool IsActive() const { return true; }
+  Origin GetSecurityOrigin() const { return {}; }
+  Origin TopFrameOrigin() const { return {}; }
+  WebStyleSheetKey InsertStyleSheet(std::string css, void*, WebCssOrigin) {
+    assert(state->css.empty());
+    state->css = css;
+    return {++state->key};
+  }
+  void RemoveInsertedStyleSheet(WebStyleSheetKey key, WebCssOrigin) {
+    assert(!state->css.empty() && key.value == state->key);
+    state->css.clear();
+  }
+};
+}
+#include "platforms/desktop/chromium/cosmetic_renderer.h"
+int main() {
+  aven::cosmetic::Renderer renderer;
+  blink::Document a{"one", "https://example.test/", ""}, b{"two", a.url, ""};
+  renderer.Set({}, "", a.url, "initial");
+  renderer.Start({&a});
+  renderer.Set({&a}, "", b.url, "staged");
+  assert(a.css == "initial");
+  // A policy update wins even if the new document's root is delayed.
+  renderer.Set({&b}, b.token, b.url, "updated");
+  renderer.Start({&b});
+  renderer.Set({&b}, a.token, b.url, "late from previous document");
+  b.url += "#section";
+  renderer.Set({&b}, b.token, a.url, "late from previous URL");
+  assert(b.css == "updated" && a.css == "initial");
+  renderer.Set({&b}, b.token, b.url, "");
+  assert(b.css.empty());
+  // A cancelled navigation cannot style another URL or a later visit.
+  renderer.Set({&b}, "", a.url, "cancelled");
+  blink::Document c{"three", b.url, ""}, d{"four", a.url, ""};
+  renderer.Start({&c});
+  renderer.Start({&d});
+  assert(c.css.empty() && d.css.empty());
+}
+""",
+            headers,
+        )
 
 
 if __name__ == "__main__":

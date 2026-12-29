@@ -1,3 +1,4 @@
+mod cosmetic;
 use lorica::{Categories, EASYLIST, EASYPRIVACY, Filter, Snapshot};
 use std::{
     ffi::{CStr, c_char},

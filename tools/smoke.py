@@ -80,6 +80,9 @@ class Fixture(BaseHTTPRequestHandler):
         "/fullscreen": "fullscreen.html",
         "/fullscreen-child": "fullscreen-child.html",
         "/full-page": "full-page.html",
+        "/cosmetic": "cosmetic.html",
+        "/cosmetic-frame": "cosmetic.html",
+        "/cosmetic-control": "cosmetic.html",
     }
 
     def do_GET(self):
@@ -667,6 +670,7 @@ def main(
     glance_focus_only=False,
     glance_colors_only=False,
     full_page_only=False,
+    cosmetic_only=False,
     folio_only=False,
     pdf_only=False,
     fullscreen_only=False,
@@ -678,6 +682,11 @@ def main(
 ):
     app = Path(app).resolve()
     executable = app / "Contents/MacOS/Aven"
+    if cosmetic_only and (
+        not headless
+        or b"aven-local-headless-cosmetic-v1" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes()
+    ):
+        raise RuntimeError("Cosmetic checks require a compatible hidden build. No app was launched.")
     if full_page_only and (
         not headless
         or b"aven-local-headless-full-page-v1" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes()
@@ -830,6 +839,12 @@ def main(
                 args.append("--aven-smoke-folio-only")
             if pdf_only:
                 args.append("--aven-smoke-pdf-only")
+            if cosmetic_only:
+                env.update(HOME=str(temporary), CFFIXED_USER_HOME=str(temporary))
+                args.extend(["--aven-smoke-cosmetic-only", "-AvenAutomaticallyUpdates", "NO"])
+                args.append("--no-proxy-server")
+                resolver = next(i for i, arg in enumerate(args) if arg.startswith("--host-resolver-rules="))
+                args[resolver] += ", MAP cosmetic.aven.test 127.0.0.1"
             if full_page_only:
                 args.append("--aven-smoke-full-page-only")
             if glance_colors_only:
@@ -1085,6 +1100,13 @@ def main(
                         "pdf-preview",
                         "pdf-exit",
                     }
+                if cosmetic_only:
+                    expected = {
+                        "bridge-version",
+                        "aven-local-headless-cosmetic-v1",
+                        "cosmetic-policy",
+                        "cosmetic-navigation",
+                    }
                 if full_page_only:
                     expected = {
                         "bridge-version",
@@ -1311,7 +1333,7 @@ PATH="/opt/homebrew/bin:$PATH" /usr/bin/env -u AVEN_SMOKE_VM python3 smoke.py "$
             ).returncode
 
 
-HIDDEN_ONLY = {"--module-settings-only", "--folio-only", "--full-page-only"}
+HIDDEN_ONLY = {"--cosmetic-only", "--module-settings-only", "--folio-only", "--full-page-only"}
 
 
 def guest_mode(args):
@@ -1321,6 +1343,7 @@ def guest_mode(args):
 
 
 LOCAL_HEADLESS_SUITES = {
+    "--cosmetic-only",
     "--full-page-only",
     "--pdf-only",
     "--arc-import-only",
@@ -1392,6 +1415,7 @@ def run_cli(args):
         tab_switch_only="--tab-switch-only" in args[2:],
         glance_focus_only="--glance-focus-only" in args[2:],
         full_page_only="--full-page-only" in args[2:],
+        cosmetic_only="--cosmetic-only" in args[2:],
         glance_colors_only="--glance-colors-only" in args[2:],
         folio_only="--folio-only" in args[2:],
         pdf_only="--pdf-only" in args[2:],

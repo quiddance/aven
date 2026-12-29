@@ -8,6 +8,7 @@
 #include "aven_desktop/site_style.mojom.h"
 #include "aven_desktop/aven_youtube_player.h"
 #include "aven_desktop/site_tint.h"
+#include "aven_desktop/cosmetic_renderer.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/values.h"
@@ -91,6 +92,13 @@ class SiteStyleObserver final
       mojo::PendingAssociatedReceiver<windows::mojom::SiteStyle> receiver) {
     receivers_.Add(this, std::move(receiver));
   }
+  void SetCosmeticStyle(const std::string& token,
+                        const std::string& url,
+                        const std::string& css) override {
+    cosmetic_.Set(render_frame()->GetWebFrame()->GetDocument(), token, url,
+                  css);
+  }
+
   void SetStyle(const std::string& css, bool for_next_document) override {
     if (for_next_document) {
       next_css_ = css;
@@ -104,6 +112,9 @@ class SiteStyleObserver final
   void SetPlayerAdFilteringForNextDocument(bool enabled) override {
     filter_next_player_ads_ = enabled;
   }
+  void DidCreateDocumentElement() override {
+    cosmetic_.Start(render_frame()->GetWebFrame()->GetDocument());
+  }
   void DidCreateNewDocument() override {
     // Consume the queued sheet before a post-commit update can arrive.
     // The root element may still be waiting for streamed HTML.
@@ -114,6 +125,7 @@ class SiteStyleObserver final
   }
   void OnDestruct() override { delete this; }
 
+  aven::cosmetic::Renderer cosmetic_;
   bool filter_next_player_ads_ = false;
   std::string css_;
   std::optional<std::string> next_css_;
@@ -123,8 +135,7 @@ class SiteStyleObserver final
 }  // namespace
 
 void InstallSiteStyleObserver(content::RenderFrame* frame) {
-  if (frame->IsMainFrame())
-    new SiteStyleObserver(frame);
+  new SiteStyleObserver(frame);
 }
 
 void ApplySiteStyleAtDocumentStart(content::RenderFrame* frame) {
