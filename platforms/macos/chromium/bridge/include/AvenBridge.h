@@ -164,6 +164,16 @@ NS_SWIFT_UI_ACTOR
 - (void)requestClose:(void (^)(BOOL allowed))completion;
 @optional
 @property(nonatomic, readonly) NSUInteger blockedRequests;
+@property(nonatomic, readonly)
+    NSDictionary<NSString*, NSArray<NSNumber*>*>* blockedDestinations;
+@property(nonatomic, readonly)
+    NSDictionary<NSString*, NSNumber*>* siteRepairState;
+- (BOOL)revealAutomaticElements:(BOOL)show document:(NSString*)document;
+- (BOOL)reloadAllowingAdsOnce:(NSString*)document
+    NS_SWIFT_NAME(reloadAllowingAdsOnce(document:));
+- (void)countHiddenElements:(NSString*)document
+                 completion:(void (^)(NSInteger))completion
+    NS_SWIFT_NAME(countHiddenElements(document:completion:));
 @property(nonatomic, readonly, nullable) NSString* siteScriptOrigin;
 @property(nonatomic, readonly) NSString* profileDocument;
 - (BOOL)canPreviewSiteStyle:(NSString*)document

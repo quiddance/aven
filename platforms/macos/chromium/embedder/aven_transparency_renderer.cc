@@ -6,6 +6,7 @@
 
 #include "aven_embedder/aven_transparency.mojom.h"
 #include "aven_embedder/aven_youtube_player.h"
+#include "aven_embedder/cosmetic_matches.h"
 #include "aven_embedder/cosmetic_renderer.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
@@ -65,6 +66,12 @@ class TransparencyObserver
                         const std::string& css) override {
     cosmetic_.Set(render_frame()->GetWebFrame()->GetDocument(), token, url,
                   css);
+  }
+
+  void CountCosmeticMatches(const std::string& token,
+                            CountCosmeticMatchesCallback reply) override {
+    std::move(reply).Run(
+        cosmetic_.Count(render_frame()->GetWebFrame()->GetDocument(), token));
   }
 
   void SetStyle(const std::string& css, bool for_next_document) override {
@@ -127,7 +134,7 @@ class TransparencyObserver
 
   std::string css_;
   std::optional<std::string> next_css_;
-  aven::cosmetic::Renderer cosmetic_;
+  aven::cosmetic::Renderer cosmetic_{aven::cosmetic::CountMatches};
   bool filter_next_player_ads_ = false;
   mojo::AssociatedReceiverSet<aven::mojom::Transparency> receivers_;
 };

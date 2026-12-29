@@ -1,0 +1,200 @@
+import AppKit
+import AvenBridge
+import AvenKit
+import SwiftUI
+
+extension EngineSmoke {
+    struct ProtectionFailure: Error {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
+    }
+
+    private func hidden(_ page: AVPage) async -> Int {
+        await withCheckedContinuation { result in
+            let dispatched: Void? = page.countHiddenElements?(document: page.profileDocument ?? "") {
+                result.resume(returning: $0)
+            }
+            if dispatched == nil { result.resume(returning: -1) }
+        }
+    }
+
+    func checkFrameLimit(_ page: AVPage, base: URL) async throws {
+        for count in [16, 17] {
+            page.load(base.appendingPathComponent("cosmetic-\(count)"))
+            guard await waitFor({ page.title == "frames-\(count)" && !page.loading }),
+                await hidden(page) == (count == 16 ? 16 : -1)
+            else { throw ProtectionFailure("Frame limit at \(count)") }
+        }
+    }
+
+    func checkSiteProtection(_ page: AVPage) async throws {
+        guard Self.isHeadless, let token = page.profileDocument else {
+            throw ProtectionFailure("Missing document controls")
+        }
+        func reveal(_ value: Bool, _ document: String) -> Bool {
+            page.revealAutomaticElements?(value, document: document) == true
+        }
+        func reload(_ document: String) -> Bool {
+            page.reloadAllowingAdsOnce?(document: document) == true
+        }
+        guard page.blockedRequests == 3, page.blockedAds == 2, page.blockedTrackers == 2,
+            page.blockedDestinations?["cosmetic.aven.test"] == [2, 1, 2],
+            page.blockedDestinations?["tracker.aven.test"] == [0, 1, 1]
+        else {
+            throw ProtectionFailure("Overlapping requests (ads \(page.blockedAds), trackers \(page.blockedTrackers))")
+        }
+        let initial = await hidden(page)
+        guard initial == 4 else { throw ProtectionFailure("Expected four hidden elements, got \(initial)") }
+        checks.append("cosmetic-counts")
+        let saved = shortcutStore.preferences.contentBlocking
+        #if AVEN_LORICA
+            try await exerciseProtectionViews(page)
+            checks.append("aven-lorica-controls-v1")
+        #else
+            guard reveal(true, token),
+                await waitFor({ page.title == "visible" }), await hidden(page) == 0,
+                reveal(false, token), await waitFor({ page.title == "hidden" }), reload(token)
+            else { throw ProtectionFailure("Document repairs unavailable") }
+        #endif
+        guard await waitFor({ page.profileDocument != token && !page.loading && page.title == "visible" })
+        else { throw ProtectionFailure("One-reload exception did not commit (\(page.title))") }
+        let after = await hidden(page)
+        guard page.siteRepairState?["adsPaused"] == 1, page.blockedRequests == 2,
+            page.blockedAds == 0, page.blockedTrackers == 2, after == 0
+        else {
+            let paused = page.siteRepairState?["adsPaused"]?.boolValue == true
+            throw ProtectionFailure(
+                "Reload paused \(paused), requests \(page.blockedRequests ?? 0), ads \(page.blockedAds), "
+                    + "trackers \(page.blockedTrackers), hidden \(after)")
+        }
+        guard !reveal(true, token), !reload(token)
+        else { throw ProtectionFailure("Accepted stale document") }
+        let temporary = page.profileDocument
+        page.reload()
+        guard await waitFor({ page.profileDocument != temporary && !page.loading && page.title == "hidden" }),
+            page.siteRepairState?["adsPaused"] == 0, page.blockedRequests == 3, await hidden(page) == 4,
+            shortcutStore.preferences.contentBlocking == saved
+        else { throw ProtectionFailure("Temporary changes survived reload") }
+        checks.append("cosmetic-repairs")
+    }
+
+    #if AVEN_LORICA
+        private func exerciseProtectionViews(_ page: AVPage) async throws {
+            let rect = NSRect(x: 0, y: 0, width: 304, height: 760)
+            let panel = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            defer { panel.close() }
+            var dismissed = false
+            let actions = PageActions(store: shortcutStore, confirmPlayback: { _ in }, dismiss: { dismissed = true })
+            let view = NSHostingView(rootView: actions.background(Color(nsColor: .windowBackgroundColor)))
+            view.sizingOptions = [.intrinsicContentSize]
+            panel.contentView = view
+            panel.setContentSize(rect.size)
+            func descendants(_ parent: NSView) -> [NSView] {
+                [parent] + parent.subviews.flatMap(descendants)
+            }
+            func button(_ label: String) -> NSButton? {
+                guard let root = panel.contentView else { return nil }
+                root.layoutSubtreeIfNeeded()
+                return descendants(root).compactMap { $0 as? NSButton }.first {
+                    $0.title == label || ($0.accessibilityLabel() ?? "").hasPrefix(label)
+                }
+            }
+            func click(_ label: String) async throws {
+                guard await waitFor({ button(label)?.isEnabled == true }), let control = button(label) else {
+                    throw ProtectionFailure("Missing or disabled control \(label)")
+                }
+                control.performClick(nil)
+                try await Task.sleep(for: .milliseconds(180))
+            }
+            func toggleFirst(_ state: NSControl.StateValue) throws {
+                guard let root = panel.contentView,
+                    let toggle = descendants(root).compactMap({ $0 as? NSSwitch }).first, toggle.isEnabled
+                else { throw ProtectionFailure("Missing protection switch") }
+                toggle.state = state
+                guard toggle.sendAction(toggle.action, to: toggle.target) else {
+                    throw ProtectionFailure("Protection switch failed")
+                }
+            }
+            func capture(_ name: String) async throws {
+                guard let folder = ProcessInfo.processInfo.environment["AVEN_LORICA_RENDERS"],
+                    let root = panel.contentView, !panel.isVisible
+                else { return }
+                try await Task.sleep(for: .milliseconds(180))
+                root.layoutSubtreeIfNeeded()
+                if root === view {
+                    let fitted = NSSize(width: rect.width, height: ceil(view.intrinsicContentSize.height))
+                    panel.setContentSize(fitted)
+                    view.frame.size = fitted
+                    try await Task.sleep(for: .milliseconds(100))
+                    root.layoutSubtreeIfNeeded()
+                }
+                guard let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) else {
+                    throw ProtectionFailure("Missing bitmap")
+                }
+                root.cacheDisplay(in: root.bounds, to: bitmap)
+                let url = URL(fileURLWithPath: folder).appendingPathComponent(name + ".png")
+                try bitmap.representation(using: .png, properties: [:])?.write(to: url, options: .withoutOverwriting)
+            }
+            guard await waitFor({ button("Site not working?") != nil }) else {
+                throw ProtectionFailure("Missing embedded repair view")
+            }
+            try await capture("page")
+            let original = shortcutStore.preferences.contentBlocking
+            try toggleFirst(.off)
+            guard await waitFor({ page.title == "visible" }),
+                shortcutStore.preferences.contentBlocking.exception(for: "cosmetic.aven.test").allowTrackers,
+                page.siteRepairState?["canReload"] == 0
+            else { throw ProtectionFailure("Site switch did not apply") }
+            try toggleFirst(.on)
+            guard await waitFor({ page.title == "hidden" }), shortcutStore.preferences.contentBlocking == original
+            else {
+                throw ProtectionFailure("Site switch did not reset")
+            }
+            try await click("Blocked requests")
+            guard
+                await waitFor({
+                    descendants(view).contains { ($0 as? NSTextField)?.stringValue == "4" }
+                })
+            else { throw ProtectionFailure("Missing live count") }
+            try await capture("requests")
+            try await click("Back")
+            try await click("Site not working?")
+            try await capture("repair")
+            try await click("Show hidden elements")
+            guard await waitFor({ page.title == "visible" }), page.blockedRequests == 3 else {
+                throw ProtectionFailure("Reveal changed manual or network policy")
+            }
+            try await click("Restore element hiding")
+            guard await waitFor({ page.title == "hidden" }) else { throw ProtectionFailure("Restore failed") }
+            let before = page.profileDocument
+            try await click("Allow ads for one reload")
+            guard dismissed else { throw ProtectionFailure("Reload did not dismiss") }
+
+            guard
+                await waitFor({
+                    page.profileDocument != before && !page.loading && page.siteRepairState?["adsPaused"] == 1
+                })
+            else { throw ProtectionFailure("Temporary reload did not settle") }
+            panel.setContentSize(NSSize(width: 550, height: 540))
+            let privacy = ContentBlockingSettings(store: shortcutStore)
+            panel.contentView = NSHostingView(rootView: privacy.background(Color(nsColor: .windowBackgroundColor)))
+            panel.setContentSize(NSSize(width: 550, height: 540))
+            try await capture("privacy")
+            try await click("Protection level")
+            try await capture("level")
+            try toggleFirst(.off)
+            guard await waitFor({ !self.shortcutStore.preferences.contentBlocking.blockAds }),
+                shortcutStore.preferences.contentBlocking.blockTrackers
+            else { throw ProtectionFailure("Privacy switch did not apply") }
+            try await click("Use Standard")
+            guard shortcutStore.preferences.contentBlocking == original else {
+                throw ProtectionFailure("Privacy reset failed")
+            }
+            try await click("Back")
+            try await click("Filter lists")
+            try await capture("lists")
+            try await click("Back")
+        }
+    #endif
+}

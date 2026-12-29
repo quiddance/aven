@@ -13,6 +13,13 @@
     // EasyList exempts the literal loopback address from generic hiding.
     document.title = early ? "unexpected generic match" : "control";
   } else {
+    // One ad, one dual match and a redirect to a tracker. Never leave loopback.
+    for (const path of ["/banner-ads-rotator/fixture.js", "/banner-ads-rotator/a8c-analytics.js",
+                        "/content-blocking-redirect"]) {
+      const script = document.createElement("script");
+      script.src = path;
+      document.head.append(script);
+    }
     const main = document.createElement("main");
     main.innerHTML = '<button>Continue</button><div id="manual">Manual choice</div>';
     document.body.append(main);
@@ -66,7 +73,7 @@
       const same = frames.same.contentDocument?.getElementById("static");
       const state = hidden(slot);
       const fields = {
-        early: early || !!location.hash,
+        early: early || !!location.hash || performance.getEntriesByType("navigation")[0]?.type === "reload",
         attributes: clean && idMatched && removed,
         dynamic: hidden(changed) === state && hidden(added) === state,
         manual: hidden(manual),

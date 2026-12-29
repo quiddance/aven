@@ -17,7 +17,8 @@ namespace aven::cosmetic {
 // author's adopted sheets, the site editor's CSS or manual element choices.
 class Renderer {
  public:
-  Renderer();
+  using Counter = int (*)(blink::WebDocument, std::string_view);
+  explicit Renderer(Counter counter = nullptr);
   ~Renderer();
 
   void Set(blink::WebDocument document,
@@ -42,8 +43,21 @@ class Renderer {
       return;
     key_ = {};
     owner_.clear();
+    applied_.clear();
     if (pending)
       Apply(document, pending->url, pending->css);
+  }
+
+  // Only called for visible details. Count distinct live automatic matches,
+  // never user styles, rules, descendant boxes or historical DOM mutations.
+  int Count(blink::WebDocument document, const std::string& token) const {
+    if (document.IsNull() || !document.IsActive() ||
+        document.Token().ToString() != token || owner_ != token)
+      return -1;
+    if (key_.IsNull())
+      return 0;
+
+    return counter_ ? counter_(document, applied_) : -1;
   }
 
  private:
@@ -73,22 +87,27 @@ class Renderer {
       document.RemoveInsertedStyleSheet(key_, blink::WebCssOrigin::kUser);
     key_ = {};
     owner_ = token;
+    applied_.clear();
     if (css.empty() || !url.SchemeIsHTTPOrHTTPS() || !document.IsActive())
       return;
     const auto origin = document.GetSecurityOrigin();
     if (origin.IsOpaque() ||
         !origin.IsSameOriginWith(document.TopFrameOrigin()))
       return;
+    if (counter_)
+      applied_ = css;
     key_ = document.InsertStyleSheet(blink::WebString::FromUtf8(css), nullptr,
                                      blink::WebCssOrigin::kUser);
   }
 
   blink::WebStyleSheetKey key_;
   std::string owner_;
+  const Counter counter_;
+  std::string applied_;
   std::optional<Pending> pending_;
 };
 
-inline Renderer::Renderer() = default;
+inline Renderer::Renderer(Counter counter) : counter_(counter) {}
 inline Renderer::~Renderer() = default;
 
 }  // namespace aven::cosmetic

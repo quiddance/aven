@@ -7,7 +7,7 @@
     import EidosHost
     import SwiftUI
 
-    /// Only the current host, counters and confirmed settings cross the UI boundary.
+    /// Only current document hosts, counters and confirmed settings cross the UI boundary.
     struct ProtectionSnapshot: Encodable {
         struct Site: Encodable {
             let host: String
@@ -16,7 +16,34 @@
             let blockedAds: UInt
             let blockedTrackers: UInt
             let blockedRequests: UInt?
-            let canRepair = false
+            var canRepair = false
+            var repair: Repair?
+            var hiddenElements: Int?
+            var destinations: [Destination] = []
+        }
+
+        struct Repair: Encodable, Equatable {
+            let canReveal: Bool
+            let canReload: Bool
+            let revealed: Bool
+            let adsPaused: Bool
+
+            init?(_ state: [String: NSNumber]?) {
+                guard let state, let reveal = state["canReveal"], let reload = state["canReload"],
+                    let visible = state["revealed"], let paused = state["adsPaused"]
+                else { return nil }
+                canReveal = reveal.boolValue
+                canReload = reload.boolValue
+                revealed = visible.boolValue
+                adsPaused = paused.boolValue
+            }
+        }
+
+        struct Destination: Encodable {
+            let host: String
+            let ads: UInt64
+            let trackers: UInt64
+            let requests: UInt64
         }
 
         struct Lists: Encodable, Equatable {
@@ -87,7 +114,7 @@
         private struct Intent: Decodable {
             enum Operation: String, Decodable {
                 case ads, trackers, hiding, standard, update, exceptions
-                case protect, allowAds, allowTrackers, reset, reload, privacy
+                case protect, allowAds, allowTrackers, reset, reload, privacy, reveal, reloadOnce, inspect
             }
             let op: Operation
             let value: Bool?
@@ -98,16 +125,29 @@
         var openExceptions: () -> Void = {}
         @State private var status: ProtectionSnapshot.Lists?
         @State private var error: String?
+        @State private var repair: ProtectionSnapshot.Repair?
+        @State private var hidden: Int?
+        @State private var inspection: UUID?
+
+        @State private var height: CGFloat = 120
 
         var body: some View {
-            LoricaSurface(snapshot: snapshot, receive: handle)
-                .task {
-                    // Reading status never starts a worker. Sleep only while mounted.
-                    while !Task.isCancelled {
-                        refresh()
-                        do { try await Task.sleep(for: .seconds(2)) } catch { break }
-                    }
+            GeometryReader { area in
+                LoricaSurface(snapshot: snapshot, receive: handle) { size in
+                    guard size.height.isFinite, size.height > 0 else { return }
+                    height = ceil(size.height)
                 }
+                .frame(width: area.size.width, height: area.size.height)
+            }
+            .frame(height: height)
+            .onDisappear { inspection = nil }
+            .task {
+                // Reading status never starts a worker. Sleep only while mounted.
+                while !Task.isCancelled {
+                    refresh()
+                    do { try await Task.sleep(for: .seconds(2)) } catch { break }
+                }
+            }
         }
 
         private var snapshot: ProtectionSnapshot {
@@ -116,10 +156,24 @@
                 let rule = prefs.exception(for: target.host)
                 let _ = store.selectedPageLoad?.blockedAds
                 let _ = store.selectedPageLoad?.blockedTrackers
-                return ProtectionSnapshot.Site(
+                var details = ProtectionSnapshot.Site(
                     host: target.host, allowAds: rule.allowAds, allowTrackers: rule.allowTrackers,
                     blockedAds: target.page.blockedAds, blockedTrackers: target.page.blockedTrackers,
                     blockedRequests: target.page.blockedRequests)
+                details.canRepair = repair != nil
+                details.repair = repair
+                if inspection != nil {
+                    details.hiddenElements = hidden
+                    details.destinations = (target.page.blockedDestinations ?? [:]).compactMap { host, row in
+                        guard row.count == 3 else { return nil }
+                        return ProtectionSnapshot.Destination(
+                            host: host, ads: row[0].uint64Value, trackers: row[1].uint64Value,
+                            requests: row[2].uint64Value)
+                    }.sorted {
+                        $0.requests == $1.requests ? $0.host < $1.host : $0.requests > $1.requests
+                    }
+                }
+                return details
             }
             let canHide = store.engine?.setAutomaticHiding != nil
             return ProtectionSnapshot(
@@ -131,17 +185,45 @@
         private func refresh() {
             let next = store.engine?.filterListStatus.map(ProtectionSnapshot.Lists.init)
             if next != status { status = next }
+            guard let target = document, current(target) else { return }
+            let available = ProtectionSnapshot.Repair(target.page.siteRepairState)
+            if repair != available { repair = available }
+            guard let session = inspection else { return }
+            target.page.countHiddenElements?(document: target.token) { count in
+                guard session == inspection, current(target) else { return }
+                hidden = count >= 0 ? count : nil
+            }
+        }
+
+        private func current(_ target: Document) -> Bool {
+            !store.isPrivate && store.protectionPage === target.page && target.page.profileDocument == target.token
+                && store.pageActionPresentation.blockingHost == target.host
+                && SiteBlockingException.normalizedHost(target.page.committedURL?.absoluteString ?? "") == target.host
         }
 
         private func handle(_ data: Data) {
             guard let intent = try? JSONDecoder().decode(Intent.self, from: data), !store.isPrivate else { return }
             error = nil
             if let target = document {
-                guard store.protectionPage === target.page, target.page.profileDocument == target.token,
-                    store.pageActionPresentation.blockingHost == target.host,
-                    SiteBlockingException.normalizedHost(target.page.committedURL?.absoluteString ?? "") == target.host
-                else { return }
+                guard current(target) else { return }
                 switch intent.op {
+                case .inspect:
+                    hidden = nil
+                    inspection = intent.value == true ? UUID() : nil
+                    refresh()
+                case .reveal:
+                    guard let show = intent.value else { return }
+                    if target.page.revealAutomaticElements?(show, document: target.token) != true {
+                        error = "Could not change element hiding."
+                    }
+                    refresh()
+                case .reloadOnce:
+                    if target.page.reloadAllowingAdsOnce?(document: target.token) == true {
+                        target.dismiss()
+                    } else {
+                        error = "This page can’t be reloaded with a temporary exception."
+                        refresh()
+                    }
                 case .privacy:
                     target.dismiss()
                     store.privacySettingsRequested = true
@@ -191,6 +273,7 @@
         }
 
         private func change(_ edit: (inout ContentBlockingPreferences) -> Void) {
+            defer { refresh() }
             if !store.changeBlocking(edit) { error = "Could not save site protection settings." }
         }
     }
@@ -199,15 +282,13 @@
         let snapshot: ProtectionSnapshot
         let receive: (Data) -> Void
 
+        let resize: (CGSize) -> Void
+
         func makeNSView(context: Context) -> Container { Container(page: snapshot.site != nil) }
         func updateNSView(_ view: Container, context: Context) {
+            view.host?.onPreferredSizeChanged = resize
             view.host?.onIntent = receive
             view.apply(snapshot)
-        }
-
-        func sizeThatFits(_ proposal: ProposedViewSize, nsView: Container, context: Context) -> CGSize? {
-            guard let width = proposal.width, width > 0, Float(width).isFinite else { return nil }
-            return nsView.host?.sizeThatFits(width: width)
         }
 
         static func dismantleNSView(_ view: Container, coordinator: ()) {
@@ -227,15 +308,21 @@
                 let host = EidosHost(application: app, registry: EidosNativeRegistry())
                 self.host = host
                 addSubview(host.root)
-                host.onPreferredSizeChanged = { [weak self] _ in self?.invalidateIntrinsicContentSize() }
+
                 host.lifecycle(UInt32(EIDOS_LAUNCH))
             }
 
             required init?(coder: NSCoder) { nil }
-            override var intrinsicContentSize: NSSize { subviews.first?.intrinsicContentSize ?? .zero }
+            private var measuredWidth: CGFloat = 0
             override func layout() {
                 super.layout()
                 subviews.first?.frame = bounds
+                // Measure only the final host width. SwiftUI can probe narrow
+                // widths while negotiating a scroll view or a settings group.
+                if bounds.width != measuredWidth, bounds.width > 0 {
+                    measuredWidth = bounds.width
+                    _ = host?.sizeThatFits(width: measuredWidth)
+                }
             }
 
             func apply(_ snapshot: ProtectionSnapshot) {

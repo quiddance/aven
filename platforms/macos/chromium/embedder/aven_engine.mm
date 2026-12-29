@@ -1109,6 +1109,13 @@ class PageDelegate : public content::WebContentsObserver,
       [page_ applyTransparencyToFrame:handle->GetRenderFrameHost()
                                   URL:handle->GetURL()
                       forNextDocument:!handle->IsPageActivation()];
+      auto* frame = handle->GetRenderFrameHost();
+      if (!handle->IsPageActivation() && frame->IsRenderFrameLive()) {
+        mojo::AssociatedRemote<aven::mojom::Transparency> receiver;
+        frame->GetRemoteAssociatedInterfaces()->GetInterface(&receiver);
+        receiver->SetPlayerAdFilteringForNextDocument(
+            AvenShouldFilterYouTubePlayerAds(handle));
+      }
     }
   }
   void RenderFrameHostChanged(content::RenderFrameHost* old_frame,
@@ -1643,10 +1650,6 @@ class PageDelegate : public content::WebContentsObserver,
   mojo::AssociatedRemote<aven::mojom::Transparency> receiver;
   frame->GetRemoteAssociatedInterfaces()->GetInterface(&receiver);
   receiver->SetStyle(base::SysNSStringToUTF8(css ?: @""), forNextDocument);
-  if (forNextDocument) {
-    receiver->SetPlayerAdFilteringForNextDocument(
-        AvenShouldFilterYouTubePlayerAds(url));
-  }
 }
 - (instancetype)initWithContents:(std::unique_ptr<content::WebContents>)contents
                          profile:(NSString*)profileID
@@ -1729,6 +1732,35 @@ class PageDelegate : public content::WebContentsObserver,
   NSWindow* sheet = _passwordPrompt;
   _passwordPrompt = nil;
   [sheet.sheetParent endSheet:sheet returnCode:NSModalResponseCancel];
+}
+- (BOOL)canUseSiteControls {
+  return _contents && !_closing && !_accessLocked && !_linkPreview && _engine &&
+         !_engine->_privateProfile && !_failure &&
+         _contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
+         !_contents->GetPrimaryMainFrame()->IsErrorDocument();
+}
+- (NSDictionary<NSString*, NSArray<NSNumber*>*>*)blockedDestinations {
+  return [self canUseSiteControls] ? AvenBlockedDestinations(_contents.get())
+                                   : @{};
+}
+- (NSDictionary<NSString*, NSNumber*>*)siteRepairState {
+  return [self canUseSiteControls] ? AvenSiteRepairState(_contents.get()) : @{};
+}
+- (BOOL)revealAutomaticElements:(BOOL)show document:(NSString*)document {
+  return [self canUseSiteControls] && [_profileDocument isEqual:document] &&
+         AvenReveal(_contents.get(), show);
+}
+- (BOOL)reloadAllowingAdsOnce:(NSString*)document {
+  return [self canUseSiteControls] && [_profileDocument isEqual:document] &&
+         AvenReloadOnce(_contents.get());
+}
+- (void)countHiddenElements:(NSString*)document
+                 completion:(void (^)(NSInteger))completion {
+  if (![self canUseSiteControls] || ![_profileDocument isEqual:document]) {
+    completion(-1);
+    return;
+  }
+  AvenCountHidden(_contents.get(), completion);
 }
 - (NSUInteger)blockedRequests {
   return _contents ? AvenGetBlockedCounts(_contents.get()).requests : 0;

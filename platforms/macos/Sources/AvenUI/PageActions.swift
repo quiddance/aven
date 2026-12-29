@@ -179,8 +179,7 @@ struct PageActions: View {
                             store: store, document: .init(page: page, host: host, token: token, dismiss: dismiss)
                         )
                         .id(token + "/" + host)
-                        .padding(12)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                        .frame(maxWidth: .infinity)
                     }
                 #else
                     nativeProtection(for: host)
