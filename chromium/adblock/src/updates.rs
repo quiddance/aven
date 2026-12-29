@@ -55,19 +55,106 @@ const PUBLIC: &str = "40374591ea8c259cbb445e84fde05ca6af8d9c49379d5787a77a58f9c4
 const INDEX: &str =
     "https://raw.githubusercontent.com/quiddance/lorica/refs/heads/list-channel/v1.bin";
 const RELEASES: &str = "https://github.com/quiddance/lorica/releases/download/";
-static AUTOMATIC: Mutex<bool> = Mutex::new(false);
+#[derive(Clone, Copy, Default)]
+struct Checks {
+    automatic: bool,
+    ready: bool,
+    requested: bool,
+    running: bool,
+    manual: bool,
+    failed: bool,
+    last_success: u64,
+    next_attempt: u64,
+}
+
+impl Checks {
+    fn request(&mut self) -> bool {
+        if !self.ready || self.running || self.requested {
+            return false;
+        }
+        self.requested = true;
+        true
+    }
+
+    fn begin(&mut self, due: bool) -> bool {
+        if self.running || !(self.requested || self.automatic && due) {
+            return false;
+        }
+        self.running = true;
+        self.manual = std::mem::take(&mut self.requested);
+        true
+    }
+
+    fn allowed(&self) -> bool {
+        self.automatic || (self.running && self.manual)
+    }
+
+    fn complete(&mut self, success: bool, now: u64, delay: Duration) {
+        self.manual = false;
+        self.running = false;
+        self.failed = !success;
+        if success {
+            self.last_success = now;
+        }
+        self.next_attempt = now.saturating_add(delay.as_secs());
+    }
+}
+
+static CHECKS: std::sync::LazyLock<Mutex<Checks>> = std::sync::LazyLock::new(Mutex::default);
 static CHANGED: Condvar = Condvar::new();
 
+fn checks() -> std::sync::MutexGuard<'static, Checks> {
+    CHECKS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub(super) fn enable(value: bool) {
-    let mut automatic = AUTOMATIC.lock().unwrap_or_else(|e| e.into_inner());
-    if *automatic != value {
-        *automatic = value;
+    let mut state = checks();
+    if state.automatic != value {
+        state.automatic = value;
         CHANGED.notify_one();
     }
 }
 
+pub(super) fn request() -> bool {
+    let accepted = checks().request();
+    if accepted {
+        CHANGED.notify_one();
+    }
+    accepted
+}
+
+// Bits shared with the native status presentation. Packaged revision 0
+// always uses only the two built-in lists.
+fn extra_lists(optional: &str) -> u64 {
+    optional.split(',').fold(0, |mask, id| {
+        mask | match id {
+            "easylist-germany" => 1,
+            "easylist-cookie" => 2,
+            "fanboy-annoyance" => 4,
+            _ => 0,
+        }
+    })
+}
+
+pub(super) fn status() -> super::ListStatus {
+    let s = *checks();
+    super::ListStatus {
+        extra_lists: extra_lists(option_env!("AVEN_LORICA_EXTRA_LISTS").unwrap_or("")),
+        ready: s.ready.into(),
+        automatic: s.automatic.into(),
+        checking: (s.requested || s.running).into(),
+        failed: s.failed.into(),
+        last_success: s.last_success,
+        next_attempt: if s.automatic && !(s.requested || s.running) {
+            s.next_attempt
+        } else {
+            0
+        },
+    }
+}
+
 fn allowed() -> Result<(), Failure> {
-    if *AUTOMATIC.lock().unwrap_or_else(|e| e.into_inner()) {
+    if checks().allowed() {
         Ok(())
     } else {
         Err("automatic updates disabled".into())
@@ -143,22 +230,19 @@ fn refresh(worker: &mut Updater<'_>, custom: Option<&str>) -> Result<bool, Failu
 }
 
 fn remaining(cache: &Path, restored: bool) -> Duration {
-    let delay = |name: &str, interval: Duration| {
-        cache
-            .join(name)
-            .symlink_metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|time| time.elapsed().ok())
-            .map(|age| interval.saturating_sub(age))
-            .unwrap_or_default()
+    let modified = |name: &str| cache.join(name).symlink_metadata().ok()?.modified().ok();
+    let attempt = modified("attempt");
+    // A failed manual check can be newer than a still-current verified
+    // snapshot. Its retry must supersede the older six-hour deadline.
+    let (last, interval) = match modified("success") {
+        Some(success) if restored && attempt.is_none_or(|time| time <= success) => {
+            (Some(success), INTERVAL)
+        }
+        _ => (attempt, RETRY),
     };
-    let retry = delay("attempt", RETRY);
-    if restored {
-        retry.max(delay("success", INTERVAL))
-    } else {
-        retry
-    }
+    last.and_then(|time| time.elapsed().ok())
+        .map(|age| interval.saturating_sub(age))
+        .unwrap_or_default()
 }
 
 fn mark(cache: &Path, name: &str) {
@@ -167,15 +251,21 @@ fn mark(cache: &Path, name: &str) {
     let _ = std::fs::File::create_new(path);
 }
 
+fn timestamp(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 fn wait_until_due(delay: Duration) {
-    let automatic = AUTOMATIC.lock().unwrap_or_else(|e| e.into_inner());
-    if !*automatic {
+    let guard = checks();
+    if !guard.automatic {
         let _guard = CHANGED
-            .wait_while(automatic, |v| !*v)
+            .wait_while(guard, |s| !s.automatic && !s.requested)
             .unwrap_or_else(|e| e.into_inner());
     } else if !delay.is_zero() {
         let _result = CHANGED
-            .wait_timeout_while(automatic, delay, |v| *v)
+            .wait_timeout_while(guard, delay, |s| s.automatic && !s.requested)
             .unwrap_or_else(|e| e.into_inner());
     }
 }
@@ -234,23 +324,43 @@ pub(super) fn start(filter: &'static Filter) {
                     return;
                 };
                 let mut delay = remaining(&cache, filter.current().revision() != 0);
+                let last_success = cache
+                    .join("success")
+                    .symlink_metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .map(timestamp)
+                    .unwrap_or_default();
+                {
+                    let mut state = checks();
+                    state.ready = true;
+                    state.last_success = last_success;
+                    state.next_attempt =
+                        timestamp(SystemTime::now()).saturating_add(delay.as_secs());
+                }
+                let mut deadline = SystemTime::now() + delay;
                 loop {
-                    wait_until_due(delay);
-                    delay = remaining(&cache, filter.current().revision() != 0);
-                    if allowed().is_err() || !delay.is_zero() {
+                    wait_until_due(
+                        deadline
+                            .duration_since(SystemTime::now())
+                            .unwrap_or_default(),
+                    );
+                    if !checks().begin(SystemTime::now() >= deadline) {
                         continue;
                     }
                     mark(&cache, "attempt");
-                    delay = match refresh(&mut worker, custom) {
-                        Ok(_) => {
-                            mark(&cache, "success");
-                            INTERVAL
-                        }
-                        Err(_) => {
-                            eprintln!("Lorica refresh failed. Keeping active rules.");
-                            RETRY
-                        }
-                    };
+                    let success = refresh(&mut worker, custom).is_ok();
+                    if success {
+                        mark(&cache, "success");
+                        delay = INTERVAL;
+                    } else {
+                        eprintln!("Lorica refresh failed. Keeping active rules.");
+                        mark(&cache, "attempt");
+                        delay = RETRY;
+                    }
+                    let now = SystemTime::now();
+                    deadline = now + delay;
+                    checks().complete(success, timestamp(now), delay);
                 }
             });
         if result.is_err() {
@@ -262,6 +372,31 @@ pub(super) fn start(filter: &'static Filter) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_check_is_single_flight_and_does_not_change_preferences() {
+        let mut s = Checks::default();
+        assert!(!s.request());
+        s.ready = true;
+        assert!(!s.begin(true));
+        assert!(s.request());
+        assert!(!s.request());
+        assert!(s.begin(false) && s.allowed());
+        assert!(!s.request());
+        s.complete(true, 100, INTERVAL);
+        assert!(!s.allowed() && !s.automatic);
+        assert_eq!(s.last_success, 100);
+        assert_eq!(s.next_attempt, 100 + INTERVAL.as_secs());
+        s.automatic = true;
+        assert!(!s.begin(false));
+        assert!(s.begin(true) && s.allowed());
+        s.automatic = false;
+        assert!(!s.allowed());
+        s.complete(false, 200, RETRY);
+        assert_eq!(s.last_success, 100);
+        assert!(s.failed && !s.running);
+        assert!(s.request());
+    }
+
     #[test]
     fn exact_public_key_and_catalog() {
         assert_eq!(verification_key(&"ab".repeat(32)), Some([0xab; 32]));
@@ -301,6 +436,20 @@ mod tests {
         assert!(remaining(cache, true) > INTERVAL / 2);
         assert!(remaining(cache, false) <= RETRY);
     }
+    #[test]
+    fn failed_manual_check_supersedes_recent_success_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path();
+        let success = std::fs::File::create(cache.join("success")).unwrap();
+        success
+            .set_modified(SystemTime::now() - Duration::from_secs(300))
+            .unwrap();
+        assert!(remaining(cache, true) > RETRY);
+        mark(cache, "attempt");
+        let delay = remaining(cache, true);
+        assert!(delay > RETRY / 2 && delay <= RETRY);
+    }
+
     #[test]
     fn another_process_can_release_the_cache_after_startup() {
         let make_filter = || {
@@ -345,6 +494,8 @@ mod tests {
         .unwrap();
         let instance = Filter::new(base);
         let dir = tempfile::tempdir().unwrap();
+        assert_eq!(extra_lists("easylist-germany,fanboy-annoyance"), 5);
+        assert_eq!(extra_lists("easylist-cookie"), 2);
         let sources = catalog("easylist-germany").unwrap();
         let signing = SigningKey::from_bytes(&[11; 32]);
         let mut worker = Updater::open(

@@ -120,6 +120,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @Published public private(set) var splitDragTabID: UUID?
     private var splitDragCreatedPage = false
     @Published public var commandBarEditsCurrentTab = false
+    package var privacySettingsRequested = false
     @Published public var settingsPresented = false
     @Published public var settingsWindowVisible = false
     @Published public var shortcutRecording = false
@@ -2454,7 +2455,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         }
     }
 
+    private(set) var workspaceSaveFailures: UInt = 0
+
     private func reportWorkspaceSaveFailure(_ error: Error) {
+        workspaceSaveFailures &+= 1
         diagnostics?.record(.saveFailure(error))
         self.error = "Could not save the workspace: \(error.localizedDescription)"
     }

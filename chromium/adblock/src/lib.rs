@@ -43,6 +43,35 @@ pub extern "C" fn aven_adblock_automatic_updates(enabled: bool) {
     let _ = enabled;
 }
 
+/// Process-local list status. Timestamps are Unix seconds, zero if unknown.
+#[repr(C)]
+#[derive(Default)]
+pub struct ListStatus {
+    ready: u64,
+    automatic: u64,
+    checking: u64,
+    failed: u64,
+    last_success: u64,
+    next_attempt: u64,
+    extra_lists: u64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aven_adblock_list_status() -> ListStatus {
+    #[cfg(feature = "list-updates")]
+    return updates::status();
+    #[cfg(not(feature = "list-updates"))]
+    ListStatus::default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aven_adblock_check_now() -> bool {
+    #[cfg(feature = "list-updates")]
+    return updates::request();
+    #[cfg(not(feature = "list-updates"))]
+    false
+}
+
 /// Zero denotes the local packaged fallback.
 #[unsafe(no_mangle)]
 pub extern "C" fn aven_adblock_revision() -> u64 {

@@ -1730,6 +1730,9 @@ class PageDelegate : public content::WebContentsObserver,
   _passwordPrompt = nil;
   [sheet.sheetParent endSheet:sheet returnCode:NSModalResponseCancel];
 }
+- (NSUInteger)blockedRequests {
+  return _contents ? AvenGetBlockedCounts(_contents.get()).requests : 0;
+}
 - (NSUInteger)blockedAds {
   return _contents ? AvenGetBlockedCounts(_contents.get()).ads : 0;
 }
@@ -4328,6 +4331,16 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
   _reportedDebuggingAllowed = allowed;
   _reportedDebuggingAddress = address;
   [_eventSink debuggingDidChange];
+}
+- (NSDictionary<NSString*, NSNumber*>*)filterListStatus {
+  return AvenFilterListStatus();
+}
+- (BOOL)checkFilterLists {
+  return !_privateProfile && !_shuttingDown && AvenCheckFilterLists();
+}
+- (void)setAutomaticHiding:(BOOL)enabled {
+  if (!_privateProfile && !_shuttingDown)
+    AvenSetAutomaticHiding(enabled);
 }
 - (void)setContentBlockingAds:(BOOL)ads
                      trackers:(BOOL)trackers

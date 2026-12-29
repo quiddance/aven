@@ -117,6 +117,16 @@ fn toolbar() -> Ui {
 
 eidos::app!(toolbar);
 
+#[no_mangle]
+pub extern "C" fn aven_lorica_privacy() -> *mut Ui {
+    eidos::create_app(lorica_ui::privacy)
+}
+
+#[no_mangle]
+pub extern "C" fn aven_lorica_page() -> *mut Ui {
+    eidos::create_app(lorica_ui::page)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

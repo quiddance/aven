@@ -179,7 +179,7 @@ uint64_t aven::video_picture_generation = 0;
 #endif
 struct PageToolState {
   bool picture = false, meeting = false, can_picture = false;
-  int ads = 0, trackers = 0;
+  int ads = 0, trackers = 0, requests = 0;
 };
 namespace aven::tools {
 #include "request.h"
@@ -270,7 +270,7 @@ struct Panel {
   std::shared_ptr<int> open_ = std::make_shared<int>(0);
   bool retiring_ = false, password_token_ = false, permission_token_ = false;
   int refreshes = 0;
-  void Counts(int, int) { assert(false); }
+  void Counts(int, int, int) { assert(false); }
   bool ReadTools() { assert(false); }
   void ReflectTools(bool) { assert(false); }
   void BuildChoices() { assert(false); }

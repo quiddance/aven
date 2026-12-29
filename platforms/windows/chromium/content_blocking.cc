@@ -1,4 +1,6 @@
 #include "aven_desktop/content_blocking.h"
+
+#include <limits>
 #include "aven_desktop/aven_youtube_player.h"
 #include "aven_desktop/site_style.mojom.h"
 #include "aven_desktop/cosmetic_page.h"
@@ -193,6 +195,8 @@ struct RequestPolicy {
       return false;
     if (auto* frame = document.AsRenderFrameHostIfValid()) {
       auto& counts = PageCounts::GetOrCreateForPage(frame->GetPage())->counts;
+      if (counts.requests < std::numeric_limits<uint64_t>::max())
+        ++counts.requests;
       if (categories & 1)
         ++counts.ads;
       if (categories & 2)

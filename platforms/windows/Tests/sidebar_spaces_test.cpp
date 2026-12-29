@@ -12488,23 +12488,24 @@ struct SidebarSpacesTest {
     PageToolsDisplay tools;
     tools.blocking = tools.block_trackers = tools.allow_trackers = true;
     panel.UpdateTools(&tools);
-    panel.Counts(2, 2);
+    panel.Counts(2, 2, 3);
     Check(
         !panel.ads_switch_.IsEnabled() && panel.trackers_switch_.IsEnabled() &&
             panel.trackers_switch_.IsOn() && !panel.ads_switch_.IsOn() &&
             !Properties::GetHelpText(panel.ads_switch_).empty() &&
             Properties::GetHelpText(panel.trackers_switch_).empty() &&
             !panel.blocking_reason_.Text().empty() &&
-            panel.counts_.Text() == L"2  Ads blocked       2  Trackers blocked",
+            panel.counts_.Text() == L"Blocked requests: 3   ·   Ads: 2   ·   Trackers: 2",
         "Page Actions lost independent availability or overlap counts");
     tools.block_ads = tools.allow_ads = true;
     tools.allow_trackers = false;
     panel.UpdateTools(&tools);
-    panel.Counts(0, 0);
+    panel.Counts(0, 0, 0);
     Check(panel.ads_switch_.IsOn() && !panel.trackers_switch_.IsOn() &&
               panel.blocking_reason_.Visibility() == Visibility::Collapsed &&
               Properties::GetHelpText(panel.ads_switch_).empty() &&
-              panel.model_.ads_count == 0 && panel.model_.tracker_count == 0,
+              panel.model_.ads_count == 0 && panel.model_.tracker_count == 0 &&
+              panel.model_.request_count == 0,
           "Updated protection retained a stale allowance, reason or count");
     owner.value.Content(application_host);
     PumpUntil([&] { return application_host.IsLoaded() && !host.IsLoaded(); });
@@ -12616,6 +12617,7 @@ struct SidebarSpacesTest {
           snapshot.allow_ads = site.ads;
           snapshot.ads = 7;
           snapshot.trackers = 3;
+          snapshot.requests = 8;
           PageToolChoice action{L"ext", L"Example", L"2", site.pinned,
                                 true,   nullptr,    0};
           if (!site.priv) {
@@ -12659,7 +12661,7 @@ struct SidebarSpacesTest {
             !panel.reader_button_.IsEnabled() && !panel.picture_.IsEnabled() &&
             !panel.media_.IsEnabled() && panel.ads_switch_.IsOn() &&
             !panel.trackers_switch_.IsOn() &&
-            panel.counts_.Text() == L"7  Ads blocked       3  Trackers blocked",
+            panel.counts_.Text() == L"Blocked requests: 8   ·   Ads: 7   ·   Trackers: 3",
         "A short window lost scrolling, blocking counts or capabilities");
     Check(
         panel.playback_.Visibility() == Visibility::Visible &&

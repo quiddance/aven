@@ -14,6 +14,7 @@ namespace aven {
 struct PageBlockCounts {
   uint64_t ads = 0;
   uint64_t trackers = 0;
+  uint64_t requests = 0;
 };
 PageBlockCounts BlockCounts(content::WebContents* page);
 bool ContentBlockingAvailable();

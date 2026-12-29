@@ -134,7 +134,7 @@ def toolbar_inputs():
 
 def canvas_inputs():
     if not (root := canvas_root()):
-        return {}
+        return {"eidos/" + key: value for key, value in toolbar_inputs().items()}
     gpu = root.parent / "eidos/crates/eidos-canvas"
     if not (gpu / "apple/Package.swift").is_file() or not (gpu / "Cargo.toml").is_file():
         raise ValueError("Place Eidos with eidos-canvas beside the aven-canvas checkout before building Folios")
@@ -168,6 +168,14 @@ def build_canvas():
     before = canvas_inputs()
     if not before:
         return
+    if canvas_root():
+        build_canvas_library(before)
+    build_eidos(before)
+    if canvas_inputs() != before:
+        raise ValueError("Canvas or Eidos sources changed during compilation")
+
+
+def build_canvas_library(before):
     subprocess.run(
         [
             "cargo",
@@ -210,6 +218,9 @@ def build_canvas():
         )
         # SwiftPM doesn't track the contents of archives named by linker flags.
         os.environ["AVEN_FOLIO_ARCHIVE_DIGEST"] = digest(output / "libaven_folio.a")
+
+
+def build_eidos(before):
     if any(key.startswith("eidos/") for key in before):
         folder = (FOLIO_SDK or LOCAL) / "folio-eidos"
         stamp = folder / "inputs.json"
@@ -219,14 +230,14 @@ def build_canvas():
         if FOLIO_SDK:
             tools["pins"] = digest(ROOT / "tools/folio-eidos/pins.json")
         data = json.dumps(tools, sort_keys=True)
-        files = ("libEidosHost.a", "EidosHost.swiftmodule", "module.modulemap", "eidos_ui.h")
+        files = ("libEidosHost.a", "EidosHost.swiftmodule", "module.modulemap", "eidos_ui.h", "lorica-v1")
         if not (
             stamp.is_file() and stamp.read_text() == data and all((folder / "host" / file).is_file() for file in files)
         ):
             subprocess.run(["sh", "tools/folio-eidos/build.sh"], cwd=ROOT, check=True)
             stamp.write_text(data)
-    if canvas_inputs() != before:
-        raise ValueError("Canvas sources changed during compilation")
+        # SwiftPM does not track the contents of the archive in linker flags.
+        os.environ["AVEN_EIDOS_ARCHIVE_DIGEST"] = digest(folder / "host/libEidosHost.a")
 
 
 def build_custos():

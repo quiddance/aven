@@ -14,7 +14,7 @@ struct ToolModel {
   bool styles = false, global = false, transparent = false, custom = false,
        updating = false;
   int security = 0;
-  uint64_t ads_count = 0, tracker_count = 0;
+  uint64_t ads_count = 0, tracker_count = 0, request_count = 0;
   static void Read(void* output, const PageToolState* s) {
     auto& model = *static_cast<ToolModel*>(output);
     model.host = s->host;
@@ -30,6 +30,7 @@ struct ToolModel {
     model.trackers = s->allow_trackers;
     model.ads_count = s->ads;
     model.tracker_count = s->trackers;
+    model.request_count = s->requests;
     model.styles = s->styles;
     model.global = s->globally_enabled;
     model.transparent = s->transparent;
@@ -491,7 +492,7 @@ void BuildOverview() {
   normal_.Children().Append(rows);
   privacy_.Spacing(3);
   privacy_.Children().Append(
-      Line(L"shield.lefthalf.filled", Caption(L"Content blocking", 12, true)));
+      Line(L"shield.lefthalf.filled", Caption(L"Site protection", 12, true)));
   counts_ = Caption(L"", 11);
   counts_.Foreground(style_.secondary());
   counts_.TextWrapping(TextWrapping::Wrap);
@@ -919,11 +920,13 @@ void BuildChoices() {
   }
 }
 std::vector<ToggleSwitch> cleanup_switches_;
-void Counts(uint64_t ads, uint64_t trackers) {
+void Counts(uint64_t ads, uint64_t trackers, uint64_t requests) {
+  model_.request_count = requests;
   model_.ads_count = ads;
   model_.tracker_count = trackers;
-  counts_.Text(hstring(std::to_wstring(ads) + L"  Ads blocked       " +
-                       std::to_wstring(trackers) + L"  Trackers blocked"));
+  counts_.Text(hstring(L"Blocked requests: " + std::to_wstring(requests) +
+                       L"   ·   Ads: " + std::to_wstring(ads) +
+                       L"   ·   Trackers: " + std::to_wstring(trackers)));
 }
 void ReflectPicture() {
   picture_.IsEnabled(model_.can_picture);
@@ -956,7 +959,7 @@ void ReflectTools(bool refresh_extensions) {
   Visible(settings_, has_tools_ && !private_page_);
   ads_switch_.IsOn(model_.ads);
   trackers_switch_.IsOn(model_.trackers);
-  Counts(model_.ads_count, model_.tracker_count);
+  Counts(model_.ads_count, model_.tracker_count, model_.request_count);
   transparent_.IsEnabled(model_.global);
   transparent_.IsOn(model_.global && model_.transparent);
   Visible(enable_, !model_.global);
@@ -1011,6 +1014,7 @@ void BeginCounts() {
                            auto& copy = *static_cast<PageToolState*>(ctx);
                            copy.ads = state->ads;
                            copy.trackers = state->trackers;
+                           copy.requests = state->requests;
                            copy.picture = state->picture;
                            copy.meeting = state->meeting;
                            copy.can_picture = state->can_picture;
@@ -1018,7 +1022,7 @@ void BeginCounts() {
         life.expired() || retiring_ || tools_.generation != binding.generation)
       return;
     if (model_.blocking)
-      Counts(update.ads, update.trackers);
+      Counts(update.ads, update.trackers, update.requests);
     if (model_.picture != update.picture || model_.meeting != update.meeting ||
         model_.can_picture != update.can_picture) {
       model_.picture = update.picture;

@@ -85,6 +85,9 @@ def configure(versions):
 
 
 EDITOR_TESTS = (
+    "testMountedSettingsAndPage",
+    "testListHealthKeepsFallbackExplicit",
+    "testProtectionChangesRequireDurableStorage",
     "testPreviewFileSurvivesFirstEditAndRecovery",
     "testWorkspaceRollbackKeepsMediaTrashAndLaterExport",
     "testNativeEditingAndReopenWithoutWindow",

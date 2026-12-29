@@ -99,6 +99,7 @@ int main() {
     source.host = L"example.test";
     source.state.ads = 8;
     source.state.trackers = 12;
+    source.state.requests = 16;
     source.state.allow_ads = true;
     source.profile = L"Work";
     source.favicon = {1, 2};
@@ -112,6 +113,7 @@ int main() {
   }
   assert(model.host == L"example.test" && model.profile == L"Work");
   assert(model.ads && !model.trackers && model.ads_count == 8 && model.tracker_count == 12);
+  assert(model.request_count == 16);
   assert(model.favicon[0] == 1 && model.css == L"body{color:red}");
   assert(model.cleanup.size() == 1 && model.cleanup[0].selected && model.cleanup[0].icon.empty());
   assert(model.extensions.size() == 1 && model.extensions[0].detail == L"7");

@@ -645,6 +645,7 @@ bool PerformPageTool(uint64_t token,
     const auto counts = BlockCounts(page);
     state.ads = counts.ads;
     state.trackers = counts.trackers;
+    state.requests = counts.requests;
     if (command == PageTool::kCounts) {
       data.Visit(sink, visitor);
       return true;

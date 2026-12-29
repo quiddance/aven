@@ -24,3 +24,5 @@ for file in EidosHost.swiftmodule eidos_ui.h module.modulemap libEidosHost.a; do
     cp "$project/build/$file" "$out/host/$file.next"
     mv "$out/host/$file.next" "$out/host/$file"
 done
+# Advertise the two factories only after all four host files are installed.
+touch "$out/host/lorica-v1"
