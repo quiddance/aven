@@ -1,29 +1,120 @@
 <!doctype html>
+<html style="overflow: hidden !important">
 <meta charset="utf-8">
 <title>loading</title>
-<style>body { min-height: 3000px } #onetrust-banner-sdk { position: fixed; inset: 0 }</style>
+<style>
+  body { min-height: 3000px }
+  #onetrust-banner-sdk { position: fixed; inset: 0 }
+  .no-scroll, .modal-open { overflow: hidden !important }
+</style>
 <div id="WerbungOben">German supplement</div>
 <div class="ad-fisso">Italian supplement</div>
-<div id="onetrust-banner-sdk" role="dialog">
-  <button id="accept">Accept</button>
-  <button id="reject">Reject</button>
+<div id="ADtip">Chinese supplement</div>
+<div id="adBoven">Dutch supplement</div>
+<div id="ads-recentes-home">Portuguese supplement</div>
+<div id="PublicidadSuperior">Spanish supplement</div>
+<div id="wrapper">
+  <div id="onetrust-banner-sdk" role="dialog">
+    <button id="accept">Accept</button>
+    <button id="reject">Reject</button>
+  </div>
 </div>
 <button id="settings">Privacy settings</button>
+<video preload="none" hidden></video>
+<iframe title="Privacy help" srcdoc="<button>Privacy settings</button><video muted></video>"></iframe>
 <script>
   const settings = document.getElementById("settings");
-  for (const button of document.querySelectorAll("[role=dialog] button")) {
+  const root = document.documentElement;
+  const body = document.body;
+  const wrapper = document.getElementById("wrapper");
+  const notice = document.getElementById("onetrust-banner-sdk");
+  const original = root.getAttribute("style");
+  for (const button of notice.querySelectorAll("button")) {
     button.onclick = () => {
       document.cookie = "decision=" + button.id;
       localStorage.setItem("decision", button.id);
     };
   }
+  function expect(condition, state) {
+    if (!condition) throw new Error(state);
+  }
+  const overflow = node => getComputedStyle(node).overflowY;
+  function exerciseLocks() {
+    expect(overflow(root) === "auto", "inline lock");
+    scrollTo(0, 350);
+    expect(scrollY === 350, "document scroll");
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.textContent = "Sign in";
+    body.append(dialog);
+    expect(overflow(root) === "hidden", "unrelated dialog");
+    dialog.remove();
+    wrapper.hidden = true;
+    expect(overflow(root) === "hidden", "dismissed wrapper");
+    wrapper.hidden = false;
+    notice.remove();
+    expect(overflow(root) === "hidden", "removed notice");
+    const closed = document.createElement("dialog");
+    closed.id = notice.id;
+    wrapper.append(closed);
+    expect(overflow(root) === "hidden", "closed dialog");
+    closed.replaceWith(notice);
+    expect(overflow(root) === "auto", "reattached notice");
+    root.style.cssText = "overflow-x:hidden;overflow-y:scroll;text-overflow:clip";
+    expect(overflow(root) === "scroll", "horizontal clipping");
+    root.setAttribute("style", "overflow:hidden scroll");
+    expect(overflow(root) === "scroll", "two-axis shorthand");
+    root.removeAttribute("style");
+    root.classList.add("no-scroll");
+    body.classList.add("modal-open");
+    expect(overflow(root) === "auto" && overflow(body) === "auto", "class locks");
+    body.style.position = "fixed";
+    expect(getComputedStyle(body).position === "static", "fixed body");
+    body.removeAttribute("style");
+    body.classList.remove("modal-open");
+    root.classList.remove("no-scroll");
+    root.setAttribute("style", original);
+    scrollTo(0, 175);
+  }
   settings.focus({preventScroll: true});
   scrollTo(0, 175);
-  setInterval(() => {
-    const intact = document.activeElement === settings && scrollY > 0 &&
-      !document.cookie.includes("decision=") && !localStorage.getItem("decision");
-    const flags = ["#WerbungOben", ".ad-fisso", "#onetrust-banner-sdk"]
-      .map(selector => Number(getComputedStyle(document.querySelector(selector)).display === "none"));
-    document.title = intact ? "packs-" + flags.join("") : "unexpected consent, scroll or focus change";
+  let tested = false;
+  // Model a page whose embedded player waits for a local analytics callback.
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+  const analytics = { ready: callback => queueMicrotask(callback) };
+  let previousTime = 0;
+  let previousState;
+  window.addEventListener("load", () => analytics.ready(() => {
+    const player = frames[0].document.querySelector("video");
+    player.muted = true;
+    player.srcObject = canvas.captureStream(10);
+    player.play();
+  }));
+  const timer = setInterval(() => {
+    try {
+      const flags = ["#WerbungOben", ".ad-fisso", "#ADtip", "#adBoven", "#ads-recentes-home",
+                     "#PublicidadSuperior", "#onetrust-banner-sdk"]
+        .map(selector => Number(getComputedStyle(document.querySelector(selector)).display === "none"));
+      const blocked = Boolean(flags.at(-1));
+      if (blocked && !tested) exerciseLocks();
+      tested = blocked;
+      expect(root.getAttribute("style") === original, "page lock rewritten");
+      expect(overflow(root) === (blocked ? "auto" : "hidden"), "lock restoration");
+      expect(document.activeElement === settings && scrollY > 0, "focus or scroll changed");
+      expect(!document.cookie.includes("decision=") && !localStorage.getItem("decision"), "consent changed");
+      expect(document.querySelector("video").paused && frames[0].document.querySelector("button"), "page state");
+      context.fillRect(0, 0, 8, 8);
+      const player = frames[0].document.querySelector("video");
+      const state = flags.join("");
+      if (state !== previousState && (player.paused || player.currentTime <= previousTime)) return;
+      previousTime = player.currentTime;
+      previousState = state;
+      document.title = "packs-" + state;
+    } catch (error) {
+      clearInterval(timer);
+      document.title = "failed: " + error.message;
+    }
   }, 50);
 </script>
+</html>

@@ -24,6 +24,9 @@ inline int CountMatches(blink::WebDocument document, std::string_view css) {
   std::set<blink::WebNode> matches;
   constexpr std::string_view declaration = "{display:none!important}\n";
 
+  // The versioned local scroll repair follows all hiding declarations.
+  // Root and body adjustments never count as hidden elements.
+  css = css.substr(0, css.find("/*cookie-scroll-v1*/"));
   while (!css.empty()) {
     if (base::TimeTicks::Now() > end)
       return -1;

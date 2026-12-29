@@ -1,19 +1,30 @@
 //! Runtime selection is one atomic snapshot. A cached filter is never an opt-in.
 use lorica::{
     Categories, Filter, Snapshot,
-    packs::{Pack, Supplements},
+    packs::{Pack, Selection},
 };
 use std::sync::{
     Arc, LazyLock, OnceLock,
     atomic::{AtomicU8, Ordering},
 };
 
-// 4 is reserved for custom builds with Fanboy's Annoyance.
-pub const CHANNELS: [(Pack, u8); 3] = [(Pack::Germany, 1), (Pack::Italy, 8), (Pack::Cookie, 2)];
-const NO_BASE_ADS: u8 = 16;
+// The legacy Fanboy bit is unavailable in production subscriptions.
+// Strip it from host input before using it as an internal flag.
+const NO_BASE_ADS: u8 = 4;
+const PACK_MASK: u8 = !NO_BASE_ADS;
+pub const CHANNELS: [(Pack, u8); 7] = [
+    (Pack::Germany, 1),
+    (Pack::Italy, 8),
+    (Pack::China, 16),
+    (Pack::Dutch, 32),
+    (Pack::Portuguese, 64),
+    (Pack::Spanish, 128),
+    (Pack::Cookie, 2),
+];
 static SELECTION: AtomicU8 = AtomicU8::new(0);
 static NOTIFY: OnceLock<extern "C" fn()> = OnceLock::new();
-static FILTERS: [LazyLock<Filter>; 3] = [const { LazyLock::new(Filter::empty) }; 3];
+static FILTERS: [LazyLock<Filter>; CHANNELS.len()] =
+    [const { LazyLock::new(Filter::empty) }; CHANNELS.len()];
 
 pub fn supported() -> bool {
     cfg!(feature = "list-updates")
@@ -34,10 +45,10 @@ pub extern "C" fn aven_adblock_select_packs(
     if let Some(notify) = notify {
         let _ = NOTIFY.set(notify);
     }
-    let next = (mask & 11) | if block_ads { 0 } else { NO_BASE_ADS };
+    let next = (mask & PACK_MASK) | if block_ads { 0 } else { NO_BASE_ADS };
     let before = SELECTION.swap(next, Ordering::AcqRel);
     #[cfg(feature = "list-updates")]
-    if (before ^ next) & 11 != 0 {
+    if (before ^ next) & PACK_MASK != 0 {
         crate::updates::selection_changed();
     }
     #[cfg(not(feature = "list-updates"))]
@@ -58,7 +69,7 @@ pub fn filter(index: usize) -> &'static Filter {
 
 #[cfg(feature = "list-updates")]
 pub fn selected() -> u8 {
-    SELECTION.load(Ordering::Acquire) & 11
+    SELECTION.load(Ordering::Acquire) & PACK_MASK
 }
 
 #[unsafe(no_mangle)]
@@ -78,25 +89,24 @@ pub extern "C" fn aven_adblock_pack_revision(bit: u8) -> u64 {
 pub fn with_selection<T>(
     ads: bool,
     trackers: bool,
-    act: impl FnOnce(Supplements<'_>, Categories) -> T,
+    act: impl FnOnce(Selection<'_>, Categories) -> T,
 ) -> T {
     let mask = SELECTION.load(Ordering::Acquire);
     let enabled = Categories {
         ads: ads && mask & NO_BASE_ADS == 0,
         trackers,
     };
-    if !ads || mask & 11 == 0 {
-        return act(Supplements::default(), enabled);
+    if !ads || mask & PACK_MASK == 0 {
+        return act(Selection::default(), enabled);
     }
-    let layers: [Option<Arc<Snapshot>>; 3] = std::array::from_fn(|i| {
+    let layers: [Option<Arc<Snapshot>>; CHANNELS.len()] = std::array::from_fn(|i| {
         let (pack, bit) = CHANNELS[i];
         (mask & bit != 0 && (enabled.ads || pack == Pack::Cookie)).then(|| FILTERS[i].current())
     });
-    let [germany, italy, cookie] = layers.each_ref().map(Option::as_deref);
+    let [de, it, zh, nl, pt, es, cookie] = layers.each_ref().map(Option::as_deref);
     act(
-        Supplements {
-            germany,
-            italy,
+        Selection {
+            regions: [de, it, zh, nl, pt, es],
             cookie,
         },
         enabled,
@@ -118,9 +128,38 @@ pub unsafe extern "C" fn aven_adblock_suggest_pack(locale: *const std::ffi::c_ch
     let Ok(value) = unsafe { std::ffi::CStr::from_ptr(locale) }.to_str() else {
         return 0;
     };
-    match Pack::suggested(value) {
-        Some(Pack::Germany) => 1,
-        Some(Pack::Italy) => 8,
-        _ => 0,
+    let suggested = Pack::suggested(value);
+    CHANNELS
+        .iter()
+        .find(|(pack, _)| Some(*pack) == suggested)
+        .map_or(0, |(_, bit)| *bit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_production_pack_has_a_distinct_bit() {
+        let mut mask = 0;
+        for (pack, bit) in CHANNELS {
+            assert!(bit.is_power_of_two() && mask & bit == 0);
+            assert!(Pack::ALL.contains(&pack));
+            mask |= bit;
+        }
+        assert_eq!(mask, PACK_MASK);
+        assert_eq!(CHANNELS.last(), Some(&(Pack::Cookie, 2)));
+        for (locale, expected) in [
+            (c"es-MX", 128),
+            (c"pt-BR", 64),
+            (c"nl-BE", 32),
+            (c"zh-Hans", 16),
+            (c"en-GB", 0),
+        ] {
+            assert_eq!(
+                unsafe { aven_adblock_suggest_pack(locale.as_ptr()) },
+                expected
+            );
+        }
     }
 }

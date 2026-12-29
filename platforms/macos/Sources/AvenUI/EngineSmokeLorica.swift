@@ -145,29 +145,36 @@ extension EngineSmoke {
                 panel.setContentSize(size)
             }
             if packs {
-                showPrivacy(height: 610)
+                showPrivacy(height: 750)
                 try await click("Filter lists")
                 func choose(_ index: Int, _ value: Bool, _ expected: UInt8) async throws {
                     try toggle(value ? .on : .off, at: index)
                     guard await waitFor({ self.shortcutStore.preferences.contentBlocking.selectedLists == expected })
                     else { throw ProtectionFailure("List selection at \(index) failed") }
                 }
-                try await choose(0, true, 1)
-                try await choose(1, true, 9)
-                try await choose(2, true, 11)
-                guard engine.filterListStatus?["automatic"] == 0, page.title == "packs-000" else {
+                try await click("Regional lists")
+                try await choose(2, true, 1)
+                try await choose(3, true, 9)
+                try await choose(0, true, 25)
+                try await choose(1, true, 57)
+                try await choose(4, true, 121)
+                try await choose(5, true, 249)
+                try await choose(6, true, 251)
+                guard engine.filterListStatus?["automatic"] == 0, page.title == "packs-0000000" else {
                     throw ProtectionFailure("Unexpected automatic download")
                 }
                 try await click("Update now")
                 try await capture("checking")
                 guard await waitFor({ self.engine.filterListStatus?["checking"] == 0 }, iterations: 2400),
                     engine.filterListStatus?["failed"] == 0,
-                    await waitFor({ page.title == "packs-111" }), await hidden(page) == 3,
+                    await waitFor({ page.title == "packs-1111111" }), await hidden(page) == 7,
                     await waitFor({ button("Update now")?.isEnabled == true })
                 else {
                     throw ProtectionFailure(
                         "Verified pack activation: \(page.title) \(String(describing: engine.filterListStatus))")
                 }
+                try await capture("regions")
+                try await click("Regional lists")
                 try await capture("active")
                 try await click("List details")
                 try await capture("expanded")
@@ -176,18 +183,33 @@ extension EngineSmoke {
                 try await capture("summary")
                 try await click("Protection level")
                 try await capture("custom")
-                try await choose(3, false, 9)
-                guard await waitFor({ page.title == "packs-110" }) else { throw ProtectionFailure("Notice opt-out") }
+                func verify(_ flags: String) async throws {
+                    guard await waitFor({ page.title == "packs-" + flags }) else {
+                        throw ProtectionFailure("Expected \(flags), got \(page.title)")
+                    }
+                }
+                try await choose(3, false, 249)
+                try await verify("1111110")
                 try await click("Back")
                 try await click("Filter lists")
-                try await choose(0, false, 8)
-                guard await waitFor({ page.title == "packs-010" }) else { throw ProtectionFailure("German opt-out") }
-                try await choose(1, false, 0)
-                guard await waitFor({ page.title == "packs-000" }) else { throw ProtectionFailure("Italian opt-out") }
-                try await choose(2, true, 2)
-                guard await waitFor({ page.title == "packs-001" }) else { throw ProtectionFailure("Notice opt-in") }
-                try await choose(2, false, 0)
-                guard await waitFor({ page.title == "packs-000" }) else { throw ProtectionFailure("Notice restore") }
+                try await click("Regional lists")
+                try await choose(0, false, 233)
+                try await verify("1101110")
+                try await choose(1, false, 201)
+                try await verify("1100110")
+                try await choose(4, false, 137)
+                try await verify("1100010")
+                try await choose(5, false, 9)
+                try await verify("1100000")
+                try await choose(2, false, 8)
+                try await verify("0100000")
+                try await choose(3, false, 0)
+                try await verify("0000000")
+                try await click("Regional lists")
+                try await choose(0, true, 2)
+                try await verify("0000001")
+                try await choose(0, false, 0)
+                try await verify("0000000")
                 return
             }
             guard await waitFor({ button("Site not working?") != nil }) else {

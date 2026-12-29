@@ -39,17 +39,27 @@ public struct ContentBlockingPreferences: Codable, Equatable, Sendable {
     public var hideElements = true
     public var germany = false
     public var italy = false
+    public var china = false
+    public var dutch = false
+    public var portuguese = false
+    public var spanish = false
     public var cookieBanners = false
 
     /// Keep the previously assigned feed bits stable across native adapters.
     package var selectedLists: UInt8 {
-        (germany ? 1 : 0) | (italy ? 8 : 0) | (cookieBanners ? 2 : 0)
+        var mask: UInt8 = (germany ? 1 : 0) | (italy ? 8 : 0) | (cookieBanners ? 2 : 0)
+        if china { mask |= 16 }
+        if dutch { mask |= 32 }
+        if portuguese { mask |= 64 }
+        if spanish { mask |= 128 }
+        return mask
     }
     public var exceptions: [SiteBlockingException] = []
     public init() {}
 
     private enum CodingKeys: CodingKey {
         case blockAds, blockTrackers, hideElements, exceptions, germany, italy, cookieBanners
+        case china, dutch, portuguese, spanish
     }
 
     public init(from decoder: Decoder) throws {
@@ -59,6 +69,10 @@ public struct ContentBlockingPreferences: Codable, Equatable, Sendable {
         hideElements = (try? values.decode(Bool.self, forKey: .hideElements)) ?? true
         germany = (try? values.decode(Bool.self, forKey: .germany)) ?? false
         italy = (try? values.decode(Bool.self, forKey: .italy)) ?? false
+        china = (try? values.decode(Bool.self, forKey: .china)) ?? false
+        dutch = (try? values.decode(Bool.self, forKey: .dutch)) ?? false
+        portuguese = (try? values.decode(Bool.self, forKey: .portuguese)) ?? false
+        spanish = (try? values.decode(Bool.self, forKey: .spanish)) ?? false
         cookieBanners = (try? values.decode(Bool.self, forKey: .cookieBanners)) ?? false
         let saved = (try? values.decode([SiteBlockingException].self, forKey: .exceptions)) ?? []
         var hosts = Set<String>()

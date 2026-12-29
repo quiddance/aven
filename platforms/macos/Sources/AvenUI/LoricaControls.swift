@@ -49,6 +49,10 @@
         struct Packs: Encodable, Equatable {
             let germany: Bool
             let italy: Bool
+            let china: Bool?
+            let dutch: Bool?
+            let portuguese: Bool?
+            let spanish: Bool?
             let cookie: Bool
             let suggested: String?
 
@@ -56,10 +60,18 @@
                 guard data["supportsPacks"]?.boolValue == true else { return nil }
                 germany = prefs.germany
                 italy = prefs.italy
+                china = data["china"] == nil ? nil : prefs.china
+                dutch = data["dutch"] == nil ? nil : prefs.dutch
+                portuguese = data["portuguese"] == nil ? nil : prefs.portuguese
+                spanish = data["spanish"] == nil ? nil : prefs.spanish
                 cookie = prefs.cookieBanners
                 switch data["suggested"]?.intValue {
                 case 1: suggested = "germany"
                 case 8: suggested = "italy"
+                case 16 where china != nil: suggested = "china"
+                case 32 where dutch != nil: suggested = "dutch"
+                case 64 where portuguese != nil: suggested = "portuguese"
+                case 128 where spanish != nil: suggested = "spanish"
                 default: suggested = nil
                 }
             }
@@ -92,6 +104,10 @@
                     for (name, key, selected) in [
                         ("EasyList Germany", "germany", packs.germany),
                         ("EasyList Italy", "italy", packs.italy),
+                        ("EasyList China", "china", packs.china == true),
+                        ("EasyList Dutch", "dutch", packs.dutch == true),
+                        ("EasyList Portuguese", "portuguese", packs.portuguese == true),
+                        ("EasyList Spanish", "spanish", packs.spanish == true),
                         ("EasyList Cookie", "cookie", packs.cookie),
                     ] where selected {
                         let version = data[key]?.uint64Value ?? 0
@@ -150,7 +166,8 @@
 
         private struct Intent: Decodable {
             enum Operation: String, Decodable {
-                case ads, trackers, hiding, standard, update, exceptions, germany, italy, cookie
+                case ads, trackers, hiding, standard, update, exceptions
+                case germany, italy, china, dutch, portuguese, spanish, cookie
                 case protect, allowAds, allowTrackers, reset, reload, privacy, reveal, reloadOnce, inspect
             }
             let op: Operation
@@ -299,14 +316,19 @@
                         default: break
                         }
                     }
-                case .germany, .italy, .cookie:
+                case .germany, .italy, .china, .dutch, .portuguese, .spanish, .cookie:
                     guard let value = intent.value, store.engine?.applyProtection != nil,
-                        store.engine?.filterListStatus?["supportsPacks"]?.boolValue == true
+                        let data = store.engine?.filterListStatus, data["supportsPacks"]?.boolValue == true,
+                        data[intent.op.rawValue] != nil
                     else { return }
                     change {
                         switch intent.op {
                         case .germany: $0.germany = value
                         case .italy: $0.italy = value
+                        case .china: $0.china = value
+                        case .dutch: $0.dutch = value
+                        case .portuguese: $0.portuguese = value
+                        case .spanish: $0.spanish = value
                         case .cookie: $0.cookieBanners = value
                         default: break
                         }
