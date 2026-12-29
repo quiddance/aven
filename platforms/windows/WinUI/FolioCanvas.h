@@ -72,6 +72,7 @@ class FolioCanvas {
     std::function<bool(WPARAM)> claims_shortcut;
     std::function<bool(WPARAM, bool)> shortcut;
     std::function<bool()> paste_image;
+    std::function<bool()> edit_image;
     std::function<void(std::wstring, WorldPoint)> drop_image;
     HWND window = nullptr;
     std::optional<FolioSurface> surface;
@@ -499,6 +500,13 @@ class FolioCanvas {
             }
           } else if (twice) {
             Cancel();
+            if (edit_image && info &&
+                info.GetNamedObject(L"status").GetNamedBoolean(L"movingObjects",
+                                                               false)) {
+              Notify(result);
+              if (!Ready() || edit_image())
+                return;
+            }
             BeginText();
           }
         }
@@ -1328,6 +1336,8 @@ class FolioCanvas {
       } else if (key == VK_DELETE || key == VK_BACK) {
         Invoke(FolioDelete, 1);
       } else if (key == VK_RETURN && tool != FolioArmConnection) {
+        if (tool == FolioSelect && edit_image && edit_image())
+          return;
         BeginText();
         if (editor)
           Notify(1);
@@ -1519,6 +1529,7 @@ class FolioCanvas {
   std::function<bool(WPARAM)> claims_shortcut;
   std::function<bool(WPARAM, bool)> shortcut;
   std::function<bool()> paste_image;
+  std::function<bool()> edit_image;
   std::function<void(std::wstring, WorldPoint)> drop_image;
 
   bool Attach(HWND parent,
@@ -1535,6 +1546,7 @@ class FolioCanvas {
     next->claims_shortcut = claims_shortcut;
     next->shortcut = shortcut;
     next->paste_image = paste_image;
+    next->edit_image = edit_image;
     next->drop_image = drop_image;
     next->window = CreateWindowExW(
         0, L"STATIC", L"Folio canvas",

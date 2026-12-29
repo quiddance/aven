@@ -11,6 +11,8 @@
         @convention(c) (
             UnsafePointer<UInt8>, Int, UInt32, UnsafeMutableRawPointer, DesktopFolioImageSink
         ) -> Bool
+    public typealias DesktopFolioOriginal =
+        @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>, Int) -> Bool
 
     // Canvas copies the preview while the native decoder still owns its storage.
     // The context is borrowed for one synchronous call and never stored in Canvas.
@@ -43,6 +45,87 @@
 
         private struct Status: Decodable {
             let media: [String: FolioMediaItem]
+            let selection: UInt32?
+            let multiple: Int
+            let connecting: Bool
+            let movingObjects: Bool
+
+            @MainActor init?(_ canvas: OpaquePointer) {
+                guard let data = DesktopFolios.bytes(canvas, status: true),
+                    let status = try? JSONDecoder().decode(Self.self, from: data)
+                else { return nil }
+                self = status
+            }
+        }
+
+        static func imageExtension(_ data: Data) -> String? {
+            if data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "png" }
+            if data.starts(with: [0xFF, 0xD8, 0xFF]) { return "jpg" }
+            return nil
+        }
+
+        // Canvas may reuse object IDs after undo. Keep the original metadata,
+        // never a path, caller-supplied replacement record or retained buffer.
+        private var draft: (id: UInt32, original: FolioMediaItem)?
+        private var interacting = false
+
+        func invalidateDraft() {
+            draft = nil
+        }
+
+        private func selected(_ id: UInt32, on canvas: OpaquePointer) -> FolioMediaItem? {
+            guard id != 0, !interacting, let status = Status(canvas), status.selection == id,
+                status.multiple == 0, !status.connecting, !status.movingObjects,
+                let item = status.media[String(id)], item.kind == .image
+            else { return nil }
+            return item
+        }
+
+        func begin(
+            _ id: UInt32, on canvas: OpaquePointer, directory: URL, context: UnsafeMutableRawPointer?,
+            receive: DesktopFolioOriginal
+        ) -> AvenFolioImage? {
+            guard draft == nil, let item = selected(id, on: canvas), item.crop.count == 4,
+                let bytes = item.imageData(in: directory, limit: Self.byteLimit), Self.imageExtension(bytes) != nil
+            else { return nil }
+            draft = (id, item)
+            let accepted = bytes.withUnsafeBytes { buffer -> Bool in
+                guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return false }
+                return receive(context, base, buffer.count)
+            }
+            guard accepted, draft?.id == id else {
+                invalidateDraft()
+                return nil
+            }
+            return AvenFolioImage(
+                crop: AvenFolioCrop(x: item.crop[0], y: item.crop[1], width: item.crop[2], height: item.crop[3]),
+                width: UInt32(item.width), height: UInt32(item.height), turns: UInt8(item.turns), flipped: item.flipped)
+        }
+
+        func finish(
+            _ id: UInt32, on canvas: OpaquePointer, directory: URL, frame: AvenFolioImage?
+        ) -> UInt32 {
+            guard let draft, draft.id == id else { return 0 }
+            invalidateDraft()
+            guard let frame else { return 1 }
+            guard var item = selected(id, on: canvas), item == draft.original, item.file(in: directory) != nil
+            else { return 0 }
+            item.crop = [frame.crop.x, frame.crop.y, frame.crop.width, frame.crop.height]
+            item.width = Int(frame.width)
+            item.height = Int(frame.height)
+            item.turns = Int(frame.turns)
+            item.flipped = frame.flipped
+            guard item != draft.original else { return 1 }
+            // Canvas validates the full crop, size and orientation, then records
+            // the single media command against the still-selected original.
+            guard let record = try? JSONEncoder().encode(item) else { return 0 }
+            let result = record.withUnsafeBytes {
+                aven_folio_event(
+                    canvas, FolioMediaChange, 0, Double(id), 1, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+            }
+            guard result == 2 else { return 0 }
+            edit(FolioMediaChange, result: result)
+            return result
         }
 
         var decoder: DesktopFolioImageDecoder? {
@@ -64,6 +147,7 @@
         var pending: Bool { decoder != nil && loaded.count < 1024 && !queue.isEmpty }
 
         func reset() {
+            invalidateDraft()
             loaded.removeAll()
             failures.removeAll()
             queue.removeAll()
@@ -72,6 +156,14 @@
         }
 
         func edit(_ event: FolioEvent, result: UInt32) {
+            if result != 0 { invalidateDraft() }
+            // An in-progress shape or transform can leave the previous image
+            // selected even when Canvas reports no object drag.
+            if result == 3 {
+                interacting = true
+            } else if result == 2 || event == FolioCommit || event == FolioCancel || event == FolioClearSelection {
+                interacting = false
+            }
             switch event {
             case FolioMediaChange, FolioDropMedia, FolioUndo, FolioRedo, FolioDelete, FolioBeginCopy,
                 FolioCancel, FolioCommit:
@@ -96,8 +188,7 @@
         private func refresh(_ canvas: OpaquePointer) {
             guard dirty else { return }
             dirty = false
-            let data = DesktopFolios.bytes(canvas, status: true)
-            let status = data.flatMap { try? JSONDecoder().decode(Status.self, from: $0) }
+            let status = Status(canvas)
             var next = [UInt32: FolioMediaItem]()
             for (key, item) in status?.media ?? [:] where item.kind == .image {
                 if let id = UInt32(key) { next[id] = item }

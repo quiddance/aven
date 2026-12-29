@@ -34,6 +34,14 @@ struct FolioApi {
   decltype(&aven_core_folio_images_pending) images_pending = nullptr;
   decltype(&aven_core_folio_drop_point) drop_point = nullptr;
 
+  decltype(&aven_core_folio_begin_image) begin_image = nullptr;
+  decltype(&aven_core_folio_finish_image) finish_image = nullptr;
+  decltype(&aven_core_folio_image_step) image_step = nullptr;
+
+  bool image_editor() const {
+    return images() && begin_image && finish_image && image_step;
+  }
+
   bool images() const {
     return set_image_decoder && insert_image && images_pending && drop_point;
   }
@@ -84,6 +92,12 @@ inline FolioApi ResolveFolioApi(HMODULE module) {
       GetProcAddress(module, "aven_core_folio_drop_point"));
   api.insert_image = reinterpret_cast<decltype(api.insert_image)>(
       GetProcAddress(module, "aven_core_folio_insert_image"));
+  api.begin_image = reinterpret_cast<decltype(api.begin_image)>(
+      GetProcAddress(module, "aven_core_folio_begin_image"));
+  api.finish_image = reinterpret_cast<decltype(api.finish_image)>(
+      GetProcAddress(module, "aven_core_folio_finish_image"));
+  api.image_step = reinterpret_cast<decltype(api.image_step)>(
+      GetProcAddress(module, "aven_core_folio_image_step"));
   return api;
 }
 

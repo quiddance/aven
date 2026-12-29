@@ -195,6 +195,7 @@ def swift(args, work, linker_inputs):
                 [
                     "-D",
                     "AVEN_DESKTOP_FOLIO",
+                    *(["-D", "AVEN_FOLIO_RASTER"] if args.raster else []),
                     "-I",
                     ROOT / "platforms/macos/Sources/CAvenFolio",
                     "-emit-library",
@@ -256,7 +257,7 @@ def fixture(args, work):
     )
 
 
-def check_exports(exports):
+def check_exports(exports, *, raster=False):
     # Require every existing desktop entry point, including functions outside
     # the local editor. The FUSE descriptor is the only Linux-only declaration.
     swift_sources = ROOT / "core/Sources" / BRIDGE
@@ -268,7 +269,12 @@ def check_exports(exports):
     folio = set(re.findall(r"\b(aven_core_folio_\w+)\s*\(", header.read_text(encoding="utf-8")))
     if not expected or not folio:
         raise ValueError("Expected desktop and Folio bridge declarations")
-    missing = (expected | folio) - set(re.findall(r"\bName: (aven_core_\w+)", exports))
+    # The draft controls are linked by the raster adapter only. Both
+    # configurations must still validate the whole original Canvas ABI.
+    required = expected | folio
+    if not raster:
+        required.discard("aven_core_folio_image_step")
+    missing = required - set(re.findall(r"\bName: (aven_core_\w+)", exports))
     if missing:
         raise ValueError("Missing bridge exports: " + ", ".join(sorted(missing)))
 
@@ -294,7 +300,8 @@ def build_locked(args, output):
         dll = work / f"{BRIDGE}.dll"
         check_windows_image(dll, MACHINE)
         check_windows_image(work / "folio_host.exe", MACHINE)
-        check_exports(subprocess.check_output([args.llvm / "llvm-readobj", "--coff-exports", dll], text=True))
+        exports = subprocess.check_output([args.llvm / "llvm-readobj", "--coff-exports", dll], text=True)
+        check_exports(exports, raster=args.raster)
         products = work / "verified"
         products.mkdir()
         for name in PRODUCTS:

@@ -37,6 +37,23 @@ class FolioPanelInspector {
     card.Padding({5, 5, 5, 5});
     card.Child(controls_);
     const auto life = std::weak_ptr<int>(life_);
+    image_row_.Orientation(Orientation::Horizontal);
+    image_row_.Spacing(10);
+    image_name_.TextTrimming(TextTrimming::CharacterEllipsis);
+    image_name_.VerticalAlignment(VerticalAlignment::Center);
+    image_name_.Margin({6, 0, 0, 0});
+    image_name_.FontSize(13);
+    image_row_.Children().Append(image_name_);
+    edit_image_ = style_.MakeButton(L"Edit image");
+    edit_image_.Content(box_value(L"Edit image"));
+    edit_image_.Height(28);
+    edit_image_.Padding({12, 0, 12, 0});
+    edit_image_.CornerRadius(Radius(6));
+    edit_image_.Click([this, life](auto&&, auto&&) {
+      if (!life.expired() && image_id_ && canvas_.edit_image)
+        canvas_.edit_image();
+    });
+    image_row_.Children().Append(edit_image_);
     selection_.Orientation(Orientation::Horizontal);
     selection_.Spacing(10);
     count_.Foreground(style_.secondary());
@@ -137,7 +154,15 @@ class FolioPanelInspector {
       canvas_.Focus();
   }
 
+  uint32_t image_id() const { return image_id_; }
+  hstring image_name() const { return image_name_.Text(); }
+
   void Dismiss() {
+    if (image_id_) {
+      image_id_ = 0;
+      image_name_.Text(L"");
+      card.Child(controls_);
+    }
     if (multi_) {
       multi_ = false;
       card.Child(controls_);
@@ -157,6 +182,12 @@ class FolioPanelInspector {
 
   void Layout(double width, double palette_height) {
     card.Margin({8, 0, 8, 18 + palette_height + 10});
+    if (image_id_) {
+      image_name_.MaxWidth(std::clamp(width - 160., 0., 138.));
+      image_name_.Visibility(width < 244 ? Visibility::Collapsed
+                                         : Visibility::Visible);
+      return;
+    }
     if (multi_) {
       // Match the 205-point selection bar, giving the count less room first.
       count_.Width(std::clamp(width - 133., 0., 100.));
@@ -194,6 +225,34 @@ class FolioPanelInspector {
               const hstring& ungroup_key = {}) {
     const auto active = canvas_.tool();
     const auto multiple = state.GetNamedNumber(L"multiple", 0);
+    if (active == FolioSelect && multiple <= 1 && canvas_.edit_image &&
+        Has(state, L"selection", Type::Number) &&
+        Has(state, L"media", Type::Object)) {
+      const auto selected = state.GetNamedNumber(L"selection");
+      if (selected > 0 && selected <= UINT32_MAX) {
+        const auto id = static_cast<uint32_t>(selected);
+        const auto media = state.GetNamedObject(L"media").GetNamedObject(
+            to_hstring(id), nullptr);
+        if (media && media.GetNamedString(L"kind", L"") == L"image") {
+          if (!image_id_) {
+            Dismiss();
+            Name(card, L"Image");
+            card.Child(image_row_);
+          }
+          image_id_ = id;
+          const auto name = media.GetNamedString(L"name", L"Image");
+          if (image_name_.Text() != name) {
+            image_name_.Text(name);
+            ToolTipService::SetToolTip(image_name_, box_value(name));
+            Automation::AutomationProperties::SetHelpText(edit_image_, name);
+          }
+          card.Visibility(Visibility::Visible);
+          return;
+        }
+      }
+    }
+    if (image_id_)
+      Dismiss();
     if (active == FolioSelect && multiple > 1) {
       const bool grouped = state.GetNamedBoolean(L"grouped", false);
       const auto& key = grouped ? ungroup_key : group_key;
@@ -462,6 +521,10 @@ class FolioPanelInspector {
   uint64_t generation_ = 0;
   std::array<Button, 7> buttons_;
   Canvas controls_;
+  uint32_t image_id_ = 0;
+  StackPanel image_row_;
+  TextBlock image_name_;
+  Button edit_image_{nullptr};
   StackPanel selection_;
   TextBlock count_;
   Button group_button_{nullptr};

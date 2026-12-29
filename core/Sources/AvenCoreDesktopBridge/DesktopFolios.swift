@@ -180,6 +180,12 @@
 
         var library: LocalFolioLibrary { access.folios.library }
 
+        var editableImageDirectory: URL? {
+            guard current, let entry = library.entry(id), (try? library.needsSharingClient(entry)) == false
+            else { return nil }
+            return library.mediaDirectory(id)
+        }
+
         init?(access: FolioAccess, id: UUID?, recover: Bool) throws {
             self.access = access
             let library = access.folios.library
@@ -229,6 +235,7 @@
         func rename(_ title: String) -> UInt32 {
             guard let entry = library.entry(id) else { return 0 }
             guard entry.title != title else { return unsaved ? 4 : 1 }
+            images.invalidateDraft()
             return save { library.update(id, title: title) } ? 2 : 4
         }
 
@@ -478,14 +485,7 @@
             (1...65535).contains(height), UInt64(width) * UInt64(height) <= 40_000_000
         else { return 0 }
         let data = Data(bytes: bytes, count: length)
-        let ext: String
-        if data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
-            ext = "png"
-        } else if data.starts(with: [0xFF, 0xD8, 0xFF]) {
-            ext = "jpg"
-        } else {
-            return 0
-        }
+        guard let ext = DesktopFolioImages.imageExtension(data) else { return 0 }
         let action = drop ? FolioDropMedia : FolioMediaChange
         let accepted = try? pane.library.insertLocalImage(
             pane.id, bytes: data, ext: ext, width: Int(width), height: Int(height)
@@ -500,6 +500,34 @@
         guard accepted == true else { return 0 }
         pane.images.edit(action, result: 2)
         return pane.commit() ? 2 : 4
+    }
+
+    @MainActor
+    @c(aven_core_folio_begin_image)
+    public func desktopFolioBeginImage(
+        _ handle: UnsafeMutableRawPointer?, _ id: UInt32, _ context: UnsafeMutableRawPointer?,
+        _ receive: DesktopFolioOriginal?, _ frame: UnsafeMutablePointer<AvenFolioImage>?
+    ) -> Bool {
+        guard let pane = FolioPane.get(handle), let directory = pane.editableImageDirectory, let receive, let frame,
+            let original = pane.images.begin(
+                id, on: pane.canvas, directory: directory, context: context, receive: receive)
+        else { return false }
+        frame.pointee = original
+        return true
+    }
+
+    @MainActor
+    @c(aven_core_folio_finish_image)
+    public func desktopFolioFinishImage(
+        _ handle: UnsafeMutableRawPointer?, _ id: UInt32, _ frame: UnsafePointer<AvenFolioImage>?
+    ) -> UInt32 {
+        guard let pane = FolioPane.get(handle) else { return 0 }
+        guard let directory = pane.editableImageDirectory else {
+            pane.images.invalidateDraft()
+            return 0
+        }
+        let result = pane.images.finish(id, on: pane.canvas, directory: directory, frame: frame?.pointee)
+        return result == 2 && !pane.commit() ? 4 : result
     }
 
     // Mirror the platform text client into Canvas without storing preedit text.
@@ -575,6 +603,7 @@
     @c(aven_core_folio_close)
     public func desktopFolioClose(_ handle: UnsafeMutableRawPointer?) -> Int32 {
         guard let handle, let pane = FolioPane.get(handle) else { return 0 }
+        pane.images.invalidateDraft()
         pane.images.decoder = nil
         guard pane.flush() else { return 0 }
         pane.detach()

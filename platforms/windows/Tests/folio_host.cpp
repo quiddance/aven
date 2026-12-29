@@ -5,6 +5,7 @@
 #include "../../desktop/prototype/settings_shortcut_icon_core_bridge.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -132,6 +133,85 @@ uint32_t Edit(AvenCoreFolio pane,
                               static_cast<intptr_t>(text.size()));
 }
 
+void ImageDraft(AvenCoreWorkspaceHandle owner, const fs::path& storage) {
+  // Synthetic 64 x 32 grayscale PNG. Each successful begin must receive this
+  // exact original, including after crop, undo, retry and reopen.
+  static constexpr uint8_t png[] = {
+      0x89, 0x50, 0x4e, 0x47, 0xd,  0xa,  0x1a, 0xa,  0x0,  0x0,  0x0,  0xd,
+      0x49, 0x48, 0x44, 0x52, 0x0,  0x0,  0x0,  0x40, 0x0,  0x0,  0x0,  0x20,
+      0x8,  0x0,  0x0,  0x0,  0x0,  0x87, 0xf6, 0x21, 0x58, 0x0,  0x0,  0x0,
+      0x18, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x18, 0x5,  0xa3,
+      0x60, 0x14, 0x8c, 0x82, 0x51, 0x30, 0xa,  0x46, 0xc1, 0x28, 0x40, 0x5,
+      0x0,  0x8,  0x20, 0x0,  0x1,  0xa6, 0xd1, 0xb0, 0xbd, 0x0,  0x0,  0x0,
+      0x0,  0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+  auto pane = aven_core_folio_open(owner, nullptr, nullptr, 0);
+  REQUIRE(pane && Edit(pane, FolioSize, 640, 480) == 1);
+  const auto id = Identifier(pane);
+  const auto file = storage / (id + ".folio");
+  AvenFolioImage frame{};
+  unsigned calls = 0;
+  const auto receive = [](void* context, const uint8_t* bytes, size_t length) {
+    REQUIRE(length == sizeof(png) && !std::memcmp(bytes, png, length));
+    if (!context)
+      return false;
+    ++*static_cast<unsigned*>(context);
+    return true;
+  };
+  const auto begin = [&] {
+    return aven_core_folio_begin_image(pane, 1, &calls, receive, &frame);
+  };
+  const auto finish = [&] {
+    return aven_core_folio_finish_image(pane, 1, &frame);
+  };
+  REQUIRE(!begin() && finish() == 0);
+  REQUIRE(aven_core_folio_insert_image(pane, png, sizeof(png), 64, 32, false, 0,
+                                       0) == 2);
+  const auto original = Read(file);
+  REQUIRE(!aven_core_folio_begin_image(pane, 2, &calls, receive, &frame));
+  REQUIRE(!aven_core_folio_begin_image(pane, 1, nullptr, receive, &frame));
+  REQUIRE(Edit(pane, FolioPen, 5, 6) == 3 && !begin());
+  REQUIRE(Edit(pane, FolioCancel) == 1 && calls == 0);
+  REQUIRE(begin() && !begin() && calls == 1);
+  REQUIRE(frame.width == 64 && frame.height == 32 && frame.crop.width == 1);
+  REQUIRE(aven_core_folio_finish_image(pane, 2, &frame) == 0);
+  REQUIRE(aven_core_folio_finish_image(pane, 1, nullptr) == 1 && finish() == 0);
+  REQUIRE(begin() && finish() == 1);
+  REQUIRE(begin());
+  frame.crop.width = 2;
+  REQUIRE(finish() == 0 && finish() == 0);
+  REQUIRE(begin());
+  frame.width = 90;
+  aven_core_folio_detach(pane);
+  REQUIRE(finish() == 0);
+  REQUIRE(begin() && Edit(pane, FolioClearSelection) == 1 && !begin());
+  REQUIRE(Edit(pane, FolioSelect, 320, 240, 0) == 3 && !begin());
+  REQUIRE(Edit(pane, FolioCancel) == 1 && finish() == 0);
+  REQUIRE(Read(file) == original);
+  REQUIRE(begin());
+  frame.crop = {0.25, 0, 0.5, 1};
+  frame.turns = 1;
+  frame.flipped = true;
+  frame.width = 96;
+  frame.height = 96;
+  const auto saved = storage / "image-original";
+  fs::rename(file, saved);
+  std::ofstream(file, std::ios::binary) << "external";
+  REQUIRE(finish() == 4 && Read(file) == "external" && finish() == 0);
+  fs::rename(file, storage / "image-external");
+  fs::rename(saved, file);
+  REQUIRE(aven_core_folio_flush(pane) == 1);
+  REQUIRE(Edit(pane, FolioUndo) == 2);
+  REQUIRE(Has(Take(aven_core_folio_info(pane)), R"("flipped":false)"));
+  REQUIRE(Edit(pane, FolioRedo) == 2 && aven_core_folio_close(pane) == 1);
+  pane = aven_core_folio_open(owner, nullptr, id.c_str(), 0);
+  REQUIRE(pane && Edit(pane, FolioSize, 640, 480) == 1 && !begin());
+  REQUIRE(Edit(pane, FolioSelect, 320, 240, 0) == 3);
+  REQUIRE(Edit(pane, FolioCancel) == 1 && begin());
+  REQUIRE(frame.crop.x == 0.25 && frame.crop.width == 0.5 && frame.flipped &&
+          frame.turns == 1 && frame.width == 96 && frame.height == 96);
+  REQUIRE(finish() == 1 && aven_core_folio_close(pane) == 1);
+}
+
 #ifdef _WIN32
 void Render(AvenCoreFolio pane) {
   const HINSTANCE instance = GetModuleHandleW(nullptr);
@@ -236,6 +316,7 @@ int Run(const fs::path& directory, bool render) {
   REQUIRE(!render);
 #endif
   REQUIRE(Has(Take(aven_core_folio_list(owner, nullptr)), "\"rows\":[]"));
+  ImageDraft(owner, storage);
   REQUIRE(!aven_core_folio_open(owner, nullptr, "invalid", 0));
   REQUIRE(!aven_core_folio_open(owner, nullptr, nullptr, 1));
   auto pane = aven_core_folio_open(owner, nullptr, nullptr, 0);
