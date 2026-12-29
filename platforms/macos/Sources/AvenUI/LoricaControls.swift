@@ -137,7 +137,7 @@
             guard let intent = try? JSONDecoder().decode(Intent.self, from: data), !store.isPrivate else { return }
             error = nil
             if let target = document {
-                guard store.selectedPage === target.page, target.page.profileDocument == target.token,
+                guard store.protectionPage === target.page, target.page.profileDocument == target.token,
                     store.pageActionPresentation.blockingHost == target.host,
                     SiteBlockingException.normalizedHost(target.page.committedURL?.absoluteString ?? "") == target.host
                 else { return }

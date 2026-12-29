@@ -108,7 +108,9 @@ final class StreamingPageTests: XCTestCase {
         store.openTab(address, profileID: nil)
         let id = try XCTUnwrap(store.selectedTab?.id)
         XCTAssertTrue(store.placeTab(id, in: .essentials))
+        XCTAssertNotNil(store.protectionPage)
         store.tryPlayback(try XCTUnwrap(store.playbackOption(id)))
+        XCTAssertNil(store.protectionPage)
         XCTAssertNil(store.playbackOriginal(id))
         let login = URL(string: "https://video.example.invalid/login")!
         store.workspace.prepareNavigation(tab: id, url: login, binding: nil, updatesURL: true, visitedAt: Date())
@@ -116,6 +118,7 @@ final class StreamingPageTests: XCTestCase {
         store.reopenPlaybackOriginal(id, url: login)
         XCTAssertNotNil(store.playbackHost(id))
         store.reopenPlaybackOriginal(id, url: address)
+        XCTAssertNotNil(store.protectionPage)
         XCTAssertNil(store.playbackHost(id))
         XCTAssertEqual(store.selectedPage?.url, address)
         XCTAssertEqual(store.profile(forTab: id), profile)

@@ -159,32 +159,34 @@ struct PageActions: View {
     }
 
     @ViewBuilder private func protection(for host: String) -> some View {
-        #if AVEN_LORICA
-            let _ = store.selectedPageLoad?.protectionDocument
-            let _ = store.selectedPageLoad?.committedURL
-            if let page = store.selectedPage, let token = page.profileDocument,
-                !token.isEmpty, SiteBlockingException.normalizedHost(page.committedURL?.absoluteString ?? "") == host
-            {
-                if store.isPrivate {
-                    let _ = store.selectedPageLoad?.blockedAds
-                    let _ = store.selectedPageLoad?.blockedTrackers
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Site protection").font(.headline)
-                        Text("Ads blocked \(page.blockedAds) · Trackers blocked \(page.blockedTrackers)")
-                        Text("Categories can overlap. Change saved settings in a regular window.")
-                    }.font(.caption).foregroundStyle(.secondary)
-                } else {
-                    LoricaControls(
-                        store: store, document: .init(page: page, host: host, token: token, dismiss: dismiss)
-                    )
-                    .id(token + "/" + host)
-                    .padding(12)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-                }
+        let _ = store.selectedPageLoad?.protectionDocument
+        let _ = store.selectedPageLoad?.committedURL
+        if let page = store.protectionPage,
+            SiteBlockingException.normalizedHost(page.committedURL?.absoluteString ?? "") == host
+        {
+            if store.isPrivate {
+                let _ = store.selectedPageLoad?.blockedAds
+                let _ = store.selectedPageLoad?.blockedTrackers
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Site protection").font(.headline)
+                    Text("Ads blocked \(page.blockedAds) · Trackers blocked \(page.blockedTrackers)")
+                    Text("Categories can overlap. Change saved settings in a regular window.")
+                }.font(.caption).foregroundStyle(.secondary)
+            } else {
+                #if AVEN_LORICA
+                    if let token = page.profileDocument, !token.isEmpty {
+                        LoricaControls(
+                            store: store, document: .init(page: page, host: host, token: token, dismiss: dismiss)
+                        )
+                        .id(token + "/" + host)
+                        .padding(12)
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                #else
+                    nativeProtection(for: host)
+                #endif
             }
-        #else
-            nativeProtection(for: host)
-        #endif
+        }
     }
 
     private func nativeProtection(for host: String) -> some View {

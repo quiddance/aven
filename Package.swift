@@ -122,6 +122,9 @@ if downloadsEnabled {
     if eidosAvailable {
         uiFlags.append(.unsafeFlags(["-I" + host]))
         uiLinker.append(.unsafeFlags(["-Xlinker", "\(host)/libEidosHost.a"]))
+        if let digest = ProcessInfo.processInfo.environment["AVEN_EIDOS_ARCHIVE_DIGEST"] {
+            uiFlags.append(.define("AVEN_EIDOS_ARCHIVE_" + digest))
+        }
         if FileManager.default.fileExists(atPath: "\(host)/lorica-v1") {
             targets.append(.systemLibrary(name: "CAvenLorica", path: "\(macOS)/Sources/CAvenLorica"))
             uiDependencies.append("CAvenLorica")

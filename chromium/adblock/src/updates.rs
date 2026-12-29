@@ -230,22 +230,19 @@ fn refresh(worker: &mut Updater<'_>, custom: Option<&str>) -> Result<bool, Failu
 }
 
 fn remaining(cache: &Path, restored: bool) -> Duration {
-    let delay = |name: &str, interval: Duration| {
-        cache
-            .join(name)
-            .symlink_metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|time| time.elapsed().ok())
-            .map(|age| interval.saturating_sub(age))
-            .unwrap_or_default()
+    let modified = |name: &str| cache.join(name).symlink_metadata().ok()?.modified().ok();
+    let attempt = modified("attempt");
+    // A failed manual check can be newer than a still-current verified
+    // snapshot. Its retry must supersede the older six-hour deadline.
+    let (last, interval) = match modified("success") {
+        Some(success) if restored && attempt.is_none_or(|time| time <= success) => {
+            (Some(success), INTERVAL)
+        }
+        _ => (attempt, RETRY),
     };
-    let retry = delay("attempt", RETRY);
-    if restored {
-        retry.max(delay("success", INTERVAL))
-    } else {
-        retry
-    }
+    last.and_then(|time| time.elapsed().ok())
+        .map(|age| interval.saturating_sub(age))
+        .unwrap_or_default()
 }
 
 fn mark(cache: &Path, name: &str) {
@@ -341,10 +338,14 @@ pub(super) fn start(filter: &'static Filter) {
                     state.next_attempt =
                         timestamp(SystemTime::now()).saturating_add(delay.as_secs());
                 }
+                let mut deadline = SystemTime::now() + delay;
                 loop {
-                    wait_until_due(delay);
-                    delay = remaining(&cache, filter.current().revision() != 0);
-                    if !checks().begin(delay.is_zero()) {
+                    wait_until_due(
+                        deadline
+                            .duration_since(SystemTime::now())
+                            .unwrap_or_default(),
+                    );
+                    if !checks().begin(SystemTime::now() >= deadline) {
                         continue;
                     }
                     mark(&cache, "attempt");
@@ -354,9 +355,12 @@ pub(super) fn start(filter: &'static Filter) {
                         delay = INTERVAL;
                     } else {
                         eprintln!("Lorica refresh failed. Keeping active rules.");
+                        mark(&cache, "attempt");
                         delay = RETRY;
                     }
-                    checks().complete(success, timestamp(SystemTime::now()), delay);
+                    let now = SystemTime::now();
+                    deadline = now + delay;
+                    checks().complete(success, timestamp(now), delay);
                 }
             });
         if result.is_err() {
@@ -432,6 +436,20 @@ mod tests {
         assert!(remaining(cache, true) > INTERVAL / 2);
         assert!(remaining(cache, false) <= RETRY);
     }
+    #[test]
+    fn failed_manual_check_supersedes_recent_success_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path();
+        let success = std::fs::File::create(cache.join("success")).unwrap();
+        success
+            .set_modified(SystemTime::now() - Duration::from_secs(300))
+            .unwrap();
+        assert!(remaining(cache, true) > RETRY);
+        mark(cache, "attempt");
+        let delay = remaining(cache, true);
+        assert!(delay > RETRY / 2 && delay <= RETRY);
+    }
+
     #[test]
     fn another_process_can_release_the_cache_after_startup() {
         let make_filter = || {

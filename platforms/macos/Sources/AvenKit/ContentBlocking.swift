@@ -6,6 +6,14 @@ public typealias SiteBlockingException = AvenCore.SiteBlockingException
 public typealias ContentBlockingPreferences = AvenCore.ContentBlockingPreferences
 
 extension AvenStore {
+    /// The playback view has its own WebKit policies and no Lorica counters.
+    package var protectionPage: AVPage? {
+        guard let id = selectedTab?.id, let page = pageForDisplay(id),
+            !page.accessLocked, !(page is StreamingPage)
+        else { return nil }
+        return page
+    }
+
     public func setSiteBlockingException(_ rule: SiteBlockingException) throws {
         let normalized = try rule.normalized()
         guard changeBlocking({ $0.replaceException(normalized) }) else {

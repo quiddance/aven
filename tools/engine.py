@@ -236,6 +236,8 @@ def build_eidos(before):
         ):
             subprocess.run(["sh", "tools/folio-eidos/build.sh"], cwd=ROOT, check=True)
             stamp.write_text(data)
+        # SwiftPM does not track the contents of the archive in linker flags.
+        os.environ["AVEN_EIDOS_ARCHIVE_DIGEST"] = digest(folder / "host/libEidosHost.a")
 
 
 def build_custos():
