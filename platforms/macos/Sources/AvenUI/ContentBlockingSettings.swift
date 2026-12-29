@@ -93,10 +93,19 @@ struct SiteBlockingControls: View {
     @ObservedObject var store: AvenStore
     let host: String
 
+    private var adsLabel: String {
+        #if AVEN_LORICA
+            if store.preferences.contentBlocking.cookieBanners,
+                store.engine?.filterListStatus?["supportsPacks"]?.boolValue == true
+            {
+                return "Allow ads and cookie banners"
+            }
+        #endif
+        return "Allow ads on this site"
+    }
+
     var body: some View {
-        SettingsToggle(
-            store.preferences.contentBlocking.cookieBanners ? "Allow ads and cookie banners" : "Allow ads on this site",
-            isOn: exception(\.allowAds))
+        SettingsToggle(adsLabel, isOn: exception(\.allowAds))
         SettingsToggle("Allow trackers on this site", isOn: exception(\.allowTrackers))
     }
 

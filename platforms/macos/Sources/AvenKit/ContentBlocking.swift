@@ -55,10 +55,12 @@ extension AvenStore {
         let settings = preferences.contentBlocking
         engine?.setAutomaticHiding?(settings.hideElements)
         let exceptions = settings.engineExceptions.mapValues(NSNumber.init(value:))
-        if let apply = engine?.applyProtection {
-            apply(settings.blockAds, settings.blockTrackers, exceptions, settings.selectedLists)
-        } else {
-            engine?.setContentBlockingAds(settings.blockAds, trackers: settings.blockTrackers, exceptions: exceptions)
-        }
+        #if AVEN_LORICA
+            if let apply = engine?.applyProtection {
+                apply(settings.blockAds, settings.blockTrackers, exceptions, settings.selectedLists)
+                return
+            }
+        #endif
+        engine?.setContentBlockingAds(settings.blockAds, trackers: settings.blockTrackers, exceptions: exceptions)
     }
 }

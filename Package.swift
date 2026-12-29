@@ -84,6 +84,7 @@ if downloadsEnabled {
     var uiLinker: [LinkerSetting] = []
     var canvasLinker: [LinkerSetting] = []
     var uiFlags: [SwiftSetting] = []
+    var loricaFlags: [SwiftSetting] = []
     var moduleFlags: [SwiftSetting] = []
     if let bundle = ProcessInfo.processInfo.environment["AVEN_MODULES_PATH"] {
         precondition(bundle.hasPrefix("/"), "AVEN_MODULES_PATH must point to an absolute Eidos build directory")
@@ -128,7 +129,8 @@ if downloadsEnabled {
         if FileManager.default.fileExists(atPath: "\(host)/lorica-v1") {
             targets.append(.systemLibrary(name: "CAvenLorica", path: "\(macOS)/Sources/CAvenLorica"))
             uiDependencies.append("CAvenLorica")
-            uiFlags.append(.define("AVEN_LORICA"))
+            loricaFlags = [.define("AVEN_LORICA")]
+            uiFlags += loricaFlags
         }
     }
     if let canvas = canvasPath {
@@ -231,7 +233,7 @@ if downloadsEnabled {
                 "AvenCore", "AvenWebKit", "AvenBridge", "AvenMediaScan", "CSQLite",
                 .product(name: "CustosMac", package: "custos"),
             ] + kitDependencies + (canvasPath == nil ? [] : ["CAvenFolio"]), path: "\(macOS)/Sources/AvenKit",
-            resources: [.copy("Resources")], swiftSettings: sharingFlags, linkerSettings: canvasLinker),
+            resources: [.copy("Resources")], swiftSettings: sharingFlags + loricaFlags, linkerSettings: canvasLinker),
         .target(
             name: "AvenUI", dependencies: uiDependencies, path: "\(macOS)/Sources/AvenUI",
             swiftSettings: uiFlags, linkerSettings: uiLinker),

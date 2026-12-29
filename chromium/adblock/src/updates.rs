@@ -79,7 +79,9 @@ impl Checks {
     }
 
     fn begin(&mut self, due: bool) -> bool {
-        if self.running || !(self.requested || self.automatic && due) {
+        // A newer selection arrived while opening caches. Keep the manual
+        // request queued until the worker prepares the current source set.
+        if self.selection_changed || self.running || !(self.requested || self.automatic && due) {
             return false;
         }
         self.running = true;
@@ -160,7 +162,10 @@ pub(super) fn status() -> super::ListStatus {
     }
 }
 
-fn allowed() -> Result<(), Failure> {
+fn allowed(channel: Option<u8>) -> Result<(), Failure> {
+    if channel.is_some_and(|bit| packs::selected() & bit == 0) {
+        return Err("list deselected".into());
+    }
     if checks().allowed() {
         Ok(())
     } else {
@@ -178,7 +183,7 @@ fn asset_url(location: &str) -> Result<&str, Failure> {
     }
 }
 
-fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, Failure> {
+fn fetch(url: &str, limit: usize, channel: Option<u8>) -> Result<Vec<u8>, Failure> {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     let config = ureq::Agent::config_builder()
         .tls_config(
@@ -193,7 +198,7 @@ fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, Failure> {
         .timeout_global(Some(Duration::from_secs(45)))
         .build();
     let agent = ureq::Agent::new_with_config(config);
-    allowed()?;
+    allowed(channel)?;
     let mut response = agent.get(url).call()?;
     if url.starts_with(RELEASES) && response.status() == 302 {
         let location = response
@@ -201,7 +206,7 @@ fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, Failure> {
             .get("location")
             .ok_or("missing location")?
             .to_str()?;
-        allowed()?;
+        allowed(channel)?;
         response = agent.get(asset_url(location)?).call()?;
     }
     if response.status() != 200 {
@@ -216,7 +221,7 @@ fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, Failure> {
     if data.len() > limit {
         return Err("response too large".into());
     }
-    allowed()?;
+    allowed(channel)?;
     Ok(data)
 }
 
@@ -227,26 +232,20 @@ fn refresh(
 ) -> Result<bool, Failure> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     if let Some(url) = custom {
-        return Ok(worker.apply(&fetch(url, MAX_BYTES)?, now)?);
+        return Ok(worker.apply(&fetch(url, MAX_BYTES, None)?, now)?);
     }
     let (index_url, prefix) = match channel {
         Some((id, _)) => (INDEX.replace("list-channel", &format!("list-{id}")), id),
         None => (INDEX.to_owned(), "lists"),
     };
-    let still_selected = || {
-        if channel.is_some_and(|(_, bit)| packs::selected() & bit == 0) {
-            return Err("list deselected");
-        }
-        Ok(())
-    };
-    still_selected()?;
-    let index = fetch(&index_url, INDEX_LIMIT)?;
+    let bit = channel.map(|(_, bit)| bit);
+    let index = fetch(&index_url, INDEX_LIMIT, bit)?;
     worker
         .refresh(&index, now, |revision| {
-            still_selected()?;
             fetch(
                 &format!("{RELEASES}{prefix}-v1-{revision}/lorica.bin"),
                 MAX_BYTES,
+                bit,
             )
         })
         .map_err(|_| "signed list refresh failed".into())
@@ -266,6 +265,20 @@ fn remaining(cache: &Path, restored: bool) -> Duration {
     last.and_then(|time| time.elapsed().ok())
         .map(|age| interval.saturating_sub(age))
         .unwrap_or_default()
+}
+
+// The process starts with an empty mask even when restoring preferences.
+// Remember failed sources separately so reopening or removing a different
+// list cannot turn a pending retry into an immediate automatic download.
+fn missing_deadline(cache: &Path, id: &str, now: SystemTime) -> SystemTime {
+    cache
+        .join(id)
+        .symlink_metadata()
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .filter(|time| *time <= now)
+        .and_then(|time| time.checked_add(RETRY))
+        .unwrap_or(now)
 }
 
 fn mark(cache: &Path, name: &str) {
@@ -378,7 +391,7 @@ pub(super) fn start(filter: &'static Filter) {
                     );
                     let changed = std::mem::take(&mut checks().selection_changed);
                     let selected = packs::selected();
-                    let mut missing = false;
+                    let mut next = deadline;
                     for (index, (pack, bit)) in packs::CHANNELS.into_iter().enumerate() {
                         if selected & bit == 0 {
                             optional[index] = None;
@@ -393,14 +406,27 @@ pub(super) fn start(filter: &'static Filter) {
                                 packs::changed();
                             }
                         }
-                        missing |= packs::filter(index).current().revision() == 0
-                            || optional[index].is_none();
+                        if changed
+                            && (packs::filter(index).current().revision() == 0
+                                || optional[index].is_none())
+                        {
+                            next = next.min(missing_deadline(
+                                &cache,
+                                pack.source().id,
+                                SystemTime::now(),
+                            ));
+                        }
                     }
-                    if changed && selected != 0 && missing {
-                        deadline = SystemTime::now();
-                    }
-                    if !checks().begin(SystemTime::now() >= deadline) {
-                        continue;
+                    {
+                        let mut state = checks();
+                        if state.selection_changed {
+                            continue;
+                        }
+                        deadline = next;
+                        state.next_attempt = timestamp(deadline);
+                        if !state.begin(SystemTime::now() >= deadline) {
+                            continue;
+                        }
                     }
                     mark(&cache, "attempt");
                     let base = refresh(&mut worker, custom, None);
@@ -416,9 +442,16 @@ pub(super) fn start(filter: &'static Filter) {
                             .as_mut()
                             .map(|updater| refresh(updater, None, Some((pack.source().id, bit))));
                         match refreshed {
-                            Some(Ok(true)) => packs::changed(),
-                            Some(Ok(false)) => {}
-                            _ if packs::selected() & bit != 0 => success = false,
+                            Some(Ok(installed)) => {
+                                let _ = std::fs::remove_file(cache.join(pack.source().id));
+                                if installed {
+                                    packs::changed();
+                                }
+                            }
+                            _ if packs::selected() & bit != 0 => {
+                                mark(&cache, pack.source().id);
+                                success = false;
+                            }
                             _ => {}
                         }
                     }
@@ -470,6 +503,36 @@ mod tests {
     }
 
     #[test]
+    fn manual_request_waits_for_selection_during_restore() {
+        let mut state = Checks {
+            ready: true,
+            selection_changed: true,
+            ..Default::default()
+        };
+        assert!(state.request());
+        assert!(!state.begin(true));
+        assert!(state.requested && !state.running);
+        state.selection_changed = false;
+        assert!(state.begin(false));
+        assert!(state.manual && !state.requested);
+    }
+
+    #[test]
+    fn restored_missing_pack_respects_retry_without_delaying_new_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path();
+        let [(old, _), (new, _), _] = packs::CHANNELS;
+        mark(cache, old.source().id);
+        mark(cache, "attempt");
+        let now = SystemTime::now();
+        let restart = now + remaining(cache, true);
+        let retry = missing_deadline(cache, old.source().id, now);
+        assert!(restart.min(retry) > now + RETRY / 2);
+        assert_eq!(missing_deadline(cache, new.source().id, now), now);
+        assert!(missing_deadline(cache, old.source().id, now + RETRY) <= now + RETRY);
+    }
+
+    #[test]
     fn exact_public_key_and_catalog() {
         assert_eq!(verification_key(&"ab".repeat(32)), Some([0xab; 32]));
         assert!(verification_key(&"00".repeat(31)).is_none());
@@ -484,7 +547,7 @@ mod tests {
     }
     #[test]
     fn redirects_are_scoped_and_updates_wait_for_host_preference() {
-        assert!(allowed().is_err());
+        assert!(allowed(None).is_err());
         assert!(asset_url("http://release-assets.githubusercontent.com/github-production-release-asset/example").is_err());
         assert!(
             asset_url("https://release-assets.githubusercontent.com.example.org/test").is_err()
