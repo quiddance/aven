@@ -68,6 +68,7 @@ class FolioCanvas {
     std::function<void(uint32_t)> edited;
     std::function<void()> back;
     std::function<void(bool)> tab;
+    std::function<void()> activate_pane;
     std::function<bool(bool)> focus_formatting;
     std::function<bool()> formatting_focused;
     std::function<bool(WPARAM)> toggle_style;
@@ -1450,6 +1451,10 @@ class FolioCanvas {
           if (!first_id)
             Cancel();
           return 0;
+        case WM_SETFOCUS:
+          if (activate_pane)
+            activate_pane();
+          break;
         case WM_KILLFOCUS:
           space = false;
           Leave();
@@ -1554,6 +1559,7 @@ class FolioCanvas {
   ~FolioCanvas() { Detach(); }
 
   std::function<void(bool)> tab;
+  std::function<void()> activate_pane;
   std::function<bool(bool)> focus_formatting;
   std::function<bool()> formatting_focused;
   std::function<bool(WPARAM)> toggle_style;
@@ -1573,6 +1579,7 @@ class FolioCanvas {
       return false;
     auto next = std::make_shared<Session>(api, pane, std::move(edited),
                                           std::move(back), tab);
+    next->activate_pane = activate_pane;
     next->focus_formatting = focus_formatting;
     next->formatting_focused = formatting_focused;
     next->toggle_style = toggle_style;

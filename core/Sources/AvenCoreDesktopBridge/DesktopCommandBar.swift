@@ -2,7 +2,7 @@ import AvenCore
 import Foundation
 
 private enum ResultKind: Int32 {
-    case provider, navigation, openTab, closedTab, history, suggestion, action, browse, frequent
+    case provider, navigation, openTab, closedTab, history, suggestion, action, browse, frequent, folio
 }
 
 private enum Submission: Int32 {
@@ -94,6 +94,47 @@ private final class DesktopCommandBar {
         return true
     }
 
+    // Opt in only when the host has a native editor and a typed Folio destination.
+    // Keep the MainActor Library off the synchronous, nonisolated visitor path.
+    private var foliosEnabled = false
+    private var folioTitles: [(id: UUID, name: String)] = []
+    private var folioGenerations: [UUID: UUID] = [:]
+    private var folioLookup: CommandBarSession.Lookup?
+    private var hasFolioMatches = false
+    private var searchingFolios: Bool {
+        foliosEnabled && workflow.provider == nil && FolioSearch.prefix(workflow.query) != nil
+    }
+    var localOnly: Bool { commandsOnly || searchingFolios }
+
+    #if AVEN_DESKTOP_FOLIO
+        @MainActor
+        func refreshFolios() -> Bool {
+            guard !visiting, !isPrivate else { return false }
+            foliosEnabled = true
+            folioTitles = []
+            folioGenerations = [:]
+            folioLookup = nil
+            hasFolioMatches = false
+            guard workflow.provider == nil, !commandsOnly, addingSplit || !workflow.query.isEmpty,
+                revisions?.context == initialContextRevision, let space = current()?.space,
+                let library = workspace?.folioTabLibrary(in: child)
+            else { return true }
+            let visible = Set(space.visibleTabIDs)
+            let documents = Set(space.tabs.compactMap { visible.contains($0.id) ? $0.folioID : nil })
+            let matches = library.matchingFolios(workflow.query, split: addingSplit, visible: documents)
+            for entry in matches where !entry.name.utf8.contains(0) && folioGenerations[entry.id] == nil {
+                guard workspace?.permitsFolioTab(entry, in: child) == true else { continue }
+                folioTitles.append((entry.id, entry.name))
+                folioGenerations[entry.id] = library.generation(entry.id)
+            }
+            folioLookup = lookup
+            // A title can still be private when its writer belongs to another window.
+            hasFolioMatches = !matches.isEmpty
+            if hasFolioMatches || searchingFolios { clearSuggestions() }
+            return true
+        }
+    #endif
+
     private var shownRevision: UInt64?
     private var visiting = false
     private var newDocumentEnabled = false
@@ -153,6 +194,7 @@ private final class DesktopCommandBar {
             else { return nil }
         }
         spaceID = space.id
+        let editCurrent = editCurrent && tab?.folioID == nil
         editTabID = editCurrent ? tab?.id : nil
         profileID = (editCurrent ? tab?.profileID : nil) ?? space.profileID
         splitContextRevision = addingSplit ? revisions.context : nil
@@ -195,7 +237,7 @@ private final class DesktopCommandBar {
     }
 
     var historyUnavailable: Bool {
-        !commandsOnly && current() != nil && historyContextRevision == revisions?.context && workflow.historyUnavailable
+        !localOnly && current() != nil && historyContextRevision == revisions?.context && workflow.historyUnavailable
     }
 
     private func clearHistory() {
@@ -209,7 +251,7 @@ private final class DesktopCommandBar {
 
     func beginHistory() -> (token: UUID, profile: UUID, query: String)? {
         let query = workflow.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !commandsOnly, !isPrivate, !visiting, let revisions, current() != nil, workflow.provider == nil,
+        guard !localOnly, !isPrivate, !visiting, let revisions, current() != nil, workflow.provider == nil,
             workspace?.profileIsAccessible(profileID) == true,
             query.utf16.count <= 2048,
             let request = workflow.beginHistory(for: lookup)
@@ -247,7 +289,8 @@ private final class DesktopCommandBar {
 
     func beginSuggestions() -> (token: UUID, profile: UUID, query: String)? {
         guard !visiting else { return nil }
-        guard !commandsOnly, nativeSearchEnabled, nativeSuggestionsEnabled, !isPrivate, let context = current(),
+        guard !localOnly, folioLookup != lookup || !hasFolioMatches,
+            nativeSearchEnabled, nativeSuggestionsEnabled, !isPrivate, let context = current(),
             let revisions, nativeContextRevision == revisions.context,
             let nativeSearch, nativeSearch.state == 1, nativeSearch.revision == revisions.rows,
             nativeSearch.query == workflow.query,
@@ -341,7 +384,7 @@ private final class DesktopCommandBar {
         in context: (workspace: Workspace, space: AvenSpace, preferences: ProfilePreferences)
     ) -> Bool {
         let query = workflow.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard newDocumentEnabled, !addingSplit, !commandsOnly, workflow.provider == nil,
+        guard newDocumentEnabled, !addingSplit, !localOnly, workflow.provider == nil,
             query.isEmpty || BrowserCommand.newDocument.title.localizedStandardContains(query)
         else { return false }
         if isPrivate {
@@ -407,7 +450,7 @@ private final class DesktopCommandBar {
         workspace: Workspace, space: AvenSpace, preferences: ProfilePreferences, includeFrequent: Bool
     ) -> [CommandBarResult] {
         let visible = addingSplit ? space.visibleTabIDs : []
-        var excluded = space.tabs.filter { visible.contains($0.id) }.map(\.url)
+        var excluded = space.tabs.filter { $0.folioID == nil && visible.contains($0.id) }.map(\.url)
         if includeFrequent, !isPrivate, !commandsOnly, workflow.query.isEmpty,
             self.workspace?.profileIsAccessible(profileID) == true
         {
@@ -415,12 +458,12 @@ private final class DesktopCommandBar {
             excluded += shownFrequent.map(\.url)
         }
         let input = desktopNavigation(workflow.query, searchEngine: preferences.searchEngine)
-        let excludedTabs =
-            addingSplit
-            ? space.tabs.compactMap { tab in
-                space.split(containing: tab.id) != nil || !workspace.permitsDesktopSplitPane(tab, in: space)
-                    ? tab.id : nil
-            } : []
+        let excludedTabs = space.tabs.compactMap { tab -> UUID? in
+            if tab.folioID != nil { return tab.id }
+            guard addingSplit else { return nil }
+            return space.split(containing: tab.id) != nil || !workspace.permitsDesktopSplitPane(tab, in: space)
+                ? tab.id : nil
+        }
         return workflow.results(
             tabs: CommandBarResult.openTabs(
                 matching: workflow.query, in: space, excluding: space.selectedTabID, splitTabIDs: excludedTabs),
@@ -504,11 +547,19 @@ private final class DesktopCommandBar {
                 in: contextValues.workspace, space: contextValues.space, isPrivate: isPrivate,
                 privateOverrides: privateWindow?.windowsShortcutOverrides)
         }
-        shownResults = CommandCatalogRow.rows(
-            query: workflow.query, enabled: actionsAllowed, actions: actions,
-            destinations: results(
-                workspace: contextValues.workspace, space: contextValues.space, preferences: contextValues.preferences,
-                includeFrequent: includeFrequent))
+        if !searchingFolios {
+            shownResults = CommandCatalogRow.rows(
+                query: workflow.query, enabled: actionsAllowed, actions: actions,
+                destinations: results(
+                    workspace: contextValues.workspace, space: contextValues.space,
+                    preferences: contextValues.preferences, includeFrequent: includeFrequent))
+        }
+        if folioLookup == lookup, revisions.context == initialContextRevision, !commandsOnly,
+            workspace?.spaceIsAccessible(spaceID) == true, workspace?.profileIsAccessible(profileID) == true
+        {
+            shownResults = CommandCatalogRow.insertingFolios(
+                folioTitles, in: shownResults, first: searchingFolios || (addingSplit && !workflow.query.isEmpty))
+        }
         shownRevision = revisions.rows
         shownNewDocument = offersNewDocument(in: contextValues)
         shownLookup = lookup
@@ -527,7 +578,12 @@ private final class DesktopCommandBar {
         for (index, item) in shownResults.enumerated() {
             let row: CommandRow
             switch item {
-            case .folio: continue  // The desktop bridge has no Folio destination provider yet.
+            case .folio(let id, let name):
+                // The native action rechecks both tokens after the command overlay closes.
+                let generation = folioGenerations[id]
+                row = CommandRow(
+                    kind: .folio, id: id.uuidString + "." + (generation?.uuidString ?? ""), title: name,
+                    action: addingSplit ? "Folio · Add to Split" : "Folio", enabled: generation != nil)
             case .action(let action):
                 let id = DesktopCommandCatalog.identifier(action.target)
                 row = CommandRow(
@@ -1075,10 +1131,19 @@ public func configureWindowsCommandCatalog(_ session: UnsafeMutableRawPointer?, 
     return bar.configureCatalog(DesktopCommandCatalog(rawValue: capabilities)) ? 1 : 0
 }
 
+#if AVEN_DESKTOP_FOLIO
+    @MainActor
+    @c(aven_core_command_enable_folios)
+    public func enableDesktopCommandFolios(_ session: UnsafeMutableRawPointer?) -> Int32 {
+        guard let session else { return 0 }
+        return Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().refreshFolios() ? 1 : 0
+    }
+#endif
+
 @c(aven_core_command_is_local)
 public func commandBarIsLocal(_ session: UnsafeMutableRawPointer?) -> Int32 {
     guard let session else { return 0 }
-    return Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().commandsOnly ? 1 : 0
+    return Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().localOnly ? 1 : 0
 }
 
 @c(aven_core_command_set_query)

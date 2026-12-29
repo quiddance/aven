@@ -1857,6 +1857,7 @@ struct Desktop::WorkspaceSpace {
     std::string raw_url;
     bool muted = false;
     bool essential = false;
+    std::optional<std::string> folio = std::nullopt;
   };
   std::string space_id;
   std::string profile_id;
@@ -2704,6 +2705,8 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_command_open_settings");
     command_catalog_ = Symbol<&aven_core_command_windows_catalog>(
         library, "aven_core_command_windows_catalog");
+    command_folios_ = Symbol<&aven_core_command_enable_folios>(
+        library, "aven_core_command_enable_folios");
     command_local_ = Symbol<&aven_core_command_is_local>(
         library, "aven_core_command_is_local");
     visit_frequent_ = Symbol<&aven_core_command_visit_frequent>(
@@ -4221,7 +4224,7 @@ class Desktop::SwiftWorkspace {
     Visit(window, &request,
           [](void* context, int32_t kind, const char* id, const char* space_id,
              const char* profile_id, const char* title, const char* url,
-             const char*, uint32_t flags) {
+             const char* icon, uint32_t flags) {
             auto& [requested, projection] = *static_cast<Request*>(context);
             if (kind == AVEN_WORKSPACE_SPACE &&
                 (requested.empty() ? (flags & AVEN_WORKSPACE_SELECTED)
@@ -4242,6 +4245,9 @@ class Desktop::SwiftWorkspace {
                   url,
                   !!(flags & AVEN_WORKSPACE_MUTED),
                   !!(flags & AVEN_WORKSPACE_ESSENTIAL_TAB),
+                  flags & AVEN_WORKSPACE_FOLIO
+                      ? std::optional<std::string>(icon ? icon : "")
+                      : std::nullopt,
               });
             }
           });
@@ -4403,7 +4409,9 @@ class Desktop::SwiftWorkspace {
                                      id,
                                      {},
                                      base::UTF8ToUTF16(title),
-                                     base::UTF8ToUTF16(icon),
+                                     flags & AVEN_WORKSPACE_FOLIO
+                                         ? u"doc.text"
+                                         : base::UTF8ToUTF16(icon),
                                      !!(flags & AVEN_WORKSPACE_COLLAPSED)});
           auto& row = sidebar.entries.back();
           if (entry == Kind::kFolderTab ||
@@ -6236,6 +6244,7 @@ class Desktop::SwiftWorkspace {
       nullptr;
   decltype(&aven_core_command_open_settings) command_open_settings_ = nullptr;
   decltype(&aven_core_command_windows_catalog) command_catalog_ = nullptr;
+  decltype(&aven_core_command_enable_folios) command_folios_ = nullptr;
   decltype(&aven_core_command_is_local) command_local_ = nullptr;
 #endif
   decltype(&aven_core_command_submit) submit_ = nullptr;
@@ -8262,12 +8271,13 @@ class Desktop::CommandSession {
       const auto selected =
           std::ranges::find(source.tabs, true, &WorkspaceSpace::Tab::selected);
       if (selected != source.tabs.end()) {
-        if (adding_split) {
+        if (adding_split && !selected->folio) {
           split_source_ =
               desktop.PrepareRegularSplit(AVEN_SPLIT_OPEN, selected->id, "");
         } else {
-          // The normal command bar is already open. Capture its original
-          // documents now and validate the chosen destination at submission.
+          // A Folio cannot be duplicated as a temporary web page. As for
+          // the normal bar, snapshot the existing panes, then validate the
+          // actual destination when it is submitted.
           RegularSplitIntent origin;
           origin.operation = AVEN_SPLIT_OPEN;
           origin.selected = origin.target = selected->id;
@@ -8437,6 +8447,8 @@ class Desktop::CommandSession {
                false,
                CommandRowType::kNavigation}};
 #if BUILDFLAG(IS_WIN)
+    if (folios_enabled_ && !workspace_->command_folios_(command_.get()))
+      return {};
     if (resume_history_)
       RequestHistory();
     if (!LocalCommands()) {
@@ -8477,6 +8489,9 @@ class Desktop::CommandSession {
             case AVEN_COMMAND_NAVIGATION:
               break;
 #if BUILDFLAG(IS_WIN)
+            case AVEN_COMMAND_FOLIO:
+              type = CommandRowType::kFolio;
+              break;
             case AVEN_COMMAND_FREQUENT:
               type = CommandRowType::kFrequent;
               break;
@@ -8552,6 +8567,12 @@ class Desktop::CommandSession {
     if (!adding_split_ && workspace_->command_catalog_ &&
         workspace_->command_local_)
       workspace_->command_catalog_(command_.get(), capabilities);
+  }
+
+  void EnableFolios() {
+    folios_enabled_ = workspace_->command_folios_ &&
+                      workspace_->command_local_ &&
+                      workspace_->command_folios_(command_.get());
   }
 
   bool LocalCommands() const {
@@ -8893,6 +8914,7 @@ class Desktop::CommandSession {
   base::CallbackListSubscription native_subscription_;
   bool native_subscribed_ = false;
   bool resume_history_ = false;
+  bool folios_enabled_ = false;
   bool suggestions_attempted_ = false;
   base::OneShotTimer suggestion_debounce_;
   std::unique_ptr<network::SimpleURLLoader> suggestion_loader_;
@@ -9832,7 +9854,7 @@ std::optional<Desktop::SidebarClearTarget> Desktop::CaptureSidebarClear(
     return std::nullopt;
   SidebarClearTarget target{false, space, saved.profile_id, {}};
   for (const auto& row : saved.tabs) {
-    if (row.pinned)
+    if (row.pinned || row.folio)
       continue;
     const auto media = ClearTabMedia(space, row.id, row.profile_id);
     if (media &&
@@ -10895,7 +10917,7 @@ std::optional<Desktop::QuickViewSource> Desktop::QuickViewSourceFor(
       !frame || !frame->IsRenderFrameLive() || !profile ||
       LoadedProfile(*profile) != page->GetBrowserContext())
     return std::nullopt;
-  const auto split = GetActiveSplit();
+  const auto split = DisplaySplit();
   if (page != active() &&
       (!split || std::ranges::find(split->pages, page) == split->pages.end()))
     return std::nullopt;
@@ -10926,7 +10948,7 @@ bool Desktop::MatchesQuickViewSource(const QuickViewSource& source,
       page->IsBeingDestroyed() || page->IsCrashed() || !InActiveSpace(page) ||
       !frame || frame != page->GetPrimaryMainFrame())
     return false;
-  const auto split = GetActiveSplit();
+  const auto split = DisplaySplit();
   if (page != active() &&
       (!split || std::ranges::find(split->pages, page) == split->pages.end()))
     return false;
@@ -12664,6 +12686,10 @@ bool Desktop::CanBeginSplitCommand() {
       std::ranges::find(snapshot.tabs, true, &WorkspaceSpace::Tab::selected);
   if (selected == snapshot.tabs.end())
     return false;
+  // CanOpenSplitCommand checked the current group, access and pane limit.
+  // A native drawing has no URL to duplicate for a page-only probe.
+  if (selected->folio)
+    return true;
   const auto source = PrepareRegularSplit(AVEN_SPLIT_OPEN, selected->id, "");
   return source &&
          std::ranges::all_of(source->profiles, [&](const auto& profile) {
@@ -13131,6 +13157,11 @@ std::vector<CommandRow> Desktop::CommandRows(bool frequent) const {
 }
 
 #if BUILDFLAG(IS_WIN)
+void Desktop::EnableFolioCommands() {
+  if (command_)
+    command_->EnableFolios();
+}
+
 void Desktop::ConfigureCommandCatalog(int32_t capabilities) {
   if (!command_)
     return;
@@ -17915,6 +17946,70 @@ std::optional<LinksSettingsCore> Desktop::GetModifierGlanceCore() const {
 }
 
 #if BUILDFLAG(IS_WIN)
+Desktop::LocalFolios Desktop::LocalFolioTabs() const {
+  LocalFolios result;
+  if (!swift_workspace_ || IsDetachedWindow() || active_space_id_.empty() ||
+      !IsWorkspaceSpaceAccessible(active_space_id_) ||
+      !IsWorkspaceProfileAccessible(space_profile_id_))
+    return result;
+  const auto space = swift_workspace_->Space({}, regular_window_.get());
+  if (space.space_id != active_space_id_)
+    return result;
+  for (const auto& tab : space.tabs) {
+    if (tab.folio && !tab.pinned && !tab.essential && tab.raw_url.empty() &&
+        base::Uuid::ParseCaseInsensitive(*tab.folio).is_valid())
+      result.emplace(tab.id,
+                     LocalFolioTab{*tab.folio, tab.title, tab.selected});
+  }
+  return result;
+}
+
+std::string Desktop::SelectedFolioTab() const {
+  for (const auto& [id, tab] : LocalFolioTabs()) {
+    if (tab.selected)
+      return id;
+  }
+  return {};
+}
+
+// Swift has committed a native selection, removal or rename. Reconcile the
+// selected renderer without recreating the other tabs or navigating a Folio.
+void Desktop::RefreshFolioSelection() {
+  if (!CanTraversePageFocus() || !swift_workspace_ || IsDetachedWindow())
+    return;
+  const auto space = swift_workspace_->Space({}, regular_window_.get());
+  if (space.space_id != active_space_id_ ||
+      !IsWorkspaceSpaceAccessible(space.space_id)) {
+    Update();
+    return;
+  }
+  const auto tab =
+      std::ranges::find(space.tabs, true, &WorkspaceSpace::Tab::selected);
+  if (tab != space.tabs.end() && !tab->folio && active_ &&
+      SidebarPageTabID(active_) == tab->id &&
+      IsWorkspacePageAccessible(active_)) {
+    Update();
+    return;
+  }
+  const auto owner = weak_.GetWeakPtr();
+  active_ = nullptr;
+  if (tab != space.tabs.end() && !tab->folio) {
+    for (const auto& page : tabs()) {
+      if (SidebarPageTabID(page.get()) == tab->id &&
+          IsWorkspacePageAccessible(page.get())) {
+        active_ = page.get();
+        break;
+      }
+    }
+    if (!active_ && !TabInOtherWindow(tab->id) &&
+        LoadedProfile(tab->profile_id))
+      RestoreTab(tab->id, space.space_id, tab->profile_id, tab->raw_url,
+                 tab->title, true, tab->pending_web_navigation);
+  }
+  if (owner)
+    FocusActive(false);
+}
+
 uintptr_t Desktop::LocalFolioModule() const {
   return swift_workspace_ ? swift_workspace_->folio_module_ : 0;
 }
@@ -19085,6 +19180,8 @@ void Desktop::RestoreSpace(const WorkspaceSpace& space, bool focus_page) {
       live.emplace(state->id, page.get());
   }
   for (const auto& tab : space.tabs) {
+    if (tab.folio)
+      continue;
     auto page = live.find(tab.id);
     if (page == live.end()) {
       if ((!IsRegularChild() || SupportsMultipleRegularWindows()) &&
@@ -19132,7 +19229,8 @@ void Desktop::RestoreTab(const std::string& id,
     const auto saved =
         std::ranges::find(space.tabs, id, &WorkspaceSpace::Tab::id);
     if (!owner || space.space_id != space_id || saved == space.tabs.end() ||
-        saved->profile_id != profile_id || saved->raw_url != raw_url ||
+        saved->folio || saved->profile_id != profile_id ||
+        saved->raw_url != raw_url ||
         saved->pending_web_navigation != pending_web_navigation ||
         (selected && (active_space_id_ != space_id || !saved->selected)))
       return false;
@@ -19347,7 +19445,7 @@ bool Desktop::RouteProfileReplacement(content::NavigationHandle& navigation) {
   }
   auto* state = TabState::Get(page);
   const auto* profile = ProfileID(page);
-  const auto split = page != active_ ? GetActiveSplit() : std::nullopt;
+  const auto split = page != active_ ? DisplaySplit() : std::nullopt;
   if (!profile || !state || state->pending_web_navigation ||
       state->navigation_id != navigation.GetNavigationId() ||
       state->saved_url != page->GetLastCommittedURL() ||
@@ -19394,7 +19492,7 @@ bool Desktop::RecheckProfileReplacement() const {
   }
   const auto* state = TabState::Get(page);
   const auto* profile = ProfileID(page);
-  const auto split = page != active_ ? GetActiveSplit() : std::nullopt;
+  const auto split = page != active_ ? DisplaySplit() : std::nullopt;
   return state && profile && *profile == route.source_profile &&
          state->navigation_id == route.navigation &&
          (!split
@@ -19985,7 +20083,7 @@ bool Desktop::CanSelectSavedRegularTab(
   const auto space = swift_workspace_->Space({}, regular_window_.get());
   const auto tab = std::ranges::find(space.tabs, id, &WorkspaceSpace::Tab::id);
   if (space.space_id != active_space_id_ || tab == space.tabs.end() ||
-      (expected_pinned && tab->pinned != *expected_pinned) ||
+      tab->folio || (expected_pinned && tab->pinned != *expected_pinned) ||
       (tab->pinned && !swift_workspace_->SupportsTabPlacement()))
     return false;
   const bool blank = SupportsRendererTabAdoption() &&
@@ -20239,6 +20337,10 @@ bool Desktop::SupportsDuplicateTab() const {
 
 bool Desktop::CanDuplicateSidebarTab(const std::string& space,
                                      const std::string& id) const {
+#if BUILDFLAG(IS_WIN)
+  if (LocalFolioTabs().contains(id))
+    return false;
+#endif
   return SupportsDuplicateTab() && space == active_space_id_ &&
          !switching_space_ && !retiring_profile_page_ && CanSwitchSpace() &&
          !swift_workspace_
@@ -22320,7 +22422,8 @@ bool Desktop::ProjectMissingSplitPane(const std::string& id,
 std::vector<SplitGroup> Desktop::GetSplitGroups(
     bool* complete,
     bool include_saved,
-    std::set<std::string>* sidebar_elsewhere) const {
+    std::set<std::string>* sidebar_elsewhere,
+    bool include_folios) const {
 #if !BUILDFLAG(IS_LINUX)
   if (IsRegularChild() && !SupportsMultipleRegularWindows()) {
     if (complete)
@@ -22346,6 +22449,9 @@ std::vector<SplitGroup> Desktop::GetSplitGroups(
   std::map<std::string_view, content::WebContents*> by_id;
   for (auto page : tabs())
     by_id.emplace(TabState::Get(page.get())->id, page.get());
+#if BUILDFLAG(IS_WIN)
+  const auto folios = include_folios ? LocalFolioTabs() : LocalFolios{};
+#endif
   std::set<std::string> grouped;
   bool valid_rows = false;
   const auto saved_groups =
@@ -22366,9 +22472,10 @@ std::vector<SplitGroup> Desktop::GetSplitGroups(
       const auto pane = by_id.find(id);
       if (pane == by_id.end()) {
 #if BUILDFLAG(IS_WIN)
-        if (!include_saved || !(sidebar_elsewhere ? ProjectMissingSplitPane(
-                                                        id, *sidebar_elsewhere)
-                                                  : SavedPinPageAbsent(id)))
+        if (!folios.contains(id) &&
+            (!include_saved || !(sidebar_elsewhere ? ProjectMissingSplitPane(
+                                                         id, *sidebar_elsewhere)
+                                                   : SavedPinPageAbsent(id))))
 #endif
           break;
       }
@@ -22394,10 +22501,27 @@ std::vector<SplitGroup> Desktop::GetSplitGroups(
   return groups;
 }
 
+std::optional<SplitGroup> Desktop::DisplaySplit() const {
+#if BUILDFLAG(IS_WIN)
+  const auto id = active_ ? SidebarPageTabID(active_) : SelectedFolioTab();
+  if (id.empty())
+    return std::nullopt;
+  auto groups = GetSplitGroups(nullptr, false, nullptr, true);
+  for (auto& group : groups) {
+    if (group.selected == active_ &&
+        std::ranges::find(group.pane_ids, id) != group.pane_ids.end())
+      return std::move(group);
+  }
+  return std::nullopt;
+#else
+  return GetActiveSplit();
+#endif
+}
+
 void Desktop::SelectFocusedPane(content::WebContents* page) {
   if (closing_ || page == active_)
     return;
-  const auto split = GetActiveSplit();
+  const auto split = DisplaySplit();
   if (!split || std::ranges::find(split->pages, page) == split->pages.end())
     return;
   if (SelectPage(page))
@@ -22423,7 +22547,34 @@ void Desktop::FocusActive(bool focus_page) {
   Update();
   if (!owner || closing_)
     return;
+  // A native selection has no renderer of its own, but its siblings may
+  // still need their first restored navigation. Loading can reenter, so
+  // retain only weak pages and recheck the live group before each load.
+  const auto load_siblings = [&](const SplitGroup& split) {
+    std::vector<base::WeakPtr<content::WebContents>> pages;
+    for (const auto& page : split.pages) {
+      if (page && page != selected.get())
+        pages.push_back(page->GetWeakPtr());
+    }
+    for (const auto& page : pages) {
+      if (!owner || closing_ || active_ != selected.get() || !page ||
+          !InActiveSpace(page.get()) || !IsWorkspacePageAccessible(page.get()))
+        continue;
+      const auto live = DisplaySplit();
+      if (!live || live->pane_ids != split.pane_ids ||
+          std::ranges::find(live->pages, page.get()) == live->pages.end())
+        return;
+      LoadVisiblePage(page.get());
+    }
+  };
   if (empty) {
+#if BUILDFLAG(IS_WIN)
+    if (!active_ && !SelectedFolioTab().empty()) {
+      if (const auto split = DisplaySplit())
+        load_siblings(*split);
+      return;
+    }
+#endif
     if (!active_ && focus_page)
       FocusEmptyPage();
     return;
@@ -22447,14 +22598,11 @@ void Desktop::FocusActive(bool focus_page) {
   if (!current())
     return;
   bool in_split = false;
-  if (const auto split = GetActiveSplit()) {
+  if (const auto split = DisplaySplit()) {
     in_split = true;
-    for (auto page : split->pages) {
-      if (page != selected.get())
-        LoadVisiblePage(page);
-      if (!current())
-        return;
-    }
+    load_siblings(*split);
+    if (!current())
+      return;
   }
   if (!focus_page)
     return;

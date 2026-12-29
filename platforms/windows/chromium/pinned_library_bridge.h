@@ -35,6 +35,35 @@ struct FolioLibraryApi {
 using GetFolioLibraryApi = const FolioLibraryApi* (*)();
 inline constexpr char kGetFolioLibraryApiSymbol[] = "AvenGetFolioLibraryApi1";
 
+// Optional native Folio tabs. The context must match the regular Library.
+// Calls borrow UTF-8 ids for their duration and use physical client bounds.
+// Open and Split address a document. All other actions address a tab.
+enum class FolioTabAction {
+  kSelect,
+  kClose,
+  kCloseSelected,
+  kOpen,
+  kSplit,
+  kUnsplit = 9,
+  kNextLayout,
+  kRotate
+};
+struct FolioTabDisplay {
+  const char* tab;
+  const char* document;
+  RECT bounds;
+  bool selected;
+  bool split;
+};
+using FolioTabsChanged = void (*)(void*, bool promoted);
+struct FolioTabsApi {
+  bool (*bind)(HWND, void*, FolioTabsChanged);
+  bool (*update)(HWND, void*, const FolioTabDisplay*, size_t);
+  bool (*action)(HWND, void*, FolioTabAction, const char*);
+};
+using GetFolioTabsApi = const FolioTabsApi* (*)();
+inline constexpr char kGetFolioTabsApiSymbol[] = "AvenGetFolioTabsApi1";
+
 // Optional keyed successor. The context must match this regular owner's
 // UiCallbacks. Borrowed rows never outlive a call; callbacks retire with it.
 using PinnedLibraryActivation = void (*)(void*, bool active);

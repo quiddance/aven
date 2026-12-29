@@ -633,6 +633,11 @@ struct Owner{
  }
  void LayoutReader() { assert(*weak_factory_.alive); }
  void CancelPinnedSplitDrop(uint64_t,bool){}
+ bool pdf_shown_=false;
+ struct windows{static bool ActivePdf(int){return false;}};
+ int active()const{return 0;}
+ void QueuePdf(){assert(false);}
+ void PublishFolioTabs(bool){}
  void PublishPinnedSplitControls(){events.push_back(3);}
  void PublishPinnedSplitResize(){events.push_back(4);if(on_publish)on_publish();}
  void RefreshSplitCommandPreview(){events.push_back(5);}

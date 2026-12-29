@@ -14,6 +14,7 @@ extension Workspace {
             let tab = space.tabs.first(where: { $0.id == id })
         else { throw WorkspaceStatus.invalid }
         if space.activeSplit == nil, selected == id {
+            guard tab.folioID == nil else { throw WorkspaceStatus.unsupported }
             let binding = websiteProfile(for: tab.url, isPrivate: isPrivate) ?? tab.profileID
             let copy = appendNavigationTab(tab.url, profileID: binding, inSpace: index)
             spaces[index].tabs[spaces[index].tabs.count - 1].title = tab.title
@@ -42,6 +43,7 @@ extension Workspace {
     }
 
     func permitsDesktopSplitPane(_ tab: AvenTab, in space: AvenSpace, isPrivate: Bool = false) -> Bool {
+        if tab.folioID != nil { return !isPrivate && !tab.pinned && tab.pendingWebNavigation != true }
         let profile = tab.profileID ?? space.profileID
         guard isDesktopPage(tab.url),
             (!isPrivate || tab.profileID == nil || tab.profileID == space.profileID),
@@ -152,6 +154,7 @@ extension Workspace {
             // The caller holds the whole draft until every native document consents.
             for id in group.tabIDs {
                 guard let tab = space.tabs.first(where: { $0.id == id }),
+                    tab.folioID == nil,
                     finishClosing(tab.liveItem == nil ? tab : tab.removedPin(), selectNext: true) != nil
                 else { throw WorkspaceStatus.invalid }
             }

@@ -156,7 +156,8 @@ enum class CommandRowType {
   kSuggestion,
   kAction,
   kBrowse,
-  kFrequent
+  kFrequent,
+  kFolio
 #endif
 };
 
@@ -191,8 +192,8 @@ struct SplitGroup {
   std::vector<raw_ptr<content::WebContents>> pages;
   std::string id;
   SplitSizing sizing;
-  // UI-only projections may include validated sleeping panes. Normal layout
-  // and rendering queries continue to return fully live groups only.
+  // Presentation projections may include sleeping or native panes.
+  // Renderer-only commands continue to require fully live groups.
   std::vector<std::string> pane_ids = {};
   std::string anchor_id = {};
 };
@@ -377,6 +378,7 @@ class Desktop : public content::WebContentsDelegate {
   void ResetEmptySearch(bool pause, bool clear_provider);
   bool SupportsCommandDecorations() const;
   void ConfigureCommandCatalog(int32_t capabilities);
+  void EnableFolioCommands();
   std::pair<int32_t, std::string> SubmitCatalogCommand(
       std::optional<size_t> row);
   std::optional<CommandDecoration> CommandProviderDecoration() const;
@@ -695,7 +697,18 @@ class Desktop : public content::WebContentsDelegate {
   std::optional<LinksSettingsCore> GetLinksSettingsCore() const;
   std::optional<LinksSettingsCore> GetLinksPreferencesCore() const;
 #if BUILDFLAG(IS_WIN)
-  // Borrow on the UI thread, only during a regular Library presentation.
+  // A local tab has no underlying page. Only presentation code may project
+  // it into a split. Renderer-only commands keep requiring live contents.
+  struct LocalFolioTab {
+    std::string document;
+    std::u16string title;
+    bool selected;
+  };
+  using LocalFolios = std::map<std::string, LocalFolioTab>;
+  LocalFolios LocalFolioTabs() const;
+  std::string SelectedFolioTab() const;
+  void RefreshFolioSelection();
+  // Borrow on the UI thread for the regular Library or native tab surface.
   uintptr_t LocalFolioModule() const;
   bool LocalFolioOwner(void** workspace, void** child) const;
 #endif
@@ -976,10 +989,13 @@ class Desktop : public content::WebContentsDelegate {
   void ToggleSidebarDisclosure(const std::string& expected_space,
                                const std::string& folder_id);
   std::optional<SplitGroup> GetActiveSplit() const;
+  // For visibility checks only. Native panes have a null page.
+  std::optional<SplitGroup> DisplaySplit() const;
   std::vector<SplitGroup> GetSplitGroups(
       bool* complete = nullptr,
       bool include_saved = false,
-      std::set<std::string>* sidebar_elsewhere = nullptr) const;
+      std::set<std::string>* sidebar_elsewhere = nullptr,
+      bool include_folios = false) const;
   void SelectFocusedPane(content::WebContents* page);
 
   content::WebContents* active() const;

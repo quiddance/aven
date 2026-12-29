@@ -778,7 +778,7 @@ struct WindowsWindow{
             + drop
             + r"""
 
- struct SplitGroup{int layout=0;std::vector<base::WeakPtr<content::WebContents>>pages;content::WebContents*selected=nullptr;SplitSizing sizing;};
+ struct SplitGroup{int layout=0;std::vector<base::WeakPtr<content::WebContents>>pages;content::WebContents*selected=nullptr;SplitSizing sizing;std::vector<std::string>pane_ids={};};
  struct Pane{views::View*frame=nullptr;views::WebView*web=nullptr;views::View*selection=nullptr;bool selected=false;};
  struct Motion{bool running=true;void Stop(){running=false;}}pinned_split_motion_;
  AvailablePeer availability;
@@ -823,6 +823,8 @@ struct WindowsWindow{
  void UpdatePaneTools(size_t,base::WeakPtr<content::WebContents>){}
  void StartSplitRearrangement(const SplitGroup&,int){assert(false);}
  void ValidatePinnedSplitResize(){}
+ bool folio_tabs_bound_=false;
+ std::optional<SplitGroup>DisplaySplit()const{return GetActiveSplit();}
  std::optional<SplitGroup>GetActiveSplit()const{
   SplitGroup group{0,{model},model,{}};
   group.pages.insert(group.pages.end(),other_pages.begin(),other_pages.end());

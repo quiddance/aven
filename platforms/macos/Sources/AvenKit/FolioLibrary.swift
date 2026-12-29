@@ -33,16 +33,8 @@ extension AvenStore {
         try folios.moveToTrash(id)
         if selectedFolioID == id { selectedFolioID = nil }
         regularWindows?.clearFolioSelection(id)
-        let tabs = workspace.spaces.flatMap(\.tabs).filter { $0.folioID == id }
+        let tabs = workspace.tabsForFolio(id)
         for tab in tabs {
-            // Other windows keep their own selection. Hand them the surviving
-            // split pane before publishing the removal of their selected tab.
-            if let windows = regularWindows, let location = workspace.tabLocation(tab.id),
-                let split = workspace.spaces[location.space].split(containing: tab.id),
-                let neighbor = split.tabIDs.first(where: { $0 != tab.id })
-            {
-                windows.replaceSelection(tab.id, with: neighbor, outside: self)
-            }
             finishClosing(tab, refresh: false)
         }
         if !tabs.isEmpty {
@@ -52,42 +44,29 @@ extension AvenStore {
     }
 
     package static func folioSearch(_ query: String) -> String? {
-        let parts = query.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard let first = parts.first, ["folio", "folios"].contains(first.lowercased()) else { return nil }
-        return parts.count == 1 ? "" : parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        FolioSearch.prefix(query)
     }
 
     package func matchingFolios(_ query: String, split: Bool) -> [FolioLibrary.Entry] {
         guard let folios, !isPrivate, !isSpaceLocked(space.id) else { return [] }
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard split || !text.isEmpty else { return [] }
-        let search = Self.folioSearch(text) ?? text
         let visible = Set(visibleTabIDs.compactMap { tab($0)?.folioID })
-        return folios.entries.filter { entry in
-            (!split || !visible.contains(entry.id))
-                && (search.isEmpty || entry.name.localizedCaseInsensitiveContains(search)
-                    || entry.name.localizedCaseInsensitiveContains(text)
-                    || "folio".localizedCaseInsensitiveContains(text))
-        }
+        return folios.matchingFolios(query, split: split, visible: visible)
     }
 
     @discardableResult
     package func openFolio(_ id: UUID, split: Bool) -> Bool {
-        guard !isPrivate, let entry = folios?.entry(id), !isSpaceLocked(space.id),
-            !split || canAddSplit, let placeholder = URL(string: "about:blank")
+        guard !isPrivate, let entry = folios?.entry(id), !isSpaceLocked(space.id), !split || canAddSplit
         else { return false }
-        let target: UUID
-        if let existing = space.tabs.first(where: { $0.folioID == id && windowTabIDs?.contains($0.id) != false }) {
-            target = existing.id
-        } else {
-            var tab = AvenTab(url: placeholder, title: entry.name)
-            tab.folioID = id
-            workspace.spaces[spaceIndex].tabs.append(tab)
-            target = tab.id
+        let index = spaceIndex
+        let scope = space.tabs.map(\.id)
+        let panes = visibleTabIDs
+        let target = applyWorkspace { workspace in
+            workspace.spaces[index].prepareFolioTab(entry, split: split, windowTabIDs: scope, visible: panes)
         }
+        guard let target else { return false }
         librarySection = nil
         commandBarPresented = false
-        if split { addTabToSplit(target) } else { selectTab(target) }
+        selectTab(target)
         return true
     }
 
@@ -95,12 +74,6 @@ extension AvenStore {
         guard let folios, !isPrivate else { return }
         folios.update(id, title: title)
         guard let name = folios.entry(id)?.name else { return }
-        applyWorkspace { workspace in
-            for i in workspace.spaces.indices {
-                for j in workspace.spaces[i].tabs.indices where workspace.spaces[i].tabs[j].folioID == id {
-                    workspace.spaces[i].tabs[j].title = name
-                }
-            }
-        }
+        applyWorkspace { $0.renameFolioTabs(id, title: name) }
     }
 }

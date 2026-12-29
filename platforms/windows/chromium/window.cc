@@ -1521,6 +1521,7 @@ CommandRowKind WinUICommandRowKind(CommandRowType type) {
     case CommandRowType::kSuggestion:
     case CommandRowType::kAction:
     case CommandRowType::kBrowse:
+    case CommandRowType::kFolio:
       return CommandRowKind::kNavigation;
     case CommandRowType::kOpenTab:
       return CommandRowKind::kOpenTab;
@@ -2376,6 +2377,7 @@ class WindowsWindow final : public Desktop,
     bind_pinned_selected_close_ = primary.bind_pinned_selected_close_;
     pinned_library_api_ = primary.pinned_library_api_;
     folio_library_api_ = primary.folio_library_api_;
+    folio_tabs_api_ = primary.folio_tabs_api_;
     archive_tools_ = primary.archive_tools_;
     spaces_manager_api_ = primary.spaces_manager_api_;
     sidebar_selection_api_ = primary.sidebar_selection_api_;
@@ -3465,6 +3467,12 @@ class WindowsWindow final : public Desktop,
     const auto* folios = get_folios ? get_folios() : nullptr;
     if (folios && folios->bind && folios->flush && folios->activate)
       folio_library_api_ = folios;
+    const auto get_folio_tabs = reinterpret_cast<GetFolioTabsApi>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  kGetFolioTabsApiSymbol));
+    const auto* tabs_api = get_folio_tabs ? get_folio_tabs() : nullptr;
+    if (tabs_api && tabs_api->bind && tabs_api->update && tabs_api->action)
+      folio_tabs_api_ = tabs_api;
     const auto get_archive_tools = reinterpret_cast<GetArchiveTools>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kGetArchiveToolsSymbol));
@@ -4908,8 +4916,10 @@ class WindowsWindow final : public Desktop,
                                 native_spaces_.pin_prompt;
     // Give the native canvas and its inline EDIT first refusal before
     // extension resizing, split navigation and configurable browser shortcuts.
-    if (!prompt_visible && pinned_library_ &&
-        pinned_library_->section == LibrarySection::kFolios &&
+    if (!prompt_visible &&
+        ((pinned_library_ &&
+          pinned_library_->section == LibrarySection::kFolios) ||
+         folio_tabs_visible_) &&
         (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) &&
         message.hwnd && message.hwnd == GetFocus() &&
         IsChild(host_, message.hwnd)) {
@@ -5454,7 +5464,13 @@ class WindowsWindow final : public Desktop,
     SynchronizeQuickViewSelection(false);
     if (!preview_owner)
       return;
-    UpdatePanes(selected && group != groups.end() ? &*group : nullptr);
+    const auto folio_group =
+        folio_tabs_bound_ && !complete_splits ? DisplaySplit() : std::nullopt;
+    const bool native_selected =
+        folio_tabs_bound_ && !SelectedFolioTab().empty();
+    UpdatePanes(folio_group                         ? &*folio_group
+                : selected && group != groups.end() ? &*group
+                                                    : nullptr);
     if (!preview_owner)
       return;
     QueuePlayback();
@@ -5530,9 +5546,9 @@ class WindowsWindow final : public Desktop,
         PublishPinnedRegularChildBackdrop();
       }
       publish_reload();
-      if (regular_child_api_->update(regular_child_handle_, rows.data(),
-                                     rows.size(), address.c_str(), back,
-                                     forward, loading, selected != nullptr)) {
+      if (regular_child_api_->update(
+              regular_child_handle_, rows.data(), rows.size(), address.c_str(),
+              back, forward, loading, selected != nullptr || native_selected)) {
         PublishPinnedRegularChildFooter();
       }
       if (full_regular_ui_)
@@ -5546,7 +5562,7 @@ class WindowsWindow final : public Desktop,
       UpdateSidebar(rows, pages, groups);
     publish_reload();
     api_->update(rows.data(), rows.size(), address.c_str(), back, forward,
-                 loading, selected != nullptr);
+                 loading, selected != nullptr || native_selected);
     PublishSidebarFavicons();
     UpdatePinnedPageActions();
   }
@@ -5664,6 +5680,10 @@ class WindowsWindow final : public Desktop,
       const auto target = pinned_sidebar_.targets.find(id);
       if (!ticket || target == pinned_sidebar_.targets.end())
         return;
+      if (!target->second.folio.empty()) {
+        images.push_back({id, 0, ticket, L"doc.text", {}});
+        return;
+      }
       auto* page = target->second.page ? target->second.page.get()
                                        : target->second.pin_page.get();
       // A split pane's presentation key is not its Core tab ID. Use the
@@ -5750,6 +5770,7 @@ class WindowsWindow final : public Desktop,
     bool pin_away = false;
     bool shared_essential = false;
     std::string split_tab = {};
+    std::string folio = {};
 
     bool NeedsCommandRefresh() const {
       return (pin_away && !return_ticket) || (pin_page && !pin_action);
@@ -5787,6 +5808,7 @@ class WindowsWindow final : public Desktop,
              pin_page.get() == other.pin_page.get() &&
              saved_pin_removal == other.saved_pin_removal &&
              saved_tab == other.saved_tab && split_tab == other.split_tab &&
+             folio == other.folio &&
              std::ranges::equal(group, other.group, {},
                                 &base::WeakPtr<content::WebContents>::get,
                                 &base::WeakPtr<content::WebContents>::get);
@@ -5934,7 +5956,9 @@ class WindowsWindow final : public Desktop,
     std::set<std::string> other_window_panes;
     const auto& groups = complete_splits ? live_groups : with_saved;
     if (!complete_splits)
-      with_saved = GetSplitGroups(&complete_splits, true, &other_window_panes);
+      with_saved = GetSplitGroups(&complete_splits, true, &other_window_panes,
+                                  folio_tabs_bound_);
+    const auto folios = folio_tabs_bound_ ? LocalFolioTabs() : LocalFolios{};
     if (!complete_splits)
       return std::nullopt;
     const auto sidebar = Sidebar();
@@ -5961,88 +5985,92 @@ class WindowsWindow final : public Desktop,
     PinnedProjection projection{sidebar.space_id, {}, {}};
     auto& targets = projection.targets;
     bool unique = true;
-    const auto tab =
-        [&](SidebarRowKind kind, std::string id, std::u16string title,
-            const std::u16string& icon,
-            base::WeakPtr<content::WebContents> page, bool elsewhere,
-            std::string placement = {}, const SplitGroup* split = nullptr,
-            const std::optional<SidebarPinReturn>& pin_return = std::nullopt,
-            std::optional<SidebarPinAction> pin_action = std::nullopt,
-            base::WeakPtr<content::WebContents> pin_page = {},
-            bool pin_away = false) {
-          if (page && title.empty()) {
-            title = page->GetTitle();
-            if (title.empty())
-              title = base::UTF8ToUTF16(page->GetVisibleURL().host());
-          }
-          if (title.empty())
-            title = u"New Tab";
-          if (elsewhere)
-            title += u" · In another window";
-          std::optional<SidebarSavedPinReturn> saved_return;
-          if (update_pinned_return_ && can_invoke_pinned_return_ &&
-              !pin_return && !elsewhere && pin_away &&
-              (kind == SidebarRowKind::kPin ||
-               kind == SidebarRowKind::kFolderTab)) {
-            // The query observes current owner/model identity; it dispatches no
-            // action.
-            saved_return =
-                const_cast<WindowsWindow*>(this)->CaptureSavedSidebarPinReturn(
-                    sidebar.space_id, id,
-                    kind == SidebarRowKind::kFolderTab ? Kind::kFolderTab
-                                                       : Kind::kPin);
-          }
-          std::optional<SavedRegularTab> saved_tab;
-          if (page || split ||
-              (elsewhere && SupportsMultipleRegularWindows()) || saved_return ||
-              ((kind == SidebarRowKind::kRegular ||
-                kind == SidebarRowKind::kPin ||
-                kind == SidebarRowKind::kFolderTab ||
-                kind == SidebarRowKind::kEssential) &&
-               CanSelectSavedRegularTab(id, nullptr,
-                                        kind != SidebarRowKind::kRegular,
-                                        &saved_tab))) {
-            auto [target, inserted] =
-                targets.emplace(id, PinnedTarget{PinnedSidebarAction::kSelect,
-                                                 kind,
-                                                 std::move(placement),
-                                                 page,
-                                                 {}});
-            unique &= inserted && !id.empty();
-            target->second.local = !elsewhere;
-            target->second.saved_tab = std::move(saved_tab);
-            target->second.pin_away = pin_away;
-            target->second.pin_return = pin_return;
-            target->second.saved_pin_return = std::move(saved_return);
-            target->second.pin_action = pin_action;
-            target->second.pin_page = pin_page;
-            if (!pin_page && !pin_action &&
-                (kind == SidebarRowKind::kPin ||
-                 kind == SidebarRowKind::kFolderTab ||
-                 kind == SidebarRowKind::kEssential)) {
-              target->second.saved_pin_removal = SavedSidebarPinRemoval(id);
-              if (target->second.saved_pin_removal)
-                target->second.pin_action = SidebarPinAction::kCloseUnloaded;
-            }
-            if (split) {
-              for (auto member : split->pages)
-                target->second.group.push_back(
-                    member ? member->GetWeakPtr()
-                           : base::WeakPtr<content::WebContents>());
-            }
-          }
-          const bool selected = split ? page && page.get() == split->selected
-                                : SupportsMultipleRegularWindows()
-                                    ? id == sidebar.selected_tab_id
-                                    : page && page.get() == active();
-          return PinnedRow{kind,
-                           std::move(id),
-                           base::UTF16ToWide(title),
-                           base::UTF16ToWide(icon),
-                           selected,
-                           false,
-                           {}};
-        };
+    const auto tab = [&](SidebarRowKind kind, std::string id,
+                         std::u16string title, const std::u16string& icon,
+                         base::WeakPtr<content::WebContents> page,
+                         bool elsewhere, std::string placement = {},
+                         const SplitGroup* split = nullptr,
+                         const std::optional<SidebarPinReturn>& pin_return =
+                             std::nullopt,
+                         std::optional<SidebarPinAction> pin_action =
+                             std::nullopt,
+                         base::WeakPtr<content::WebContents> pin_page = {},
+                         bool pin_away = false) {
+      if (page && title.empty()) {
+        title = page->GetTitle();
+        if (title.empty())
+          title = base::UTF8ToUTF16(page->GetVisibleURL().host());
+      }
+      if (title.empty())
+        title = u"New Tab";
+      if (elsewhere)
+        title += u" · In another window";
+      std::optional<SidebarSavedPinReturn> saved_return;
+      if (update_pinned_return_ && can_invoke_pinned_return_ && !pin_return &&
+          !elsewhere && pin_away &&
+          (kind == SidebarRowKind::kPin ||
+           kind == SidebarRowKind::kFolderTab)) {
+        // The query observes current owner/model identity; it dispatches no
+        // action.
+        saved_return =
+            const_cast<WindowsWindow*>(this)->CaptureSavedSidebarPinReturn(
+                sidebar.space_id, id,
+                kind == SidebarRowKind::kFolderTab ? Kind::kFolderTab
+                                                   : Kind::kPin);
+      }
+      std::optional<SavedRegularTab> saved_tab;
+      const auto folio = folios.find(id);
+      if (page || split || folio != folios.end() ||
+          (elsewhere && SupportsMultipleRegularWindows()) || saved_return ||
+          ((kind == SidebarRowKind::kRegular || kind == SidebarRowKind::kPin ||
+            kind == SidebarRowKind::kFolderTab ||
+            kind == SidebarRowKind::kEssential) &&
+           CanSelectSavedRegularTab(
+               id, nullptr, kind != SidebarRowKind::kRegular, &saved_tab))) {
+        auto [target, inserted] =
+            targets.emplace(id, PinnedTarget{PinnedSidebarAction::kSelect,
+                                             kind,
+                                             std::move(placement),
+                                             page,
+                                             {}});
+        unique &= inserted && !id.empty();
+        target->second.local = !elsewhere;
+        if (folio != folios.end())
+          target->second.folio = folio->second.document;
+        target->second.saved_tab = std::move(saved_tab);
+        target->second.pin_away = pin_away;
+        target->second.pin_return = pin_return;
+        target->second.saved_pin_return = std::move(saved_return);
+        target->second.pin_action = pin_action;
+        target->second.pin_page = pin_page;
+        if (!pin_page && !pin_action &&
+            (kind == SidebarRowKind::kPin ||
+             kind == SidebarRowKind::kFolderTab ||
+             kind == SidebarRowKind::kEssential)) {
+          target->second.saved_pin_removal = SavedSidebarPinRemoval(id);
+          if (target->second.saved_pin_removal)
+            target->second.pin_action = SidebarPinAction::kCloseUnloaded;
+        }
+        if (split) {
+          for (auto member : split->pages)
+            target->second.group.push_back(
+                member ? member->GetWeakPtr()
+                       : base::WeakPtr<content::WebContents>());
+        }
+      }
+      const bool selected = folio != folios.end() ? folio->second.selected
+                            : split ? page && page.get() == split->selected
+                            : SupportsMultipleRegularWindows()
+                                ? id == sidebar.selected_tab_id
+                                : page && page.get() == active();
+      return PinnedRow{kind,
+                       std::move(id),
+                       base::UTF16ToWide(title),
+                       base::UTF16ToWide(icon),
+                       selected,
+                       false,
+                       {}};
+    };
     for (const auto& row : sidebar.essentials) {
       projection.rows.push_back(
           tab(SidebarRowKind::kEssential, row.id, row.title, row.icon, row.page,
@@ -6073,7 +6101,7 @@ class WindowsWindow final : public Desktop,
 
     for (const auto& row : sidebar.entries) {
       if (row.IsTab() && !row.page && !row.in_other_window &&
-          !membership.contains(row.id) &&
+          !membership.contains(row.id) && !folios.contains(row.id) &&
           !CanSelectSavedRegularTab(row.id, nullptr, row.IsPin()))
         return std::nullopt;
       switch (row.kind) {
@@ -6126,19 +6154,25 @@ class WindowsWindow final : public Desktop,
                   row.id + ":" + std::to_string(split.panes.size());
               const auto& id = group->second->pane_ids[split.panes.size()];
               const bool remote = other_window_panes.contains(id);
+              const auto folio = folios.find(id);
               split.panes.push_back(
                   tab(SidebarRowKind::kSplit, key,
-                      id == group->second->anchor_id ? row.title
-                      : remote                       ? u"Split pane"
-                      : pane                         ? std::u16string()
-                                                     : u"Sleeping tab",
-                      {},
+                      folio != folios.end()            ? folio->second.title
+                      : id == group->second->anchor_id ? row.title
+                      : remote                         ? u"Split pane"
+                      : pane                           ? std::u16string()
+                                                       : u"Sleeping tab",
+                      folio != folios.end() ? u"doc.text" : u"",
                       pane ? pane->GetWeakPtr()
                            : base::WeakPtr<content::WebContents>(),
                       remote, row.id, group->second));
               auto& target = targets.at(key);
               target.split_tab = id;
-              if (!pane && !remote)
+              if (folio != folios.end()) {
+                target.folio = folio->second.document;
+                split.panes.back().selected = folio->second.selected;
+                split.selected |= folio->second.selected;
+              } else if (!pane && !remote)
                 CanSelectSavedRegularTab(id, nullptr, false, &target.saved_tab);
             }
             break;
@@ -6271,8 +6305,9 @@ class WindowsWindow final : public Desktop,
           pin_away_ids.push_back(PinnedSidebarPinAwayID(id));
           targets.push_back({pin_away_ids.back().c_str(), target.ticket});
         }
-        if (PinnedPinKind(target.kind) ||
-            target.kind == SidebarRowKind::kEssential) {
+        if (target.folio.empty() &&
+            (PinnedPinKind(target.kind) ||
+             target.kind == SidebarRowKind::kEssential)) {
           metadata_ids.push_back(PinnedSidebarMetadataID(id));
           targets.push_back({metadata_ids.back().c_str(), target.ticket});
         }
@@ -11904,7 +11939,7 @@ class WindowsWindow final : public Desktop,
     }
     const auto row = pinned_sidebar_.targets.find(id);
     if (row == pinned_sidebar_.targets.end() ||
-        row->second.ticket != row_ticket ||
+        row->second.ticket != row_ticket || !row->second.folio.empty() ||
         (!PinnedPinKind(row->second.kind) &&
          row->second.kind != SidebarRowKind::kEssential) ||
         row->second.action != PinnedSidebarAction::kSelect) {
@@ -12212,7 +12247,7 @@ class WindowsWindow final : public Desktop,
   }
 
   bool CanPresentPinnedDrag(const PinnedTarget& target) const {
-    if (!target.local || !target.group.empty())
+    if (!target.local || !target.group.empty() || !target.folio.empty())
       return false;
     auto* page = target.page ? target.page.get() : target.pin_page.get();
     if (!page)
@@ -12235,7 +12270,8 @@ class WindowsWindow final : public Desktop,
                               target.kind == SidebarRowKind::kSplit &&
                               target.group.size() >= 2 &&
                               target.group.size() <= kSplitLimit;
-    if (!target.ticket || (!target.group.empty() && !group_anchor))
+    if (!target.ticket || !target.folio.empty() ||
+        (!target.group.empty() && !group_anchor))
       return std::nullopt;
     PinnedDragTarget captured{target, profile, {}, 0};
     auto* page = target.page ? target.page.get() : target.pin_page.get();
@@ -12652,6 +12688,11 @@ class WindowsWindow final : public Desktop,
     if (!ticket || !CanRunPinnedSidebarAction()) {
       return;
     }
+    if (folio_tabs_visible_ && action == PinnedSidebarAction::kSelect) {
+      const auto owner = weak_factory_.GetWeakPtr();
+      if (!FlushLocalFolios() || !owner || !CanRunPinnedSidebarAction())
+        return;
+    }
     const auto old = std::ranges::find_if(
         pinned_sidebar_.targets, [ticket, action](const auto& entry) {
           return entry.second.ticket == ticket ||
@@ -12671,6 +12712,26 @@ class WindowsWindow final : public Desktop,
       return;
     }
     const auto& row = target->second;
+    if (!row.folio.empty()) {
+      const bool select = action == PinnedSidebarAction::kSelect;
+      if (!row.local || !folio_tabs_bound_ ||
+          (!select && action != PinnedSidebarAction::kClose &&
+           action != PinnedSidebarAction::kCloseLive))
+        return;
+      const auto id = row.split_tab.empty() ? target->first : row.split_tab;
+      const auto window = weak_factory_.GetWeakPtr();
+      if (!FinishPinnedSpaceEdit() || !window || !CanRunPinnedSidebarAction() ||
+          pinned_sidebar_.space != current->space)
+        return;
+      const auto folios = LocalFolioTabs();
+      const auto tab = folios.find(id);
+      if (tab != folios.end() && tab->second.document == row.folio)
+        folio_tabs_api_->action(
+            host_, PinnedLibraryContext(),
+            select ? FolioTabAction::kSelect : FolioTabAction::kClose,
+            id.c_str());
+      return;
+    }
     if (action == PinnedSidebarAction::kCloseLive) {
       // Only the normal row ticket is accepted. Never invoke a saved close,
       // the unloaded-pin removal command or the current batch selection.
@@ -12940,14 +13001,20 @@ class WindowsWindow final : public Desktop,
       pinned_split_reconcile_ = true;
       return;
     }
-    const auto current_group = GetActiveSplit();
+    const auto current_group =
+        folio_tabs_bound_ ? DisplaySplit() : GetActiveSplit();
     if ((split && (!current_group || current_group->layout != split->layout ||
-                   current_group->pages != split->pages)) ||
+                   current_group->pages != split->pages ||
+                   current_group->pane_ids != split->pane_ids)) ||
         (!split && current_group)) {
       UpdatePanes(current_group ? &*current_group : nullptr);
       return;
     }
-    const auto from = PreviousSplitFrames(split);
+    const auto from =
+        split && std::ranges::any_of(split->pages,
+                                     [](const auto& page) { return !page; })
+            ? std::nullopt
+            : PreviousSplitFrames(split);
     if (!from)
       pinned_split_motion_.Stop();
     split_layout_ = next_layout;
@@ -13023,6 +13090,83 @@ class WindowsWindow final : public Desktop,
 
 #include "aven_desktop/devtools_native.h"
 
+  // The renderer owns the Split geometry, even when its selected tile is
+  // native. Send only validated local tile bounds in owner-client pixels.
+  void PublishFolioTabs(bool visible) {
+    if (!folio_tabs_bound_ || publishing_folios_ || !host_)
+      return;
+    std::vector<FolioTabDisplay> display;
+    LocalFolios folios;
+    std::optional<SplitGroup> split;
+    void* workspace = nullptr;
+    void* child = nullptr;
+    if (visible && board_ && renderer_ && !renderer_->IsClosed() &&
+        !website_fullscreen_.active() && !pinned_library_ &&
+        !native_spaces_.open && !pinned_quick_view_surface_ &&
+        !pinned_close_queued_ && !parked_ && !private_key_.window &&
+        !IsIconic(host_) && IsWindowVisible(host_) && IsWindowEnabled(host_) &&
+        OwnsPinnedLibraryForeground() && LocalFolioOwner(&workspace, &child)) {
+      folios = LocalFolioTabs();
+      const HWND viewport = views::HWNDForWidget(renderer_.get());
+      const auto area = ReadSettingsDockLayout(viewport);
+      const auto dpi = GetDpiForWindow(host_);
+      if (!folios.empty() && dpi && dpi == GetDpiForWindow(viewport) && area &&
+          area->visible && LayoutFitsOwner(*area) &&
+          GetParent(viewport) == host_) {
+        if (split_layout_)
+          split = DisplaySplit();
+        const double scale = dpi / 96.0;
+        for (const auto& [id, tab] : folios) {
+          gfx::Rect bounds = board_->GetLocalBounds();
+          if (split_layout_) {
+            if (!split || split->layout != split_layout_)
+              break;
+            const auto item = std::ranges::find(split->pane_ids, id);
+            if (item == split->pane_ids.end())
+              continue;
+            const auto index =
+                static_cast<size_t>(item - split->pane_ids.begin());
+            if (index >= panes_.size() || !panes_[index].frame ||
+                panes_[index].web->web_contents())
+              continue;
+            bounds = panes_[index].frame->bounds();
+          } else if (!tab.selected || active()) {
+            continue;
+          }
+          const auto x = [&](int value) {
+            return area->x +
+                   std::clamp(base::ClampRound(value * scale), 0, area->width);
+          };
+          const auto y = [&](int value) {
+            return area->y +
+                   std::clamp(base::ClampRound(value * scale), 0, area->height);
+          };
+          const RECT frame{x(bounds.x()), y(bounds.y()), x(bounds.right()),
+                           y(bounds.bottom())};
+          if (!IsRectEmpty(&frame))
+            display.push_back({id.c_str(), tab.document.c_str(), frame,
+                               tab.selected, split.has_value()});
+        }
+      }
+    }
+    if (display.empty() && !folio_tabs_visible_ && !folio_cleanup_pending_)
+      return;
+    folio_cleanup_pending_ = false;
+    const auto self = weak_factory_.GetWeakPtr();
+    publishing_folios_ = true;
+    folio_tabs_visible_ = !display.empty();
+    const bool ok = folio_tabs_api_->update(host_, PinnedLibraryContext(),
+                                            display.data(), display.size());
+    if (!self)
+      return;
+    if (!ok && !display.empty()) {
+      folio_tabs_visible_ = false;
+      folio_tabs_api_->update(host_, PinnedLibraryContext(), nullptr, 0);
+    }
+    if (self)
+      publishing_folios_ = false;
+  }
+
   void LayoutPanes() {
     if (!board_)
       return;
@@ -13062,6 +13206,9 @@ class WindowsWindow final : public Desktop,
       if (!window)
         return;
     }
+    PublishFolioTabs(true);
+    if (!window)
+      return;
     if (capture_ && !CurrentCapture(capture_->serial))
       EndDeveloperCapture();
     if (!window)
@@ -16071,6 +16218,10 @@ class WindowsWindow final : public Desktop,
     if (!BeginSplitCommandBar(
             base::BindRepeating(&WindowsWindow::RefreshRankedCommand, window)))
       return false;
+    if (folio_tabs_bound_ && command_presentation_bound_) {
+      EnableFolioCommands();
+      catalog_origin_ = CaptureCatalogOrigin();
+    }
     ranked_command_open_ = true;
     adding_split_command_ = true;
     new_tab_ = true;
@@ -16099,7 +16250,7 @@ class WindowsWindow final : public Desktop,
     if (!adding_split_command_ || !command_open_ || !full_regular_ui_ ||
         !host_ || !renderer_ || renderer_->IsClosed() || !board_)
       return;
-    const auto group = GetActiveSplit();
+    const auto group = folio_tabs_bound_ ? DisplaySplit() : GetActiveSplit();
     const auto count = group ? group->pages.size() : size_t{1};
     if (count < 1 || count >= kSplitLimit)
       return;
@@ -19052,6 +19203,34 @@ class WindowsWindow final : public Desktop,
     return PinnedLibraryOwnerCurrent() && !pinned_library_->downloads_dirty;
   }
 
+  void FolioTabsChangedOnUi(bool promoted, uint64_t library_serial) {
+    if (!folio_tabs_bound_ || !IsPinnedRegularOwner() || pinned_close_queued_ ||
+        parked_ || WindowClosePending())
+      return;
+    const auto self = weak_factory_.GetWeakPtr();
+    if (promoted && pinned_library_ &&
+        pinned_library_->section == LibrarySection::kFolios &&
+        pinned_library_serial_ == library_serial)
+      ClosePinnedLibrary(false);
+    if (!self)
+      return;
+    // Trash and title changes affect all regular owners. Each owner reads
+    // its own current selection, never another window's renderer pointer.
+    const auto owners = RegularWindowOwners();
+    for (const auto& weak : owners) {
+      if (!weak)
+        continue;
+      auto* owner = static_cast<WindowsWindow*>(weak.get());
+      if (owner->folio_tabs_bound_ && !owner->parked_ &&
+          !owner->pinned_close_queued_ && owner->IsPinnedRegularOwner()) {
+        owner->folio_cleanup_pending_ = true;
+        owner->RefreshFolioSelection();
+        if (weak && owner->folio_cleanup_pending_)
+          owner->PublishFolioTabs(owner->CanTraversePageFocus());
+      }
+    }
+  }
+
   bool FlushLocalFolios() {
     return !folio_library_bound_ ||
            folio_library_api_->flush(host_, PinnedLibraryContext());
@@ -19101,6 +19280,21 @@ class WindowsWindow final : public Desktop,
                      !owner->ApplicationQuitPending() &&
                      owner->LocalFolioOwner(workspace, child);
             });
+        if (folio_library_bound_ && folio_tabs_api_) {
+          folio_tabs_bound_ = folio_tabs_api_->bind(
+              host_, CallbackContext(context), [](void* value, bool promoted) {
+                auto* owner = CallbackWindow<Context>(value);
+                if (!owner || !owner->folio_tabs_bound_)
+                  return;
+                // Swift committed the workspace edit. Do not destroy the
+                // originating panel in the middle of its callback.
+                base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+                    FROM_HERE,
+                    base::BindOnce(&WindowsWindow::FolioTabsChangedOnUi,
+                                   owner->weak_factory_.GetWeakPtr(), promoted,
+                                   owner->pinned_library_serial_));
+              });
+        }
       }
     }
     return bound;
@@ -19397,9 +19591,19 @@ class WindowsWindow final : public Desktop,
   }
 
   void PinnedLibraryActivationChanged(bool active) {
-    if (folio_library_bound_ && pinned_library_ &&
-        pinned_library_->section == LibrarySection::kFolios)
+    if (folio_library_bound_ &&
+        (folio_tabs_bound_ ||
+         (pinned_library_ &&
+          pinned_library_->section == LibrarySection::kFolios))) {
+      const auto self = weak_factory_.GetWeakPtr();
       folio_library_api_->activate(host_, PinnedLibraryContext(), active);
+      if (!self)
+        return;
+      if (active && folio_tabs_bound_)
+        PublishFolioTabs(true);
+      if (!self)
+        return;
+    }
     if (!active) {
       ++regular_activation_epoch_;
       if (!pinned_library_)
@@ -21130,7 +21334,7 @@ class WindowsWindow final : public Desktop,
   bool SelectedSplitPaneMounted(content::WebContents* page) const {
     // A pane can remain drawn while the live pages change slots. Route
     // panel actions only when the selected slot and model agree.
-    const auto split = GetActiveSplit();
+    const auto split = DisplaySplit();
     if (!page || !split || split->selected != page ||
         split->layout != split_layout_ || split->pages.size() > panes_.size())
       return false;
@@ -23723,6 +23927,8 @@ class WindowsWindow final : public Desktop,
         can_use_page_history_) {
       RememberPinnedCommandFocus();
     }
+    if (folio_tabs_bound_ && !SelectedFolioTab().empty())
+      new_tab = true;
     command_open_ = true;
     new_tab_ = new_tab;
     last_command_query_.reset();
@@ -23762,6 +23968,8 @@ class WindowsWindow final : public Desktop,
           !IsDetachedWindow())
         capabilities |= AVEN_COMMAND_SETTINGS | AVEN_COMMAND_CHROMIUM;
       ConfigureCommandCatalog(capabilities);
+      if (folio_tabs_bound_)
+        EnableFolioCommands();
     }
     const std::wstring address =
         new_tab || !active()
@@ -25753,6 +25961,15 @@ class WindowsWindow final : public Desktop,
             ->HasActiveDialog()) {
       return SelectedCloseResult::kUnavailable;
     }
+    if (!command_bar && !library && folio_tabs_bound_) {
+      const auto tab = SelectedFolioTab();
+      if (!tab.empty())
+        return folio_tabs_api_->action(host_, PinnedLibraryContext(),
+                                       FolioTabAction::kCloseSelected,
+                                       tab.c_str())
+                   ? SelectedCloseResult::kTab
+                   : SelectedCloseResult::kUnavailable;
+    }
     return static_cast<SelectedCloseResult>(
         CloseSelectedTab(command_bar, library, tab_only));
   }
@@ -26360,7 +26577,8 @@ class WindowsWindow final : public Desktop,
   }
 
   void FocusEmptyPage() override {
-    if (!CanFocusAfterSpaceSwitch())
+    if ((folio_tabs_bound_ && !SelectedFolioTab().empty()) ||
+        !CanFocusAfterSpaceSwitch())
       return;
     if (IsRegularChild() && regular_child_footer_ && regular_child_handle_)
       regular_child_footer_->focus_empty(
@@ -26940,9 +27158,9 @@ class WindowsWindow final : public Desktop,
     if (!IsPinnedRegularOwner() || !full_regular_ui_ || !pinned_split_api_ ||
         !SupportsRegularSplitActions())
       return CommandSplitState::kUnavailable;
-    if (!active())
+    if (!active() && (!folio_tabs_bound_ || SelectedFolioTab().empty()))
       return CommandSplitState::kNoPage;
-    const auto group = GetActiveSplit();
+    const auto group = folio_tabs_bound_ ? DisplaySplit() : GetActiveSplit();
     return group && group->pages.size() >= 4 ? CommandSplitState::kFull
                                              : CommandSplitState::kReady;
   }
@@ -26973,12 +27191,39 @@ class WindowsWindow final : public Desktop,
         !!page);
   }
 
+  bool CanDispatchCommand(const base::RepeatingCallback<bool()>& origin) {
+    return origin.Run() && !command_open_ && !ApplicationQuitPending() &&
+           host_ && GetForegroundWindow() == host_ && IsWindowEnabled(host_) &&
+           IsWindowVisible(host_) && !IsIconic(host_) && !GetCapture() &&
+           !RegularRestoreBusy() && CanTraversePageFocus();
+  }
+
+  void DispatchFolioCommand(std::string document,
+                            base::RepeatingCallback<bool()> origin,
+                            bool split,
+                            std::vector<std::string> panes) {
+    if (!CanDispatchCommand(origin) || !folio_tabs_bound_)
+      return;
+    if (split) {
+      const auto group = DisplaySplit();
+      if ((group && group->pane_ids != panes) || (!group && !panes.empty()) ||
+          CommandSplitStatus() != CommandSplitState::kReady)
+        return;
+    }
+    const auto window = weak_factory_.GetWeakPtr();
+    if (!folio_tabs_api_->action(
+            host_, PinnedLibraryContext(),
+            split ? FolioTabAction::kSplit : FolioTabAction::kOpen,
+            document.c_str()) &&
+        window && CanDispatchCommand(origin))
+      ShowRegularWindowWarning(u"Folio",
+                               u"Couldn’t open this Folio. Close it in any "
+                               u"other window and try again.");
+  }
+
   void DispatchCatalogAction(const std::string& id,
                              base::RepeatingCallback<bool()> origin) {
-    if (!origin.Run() || command_open_ || ApplicationQuitPending() || !host_ ||
-        GetForegroundWindow() != host_ || !IsWindowEnabled(host_) ||
-        !IsWindowVisible(host_) || IsIconic(host_) || GetCapture() ||
-        RegularRestoreBusy() || !CanTraversePageFocus())
+    if (!CanDispatchCommand(origin))
       return;
     if (id.starts_with("chrome://settings/")) {
       const GURL url(id);
@@ -27064,6 +27309,19 @@ class WindowsWindow final : public Desktop,
     if (split && (provider_only ||
                   CommandSplitStatus() != CommandSplitState::kReady))
       return CommandResult::kNone;
+    if (target != rows.end() && target->type == CommandRowType::kFolio) {
+      if (provider_only || !target->enabled || !folio_tabs_bound_ ||
+          pending_catalog_action_ || !catalog_origin_ || !catalog_origin_.Run())
+        return CommandResult::kNone;
+      // Reuse the catalog dismissal path. Never feed a document ID to
+      // Chromium's URL or profile-loading paths, even in Add Split.
+      const auto group = DisplaySplit();
+      pending_catalog_action_ = base::BindOnce(
+          &WindowsWindow::DispatchFolioCommand, weak_factory_.GetWeakPtr(),
+          target->id, catalog_origin_, split || adding_split_command_,
+          group ? group->pane_ids : std::vector<std::string>{});
+      return CommandResult::kDismiss;
+    }
     return SubmitRankedCommand(use_index ? std::optional(index) : std::nullopt,
                                provider_only, split);
   }
@@ -27535,6 +27793,9 @@ class WindowsWindow final : public Desktop,
                          library_page_fade_.ready();
     const bool reveal =
         visible && (sidebar_clip_left_ > 0 || sidebar_clip_right_ > 0);
+    PublishFolioTabs(visible);
+    if (!owns_viewport())
+      return false;
     if (positioned && SetSidebarPageShape(viewport, reveal) &&
         owns_viewport() &&
         PresentRegularPages(owner, visible ? &viewport : nullptr,
@@ -28051,6 +28312,11 @@ class WindowsWindow final : public Desktop,
   raw_ptr<const PinnedLibraryApi> pinned_library_api_ = nullptr;
   raw_ptr<const FolioLibraryApi> folio_library_api_ = nullptr;
   bool folio_library_bound_ = false;
+  raw_ptr<const FolioTabsApi> folio_tabs_api_ = nullptr;
+  bool folio_tabs_bound_ = false;
+  bool folio_tabs_visible_ = false;
+  bool publishing_folios_ = false;
+  bool folio_cleanup_pending_ = false;
   raw_ptr<const ArchiveTools> archive_tools_ = nullptr;
   uintptr_t archive_confirmation_ = 0;
   raw_ptr<const PinnedMediaLibraryApi> pinned_media_library_api_ = nullptr;

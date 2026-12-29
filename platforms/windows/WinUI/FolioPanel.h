@@ -17,6 +17,7 @@
 #include <winrt/Windows.System.h>
 
 #include "../chromium/folio_bridge.h"
+#include "../chromium/pinned_library_bridge.h"
 #include "FolioImageEditor.h"
 #include "FolioPanelArt.h"
 #include "FolioPanelInspector.h"
@@ -80,6 +81,50 @@ class FolioPanel {
            inspector_.composing() || canvas_.composing();
   }
 
+  using TabCommand =
+      std::function<bool(FolioTabAction, const std::string&, const char*)>;
+  TabCommand tab_command;
+  std::function<void()> tab_change;
+
+  bool CanLeave() {
+    return !draft_ && !image_ && !composing() && !canvas_.manipulating() &&
+           Flush();
+  }
+
+  bool OpenTab(const std::string& tab,
+               const std::string& document,
+               HWND owner,
+               const FolioApi& api,
+               AvenCoreWorkspaceHandle workspace,
+               AvenCoreRegularWindowHandle child) {
+    if (tab.empty() || document.empty() || !api.tab)
+      return false;
+    tab_id_ = tab;
+    const auto activate = [this, life = Weak()] {
+      if (life.expired() || !visible_ || selected_tab_ || !pane_)
+        return;
+      root_.DispatcherQueue().TryEnqueue([this, life, token = generation_] {
+        if (!life.expired() && visible_ && token == generation_ && pane_ &&
+            !selected_tab_ && tab_command)
+          tab_command(FolioTabAction::kSelect, tab_id_, nullptr);
+      });
+    };
+    canvas_.activate_pane = activate;
+    root_.GotFocus([activate](auto&&, auto&&) { activate(); });
+    if (!Open(owner, api, workspace, child))
+      return false;
+    Select(document, false);
+    return pane_ && id_ == document;
+  }
+
+  void TabState(bool selected, bool split) {
+    selected_tab_ = selected;
+    split_tab_ = split;
+    if (!selected)
+      focus_canvas_ = false;
+    Layout();
+  }
+
   bool Open(HWND parent,
             const FolioApi& api,
             AvenCoreWorkspaceHandle workspace,
@@ -136,7 +181,8 @@ class FolioPanel {
       return false;
     const auto life = Weak();
     const auto generation = generation_;
-    const bool ready = (!pane_ || ReadInfo(false)) && ReadList();
+    const bool ready =
+        (!pane_ || ReadInfo(false)) && (!tab_id_.empty() || ReadList());
     if (life.expired() || generation != generation_)
       return false;
     if (!ready) {
@@ -261,7 +307,9 @@ class FolioPanel {
     Duplicate = 1,
     Trash = 2,
     Restore = 3,
-    Delete = 4
+    Delete = 4,
+    OpenTab,
+    Split
   };
   struct Request {
     Action action;
@@ -719,6 +767,12 @@ class FolioPanel {
       root_.DispatcherQueue().TryEnqueue([this, life, request] {
         if (life.expired() || !Current(request) || composing())
           return;
+        if (request.action == Action::OpenTab ||
+            request.action == Action::Split) {
+          Promote(request.id, request.generation,
+                  request.action == Action::Split);
+          return;
+        }
         if (request.action == Action::Trash || request.action == Action::Delete)
           Ask(request);
         else
@@ -756,6 +810,24 @@ class FolioPanel {
       add(L"Restore", Action::Restore);
       add(L"Delete Permanently…", Action::Delete);
     } else {
+      if (tab_command && api_.tab) {
+        add(L"Open in Tab", Action::OpenTab);
+        add(L"Add to Split View", Action::Split);
+        menu.Opening([this, life = Weak(), id = entry.id,
+                      generation = entry.generation,
+                      token = list_generation_](const auto& sender, auto&&) {
+          if (life.expired() || !visible_ || token != list_generation_ ||
+              !api_.tab)
+            return;
+          const auto items = sender.template as<MenuFlyout>().Items();
+          items.GetAt(0).IsEnabled(
+              api_.tab(workspace_, child_, 7, id.c_str(), generation.c_str()));
+          items.GetAt(1).Visibility(
+              api_.tab(workspace_, child_, 8, id.c_str(), generation.c_str())
+                  ? Visibility::Visible
+                  : Visibility::Collapsed);
+        });
+      }
       add(L"Duplicate", Action::Duplicate);
       add(L"Move to Trash…", Action::Trash);
     }
@@ -771,6 +843,24 @@ class FolioPanel {
     extra(entry.more);
     line.ContextFlyout(menu);
     entry.host = line;
+  }
+
+  void Promote(const std::string& id,
+               const std::string& generation,
+               bool split) {
+    const auto life = Weak();
+    const auto action = split ? FolioTabAction::kSplit : FolioTabAction::kOpen;
+    if (!visible_ || !tab_command || !CanLeave() || life.expired())
+      return;
+    if (!tab_command(action, id, generation.c_str())) {
+      if (!life.expired() && visible_)
+        Message(
+            L"Couldn’t open that Folio. Finish editing or retry the save and "
+            L"try again.");
+      return;
+    }
+    if (!life.expired())
+      ReleasePane();
   }
 
   void Ask(const Request& request) {
@@ -968,8 +1058,11 @@ class FolioPanel {
       Select(result, false);
       return;
     }
-    if (action == Action::Trash)
+    if (action == Action::Trash) {
       trash_expanded_ = true;
+      if (tab_change)
+        tab_change();
+    }
     if (Refresh() && !life.expired()) {
       if (trash_toggle_.Visibility() == Visibility::Visible)
         trash_toggle_.Focus(FocusState::Programmatic);
@@ -1178,9 +1271,99 @@ class FolioPanel {
     auto_column.Width({1, GridUnitType::Auto});
     header.ColumnDefinitions().Append(auto_column);
     header.ColumnDefinitions().Append(ColumnDefinition());
-    ColumnDefinition trailing;
+    auto trailing = trailing_;
     trailing.Width({1, GridUnitType::Auto});
+    ColumnDefinition actions;
+    actions.Width({1, GridUnitType::Auto});
+    header.ColumnDefinitions().Append(actions);
     header.ColumnDefinitions().Append(trailing);
+    tab_actions_ = style_.MakeButton(L"Folio tab actions", true);
+    tab_actions_.Visibility(Visibility::Collapsed);
+    tab_actions_.Width(32);
+    tab_actions_.Content(NamedGlyph(L"ellipsis", 16));
+    ToolTipService::SetToolTip(tab_actions_, box_value(L"Folio tab actions"));
+    // Reserve the center of a split header, as in FolioPane.swift.
+    // Reuse the SplitBoard grip, detach and close glyphs. Narrow panes
+    // collapse the strip into the keyboard-accessible action menu.
+    Grid::SetColumn(tab_strip_, 2);
+    tab_strip_.Orientation(Orientation::Horizontal);
+    tab_strip_.Spacing(2);
+    tab_strip_.VerticalAlignment(VerticalAlignment::Center);
+    tab_strip_.Children().Append(tab_actions_);
+    header.Children().Append(tab_strip_);
+    const auto button = [&](const wchar_t* label, const wchar_t* glyph,
+                            FolioTabAction action) {
+      auto control = style_.MakeButton(label, true);
+      control.Width(24);
+      control.Height(24);
+      control.MinWidth(0);
+      control.MinHeight(0);
+      control.Padding({});
+      control.Content(NamedGlyph(glyph, 10, true));
+      ToolTipService::SetToolTip(control, box_value(hstring(label)));
+      control.Click([this, life, action](auto&&, auto&&) {
+        if (life.expired() || !visible_ || !split_tab_ || !pane_)
+          return;
+        root_.DispatcherQueue().TryEnqueue(
+            [this, life, action, token = generation_] {
+              if (!life.expired() && visible_ && token == generation_ &&
+                  pane_ && split_tab_ && tab_command)
+                tab_command(action, tab_id_, nullptr);
+            });
+      });
+      control.Visibility(Visibility::Collapsed);
+      tab_strip_.Children().Append(control);
+      return control;
+    };
+    detach_tab_ = button(L"Unsplit Tile", L"rectangle.on.rectangle",
+                         FolioTabAction::kUnsplit);
+    close_tab_ = button(L"Close Tile", L"xmark", FolioTabAction::kClose);
+    tab_actions_.Click([this, life](auto&&, auto&&) {
+      if (life.expired() || !visible_ || !pane_ || !tab_command)
+        return;
+      MenuFlyout menu;
+      menu.ShouldConstrainToRootBounds(false);
+      const auto add = [&](const wchar_t* label, FolioTabAction action) {
+        MenuFlyoutItem item;
+        item.Text(label);
+        item.Click([this, life, action, token = generation_](auto&&, auto&&) {
+          if (life.expired() || !visible_ || token != generation_ || !pane_)
+            return;
+          root_.DispatcherQueue().TryEnqueue([this, life, action, token] {
+            if (life.expired() || !visible_ || token != generation_ || !pane_ ||
+                !tab_command)
+              return;
+            if (tab_id_.empty()) {
+              for (const auto& row : entries_) {
+                if (!row.recovery && row.id == id_) {
+                  Promote(row.id, row.generation,
+                          action == FolioTabAction::kSplit);
+                  break;
+                }
+              }
+            } else {
+              tab_command(action, tab_id_, nullptr);
+            }
+          });
+        });
+        menu.Items().Append(item);
+      };
+      if (tab_id_.empty()) {
+        add(L"Open in Tab", FolioTabAction::kOpen);
+        if (api_.tab(workspace_, child_, 8, id_.c_str(), nullptr))
+          add(L"Add to Split View", FolioTabAction::kSplit);
+      } else {
+        if (split_tab_) {
+          if (api_.tab(workspace_, child_, 13, tab_id_.c_str(), nullptr))
+            add(L"Next Layout", FolioTabAction::kNextLayout);
+          add(L"Rotate Panes", FolioTabAction::kRotate);
+          add(L"Remove from Split", FolioTabAction::kUnsplit);
+        }
+        add(L"Close Tab", FolioTabAction::kClose);
+      }
+      actions_menu_ = menu;
+      menu.ShowAt(tab_actions_);
+    });
     back_ = style_.MakeButton(L"Back to Folios", true);
     back_.Content(NamedGlyph(L"chevron.left"));
     back_.Click([this, life](auto&&, auto&&) {
@@ -1238,7 +1421,8 @@ class FolioPanel {
     saved_.Foreground(style_.secondary());
     saved_.VerticalAlignment(VerticalAlignment::Center);
     Name(saved_, L"Saved on this PC");
-    Grid::SetColumn(saved_, 2);
+    saved_.HorizontalAlignment(HorizontalAlignment::Right);
+    Grid::SetColumn(saved_, 3);
     header.Children().Append(saved_);
     retry_ = style_.MakeButton(L"Not saved · Retry");
     retry_.Background(style_.address());
@@ -1248,7 +1432,8 @@ class FolioPanel {
       if (!life.expired() && visible_ && Flush())
         Focus();
     });
-    Grid::SetColumn(retry_, 2);
+    retry_.HorizontalAlignment(HorizontalAlignment::Right);
+    Grid::SetColumn(retry_, 3);
     header.Children().Append(retry_);
     editor_.Children().Append(header);
     image_notice_.Margin({14, 2, 14, 8});
@@ -1416,6 +1601,8 @@ class FolioPanel {
     }
     saved_title_ = text;
     SaveStatus(result == 4);
+    if (tab_change)
+      tab_change();
     // Preserve the mounted list, keyboard focus and scroll anchor while typing.
     if (!ReadInfo(false, true)) {
       Hide();
@@ -1512,6 +1699,8 @@ class FolioPanel {
   }
 
   void Back() {
+    if (!tab_id_.empty())
+      return;
     if (ReleasePane() && Refresh())
       Focus();
   }
@@ -1540,11 +1729,11 @@ class FolioPanel {
       search_.Text(L"");
     tools_.Reset();
     RenderingFailed(false);
-    if (!ReadInfo(true) || !ReadList()) {
+    if (!ReadInfo(true) || (tab_id_.empty() && !ReadList())) {
       Hide();
       return;
     }
-    focus_canvas_ = true;
+    focus_canvas_ = tab_id_.empty() || selected_tab_;
     Layout();
     root_.UpdateLayout();
     Position();
@@ -1617,10 +1806,11 @@ class FolioPanel {
   }
 
   void Layout() {
-    const bool compact = root_.ActualWidth() < 550;
+    const bool tab = !tab_id_.empty();
+    const bool compact = tab || root_.ActualWidth() < 550;
     compact_ = compact;
-    const bool show_list = !compact || !pane_;
-    const bool show_page = !compact || pane_;
+    const bool show_list = !tab && (!compact || !pane_);
+    const bool show_page = tab || !compact || pane_;
     list_column_.Width(
         {compact ? 1. : std::clamp(root_.ActualWidth() * 0.31, 238., 320.),
          compact ? GridUnitType::Star : GridUnitType::Pixel});
@@ -1629,12 +1819,25 @@ class FolioPanel {
     Grid::SetColumnSpan(page_, compact ? 2 : 1);
     list_.Visibility(show_list ? Visibility::Visible : Visibility::Collapsed);
     page_.Visibility(show_page ? Visibility::Visible : Visibility::Collapsed);
-    page_.Margin({compact ? 10. : 0., 0, 10, 10});
+    page_.Margin(tab ? Thickness{} : Thickness{compact ? 10. : 0., 0, 10, 10});
     empty_.Visibility(pane_ ? Visibility::Collapsed : Visibility::Visible);
     CompactEmpty();
     editor_.Visibility(pane_ ? Visibility::Visible : Visibility::Collapsed);
-    back_.Visibility(compact ? Visibility::Visible : Visibility::Collapsed);
-    const bool narrow = root_.ActualWidth() < 380;
+    back_.Visibility(!tab && compact ? Visibility::Visible
+                                     : Visibility::Collapsed);
+    tab_actions_.Visibility(tab_command && api_.tab ? Visibility::Visible
+                                                    : Visibility::Collapsed);
+    const bool strip = tab && split_tab_ && root_.ActualWidth() >= 330;
+    if (strip != wide_strip_) {
+      wide_strip_ = strip;
+      trailing_.Width({1, strip ? GridUnitType::Star : GridUnitType::Auto});
+      detach_tab_.Visibility(strip ? Visibility::Visible
+                                   : Visibility::Collapsed);
+      close_tab_.Visibility(detach_tab_.Visibility());
+      tab_actions_.Content(NamedGlyph(
+          strip ? L"line.3.horizontal" : L"ellipsis", strip ? 12 : 16));
+    }
+    const bool narrow = root_.ActualWidth() < (strip ? 480 : 380);
     saved_.Text(narrow ? L"Saved" : L"Saved on this PC");
     retry_.Content(
         box_value(narrow ? hstring(L"Retry") : hstring(L"Not saved · Retry")));
@@ -1785,6 +1988,12 @@ class FolioPanel {
   ScrollViewer scroll_;
   LibrarySearchField search_field_{style_};
   const TextBox search_ = search_field_.input;
+  ColumnDefinition trailing_;
+  StackPanel tab_strip_;
+  bool wide_strip_ = false;
+  Button tab_actions_{nullptr}, detach_tab_{nullptr}, close_tab_{nullptr};
+  std::string tab_id_;
+  bool selected_tab_ = false, split_tab_ = false;
   TextBox title_;
   TextBlock heading_, notice_, no_results_, saved_, placeholder_;
   Button back_, retry_, retry_canvas_, empty_create_;

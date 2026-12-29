@@ -815,7 +815,9 @@ enum class DownloadLibraryAction {kPrepare,kOpen,kClose,kReveal,kSearch,kMore};
 enum class MediaPanelAction {kQuery};
 struct WindowsWindow {
   uint64_t regular_activation_epoch_=0;
-  bool folio_library_bound_=false;
+  bool folio_library_bound_=false,folio_tabs_bound_=false;
+  int native_shows=0;
+  void PublishFolioTabs(bool show){assert(show);++native_shows;}
   int host_=1;
   int PinnedLibraryContext(){return 1;}
   struct FolioHooks {
@@ -886,6 +888,7 @@ struct AvenWindow {
       LibrarySection section_=LibrarySection::kDownloads;
       bool open_=true,downloads_=true,archive_restoring_=false,folios_=true;
       struct {bool available=false;bool bound()const{return available;}} media_panel_;
+      struct {std::vector<int> bounds() const {return {};}} tabs;
       LIBRARY_METHODS
     } library_;
     VIEW_ROWS
@@ -1016,6 +1019,16 @@ int main(){
     drain();
     foreground=host;
     print_dialog=nullptr;
+  }
+  // Reactivation refreshes native tabs even with Library closed.
+  {
+    WindowsWindow owner;
+    owner.pinned_library_=nullptr;
+    owner.folio_library_bound_=owner.folio_tabs_bound_=true;
+    owner.PinnedLibraryActivationChanged(true);
+    assert(owner.hooks.active && owner.native_shows==1);
+    owner.PinnedLibraryActivationChanged(false);
+    assert(!owner.hooks.active && owner.native_shows==1);
   }
   // A captioned image picker keeps its Folio active only until the
   // dialog passes activation out of the owner chain.

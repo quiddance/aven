@@ -20,7 +20,8 @@ enum class CommandPresentationKind {
   kSuggestion,
   kAction,
   kBrowse,
-  kFrequent
+  kFrequent,
+  kFolio
 };
 
 // Every pointer is borrowed only for the synchronous result callback. Consumers

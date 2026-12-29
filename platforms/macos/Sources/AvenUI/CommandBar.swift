@@ -127,21 +127,7 @@ struct CommandBar: View {
     static func insertingFolios(_ matches: [FolioLibrary.Entry], in destinations: [CommandRow], first: Bool = false)
         -> [CommandRow]
     {
-        var rows = destinations
-        let folios = matches.map { CommandRow.folio($0.id, $0.name) }
-        rows.removeAll {
-            if case .destination(.tab(let tab)) = $0 { return matches.contains { $0.id == tab.folioID } }
-            return false
-        }
-        let index =
-            rows.firstIndex { row in
-                switch row {
-                case .destination(.navigation), .destination(.tab), .destination(.provider): false
-                default: true
-                }
-            } ?? rows.endIndex
-        rows.insert(contentsOf: folios, at: first ? 0 : index)
-        return rows
+        CommandRow.insertingFolios(matches.map { ($0.id, $0.name) }, in: destinations, first: first)
     }
 
     private func publish() {
