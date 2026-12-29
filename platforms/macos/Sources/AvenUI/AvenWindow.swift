@@ -1240,7 +1240,12 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 self?.glances.open()
             }
         }
-        settingsWindow?.setBrowserSource(source ?? activeBrowser.store)
+        let browser = source ?? activeBrowser.store
+        settingsWindow?.setBrowserSource(browser)
+        if browser.privacySettingsRequested {
+            browser.privacySettingsRequested = false
+            settingsWindow?.select(.privacy)
+        }
         settingsWindow?.showWindow(nil); settingsWindow?.window?.makeKeyAndOrderFront(nil)
     }
 

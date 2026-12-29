@@ -37,6 +37,13 @@ extern "C" void aven_adblock_stylesheet(const char*,
                                         void (*)(void*,
                                                  const uint8_t*,
                                                  size_t));
+struct AvenListStatus {
+  uint64_t ready, automatic, checking, failed, last_success, next_attempt;
+  uint64_t extra_lists;
+};
+extern "C" AvenListStatus aven_adblock_list_status();
+extern "C" bool aven_adblock_check_now();
+extern "C" uint64_t aven_adblock_revision();
 extern "C" void aven_adblock_initialize();
 extern "C" void aven_adblock_automatic_updates(bool enabled);
 extern "C" uint8_t aven_adblock_matches(const char* url,
@@ -52,6 +59,8 @@ class BlockingCounts : public content::PageUserData<BlockingCounts> {
   AvenBlockedCounts counts;
 
   void Add(uint8_t categories) {
+    if (counts.requests < std::numeric_limits<uint64_t>::max())
+      ++counts.requests;
     if ((categories & 1) && counts.ads < std::numeric_limits<uint64_t>::max())
       ++counts.ads;
     if ((categories & 2) &&
@@ -72,6 +81,7 @@ class BlockingCounts : public content::PageUserData<BlockingCounts> {
 PAGE_USER_DATA_KEY_IMPL(BlockingCounts);
 
 struct BlockingSettings {
+  bool hiding = true;
   bool ads = true;
   bool trackers = true;
   std::map<std::string, int> exceptions;
@@ -99,7 +109,8 @@ using CosmeticPage = aven::cosmetic::Page<aven::mojom::Transparency>;
 
 aven::cosmetic::Policy CosmeticPolicy(const GURL& top) {
   const int allowed = AllowedCategories(top);
-  return {aven_adblock_stylesheet, Settings().ads && !(allowed & 1),
+  return {Settings().hiding ? aven_adblock_stylesheet : nullptr,
+          Settings().ads && !(allowed & 1),
           Settings().trackers && !(allowed & 2)};
 }
 
@@ -369,6 +380,32 @@ void AvenProxyContentBlockingFactory(
       frame->GetGlobalId());
 }
 
+NSDictionary<NSString*, NSNumber*>* AvenFilterListStatus() {
+  const auto status = aven_adblock_list_status();
+  return @{
+    @"revision" : @(aven_adblock_revision()),
+    @"extraLists" : @(status.extra_lists),
+    @"ready" : @(status.ready),
+    @"automatic" : @(status.automatic),
+    @"checking" : @(status.checking),
+    @"failed" : @(status.failed),
+    @"lastSuccess" : @(status.last_success),
+    @"nextAttempt" : @(status.next_attempt)
+  };
+}
+
+bool AvenCheckFilterLists() {
+  return aven_adblock_check_now();
+}
+
+void AvenSetAutomaticHiding(bool enabled) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (Settings().hiding == enabled)
+    return;
+  Settings().hiding = enabled;
+  CosmeticPage::PolicyChanged();
+}
+
 void AvenSetContentBlocking(BOOL ads,
                             BOOL trackers,
                             NSDictionary<NSString*, NSNumber*>* exceptions) {
@@ -391,6 +428,7 @@ void AvenSetContentBlocking(BOOL ads,
     apply(nil);
   });
   BlockingSettings next;
+  next.hiding = Settings().hiding;
   next.ads = ads;
   next.trackers = trackers;
   for (NSString* key in exceptions) {

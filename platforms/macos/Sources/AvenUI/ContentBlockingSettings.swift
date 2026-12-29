@@ -3,6 +3,8 @@ import SwiftUI
 
 struct ContentBlockingSettings: View {
     @ObservedObject var store: AvenStore
+    @State private var exceptionsOpen = false
+    @FocusState private var editing: Bool
     @State private var site = ""
     @State private var validation: String?
 
@@ -13,39 +15,58 @@ struct ContentBlockingSettings: View {
                 if let diagnostics = store.diagnostics {
                     DiagnosticsSettings(diagnostics: diagnostics)
                 }
-                SettingsGroup("Content blocking") {
-                    SettingsToggle("Block ads", isOn: setting(\.blockAds))
-                    Divider()
-                    SettingsToggle("Block trackers", isOn: setting(\.blockTrackers))
-                    Text("Ads and trackers can overlap. Reload open pages after changing these settings.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                SettingsGroup("Site exceptions") {
-                    Text(
-                        "Allow ads, trackers, or both on a host across all profiles. Subdomains have their own settings."
-                    ).font(.callout).foregroundStyle(.secondary)
-                    HStack {
-                        TextField("Site address, e.g. example.com", text: $site).onSubmit(addSite)
-                        Button("Add Site", action: addSite).disabled(
-                            site.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                    if let validation { Text(validation).foregroundStyle(.red) }
-                }
-                ForEach(store.preferences.contentBlocking.exceptions.sorted { $0.host < $1.host }) { rule in
-                    SettingsGroup {
-                        HStack {
-                            Text(rule.host).font(.headline)
-                            Spacer()
-                            Button("Remove") { store.removeSiteBlockingException(rule.host) }
+                #if AVEN_LORICA
+                    if exceptionsOpen {
+                        Button("Back to Site protection") {
+                            exceptionsOpen = false
+                            validation = nil
                         }
-                        SiteBlockingControls(store: store, host: rule.host)
+                        exceptions
+                    } else {
+                        SettingsGroup("Site protection") {
+                            LoricaControls(store: store, openExceptions: { exceptionsOpen = true })
+                        }
                     }
-                }
-                Text(
-                    "Powered by the open-source Brave adblock-rust engine, EasyList, and EasyPrivacy. “Download updates automatically” in General also keeps these lists up to date."
-                )
-                .font(.footnote).foregroundStyle(.secondary)
+                #else
+                    SettingsGroup("Content blocking") {
+                        SettingsToggle("Block ads", isOn: setting(\.blockAds))
+                        Divider()
+                        SettingsToggle("Block trackers", isOn: setting(\.blockTrackers))
+                        Text("Ads and trackers can overlap. Reload open pages after changing these settings.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    exceptions
+                    Text(
+                        "Powered by the open-source Brave adblock-rust engine, EasyList, and EasyPrivacy. “Download updates automatically” in General also keeps these lists up to date."
+                    )
+                    .font(.footnote).foregroundStyle(.secondary)
+                #endif
             }.settingsPaneInsets()
+        }
+    }
+
+    @ViewBuilder private var exceptions: some View {
+        SettingsGroup("Site exceptions") {
+            Text(
+                "Allow ads, trackers, or both on a host across all profiles. Subdomains have their own settings."
+            ).font(.callout).foregroundStyle(.secondary)
+            HStack {
+                TextField("Site address, e.g. example.com", text: $site).onSubmit(addSite)
+                    .focused($editing).onAppear { editing = exceptionsOpen }
+                Button("Add Site", action: addSite).disabled(
+                    site.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if let validation { Text(validation).foregroundStyle(.red) }
+        }
+        ForEach(store.preferences.contentBlocking.exceptions.sorted { $0.host < $1.host }) { rule in
+            SettingsGroup {
+                HStack {
+                    Text(rule.host).font(.headline)
+                    Spacer()
+                    Button("Remove") { store.removeSiteBlockingException(rule.host) }
+                }
+                SiteBlockingControls(store: store, host: rule.host)
+            }
         }
     }
 

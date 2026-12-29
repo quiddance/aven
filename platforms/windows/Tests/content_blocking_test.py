@@ -14,6 +14,7 @@ class ContentBlockingTests(unittest.TestCase):
         fixture = r"""
 #include "platforms/windows/chromium/content_blocking.h"
 #include <cassert>
+#include <limits>
 #include <string_view>
 #include <utility>
 using namespace aven;
@@ -119,6 +120,9 @@ int main() {
     assert(RequestPolicy(request,tab,tab->primary).Blocks({"both"},"GET"));
     assert(BlockCounts(tab).ads==1 && BlockCounts(tab).trackers==0);
   }
+  SetContentBlocking(true,true,{});
+  assert(RequestPolicy(request,&work,&second).Blocks({"both"},"GET"));
+  assert(second.counts.requests==2 && second.counts.ads==2 && second.counts.trackers==1);
   regular.primary=&next;
   assert(redirect.Blocks({"both"},"GET"));
   assert(first.counts.ads==1 && first.counts.trackers==1);
@@ -126,7 +130,7 @@ int main() {
   assert(redirect.Blocks({"both"},"GET"));
   assert(first.counts.trackers==1);
   assert(!BlockCounts(&regular).ads && !BlockCounts(&regular).trackers);
-  assert(BlockCounts(&work).ads==1 && !BlockCounts(&work).trackers);
+  assert(BlockCounts(&work).requests==2 && !BlockCounts(&regular).requests);
   request.mode=network::mojom::RequestMode::kNavigate;
   check("example.test",false,false);
 }

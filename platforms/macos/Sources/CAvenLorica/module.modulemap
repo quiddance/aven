@@ -1,0 +1,4 @@
+module CAvenLorica {
+    header "Lorica.h"
+    export *
+}

@@ -10,6 +10,12 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 eidos = { path = "../../../eidos/crates/eidos" }
 
+lorica-ui = { git = "https://github.com/quiddance/lorica", rev = "d733d2aa60fc44b78f5f126a1309efb6de917083" }
+
+# Keep every embedded surface on the host's single Eidos runtime.
+[patch."https://github.com/quiddance/eidos"]
+eidos = { path = "../../../eidos/crates/eidos" }
+
 [package.metadata.eidos]
 title = "Folio"
 identifier = "dev.aven.folio.toolbar"

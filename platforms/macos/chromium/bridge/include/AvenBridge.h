@@ -163,6 +163,7 @@ NS_SWIFT_UI_ACTOR
 - (void)focus;
 - (void)requestClose:(void (^)(BOOL allowed))completion;
 @optional
+@property(nonatomic, readonly) NSUInteger blockedRequests;
 @property(nonatomic, readonly, nullable) NSString* siteScriptOrigin;
 @property(nonatomic, readonly) NSString* profileDocument;
 - (BOOL)canPreviewSiteStyle:(NSString*)document
@@ -471,6 +472,10 @@ NS_SWIFT_UI_ACTOR
                    identifier:(NSString*)identifier
                  resolvedPath:(NSString*)path;
 @optional
+@property(nonatomic, readonly)
+    NSDictionary<NSString*, NSNumber*>* filterListStatus;
+- (BOOL)checkFilterLists;
+- (void)setAutomaticHiding:(BOOL)enabled;
 - (nullable id<AVPDFPreview>)previewPDF:(NSData*)data
                                    name:(NSString*)name
                                 profile:(NSString*)profile

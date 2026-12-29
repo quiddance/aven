@@ -1,0 +1,124 @@
+#if AVEN_LORICA
+    import AppKit
+    import AvenKit
+    import SwiftUI
+    import XCTest
+
+    @testable import AvenUI
+
+    @MainActor
+    final class LoricaControlsTests: XCTestCase {
+        private func settle(_ view: NSView) {
+            for _ in 0..<5 {
+                view.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.018))
+            }
+        }
+
+        private func descendants(_ parent: NSView) -> [NSView] {
+            [parent] + parent.subviews.flatMap { descendants($0) }
+        }
+
+        private func button(_ view: NSView, _ label: String) throws -> NSButton {
+            let buttons = descendants(view).compactMap { $0 as? NSButton }
+            return try XCTUnwrap(
+                buttons.first { $0.title == label || ($0.accessibilityLabel() ?? "").hasPrefix(label) },
+                "Expected \(label) in \(buttons.map { $0.accessibilityLabel() ?? $0.title })")
+        }
+
+        func testListHealthKeepsFallbackExplicit() {
+            var state: [String: NSNumber] = ["ready": 1, "failed": 1, "revision": 0]
+            state["extraLists"] = 5
+            let fallback = ProtectionSnapshot.Lists(state)
+            XCTAssertTrue(fallback.summary.hasPrefix("2 lists"))
+            XCTAssertTrue(fallback.details.contains("Packaged"))
+            XCTAssertTrue(fallback.details.contains("remain active"))
+            XCTAssertTrue(fallback.details.contains("off in General"))
+            XCTAssertTrue(fallback.canUpdate)
+            state["checking"] = 1
+            state["revision"] = 42
+            let busy = ProtectionSnapshot.Lists(state)
+            XCTAssertTrue(busy.details.contains("Revision 42"))
+            XCTAssertTrue(busy.summary.hasPrefix("4 lists"))
+            XCTAssertTrue(busy.details.contains("Germany"))
+            XCTAssertFalse(busy.canUpdate)
+        }
+
+        func testProtectionChangesRequireDurableStorage() throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let file = root.appendingPathComponent("workspace.json")
+            let store = AvenStore(engine: nil, stateURL: file, monitorDownloadFiles: false)
+            XCTAssertTrue(store.changeBlocking { $0.hideElements = false })
+            let reopened = AvenStore(engine: nil, stateURL: file, monitorDownloadFiles: false)
+            XCTAssertFalse(reopened.preferences.contentBlocking.hideElements)
+            try FileManager.default.removeItem(at: file)
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+            XCTAssertFalse(reopened.changeBlocking { $0.hideElements = true })
+            XCTAssertFalse(reopened.preferences.contentBlocking.hideElements)
+        }
+
+        func testMountedSettingsAndPage() throws {
+            _ = NSApplication.shared
+            for page in [false, true] {
+                let view = LoricaSurface.Container(page: page)
+                defer { view.close() }
+                let host = try XCTUnwrap(view.host)
+                let site: ProtectionSnapshot.Site? =
+                    page
+                    ? .init(
+                        host: "news.example", allowAds: false, allowTrackers: false, blockedAds: 2,
+                        blockedTrackers: 4, blockedRequests: 5) : nil
+                let state = ProtectionSnapshot(
+                    ads: true, trackers: true, hiding: true, exceptionCount: 1, site: site,
+                    lists: .init(["revision": 42, "ready": 1, "automatic": 1]), error: nil)
+                var actions = [String]()
+                host.onIntent = {
+                    if let object = try? JSONSerialization.jsonObject(with: $0) as? [String: Any],
+                        let op = object["op"] as? String
+                    {
+                        actions.append(op)
+                    }
+                }
+                view.apply(state)
+                let width: CGFloat = page ? 252 : 410
+                func fit() {
+                    view.setFrameSize(host.sizeThatFits(width: width))
+                    settle(view)
+                }
+                fit()
+                let initial = view.frame.height
+                XCTAssertGreaterThan(initial, 60)
+                XCTAssertNil(view.window)
+                let first = try button(view, page ? "Blocked requests" : "Protection level")
+                first.performClick(nil)
+                fit()
+                if !page {
+                    let toggle = try XCTUnwrap(descendants(view).compactMap { $0 as? NSSwitch }.first)
+                    toggle.state = .off
+                    XCTAssertTrue(toggle.sendAction(toggle.action, to: toggle.target))
+                    settle(view)
+                    XCTAssertEqual(actions, ["ads"])
+                    actions.removeAll()
+                }
+                try button(view, "Back").performClick(nil)
+                fit()
+                if page {
+                    try button(view, "Site controls").performClick(nil)
+                    fit()
+                    XCTAssertGreaterThan(view.frame.height, initial)
+                    try button(view, "Privacy settings").performClick(nil)
+                    settle(view)
+                    XCTAssertEqual(actions, ["privacy"])
+                } else {
+                    try button(view, "Filter lists").performClick(nil)
+                    fit()
+                    try button(view, "Update now").performClick(nil)
+                    settle(view)
+                    XCTAssertEqual(actions, ["update"])
+                }
+            }
+        }
+    }
+#endif

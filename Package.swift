@@ -112,6 +112,22 @@ if downloadsEnabled {
                 && ProcessInfo.processInfo.environment["AVEN_TESSERA_PATH"] == nil,
             "Use tools/folio_build.py to build the local-only Folio editor")
     }
+    // All built-in surfaces share one Eidos runtime. External module bundles own theirs.
+    let host = (sdk ?? root.appendingPathComponent(".local")).appendingPathComponent("folio-eidos/host").path
+    let eidosManifest = dependencies.appendingPathComponent("eidos/crates/eidos/Cargo.toml")
+    let eidosAvailable =
+        moduleFlags.isEmpty
+        && FileManager.default.fileExists(atPath: eidosManifest.path)
+        && FileManager.default.fileExists(atPath: "\(host)/libEidosHost.a")
+    if eidosAvailable {
+        uiFlags.append(.unsafeFlags(["-I" + host]))
+        uiLinker.append(.unsafeFlags(["-Xlinker", "\(host)/libEidosHost.a"]))
+        if FileManager.default.fileExists(atPath: "\(host)/lorica-v1") {
+            targets.append(.systemLibrary(name: "CAvenLorica", path: "\(macOS)/Sources/CAvenLorica"))
+            uiDependencies.append("CAvenLorica")
+            uiFlags.append(.define("AVEN_LORICA"))
+        }
+    }
     if let canvas = canvasPath {
         precondition(canvas.hasPrefix("/"), "Use an absolute canvas path")
         targets.append(.systemLibrary(name: "CAvenFolio", path: "\(macOS)/Sources/CAvenFolio"))
@@ -121,15 +137,8 @@ if downloadsEnabled {
         packageDependencies.append(.package(name: "EidosCanvas", path: canvasHost.path))
         uiDependencies.append(.product(name: "EidosCanvas", package: "EidosCanvas"))
         uiFlags.append(.define("AVEN_FOLIO"))
-        let host = (sdk ?? root.appendingPathComponent(".local")).appendingPathComponent("folio-eidos/host").path
-        // A linked account bundle owns its Eidos runtime. Use the native Folio toolbar in that build.
-        if moduleFlags.isEmpty,
-            FileManager.default.fileExists(
-                atPath: dependencies.appendingPathComponent("eidos/crates/eidos/Cargo.toml").path),
-            FileManager.default.fileExists(atPath: "\(host)/libEidosHost.a")
-        {
-            uiFlags += [.define("AVEN_FOLIO_EIDOS"), .unsafeFlags(["-I" + host])]
-            uiLinker.append(.unsafeFlags(["-Xlinker", "\(host)/libEidosHost.a"]))
+        if eidosAvailable {
+            uiFlags.append(.define("AVEN_FOLIO_EIDOS"))
         } else if sdk != nil {
             fatalError("Missing the pinned Eidos host. Run tools/folio_build.py.")
         }

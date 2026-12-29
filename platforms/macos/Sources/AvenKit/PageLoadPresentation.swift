@@ -60,6 +60,7 @@ package final class PageLoadPresentation {
     package private(set) var canGoBack = false
     package private(set) var canGoForward = false
     package private(set) var site: Site?
+    package private(set) var protectionDocument: String?
     package private(set) var blockedAds: UInt = 0
     package private(set) var blockedTrackers: UInt = 0
     package private(set) var matches = 0
@@ -87,6 +88,7 @@ package final class PageLoadPresentation {
         if canGoForward != page.canGoForward { canGoForward = page.canGoForward }
         let status = Site(page)
         if site != status { site = status }
+        if protectionDocument != page.profileDocument { protectionDocument = page.profileDocument }
         if blockedAds != page.blockedAds { blockedAds = page.blockedAds }
         if blockedTrackers != page.blockedTrackers { blockedTrackers = page.blockedTrackers }
         if matches != page.findMatchCount { matches = page.findMatchCount }

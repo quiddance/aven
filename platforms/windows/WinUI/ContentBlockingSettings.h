@@ -25,7 +25,7 @@ class ContentBlockingSettings {
         owner_(std::move(owner)),
         admitted_(std::move(admitted)) {
     root_.Spacing(12);
-    root_.Children().Append(SettingsText(L"Content blocking", 14, true));
+    root_.Children().Append(SettingsText(L"Site protection", 14, true));
     StackPanel controls;
     Name(ads_, L"Block ads");
     Name(trackers_, L"Block trackers");

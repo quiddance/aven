@@ -100,7 +100,7 @@ struct PageToolState {
   int security;
   bool private_page, picture, meeting, can_picture;
   bool blocking, allow_ads, allow_trackers;
-  uint64_t ads, trackers;
+  uint64_t ads, trackers, requests;
   bool styles, globally_enabled, transparent, custom, updating;
   const wchar_t* css;
   const wchar_t* status;

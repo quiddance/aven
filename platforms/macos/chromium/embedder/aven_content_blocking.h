@@ -15,6 +15,7 @@ void AvenObserveCosmeticFiltering(content::WebContents* contents);
 struct AvenBlockedCounts {
   uint64_t ads = 0;
   uint64_t trackers = 0;
+  uint64_t requests = 0;
 };
 
 AvenBlockedCounts AvenGetBlockedCounts(content::WebContents* contents);
@@ -28,6 +29,9 @@ void AvenProxyContentBlockingFactory(content::RenderFrameHost* frame,
 
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>
+NSDictionary<NSString*, NSNumber*>* AvenFilterListStatus();
+bool AvenCheckFilterLists();
+void AvenSetAutomaticHiding(bool enabled);
 void AvenSetContentBlocking(BOOL ads,
                             BOOL trackers,
                             NSDictionary<NSString*, NSNumber*>* exceptions);

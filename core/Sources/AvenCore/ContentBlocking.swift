@@ -36,15 +36,17 @@ public struct SiteBlockingException: Codable, Equatable, Identifiable, Sendable 
 public struct ContentBlockingPreferences: Codable, Equatable, Sendable {
     public var blockAds = true
     public var blockTrackers = true
+    public var hideElements = true
     public var exceptions: [SiteBlockingException] = []
     public init() {}
 
-    private enum CodingKeys: CodingKey { case blockAds, blockTrackers, exceptions }
+    private enum CodingKeys: CodingKey { case blockAds, blockTrackers, hideElements, exceptions }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         blockAds = (try? values.decode(Bool.self, forKey: .blockAds)) ?? true
         blockTrackers = (try? values.decode(Bool.self, forKey: .blockTrackers)) ?? true
+        hideElements = (try? values.decode(Bool.self, forKey: .hideElements)) ?? true
         let saved = (try? values.decode([SiteBlockingException].self, forKey: .exceptions)) ?? []
         var hosts = Set<String>()
         exceptions = saved.compactMap { rule in
@@ -53,6 +55,20 @@ public struct ContentBlockingPreferences: Codable, Equatable, Sendable {
             else { return nil }
             return SiteBlockingException(host: host, allowAds: rule.allowAds, allowTrackers: rule.allowTrackers)
         }
+    }
+
+    /// A host override can relax an enabled category, never enable a global opt-out.
+    package mutating func setProtection(_ enabled: Bool, for host: String) {
+        var rule = exception(for: host)
+        if blockAds { rule.allowAds = !enabled }
+        if blockTrackers { rule.allowTrackers = !enabled }
+        replaceException(rule)
+    }
+
+    package mutating func useStandardProtection() {
+        blockAds = true
+        blockTrackers = true
+        hideElements = true
     }
 
     public func exception(for host: String) -> SiteBlockingException {
