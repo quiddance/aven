@@ -110,6 +110,14 @@ notice checks from `32842569` to unsigned x64 and ARM64 fixtures. These candidat
 no public release or feed approval. [Windows qualification](../platforms/windows/README.md#release-qualification)
 and distribution review remain separate.
 
+### Nightly installer
+
+For public Windows Nightlies, use the [installer builder](../tools/windows_installer.py) with Python 3.11+, the .NET SDK and .NET Framework 4.8 reference assemblies. Pass the private browser payload ZIP and the output EXE path. The payload must include the reviewed Microsoft terms and runtime inventory and exclude Microsoft runtime binaries. The builder compiles the approved Windows cobalt artwork, setup UI, terms, inventory and payload digest into a standalone x64 launcher. It appends the compressed browser. Ship the tested EXE and matching source kit with the Mac artifacts. Do not publish the intermediate archive.
+
+Run the unsigned EXE in a clean Windows account. Check consent, cancellation, first launch, verified sandbox access, upgrade with Nightly closed, refusal while running and uninstall. The signed Nightly feed can list the Windows installer for manual download. The Windows client has no automatic updater.
+
+On 29 December 2026 the maintainer requested a fixed-size branded installer. The implementation uses Aven 9d0f6192, the existing [Windows assets](../platforms/windows/Assets/README.md), the file identity and sandbox rules in [install_access.ps1](../platforms/windows/install_access.ps1), Windows Presentation Foundation and the published Windows Nightly 2026.12.29 as a test payload. See [Windows setup](UI_BEHAVIOR.md#windows-nightly-setup).
+
 ## Apple silicon Nightly
 
 The release controller can take one daily snapshot of passing main. Nightly uses the Chromium revision already in that snapshot. It reuses a verified distribution engine or builds incrementally from matching cache layers. A missing or incompatible cache stops Nightly before any cold build. Normal release and security work own engine refreshes. Unchanged macOS inputs can skip a day.
@@ -122,7 +130,7 @@ Source basis, 26 December 2026. Maintainer request for daily main builds using e
 
 [Announce Aven releases](../.github/workflows/discord-releases.yml) runs when GitHub publishes a public release from a supported tag containing the workflow. New releases use `stable/v` and `nightly/v`. Historical `macos/v` and `macos-nightly/v` tags remain valid in their original channels. Both channels use the same [formatter](../tools/release_discord.py). Titles contain Aven, the channel and the version. Drafts, edits, other prereleases and unrelated tags stay quiet.
 
-The published GitHub release event supplies the download list. The Mac updater feed can lag publication and omits manual Windows downloads. The formatter links each uploaded installer for that exact version once, followed by release notes. For example, a joint Nightly includes the Mac DMG and the unsigned Windows ZIP. A release containing just the DMG gets just the Mac download. The sender builds links from validated asset names under the release tag, disables mentions and omits free-form GitHub text.
+The published GitHub release event supplies the download list. The Mac updater feed can lag publication and omits manual Windows downloads. The formatter links each uploaded installer for that exact version once, followed by release notes. For example, a joint Nightly includes the Mac DMG and the unsigned Windows EXE installer. A release containing just the DMG gets just the Mac download. The sender builds links from validated asset names under the release tag, disables mentions and omits free-form GitHub text.
 
 Use `Aven-<version>-<platform>-<arch>[-unsigned].<format>` for public installers. Keep source kits, symbols, updater archives and metadata distinct. Extend the formatter and tests for new naming conventions. If no installer matches, the post still links to the release notes. If the links exceed Discord's embed description limit, a single link opens all downloads and notes.
 

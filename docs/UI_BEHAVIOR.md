@@ -7967,12 +7967,22 @@ shows the existing unavailable state. In setup and Settings, choosing to make
 Nightly the default reports that it cannot be set as the default. Windows
 Settings stays closed and existing web link registrations are preserved.
 The [registration test](../platforms/windows/Tests/browser_registration_test.py)
-checks this path with a simulated registry. Use a fresh extraction for a new build.
+checks this path with a simulated registry. Use the new installer for subsequent builds.
 Window controls, focus, shortcuts, accessibility, motion and quit are unchanged.
 
 The [installed launcher test](../platforms/windows/Tests/installed_browser_test.py)
 exercises both identities with shell substitutes. The [package tests](../tools/tests/test_windows_updater_package.py)
 cover the unsigned payload. Side-by-side operation on Windows remains unverified.
+
+### Windows Nightly setup
+
+Open the unsigned x64 EXE to install for the current account. The fixed, draggable window has no title bar or system buttons. It uses the cobalt Fold icon, blue accents, an ivory gradient and native system typography. First setup offers Microsoft component terms in a scrollable view with Back. Agree and install starts verification and the required downloads. Cancel or Escape before starting exits without downloading. The agreement is reused only for matching terms and runtime inventory. Later installers offer Install or Update. Windows may warn about the unsigned executable or block it.
+
+During installation a centered logo sits above a determinate progress bar, a named status, a percentage and Cancel installation. The logo and bar have no looping animation, including under reduced motion. Tab and Shift+Tab traverse actions. Enter or Space activates a focused button. Escape and Alt+F4 return from terms or request cancellation. The inline warning pauses installation and focuses Keep installing. Stop installation discards staged application files. Already verified packages can remain cached. The brief final swap cannot be cancelled. Errors leave a retry and a close action. Running Nightly must be closed before replacement.
+
+Open Nightly starts the installed browser. Close leaves it installed. A Start menu shortcut and a per-user Installed apps entry point to the application under `%LOCALAPPDATA%\Programs\Aven Nightly`. Uninstall asks for confirmation and retains browser profiles and the verified runtime cache. Setup never registers a default browser. There is no Stable Windows installer.
+
+On 29 December 2026 the isolated Windows 11 rehearsal exercised the [WPF setup](../platforms/windows/Installer/Setup.xaml), [window states](../platforms/windows/Installer/Setup.cs), [payload](../platforms/windows/Installer/Payload.cs) and [installation](../platforms/windows/Installer/Installation.cs) with the December 29 Nightly. The UI Automation checks covered the terms, progress, warning, interruption, installation, busy browser, upgrade and uninstall. The isolated test profile retained its Local State digest. Screen reader output remains unverified.
 
 ## Windows app updates — 15 December 2026
 
