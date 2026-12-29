@@ -25,6 +25,67 @@ final class FolioFilesTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalImageSurvivesSaveRetryUndoAndDuplication() async throws {
+        let workspace = root.resolvingSymlinksInPath().appendingPathComponent("Workspace.json")
+        let library = LocalFolioLibrary(workspace: workspace) { _ in true }
+        let id = try library.create(drawing: page())
+        let directory = library.mediaDirectory(id)
+        let data = Data([1, 2, 3])
+        var record = Data()
+        XCTAssertTrue(
+            try library.insertLocalImage(id, bytes: data, ext: "png", width: 1920, height: 1080) {
+                record = $0
+                return true
+            })
+        let image = try JSONDecoder().decode(FolioMediaItem.self, from: record)
+        XCTAssertEqual(image.kind, .image)
+        XCTAssertEqual(image.name, "Image")
+        XCTAssertEqual([image.width, image.height], [480, 270])
+        XCTAssertEqual(image.crop, [0, 0, 1, 1])
+        XCTAssertEqual(image.turns, 0)
+        XCTAssertFalse(image.flipped)
+        XCTAssertTrue(FolioFiles.assetName(image.source))
+        XCTAssertNil(image.imageData(in: directory, limit: 2))
+        XCTAssertEqual(image.imageData(in: directory, limit: 3), data)
+        let file = library.directory.appendingPathComponent(id.uuidString + ".folio")
+        let clean = try Data(contentsOf: file)
+        try Data("external".utf8).write(to: file)
+        library.update(id, drawing: page(image.source))
+        XCTAssertTrue(library.unsaved.contains(id))
+        try clean.write(to: file)
+        XCTAssertTrue(library.retry(id))
+        library.update(id, drawing: page())
+        XCTAssertEqual(image.imageData(in: directory, limit: 3), data)
+        library.update(id, drawing: page(image.source))
+        let copy = try library.duplicate(id)
+        let reopened = LocalFolioLibrary(workspace: workspace) { _ in true }
+        reopened.load()
+        XCTAssertEqual(reopened.entry(copy)?.drawing, page(image.source))
+        XCTAssertEqual(image.imageData(in: reopened.mediaDirectory(copy), limit: 3), data)
+    }
+
+    @MainActor
+    func testLocalImageRejectionDiscardsOnlyNewBytes() async throws {
+        let workspace = root.resolvingSymlinksInPath().appendingPathComponent("Workspace.json")
+        let library = LocalFolioLibrary(workspace: workspace) { _ in true }
+        let id = try library.create(drawing: page())
+        let directory = library.mediaDirectory(id)
+        let data = Data([4, 5])
+        let first = try FolioMediaItem.storeImage(data, ext: "jpg", width: 800, height: 1600, in: directory)
+        XCTAssertEqual([first.width, first.height], [170, 340])
+        XCTAssertFalse(try library.insertLocalImage(id, bytes: data, ext: "jpg", width: 3, height: 4) { _ in false })
+        XCTAssertThrowsError(try FolioMediaItem.write(data, ext: "x/../../other", in: directory))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: directory.path), [first.source])
+        let link = UUID().uuidString + ".png"
+        try fm.createSymbolicLink(
+            at: directory.appendingPathComponent(link),
+            withDestinationURL: directory.appendingPathComponent(first.source))
+        let image = FolioMediaItem(kind: .image, source: link, name: "Image", width: 3, height: 4)
+        XCTAssertNil(image.imageData(in: directory, limit: 4))
+        XCTAssertEqual(first.imageData(in: directory, limit: 4), data)
+    }
+
+    @MainActor
     func testImportRejectsExtraAssetsAndRollsBackFailedCommit() async throws {
         let name = UUID().uuidString + ".png"
         let files = FolioFiles(directory: root, accepts: { _ in true }) { bytes, url in

@@ -4,10 +4,12 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <imm.h>
+#include <shellapi.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <deque>
 #include <functional>
@@ -15,11 +17,16 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "../chromium/folio_bridge.h"
 #include "../chromium/pinned_library_bridge.h"
+#include "FolioImages.h"
 #include "FolioSurface.h"
+
+#pragma comment(lib, "shell32.lib")
 
 #pragma comment(lib, "imm32.lib")
 
@@ -29,6 +36,10 @@ namespace aven::winui {
 // (even from SetFocus), so each dispatch pins only this attachment. A retired
 // attachment can never acquire the next pane or submit another operation.
 class FolioCanvas {
+ public:
+  using WorldPoint = std::array<double, 2>;
+
+ private:
   struct Session : std::enable_shared_from_this<Session> {
     using Json = winrt::Windows::Data::Json::JsonObject;
     enum class Drag {
@@ -60,8 +71,11 @@ class FolioCanvas {
     std::function<bool(WPARAM)> toggle_style;
     std::function<bool(WPARAM)> claims_shortcut;
     std::function<bool(WPARAM, bool)> shortcut;
+    std::function<bool()> paste_image;
+    std::function<void(std::wstring, WorldPoint)> drop_image;
     HWND window = nullptr;
     std::optional<FolioSurface> surface;
+    std::shared_ptr<FolioImages::Prepared> preview_image;
     FolioEvent tool = FolioSelect;
     bool smooth = false;
     std::optional<POINT> hover;
@@ -116,7 +130,11 @@ class FolioCanvas {
       if (!surface || painting)
         return false;
       painting = true;
+      const auto image = std::exchange(preview_image, {});
+      FolioImages::Painting using_image(image.get());
       const bool ok = surface->Paint();
+      if (ok && api.images() && api.images_pending(pane))
+        Redraw();
       painting = false;
       if (ok && editor)
         PositionCaret();
@@ -137,8 +155,14 @@ class FolioCanvas {
                         SWP_NOACTIVATE | SWP_SHOWWINDOW) ||
           !pane || !window)
         return false;
-      if (!surface)
+      if (!surface) {
         surface.emplace(pane, window, api.paint_windows, api.detach, api.edit);
+        if (api.images() &&
+            !api.set_image_decoder(pane, FolioImages::Decoder)) {
+          Hide();
+          return false;
+        }
+      }
       if (Paint())
         return true;
       Hide();
@@ -151,6 +175,7 @@ class FolioCanvas {
       ClearPreview();
       EndText();
       surface.reset();
+      preview_image.reset();
       space = false;
       if (window)
         ShowWindow(window, SW_HIDE);
@@ -1128,9 +1153,78 @@ class FolioCanvas {
       return result;
     }
 
+    bool CanImport() const {
+      return api.images() && Ready() && !editor && !composing &&
+             drag == Drag::kNone && !painting;
+    }
+
+    void Drop(HDROP files) {
+      const auto finish =
+          std::unique_ptr<std::remove_pointer_t<HDROP>, decltype(&DragFinish)>(
+              files, DragFinish);
+      POINT at{};
+      RECT bounds{};
+      if (!files || !drop_image || !CanImport() ||
+          !DragQueryPoint(files, &at) || !GetClientRect(window, &bounds) ||
+          !PtInRect(&bounds, at) ||
+          DragQueryFileW(files, UINT_MAX, nullptr, 0) != 1)
+        return;
+      const auto length = DragQueryFileW(files, 0, nullptr, 0);
+      if (!length || length >= 32768)
+        return;
+      std::wstring path(length + 1, L'\0');
+      if (DragQueryFileW(files, 0, path.data(), length + 1) != length)
+        return;
+      path.resize(length);
+      const auto scale = surface->scale();
+      WorldPoint world{at.x / scale, at.y / scale};
+      if (api.drop_point(pane, world.data()))
+        drop_image(std::move(path), world);
+    }
+
+    bool Insert(const std::shared_ptr<FolioImages::Prepared>& image,
+                std::optional<WorldPoint> at) {
+      if (!CanImport())
+        return false;
+      const auto result = api.insert_image(
+          pane, image->bytes.data(), image->bytes.size(),
+          image->pixels.source_width, image->pixels.source_height,
+          at.has_value(), at ? at->at(0) : 0, at ? at->at(1) : 0);
+      if (!result)
+        return false;
+      ClearPreview();
+      Disarm();
+      tool = FolioSelect;
+      preview_image = image;
+      Notify(result);
+      return true;
+    }
+
+    bool CanPasteImage() {
+      if (!CanImport() || space || tool == FolioArmConnection ||
+          GetFocus() != window)
+        return false;
+      const auto info = Info();
+      if (!info)
+        return false;
+      const auto status = info.GetNamedObject(L"status");
+      const auto empty = [&](const wchar_t* key) {
+        return !status.HasKey(key) ||
+               status.GetNamedValue(key).ValueType() ==
+                   winrt::Windows::Data::Json::JsonValueType::Null;
+      };
+      return status.GetNamedNumber(L"multiple", 0) == 0 &&
+             !status.GetNamedBoolean(L"connecting", false) &&
+             !status.GetNamedBoolean(L"movingObjects", false) &&
+             empty(L"selection") && empty(L"link");
+    }
+
     void Paste() {
-      if (!Ready() || editor || GetFocus() != window ||
-          !IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(window))
+      if (paste_image && CanPasteImage() && paste_image())
+        return;
+      if (!Ready() || editor || composing || drag != Drag::kNone ||
+          GetFocus() != window || !IsClipboardFormatAvailable(CF_UNICODETEXT) ||
+          !OpenClipboard(window))
         return;
       std::wstring data;
       try {
@@ -1330,6 +1424,9 @@ class FolioCanvas {
           Cancel();
           Redraw();
           break;
+        case WM_DROPFILES:
+          Drop(reinterpret_cast<HDROP>(key));
+          return 0;
         case WM_PASTE:
           Paste();
           return 0;
@@ -1421,6 +1518,8 @@ class FolioCanvas {
   std::function<bool(WPARAM)> toggle_style;
   std::function<bool(WPARAM)> claims_shortcut;
   std::function<bool(WPARAM, bool)> shortcut;
+  std::function<bool()> paste_image;
+  std::function<void(std::wstring, WorldPoint)> drop_image;
 
   bool Attach(HWND parent,
               const FolioApi& api,
@@ -1435,6 +1534,8 @@ class FolioCanvas {
     next->toggle_style = toggle_style;
     next->claims_shortcut = claims_shortcut;
     next->shortcut = shortcut;
+    next->paste_image = paste_image;
+    next->drop_image = drop_image;
     next->window = CreateWindowExW(
         0, L"STATIC", L"Folio canvas",
         WS_CHILD | WS_TABSTOP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | SS_NOTIFY,
@@ -1448,10 +1549,22 @@ class FolioCanvas {
       DestroyWindow(next->window);
       return false;
     }
+    if (api.images() && next->drop_image)
+      DragAcceptFiles(next->window, TRUE);
     session_ = std::move(next);
     return true;
   }
 
+  bool CanImport() const { return session_ && session_->CanImport(); }
+  bool CanPasteImage() const {
+    const auto session = session_;
+    return session && session->CanPasteImage();
+  }
+  bool Insert(const std::shared_ptr<FolioImages::Prepared>& image,
+              std::optional<WorldPoint> at) {
+    const auto session = session_;
+    return session && session->Insert(image, at);
+  }
   bool composing() const { return session_ && session_->composing; }
   bool manipulating() const {
     // Touch and pen use implicit pointer capture, invisible to GetCapture.

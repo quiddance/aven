@@ -18,18 +18,6 @@
             return entry
         }
 
-        static func write(_ data: Data, ext: String, in directory: URL) throws -> String {
-            let fm = FileManager.default
-            try fm.createDirectory(
-                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            guard directory.resolvingSymlinksInPath().path == directory.path else {
-                throw CocoaError(.fileWriteNoPermission)
-            }
-            let file = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
-            try data.write(to: file, options: .atomic)
-            return file.lastPathComponent
-        }
-
         static let imageLimit = 64 * 1024 * 1024
 
         static func image(_ data: Data, name: String, in directory: URL) throws -> FolioMedia {
@@ -46,18 +34,15 @@
                         kCGImageSourceThumbnailMaxPixelSize: 1024,
                     ] as CFDictionary)
             else { throw CocoaError(.fileReadCorruptFile) }
-            let size = FolioMedia.fit(width: frame.width, height: frame.height)
-            let source = try write(data, ext: ext, in: directory)
-            return FolioMedia(
-                kind: .image, source: source, name: name.isEmpty || name.utf8.count > 1024 ? "Image" : name,
-                width: size.0, height: size.1)
+            return try FolioMedia.storeImage(
+                data, ext: ext, width: frame.width, height: frame.height, name: name, in: directory)
         }
 
         func store(title: String, in directory: URL) throws -> FolioMedia {
             guard Self.allowed(url) else { throw URLError(.unsupportedURL) }
             let data = try PropertyListEncoder().encode(self)
             guard data.count <= 12 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
-            let source = try Self.write(data, ext: "foliolink", in: directory)
+            let source = try FolioMedia.write(data, ext: "foliolink", in: directory)
             let name = title.isEmpty || title.utf8.count > 1024 ? url.host ?? "Link" : title
             return FolioMedia(
                 kind: .page, source: source, name: name, width: 368,

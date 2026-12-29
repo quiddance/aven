@@ -741,7 +741,14 @@ int main(){
 using HWND=void*;
 int windows[5];
 HWND host=&windows[0],popup=&windows[1],foreign=&windows[2],dialog=&windows[3],foreground=host;
-HWND nested=&windows[4], print_dialog=nullptr;
+HWND nested=&windows[4], print_dialog=nullptr, image_dialog=nullptr;
+namespace winui {
+struct FolioImages {
+  static bool OwnsPicker(HWND owner, HWND next) {
+    return owner==host && next && next==image_dialog;
+  }
+};
+}
 bool IsDownloadPrintDialog(HWND owner,HWND next){
   return owner==host && next && next==print_dialog;
 }
@@ -768,7 +775,7 @@ using Proc=LRESULT(*)(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 struct Watch { HWND window; Proc proc; UINT_PTR id; DWORD_PTR context; } watch;
 bool canWatch=true;
 bool SetWindowSubclass(HWND window,Proc proc,UINT_PTR id,DWORD_PTR context){
-  assert(!watch.window && (window==popup||window==nested||window==print_dialog));
+  assert(!watch.window && (window==popup||window==nested||window==print_dialog||window==image_dialog));
   if(canWatch)watch={window,proc,id,context};
   return canWatch;
 }
@@ -1009,6 +1016,26 @@ int main(){
     drain();
     foreground=host;
     print_dialog=nullptr;
+  }
+  // A captioned image picker keeps its Folio active only until the
+  // dialog passes activation out of the owner chain.
+  {
+    WindowsWindow owner;
+    AvenWindow ui;
+    ui.Bind(owner,Section::kFolios);
+    owner.folio_library_bound_=true;
+    owner.hooks.active=true;
+    assert(!ui.PrimaryOwnsActivation(dialog));
+    image_dialog=dialog;
+    ui.Activate(WA_INACTIVE,dialog);
+    foreground=dialog;
+    drain();
+    assert(watch.window==dialog && owner.hooks.active);
+    YieldPopup(foreign);
+    image_dialog=nullptr;
+    assert(!watch.window && !owner.hooks.active);
+    drain();
+    foreground=host;
   }
   // A formatting popup owns activation until the user leaves the app.
   // The top level won't see a second WM_ACTIVATE when that happens.

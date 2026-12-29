@@ -71,6 +71,28 @@ inline FontIcon NamedGlyph(std::wstring_view name,
   return Glyph(glyph ? glyph : icons::FontGlyph(L"questionmark"), size);
 }
 
+// Text boxes with a dedicated clear action keep native editing, but must
+// not expose a second clear button in the system template.
+inline void HideInputClearButton(const DependencyObject& parent) {
+  for (int32_t index = 0; index < VisualTreeHelper::GetChildrenCount(parent);
+       ++index) {
+    const auto child = VisualTreeHelper::GetChild(parent, index);
+    const auto button = child.try_as<Button>();
+    if (button && button.Name() == L"DeleteButton") {
+      button.MinWidth(0);
+      button.MaxWidth(0);
+      button.Width(0);
+      button.Margin({0, 0, 0, 0});
+      button.Padding({0, 0, 0, 0});
+      button.Visibility(Visibility::Collapsed);
+      button.IsHitTestVisible(false);
+      button.IsTabStop(false);
+    } else {
+      HideInputClearButton(child);
+    }
+  }
+}
+
 inline bool SidebarAnimationsEnabled() {
   return Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
 }
@@ -264,6 +286,7 @@ class SidebarStyle {
     primary_.Color(primary);
     secondary_.Color(Brush(primary, high_contrast ? 1 : 0.72).Color());
     tertiary_.Color(Brush(primary, high_contrast ? 1 : 0.45).Color());
+    library_search_.Color(Brush(primary, 0.075).Color());
     address_.Color(
         Brush(primary, appearance::kAddressBackgroundOpacity).Color());
     selected_.Color(Brush(primary, high_contrast
@@ -404,6 +427,7 @@ class SidebarStyle {
   SolidColorBrush drop_border() const { return drop_border_; }
   SolidColorBrush drop_dash() const { return drop_dash_; }
   SolidColorBrush ghost_wash() const { return ghost_wash_; }
+  SolidColorBrush library_search() const { return library_search_; }
   SolidColorBrush address() const { return address_; }
   SolidColorBrush selected() const { return selected_; }
   SolidColorBrush essential_selected() const { return essential_selected_; }
@@ -415,6 +439,7 @@ class SidebarStyle {
   SolidColorBrush clear() const { return clear_; }
 
  private:
+  SolidColorBrush library_search_;
   SolidColorBrush primary_, secondary_, tertiary_, address_, selected_, hover_,
       header_hover_;
   bool high_contrast_ = false;

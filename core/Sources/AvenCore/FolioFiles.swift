@@ -140,7 +140,7 @@ package final class FolioFiles {
         return names
     }
 
-    private static func assetName(_ name: String) -> Bool {
+    nonisolated static func assetName(_ name: String) -> Bool {
         let parts = name.split(separator: ".", omittingEmptySubsequences: false)
         return parts.count == 2 && UUID(uuidString: String(parts[0])) != nil && (1...12).contains(parts[1].count)
             && parts[1].allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }

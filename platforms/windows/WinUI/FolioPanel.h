@@ -20,6 +20,7 @@
 #include "FolioPanelArt.h"
 #include "FolioPanelInspector.h"
 #include "FolioPanelTools.h"
+#include "LibrarySearchField.h"
 
 namespace aven::winui {
 
@@ -88,6 +89,7 @@ class FolioPanel {
       return false;
     parent_ = parent;
     api_ = api;
+    tools_.Images(api_.images());
     workspace_ = workspace;
     child_ = child;
     return Refresh();
@@ -103,6 +105,7 @@ class FolioPanel {
     placed_ = false;
     focus_canvas_ = false;
     ++generation_;
+    ResetImage();
     body_.Visibility(Visibility::Collapsed);
     DismissActions();
     if (life.expired())
@@ -296,12 +299,7 @@ class FolioPanel {
     Row(list_, GridUnitType::Auto);
     Row(list_, GridUnitType::Auto);
     Row(list_, GridUnitType::Star);
-    search_.PlaceholderText(L"Search Folios…");
-    Name(search_, L"Search Folios");
-    search_.CornerRadius(Radius(13));
-    search_.MinHeight(42);
-    search_.FontSize(14);
-    search_.Background(style_.address());
+    search_field_.Prompt(L"Search Folios");
     search_.TextCompositionStarted([this, life](auto&&, auto&&) {
       if (!life.expired() && visible_)
         search_ime_ = true;
@@ -316,7 +314,7 @@ class FolioPanel {
       if (!life.expired() && !search_ime_)
         Filter();
     });
-    list_.Children().Append(search_);
+    list_.Children().Append(search_field_.root);
     auto create = NewButton(true);
     Grid::SetRow(create, 1);
     list_.Children().Append(create);
@@ -957,9 +955,74 @@ class FolioPanel {
     }
   }
 
+  struct ImageRequest : FolioImages::Prepared {
+    std::optional<FolioCanvas::WorldPoint> at;
+    bool paste = false, bitmap = false;
+    std::wstring path;
+  };
+
+  void ResetImage() {
+    image_.reset();
+    image_notice_.Visibility(Visibility::Collapsed);
+  }
+
+  std::shared_ptr<ImageRequest> BeginImage() {
+    if (!pane_ || !visible_ || failed_ || composing() || image_ ||
+        !canvas_.CanImport())
+      return {};
+    return image_ = std::make_shared<ImageRequest>();
+  }
+
+  void FinishImage(const std::shared_ptr<ImageRequest>& request,
+                   UINT width,
+                   UINT height) {
+    if (image_ != request)
+      return;
+    image_.reset();
+    if (!canvas_.CanImport() || composing() ||
+        (request->paste && !canvas_.CanPasteImage()))
+      return;
+    const auto life = Weak();
+    const auto token = generation_;
+    const bool added = width && height && canvas_.Insert(request, request->at);
+    if (life.expired() || token != generation_)
+      return;
+    image_notice_.Visibility(added ? Visibility::Collapsed
+                                   : Visibility::Visible);
+    if (added && !life.expired() && token == generation_)
+      canvas_.Focus();
+  }
+
+  // Keep file reads and initial validation off the UI thread. The worker
+  // owns only the input. All pane access stays on its dispatcher.
+  static winrt::fire_and_forget LoadImage(
+      Microsoft::UI::Dispatching::DispatcherQueue queue,
+      FolioPanel* panel,
+      std::weak_ptr<int> life,
+      std::shared_ptr<ImageRequest> request) {
+    try {
+      co_await winrt::resume_background();
+      if (!request->path.empty())
+        request->bytes = FolioImages::Read(request->path);
+      if (request->bitmap)
+        request->bytes = FolioImages::EncodeBitmap(request->bytes);
+      auto& pixels = request->pixels;
+      const bool ok = FolioImages::Decode(request->bytes.data(),
+                                          request->bytes.size(), pixels);
+      queue.TryEnqueue([panel, life, request, w = ok ? pixels.source_width : 0,
+                        h = ok ? pixels.source_height : 0] {
+        if (!life.expired())
+          panel->FinishImage(request, w, h);
+      });
+    } catch (...) {
+      // The dispatcher may already be shutting down.
+    }
+  }
+
   void BuildEditor() {
     const auto life = Weak();
     Row(editor_, GridUnitType::Pixel, 44);
+    Row(editor_, GridUnitType::Auto);
     Row(editor_, GridUnitType::Star);
     page_.Children().Append(editor_);
     Grid header;
@@ -1042,7 +1105,17 @@ class FolioPanel {
     Grid::SetColumn(retry_, 2);
     header.Children().Append(retry_);
     editor_.Children().Append(header);
-    Grid::SetRow(stage_, 1);
+    image_notice_.Margin({14, 2, 14, 8});
+    image_notice_.TextWrapping(TextWrapping::Wrap);
+    image_notice_.Text(
+        L"Couldn’t add the image. Try a local PNG or JPEG up to 32 MB and 40 "
+        L"megapixels.");
+    image_notice_.Visibility(Visibility::Collapsed);
+    Automation::AutomationProperties::SetLiveSetting(
+        image_notice_, Automation::Peers::AutomationLiveSetting::Polite);
+    Grid::SetRow(image_notice_, 1);
+    editor_.Children().Append(image_notice_);
+    Grid::SetRow(stage_, 2);
     stage_.BorderBrush(style_.divider());
     stage_.BorderThickness({0, 1, 0, 0});
     stage_.SizeChanged([this, life](auto&&, const SizeChangedEventArgs& args) {
@@ -1094,6 +1167,45 @@ class FolioPanel {
           !inspector_.CanGroup(true))
         return {};
       return id;
+    };
+    tools_.choose_image = [this, life] {
+      if (life.expired())
+        return;
+      const auto request = BeginImage();
+      if (!request)
+        return;
+      auto path = FolioImages::Choose(parent_);
+      if (life.expired() || image_ != request)
+        return;
+      if (!path) {
+        image_.reset();
+        canvas_.Focus();
+        return;
+      }
+      request->path = std::move(*path);
+      LoadImage(root_.DispatcherQueue(), this, life, request);
+    };
+    canvas_.drop_image = [this, life](std::wstring path,
+                                      FolioCanvas::WorldPoint at) {
+      if (life.expired())
+        return;
+      if (auto request = BeginImage()) {
+        request->path = std::move(path);
+        request->at = at;
+        LoadImage(root_.DispatcherQueue(), this, life, request);
+      }
+    };
+    canvas_.paste_image = [this, life] {
+      if (life.expired() || !FolioImages::HasClipboardImage())
+        return false;
+      if (auto request = BeginImage()) {
+        request->paste = true;
+        request->bytes =
+            FolioImages::Clipboard(canvas_.window(), request->bitmap);
+        if (!life.expired() && image_ == request)
+          LoadImage(root_.DispatcherQueue(), this, life, request);
+      }
+      return true;
     };
     canvas_.claims_shortcut = [match](WPARAM key) {
       return !match(key).empty();
@@ -1222,6 +1334,7 @@ class FolioPanel {
     // A native child losing focus can synchronously trigger LayoutUpdated.
     // Prevent a new surface from attaching to the pane being retired.
     const auto pane = std::exchange(pane_, nullptr);
+    ResetImage();
     canvas_.Detach();
     const bool closed = close(pane) == 1;
     if (life.expired() || token != generation_)
@@ -1290,6 +1403,8 @@ class FolioPanel {
         [this, life, token](uint32_t result) {
           if (life.expired() || token != generation_ || !visible_ || !pane_)
             return;
+          // An intervening canvas action invalidates pending placement.
+          ResetImage();
           if (!ReadInfo(false)) {
             Hide();
             return;
@@ -1502,12 +1617,16 @@ class FolioPanel {
   bool placed_ = false, positioning_ = false;
   bool compact_ = false, compact_empty_ = false;
   Frame last_frame_{};
+  TextBlock image_notice_;
+  std::shared_ptr<ImageRequest> image_;
   Grid root_, body_, list_, page_, editor_, stage_;
   ColumnDefinition list_column_;
   StackPanel empty_, rows_, error_;
   Border illustration_;
   ScrollViewer scroll_;
-  TextBox search_, title_;
+  LibrarySearchField search_field_{style_};
+  const TextBox search_ = search_field_.input;
+  TextBox title_;
   TextBlock heading_, notice_, no_results_, saved_, placeholder_;
   Button back_, retry_, retry_canvas_, empty_create_;
   inline static thread_local std::vector<PanelRef> panels_;

@@ -36,6 +36,7 @@
 #include "DownloadDrag.h"
 #include "DownloadPdfPreview.h"
 #include "FolioPanel.h"
+#include "LibrarySearchField.h"
 #include "MediaPanel.h"
 #include "RelativeAge.h"
 #include "SidebarIcons.h"
@@ -1741,12 +1742,6 @@ class LibraryView {
       if (!life.expired())
         composing_ = false;
     });
-    search_.FontSize(14);
-    search_.FontWeight(Windows::UI::Text::FontWeight{500});
-    search_.MinHeight(42);
-    search_.CornerRadius(Radius(13));
-    search_.Padding({13, 10, 13, 10});
-    search_.Background(Brush(style_.primary().Color(), 0.075));
     search_.TextChanged([this, life](auto&&, auto&&) {
       if (life.expired() || setting_section_)
         return;
@@ -1762,12 +1757,9 @@ class LibraryView {
       else if (open() && section_ == LibrarySection::kArchive)
         Send(ArchiveAction::kSearch, text.c_str());
     });
-    search_header_.ColumnSpacing(0);
-    search_header_.ColumnDefinitions().Append(ColumnDefinition());
     ColumnDefinition filter;
     filter.Width({1, GridUnitType::Auto});
     search_header_.ColumnDefinitions().Append(filter);
-    search_header_.Children().Append(search_);
     filter_button_ = style_.MakeButton(L"Filter Downloads", true);
     filter_button_.Content(NamedGlyph(L"line.3.horizontal.decrease.circle"));
     filter_button_.Visibility(Visibility::Collapsed);
@@ -1786,7 +1778,6 @@ class LibraryView {
     DetachMediaPanel();
     const auto generation = content_generation_ + 1;
     Grid panel;
-    TextBox search = search_;
     TextBlock status;
     ScrollViewer list;
     StackPanel rows;
@@ -1913,7 +1904,6 @@ class LibraryView {
         surface_.Children().RemoveAt(previous);
     }
     this->section_panel_ = panel;
-    this->search_ = search;
     this->status_ = status;
     this->list_ = list;
     this->rows_ = rows;
@@ -2483,8 +2473,7 @@ class LibraryView {
                             ? L"Search Media & Clipboard"
                         : downloads ? L"Search Downloads"
                                     : L"Search Archived Tabs";
-    Name(search_, search);
-    search_.PlaceholderText(std::wstring(search) + L"…");
+    search_field_.Prompt(search);
     Name(list_, downloads ? L"Download results" : L"Archived tab results");
     section_panel_.Padding({12, 0, 12, 12});
     search_header_.Margin({12, 12, 12, 0});
@@ -2505,10 +2494,6 @@ class LibraryView {
     if (media) {
       media_panel_.Query(query, false);
       section_panel_.Padding({0, 0, 0, 0});
-      search_.MinHeight(42);
-      search_.CornerRadius(Radius(13));
-      search_.Padding({13, 10, 13, 10});
-      search_.Background(Brush(style_.primary().Color(), 0.075));
       status_.Margin({12, 10, 12, 0});
       list_.Visibility(Visibility::Collapsed);
       const auto root = media_panel_.Root();
@@ -3328,7 +3313,8 @@ class LibraryView {
   FolioApi folio_api_;
   std::unique_ptr<FolioPanel> folios_;
   Button spaces_section_{nullptr};
-  Grid search_header_;
+  LibrarySearchField search_field_{style_};
+  const Grid search_header_ = search_field_.root;
   struct ManagerTransition {
     weak_ref<Panel> panel;
     Microsoft::UI::Xaml::Media::Animation::TransitionCollection intended{
@@ -3385,7 +3371,7 @@ class LibraryView {
   Button downloads_section_{nullptr}, media_section_{nullptr},
       archive_section_{nullptr}, more_{nullptr}, filter_button_{nullptr};
   SolidColorBrush clear_ = Brush(Windows::UI::Color{}, 0);
-  TextBox search_;
+  const TextBox search_ = search_field_.input;
   hstring last_search_text_;
   bool composing_ = false;
   ScrollViewer list_;

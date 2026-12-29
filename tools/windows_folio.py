@@ -19,22 +19,77 @@ BRIDGE = "AvenCoreDesktopBridge"
 PRODUCTS = (f"{BRIDGE}.dll", f"{BRIDGE}.lib", "folio_host.exe")
 
 
+def raster_patch(path, changes):
+    """Require each reviewed Canvas integration point exactly once."""
+    text = path.read_text(encoding="utf-8")
+    for old, new in changes.items():
+        if text.count(old) != 1:
+            raise ValueError(f"Unexpected native Canvas {path.name}, review the Windows raster adapter")
+        text = text.replace(old, new)
+    return text
+
+
+def raster_sources(source, work):
+    """Adapt only the image binding of the pinned native renderer in the temporary slot."""
+    # Vello CPU takes a Pixmap in the scene instead of a GPU texture handle.
+    # Keep Canvas's own geometry and sampling code, including for offscreen use.
+    media = raster_patch(
+        source / "media.rs",
+        {
+            "Image, ImageSource, Scene, TextureId, TextureRegion,": "Image, ImageSource, Scene,",
+            "use canvas_engine::{Id, Point};": "use canvas_engine::Point;",
+            "scene: &mut Scene, id: Id, bounds: Rect, texture: [u32; 2]": (
+                "scene: &mut Scene, image: ImageSource, bounds: Rect, texture: [u32; 2]"
+            ),
+            "image: ImageSource::external_texture(TextureId(id.into()), TextureRegion::Full, true),": "image,",
+        },
+    )
+    native = raster_patch(
+        source / "native.rs",
+        {
+            "if let Some(size) = gpu.image_size(id) {": "if let Some((size, image)) = gpu.image_paint(id) {",
+            "media.paint(scene, id, bounds, size);": "media.paint(scene, image, bounds, size);",
+            "gpu.submit(scene).is_ok()": "gpu.present(scene).is_ok()",
+            '"page_compatibility.rs"': json.dumps(str(source / "page_compatibility.rs"), ensure_ascii=False),
+        },
+    )
+    # Compile each other module once from the verified SDK, leaving its
+    # relative submodules and include paths intact.
+    entry = (source / "native_lib.rs").read_text(encoding="utf-8")
+    declarations = re.compile(r"^(?:pub )?mod (\w+);$", re.MULTILINE)
+    names = declarations.findall(entry)
+    if names.count("native") != 1 or names.count("media") != 1:
+        raise ValueError("Unexpected native Canvas modules, review the Windows raster adapter")
+
+    def module(match):
+        name = match[1]
+        if name in {"media", "native"}:
+            return match[0]
+        path = source / f"{name}.rs"
+        if not path.is_file():
+            path = source / name / "mod.rs"
+        if not path.is_file():
+            raise ValueError(f"Missing native Canvas module {name}")
+        return f"#[path = {json.dumps(str(path), ensure_ascii=False)}]\n{match[0]}"
+
+    entry = declarations.sub(module, entry)
+    for name, text in (("media.rs", media), ("native.rs", native), ("native_lib.rs", entry)):
+        (work / name).write_text(text, encoding="utf-8")
+
+
 def raster_manifest(sdk, work):
     """Stage a manifest against the same pinned native Canvas sources. Never modify the SDK."""
     source = sdk / "aven-canvas"
     adapter = ROOT / "tools/folio-eidos/windows-raster"
-    manifest = (source / "native/Cargo.toml").read_text(encoding="utf-8")
     replacements = {
-        '"../render/src/native_lib.rs"': json.dumps(str(source / "render/src/native_lib.rs"), ensure_ascii=False),
+        '"../render/src/native_lib.rs"': '"native_lib.rs"',
         '"../engine"': json.dumps(str(source / "engine"), ensure_ascii=False),
         'path = "../../eidos/crates/eidos-canvas"': (
             'package = "aven-win32-raster", path = ' + json.dumps(str(adapter), ensure_ascii=False)
         ),
     }
-    for key, value in replacements.items():
-        if manifest.count(key) != 1:
-            raise ValueError("Unexpected native Canvas manifest, review the Windows raster adapter")
-        manifest = manifest.replace(key, value)
+    manifest = raster_patch(source / "native/Cargo.toml", replacements)
+    raster_sources(source / "render/src", work)
     staged = work / "Cargo.toml"
     staged.write_text(manifest, encoding="utf-8")
     (work / "Cargo.lock").write_bytes((adapter / "native.lock").read_bytes())

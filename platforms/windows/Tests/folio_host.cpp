@@ -76,7 +76,8 @@ void Shortcuts(AvenCoreWorkspaceHandle owner,
           Has(initial, "\"display\":\"Delete\""));
   REQUIRE(Has(initial, "\"display\":\"Ctrl+Y\"") &&
           Has(initial, "\"display\":\"Ctrl+Shift+Z\""));
-  REQUIRE(!Has(initial, "\"action\":\"addFile\"") &&
+  REQUIRE(Has(initial, "\"action\":\"addFile\"") &&
+          Has(initial, "\"display\":\"I\"") &&
           !Has(initial, "\"action\":\"addLink\""));
   REQUIRE(version(initial) == version(Take(aven_core_folio_info(other))));
   // The disposable workspace starts with no custom shortcuts. A Settings

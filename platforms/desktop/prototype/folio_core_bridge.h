@@ -50,6 +50,38 @@ uint32_t aven_core_folio_edit(AvenCoreFolio pane,
                               const uint8_t* bytes,
                               intptr_t length);
 uint32_t aven_core_folio_rename(AvenCoreFolio pane, const char* title);
+// Optional local images. The decoder calls sink once, synchronously, with
+// tightly packed, upright, premultiplied RGBA8 (at most 2048 per side).
+// Never retain the borrowed buffers or context or reenter the pane.
+typedef bool (*AvenCoreFolioImageSink)(void* context,
+                                       uint32_t width,
+                                       uint32_t height,
+                                       const uint8_t* rgba,
+                                       size_t length);
+typedef bool (*AvenCoreFolioImageDecoder)(const uint8_t* bytes,
+                                          size_t length,
+                                          uint32_t max_side,
+                                          void* context,
+                                          AvenCoreFolioImageSink sink);
+// Register a static decoder before presenting each surface. Null clears it.
+// Explicit detach and close (including a vetoed close) clear the callback.
+bool aven_core_folio_set_image_decoder(AvenCoreFolio pane,
+                                       AvenCoreFolioImageDecoder decoder);
+// Paint another frame when there are more visible thumbnails to load.
+bool aven_core_folio_images_pending(AvenCoreFolio pane);
+// Convert local logical points to world coordinates before reading a file.
+bool aven_core_folio_drop_point(AvenCoreFolio pane, double xy[2]);
+// Pass a decoded-and-validated PNG or JPEG original (up to 32 MiB, 40 MP)
+// and upright pixel dimensions. Drop coordinates are world points.
+// Otherwise insert at the viewport center. Returns 0, 2 or 4 as for edit.
+uint32_t aven_core_folio_insert_image(AvenCoreFolio pane,
+                                      const uint8_t* bytes,
+                                      size_t length,
+                                      uint32_t width,
+                                      uint32_t height,
+                                      bool drop,
+                                      double x,
+                                      double y);
 // Transient inline selection and composition, using Canvas UTF-16 offsets.
 // Pass UTF-8 content only during composition. Neither input nor hit testing
 // records a document edit. The frame in info is in logical canvas points.
