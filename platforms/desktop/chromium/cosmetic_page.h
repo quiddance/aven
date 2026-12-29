@@ -97,9 +97,10 @@ class Page final : public content::WebContentsObserver,
         (!parent || parent->GetMainFrame() != main))
       return;
     const auto& url = handle->GetURL();
+    // Failed navigations and sandboxed documents commit opaque origins.
     const auto origin = handle->GetOriginToCommit();
     const bool eligible =
-        !handle->IsErrorPage() && origin && !origin->opaque() &&
+        origin && !origin->opaque() &&
         (!parent || origin->IsSameOriginWith(main->GetLastCommittedOrigin()));
     // An associated message precedes commit on this frame. Never ask a
     // speculative RenderFrameHost for the previous document's token.

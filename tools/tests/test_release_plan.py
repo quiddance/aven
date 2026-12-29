@@ -157,6 +157,18 @@ class ReleaseHistory(unittest.TestCase):
         with self.assertRaises(ValueError):
             rp.freeze(self.initial, head, "macos/v1.0.0")
 
+    def test_cosmetic_headers_change_native_inputs(self):
+        self.put("changes/cosmetic.md", "macos,windows feature\nHide matching ad slots.")
+        before, _ = rp.release_plan(self.commit(), "macos/v1.0.0")
+        self.assertFalse(before["native_changed"])
+        for name in ("cosmetic_page.h", "cosmetic_renderer.h"):
+            with self.subTest(name=name):
+                self.put("platforms/desktop/chromium/" + name, "changed")
+                after, _ = rp.release_plan(self.commit(), "macos/v1.0.0")
+                self.assertTrue(after["native_changed"])
+                self.assertNotEqual(before["native_inputs_sha256"], after["native_inputs_sha256"])
+                before = after
+
     def test_debugging_consent_changes_native_inputs(self):
         self.put("changes/consent.md", "macos,windows fix\nExpire consent.")
         before, _ = rp.release_plan(self.commit(), "macos/v1.0.0")

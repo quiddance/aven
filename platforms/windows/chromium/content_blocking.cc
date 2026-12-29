@@ -127,8 +127,6 @@ const char* RequestType(network::mojom::RequestDestination destination) {
   }
 }
 
-// Keep only totals on the page that initiated the request. A late redirect
-// must not increment the next page's counters after a navigation.
 using CosmeticPage = aven::cosmetic::Page<windows::mojom::SiteStyle>;
 
 aven::cosmetic::Policy CosmeticPolicy(const GURL& top) {
@@ -138,6 +136,8 @@ aven::cosmetic::Policy CosmeticPolicy(const GURL& top) {
           Settings().trackers && !(allowed & 2)};
 }
 
+// Keep only totals on the page that initiated the request. A late redirect
+// must not increment the next page's counters after a navigation.
 class PageCounts : public content::PageUserData<PageCounts> {
  public:
   explicit PageCounts(content::Page& page) : PageUserData(page) {}

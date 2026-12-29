@@ -203,7 +203,7 @@ struct WebDocument {
 int main() {
   aven::cosmetic::Renderer renderer;
   blink::Document a{"one", "https://example.test/", ""}, b{"two", a.url, ""};
-  renderer.Set({}, "", a.url, "initial");
+  renderer.Set({}, "", a.url + "#:~:text=Continue", "initial");
   renderer.Start({&a});
   renderer.Set({&a}, "", b.url, "staged");
   assert(a.css == "initial");
@@ -214,7 +214,7 @@ int main() {
   b.url += "#section";
   renderer.Set({&b}, b.token, a.url, "late from previous URL");
   assert(b.css == "updated" && a.css == "initial");
-  renderer.Set({&b}, b.token, b.url, "");
+  renderer.Set({&b}, b.token, b.url + ":~:text=Continue", "");
   assert(b.css.empty());
   // A cancelled navigation cannot style another URL or a later visit.
   renderer.Set({&b}, "", a.url, "cancelled");

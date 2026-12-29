@@ -137,7 +137,7 @@ Without a guest override, `--headless` rejects unsupported suites. The runner ch
 
 Run `--folio-only` alone. Like full-page capture and module Settings, it requires hidden mode even in a guest. The runner checks for Folio support before launch.
 
-Run `--cosmetic-only` alone with a disposable linked build containing `aven-local-headless-cosmetic-v1`. It maps test hosts to loopback and uses a temporary home, profile and workspace. It exercises automatic element hiding, frames, live exceptions, independent custom CSS and history restoration. The numeric loopback address is the packaged generic-hiding exception control.
+Run `--cosmetic-only` alone with a disposable linked build containing `aven-local-headless-cosmetic-v1`. It maps test hosts to loopback and uses a temporary home, profile and workspace. It exercises static and dynamic element hiding, frame boundaries, text fragments, live exceptions, transparency, manual CSS, muted local video playback and history restoration. The numeric loopback address is the packaged generic-hiding exception control.
 
 Run `--full-page-only` alone on a disposable linked build. The runner requires `aven-local-headless-full-page-v1` and refuses a headed launch. It opens a loopback document, cancels a full-page capture, waits for a viewport read, then retries through the Developer Mode capture controller. Check the PNG dimensions, alternating rows, sticky header, image and frame plus the page's scroll and selection. A standalone Chromium shell test does not exercise the Aven bridge.
 

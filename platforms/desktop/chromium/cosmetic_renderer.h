@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "third_party/blink/public/platform/web_security_origin.h"
@@ -51,11 +52,21 @@ class Renderer {
     std::string css;
   };
 
+  // Blink consumes the fragment directive when it sets the document URL.
+  // Preserve the ordinary fragment so a late same-document update is ignored.
+  static std::string_view DocumentUrl(std::string_view url) {
+    const auto hash = url.find('#');
+    if (hash == std::string_view::npos)
+      return url;
+    const auto directive = url.find(":~:", hash + 1);
+    return url.substr(0, directive == hash + 1 ? hash : directive);
+  }
+
   void Apply(blink::WebDocument document,
              const std::string& expected,
              const std::string& css) {
     const GURL url(document.Url());
-    if (url.spec() != expected)
+    if (url.spec() != DocumentUrl(expected))
       return;
     const auto token = document.Token().ToString();
     if (owner_ == token && !key_.IsNull())

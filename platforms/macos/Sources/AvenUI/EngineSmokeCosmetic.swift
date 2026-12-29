@@ -10,7 +10,8 @@ extension EngineSmoke {
         guard Self.isHeadless, let address = parts?.url else { return finish(error: "Invalid cosmetic fixture") }
 
         engine.setContentBlockingAds(true, trackers: true, exceptions: [:])
-        engine.setTransparencyStyles([:], overrides: [host: "#manual {display:none!important}"], opaqueHosts: [])
+        let css = "html, body {background:transparent!important} #manual {display:none!important}"
+        engine.setTransparencyStyles([:], overrides: [host: css], opaqueHosts: [])
         defer {
             engine.setContentBlockingAds(true, trackers: true, exceptions: [:])
             engine.setTransparencyStyles([:], overrides: [:], opaqueHosts: [])
