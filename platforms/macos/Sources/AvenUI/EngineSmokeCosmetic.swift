@@ -58,6 +58,11 @@ extension EngineSmoke {
         guard await ready("posted"), let form = page.profileDocument, page.siteRepairState?["canReload"] == 0,
             page.reloadAllowingAdsOnce?(document: form) == false
         else { return finish(error: "Repair form submission: \(page.title)") }
+        do {
+            try await checkFrameLimit(page, base: base)
+        } catch {
+            return finish(error: "Frame count: \(error)")
+        }
         checks.append("cosmetic-repair-boundaries")
         finish(error: nil)
     }

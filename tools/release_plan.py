@@ -48,6 +48,7 @@ MAC = Target(
         "platforms/desktop/chromium/aven_essential_preview_script.inc",
         "platforms/desktop/chromium/command_history.h",
         "platforms/desktop/chromium/content_fullscreen.h",
+        "platforms/desktop/chromium/cosmetic_matches.h",
         "platforms/desktop/chromium/cosmetic_page.h",
         "platforms/desktop/chromium/cosmetic_renderer.h",
         "platforms/desktop/chromium/debugging_consent.h",

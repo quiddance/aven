@@ -4,20 +4,20 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <string>
-#include <vector>
 #include <optional>
+#include <string>
 #include <utility>
-#include "base/timer/timer.h"
-#include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/navigation_entry.h"
-#include "content/public/browser/reload_type.h"
-#include "content/public/browser/page.h"
+#include <vector>
 
 #include "base/callback_list.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
+#include "base/timer/timer.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/page.h"
+#include "content/public/browser/reload_type.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -125,25 +125,30 @@ class Page final : public content::WebContentsObserver,
     }
     reply_ = std::move(reply);
     total_ = 0;
+    constexpr size_t kMaxFrames = 16;
+    std::vector<content::RenderFrameHost*> frames;
     auto* main = web_contents()->GetPrimaryMainFrame();
     main->ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
-      if (remotes_.size() > 16 || !frame->IsRenderFrameLive() ||
+      if (frames.size() > kMaxFrames || !frame->IsRenderFrameLive() ||
           !frame->IsActive() || frame->GetMainFrame() != main ||
           frame->IsErrorDocument() ||
           !frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
           !frame->GetLastCommittedOrigin().IsSameOriginWith(
               main->GetLastCommittedOrigin()))
         return;
+      frames.push_back(frame);
+    });
+    if (frames.empty() || frames.size() > kMaxFrames) {
+      FinishCount(-1);
+      return;
+    }
+    pending_ = frames.size();
+    for (auto* frame : frames) {
       auto& remote = remotes_.emplace_back();
       frame->GetRemoteAssociatedInterfaces()->GetInterface(&remote);
       remote->CountCosmeticMatches(
           frame->GetDocumentToken().ToString(),
           base::BindOnce(&Page::Counted, weak_.GetWeakPtr()));
-    });
-    pending_ = remotes_.size();
-    if (pending_ == 0 || pending_ > 16) {
-      FinishCount(-1);
-      return;
     }
     timeout_.Start(FROM_HERE, base::Seconds(1),
                    base::BindOnce(&Page::FinishCount, weak_.GetWeakPtr(), -1));

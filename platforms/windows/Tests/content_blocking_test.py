@@ -205,7 +205,10 @@ struct WebDocument {
 }
 #include "platforms/desktop/chromium/cosmetic_renderer.h"
 int main() {
-  aven::cosmetic::Renderer renderer;
+  aven::cosmetic::Renderer renderer([](blink::WebDocument document, std::string_view applied) {
+    assert(document.state->css == applied);
+    return 4;
+  });
   blink::Document a{"one", "https://example.test/", ""}, b{"two", a.url, ""};
   renderer.Set({}, "", a.url + "#:~:text=Continue", "initial");
   renderer.Start({&a});
@@ -218,8 +221,12 @@ int main() {
   b.url += "#section";
   renderer.Set({&b}, b.token, a.url, "late from previous URL");
   assert(b.css == "updated" && a.css == "initial");
+  assert(renderer.Count({&b}, b.token) == 4);
+  assert(renderer.Count({&b}, a.token) == -1);
+  assert(renderer.Count({&a}, a.token) == -1);
   renderer.Set({&b}, b.token, b.url + ":~:text=Continue", "");
   assert(b.css.empty());
+  assert(renderer.Count({&b}, b.token) == 0);
   // A cancelled navigation cannot style another URL or a later visit.
   renderer.Set({&b}, "", a.url, "cancelled");
   blink::Document c{"three", b.url, ""}, d{"four", a.url, ""};

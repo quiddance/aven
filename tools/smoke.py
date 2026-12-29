@@ -99,6 +99,10 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_GET(self):
+        if self.path in {"/cosmetic-16", "/cosmetic-17"}:
+            count = int(self.path.removeprefix("/cosmetic-"))
+            body = f'<title>frames-{count}</title><div class="aD-sLoT"></div>'.encode()
+            return self.repair_page(body + b'<iframe src="/cosmetic-frame"></iframe>' * (count - 1))
         if self.path == "/cosmetic-form":
             return self.repair_page(
                 b'<form method="post" action="/cosmetic-post"></form><script>document.forms[0].submit()</script>'

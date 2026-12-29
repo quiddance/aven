@@ -9,17 +9,27 @@ extension EngineSmoke {
         init(_ reason: String) { self.reason = reason }
     }
 
+    private func hidden(_ page: AVPage) async -> Int {
+        await withCheckedContinuation { result in
+            let dispatched: Void? = page.countHiddenElements?(document: page.profileDocument ?? "") {
+                result.resume(returning: $0)
+            }
+            if dispatched == nil { result.resume(returning: -1) }
+        }
+    }
+
+    func checkFrameLimit(_ page: AVPage, base: URL) async throws {
+        for count in [16, 17] {
+            page.load(base.appendingPathComponent("cosmetic-\(count)"))
+            guard await waitFor({ page.title == "frames-\(count)" && !page.loading }),
+                await hidden(page) == (count == 16 ? 16 : -1)
+            else { throw ProtectionFailure("Frame limit at \(count)") }
+        }
+    }
+
     func checkSiteProtection(_ page: AVPage) async throws {
         guard Self.isHeadless, let token = page.profileDocument else {
             throw ProtectionFailure("Missing document controls")
-        }
-        func hidden() async -> Int {
-            await withCheckedContinuation { result in
-                let dispatched: Void? = page.countHiddenElements?(document: page.profileDocument ?? "") {
-                    result.resume(returning: $0)
-                }
-                if dispatched == nil { result.resume(returning: -1) }
-            }
         }
         func reveal(_ value: Bool, _ document: String) -> Bool {
             page.revealAutomaticElements?(value, document: document) == true
@@ -33,7 +43,7 @@ extension EngineSmoke {
         else {
             throw ProtectionFailure("Overlapping requests (ads \(page.blockedAds), trackers \(page.blockedTrackers))")
         }
-        let initial = await hidden()
+        let initial = await hidden(page)
         guard initial == 4 else { throw ProtectionFailure("Expected four hidden elements, got \(initial)") }
         checks.append("cosmetic-counts")
         let saved = shortcutStore.preferences.contentBlocking
@@ -42,13 +52,13 @@ extension EngineSmoke {
             checks.append("aven-lorica-controls-v1")
         #else
             guard reveal(true, token),
-                await waitFor({ page.title == "visible" }), await hidden() == 0,
+                await waitFor({ page.title == "visible" }), await hidden(page) == 0,
                 reveal(false, token), await waitFor({ page.title == "hidden" }), reload(token)
             else { throw ProtectionFailure("Document repairs unavailable") }
         #endif
         guard await waitFor({ page.profileDocument != token && !page.loading && page.title == "visible" })
         else { throw ProtectionFailure("One-reload exception did not commit (\(page.title))") }
-        let after = await hidden()
+        let after = await hidden(page)
         guard page.siteRepairState?["adsPaused"] == 1, page.blockedRequests == 2,
             page.blockedAds == 0, page.blockedTrackers == 2, after == 0
         else {
@@ -62,7 +72,7 @@ extension EngineSmoke {
         let temporary = page.profileDocument
         page.reload()
         guard await waitFor({ page.profileDocument != temporary && !page.loading && page.title == "hidden" }),
-            page.siteRepairState?["adsPaused"] == 0, page.blockedRequests == 3, await hidden() == 4,
+            page.siteRepairState?["adsPaused"] == 0, page.blockedRequests == 3, await hidden(page) == 4,
             shortcutStore.preferences.contentBlocking == saved
         else { throw ProtectionFailure("Temporary changes survived reload") }
         checks.append("cosmetic-repairs")
@@ -157,9 +167,15 @@ extension EngineSmoke {
             }
             try await click("Restore element hiding")
             guard await waitFor({ page.title == "hidden" }) else { throw ProtectionFailure("Restore failed") }
+            let before = page.profileDocument
             try await click("Allow ads for one reload")
             guard dismissed else { throw ProtectionFailure("Reload did not dismiss") }
 
+            guard
+                await waitFor({
+                    page.profileDocument != before && !page.loading && page.siteRepairState?["adsPaused"] == 1
+                })
+            else { throw ProtectionFailure("Temporary reload did not settle") }
             panel.setContentSize(NSSize(width: 550, height: 540))
             let privacy = ContentBlockingSettings(store: shortcutStore)
             panel.contentView = NSHostingView(rootView: privacy.background(Color(nsColor: .windowBackgroundColor)))

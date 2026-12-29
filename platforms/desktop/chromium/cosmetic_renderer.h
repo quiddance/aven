@@ -5,10 +5,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <set>
-#include "base/strings/string_split.h"
-#include "base/time/time.h"
-#include "third_party/blink/public/web/web_element.h"
 
 #include "third_party/blink/public/platform/web_security_origin.h"
 #include "third_party/blink/public/platform/web_url.h"
@@ -21,7 +17,8 @@ namespace aven::cosmetic {
 // author's adopted sheets, the site editor's CSS or manual element choices.
 class Renderer {
  public:
-  Renderer();
+  using Counter = int (*)(blink::WebDocument, std::string_view);
+  explicit Renderer(Counter counter = nullptr);
   ~Renderer();
 
   void Set(blink::WebDocument document,
@@ -60,81 +57,7 @@ class Renderer {
     if (key_.IsNull())
       return 0;
 
-    // Lorica emits plain site selectors followed by groups of simple ASCII
-    // IDs/classes. Avoid running a selector query for every generic rule.
-    auto end = base::TimeTicks::Now() + base::Milliseconds(40);
-    std::set<std::string_view> classes, ids;
-    std::set<blink::WebNode> matches;
-    std::string_view css(applied_);
-    constexpr std::string_view declaration = "{display:none!important}\n";
-    int complex = 0;
-    while (!css.empty()) {
-      auto pos = css.find(declaration);
-      if (pos == std::string_view::npos)
-        return -1;
-      auto selector = css.substr(0, pos);
-      css.remove_prefix(pos + declaration.size());
-      const auto names = base::SplitStringPiece(
-          selector, ",", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
-      bool simple = true;
-      for (const auto name : names) {
-        if (name.size() < 2 || (name.front() != '.' && name.front() != '#') ||
-            name.substr(1).find_first_not_of(
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-                "_-") != std::string_view::npos) {
-          simple = false;
-          break;
-        }
-      }
-      if (simple) {
-        for (const auto name : names)
-          (name.front() == '.' ? classes : ids).insert(name.substr(1));
-      } else {
-        if (++complex > 128 || base::TimeTicks::Now() > end)
-          return -1;
-        for (const auto& element :
-             document.QuerySelectorAll(blink::WebString::FromUtf8(selector))) {
-          matches.insert(element);
-          if (matches.size() > 50000)
-            return -1;
-        }
-      }
-    }
-
-    int visited = 0;
-    const auto id = blink::WebString::FromAscii("id");
-    const auto klass = blink::WebString::FromAscii("class");
-    auto node = document.FirstChild();
-    while (!node.IsNull()) {
-      if (++visited > 50000 ||
-          (visited % 128 == 0 && base::TimeTicks::Now() > end))
-        return -1;
-      if (node.IsElementNode()) {
-        auto element = node.To<blink::WebElement>();
-        if (ids.contains(element.GetAttribute(id).Utf8())) {
-          matches.insert(element);
-        } else {
-          const auto value = element.GetAttribute(klass).Utf8();
-          for (auto name :
-               base::SplitStringPiece(value, " \t\r\n\f", base::KEEP_WHITESPACE,
-                                      base::SPLIT_WANT_NONEMPTY)) {
-            if (classes.contains(name)) {
-              matches.insert(element);
-              break;
-            }
-          }
-        }
-      }
-      if (auto child = node.FirstChild()) {
-        node = child;
-      } else {
-        while (node && !node.NextSibling())
-          node = node.ParentNode();
-        if (node)
-          node = node.NextSibling();
-      }
-    }
-    return static_cast<int>(matches.size());
+    return counter_ ? counter_(document, applied_) : -1;
   }
 
  private:
@@ -171,18 +94,20 @@ class Renderer {
     if (origin.IsOpaque() ||
         !origin.IsSameOriginWith(document.TopFrameOrigin()))
       return;
-    applied_ = css;
+    if (counter_)
+      applied_ = css;
     key_ = document.InsertStyleSheet(blink::WebString::FromUtf8(css), nullptr,
                                      blink::WebCssOrigin::kUser);
   }
 
   blink::WebStyleSheetKey key_;
   std::string owner_;
+  const Counter counter_;
   std::string applied_;
   std::optional<Pending> pending_;
 };
 
-inline Renderer::Renderer() = default;
+inline Renderer::Renderer(Counter counter) : counter_(counter) {}
 inline Renderer::~Renderer() = default;
 
 }  // namespace aven::cosmetic
