@@ -8,6 +8,7 @@
 
 #include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Microsoft.UI.Xaml.Shapes.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.UI.Text.h>
 
@@ -86,7 +87,14 @@ class FolioPanelInspector {
       button.Padding({0, 0, 0, 0});
       button.CornerRadius(Radius(6));
       button.Width(field.width);
-      if (field.letter) {
+      if (i >= kLeft) {
+        button.Content(AlignmentGlyph(i));
+        button.Click([this, life, i](auto&&, auto&&) {
+          if (!life.expired() &&
+              buttons_[i].Visibility() == Visibility::Visible)
+            Apply(i, Value::CreateStringValue(kFields[i].choice));
+        });
+      } else if (field.letter) {
         TextBlock letter;
         letter.Text(field.letter);
         letter.FontSize(14);
@@ -113,11 +121,35 @@ class FolioPanelInspector {
           if (!life.expired() && current_)
             Choices(i);
         });
+        menu.Closed([this, life](auto&&, auto&&) {
+          if (!life.expired())
+            canvas_.RecheckTextFocus();
+        });
         button.Flyout(menu);
       }
       buttons_[i] = button;
       controls_.Children().Append(button);
     }
+    controls_.LostFocus([this, life](auto&&, auto&&) {
+      if (!life.expired())
+        canvas_.RecheckTextFocus();
+    });
+    canvas_.focus_formatting = [this, life](bool reverse) {
+      if (life.expired() || !current_)
+        return false;
+      const auto last = vertical_ ? kBottom : kRight;
+      return buttons_[reverse ? last : kFamily].Focus(FocusState::Keyboard);
+    };
+    canvas_.formatting_focused = [this, life] {
+      if (life.expired() || !current_)
+        return false;
+      for (const auto& button : buttons_) {
+        if (button.FocusState() != FocusState::Unfocused ||
+            (button.Flyout() && button.Flyout().IsOpen()))
+          return true;
+      }
+      return false;
+    };
     canvas_.toggle_style = [this, life](WPARAM key) {
       if (life.expired() || !current_)
         return false;
@@ -197,27 +229,45 @@ class FolioPanelInspector {
       connections_.Layout(width);
       return;
     }
-    const bool compact = width < 382;
-    const bool narrow = width < 270;
-    const double family_width = narrow ? 68 : 112;
-    buttons_[kFamily].Width(family_width);
+    // Keep the same button instances and tab order when wrapping. The
+    // inspector border, inner padding and side margins consume 28 DIPs.
+    const double available = std::max(0., width - 28);
+    const double family =
+        std::clamp(available - (papers_ ? 106 : 66), 68., 112.);
+    buttons_[kFamily].Width(family);
     if (family_label_)
-      family_label_.MaxWidth(family_width - 20);
-    const double top = family_width + 66 + (note_ ? 40 : 0);
-    const double total = compact ? std::max(top, 128.) : top + 128;
+      family_label_.MaxWidth(family - 20);
+    const double font = family + 64 + (papers_ ? 42 : 0);
+    const double emphasis = 126;
+    const bool stack_axes = vertical_ && available < 196;
+    const double alignment = vertical_ && !stack_axes ? 196 : 94;
+    const double formatting = emphasis + 8 + alignment;
+    const double all = font + 8 + formatting;
+    const int rows = available >= all ? 1 : available >= formatting ? 2 : 3;
+    const double total =
+        rows == 1 ? all : std::max(font, rows == 2 ? formatting : alignment);
     controls_.Width(total);
-    controls_.Height(compact ? 60 : 28);
-    const double start = compact ? (total - top) * .5 : 0;
-    Canvas::SetLeft(buttons_[kFamily], start);
-    Canvas::SetLeft(buttons_[kSize], start + family_width + 2);
-    Canvas::SetLeft(buttons_[kPaper],
-                    compact ? start + family_width + 66 : total - 40);
-    for (size_t i = kBold; i <= kStrike; ++i) {
-      Canvas::SetLeft(buttons_[i],
-                      (compact ? (total - 128) * .5 : family_width + 66) +
-                          (i - kBold) * 32);
-      Canvas::SetTop(buttons_[i], compact ? 32 : 0);
-    }
+    controls_.Height(32 * (rows + (stack_axes ? 1 : 0)) - 4);
+    const auto place = [&](size_t i, double x, int row) {
+      Canvas::SetLeft(buttons_[i], x);
+      Canvas::SetTop(buttons_[i], row * 32.);
+    };
+    const double first = (total - (rows == 1 ? all : font)) / 2;
+    place(kFamily, first, 0);
+    place(kSize, first + family + 2, 0);
+    place(kPaper, first + family + 66, 0);
+    const double second =
+        rows == 1 ? font + 8
+                  : (total - (rows == 2 ? formatting : emphasis)) / 2;
+    for (size_t i = kBold; i <= kStrike; ++i)
+      place(i, second + (i - kBold) * 32, rows == 1 ? 0 : 1);
+    const double last =
+        rows == 3 ? (total - alignment) / 2 : second + emphasis + 8;
+    for (size_t i = kLeft; i <= kRight; ++i)
+      place(i, last + (i - kLeft) * 32, rows - 1);
+    for (size_t i = kTop; i <= kBottom; ++i)
+      place(i, last + (stack_axes ? 0 : 102) + (i - kTop) * 32,
+            stack_axes ? rows : rows - 1);
   }
 
   void Update(const Json& state,
@@ -306,6 +356,7 @@ class FolioPanelInspector {
     double id = 0;
     Json next{nullptr};
     bool note = false;
+    bool shape_label = false;
     if (is_default && Has(state, L"defaults", Type::Object)) {
       note = active == FolioPlaceNote;
       const auto defaults = state.GetNamedObject(L"defaults");
@@ -319,8 +370,8 @@ class FolioPanelInspector {
                Has(state, L"kind", Type::String)) {
       const auto kind = state.GetNamedString(L"kind");
       note = kind == L"note";
-      if (note || kind == L"text" ||
-          state.GetNamedBoolean(L"editingShape", false)) {
+      shape_label = state.GetNamedBoolean(L"editingShape", false);
+      if (note || kind == L"text" || shape_label) {
         id = state.GetNamedNumber(L"selection");
         next = state.GetNamedObject(L"style");
       }
@@ -330,7 +381,9 @@ class FolioPanelInspector {
         Dismiss();
       return;
     }
-    if (current_ && (id_ != id || target_ != active || note_ != note))
+    const bool vertical = note || shape_label;
+    if (current_ && (id_ != id || target_ != active || note_ != note ||
+                     vertical_ != vertical))
       Dismiss();
     // Inline caret updates frequently carry an unchanged style. Keep the
     // mounted controls and their focus instead of replacing them on each key.
@@ -339,6 +392,7 @@ class FolioPanelInspector {
     current_ = next;
     id_ = id;
     note_ = note;
+    vertical_ = vertical;
     target_ = active;
     papers_ = note && Has(state, L"notePapers", Type::Array)
                   ? state.GetNamedArray(L"notePapers")
@@ -354,8 +408,14 @@ class FolioPanelInspector {
     Disclosure(kSize,
                to_hstring(static_cast<int>(current_.GetNamedNumber(L"size"))) +
                    L" pt");
-    for (size_t i = kBold; i <= kStrike; ++i) {
-      const bool on = current_.GetNamedBoolean(kFields[i].key, false);
+    for (size_t i = kBold; i <= kBottom; ++i) {
+      const auto& field = kFields[i];
+      if (i >= kTop)
+        buttons_[i].Visibility(vertical_ ? Visibility::Visible
+                                         : Visibility::Collapsed);
+      const bool on =
+          field.choice ? current_.GetNamedString(field.key, L"") == field.choice
+                       : current_.GetNamedBoolean(field.key, false);
       buttons_[i].Background(on ? style_.selected() : style_.clear());
       Automation::AutomationProperties::SetItemStatus(buttons_[i],
                                                       on ? L"Selected" : L"");
@@ -380,19 +440,78 @@ class FolioPanelInspector {
 
  private:
   friend struct SidebarSpacesTest;
-  enum Index { kFamily, kSize, kBold, kItalic, kUnderline, kStrike, kPaper };
+  enum Index {
+    kFamily,
+    kSize,
+    kPaper,
+    kBold,
+    kItalic,
+    kUnderline,
+    kStrike,
+    kLeft,
+    kCenter,
+    kRight,
+    kTop,
+    kMiddle,
+    kBottom,
+    kCount
+  };
   struct Field {
     const wchar_t *key, *name, *letter;
     double width;
+    const wchar_t* choice;
   };
-  static constexpr std::array<Field, 7> kFields{
-      {{L"font", L"Font", nullptr, 112},
-       {L"size", L"Font size", nullptr, 62},
-       {L"bold", L"Bold", L"B", 30},
-       {L"italic", L"Italic", L"I", 30},
-       {L"underline", L"Underline", L"U", 30},
-       {L"strikethrough", L"Strikethrough", L"S", 30},
-       {L"fill", L"Note background", nullptr, 40}}};
+  static constexpr std::array<Field, kCount> kFields{
+      {{L"font", L"Font", nullptr, 112, nullptr},
+       {L"size", L"Font size", nullptr, 62, nullptr},
+       {L"fill", L"Note background", nullptr, 40, nullptr},
+       {L"bold", L"Bold", L"B", 30, nullptr},
+       {L"italic", L"Italic", L"I", 30, nullptr},
+       {L"underline", L"Underline", L"U", 30, nullptr},
+       {L"strikethrough", L"Strikethrough", L"S", 30, nullptr},
+       {L"align", L"Align left", nullptr, 30, L"left"},
+       {L"align", L"Align center", nullptr, 30, L"center"},
+       {L"align", L"Align right", nullptr, 30, L"right"},
+       {L"vertical", L"Align top", nullptr, 30, L"top"},
+       {L"vertical", L"Align middle", nullptr, 30, L"middle"},
+       {L"vertical", L"Align bottom", nullptr, 30, L"bottom"}}};
+
+  // Draw the inspector symbols from Aven's Eidos alignment controls.
+  Canvas AlignmentGlyph(size_t i) const {
+    Canvas glyph;
+    glyph.Width(28);
+    glyph.Height(28);
+    const auto line = [&](double x, double y, double end_x, double end_y) {
+      Shapes::Line stroke;
+      stroke.X1(x);
+      stroke.Y1(y);
+      stroke.X2(end_x);
+      stroke.Y2(end_y);
+      stroke.Stroke(style_.primary());
+      stroke.StrokeThickness(1.6);
+      glyph.Children().Append(stroke);
+    };
+    if (i <= kRight) {
+      const double start = i == kLeft ? 6 : i == kRight ? 12 : 9;
+      for (double y : {7., 15.}) {
+        line(6, y, 22, y);
+        line(start, y + 4, start + 10, y + 4);
+      }
+    } else {
+      const double y = i == kTop ? 7 : i == kBottom ? 21 : 14;
+      line(6, y, 22, y);
+      for (double sign : {-1., 1.}) {
+        if ((i == kTop && sign < 0) || (i == kBottom && sign > 0))
+          continue;
+        const double tip = y + sign * 3;
+        line(14, 14 + sign * 8, 14, tip);
+        line(11, tip + sign * 3, 14, tip);
+        line(17, tip + sign * 3, 14, tip);
+      }
+    }
+    return glyph;
+  }
+
   struct Family {
     const wchar_t *key, *name;
   };
@@ -519,7 +638,7 @@ class FolioPanelInspector {
   bool connection_ = false;
   std::shared_ptr<int> life_ = std::make_shared<int>(0);
   uint64_t generation_ = 0;
-  std::array<Button, 7> buttons_;
+  std::array<Button, kCount> buttons_;
   Canvas controls_;
   uint32_t image_id_ = 0;
   StackPanel image_row_;
@@ -535,7 +654,7 @@ class FolioPanelInspector {
   Array papers_{nullptr};
   double id_ = 0;
   FolioEvent target_ = FolioSelect;
-  bool note_ = false;
+  bool note_ = false, vertical_ = false;
 };
 
 }  // namespace aven::winui

@@ -68,6 +68,8 @@ class FolioCanvas {
     std::function<void(uint32_t)> edited;
     std::function<void()> back;
     std::function<void(bool)> tab;
+    std::function<bool(bool)> focus_formatting;
+    std::function<bool()> formatting_focused;
     std::function<bool(WPARAM)> toggle_style;
     std::function<bool(WPARAM)> claims_shortcut;
     std::function<bool(WPARAM, bool)> shortcut;
@@ -1106,6 +1108,10 @@ class FolioCanvas {
           Preedit();
       }
       if (!composing && message == WM_KEYDOWN) {
+        // A shape's formatting controls exist only during inline editing.
+        if (key == VK_TAB && focus_formatting &&
+            focus_formatting(Down(VK_SHIFT)))
+          return 0;
         if (key == VK_TAB || key == VK_ESCAPE ||
             (key == VK_RETURN && Down(VK_CONTROL))) {
           EndText();
@@ -1469,7 +1475,8 @@ class FolioCanvas {
             Cancel();
             // A toolbar click transfers focus to the XAML island before its
             // command runs. Keep the selected span available for formatting.
-            if (from == to || composing) {
+            if (composing ||
+                (from == to && !(formatting_focused && formatting_focused()))) {
               EndText();
               Notify(1);
             } else {
@@ -1525,6 +1532,8 @@ class FolioCanvas {
   ~FolioCanvas() { Detach(); }
 
   std::function<void(bool)> tab;
+  std::function<bool(bool)> focus_formatting;
+  std::function<bool()> formatting_focused;
   std::function<bool(WPARAM)> toggle_style;
   std::function<bool(WPARAM)> claims_shortcut;
   std::function<bool(WPARAM, bool)> shortcut;
@@ -1542,6 +1551,8 @@ class FolioCanvas {
       return false;
     auto next = std::make_shared<Session>(api, pane, std::move(edited),
                                           std::move(back), tab);
+    next->focus_formatting = focus_formatting;
+    next->formatting_focused = formatting_focused;
     next->toggle_style = toggle_style;
     next->claims_shortcut = claims_shortcut;
     next->shortcut = shortcut;
@@ -1576,6 +1587,14 @@ class FolioCanvas {
               std::optional<WorldPoint> at) {
     const auto session = session_;
     return session && session->Insert(image, at);
+  }
+  // XAML focus can move between formatting controls without another
+  // WM_KILLFOCUS in the native editor. Recheck after each transfer settles.
+  void RecheckTextFocus() {
+    if (const auto session = session_;
+        session && session->editor && session->window)
+      PostMessageW(session->window, Session::kFinish,
+                   reinterpret_cast<WPARAM>(session->editor), 0);
   }
   bool composing() const { return session_ && session_->composing; }
   bool manipulating() const {

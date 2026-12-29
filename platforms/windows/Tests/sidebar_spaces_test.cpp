@@ -10955,6 +10955,141 @@ struct SidebarSpacesTest {
       SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, point);
       SendMessageW(canvas, WM_LBUTTONUP, 0, point);
     };
+    auto& inspector = panel.inspector_;
+    const auto selection_style = [&] {
+      return state().GetNamedObject(L"style");
+    };
+    const auto align = [&](size_t index) {
+      auto button = inspector.buttons_[index];
+      PumpUntil(
+          [&] {
+            return button.IsLoaded() &&
+                   button.Visibility() == Visibility::Visible;
+          },
+          "Alignment control unavailable");
+      invoke(button);
+      PumpUntil(
+          [&] {
+            return Automation::AutomationProperties::GetItemStatus(button) ==
+                   L"Selected";
+          },
+          "Alignment did not become selected");
+    };
+    Check(selection_style().GetNamedString(L"vertical") == L"top" &&
+              Automation::AutomationProperties::GetName(
+                  inspector.buttons_[inspector.kRight]) == L"Align right",
+          "New note alignment or accessibility changed");
+    align(inspector.kRight);
+    align(inspector.kBottom);
+    Check(selection_style().GetNamedString(L"align") == L"right" &&
+              selection_style().GetNamedString(L"vertical") == L"bottom" &&
+              GetFocus() == canvas && bold() != original,
+          "Note alignment changed focus or emphasis");
+    Check(panel.canvas_.Invoke(FolioUndo), "Vertical alignment could not undo");
+    click(center);
+    Check(selection_style().GetNamedString(L"vertical") == L"top" &&
+              selection_style().GetNamedString(L"align") == L"right",
+          "Undo did not restore just the last alignment");
+    SendMessageW(canvas, WM_KEYDOWN, VK_RETURN, 0);
+    const auto inline_note = GetFocus();
+    Check(inline_note && IsChild(canvas, inline_note),
+          "Note did not enter inline editing");
+    for (wchar_t ch : std::wstring_view(L"Fieldwork"))
+      SendMessageW(inline_note, WM_CHAR, ch, 0);
+    const auto focus_alignment = [&](size_t index, FocusState mode) {
+      Check(inspector.buttons_[index].Focus(mode), "Could not focus alignment");
+      // Let native focus loss and XAML focus changes run before invoking.
+      const auto queue =
+          Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+      auto done = std::make_shared<bool>(false);
+      Check(queue.TryEnqueue(
+                Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+                [done] { *done = true; }),
+            "Could not queue focus check");
+      PumpUntil([&] { return *done; }, "Inspector focus did not settle");
+    };
+    focus_alignment(inspector.kMiddle, FocusState::Pointer);
+    Check(IsWindow(inline_note) && GetFocus() != inline_note,
+          "Moving to note controls lost the inline editor");
+    align(inspector.kMiddle);
+    SendMessageW(inline_note, EM_SETSEL, 0, 5);
+    SendMessageW(inline_note, WM_KEYDOWN, VK_SHIFT, 0);
+    Check(panel.canvas_.toggle_style('I'), "Could not italicize a word");
+    align(inspector.kCenter);
+    const auto runs = state().GetNamedArray(L"textRuns");
+    Check(runs.Size() == 2 && runs.GetObjectAt(0).GetNamedNumber(L"end") == 5 &&
+              runs.GetObjectAt(0).GetNamedObject(L"style").GetNamedBoolean(
+                  L"italic") &&
+              !runs.GetObjectAt(1).GetNamedObject(L"style").GetNamedBoolean(
+                  L"italic") &&
+              SendMessageW(inline_note, EM_GETSEL, 0, 0) == MAKELONG(0, 5),
+          "Alignment changed mixed emphasis or the selected text");
+    Check(GetFocus() == inline_note &&
+              inspector.current_.GetNamedString(L"vertical") == L"middle" &&
+              selection_style().GetNamedString(L"align") == L"center" &&
+              bold() != original,
+          "Inline alignment lost focus or changed emphasis");
+    Check(panel.canvas_.Escape(), "Could not leave the aligned note");
+    panel.canvas_.Tool(FolioPlaceText);
+    Check(inspector.buttons_[inspector.kTop].Visibility() ==
+              Visibility::Collapsed,
+          "Standalone text offered vertical alignment");
+    align(inspector.kRight);
+    panel.canvas_.Tool(FolioPlaceNote);
+    align(inspector.kBottom);
+    Check(inspector.current_.GetNamedString(L"vertical") == L"bottom",
+          "Sticky note default did not change");
+    panel.canvas_.Tool(FolioSelect);
+    click(center);
+    Check(selection_style().GetNamedString(L"vertical") == L"middle" &&
+              selection_style().GetNamedString(L"align") == L"center" &&
+              Automation::AutomationProperties::GetItemStatus(
+                  inspector.buttons_[inspector.kRight])
+                  .empty(),
+          "Tool defaults modified existing content");
+    panel.canvas_.Tool(FolioRectangle);
+    const auto corner = MAKELPARAM(area.right / 12, area.bottom / 12);
+    const auto opposite = MAKELPARAM(area.right / 3, area.bottom / 4);
+    SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, corner);
+    SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, opposite);
+    SendMessageW(canvas, WM_LBUTTONUP, 0, opposite);
+    Check(!inspector.current_ && state().GetNamedNumber(L"count") == 2,
+          "A selected shape exposed label formatting outside editing");
+    SendMessageW(canvas, WM_KEYDOWN, VK_RETURN, 0);
+    const auto label = GetFocus();
+    Check(label && IsChild(canvas, label) &&
+              state().GetNamedBoolean(L"editingShape", false),
+          "Could not edit the shape label");
+    SendMessageW(label, WM_CHAR, 'X', 0);
+    SendMessageW(label, WM_KEYDOWN, VK_TAB, 0);
+    Check(
+        IsWindow(label) && inspector.buttons_[inspector.kFamily].FocusState() ==
+                               FocusState::Keyboard,
+        "Tab ended shape editing or missed the inspector");
+    focus_alignment(inspector.kBottom, FocusState::Keyboard);
+    Check(IsWindow(label) && state().GetNamedBoolean(L"editingShape", false),
+          "Moving within formatting controls ended shape editing");
+    align(inspector.kBottom);
+    Check(GetFocus() == label &&
+              SendMessageW(label, EM_GETSEL, 0, 0) == MAKELONG(1, 1),
+          "Label alignment lost the inline caret");
+    align(inspector.kLeft);
+    Check(GetFocus() == label &&
+              selection_style().GetNamedString(L"align") == L"left" &&
+              selection_style().GetNamedString(L"vertical") == L"bottom" &&
+              inspector.buttons_[inspector.kPaper].Visibility() ==
+                  Visibility::Collapsed,
+          "Label alignment changed focus or exposed note paper");
+    focus_alignment(inspector.kLeft, FocusState::Keyboard);
+    Check(panel.title_.Focus(FocusState::Keyboard),
+          "Could not leave formatting");
+    PumpUntil([&] { return !IsWindow(label) && !inspector.current_; },
+              "Leaving the inspector kept the label open");
+    panel.canvas_.Focus();
+    Check(panel.canvas_.Invoke(FolioDelete, 1) &&
+              state().GetNamedNumber(L"count") == 1,
+          "Could not leave the aligned shape label and delete the shape");
+    click(center);
     const auto move_note = [&](LPARAM destination) {
       SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, center);
       SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, destination);
