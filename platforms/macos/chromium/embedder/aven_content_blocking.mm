@@ -465,6 +465,10 @@ NSDictionary<NSString*, NSNumber*>* AvenFilterListStatus() {
     @"supportsPacks" : @(aven_adblock_packs_supported()),
     @"germany" : @(aven_adblock_pack_revision(1)),
     @"italy" : @(aven_adblock_pack_revision(8)),
+    @"china" : @(aven_adblock_pack_revision(16)),
+    @"dutch" : @(aven_adblock_pack_revision(32)),
+    @"portuguese" : @(aven_adblock_pack_revision(64)),
+    @"spanish" : @(aven_adblock_pack_revision(128)),
     @"cookie" : @(aven_adblock_pack_revision(2)),
     @"suggested" : @(aven_adblock_suggest_pack(
         NSLocale.preferredLanguages.firstObject.UTF8String)),

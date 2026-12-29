@@ -20,6 +20,16 @@ https://easylist.to/easylistgermany/easylistgermany.txt
 https://github.com/easylist/easylistitaly
 https://creativecommons.org/licenses/by-sa/3.0/
 
+EasyList China by John and Li, EasyList Dutch by Famlam, EasyList Portuguese
+and EasyList Spanish by Felippe Santos. Lorica assembles reviewed sections
+from a single source revision and adds a header and separators.
+https://github.com/easylist/easylistchina
+https://github.com/easylist/easylistdutch
+https://github.com/easylist/easylistportuguese
+https://github.com/easylist/easylistspanish
+https://easylist.to/pages/licence.html
+https://creativecommons.org/licenses/by-sa/3.0/
+
 EasyList Cookie (unchanged) by The EasyList authors and Fanboy.
 https://secure.fanboy.co.nz/fanboy-cookiemonster.txt
 https://creativecommons.org/licenses/by/3.0/
@@ -9512,7 +9522,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 Lorica and additional Rust dependencies (including platform transport and tooling)
-https://github.com/quiddance/lorica/tree/bb10af94fc2bbb673bda7a914fc94691ad39e29f
+https://github.com/quiddance/lorica/tree/25a3e8e5dabe702bc4bbc1fab9bc5ac6e0aa8c86
 Identical license texts below are grouped under the corresponding package names.
 
 

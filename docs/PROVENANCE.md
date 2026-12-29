@@ -2,6 +2,12 @@
 
 Aven's [project policy](../AGENTS.md) governs research, implementation, and publication. The project retains earlier research sources and exposure details in private provenance records. The current UI reference links to Aven source and tests. The [Chromium lock](../platforms/macos/chromium/lock.json) identifies the upstream source used by the embedder and patch.
 
+## Regional filters and cookie scrolling — 29 December 2026
+
+**Behavior.** The maintainer requested more regional options and usable scrolling after hiding a consent notice. [QUI-417](https://linear.app/quiddance/issue/QUI-417), [QUI-419](https://linear.app/quiddance/issue/QUI-419) and [QUI-421](https://linear.app/quiddance/issue/QUI-421) cover the list choices, independent banner setting and scoped repair. Aven at `0bc887a6` offered Germany and Italy and left page scroll locks intact.
+
+**Implementation.** The [EasyList catalog](https://easylist.to/pages/other-supplementary-filter-lists-and-easylist-variants.html) and [terms](https://easylist.to/pages/licence.html) informed source selection. [Lorica `25a3e8e5`](https://github.com/quiddance/lorica/blob/25a3e8e5dabe702bc4bbc1fab9bc5ac6e0aa8c86/LISTS.md) records source repositories, assembly, attribution, costs and the first-party style repair. See [notices](../chromium/adblock/THIRD_PARTY_NOTICES.txt), [shared selection](../chromium/adblock/src/packs.rs), [Eidos adapter](../platforms/macos/Sources/AvenUI/LoricaControls.swift) and [synthetic fixture](../tools/fixtures/optional-lists.html). The fixture uses Aven’s local canvas playback pattern. No external page assets or downloaded repair code.
+
 ## Windows site editor — 28 December 2026
 
 **Behavior.** [QUI-304](https://linear.app/quiddance/issue/QUI-304) specifies the editor, site palette and separate, local approval for an exact script, profile and HTTPS origin. The design references on that issue are Aven examples. The Windows work uses the written requirements and Aven controls. No third-party application internals, artwork or measurements were used.

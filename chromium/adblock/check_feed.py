@@ -9,6 +9,17 @@ import tempfile
 import time
 from pathlib import Path
 
+PACKS = [
+    (1, "germany", b"adnx.de"),
+    (8, "italy", b"ad-hub.it"),
+    (2, "cookie", b"acconsento.click"),
+    (16, "china", b"l83ag8vxw.com"),
+    (32, "dutch", b"crnsgngrpj.nl"),
+    (64, "portuguese", b"adsmaster.dev"),
+    (128, "spanish", b"adzonestatic.com"),
+]
+ALL_PACKS = sum(bit for bit, _, _ in PACKS)
+
 
 def check(library, enabled, expected, packs):
     engine = ctypes.CDLL(str(library))
@@ -25,7 +36,7 @@ def check(library, enabled, expected, packs):
     engine.aven_adblock_pack_revision.restype = ctypes.c_uint64
     engine.aven_adblock_initialize()
     if packs:
-        engine.aven_adblock_select_packs(11, True, None)
+        engine.aven_adblock_select_packs(ALL_PACKS, True, None)
     engine.aven_adblock_automatic_updates(enabled)
     deadline = time.monotonic() + (300 if enabled else 15)
     while not (revision := engine.aven_adblock_revision()):
@@ -34,15 +45,17 @@ def check(library, enabled, expected, packs):
         time.sleep(0.1)
     versions = {"base": revision}
     if packs:
-        for bit, channel in [(1, "germany"), (8, "italy"), (2, "cookie")]:
+        for bit, channel, _ in PACKS:
             while not (active := engine.aven_adblock_pack_revision(bit)):
                 if time.monotonic() >= deadline:
                     raise RuntimeError(f"missing signed {channel} pack")
                 time.sleep(0.1)
             versions[channel] = active
-        for selection, base_ads, blocked in [(11, True, 11), (2, False, 2), (1, True, 1), (8, True, 8), (0, True, 0)]:
+        cases = [(ALL_PACKS, True, ALL_PACKS), (ALL_PACKS, False, 2), (0, True, 0)]
+        cases.extend((bit, True, bit) for bit, _, _ in PACKS)
+        for selection, base_ads, blocked in cases:
             engine.aven_adblock_select_packs(selection, base_ads, None)
-            for bit, host in [(1, b"adnx.de"), (8, b"ad-hub.it"), (2, b"acconsento.click")]:
+            for bit, _, host in PACKS:
 
                 def match(eligible, host=host):
                     return engine.aven_adblock_matches(

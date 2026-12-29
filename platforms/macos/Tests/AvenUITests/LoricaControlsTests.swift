@@ -47,6 +47,24 @@
             XCTAssertTrue(lists.details.contains("Germany · Revision 24"))
         }
 
+        func testExpandedCatalogRequiresEngineSupport() throws {
+            var prefs = ContentBlockingPreferences()
+            prefs.spanish = true
+            var data: [String: NSNumber] = ["supportsPacks": 1, "suggested": 128]
+            let legacy = try XCTUnwrap(ProtectionSnapshot.Packs(data, prefs: prefs))
+            XCTAssertNil(legacy.spanish)
+            XCTAssertNil(legacy.suggested)
+            data["spanish"] = 42
+            data["china"] = 0
+            let packs = try XCTUnwrap(ProtectionSnapshot.Packs(data, prefs: prefs))
+            XCTAssertEqual(packs.suggested, "spanish")
+            XCTAssertEqual(packs.china, false)
+            XCTAssertEqual(packs.spanish, true)
+            let lists = ProtectionSnapshot.Lists(data, packs: packs)
+            XCTAssertTrue(lists.details.contains("EasyList Spanish · Revision 42"))
+            XCTAssertFalse(lists.details.contains("EasyList China"))
+        }
+
         func testListHealthKeepsFallbackExplicit() {
             var state: [String: NSNumber] = ["ready": 1, "failed": 1, "revision": 0]
             state["extraLists"] = 5

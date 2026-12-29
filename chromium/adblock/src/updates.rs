@@ -366,7 +366,8 @@ pub(super) fn start(filter: &'static Filter) {
                 // Each channel owns a separate updater, revision and writer lease.
                 // Load an opted-in cache even when automatic downloads are off.
                 let catalog = packs::CHANNELS.map(|(pack, _)| [pack.source()]);
-                let mut optional: [Option<Updater<'_>>; 3] = [None, None, None];
+                let mut optional: [Option<Updater<'_>>; packs::CHANNELS.len()] =
+                    std::array::from_fn(|_| None);
                 let mut delay = remaining(&cache, filter.current().revision() != 0);
                 let last_success = cache
                     .join("success")
@@ -521,7 +522,7 @@ mod tests {
     fn restored_missing_pack_respects_retry_without_delaying_new_sources() {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path();
-        let [(old, _), (new, _), _] = packs::CHANNELS;
+        let [(old, _), (new, _), ..] = packs::CHANNELS;
         mark(cache, old.source().id);
         mark(cache, "attempt");
         let now = SystemTime::now();
