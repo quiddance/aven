@@ -46,6 +46,8 @@ def downloads(assets, version, tag):
         label = f"{platform} {arch}"
         if unsigned or extension != "dmg":
             kind = extension if extension == "AppImage" else extension.upper()
+            if system == "windows" and extension == "exe":
+                kind = "EXE installer"
             label += f" ({'unsigned ' if unsigned else ''}{kind})"
         # Use the trusted repository and validated filename, never free-form URLs or labels.
         yield f"[Download for {label}]({URL}/releases/download/{tag}/{name})"

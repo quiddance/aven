@@ -78,6 +78,17 @@ class ReleaseDiscordTests(unittest.TestCase):
                 mac["state"] = "started"
                 self.assertEqual(discord.announcement(event)["embeds"][0]["description"], win_link + "\n" + notes)
 
+    def test_windows_installer_and_sources(self):
+        assets = [
+            dict(name="Aven-2026.12.30-windows-x64-" + name, state="uploaded")
+            for name in ("unsigned.exe", "sources.zip")
+        ]
+        event = published(tag_name="nightly/v2026.12.30", prerelease=True, assets=assets)
+        embed = discord.announcement(event)["embeds"][0]
+        self.assertIn("Windows x64 (unsigned EXE installer)", embed["description"])
+        self.assertIn("/nightly/v2026.12.30/Aven-2026.12.30-windows-x64-unsigned.exe", embed["description"])
+        self.assertNotIn(".zip", embed["description"])
+
     def test_new_architectures_and_formats_come_from_assets(self):
         assets = [
             dict(name="Aven-1.2.3-" + suffix, state="uploaded")
