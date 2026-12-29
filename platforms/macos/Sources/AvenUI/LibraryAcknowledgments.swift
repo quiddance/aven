@@ -10,7 +10,7 @@ enum LibraryAcknowledgments {
             let version = try? String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .newlines),
             version.range(of: #"\A[0-9]+\.[0-9]+\.[0-9]+\z"#, options: .regularExpression) != nil
         else { return nil }
-        let target = nightly ? "macos-nightly" : "macos"
+        let target = nightly ? "nightly" : "stable"
         return URL(string: "https://github.com/quiddance/aven/releases/tag/\(target)/v\(version)")
     }
 }

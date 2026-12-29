@@ -32,6 +32,11 @@ class ReleaseInputs(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rp.numeric(bad)
 
+        entries.extend(
+            dict(tag_name=t, draft=False, prerelease=False) for t in ("stable/v1.11.0", "nightly/v2026.12.30")
+        )
+        self.assertEqual(rp.previous_tag(entries), "stable/v1.11.0")
+
     def test_notes(self):
         text = "# Aven\n\nHello.\n\n## Fixes\n- [More](https://aven.space)\n"
         rp.validate_notes(text)
@@ -130,9 +135,19 @@ class ReleaseHistory(unittest.TestCase):
 
     def test_first_launch(self):
         plan, notes = rp.release_plan(self.initial, None)
-        self.assertEqual(plan["tag"], "macos/v1.0.0")
+        self.assertEqual(plan["tag"], "stable/v1.0.0")
         self.assertTrue(plan["native_changed"])
         self.assertIn("Welcome to Aven", notes)
+
+    def test_channel_predecessor(self):
+        rp.git("tag", "stable/v1.0.1")
+        self.put("changes/search.md", "all fix\nSearch your tabs.")
+        base = self.commit()
+        plan, _ = rp.release_plan(base, "stable/v1.0.1")
+        self.assertEqual(plan["tag"], "stable/v1.0.2")
+        for tag in ("nightly/v2026.12.30", "stable/v1.0.1/v2.0.0"):
+            with self.assertRaises(ValueError):
+                rp.release_plan(base, tag)
 
     def test_publish_only_target_fragments(self):
         self.put("changes/windows.md", "windows feature\nWindows only.")
@@ -153,7 +168,7 @@ class ReleaseHistory(unittest.TestCase):
         self.assertIn("open tabs", artifact["changelog.md"])
         self.assertEqual(json.loads(artifact["website.json"])["notes"], artifact["notes.md"])
         self.assertEqual(json.loads(artifact["candidate.json"])["commit"], head)
-        self.assertIn("macos/v1.0.0...macos/v1.1.0", artifact["changelog.md"])
+        self.assertIn("macos/v1.0.0...stable/v1.1.0", artifact["changelog.md"])
         with self.assertRaises(ValueError):
             rp.freeze(self.initial, head, "macos/v1.0.0")
 

@@ -7,7 +7,7 @@ from datetime import date
 from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 
-from release_plan import MAC, REPO, URL, numeric
+from release_plan import NIGHTLY_TAGS, REPO, STABLE_TAGS, URL, numeric
 
 # Only presentation and packaging conventions live here. Availability comes
 # from the published release, including for channels with just one installer.
@@ -58,10 +58,9 @@ def announcement(event):
         return None
     tag = release["tag_name"]
     nightly = release["prerelease"]
-    prefix = "macos-nightly/v" if nightly else MAC.tag("")
-    if not tag.startswith(prefix):
+    if not tag.startswith(NIGHTLY_TAGS if nightly else STABLE_TAGS):
         return None
-    version = tag.removeprefix(prefix)
+    version = tag.partition("/v")[2]
     try:
         parts = numeric(version)
         if nightly:

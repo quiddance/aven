@@ -4,7 +4,7 @@ Aven’s Chromium framework includes FFmpeg, libusbx, WebKit-derived Blink code,
 
 ## Get the matching materials
 
-1. Open **Aven → About Aven → Open Source Acknowledgments** and follow the release link. Alternatively open [Aven releases](https://github.com/quiddance/aven/releases) and select the tag `macos/vX.Y.Z` matching the installed version.
+1. Open **Aven → About Aven → Open Source Acknowledgments** and follow the release link. Alternatively open [Aven releases](https://github.com/quiddance/aven/releases) and select `stable/vX.Y.Z` or `nightly/vX.Y.Z` matching the installed version. Earlier releases keep their `macos/v` or `macos-nightly/v` tags.
 2. Download the matching DMG, `Aven-X.Y.Z-macos-arm64-sources.zip` and `SHA256SUMS` from that same release. Verify the two downloaded files against their SHA-256 entries. Use a **new, empty directory** for each source kit. Run the following commands from the unzipped directory containing `sources.json`. Use macOS on Apple silicon, Python 3.12 or later, Xcode with command line tools, Git and a working shell.
 3. Mount the verified DMG. Use its read-only Aven.app as the input. Substitute the real mount path in the examples. Work from a separate test account. Local builds may share user data locations with other versions of Aven.
 
