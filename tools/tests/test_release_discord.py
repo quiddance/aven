@@ -18,6 +18,17 @@ def published(**changes):
 
 
 class ReleaseDiscordTests(unittest.TestCase):
+    def test_channel_tags(self):
+        for channel, version in (("stable", "1.2.3"), ("nightly", "2026.12.30")):
+            tag = f"{channel}/v{version}"
+            asset = {"name": f"Aven-{version}-macos-arm64.dmg", "state": "uploaded"}
+            event = published(tag_name=tag, prerelease=channel == "nightly", assets=[asset])
+            embed = discord.announcement(event)["embeds"][0]
+            self.assertTrue(embed["url"].endswith("/tag/" + tag))
+            self.assertIn(f"/download/{tag}/", embed["description"])
+            event["release"]["prerelease"] = channel != "nightly"
+            self.assertIsNone(discord.announcement(event))
+
     def test_public_links_only(self):
         installer = {"name": "Aven-1.2.3-macos-arm64.dmg", "state": "uploaded"}
         event = published(name="@everyone", body="@here", html_url="https://example.org", assets=[installer])

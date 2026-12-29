@@ -12,6 +12,8 @@ URL = f"https://github.com/{REPO}"
 KINDS = {"feature": "New features", "fix": "Fixes", "security": "Security", "chromium": "Browser engine"}
 SCOPES = {"all", "macos", "windows", "linux", "ios", "android"}
 MAX_NOTES = 16 * 1024
+STABLE_TAGS = ("stable/v", "macos/v")
+NIGHTLY_TAGS = ("nightly/v", "macos-nightly/v")
 
 
 @dataclass(frozen=True)
@@ -26,8 +28,12 @@ class Target:
     def folder(self):
         return f"releases/{self.name}"
 
+    @property
+    def stable_prefixes(self):
+        return STABLE_TAGS if self.name == "macos" else (f"{self.name}/v",)
+
     def tag(self, version):
-        return f"{self.name}/v{version}"
+        return self.stable_prefixes[0] + version
 
 
 MAC = Target(
@@ -91,9 +97,8 @@ def previous_tag(releases, target=MAC):
     versions = {}
     for release in releases:
         tag = release["tag_name"]
-        prefix = target.name + "/v"
-        if not release["draft"] and not release["prerelease"] and tag.startswith(prefix):
-            versions[numeric(tag[len(prefix) :])] = tag
+        if not release["draft"] and not release["prerelease"] and tag.startswith(target.stable_prefixes):
+            versions[numeric(tag.partition("/v")[2])] = tag
     return versions[max(versions)] if versions else None
 
 
@@ -200,9 +205,9 @@ def release_plan(base, previous, bump="auto", urgency="auto", target=MAC):
         raise ValueError("Plan requires an exact commit")
     last = None
     if previous:
-        if not re.fullmatch(re.escape(target.name) + r"/v[0-9]+\.[0-9]+\.[0-9]+", previous):
+        if not previous.startswith(target.stable_prefixes):
             raise ValueError("Incorrect target tag")
-        numeric(previous.split("/v")[1])
+        numeric(previous.partition("/v")[2])
         last = git("rev-parse", "--verify", f"refs/tags/{previous}^{{commit}}")
         if git("merge-base", last, base) != last:
             raise ValueError("Previous release is outside main history")
