@@ -6,6 +6,7 @@
 class GURL;
 
 namespace content {
+class NavigationHandle;
 class RenderFrameHost;
 class WebContents;
 }  // namespace content
@@ -19,7 +20,7 @@ struct AvenBlockedCounts {
 };
 
 AvenBlockedCounts AvenGetBlockedCounts(content::WebContents* contents);
-bool AvenShouldFilterYouTubePlayerAds(const GURL& url);
+bool AvenShouldFilterYouTubePlayerAds(content::NavigationHandle* handle);
 namespace network {
 class URLLoaderFactoryBuilder;
 }
@@ -31,6 +32,13 @@ void AvenProxyContentBlockingFactory(content::RenderFrameHost* frame,
 #import <Foundation/Foundation.h>
 NSDictionary<NSString*, NSNumber*>* AvenFilterListStatus();
 bool AvenCheckFilterLists();
+NSDictionary<NSString*, NSArray<NSNumber*>*>* AvenBlockedDestinations(
+    content::WebContents* contents);
+NSDictionary<NSString*, NSNumber*>* AvenSiteRepairState(
+    content::WebContents* contents);
+bool AvenReveal(content::WebContents* contents, bool show);
+bool AvenReloadOnce(content::WebContents* contents);
+void AvenCountHidden(content::WebContents* contents, void (^reply)(NSInteger));
 void AvenSetAutomaticHiding(bool enabled);
 void AvenSetContentBlocking(BOOL ads,
                             BOOL trackers,

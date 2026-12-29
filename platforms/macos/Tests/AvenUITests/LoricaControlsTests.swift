@@ -110,7 +110,7 @@
                     XCTAssertGreaterThan(view.frame.height, initial)
                     try button(view, "Privacy settings").performClick(nil)
                     settle(view)
-                    XCTAssertEqual(actions, ["privacy"])
+                    XCTAssertEqual(actions, ["inspect", "inspect", "privacy"])
                 } else {
                     try button(view, "Filter lists").performClick(nil)
                     fit()

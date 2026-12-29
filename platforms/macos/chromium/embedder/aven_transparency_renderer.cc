@@ -67,6 +67,12 @@ class TransparencyObserver
                   css);
   }
 
+  void CountCosmeticMatches(const std::string& token,
+                            CountCosmeticMatchesCallback reply) override {
+    std::move(reply).Run(
+        cosmetic_.Count(render_frame()->GetWebFrame()->GetDocument(), token));
+  }
+
   void SetStyle(const std::string& css, bool for_next_document) override {
     if (for_next_document) {
       next_css_ = css;

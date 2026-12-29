@@ -10,6 +10,7 @@
 #include "base/no_destructor.h"
 #include "base/strings/sys_string_conversions.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/page.h"
@@ -58,7 +59,25 @@ class BlockingCounts : public content::PageUserData<BlockingCounts> {
  public:
   AvenBlockedCounts counts;
 
-  void Add(uint8_t categories) {
+  std::map<std::string, AvenBlockedCounts> destinations;
+
+  void Add(uint8_t categories, const GURL& url) {
+    const auto host = url.host();
+    if (page().IsPrimary() &&
+        !page().GetMainDocument().GetBrowserContext()->IsOffTheRecord() &&
+        !host.empty() && host.size() <= 255 &&
+        host.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu"
+                               "vwxyz0123456789.-_[]:") ==
+            std::string_view::npos &&
+        (destinations.size() < 12 ||
+         destinations.contains(std::string(host)))) {
+      auto& row = destinations[std::string(host)];
+      ++row.requests;
+      if (categories & 1)
+        ++row.ads;
+      if (categories & 2)
+        ++row.trackers;
+    }
     if (counts.requests < std::numeric_limits<uint64_t>::max())
       ++counts.requests;
     if ((categories & 1) && counts.ads < std::numeric_limits<uint64_t>::max())
@@ -168,7 +187,10 @@ struct RequestPolicy {
       return;
     const auto& settings = Settings();
     const int allowed = AllowedCategories(top);
-    ads = settings.ads && !(allowed & 1);
+    auto* state = CosmeticPage::FromWebContents(contents);
+    const bool paused =
+        state && state->ads_paused() && source_page && source_page->IsPrimary();
+    ads = settings.ads && !(allowed & 1) && !paused;
     trackers = settings.trackers && !(allowed & 2);
     source = request.request_initiator && !request.request_initiator->opaque()
                  ? request.request_initiator->GetURL().spec()
@@ -192,7 +214,7 @@ struct RequestPolicy {
     // Keep late redirects attached to their original document, not a new page.
     if (page) {
       if (auto* data = BlockingCounts::GetOrCreateForPage(*page))
-        data->Add(categories);
+        data->Add(categories, url);
     }
     return true;
   }
@@ -354,7 +376,11 @@ void AvenObserveCosmeticFiltering(content::WebContents* contents) {
   CosmeticPage::CreateForWebContents(contents, &CosmeticPolicy);
 }
 
-bool AvenShouldFilterYouTubePlayerAds(const GURL& url) {
+bool AvenShouldFilterYouTubePlayerAds(content::NavigationHandle* handle) {
+  const auto& url = handle->GetURL();
+  auto* state = CosmeticPage::FromWebContents(handle->GetWebContents());
+  if (state && state->AppliesTo(handle))
+    return false;
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   return AvenIsYouTubePlayerPage(url) && Settings().ads &&
          !(AllowedCategories(url) & 1);
@@ -365,6 +391,53 @@ AvenBlockedCounts AvenGetBlockedCounts(content::WebContents* contents) {
   auto* data = contents ? BlockingCounts::GetForPage(contents->GetPrimaryPage())
                         : nullptr;
   return data ? data->counts : AvenBlockedCounts();
+}
+
+NSDictionary<NSString*, NSArray<NSNumber*>*>* AvenBlockedDestinations(
+    content::WebContents* contents) {
+  auto* data = BlockingCounts::GetForPage(contents->GetPrimaryPage());
+  NSMutableDictionary* rows = [NSMutableDictionary dictionary];
+  if (data) {
+    for (const auto& [host, counts] : data->destinations) {
+      rows[base::SysUTF8ToNSString(host)] =
+          @[ @(counts.ads), @(counts.trackers), @(counts.requests) ];
+    }
+  }
+  return rows;
+}
+
+NSDictionary<NSString*, NSNumber*>* AvenSiteRepairState(
+    content::WebContents* contents) {
+  auto* state = CosmeticPage::FromWebContents(contents);
+  if (!state)
+    return @{};
+  return @{
+    @"canReveal" : @(state->CanReveal()),
+    @"canReload" : @(state->CanReloadOnce()),
+    @"revealed" : @(state->revealed()),
+    @"adsPaused" : @(state->ads_paused())
+  };
+}
+
+bool AvenReveal(content::WebContents* contents, bool show) {
+  auto* state = CosmeticPage::FromWebContents(contents);
+  return state && state->Reveal(show);
+}
+
+bool AvenReloadOnce(content::WebContents* contents) {
+  auto* state = CosmeticPage::FromWebContents(contents);
+  return state && state->ReloadOnce();
+}
+
+void AvenCountHidden(content::WebContents* contents, void (^reply)(NSInteger)) {
+  auto* state = CosmeticPage::FromWebContents(contents);
+  if (!state) {
+    reply(-1);
+    return;
+  }
+  state->Count(base::BindOnce(^(int result) {
+    reply(result);
+  }));
 }
 
 void AvenProxyContentBlockingFactory(

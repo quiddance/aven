@@ -85,7 +85,34 @@ class Fixture(BaseHTTPRequestHandler):
         "/cosmetic-control": "cosmetic.html",
     }
 
+    def repair_page(self, body):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path == "/cosmetic-post":
+            return self.repair_page(b"<title>posted</title>")
+        self.send_error(404)
+
     def do_GET(self):
+        if self.path == "/cosmetic-form":
+            return self.repair_page(
+                b'<form method="post" action="/cosmetic-post"></form><script>document.forms[0].submit()</script>'
+            )
+        if self.path == "/cosmetic-reload":
+            if not getattr(self.server, "repair_armed", False):
+                self.server.repair_armed = True
+                return self.repair_page(b"<title>repair-ready</title>")
+            self.send_response(302)
+            self.send_header("Location", f"http://tracker.aven.test:{self.server.server_port}/cosmetic-target")
+            self.end_headers()
+            return
+        if self.path == "/cosmetic-target":
+            return self.repair_page(b'<title>redirected</title><script src="/banner-ads-rotator/fixture.js"></script>')
         if self.path in {"/inline-document", "/binary.PDF", "/attachment"}:
             body = pdf_fixture()
             self.send_response(200)
@@ -307,7 +334,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header("Location", f"http://tracker.aven.test:{self.server.server_port}/a8c-analytics.js")
             self.end_headers()
             return
-        if self.path.startswith(("/pagead/js/adsbygoogle.js", "/a8c-analytics.js")):
+        if self.path.startswith(("/pagead/js/adsbygoogle.js", "/a8c-analytics.js", "/banner-ads-rotator/")):
             body = b"/* harmless local blocker fixture */"
             self.send_response(200)
             self.send_header("Content-Type", "text/javascript")
@@ -841,7 +868,10 @@ def main(
                 args.append("--aven-smoke-pdf-only")
             if cosmetic_only:
                 env.update(HOME=str(temporary), CFFIXED_USER_HOME=str(temporary))
-                args.extend(["--aven-smoke-cosmetic-only", "-AvenAutomaticallyUpdates", "NO"])
+                # NSArgumentDomain parses plain NO as a string. Pass a typed Boolean
+                # so the list service uses the packaged lists without downloads.
+                disabled = '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><false/></plist>'
+                args.extend(["--aven-smoke-cosmetic-only", "-AvenAutomaticallyUpdates", disabled])
                 args.append("--no-proxy-server")
                 resolver = next(i for i, arg in enumerate(args) if arg.startswith("--host-resolver-rules="))
                 args[resolver] += ", MAP cosmetic.aven.test 127.0.0.1"
@@ -1106,7 +1136,12 @@ def main(
                         "aven-local-headless-cosmetic-v1",
                         "cosmetic-policy",
                         "cosmetic-navigation",
+                        "cosmetic-counts",
+                        "cosmetic-repairs",
+                        "cosmetic-repair-boundaries",
                     }
+                    if b"aven-lorica-controls-v1" in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
+                        expected.add("aven-lorica-controls-v1")
                 if full_page_only:
                     expected = {
                         "bridge-version",

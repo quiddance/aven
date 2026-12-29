@@ -5,6 +5,14 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
+#include <optional>
+#include <utility>
+#include "base/timer/timer.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/reload_type.h"
+#include "content/public/browser/page.h"
 
 #include "base/callback_list.h"
 #include "base/functional/bind.h"
@@ -55,7 +63,121 @@ class Page final : public content::WebContentsObserver,
 
   static void PolicyChanged() { Changes().Notify(); }
 
+  bool revealed() const { return revealed_; }
+  bool ads_paused() const { return ads_paused_; }
+
+  bool CanReveal() const {
+    const auto policy = resolve_(web_contents()->GetLastCommittedURL());
+    return policy.stylesheet &&
+           ((policy.ads && !ads_paused_) || policy.trackers);
+  }
+
+  bool Reveal(bool show) {
+    if (show && !CanReveal())
+      return false;
+    revealed_ = show;
+    Refresh();
+    return true;
+  }
+
+  bool CanReloadOnce() const {
+    auto* contents = web_contents();
+    const auto& url = contents->GetLastCommittedURL();
+    auto& controller = contents->GetController();
+    auto* entry = controller.GetLastCommittedEntry();
+    const auto policy = resolve_(url);
+    return safe_get_ && !ads_paused_ && !contents->IsLoading() &&
+           !controller.GetPendingEntry() && entry && !entry->GetHasPostData() &&
+           entry->GetURL() == url && url.SchemeIsHTTPOrHTTPS() &&
+           !url.has_username() && !url.has_password() && policy.ads &&
+           policy.trackers;
+  }
+
+  bool ReloadOnce() {
+    if (!CanReloadOnce())
+      return false;
+    // Arm only the synchronous start of this exact browser reload. Never
+    // carry an exception over to an unrelated navigation after cancellation.
+    auto alive = weak_.GetWeakPtr();
+    arming_ = true;
+    web_contents()->GetController().Reload(content::ReloadType::NORMAL, true);
+    if (!alive)
+      return false;
+    arming_ = false;
+    return reload_id_.has_value();
+  }
+
+  bool AppliesTo(content::NavigationHandle* handle) const {
+    if (!reload_id_ || *reload_id_ != handle->GetNavigationId() ||
+        handle->GetRedirectChain().size() != 1 || handle->IsPost() ||
+        handle->IsErrorPage())
+      return false;
+    const auto policy = resolve_(handle->GetURL());
+    return policy.ads && policy.trackers;
+  }
+
+  // Sample only on an explicit detail request. Keep the receivers here so
+  // navigation, style changes and timeouts invalidate every outstanding reply.
+  void Count(base::OnceCallback<void(int)> reply) {
+    if (reply_) {
+      std::move(reply).Run(-1);
+      return;
+    }
+    reply_ = std::move(reply);
+    total_ = 0;
+    auto* main = web_contents()->GetPrimaryMainFrame();
+    main->ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
+      if (remotes_.size() > 16 || !frame->IsRenderFrameLive() ||
+          !frame->IsActive() || frame->GetMainFrame() != main ||
+          frame->IsErrorDocument() ||
+          !frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
+          !frame->GetLastCommittedOrigin().IsSameOriginWith(
+              main->GetLastCommittedOrigin()))
+        return;
+      auto& remote = remotes_.emplace_back();
+      frame->GetRemoteAssociatedInterfaces()->GetInterface(&remote);
+      remote->CountCosmeticMatches(
+          frame->GetDocumentToken().ToString(),
+          base::BindOnce(&Page::Counted, weak_.GetWeakPtr()));
+    });
+    pending_ = remotes_.size();
+    if (pending_ == 0 || pending_ > 16) {
+      FinishCount(-1);
+      return;
+    }
+    timeout_.Start(FROM_HERE, base::Seconds(1),
+                   base::BindOnce(&Page::FinishCount, weak_.GetWeakPtr(), -1));
+  }
+
  private:
+  void Counted(int count) {
+    if (count < 0 || count > 50000) {
+      FinishCount(-1);
+      return;
+    }
+    total_ += count;
+    if (--pending_ == 0)
+      FinishCount(total_);
+  }
+
+  void FinishCount(int result) {
+    timeout_.Stop();
+    remotes_.clear();
+    if (reply_)
+      std::move(reply_).Run(result);
+  }
+
+  void DidStartNavigation(content::NavigationHandle* handle) override {
+    if (!handle->IsInPrimaryMainFrame() || handle->IsSameDocument())
+      return;
+    reload_id_.reset();
+    if (std::exchange(arming_, false) && !handle->IsRendererInitiated() &&
+        handle->GetReloadType() == content::ReloadType::NORMAL &&
+        handle->GetRequestMethod() == "GET" && !handle->IsFormSubmission() &&
+        handle->GetURL() == web_contents()->GetLastCommittedURL())
+      reload_id_ = handle->GetNavigationId();
+  }
+
   static base::RepeatingClosureList& Changes() {
     static base::NoDestructor<base::RepeatingClosureList> changes;
     return *changes;
@@ -65,12 +187,16 @@ class Page final : public content::WebContentsObserver,
             const GURL& url,
             const GURL& top,
             bool eligible,
-            bool next) {
+            bool next,
+            bool paused,
+            bool reveal) {
     if (!frame->IsRenderFrameLive())
       return;
     std::string css;
-    if (eligible && url.SchemeIsHTTPOrHTTPS() && top.SchemeIsHTTPOrHTTPS()) {
-      const Policy policy = resolve_(top);
+    if (eligible && !reveal && url.SchemeIsHTTPOrHTTPS() &&
+        top.SchemeIsHTTPOrHTTPS()) {
+      Policy policy = resolve_(top);
+      policy.ads &= !paused;
       if (policy.stylesheet && (policy.ads || policy.trackers)) {
         policy.stylesheet(
             url.spec().c_str(), top.spec().c_str(),
@@ -105,7 +231,8 @@ class Page final : public content::WebContentsObserver,
     // An associated message precedes commit on this frame. Never ask a
     // speculative RenderFrameHost for the previous document's token.
     Send(handle->GetRenderFrameHost(), url,
-         parent ? main->GetLastCommittedURL() : url, eligible, true);
+         parent ? main->GetLastCommittedURL() : url, eligible, true,
+         parent ? ads_paused_ : AppliesTo(handle), parent && revealed_);
     handle->SetUserData(&kUserDataKey, std::make_unique<Staged>(generation_));
   }
 
@@ -115,8 +242,20 @@ class Page final : public content::WebContentsObserver,
   };
 
   void DidFinishNavigation(content::NavigationHandle* handle) override {
+    if (handle->IsInPrimaryMainFrame() && !handle->IsSameDocument()) {
+      if (handle->HasCommitted()) {
+        revealed_ = false;
+        ads_paused_ = AppliesTo(handle);
+        safe_get_ = !handle->IsErrorPage() && !handle->IsFormSubmission() &&
+                    !handle->IsPageActivation() &&
+                    handle->GetRequestMethod() == "GET";
+      }
+      if (reload_id_ == handle->GetNavigationId())
+        reload_id_.reset();
+    }
     if (!handle->HasCommitted())
       return;
+    FinishCount(-1);
     if (handle->IsPageActivation()) {
       Refresh();
       return;
@@ -135,10 +274,11 @@ class Page final : public content::WebContentsObserver,
     Send(frame, frame->GetLastCommittedURL(), main->GetLastCommittedURL(),
          !frame->IsErrorDocument() && !origin.opaque() &&
              origin.IsSameOriginWith(main->GetLastCommittedOrigin()),
-         false);
+         false, ads_paused_, revealed_);
   }
 
   void Refresh() {
+    FinishCount(-1);
     ++generation_;
     if (web_contents()) {
       web_contents()->GetPrimaryMainFrame()->ForEachRenderFrameHost(
@@ -149,6 +289,17 @@ class Page final : public content::WebContentsObserver,
   const Resolve resolve_;
   uint64_t generation_ = 0;
   base::CallbackListSubscription subscription_;
+  bool revealed_ = false;
+  bool ads_paused_ = false;
+  bool safe_get_ = false;
+  bool arming_ = false;
+  std::optional<int64_t> reload_id_;
+  std::vector<mojo::AssociatedRemote<Interface>> remotes_;
+  base::OnceCallback<void(int)> reply_;
+  base::OneShotTimer timeout_;
+  int total_ = 0;
+  size_t pending_ = 0;
+  base::WeakPtrFactory<Page> weak_{this};
 };
 
 }  // namespace aven::cosmetic

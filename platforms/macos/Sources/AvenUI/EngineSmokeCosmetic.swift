@@ -31,6 +31,11 @@ extension EngineSmoke {
         engine.setContentBlockingAds(true, trackers: true, exceptions: [:])
         guard await ready("hidden") else { return finish(error: "Exception removal: \(page.title)") }
         checks.append("cosmetic-policy")
+        do {
+            try await checkSiteProtection(page)
+        } catch {
+            return finish(error: "Site protection: \(error)")
+        }
         parts?.fragment = "same"
         guard let same = parts?.url else { return finish(error: "Invalid fragment") }
         page.load(same)
@@ -43,6 +48,17 @@ extension EngineSmoke {
         engine.setContentBlockingAds(true, trackers: true, exceptions: [:])
         guard await ready("hidden-same") else { return finish(error: "Restored policy: \(page.title)") }
         checks.append("cosmetic-navigation")
+        let base = address.deletingLastPathComponent()
+        page.load(base.appendingPathComponent("cosmetic-reload"))
+        guard await ready("repair-ready"), let token = page.profileDocument,
+            page.reloadAllowingAdsOnce?(document: token) == true, await ready("redirected"),
+            page.siteRepairState?["adsPaused"] == 0, page.blockedAds == 1
+        else { return finish(error: "Repair redirect: \(page.title)") }
+        page.load(base.appendingPathComponent("cosmetic-form"))
+        guard await ready("posted"), let form = page.profileDocument, page.siteRepairState?["canReload"] == 0,
+            page.reloadAllowingAdsOnce?(document: form) == false
+        else { return finish(error: "Repair form submission: \(page.title)") }
+        checks.append("cosmetic-repair-boundaries")
         finish(error: nil)
     }
 }
