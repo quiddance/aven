@@ -83,6 +83,7 @@ class FolioCanvas {
     bool smooth = false;
     std::optional<POINT> hover;
     uint32_t preview = 0;
+    double style_preview = 0;
     Drag drag = Drag::kNone;
     POINT last{}, second{};
     std::optional<POINT> copy_start;
@@ -276,6 +277,10 @@ class FolioCanvas {
     }
 
     void ClearPreview() {
+      if (const auto id = std::exchange(style_preview, 0.)) {
+        Edit(FolioPreviewStyle, 1, 0, id);
+        Redraw();
+      }
       if (const auto id = std::exchange(preview, 0u)) {
         Edit(FolioConnectionPreview, 1, 0, id);
         Redraw();
@@ -319,11 +324,28 @@ class FolioCanvas {
       Notify(1);
     }
 
+    bool PreviewStyle(double id, const std::string& json) {
+      if (id <= 0 || !pane ||
+          (!json.empty() && (!Ready() || tool != FolioSelect || composing ||
+                             drag != Drag::kNone)))
+        return false;
+      // Canvas holds the draft outside its document history. Keep the
+      // inspector's saved style until a single FolioFormat commits it.
+      const auto result =
+          Edit(FolioPreviewStyle, 1, 0, id, json.empty() ? nullptr : &json);
+      if (result)
+        style_preview = json.empty() ? 0 : id;
+      Redraw();
+      return result != 0;
+    }
+
     bool Format(double x, double y, const std::string& json) {
       if (!Ready() || composing || drag != Drag::kNone || json.empty() ||
           tool == FolioArmConnection)
         return false;
       const auto result = Edit(FolioFormat, 1, x, y, &json);
+      if (result)
+        style_preview = 0;
       if (editor && (result == 2 || result == 4)) {
         Remember(undo);
         redo.clear();
@@ -1640,6 +1662,21 @@ class FolioCanvas {
   bool ConnectionStyle(uint32_t id, const std::string& json, bool preview) {
     const auto session = session_;
     return session && session->ConnectionStyle(id, json, preview);
+  }
+  std::vector<uint32_t> RecentColors(int32_t rgb = -1) const {
+    const auto session = session_;
+    if (!session || !session->pane || !session->api.colors)
+      return {};
+    std::array<uint32_t, 8> values{};
+    const auto count =
+        session->api.colors(session->pane, rgb, values.data(), values.size());
+    if (count <= 0 || static_cast<size_t>(count) > values.size())
+      return {};
+    return {values.begin(), values.begin() + count};
+  }
+  bool PreviewStyle(double id, const std::string& json) {
+    const auto session = session_;
+    return session && session->PreviewStyle(id, json);
   }
   bool Format(double x, double y, const std::string& json) {
     const auto session = session_;

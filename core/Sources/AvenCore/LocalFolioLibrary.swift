@@ -40,6 +40,10 @@ package final class LocalFolioLibrary {
         files = FolioFiles(directory: workspace.appendingPathExtension("folios"), accepts: accepts)
     }
 
+    package func recentColors(recording rgb: Int? = nil) -> [Int] {
+        (try? files.palette(recording: rgb)) ?? []
+    }
+
     package func load() {
         guard !loaded else { return }
         do {

@@ -114,6 +114,10 @@ class FolioPanel {
     ++generation_;
     DiscardDraft();
     ResetImage();
+    // Retire formatting before hiding XAML can light-dismiss its popup.
+    inspector_.Dismiss();
+    if (life.expired())
+      return;
     body_.Visibility(Visibility::Collapsed);
     DismissActions();
     if (life.expired())
@@ -123,7 +127,6 @@ class FolioPanel {
       return;
     if (title_ime_)
       title_.Text(saved_title_);
-    inspector_.Dismiss();
     tools_.Dismiss();
     search_ime_ = title_ime_ = false;
   }

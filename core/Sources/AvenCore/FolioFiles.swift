@@ -101,6 +101,26 @@ package final class FolioFiles {
         return try !absent(directory.appendingPathComponent(Self.sharingJournal))
     }
 
+    // The desktop picker reads on open and writes only on explicit color changes.
+    // Keep unknown preference files intact. A failure must never block a document save.
+    package func palette(recording rgb: Int?) throws -> [Int] {
+        try folder(directory)
+        let url = directory.appendingPathComponent("recent-colors.json")
+        var palette = FolioPalette([])
+        if try !absent(url) {
+            try regular(url)
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            guard let bytes = try handle.read(upToCount: 257), bytes.count <= 256 else { throw Failure.invalid }
+            palette = FolioPalette(try JSONDecoder().decode([Int].self, from: bytes))
+        }
+        if let rgb {
+            palette = palette.recording(rgb)
+            try write(JSONEncoder().encode(palette.colors), url)
+        }
+        return palette.colors
+    }
+
     private func backup(_ id: UUID) -> URL {
         directory.appendingPathComponent(id.uuidString + ".recovery", isDirectory: true)
     }

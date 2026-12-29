@@ -39,6 +39,12 @@ AvenCoreFolio aven_core_folio_open(AvenCoreWorkspaceHandle workspace,
 // {action,key,modifiers,display} row, in hint order for that action.
 // Disabled actions have no rows. Cache bindings until the version changes.
 char* aven_core_folio_info(AvenCoreFolio pane);
+// Optional. Read (-1) or remember an accepted 24-bit RGB value. Supply
+// eight entries. Returns the number written, newest first.
+intptr_t aven_core_folio_colors(AvenCoreFolio pane,
+                                int32_t rgb,
+                                uint32_t* output,
+                                intptr_t capacity);
 // Edit/rename return 0 for refusal, 1 for transient or unchanged, 2 for a
 // saved edit, 3 for a Canvas interaction and 4 for an edit pending retry.
 // Coordinates use logical points. Text and titles are UTF-8.
