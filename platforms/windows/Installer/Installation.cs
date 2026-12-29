@@ -13,19 +13,19 @@ namespace Aven.Setup
 {
     internal static class Installation
     {
-        internal static readonly string Root = Path.Combine(Package.Local, "Programs", "Aven Nightly");
+        internal static readonly string Root = Path.Combine(Package.Local, "Programs", Package.Product);
         internal static readonly string App = Path.Combine(Root, "Application");
         internal static readonly string Exe = Path.Combine(App, "Aven.exe");
         internal static readonly string Uninstaller = Path.Combine(App, "Uninstall.exe");
         static readonly string Previous = Path.Combine(Root, "Previous");
-        static readonly string Link = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Aven Nightly.lnk");
-        const string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Quiddance.Aven.Nightly";
-        const string Marker = ".aven-nightly-files";
-        const string Busy = "Quit Aven Nightly, then try again.";
+        static readonly string Link = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Package.Product + ".lnk");
+        static readonly string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Package.Identity;
+        static readonly string Marker = ".aven-" + Package.Channel + "-files";
+        static readonly string Busy = "Quit " + Package.Product + ", then try again.";
         const string Unknown = "Unexpected files in the installation. No replacement was made.";
         const FileSystemRights Rights = (FileSystemRights)0x1200A9;
         const InheritanceFlags Inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-        static readonly SecurityIdentifier[] Capabilities = Package.Info.Skip(5).Select(s => new SecurityIdentifier(s)).ToArray();
+        static readonly SecurityIdentifier[] Capabilities = Package.Info.Skip(4).Select(s => new SecurityIdentifier(s)).ToArray();
 
         internal static void PlainDirectory(string path)
         {
@@ -82,7 +82,7 @@ namespace Aven.Setup
         static void OwnTree(string path)
         {
             var names = Contents(path, false);
-            Package.Require(names.Contains("Aven.exe") && names.Contains("Uninstall.exe") && names.Contains("Nightly.json")
+            Package.Require(names.Contains("Aven.exe") && names.Contains("Uninstall.exe") && names.Contains(Package.Manifest)
                 && File.Exists(Path.Combine(path, Marker)) && File.ReadAllLines(Path.Combine(path, Marker)).SequenceEqual(names), Unknown);
         }
 
@@ -127,12 +127,12 @@ namespace Aven.Setup
             link.TargetPath = Exe;
             link.WorkingDirectory = App;
             link.IconLocation = Path.Combine(App, "Aven.ico") + ",0";
-            link.Description = "Aven Nightly";
+            link.Description = Package.Product;
             link.Save();
             using (var key = Registry.CurrentUser.CreateSubKey(Key))
             {
                 key.SetValue("InstallLocation", App);
-                key.SetValue("DisplayName", "Aven Nightly");
+                key.SetValue("DisplayName", Package.Product);
                 key.SetValue("DisplayVersion", version);
                 key.SetValue("Publisher", "Quiddance");
                 key.SetValue("DisplayIcon", Path.Combine(App, "Aven.ico"));
@@ -148,33 +148,21 @@ namespace Aven.Setup
             Registry.CurrentUser.DeleteSubKey(Key, false);
         }
 
-        static void RememberAgreement()
-        {
-            if (Package.Accepted()) return;
-            string temp = Path.Combine(Package.Cache, Path.GetRandomFileName());
-            try
-            {
-                using (var receipt = new StreamWriter(new FileStream(temp, FileMode.CreateNew)))
-                    receipt.Write(Package.Info[4]);
-                File.Delete(Package.Receipt);
-                File.Move(temp, Package.Receipt);
-            }
-            finally { File.Delete(temp); }
-        }
-
         [DataContract]
         sealed class Identity
         {
             [DataMember(Name = "version", IsRequired = true)]
             public string Version { get; set; }
+            [DataMember(Name = "channel", IsRequired = true)]
+            public string Channel { get; set; }
         }
 
         static string InstalledVersion()
         {
-            using (var source = File.OpenRead(Path.Combine(App, "Nightly.json")))
+            using (var source = File.OpenRead(Path.Combine(App, Package.Manifest)))
             {
                 var data = (Identity)new DataContractJsonSerializer(typeof(Identity)).ReadObject(source);
-                Package.Require(Version.TryParse(data.Version, out _), Unknown);
+                Package.Require(data.Channel == Package.Channel && Version.TryParse(data.Version, out _), Unknown);
                 return data.Version;
             }
         }
@@ -237,12 +225,12 @@ namespace Aven.Setup
                 }
             }
             bool installed = Directory.Exists(App);
-            Package.Require(installed || !remove, "Aven Nightly is already removed.");
+            Package.Require(installed || !remove, Package.Product + " is already removed.");
             CheckClosed();
             CheckShell(installed);
             string oldVersion = installed ? InstalledVersion() : "";
             if (!remove && installed && Version.TryParse(oldVersion, out var prior))
-                Package.Require(prior <= new Version(Package.Version), "A newer Nightly is installed. Download the latest installer.");
+                Package.Require(prior <= new Version(Package.Version), "A newer version is installed. Download the latest installer.");
             string stage = Path.Combine(Root, ".install-" + Guid.NewGuid().ToString("N"));
             try
             {
@@ -251,7 +239,6 @@ namespace Aven.Setup
                     PlainDirectory(stage);
                     Grant(stage);
                     payload.Browser(stage);
-                    payload.Components(stage);
                     payload.Check();
                     File.WriteAllLines(Path.Combine(stage, Marker), Contents(stage, true));
                     OwnTree(stage);
@@ -259,7 +246,6 @@ namespace Aven.Setup
                 CheckClosed();
                 CheckShell(installed);
                 committing();
-                if (!remove) RememberAgreement();
                 if (installed) Directory.Move(App, Previous);
                 try
                 {

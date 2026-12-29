@@ -1,19 +1,31 @@
 """Build an unsigned x64 WPF setup with a hash-bound ZIP overlay. No NuGet restore."""
 
+import argparse
 import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parents[1] / "platforms/windows/Installer"
 ASSETS = HERE.parent / "Assets"
-TERMS = ("WindowsAppSDK-LICENSE.txt", "WindowsML-LICENSE.txt", "WebView2-LICENSE.txt")
+TERMS = ("WindowsAppSDK-LICENSE.txt", "WebView2-LICENSE.txt", "Aven-LICENSE.txt")
+# Exact public inventory of the reviewed win-x64 runtime. Distribution checks
+# independently compare it to the hashes of the files staged by the SDK.
+RUNTIME_SHA256 = "74378995b74053153bb75352f4b7e3374095c54487f760f7d612a66c474fe796"
+REQUIRED = (
+    "Aven.exe",
+    "chrome.dll",
+    "AvenWinUI.dll",
+    "Aven-NOTICE.txt",
+    "WindowsAppSDK-NOTICE.txt",
+    "WebView2-NOTICE.txt",
+)
 
 
 def compiler():
@@ -23,7 +35,51 @@ def compiler():
     return [dotnet, Path(root.rstrip("]")) / version / "Roslyn/bincore/csc.dll"]
 
 
-def prepare(source, work):
+def identity(payload, channel):
+    if channel not in ("stable", "nightly"):
+        raise ValueError("Unknown channel")
+    manifests = {n for n in payload.namelist() if n.casefold() in {"stable.json", "nightly.json"}}
+    expected = channel.title() + ".json"
+    if manifests != {expected}:
+        raise ValueError("Expected one matching channel manifest")
+    metadata = json.loads(payload.read(expected))
+    if (metadata.get("channel"), metadata.get("os"), metadata.get("arch")) != (
+        channel,
+        "windows",
+        "x64",
+    ) or metadata.get("signed") is not False:
+        raise ValueError("Expected matching unsigned Windows x64 payload")
+    version = metadata["version"]
+    if not isinstance(version, str) or not re.fullmatch(
+        r"(?:0|[1-9][0-9]{0,8})(?:[.](?:0|[1-9][0-9]{0,8})){2}", version
+    ):
+        raise ValueError("Expected a three-part version")
+    if channel == "nightly":
+        day = date(*map(int, version.split(".")))
+        if not 2000 <= day.year <= 2099:
+            raise ValueError("Invalid Nightly version")
+    return version
+
+
+def sha256(stream):
+    digest = hashlib.sha256()
+    while chunk := stream.read(1024 * 1024):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_runtime(payload):
+    inventory = payload.read("windows-runtime.json")
+    if hashlib.sha256(inventory).hexdigest() != RUNTIME_SHA256:
+        raise ValueError("Unreviewed Windows runtime inventory")
+    for package in json.loads(inventory):
+        for name, (_, digest) in package["files"].items():
+            with payload.open(name) as stream:
+                if sha256(stream) != digest:
+                    raise ValueError(f"Changed Windows component {name}")
+
+
+def prepare(source, work, channel):
     # Share file identity guards and Chromium's exact capability list with the
     # development finalizer. No script interpreter is required on the client.
     policy = (HERE.parent / "install_access.ps1").read_text()
@@ -33,36 +89,39 @@ def prepare(source, work):
         raise ValueError("Review Chromium installation capabilities")
     (work / "Access.cs").write_text(guards)
     with ZipFile(source) as payload:
-        if {"Setup.ps1", "install_access.ps1"} & set(payload.namelist()):
-            raise ValueError("Do not embed standalone setup scripts")
-        runtime = payload.read("windows-runtime.json")
-        version = json.loads(payload.read("Nightly.json"))["version"]
-        if not re.fullmatch(r"20[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}", version):
-            raise ValueError("Invalid Nightly version")
-        terms = "\n\n".join(name + "\n\n" + payload.read(name).decode("utf-8-sig") for name in TERMS)
-    (work / "Terms").write_text(terms, encoding="utf-8")
-    inventory = []
-    for package in json.loads(runtime):
-        inventory.append("\t".join(("package", package["package"], package["version"], package["sha256"])))
-        inventory.extend("\t".join(("file", path, entry, digest)) for path, (entry, digest) in package["files"].items())
-    (work / "Inventory").write_text("\n".join(inventory), encoding="utf-8")
-    sha = hashlib.sha256()
+        names = [name.casefold() for name in payload.namelist()]
+        if len(names) != len(set(names)) or any(
+            name.endswith(".ps1")
+            or name
+            in {
+                "uninstall.exe",
+                "windowsml-license.txt",
+                "installation-terms.txt",
+                ".aven-stable-files",
+                ".aven-nightly-files",
+            }
+            for name in names
+        ):
+            raise ValueError("Invalid or duplicate setup files")
+        version = identity(payload, channel)
+        for item in REQUIRED:
+            if not payload.getinfo(item).file_size:
+                raise ValueError(f"Missing {item}")
+        verify_runtime(payload)
+        agreement = (HERE / "Agreement.txt").read_text(encoding="utf-8")
+        terms = [agreement, *(name + "\n\n" + payload.read(name).decode("utf-8-sig") for name in TERMS)]
+    (work / "Terms").write_bytes("\n\n".join(terms).encode("utf-8"))
+    manifest = (HERE / "app.manifest").read_text()
+    if channel == "stable":
+        manifest = manifest.replace("Quiddance.Aven.Nightly.Setup", "Quiddance.Aven.Setup")
+    (work / "app.manifest").write_text(manifest)
     with source.open("rb") as file:
-        while chunk := file.read(1024 * 1024):
-            sha.update(chunk)
-    digest = sha.hexdigest()
-    config = [
-        version,
-        str(source.stat().st_size),
-        digest,
-        hashlib.sha256(runtime).hexdigest(),
-        hashlib.sha256(runtime + terms.encode()).hexdigest(),
-        *capabilities,
-    ]
+        digest = sha256(file)
+    config = [version, str(source.stat().st_size), digest, channel, *capabilities]
     (work / "Config").write_text("\n".join(config), encoding="utf-8")
 
 
-def build(source, output):
+def build(source, output, channel):
     refs = Path(
         os.environ.get(
             "AVEN_NET48", r"C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8"
@@ -83,7 +142,7 @@ def build(source, output):
     )
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
-        prepare(source, work)
+        prepare(source, work, channel)
         subprocess.run(
             [
                 *compiler(),
@@ -96,13 +155,12 @@ def build(source, output):
                 "-platform:x64",
                 "-warnaserror+",
                 "-out:Setup.exe",
-                f"-win32manifest:{HERE / 'app.manifest'}",
+                "-win32manifest:app.manifest",
                 f"-win32icon:{ASSETS / 'AvenIcons/cobalt.ico'}",
                 f"-resource:{ASSETS / 'AvenIcons/cobalt.png'},Logo",
                 f"-resource:{HERE / 'Setup.xaml'},View",
                 "-resource:Config,Config",
                 "-resource:Terms,Terms",
-                "-resource:Inventory,Inventory",
                 *(f"-r:{refs / (lib + '.dll')}" for lib in libraries),
                 "Access.cs",
                 *sorted(HERE.glob("*.cs")),
@@ -117,4 +175,9 @@ def build(source, output):
 
 
 if __name__ == "__main__":
-    build(*map(Path, sys.argv[1:]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--channel", choices=("nightly", "stable"), required=True)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    build(args.source, args.output, args.channel)

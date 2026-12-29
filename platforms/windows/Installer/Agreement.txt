@@ -1,0 +1,9 @@
+Aven installation terms
+
+By choosing Agree and install or Agree and update, you agree to the terms below for the software included with Aven. You can cancel to leave your current installation unchanged.
+
+Aven is distributed under the Apache License 2.0. The included components remain under their respective licenses. These terms do not limit your rights under the licenses of Aven or other open source software.
+
+The Microsoft Software License Terms below apply to the included Windows App SDK components. You agree to those terms for those components, including the distribution requirements if you redistribute them. The WebView2 SDK component has its own license below.
+
+You can find the licenses and notices in the installed application folder. Keep applicable licenses and notices with any permitted redistribution.

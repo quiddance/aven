@@ -1,6 +1,6 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Aven Nightly Setup" Width="464" Height="420"
+        Title="Aven Setup" Width="464" Height="420"
         WindowStyle="None" ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
         AllowsTransparency="True" Background="Transparent" FontFamily="Segoe UI"
         TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" Foreground="#132355">
@@ -61,7 +61,7 @@
           <TextBlock x:Name="Heading" FontSize="26" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap"/>
           <TextBlock x:Name="Detail" FontSize="14" Foreground="#404F70" LineHeight="21" TextAlignment="Center"
                      TextWrapping="Wrap" Margin="0,9,0,0" AutomationProperties.LiveSetting="Polite"/>
-          <Button x:Name="Terms" Content="Microsoft component terms" Background="Transparent"
+          <Button x:Name="Terms" Content="Installation terms and licenses" Background="Transparent"
                   BorderBrush="Transparent" Foreground="#1647C0" Height="30" Margin="0,3,0,0" FontSize="13"/>
         </StackPanel>
         <StackPanel x:Name="Meter" VerticalAlignment="Top" Margin="0,224,0,0" Width="296" Visibility="Collapsed">
@@ -94,7 +94,7 @@
       </Grid>
       <Grid x:Name="License" Visibility="Collapsed" Margin="25">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <TextBlock FontSize="19" FontWeight="SemiBold" Text="Microsoft component terms"/>
+        <TextBlock FontSize="19" FontWeight="SemiBold" Text="Installation terms and licenses"/>
         <TextBox x:Name="Agreement" Grid.Row="1" IsReadOnly="True" TextWrapping="Wrap" Padding="10"
                  BorderThickness="0" VerticalScrollBarVisibility="Auto" Margin="0,14" AutomationProperties.Name="License terms"/>
         <Button x:Name="Back" Grid.Row="2" Content="Back" HorizontalAlignment="Center"/>
