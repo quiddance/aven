@@ -112,7 +112,20 @@ and distribution review remain separate.
 
 ### Nightly installer
 
-For public Windows Nightlies, use the [installer builder](../tools/windows_installer.py) with Python 3.11+, the .NET SDK and .NET Framework 4.8 reference assemblies. Pass the private browser payload ZIP and the output EXE path. The payload must include the reviewed Microsoft terms and runtime inventory and exclude Microsoft runtime binaries. The builder compiles the approved Windows cobalt artwork, setup UI, terms, inventory and payload digest into a standalone x64 launcher. It appends the compressed browser. Ship the tested EXE and matching source kit with the Mac artifacts. Do not publish the intermediate archive.
+Use the [installer builder](../tools/windows_installer.py) with Python 3.11+, the .NET SDK and .NET Framework 4.8 reference assemblies. Build the matching x64 browser first. Supply the complete staged payload with its offline runtime, `windows-runtime.json`, WebView2 license and notices, Windows App SDK license and notices and Aven license and notices. Include exactly one channel manifest. Set `channel` to the selected channel, `os` to `windows`, `arch` to `x64`, `signed` to false and `version` to a real Nightly date or three-part Stable version.
+
+```sh
+# Nightly.json in the payload
+python3 tools/windows_installer.py --channel nightly nightly-payload.zip nightly.exe
+# Stable.json in a separate private test payload only
+python3 tools/windows_installer.py --channel stable stable-payload.zip stable.exe
+```
+
+Only the Nightly lane can publish. Ship the verified EXE and source kit in the joint release. Keep the intermediate archive private. The browser identity comes from the engine build. A different manifest cannot turn a Nightly browser into Stable.
+
+The 29 December 2026 dependency review used the [WinUI 2.6.5 dependency list](https://www.nuget.org/packages/Microsoft.WindowsAppSDK.WinUI/2.6.5), the [SDK metapackage](https://www.nuget.org/packages/Microsoft.WindowsAppSDK/2.6.5), NuGet manifests and the source of Aven's Windows client at be9b1f5a. Keep WinUI, Foundation, InteractiveExperiences and the declared WebView2 SDK library. Preserve localized resources. The base package supplies build infrastructure. The separate AI, machine learning, search, widgets and DWriteCore packages have no direct Aven use or required edge from those WinUI packages. The offline fixture launched without their 55 runtime files. Recheck every package and license when changing these pins. Retain license and notice files even for components whose functionality Aven does not expose.
+
+The [combined agreement](../platforms/windows/Installer/Agreement.txt) is followed by the full Windows App SDK, WebView2 and Aven licenses. Keep component restrictions scoped to their respective owners. The SDK distribution requirements in [release qualification](../platforms/windows/README.md#release-qualification) still apply. A successful test is not legal clearance.
 
 Run the unsigned EXE in a clean Windows account. Check consent, cancellation, first launch, verified sandbox access, upgrade with Nightly closed, refusal while running and uninstall. The signed Nightly feed can list the Windows installer for manual download. The Windows client has no automatic updater.
 

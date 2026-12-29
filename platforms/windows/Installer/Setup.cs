@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -14,7 +13,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
-[assembly: System.Reflection.AssemblyTitle("Aven Nightly Setup")]
+[assembly: System.Reflection.AssemblyTitle("Aven Setup")]
 [assembly: System.Reflection.AssemblyCompany("Quiddance")]
 
 namespace Aven.Setup
@@ -35,6 +34,7 @@ namespace Aven.Setup
         {
             removing = remove;
             using (var xaml = Package.Resource("View")) window = (Window)XamlReader.Load(xaml);
+            window.Title = Package.Product + " Setup";
             primary = Get<Button>("Primary");
             secondary = Get<Button>("Secondary");
             terms = Get<Button>("Terms");
@@ -70,15 +70,13 @@ namespace Aven.Setup
         void Start()
         {
             bool installed = Directory.Exists(Installation.App);
-            bool consent = !removing && !Package.Accepted();
             if (removing)
-                Show(Page.Start, "Remove Aven Nightly?", "Your profile and browsing data will stay on this PC.", "Uninstall");
-            else if (consent)
-                Show(Page.Start, "Aven Nightly", "Agree to the Microsoft terms to download the\nrequired components (about 183 MB).", "Agree and install");
+                Show(Page.Start, "Remove " + Package.Product + "?", "Your profile and browsing data will stay on this PC.", "Uninstall");
             else
-                Show(Page.Start, "Aven Nightly", "Windows x64  ·  " + Package.Version + "\n" +
-                    (installed ? "Your profile will be kept." : "Install for this Windows account."), installed ? "Update" : "Install");
-            terms.Visibility = consent ? Visibility.Visible : Visibility.Collapsed;
+                Show(Page.Start, Package.Product, "Windows x64  ·  " + Package.Version + "\n" +
+                    (installed ? "Your profile will be kept." : "Install for this Windows account."),
+                    installed ? "Agree and update" : "Agree and install");
+            terms.Visibility = removing ? Visibility.Collapsed : Visibility.Visible;
         }
 
         void ShowTerms(bool visible)
@@ -166,7 +164,7 @@ namespace Aven.Setup
                         try { Process.Start(new ProcessStartInfo(Installation.Exe) { WorkingDirectory = Installation.App }); }
                         catch (System.ComponentModel.Win32Exception)
                         {
-                            Show(Page.Done, "Couldn’t open Nightly", "Try opening Aven Nightly from Start.", null, "Close");
+                            Show(Page.Done, "Couldn’t open " + Package.ShortName, "Try opening " + Package.Product + " from Start.", null, "Close");
                             return;
                         }
                     }
@@ -178,7 +176,7 @@ namespace Aven.Setup
         async void Run()
         {
             Show(removing ? Page.Finishing : Page.Installing, "", "", null, removing ? null : "Cancel installation");
-            Progress(0, removing ? "Removing Nightly" : "Preparing installation");
+            Progress(0, removing ? "Removing " + Package.ShortName : "Preparing installation");
             cancellation = new CancellationTokenSource();
             int previous = -1;
             payload = new Payload(cancellation.Token, (n, text) => {
@@ -198,20 +196,19 @@ namespace Aven.Setup
                             cancellation.Token.ThrowIfCancellationRequested();
                             if (current == Page.Warning) return false;
                             Show(Page.Finishing, "", "", null, null);
-                            Progress(98, removing ? "Removing Nightly" : "Finishing installation");
+                            Progress(98, removing ? "Removing " + Package.ShortName : "Finishing installation");
                             return true;
                         })) return;
                     }
                 }));
                 const string deferred = "Windows is using some old files. Setup will retry cleanup next time.";
-                if (removing) Show(Page.Done, "Nightly removed", cleaned ? "Your browsing data is still on this PC." : deferred, "Done", null);
-                else Show(Page.Done, "Nightly is ready", cleaned ? "Aven Nightly  ·  " + Package.Version : deferred, "Open Nightly", "Close");
+                if (removing) Show(Page.Done, Package.ShortName + " removed", cleaned ? "Your browsing data is still on this PC." : deferred, "Done", null);
+                else Show(Page.Done, Package.ShortName + " is ready", cleaned ? Package.Product + "  ·  " + Package.Version : deferred, "Open " + Package.ShortName, "Close");
             }
             catch (Exception ex)
             {
                 if (cancellation.IsCancellationRequested) { Exit(); return; }
-                var text = ex is InvalidDataException ? ex.Message : ex is WebException web ?
-                    "Couldn’t download Microsoft components. Try again (" + web.Status + ")." :
+                var text = ex is InvalidDataException ? ex.Message :
                     "Check disk space and folder permissions, then try again.";
                 Show(Page.Failed, "Setup couldn’t finish", text, "Try again", "Close");
             }
@@ -236,10 +233,9 @@ namespace Aven.Setup
             }
             bool remove = args.Length == 1 && args[0] == "--confirm-removal";
             if (!remove && args.Length != 0) return 2;
-            using (var instance = new Mutex(true, @"Local\Quiddance.Aven.Nightly.Setup", out bool owner))
+            using (var instance = new Mutex(true, @"Local\" + Package.Identity + ".Setup", out bool owner))
             {
                 if (!owner) return 2;
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.SystemDefault;
                 var app = new Application();
                 var view = new Setup(remove);
                 return app.Run(view.window);

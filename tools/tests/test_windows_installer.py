@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 SOURCE = Path(__file__).resolve().parents[1] / "windows_installer.py"
@@ -13,29 +14,79 @@ SPEC.loader.exec_module(installer)
 
 
 class WindowsInstallerTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.source = self.root / "payload.zip"
+        files = {"Runtime.dll": ["bin/Runtime.dll", hashlib.sha256(b"runtime").hexdigest()]}
+        self.inventory = json.dumps([{"files": files}]).encode()
+        pin = patch.object(installer, "RUNTIME_SHA256", hashlib.sha256(self.inventory).hexdigest())
+        pin.start()
+        self.addCleanup(pin.stop)
+
+    def payload(self, channel="nightly", version="2026.12.30", **overrides):
+        identity = dict(channel=channel, version=version, os="windows", arch="x64", signed=False)
+        entries = {name: name for name in installer.REQUIRED + installer.TERMS}
+        entries.update(
+            {
+                channel.title() + ".json": json.dumps(identity),
+                "Runtime.dll": b"runtime",
+                "windows-runtime.json": self.inventory,
+            }
+        )
+        with ZipFile(self.source, "w") as archive:
+            for name, data in (entries | overrides).items():
+                archive.writestr(name, data)
+
     def test_bound_setup_inputs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            source = work / "payload.zip"
-            identities = []
-            for text in ("terms one", "terms two"):
-                with ZipFile(source, "w") as archive:
-                    archive.writestr("Nightly.json", json.dumps({"version": "2026.12.30"}))
-                    archive.writestr("windows-runtime.json", "[]")
-                    for name in installer.TERMS:
-                        archive.writestr(name, text)
-                installer.prepare(source, work)
-                fields = (work / "Config").read_text().splitlines()
-                self.assertEqual(
-                    fields[:3],
-                    ["2026.12.30", str(source.stat().st_size), hashlib.sha256(source.read_bytes()).hexdigest()],
-                )
-                self.assertEqual(fields[3], hashlib.sha256(b"[]").hexdigest())
-                self.assertEqual(len(set(fields[5:])), 2)
-                self.assertEqual((work / "Terms").read_text().count(text), 3)
-                identities.append(fields[4])
-            self.assertNotEqual(*identities)
-            with ZipFile(source, "a") as archive:
-                archive.writestr("Setup.ps1", "obsolete")
-            with self.assertRaisesRegex(ValueError, "standalone"):
-                installer.prepare(source, work)
+        for channel, version, appid in (
+            ("nightly", "2026.12.30", "Quiddance.Aven.Nightly.Setup"),
+            ("stable", "1.2.0", "Quiddance.Aven.Setup"),
+        ):
+            self.payload(channel, version)
+            installer.prepare(self.source, self.root, channel)
+            fields = (self.root / "Config").read_text().splitlines()
+            self.assertEqual(
+                fields[:4],
+                [
+                    version,
+                    str(self.source.stat().st_size),
+                    hashlib.sha256(self.source.read_bytes()).hexdigest(),
+                    channel,
+                ],
+            )
+            self.assertEqual(len(set(fields[4:])), 2)
+            self.assertIn(f'name="{appid}"', (self.root / "app.manifest").read_text())
+            terms = (self.root / "Terms").read_text(encoding="utf-8")
+            self.assertIn("Aven installation terms", terms)
+            for name in installer.TERMS:
+                self.assertIn(name, terms)
+
+    def test_wrong_or_mixed_channel(self):
+        self.payload()
+        for other in ("stable", "preview"):
+            with self.assertRaises(ValueError):
+                installer.prepare(self.source, self.root, other)
+        for extra in ({"stable.json": "{}"}, {"Nightly.json": '{"channel":"stable"}'}):
+            self.payload(**extra)
+            with self.assertRaises(ValueError):
+                installer.prepare(self.source, self.root, "nightly")
+        self.payload(version="2026.2.30")
+        with self.assertRaises(ValueError):
+            installer.prepare(self.source, self.root, "nightly")
+
+    def test_refuse_changed_runtime_or_reserved_files(self):
+        for key in (
+            "windows-runtime.json",
+            "Runtime.dll",
+            "Setup.ps1",
+            "install_access.ps1",
+            "Uninstall.exe",
+            "Installation-terms.txt",
+            "runtime.dll",
+            ".aven-nightly-files",
+        ):
+            self.payload(**{key: "unexpected"})
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                installer.prepare(self.source, self.root, "nightly")

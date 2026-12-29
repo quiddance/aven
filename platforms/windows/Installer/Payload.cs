@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Threading;
@@ -22,21 +21,19 @@ namespace Aven.Setup
         internal static readonly string Version = Info[0];
         internal static readonly string Self = Assembly.GetExecutingAssembly().Location;
         internal static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        internal static readonly string Cache = Path.Combine(Local, "Aven Nightly Setup", Info[3]);
-        internal static readonly string Receipt = Path.Combine(Cache, "agreement-" + Info[4] + ".txt");
-        internal static bool Accepted()
-        {
-            try { return File.Exists(Receipt) && File.ReadAllText(Receipt) == Info[4]; }
-            catch (IOException) { return false; }
-            catch (UnauthorizedAccessException) { return false; }
-        }
+        internal static readonly string Channel = Info[3];
+        internal static readonly bool Nightly = Channel == "nightly";
+        internal static readonly string Product = Nightly ? "Aven Nightly" : "Aven";
+        internal static readonly string ShortName = Nightly ? "Nightly" : "Aven";
+        internal static readonly string Identity = Nightly ? "Quiddance.Aven.Nightly" : "Quiddance.Aven";
+        internal static readonly string Manifest = Nightly ? "Nightly.json" : "Stable.json";
 
         internal static void Require(bool ok, string message)
         {
             if (!ok) throw new InvalidDataException(message);
         }
 
-        // All output paths come from the bound payload or the compiled runtime inventory.
+        // All output paths come from the bound payload.
         internal static string Destination(string root, string name)
         {
             Require(!name.Contains('\\') && !name.Contains(':') &&
@@ -107,7 +104,7 @@ namespace Aven.Setup
                 {
                     Check();
                     int read = input.Read(buffer, 0, (int)Math.Min(buffer.Length, length - count));
-                    Package.Require(read > 0, "Incomplete download.");
+                    Package.Require(read > 0, "Incomplete setup package.");
                     if (expected != null) sha.TransformBlock(buffer, 0, read, null, 0);
                     output.Write(buffer, 0, read);
                     count += read;
@@ -138,10 +135,13 @@ namespace Aven.Setup
                 Package.Require(offset > 0, "The installer is incomplete.");
                 using (var stub = new FileStream(Path.Combine(root, "Uninstall.exe"), FileMode.CreateNew))
                     Copy(file, stub, offset);
+                using (var terms = Package.Resource("Terms"))
+                using (var copy = new FileStream(Path.Combine(root, "Installation-terms.txt"), FileMode.CreateNew))
+                    terms.CopyTo(copy);
                 using (var stream = new Overlay(file, offset))
                 {
                     Copy(stream, Stream.Null, stream.Length, Package.Info[2],
-                        n => report((int)(n * 12 / stream.Length), "Verifying Aven Nightly"));
+                        n => report((int)(n * 12 / stream.Length), "Verifying " + Package.Product));
                     stream.Position = 0;
                     using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
                     {
@@ -150,76 +150,11 @@ namespace Aven.Setup
                         foreach (var entry in zip.Entries)
                         {
                             Extract(entry, Package.Destination(root, entry.FullName), null,
-                                n => report(12 + (int)((done + n) * 46 / total), "Installing Aven Nightly"));
+                                n => report(12 + (int)((done + n) * 81 / total), "Installing " + Package.Product));
                             done += entry.Length;
                         }
                     }
                 }
-            }
-        }
-
-        FileStream Verified(string path, string hash)
-        {
-            var file = File.OpenRead(path);
-            try
-            {
-                Copy(file, Stream.Null, file.Length, hash);
-                file.Position = 0;
-                return file;
-            }
-            catch { file.Dispose(); throw; }
-        }
-
-        FileStream GetPackage(string id, string version, string hash)
-        {
-            string name = id + "." + version + ".nupkg";
-            string path = Path.Combine(Package.Cache, name);
-            if (File.Exists(path))
-            {
-                try { return Verified(path, hash); }
-                catch (InvalidDataException) { File.Delete(path); }
-            }
-            string tmp = Path.Combine(Package.Cache, Path.GetRandomFileName());
-            try
-            {
-                var request = WebRequest.CreateHttp("https://api.nuget.org/v3-flatcontainer/" + id + "/" + version + "/" + name);
-                request.Timeout = 60000;
-                request.ReadWriteTimeout = 30000;
-                request.AllowAutoRedirect = false;
-                using (cancel.Register(request.Abort))
-                using (var response = (HttpWebResponse)request.GetResponse())
-                using (var input = response.GetResponseStream())
-                using (var output = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
-                {
-                    Package.Require(response.StatusCode == HttpStatusCode.OK && response.ContentLength > 0 &&
-                        response.ContentLength < 512L * 1024 * 1024, "Incomplete component download.");
-                    Copy(input, output, response.ContentLength, hash);
-                }
-                File.Move(tmp, path);
-                return Verified(path, hash);
-            }
-            finally { File.Delete(tmp); }
-        }
-
-        internal void Components(string root)
-        {
-            Installation.PlainDirectory(Package.Cache);
-            var entries = Package.Lines("Inventory").Select(line => line.Split('\t')).ToList();
-            int total = entries.Count(row => row[0] == "package");
-            int index = 0;
-            for (int i = 0; i < entries.Count;)
-            {
-                Check();
-                var pkg = entries[i++];
-                Package.Require(pkg[0] == "package", "Invalid package inventory.");
-                report(58 + 35 * index / total, $"Microsoft components · {++index} of {total}");
-                using (var file = GetPackage(pkg[1], pkg[2], pkg[3]))
-                using (var zip = new ZipArchive(file, ZipArchiveMode.Read))
-                    while (i < entries.Count && entries[i][0] == "file")
-                    {
-                        var item = entries[i++];
-                        Extract(zip.GetEntry(item[2]), Package.Destination(root, item[1]), item[3]);
-                    }
             }
         }
     }
