@@ -10,6 +10,8 @@ class RenderFrameHost;
 class WebContents;
 }  // namespace content
 
+void AvenObserveCosmeticFiltering(content::WebContents* contents);
+
 struct AvenBlockedCounts {
   uint64_t ads = 0;
   uint64_t trackers = 0;

@@ -1,0 +1,93 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style>body { min-height: 4000px; background: white } .ad-slot { display: block !important }</style>
+<div class="ad-slot" id="static">Ad</div>
+<script>
+  const hidden = element => getComputedStyle(element).display === "none";
+  const slot = document.getElementById("static");
+  const early = hidden(slot);
+  if (location.pathname === "/cosmetic-frame") {
+    parent.postMessage({ early }, "*");
+  } else if (location.pathname === "/cosmetic-control") {
+    // EasyList exempts the literal loopback address from generic hiding.
+    document.title = early ? "unexpected generic match" : "control";
+  } else {
+    const main = document.createElement("main");
+    main.innerHTML = '<button>Continue</button><div id="manual">Manual choice</div>';
+    document.body.append(main);
+    const button = main.querySelector("button");
+    const manual = main.querySelector("#manual");
+    const added = document.createElement("aside");
+    added.className = "ad-slot";
+    main.append(added);
+    const changed = document.createElement("aside");
+    main.append(changed);
+    const clean = !hidden(changed);
+    changed.id = "ad_banner";
+    const idMatched = hidden(changed) === early;
+    changed.id = "";
+    const removed = !hidden(changed);
+    changed.className = "ad-slot";
+    // A local video stream exercises actual playback without network or audio.
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    const video = document.createElement("video");
+    video.muted = true;
+    video.srcObject = canvas.captureStream(10);
+    main.append(video);
+    video.play();
+    let previousTime = 0;
+    let previousState;
+    const frames = {};
+    const insert = (name, host, sandbox) => {
+      const frame = document.createElement("iframe");
+      if (sandbox) frame.sandbox = "allow-scripts";
+      const url = new URL("/cosmetic-frame", location.href);
+      url.hostname = host;
+      if (name === "same") url.hash = ":~:text=Ad";
+      frame.src = url.href;
+      document.body.append(frame);
+      frames[name] = frame;
+    };
+    const initial = {};
+    addEventListener("message", event => {
+      for (const [name, frame] of Object.entries(frames)) {
+        if (event.source === frame.contentWindow) initial[name] = event.data.early;
+      }
+    });
+    insert("same", location.hostname, false);
+    insert("cross", "tracker.aven.test", false);
+    insert("opaque", location.hostname, true);
+    button.focus({ preventScroll: true });
+    scrollTo(0, 200);
+    function report() {
+      ctx.fillRect(0, 0, 10, 10);
+      const same = frames.same.contentDocument?.getElementById("static");
+      const state = hidden(slot);
+      const fields = {
+        early: early || !!location.hash,
+        attributes: clean && idMatched && removed,
+        dynamic: hidden(changed) === state && hidden(added) === state,
+        manual: hidden(manual),
+        transparent: getComputedStyle(document.body).backgroundColor === "rgba(0, 0, 0, 0)",
+        playback: !video.paused && !hidden(video) && video.currentTime > 0 &&
+          (state === previousState || video.currentTime > previousTime),
+        scroll: scrollY > 0,
+        article: !hidden(button) && document.activeElement === button,
+        frames: initial.same === early && initial.cross === false && initial.opaque === false,
+        child: !!same && hidden(same) === state,
+      };
+      const failure = Object.keys(fields).filter(key => !fields[key]).join(",");
+      const title = failure || (state ? "hidden" : "visible") + (location.hash ? "-same" : "");
+      if (document.title !== title) {
+        if (!failure) {
+          previousTime = video.currentTime;
+          previousState = state;
+        }
+        document.title = title;
+      }
+    }
+    setInterval(report, 60);
+  }
+</script>

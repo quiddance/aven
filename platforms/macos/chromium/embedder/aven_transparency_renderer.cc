@@ -6,6 +6,7 @@
 
 #include "aven_embedder/aven_transparency.mojom.h"
 #include "aven_embedder/aven_youtube_player.h"
+#include "aven_embedder/cosmetic_renderer.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/values.h"
@@ -59,6 +60,13 @@ class TransparencyObserver
     receivers_.Add(this, std::move(receiver));
   }
 
+  void SetCosmeticStyle(const std::string& token,
+                        const std::string& url,
+                        const std::string& css) override {
+    cosmetic_.Set(render_frame()->GetWebFrame()->GetDocument(), token, url,
+                  css);
+  }
+
   void SetStyle(const std::string& css, bool for_next_document) override {
     if (for_next_document) {
       next_css_ = css;
@@ -77,6 +85,7 @@ class TransparencyObserver
   }
 
   void DidCreateDocumentElement() override {
+    cosmetic_.Start(render_frame()->GetWebFrame()->GetDocument());
     if (next_css_)
       css_ = std::move(*next_css_);
     next_css_.reset();
@@ -118,6 +127,7 @@ class TransparencyObserver
 
   std::string css_;
   std::optional<std::string> next_css_;
+  aven::cosmetic::Renderer cosmetic_;
   bool filter_next_player_ads_ = false;
   mojo::AssociatedReceiverSet<aven::mojom::Transparency> receivers_;
 };

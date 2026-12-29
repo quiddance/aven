@@ -3,6 +3,8 @@ module aven.windows.mojom;
 // Browser-owned regular-page CSS. The associated channel orders the next
 // document's style before its navigation commit; empty CSS removes the sheet.
 interface SiteStyle {
+  // Empty token stages the next commit. Updates carry the committed document token.
+  SetCosmeticStyle(string token, string url, string css);
   SetStyle(string css, bool for_next_document);
   SetPlayerAdFilteringForNextDocument(bool enabled);
 };
