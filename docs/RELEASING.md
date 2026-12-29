@@ -120,7 +120,11 @@ Source basis, 26 December 2026. Maintainer request for daily main builds using e
 
 ## Discord announcements
 
-[Announce Aven releases](../.github/workflows/discord-releases.yml) runs when a public macOS release is published from a tag containing the workflow. Stable releases and dated Nightly prereleases share one channel. Each post names the build type and version. Drafts, edits, other prereleases and unrelated tags stay quiet. The [sender](../tools/release_discord.py) uses the numeric version to link to the public release notes and includes the Apple silicon installer link when that asset is uploaded. It disables mentions and omits free-form release text. Delivery is independent of publication and feed promotion.
+[Announce Aven releases](../.github/workflows/discord-releases.yml) runs when GitHub publishes a public release from a supported tag containing the workflow. The existing `macos/v` and `macos-nightly/v` tag prefixes identify Stable and Nightly. Both channels use the same [formatter](../tools/release_discord.py). Titles contain Aven, the channel and the version. Drafts, edits, other prereleases and unrelated tags stay quiet.
+
+The published GitHub release event supplies the download list. The Mac updater feed can lag publication and omits manual Windows downloads. The formatter links each uploaded installer for that exact version once, followed by release notes. For example, a joint Nightly includes the Mac DMG and the unsigned Windows ZIP. A release containing just the DMG gets just the Mac download. The sender builds links from validated asset names under the release tag, disables mentions and omits free-form GitHub text.
+
+Use `Aven-<version>-<platform>-<arch>[-unsigned].<format>` for public installers. Keep source kits, symbols, updater archives and metadata distinct. Extend the formatter and tests for new naming conventions. If no installer matches, the post still links to the release notes. If the links exceed Discord's embed description limit, a single link opens all downloads and notes.
 
 To set up or rotate delivery, create an incoming webhook in the read-only releases channel. Restrict the GitHub environment `discord-releases` to the tag patterns `macos/v*` and `macos-nightly/v*` and set its Actions secret `DISCORD_WEBHOOK_URL` to the copied URL using the hidden prompt below. Retire the old webhook after verifying the replacement.
 
@@ -131,3 +135,5 @@ gh secret set DISCORD_WEBHOOK_URL --env discord-releases --repo quiddance/aven
 Run the [offline tests](../tools/tests/test_release_discord.py) with the release checks above. After publication, check the channel for the linked version. If delivery fails, check the channel before rerunning the job. A timeout can occur after Discord accepts the message, and rerunning sends another copy.
 
 Sources reviewed 27 December 2026 include the maintainer's request, Aven 7c029ea4 release planning, the public macos/v1.0.1 and macos-nightly/v2026.12.26 assets, [GitHub release events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release) and [Discord webhook execution](https://docs.discord.com/developers/resources/webhook#execute-webhook).
+
+On 29 December 2026 the maintainer requested platform-neutral release titles and automatic download discovery for both channels. Checked the [GitHub release assets](https://docs.github.com/en/rest/releases/assets), the [joint Nightly](https://github.com/quiddance/aven/releases/tag/macos-nightly/v2026.12.29) and the [Mac-only Stable release](https://github.com/quiddance/aven/releases/tag/macos/v1.0.1) against the formatter in Aven 94060662 and the updated offline tests.

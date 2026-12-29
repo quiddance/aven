@@ -25,7 +25,7 @@ class ReleaseDiscordTests(unittest.TestCase):
         self.assertEqual(payload["allowed_mentions"], {"parse": []})
         self.assertNotIn("@", json.dumps(payload))
         embed = payload["embeds"][0]
-        self.assertEqual(embed["title"], "Aven Stable 1.2.3 for macOS")
+        self.assertEqual(embed["title"], "Aven Stable 1.2.3")
         self.assertEqual(embed["url"], "https://github.com/quiddance/aven/releases/tag/macos/v1.2.3")
         self.assertIn(
             "https://github.com/quiddance/aven/releases/download/macos/v1.2.3/Aven-1.2.3-macos-arm64.dmg",
@@ -43,12 +43,83 @@ class ReleaseDiscordTests(unittest.TestCase):
         payload = discord.announcement(event)
         self.assertEqual(payload["allowed_mentions"], {"parse": []})
         embed = payload["embeds"][0]
-        self.assertEqual(embed["title"], "Aven Nightly 2027.1.2 for macOS")
+        self.assertEqual(embed["title"], "Aven Nightly 2027.1.2")
         self.assertEqual(embed["url"], "https://github.com/quiddance/aven/releases/tag/macos-nightly/v2027.1.2")
         self.assertIn(
             "https://github.com/quiddance/aven/releases/download/macos-nightly/v2027.1.2/Aven-2027.1.2-macos-arm64.dmg",
             embed["description"],
         )
+
+    def test_discover_downloads_on_both_channels(self):
+        for version, tag, nightly in (("2026.12.29", "macos-nightly/v", True), ("1.2.3", "macos/v", False)):
+            with self.subTest(version=version):
+                tag += version
+                base = f"https://github.com/quiddance/aven/releases/download/{tag}/Aven-{version}-"
+                mac = dict(name=f"Aven-{version}-macos-arm64.dmg", state="uploaded")
+                win = dict(name=f"Aven-{version}-windows-x64-unsigned.zip", state="uploaded")
+                event = published(tag_name=tag, prerelease=nightly, assets=[win, mac, win])
+                notes = f"[Release notes](https://github.com/quiddance/aven/releases/tag/{tag})"
+                mac_link = f"[Download for Mac (Apple silicon)]({base}macos-arm64.dmg)"
+                win_link = f"[Download for Windows x64 (unsigned ZIP)]({base}windows-x64-unsigned.zip)"
+                self.assertEqual(
+                    discord.announcement(event)["embeds"][0]["description"], "\n".join([mac_link, win_link, notes])
+                )
+                mac["state"] = "started"
+                self.assertEqual(discord.announcement(event)["embeds"][0]["description"], win_link + "\n" + notes)
+
+    def test_new_architectures_and_formats_come_from_assets(self):
+        assets = [
+            dict(name="Aven-1.2.3-" + suffix, state="uploaded")
+            for suffix in ("windows-arm64.msi", "macos-x64.dmg", "linux-x64.AppImage")
+        ]
+        description = discord.announcement(published(assets=assets))["embeds"][0]["description"]
+        for label in ("Windows arm64 (MSI)", "Mac (Intel)", "Linux x64 (AppImage)"):
+            self.assertIn(label, description)
+        self.assertNotIn("Apple silicon", description)
+        self.assertNotIn("unsigned", description)
+
+    def test_ignore_auxiliary_files_wrong_versions_and_untrusted_text(self):
+        names = [
+            "Aven-1.2.3-macos-arm64.zip",
+            "Aven-1.2.3-windows-x64.dmg",
+            "SHA256SUMS",
+            "Aven-1.2.3-macos-arm64.tar.gz",
+            "Aven-1.2.3-macos-arm64-sources.zip",
+            "Aven-1.2.3-windows-x64-sources.zip",
+            "Aven-1.2.3-windows-x64-symbols.zip",
+            "Aven-1.2.30-windows-x64.exe",
+            "Aven-1.2.3-windows-x64.exe.sha256",
+            "Aven-1.2.3-windows-x64.zip) [@everyone](https://example.org)",
+            "Aven-1.2.3-tools-x64.zip",
+            "windows-x64-unsigned.zip",
+            None,
+        ]
+        assets = [dict(name=name, state="uploaded") for name in names]
+        event = published(assets=assets)
+        description = discord.announcement(event)["embeds"][0]["description"]
+        self.assertEqual(description, "[Release notes](https://github.com/quiddance/aven/releases/tag/macos/v1.2.3)")
+        assets.append(
+            dict(
+                name="Aven-1.2.3-windows-x64.exe",
+                label="@here",
+                state="uploaded",
+                browser_download_url="https://example.org",
+            )
+        )
+        payload = json.dumps(discord.announcement(event))
+        self.assertIn("github.com/quiddance/aven/releases/download/macos/v1.2.3/Aven-1.2.3-windows-x64.exe", payload)
+        self.assertNotIn("example.org", payload)
+        self.assertNotIn("@here", payload)
+
+    def test_many_packages_link_to_release_without_truncating_markdown(self):
+        assets = [
+            dict(name=f"Aven-1.2.3-windows-{arch}{suffix}.{extension}", state="uploaded")
+            for arch in ("arm64", "x64", "x86", "amd64", "aarch64")
+            for suffix in ("", "-unsigned")
+            for extension in ("zip", "exe", "msi", "msix")
+        ]
+        embed = discord.announcement(published(assets=assets))["embeds"][0]
+        self.assertEqual(embed["description"], f"[Downloads and release notes]({embed['url']})")
 
     def test_skip_unrelated_or_unpublished_releases(self):
         for event in (
