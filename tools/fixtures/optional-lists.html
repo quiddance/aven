@@ -52,6 +52,9 @@
     wrapper.hidden = true;
     expect(overflow(root) === "hidden", "dismissed wrapper");
     wrapper.hidden = false;
+    wrapper.style.display = "none";
+    expect(overflow(root) === "hidden", "hidden ancestor style");
+    wrapper.removeAttribute("style");
     notice.remove();
     expect(overflow(root) === "hidden", "removed notice");
     const closed = document.createElement("dialog");
@@ -85,13 +88,15 @@
   const analytics = { ready: callback => queueMicrotask(callback) };
   let previousTime = 0;
   let previousState;
+  let timer;
   window.addEventListener("load", () => analytics.ready(() => {
     const player = frames[0].document.querySelector("video");
     player.muted = true;
     player.srcObject = canvas.captureStream(10);
     player.play();
+    timer = setInterval(report, 50);
   }));
-  const timer = setInterval(() => {
+  function report() {
     try {
       const flags = ["#WerbungOben", ".ad-fisso", "#ADtip", "#adBoven", "#ads-recentes-home",
                      "#PublicidadSuperior", "#onetrust-banner-sdk"]
@@ -115,6 +120,6 @@
       clearInterval(timer);
       document.title = "failed: " + error.message;
     }
-  }, 50);
+  }
 </script>
 </html>
