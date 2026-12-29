@@ -16,6 +16,7 @@
 #include <winrt/Windows.System.h>
 
 #include "FolioCanvas.h"
+#include "FolioColorControls.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
@@ -365,6 +366,7 @@ class FolioConnectionInspector {
     ++focus_generation_;
     const auto source = std::exchange(source_, nullptr);
     composing_ = false;
+    dragging_.reset();
     const auto popup = std::exchange(open_, nullptr);
     const bool cancel = std::exchange(preview_, false);
     draft_ = nullptr;
@@ -508,14 +510,24 @@ class FolioConnectionInspector {
   void Commit() {
     if (!draft_ || !Selected() || composing_)
       return;
+    if (dragging_)
+      return;
     // TextChanged is asynchronous. Enter or Done can arrive before the
     // final notification, including for a paste.
     if (label_field_)
       draft_.SetNamedValue(L"label",
                            Value::CreateStringValue(label_field_.Text()));
+    if (source_ == color_ && done_ && !done_.IsEnabled())
+      return;
+    const bool color_change =
+        source_ == color_ &&
+        draft_.GetNamedNumber(L"color") != line_.GetNamedNumber(L"color");
+    const auto rgb = static_cast<uint32_t>(draft_.GetNamedNumber(L"color"));
     const auto ticket = Ticket();
     if (canvas_.ConnectionStyle(id_, to_string(draft_.Stringify()), false) &&
         !ticket.expired()) {
+      if (color_change)
+        canvas_.RecentColors(rgb);
       preview_ = false;
       ClosePopup(true);
     }
@@ -569,26 +581,43 @@ class FolioConnectionInspector {
     if (!Selected())
       return;
     auto body = Draft();
-    body.Width(300);
-    ColorPicker picker;
-    picker.IsAlphaEnabled(true);
-    picker.IsAlphaSliderVisible(true);
-    picker.IsAlphaTextInputVisible(true);
-    picker.Color(Ink(line_));
-    Name(picker, L"Stroke color and opacity");
-    picker.ColorChanged([this, ticket = Ticket()](const ColorPicker& sender,
-                                                  auto&&) {
-      if (ticket.expired())
-        return;
-      const auto ink = sender.Color();
-      const auto rgb = (ink.R << 16) | (ink.G << 8) | ink.B;
-      draft_.SetNamedValue(L"color", Value::CreateNumberValue(rgb));
-      draft_.SetNamedValue(
-          L"opacity", Value::CreateNumberValue(std::round(ink.A * 100. / 255)));
-      if (Preview())
-        swatch_.Fill(SolidColorBrush(ink));
-    });
-    body.Children().Append(picker);
+    const auto ticket = Ticket();
+    ScrollViewer scroll;
+    scroll.MaxHeight(456);
+    scroll.Content(FolioColorControls::Build(
+        style_, L"Stroke color",
+        static_cast<uint32_t>(line_.GetNamedNumber(L"color")),
+        static_cast<int>(line_.GetNamedNumber(L"opacity")), false,
+        canvas_.RecentColors(),
+        [this, ticket](uint32_t rgb, int opacity, bool valid) {
+          if (ticket.expired() || !Selected())
+            return;
+          if (valid) {
+            draft_.SetNamedValue(L"color", Value::CreateNumberValue(rgb));
+            draft_.SetNamedValue(L"opacity", Value::CreateNumberValue(opacity));
+            valid = Preview();
+          }
+          if (!valid) {
+            canvas_.ConnectionStyle(id_, {}, true);
+            preview_ = false;
+          }
+          swatch_.Fill(SolidColorBrush(Ink(valid ? draft_ : line_)));
+          if (done_)
+            done_.IsEnabled(valid);
+        },
+        [this, ticket] {
+          if (!ticket.expired())
+            Commit();
+        },
+        [this, ticket](bool active) {
+          if (!ticket.expired())
+            composing_ = active;
+        },
+        [this, ticket] {
+          if (!ticket.expired())
+            ClosePopup();
+        }));
+    body.Children().Append(scroll);
     ShowDraft(body, color_);
   }
 
@@ -613,20 +642,13 @@ class FolioConnectionInspector {
       if (Preview())
         weight_.Content(Disclosure(to_hstring(width) + L" pt", width));
     });
-    slider.AddHandler(UIElement::PointerReleasedEvent(),
-                      box_value(Input::PointerEventHandler(
-                          [this, ticket = Ticket()](auto&&, auto&&) {
-                            if (!ticket.expired() && preview_)
-                              Commit();
-                          })),
-                      true);
-    slider.AddHandler(UIElement::PointerCanceledEvent(),
-                      box_value(Input::PointerEventHandler(
-                          [this, ticket = Ticket()](auto&&, auto&&) {
-                            if (!ticket.expired())
-                              ClosePopup();
-                          })),
-                      true);
+    FolioColorControls::BindSlider(slider, Ticket(), dragging_,
+                                   [this](bool released) {
+                                     if (!released)
+                                       ClosePopup();
+                                     else if (preview_)
+                                       Commit();
+                                   });
     body.Children().Append(slider);
     ShowDraft(body, weight_);
   }
@@ -742,6 +764,7 @@ class FolioConnectionInspector {
   bool visible_ = false, creating_ = false, custom_ = false, preview_ = false,
        composing_ = false;
   int rows_ = 0;
+  std::optional<uint32_t> dragging_;
   Json line_{nullptr}, draft_{nullptr};
   Popup open_{nullptr};
   Button source_{nullptr};

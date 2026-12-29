@@ -38,6 +38,8 @@ struct FolioApi {
   decltype(&aven_core_folio_finish_image) finish_image = nullptr;
   decltype(&aven_core_folio_image_step) image_step = nullptr;
 
+  decltype(&aven_core_folio_colors) colors = nullptr;
+
   bool image_editor() const {
     return images() && begin_image && finish_image && image_step;
   }
@@ -62,6 +64,8 @@ inline FolioApi ResolveFolioApi(HMODULE module) {
       GetProcAddress(module, "aven_core_folio_open"));
   api.info = reinterpret_cast<decltype(api.info)>(
       GetProcAddress(module, "aven_core_folio_info"));
+  api.colors = reinterpret_cast<decltype(api.colors)>(
+      GetProcAddress(module, "aven_core_folio_colors"));
   api.edit = reinterpret_cast<decltype(api.edit)>(
       GetProcAddress(module, "aven_core_folio_edit"));
   api.rename = reinterpret_cast<decltype(api.rename)>(

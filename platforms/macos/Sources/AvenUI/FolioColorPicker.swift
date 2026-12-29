@@ -1,4 +1,5 @@
 #if AVEN_FOLIO
+    import AvenCore
     import CAvenFolio
     import SwiftUI
     #if AVEN_FOLIO_EIDOS
@@ -86,10 +87,10 @@
     enum FolioRecentColors {
         static let key = "FolioRecentColors"
         static func read(_ defaults: UserDefaults = .standard) -> [Int] {
-            Array(((defaults.array(forKey: key) as? [Int]) ?? []).filter { (0...0xffffff).contains($0) }.prefix(8))
+            FolioPalette(defaults.array(forKey: key) as? [Int] ?? []).colors
         }
         static func record(_ rgb: Int, in defaults: UserDefaults = .standard) {
-            defaults.set(Array(([rgb] + read(defaults).filter { $0 != rgb }).prefix(8)), forKey: key)
+            defaults.set(FolioPalette(read(defaults)).recording(rgb).colors, forKey: key)
         }
     }
 

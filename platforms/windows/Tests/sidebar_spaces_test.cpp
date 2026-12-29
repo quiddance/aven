@@ -10912,7 +10912,7 @@ struct SidebarSpacesTest {
     Check(panel.canvas_.Invoke(FolioUndo) && panel.canvas_.Invoke(FolioRedo),
           "Could not undo and redo the note style");
     // History operations can clear selection. Re-select the centered note.
-    const auto canvas = panel.canvas_.window();
+    auto canvas = panel.canvas_.window();
     RECT area{};
     Check(GetClientRect(canvas, &area), "Could not locate the note");
     const auto center = MAKELPARAM(area.right / 2, area.bottom / 2);
@@ -11029,6 +11029,137 @@ struct SidebarSpacesTest {
               selection_style().GetNamedString(L"align") == L"center" &&
               bold() != original,
           "Inline alignment lost focus or changed emphasis");
+    const auto open_format = [&](size_t index) {
+      const auto button = inspector.buttons_[index];
+      PumpUntil(
+          [&] {
+            return button.IsLoaded() &&
+                   button.Visibility() == Visibility::Visible;
+          },
+          "Formatting control unavailable");
+      invoke(button);
+      PumpUntil(
+          [&] {
+            return inspector.popup_ && inspector.popup_.IsOpen() &&
+                   inspector.popup_.Content().as<FrameworkElement>().IsLoaded();
+          },
+          "Formatting panel did not open");
+    };
+    const auto control = [&](const hstring& id) {
+      const auto find = [&](auto&& self,
+                            const DependencyObject& node) -> FrameworkElement {
+        if (auto field = node.try_as<FrameworkElement>();
+            field &&
+            Automation::AutomationProperties::GetAutomationId(field) == id)
+          return field;
+        for (int n = 0; n < VisualTreeHelper::GetChildrenCount(node); ++n)
+          if (auto field = self(self, VisualTreeHelper::GetChild(node, n)))
+            return field;
+        return nullptr;
+      };
+      FrameworkElement field{nullptr};
+      PumpUntil(
+          [&] {
+            const auto flyout =
+                inspector.popup_ ? inspector.popup_ : lines.open_.as<Flyout>();
+            field = find(find, flyout.Content());
+            return field && field.IsLoaded();
+          },
+          "Missing formatting field");
+      return field;
+    };
+    const auto closed = [&](HWND expected) {
+      PumpUntil([&] { return !inspector.popup_ && GetFocus() == expected; },
+                "Formatting did not restore native focus");
+    };
+    const auto color = [&](size_t index, const hstring& hex, HWND expected,
+                           int opacity = -1) {
+      open_format(index);
+      auto field = control(L"FolioColorHex").as<TextBox>();
+      field.Text(hex);
+      if (opacity >= 0)
+        control(L"FolioColorOpacity").as<TextBox>().Text(to_hstring(opacity));
+      Check(inspector.done_.IsEnabled(), "Valid color rejected");
+      invoke(inspector.done_);
+      closed(expected);
+    };
+    const auto initial_ink = selection_style().GetNamedNumber(L"color");
+    open_format(inspector.kTextColor);
+    auto hex = control(L"FolioColorHex").as<TextBox>();
+    Check(Automation::AutomationProperties::GetName(
+              control(L"FolioColorSampler")) == L"Drag to pick a screen color",
+          "Screen sampler has no accessible instruction");
+    invoke(control(L"FolioColorSwatch6").as<Button>());
+    PumpUntil([&] { return hex.Text() == L"#226ACF"; },
+              "Swatch did not update the hex field");
+    invoke(control(L"FolioColorRestore").as<Button>());
+    PumpUntil(
+        [&] {
+          return selection_style().GetNamedNumber(L"color") == initial_ink;
+        },
+        "Restore did not reset the text preview");
+    hex.Text(L"ABC");
+    Check(selection_style().GetNamedNumber(L"color") == 0xAABBCC,
+          "Short hex did not preview");
+    hex.Text(L"AB");
+    Check(!inspector.done_.IsEnabled() &&
+              selection_style().GetNamedNumber(L"color") == initial_ink,
+          "Invalid color remained active");
+    Check(inspector.Escape(), "Could not cancel text color");
+    closed(inline_note);
+    color(inspector.kTextColor, L"#226ACF", inline_note);
+    if (panel.api_.colors)
+      Check(panel.canvas_.RecentColors() == std::vector<uint32_t>{0x226acf},
+            "Canceled preview polluted recent colors");
+    const auto colored = state().GetNamedArray(L"textRuns");
+    Check(colored.Size() == 2 &&
+              colored.GetObjectAt(0).GetNamedObject(L"style").GetNamedNumber(
+                  L"color") == 0x226ACF &&
+              colored.GetObjectAt(1).GetNamedObject(L"style").GetNamedNumber(
+                  L"color") == initial_ink &&
+              SendMessageW(inline_note, EM_GETSEL, 0, 0) == MAKELONG(0, 5),
+          "Text color escaped its selected word");
+    SendMessageW(inline_note, EM_SETSEL, 0, 9);
+    SendMessageW(inline_note, WM_KEYDOWN, VK_SHIFT, 0);
+    open_format(inspector.kTextColor);
+    control(L"FolioColorHex").as<TextBox>().Text(L"00aa00");
+    invoke(control(L"FolioColorRestore").as<Button>());
+    PumpUntil([&] { return !inspector.pending_; },
+              "Restore left an ink edit pending");
+    invoke(inspector.done_);
+    closed(inline_note);
+    Check(state().GetNamedArray(L"textRuns").Size() == 2 &&
+              state().GetNamedArray(L"textRuns")
+                      .GetObjectAt(1)
+                      .GetNamedObject(L"style")
+                      .GetNamedNumber(L"color") == initial_ink,
+          "Restoring a mixed selection recolored the second word");
+    SendMessageW(inline_note, EM_SETSEL, 0, 5);
+    SendMessageW(inline_note, WM_KEYDOWN, VK_SHIFT, 0);
+    open_format(inspector.kSize);
+    auto points = control(L"FolioCustomSize").as<TextBox>();
+    points.Text(L"37");
+    Check(selection_style().GetNamedNumber(L"size") == 37, "No size preview");
+    points.Text(L"99");
+    Check(selection_style().GetNamedNumber(L"size") == 16 && inspector.Escape(),
+          "Invalid size persisted");
+    closed(inline_note);
+    open_format(inspector.kSize);
+    control(L"FolioCustomSize").as<TextBox>().Text(L"21");
+    inspector.popup_.Hide();
+    PumpUntil(
+        [&] {
+          return !inspector.popup_ &&
+                 selection_style().GetNamedNumber(L"size") == 21;
+        },
+        "Dismissing a custom size did not commit it");
+    panel.canvas_.Focus();
+    open_format(inspector.kPaper);
+    invoke(control(L"FolioPaperMint").as<Button>());
+    closed(inline_note);
+    Check(selection_style().GetNamedNumber(L"fill") == 0xa4e8d4 &&
+              selection_style().GetNamedNumber(L"color") == 0x226acf,
+          "Paper changed text color");
     Check(panel.canvas_.Escape(), "Could not leave the aligned note");
     panel.canvas_.Tool(FolioPlaceText);
     Check(inspector.buttons_[inspector.kTop].Visibility() ==
@@ -11047,14 +11178,146 @@ struct SidebarSpacesTest {
                   inspector.buttons_[inspector.kRight])
                   .empty(),
           "Tool defaults modified existing content");
+    panel.canvas_.Tool(FolioPen);
+    color(inspector.kStroke, L"c22", canvas, 73);
+    Check(state().GetNamedObject(L"defaults")
+                      .GetNamedObject(L"pen")
+                      .GetNamedNumber(L"color") == 0xcc2222 &&
+              inspector.current_.GetNamedNumber(L"opacity") == 73,
+          "Pen defaults were not independent");
+    open_format(inspector.kOpacity);
+    control(L"FolioMeasure").as<Slider>().Value(40);
+    Check(inspector.buttons_[inspector.kStroke]
+                  .Content()
+                  .as<StackPanel>()
+                  .Children()
+                  .GetAt(0)
+                  .as<Border>()
+                  .Background()
+                  .as<SolidColorBrush>()
+                  .Color()
+                  .A == 102,
+          "Pen opacity did not update the stroke sample");
+    inspector.Escape();
+    closed(canvas);
+    open_format(inspector.kStroke);
+    control(L"FolioColorOpacity").as<TextBox>().Text(L"51");
+    Check(inspector.buttons_[inspector.kOpacity]
+                  .Content()
+                  .as<StackPanel>()
+                  .Children()
+                  .GetAt(1)
+                  .as<TextBlock>()
+                  .Text() == L"51%",
+          "Stroke preview did not update pen opacity");
+    inspector.Escape();
+    closed(canvas);
+    panel.canvas_.Tool(FolioArrow);
+    Check(inspector.buttons_[inspector.kOpacity].Visibility() ==
+              Visibility::Visible,
+          "No arrow opacity");
+    panel.canvas_.Tool(FolioEllipse);
+    Check(inspector.buttons_[inspector.kRadius].Visibility() ==
+              Visibility::Collapsed,
+          "Ellipse has corners");
+    panel.canvas_.Tool(FolioDiamond);
+    Check(inspector.buttons_[inspector.kRadius].Visibility() ==
+              Visibility::Visible,
+          "Diamond missing radius");
     panel.canvas_.Tool(FolioRectangle);
     const auto corner = MAKELPARAM(area.right / 12, area.bottom / 12);
     const auto opposite = MAKELPARAM(area.right / 3, area.bottom / 4);
     SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, corner);
     SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, opposite);
     SendMessageW(canvas, WM_LBUTTONUP, 0, opposite);
-    Check(!inspector.current_ && state().GetNamedNumber(L"count") == 2,
+    Check(inspector.shape_ && !inspector.text_ &&
+              state().GetNamedNumber(L"count") == 2,
           "A selected shape exposed label formatting outside editing");
+    const auto measure = [&](size_t index, int value) {
+      open_format(index);
+      control(L"FolioMeasure").as<Slider>().Value(value);
+      invoke(inspector.done_);
+      closed(canvas);
+    };
+    measure(inspector.kRadius, 24);
+    measure(inspector.kWidth, 7);
+    Check(selection_style().GetNamedNumber(L"width") == 7 &&
+              selection_style().GetNamedNumber(L"radius") == 24,
+          "Shape measurements were lost");
+    color(inspector.kStroke, L"318", canvas, 85);
+    open_format(inspector.kFill);
+    auto percent = control(L"FolioColorOpacity").as<TextBox>();
+    percent.Text(L"101");
+    Check(!inspector.done_.IsEnabled(), "Out-of-range opacity accepted");
+    percent.Text(L"44");
+    invoke(control(L"FolioColorSwatch6").as<Button>());
+    PumpUntil(
+        [&] { return selection_style().GetNamedNumber(L"fill") == 0x226acf; },
+        "Fill swatch was unavailable");
+    Check(selection_style().GetNamedNumber(L"fill_opacity") == 44,
+          "Swatch changed opacity");
+    Check(inspector.Escape(), "Could not cancel fill");
+    closed(canvas);
+    const auto before_cancel = panel.canvas_.RecentColors();
+    const auto original_width = selection_style().GetNamedNumber(L"width");
+    open_format(inspector.kWidth);
+    inspector.dragging_ = 42;
+    control(L"FolioMeasure").as<Slider>().Value(23);
+    inspector.popup_.Hide();
+    PumpUntil([&] { return !inspector.popup_; }, "Width popup did not close");
+    Check(selection_style().GetNamedNumber(L"width") == original_width,
+          "Dismissing an active drag committed its preview");
+    const auto previous_fill = selection_style().GetNamedNumber(L"fill");
+    open_format(inspector.kFill);
+    control(L"FolioColorHex").as<TextBox>().Text(L"090807");
+    inspector.composing_ = true;
+    Check(inspector.composing() && inspector.Escape() && inspector.popup_,
+          "Escape dismissed the picker during input composition");
+    inspector.popup_.Hide();
+    PumpUntil([&] { return !inspector.popup_; }, "Color popup did not close");
+    Check(!inspector.composing() &&
+              selection_style().GetNamedNumber(L"fill") == previous_fill &&
+              panel.canvas_.RecentColors() == before_cancel,
+          "Dismissing during composition committed an old preview");
+    const auto previous_alpha =
+        selection_style().GetNamedNumber(L"fill_opacity");
+    color(inspector.kFill, L"#ffe597", canvas, 44);
+    const auto diamond_center =
+        MAKELPARAM(area.right * 5 / 24, area.bottom / 6);
+    Check(panel.canvas_.Invoke(FolioUndo), "Fill could not undo");
+    click(diamond_center);
+    Check(selection_style().GetNamedNumber(L"fill") == previous_fill &&
+              selection_style().GetNamedNumber(L"fill_opacity") ==
+                  previous_alpha &&
+              panel.canvas_.Invoke(FolioRedo),
+          "Fill and opacity did not undo together");
+    click(diamond_center);
+    Check(selection_style().GetNamedNumber(L"fill") == 0xffe597 &&
+              selection_style().GetNamedNumber(L"fill_opacity") == 44 &&
+              selection_style().GetNamedNumber(L"color") == 0x331188 &&
+              selection_style().GetNamedNumber(L"opacity") == 85,
+          "Shape fill and border were not independent");
+    const auto sample = inspector.buttons_[inspector.kFill]
+                            .Content()
+                            .as<StackPanel>()
+                            .Children()
+                            .GetAt(0)
+                            .as<Border>();
+    Check(sample.Background().as<SolidColorBrush>().Color().A == 112,
+          "Fill swatch dropped opacity");
+    open_format(inspector.kFill);
+    control(L"FolioColorHex").as<TextBox>().Text(L"fff");
+    Check(selection_style().GetNamedNumber(L"fill") == 0xffffff,
+          "Fill preview missing");
+    library.ActivateFolios(false);
+    library.ActivateFolios(true);
+    PumpUntil([&] { return panel.placed_; },
+              "Could not resume after a style preview");
+    canvas = panel.canvas_.window();
+    panel.canvas_.Focus();
+    Check(!inspector.popup_ &&
+              selection_style().GetNamedNumber(L"fill") == 0xffe597,
+          "Hiding the panel committed or retained a preview");
     SendMessageW(canvas, WM_KEYDOWN, VK_RETURN, 0);
     const auto label = GetFocus();
     Check(label && IsChild(canvas, label) &&
@@ -11080,11 +11343,18 @@ struct SidebarSpacesTest {
               inspector.buttons_[inspector.kPaper].Visibility() ==
                   Visibility::Collapsed,
           "Label alignment changed focus or exposed note paper");
+    color(inspector.kTextColor, L"188268", label);
+    Check(selection_style().GetNamedNumber(L"text_color") == 0x188268 &&
+              selection_style().GetNamedNumber(L"color") == 0x331188,
+          "Label ink changed shape border");
     focus_alignment(inspector.kLeft, FocusState::Keyboard);
     Check(panel.title_.Focus(FocusState::Keyboard),
           "Could not leave formatting");
-    PumpUntil([&] { return !IsWindow(label) && !inspector.current_; },
-              "Leaving the inspector kept the label open");
+    PumpUntil(
+        [&] {
+          return !IsWindow(label) && inspector.shape_ && !inspector.text_;
+        },
+        "Leaving the inspector kept the label open");
     panel.canvas_.Focus();
     Check(panel.canvas_.Invoke(FolioDelete, 1) &&
               state().GetNamedNumber(L"count") == 1,
@@ -11263,6 +11533,24 @@ struct SidebarSpacesTest {
           "Manual bend changes did not reach the drawing");
     const auto selected =
         static_cast<uint32_t>(state().GetNamedNumber(L"selection"));
+    invoke(lines.color_);
+    PumpUntil(
+        [&] { return lines.open_ && lines.done_ && lines.done_.IsLoaded(); },
+        "Connection color panel did not open");
+    control(L"FolioColorHex").as<TextBox>().Text(L"123456");
+    control(L"FolioColorOpacity").as<TextBox>().Text(L"79");
+    invoke(lines.done_);
+    PumpUntil([&] { return !lines.open_ && GetFocus() == canvas; },
+              "Connector color did not commit");
+    Check(
+        link().GetNamedObject(L"style").GetNamedNumber(L"color") == 0x123456 &&
+            link().GetNamedObject(L"style").GetNamedNumber(L"opacity") == 79,
+        "New connector ink was lost");
+    if (panel.api_.colors) {
+      const auto recent = panel.canvas_.RecentColors();
+      Check(!recent.empty() && recent.front() == 0x123456,
+            "Connector and text colors did not share the palette");
+    }
     auto line_style = link().GetNamedObject(L"style");
     using Windows::Data::Json::JsonValue;
     line_style.SetNamedValue(L"end", JsonValue::CreateStringValue(L"arrow"));
@@ -11297,6 +11585,17 @@ struct SidebarSpacesTest {
     invoke(lines.label_);
     PumpUntil([&] { return lines.open_ && lines.done_.IsLoaded(); },
               "Label panel did not reopen");
+    lines.label_field_.Text(hstring(std::wstring(161, L'x')));
+    PumpUntil([&] { return !lines.done_.IsEnabled(); },
+              "Long label unexpectedly valid");
+    invoke(lines.remove_);
+    PumpUntil([&] { return !lines.open_ && GetFocus() == canvas; },
+              "Could not remove an invalid label");
+    Check(link().GetNamedObject(L"style").GetNamedString(L"label").empty(),
+          "Invalid draft blocked removal");
+    invoke(lines.label_);
+    PumpUntil([&] { return lines.open_ && lines.done_.IsLoaded(); },
+              "Could not relabel after removal");
     lines.label_field_.Text(L"Next step");
     invoke(lines.follow_);
     invoke(lines.done_);
@@ -11346,6 +11645,11 @@ struct SidebarSpacesTest {
     Check(panel.id_ == id && panel.title_.Text() == L"Field notes" &&
               panel.canvas_.Invoke(FolioFit),
           "Reopen changed the title or disabled the canvas");
+    if (panel.api_.colors) {
+      const auto recent = panel.canvas_.RecentColors();
+      Check(!recent.empty() && recent.front() == 0x123456,
+            "Reopening the document lost recent colors");
+    }
     const auto reopened = panel.canvas_.window();
     Check(GetClientRect(reopened, &area), "No reopened canvas");
     const auto midpoint = MAKELPARAM(area.right / 2, area.bottom / 2);

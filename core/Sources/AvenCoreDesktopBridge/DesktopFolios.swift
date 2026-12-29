@@ -431,6 +431,19 @@
     }
 
     @MainActor
+    @c(aven_core_folio_colors)
+    public func desktopFolioColors(
+        _ handle: UnsafeMutableRawPointer?, _ rgb: Int32, _ output: UnsafeMutablePointer<UInt32>?, _ capacity: Int
+    ) -> Int {
+        guard let pane = FolioPane.get(handle), pane.current, let output, capacity >= 8,
+            (-1...0xFFFFFF).contains(rgb)
+        else { return 0 }
+        let colors = pane.library.recentColors(recording: rgb == -1 ? nil : Int(rgb))
+        for (index, value) in colors.enumerated() { output[index] = UInt32(value) }
+        return colors.count
+    }
+
+    @MainActor
     @c(aven_core_folio_edit)
     public func desktopFolioEdit(
         _ handle: UnsafeMutableRawPointer?, _ event: UInt32, _ x: Double, _ y: Double, _ factor: Double,
