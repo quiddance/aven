@@ -4,7 +4,10 @@ import SwiftUI
 
 @MainActor
 final class AboutWindowController: NSWindowController {
-    init(store: AvenStore) {
+    weak var source: AvenStore?
+
+    init(store: AvenStore, offersFeedback: Bool = true) {
+        source = store
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 560, height: 390), styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
@@ -12,9 +15,16 @@ final class AboutWindowController: NSWindowController {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: AboutView(store: store))
+        window.contentView = NSHostingView(rootView: AboutView(store: store, offersFeedback: offersFeedback))
         super.init(window: window)
         window.center()
+    }
+
+    func configure(store: AvenStore, offersFeedback: Bool) {
+        guard window?.attachedSheet == nil else { return }
+        source = store
+        (window?.contentView as? NSHostingView<AboutView>)?.rootView = AboutView(
+            store: store, offersFeedback: offersFeedback)
     }
 
     required init?(coder: NSCoder) { fatalError("Not used") }
@@ -22,6 +32,7 @@ final class AboutWindowController: NSWindowController {
 
 struct AboutView: View {
     @ObservedObject var store: AvenStore
+    var offersFeedback = true
     @State private var acknowledgmentsPresented = false
 
     var body: some View {
@@ -46,8 +57,12 @@ struct AboutView: View {
                 .textSelection(.enabled)
             VStack(spacing: 8) {
                 Text("Powered by [Chromium](https://www.chromium.org/) and the work of the open source community.")
-                Button("Open Source Acknowledgments…") { acknowledgmentsPresented = true }
-                    .buttonStyle(.link)
+                HStack(spacing: 16) {
+                    Button("Open Source Acknowledgments…") { acknowledgmentsPresented = true }
+                    if offersFeedback, FeedbackSheet.available(store) {
+                        Button("Send Feedback…") { FeedbackSheet.present(in: NSApp.keyWindow, store: store) }
+                    }
+                }.buttonStyle(.link)
             }
         }
         .font(.system(size: 13))

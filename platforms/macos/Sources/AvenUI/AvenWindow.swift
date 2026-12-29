@@ -732,6 +732,11 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func shutdown() {
         tabDrag.cancel()
+        let root = regularOwner ?? self
+        if root.aboutWindow?.source === store {
+            root.aboutWindow?.close()
+            root.aboutWindow = nil
+        }
         if regularOwner == nil {
             updates.commitForShutdown()
             updates.stop()
@@ -1068,6 +1073,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let help = section("Help")
         native("Getting Started with Aven…", #selector(showOnboarding), in: help, target: self)
         native("Keyboard Shortcuts…", #selector(showShortcutSettings), in: help, target: self)
+        native("Send Feedback…", #selector(sendFeedback), in: help, target: self)
         native("Aven Info…", #selector(about), in: help, target: self)
         let troubleshooting = nested("Troubleshooting", in: help)
         native("Reveal Aven Workspace", #selector(revealWorkspace), in: troubleshooting, target: self)
@@ -1432,6 +1438,9 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let browser = activeBrowser
         let store = browser.store
         let key = NSApp.keyWindow
+        if menuItem.action == #selector(sendFeedback) {
+            return key === browser.window && browser.window?.attachedSheet == nil && FeedbackSheet.available(store)
+        }
         if [#selector(openInternalPage(_:)), #selector(openExtensionPage(_:)), #selector(importWorkspaceLinks)]
             .contains(menuItem.action)
         {
@@ -1661,9 +1670,22 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if !NSApp.sendAction(selector, to: item.target, from: item) { NSSound.beep() }
     }
 
+    @objc private func sendFeedback() {
+        let browser = activeBrowser
+        guard NSApp.keyWindow === browser.window else { return }
+        FeedbackSheet.present(in: browser.window, store: browser.store)
+    }
+
     @objc private func about() {
-        if aboutWindow == nil {
-            aboutWindow = AboutWindowController(store: store)
+        let source = activeBrowser.store
+        let eligible = FeedbackSheet.available(source)
+        let owner = source.isPrivate ? store : source
+        if let aboutWindow {
+            if NSApp.keyWindow !== aboutWindow.window {
+                aboutWindow.configure(store: owner, offersFeedback: eligible)
+            }
+        } else {
+            aboutWindow = AboutWindowController(store: owner, offersFeedback: eligible)
         }
         aboutWindow?.showWindow(nil)
         aboutWindow?.window?.makeKeyAndOrderFront(nil)
