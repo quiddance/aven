@@ -82,6 +82,35 @@ uint32_t aven_core_folio_insert_image(AvenCoreFolio pane,
                                       bool drop,
                                       double x,
                                       double y);
+// Begin one draft for the selected local image. Copy or decode the original
+// synchronously. Do not reenter the pane or retain its pointer. Returning false
+// refuses the draft. The frame describes only the editable display properties.
+typedef bool (*AvenCoreFolioOriginal)(void* context,
+                                      const uint8_t* bytes,
+                                      size_t length);
+bool aven_core_folio_begin_image(AvenCoreFolio pane,
+                                 uint32_t id,
+                                 void* context,
+                                 AvenCoreFolioOriginal receive,
+                                 AvenFolioImage* frame);
+// Raster build only. Step the caller's draft using upright source dimensions.
+// 0..5 presets, 6/7 turn left/right, 8 flip, 9 reset, 10 toggle proportions,
+// 11/12 set width/height to x. For 20..28 supply the drag-start frame and
+// normalized x/y deltas for grips in reading order (24 moves). 30..35 query
+// preset selection and 40 queries validity. Only finish can save the draft.
+bool aven_core_folio_image_step(AvenFolioImage* frame,
+                                uint32_t width,
+                                uint32_t height,
+                                bool* locked,
+                                uint32_t command,
+                                double x,
+                                double y);
+// Finish once with the same ID. A null frame cancels. Returns 0 on refusal,
+// 1 on cancel or no change, 2 on save, or 4 when the edit needs a save retry.
+// Edits, selection changes, detach and close invalidate an outstanding draft.
+uint32_t aven_core_folio_finish_image(AvenCoreFolio pane,
+                                      uint32_t id,
+                                      const AvenFolioImage* frame);
 // Transient inline selection and composition, using Canvas UTF-16 offsets.
 // Pass UTF-8 content only during composition. Neither input nor hit testing
 // records a document edit. The frame in info is in logical canvas points.

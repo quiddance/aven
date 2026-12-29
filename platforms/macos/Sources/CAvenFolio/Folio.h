@@ -207,6 +207,16 @@ typedef struct {
   bool flipped;
 } AvenFolioImage;
 AvenFolioImage aven_folio_image_transform(AvenFolioImage frame, uint8_t action);
+#ifdef _WIN32
+// Windows raster adapter for the same draft rules as the macOS inspector.
+bool aven_folio_image_step(AvenFolioImage* frame,
+                           uint32_t source_width,
+                           uint32_t source_height,
+                           bool* locked,
+                           uint32_t command,
+                           double x,
+                           double y);
+#endif
 AvenFolioUI* aven_folio_slider_create(void);
 AvenFolioUI* aven_folio_sharing_create(bool published);
 uint8_t aven_folio_slider_measure(uint8_t low,

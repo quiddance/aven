@@ -11448,6 +11448,138 @@ struct SidebarSpacesTest {
     root.UpdateLayout();
     verify_tools();
     Check(fs::remove(image_path), "Image kept the source open");
+    if (GetProcAddress(module, "aven_core_folio_image_step"))
+      Check(panel.api_.image_editor(), "Raster image editor was not resolved");
+    const auto image_id = panel.inspector_.image_id();
+    const auto image_record = [&] {
+      return state().GetNamedObject(L"media").GetNamedObject(
+          to_hstring(image_id));
+    };
+    // Dictionary order can vary between status responses.
+    const auto same_image =
+        [&](const Windows::Data::Json::JsonObject& expected) {
+          const auto actual = image_record();
+          if (actual.Size() != expected.Size())
+            return false;
+          for (const auto& entry : expected) {
+            if (!actual.HasKey(entry.Key()) ||
+                actual.GetNamedValue(entry.Key()).Stringify() !=
+                    entry.Value().Stringify())
+              return false;
+          }
+          return true;
+        };
+    Windows::Data::Json::JsonObject edited_record{nullptr};
+    if (panel.api_.image_editor()) {
+      auto& editor = panel.image_editor_;
+      PumpUntil(
+          [&] { return image_id && panel.inspector_.edit_image_.IsLoaded(); },
+          "Image has no edit action");
+      const auto original_image = image_record();
+      const auto opened = [&] {
+        PumpUntil(
+            [&] {
+              return panel.draft_ && editor.step_ &&
+                     editor.stage_.ActualWidth() > 0;
+            },
+            "Image editor did not open");
+        Check(!IsWindowVisible(panel.canvas_.window()) &&
+                  panel.body_.Visibility() == Visibility::Collapsed &&
+                  editor.frame_.width == 240 && editor.frame_.height == 144 &&
+                  editor.frame_.turns == 0 && !editor.frame_.flipped,
+              "Image editor did not isolate the original");
+      };
+      const auto returned = [&] {
+        PumpUntil(
+            [&] {
+              return panel.placed_ && !panel.draft_ &&
+                     GetFocus() == panel.canvas_.window();
+            },
+            "Image editor did not return focus to the canvas");
+        verify_tools();
+      };
+      invoke(panel.inspector_.edit_image_);
+      opened();
+      editor.Action(1);
+      editor.Action(6);
+      Check(editor.frame_.turns == 3 && editor.frame_.height == 240,
+            "Preset or rotation did not reach the draft");
+      Check(same_image(original_image) && panel.Escape(),
+            "Preview wrote to the document or ignored Escape");
+      returned();
+      Check(same_image(original_image), "Canceled image edit persisted");
+      // Cancel before the decoder completion can publish. A late result
+      // must never replace the draft opened next with the keyboard.
+      const auto location = state().GetNamedArray(L"mediaOrigin");
+      const double dpi = GetDpiForWindow(panel.canvas_.window()) / 96.;
+      const auto hit = MAKELPARAM(
+          lround((location.GetNumberAt(0) + 120 * location.GetNumberAt(2)) *
+                 dpi),
+          lround((location.GetNumberAt(1) + 72 * location.GetNumberAt(2)) *
+                 dpi));
+      SendMessageW(panel.canvas_.window(), WM_LBUTTONDBLCLK, MK_LBUTTON, hit);
+      SendMessageW(panel.canvas_.window(), WM_LBUTTONUP, 0, hit);
+      Check(panel.draft_ && panel.Escape(),
+            "Double-click did not open an image draft");
+      returned();
+      SendMessageW(panel.canvas_.window(), WM_KEYDOWN, VK_RETURN, 0);
+      opened();
+      editor.Action(3);
+      editor.Action(7);
+      editor.Action(8);
+      editor.Action(9);
+      Check(editor.frame_.turns == 0 && !editor.frame_.flipped &&
+                editor.frame_.crop.width == 1 && editor.frame_.height == 144 &&
+                editor.locked_,
+            "Reset did not recover the original");
+      editor.Action(1);
+      Check(editor.Drag(editor.frame_, 4, 0.1, 0) &&
+                std::abs(editor.frame_.crop.x - 0.3) < 0.0001 &&
+                editor.Drag(editor.frame_, 8, -0.1, -0.2),
+            "Free crop did not move and resize");
+      editor.Action(7);
+      editor.Action(8);
+      editor.fields_[0].Text(L"8193");
+      PumpUntil([&] { return !editor.done_.IsEnabled(); },
+                "Invalid image width enabled Done");
+      editor.Action(8);
+      Check(!editor.done_.IsEnabled() && editor.fields_[0].Text() == L"8193" &&
+                !editor.preset_[0].IsEnabled() &&
+                !editor.Drag(editor.frame_, 8, -0.1, 0) &&
+                editor.frame_.flipped,
+            "Another action accepted invalid image dimensions");
+      editor.fields_[0].Text(L"168");
+      PumpUntil(
+          [&] {
+            return editor.done_.IsEnabled() && editor.frame_.width == 168;
+          },
+          "Valid image width did not enable Done");
+      Check(editor.frame_.height == 175 && editor.frame_.turns == 1 &&
+                editor.frame_.flipped,
+            "Locked size did not follow the oriented crop");
+      editor.Action(10);
+      editor.fields_[1].Text(L"210");
+      PumpUntil([&] { return editor.frame_.height == 210; },
+                "Image height did not change");
+      Check(editor.frame_.width == 168 && same_image(original_image),
+            "Unlocked size changed both axes or escaped the draft");
+      invoke(editor.done_);
+      returned();
+      const auto changed_image = image_record();
+      edited_record = changed_image;
+      Check(changed_image.GetNamedBoolean(L"flipped") &&
+                changed_image.GetNamedNumber(L"turns") == 1 &&
+                changed_image.GetNamedNumber(L"height") == 210 &&
+                changed_image.GetNamedNumber(L"width") == 168 &&
+                std::abs(changed_image.GetNamedArray(L"crop").GetNumberAt(2) -
+                         0.8) < 0.0001 &&
+                panel.Flush(),
+            "Done did not commit all image changes");
+      Check(panel.canvas_.Invoke(FolioUndo) && same_image(original_image),
+            "Undo did not restore the original image in one step");
+    } else {
+      Check(!image_id, "Image editor shown without draft support");
+    }
     Check(panel.canvas_.Invoke(FolioUndo) &&
               state().GetNamedNumber(L"count") == before_image,
           "Image drop did not undo as a single edit");
@@ -11455,6 +11587,10 @@ struct SidebarSpacesTest {
               state().GetNamedNumber(L"count") == before_image + 1 &&
               panel.Flush(),
           "Image did not redo");
+    if (edited_record)
+      Check(panel.canvas_.Invoke(FolioRedo) && same_image(edited_record) &&
+                panel.Flush(),
+            "Image edit did not redo");
     panel.Back();
     show_list();
     // A restored rectangle alone does not prove the original was recovered.
@@ -11479,6 +11615,8 @@ struct SidebarSpacesTest {
               "Image document did not reopen");
     Check(state().GetNamedNumber(L"count") == before_image + 1,
           "Reopened image missing");
+    if (edited_record)
+      Check(same_image(edited_record), "Reopened image lost edits");
     Check(uploads == 1 && panel.canvas_.Paint() && uploads == 1,
           "Repaint did not reuse the restored texture");
     verify_tools();

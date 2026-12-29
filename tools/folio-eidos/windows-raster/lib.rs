@@ -2,6 +2,8 @@
 //! Use the same native Canvas scene builder and Vello drawing operations.
 //! Only presentation uses Direct3D, copying the opaque RGBA frame once.
 //! This is a build-time alternative to the Eidos device adapter.
+mod image;
+
 use std::{collections::HashMap, ffi::c_void, sync::Arc};
 use vello_common::pixmap::PixelMetadata;
 pub use vello_cpu::{Image, ImageSource, Pixmap, RenderContext as Scene, Resources, kurbo, peniko};

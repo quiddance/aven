@@ -98,6 +98,23 @@ class WindowsFolioBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "aven_core_workspace_open"):
                 build.check_exports(optional)
 
+    def test_raster_inspector_is_optional_only_for_other_builds(self):
+        directory = self.root / "core/Sources/AvenCoreDesktopBridge"
+        directory.mkdir(parents=True)
+        (directory / "Entries.swift").write_text("@c(aven_core_folio_image_step)")
+        header = self.root / "platforms/desktop/prototype/folio_core_bridge.h"
+        header.parent.mkdir(parents=True)
+        header.write_text("bool aven_core_folio_image_step(void); bool aven_core_folio_begin_image(void);")
+        session = "  Name: aven_core_folio_begin_image\n"
+        draft = "  Name: aven_core_folio_image_step\n"
+        with patch.object(build, "ROOT", self.root):
+            build.check_exports(session, raster=False)
+            build.check_exports(session + draft, raster=True)
+            with self.assertRaisesRegex(ValueError, "aven_core_folio_image_step"):
+                build.check_exports(session, raster=True)
+            with self.assertRaisesRegex(ValueError, "aven_core_folio_begin_image"):
+                build.check_exports(draft, raster=False)
+
     def test_arm64_locked_release_archive_and_required_link_inputs(self):
         version = build.pins()["rust"]
         command = subprocess.CompletedProcess(

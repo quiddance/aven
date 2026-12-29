@@ -17,6 +17,7 @@
 #include <winrt/Windows.System.h>
 
 #include "../chromium/folio_bridge.h"
+#include "FolioImageEditor.h"
 #include "FolioPanelArt.h"
 #include "FolioPanelInspector.h"
 #include "FolioPanelTools.h"
@@ -75,8 +76,8 @@ class FolioPanel {
   Grid root() const { return root_; }
   bool editing() const { return pane_ != nullptr; }
   bool composing() const {
-    return search_ime_ || title_ime_ || inspector_.composing() ||
-           canvas_.composing();
+    return search_ime_ || title_ime_ || image_editor_.composing() ||
+           inspector_.composing() || canvas_.composing();
   }
 
   bool Open(HWND parent,
@@ -90,6 +91,12 @@ class FolioPanel {
     parent_ = parent;
     api_ = api;
     tools_.Images(api_.images());
+    canvas_.edit_image = {};
+    if (api_.image_editor()) {
+      canvas_.edit_image = [this, life = Weak()] {
+        return !life.expired() && EditImage();
+      };
+    }
     workspace_ = workspace;
     child_ = child;
     return Refresh();
@@ -105,6 +112,7 @@ class FolioPanel {
     placed_ = false;
     focus_canvas_ = false;
     ++generation_;
+    DiscardDraft();
     ResetImage();
     body_.Visibility(Visibility::Collapsed);
     DismissActions();
@@ -135,7 +143,7 @@ class FolioPanel {
     visible_ = true;
     Theme();
     Layout();
-    body_.Visibility(Visibility::Visible);
+    body_.Visibility(draft_ ? Visibility::Collapsed : Visibility::Visible);
     if (pane_)
       Position();
     return true;
@@ -144,6 +152,10 @@ class FolioPanel {
   void Focus() {
     if (!visible_)
       return;
+    if (draft_) {
+      image_editor_.Focus();
+      return;
+    }
     if (!pane_)
       search_.Focus(FocusState::Programmatic);
     else if (failed_)
@@ -187,6 +199,13 @@ class FolioPanel {
       return false;
     if (composing())
       return true;
+    if (draft_) {
+      if (image_editor_.root().Visibility() == Visibility::Visible)
+        image_editor_.Escape();
+      else
+        EndDraft(nullptr);
+      return true;
+    }
     if (confirmation_) {
       CancelConfirmation();
       return true;
@@ -384,6 +403,7 @@ class FolioPanel {
                   Windows::UI::ViewManagement::UIColorType::Background)
             : paper;
     page_.Background(Brush(base));
+    image_editor_.root().Background(page_.Background());
     tools_.palette.Background(Brush(base));
     tools_.zoom.Background(Brush(base));
     inspector_.card.Background(Brush(base));
@@ -881,8 +901,8 @@ class FolioPanel {
           panel->id_ == request.id;
       if (!source && !(panel == this && opens))
         continue;
-      if (panel->composing() || panel->canvas_.manipulating() ||
-          !panel->Flush()) {
+      if (panel->draft_ || panel->composing() ||
+          panel->canvas_.manipulating() || !panel->Flush()) {
         if (!life.expired() && Current(request))
           Problem(action, L"busy");
         return;
@@ -961,6 +981,126 @@ class FolioPanel {
     std::wstring path;
   };
 
+  struct ImageDraft {
+    uint32_t id;
+    hstring name;
+    AvenFolioImage frame{};
+    FolioImages::Prepared preview;
+  };
+
+  void DiscardDraft() {
+    if (draft_)
+      api_.finish_image(pane_, draft_->id, nullptr);
+    ClearDraft();
+  }
+
+  void ClearDraft() {
+    if (!draft_)
+      return;
+    draft_.reset();
+    image_editor_.Hide();
+    image_editor_.root().Visibility(Visibility::Collapsed);
+    loading_.Visibility(Visibility::Collapsed);
+  }
+
+  void EndDraft(const AvenFolioImage* frame, bool failed = false) {
+    if (!draft_)
+      return;
+    const auto life = Weak();
+    const auto token = generation_;
+    const auto result = api_.finish_image(pane_, draft_->id, frame);
+    ClearDraft();
+    if (life.expired() || token != generation_ || !visible_)
+      return;
+    if (!ReadInfo(false)) {
+      Hide();
+      return;
+    }
+    if (failed || (frame && !result)) {
+      image_notice_.Text(
+          failed
+              ? L"Couldn’t open this image. Try adding the file again."
+              : L"Couldn’t apply the edits. Select the image and try again.");
+      image_notice_.Visibility(Visibility::Visible);
+    }
+    focus_canvas_ = true;
+    body_.Visibility(Visibility::Visible);
+  }
+
+  static bool CopyOriginal(void* context,
+                           const uint8_t* bytes,
+                           size_t length) noexcept try {
+    if (!bytes || !length || length > 32 * 1024 * 1024)
+      return false;
+    static_cast<ImageDraft*>(context)->preview.bytes.assign(bytes,
+                                                            bytes + length);
+    return true;
+  } catch (...) {
+    return false;
+  }
+
+  bool EditImage() {
+    const auto id = inspector_.image_id();
+    if (!id || draft_ || image_ || !visible_ || !pane_ || failed_ ||
+        composing() || !canvas_.CanImport() || !api_.image_editor())
+      return false;
+    const auto life = Weak();
+    auto draft = std::make_shared<ImageDraft>();
+    draft->id = id;
+    draft->name = inspector_.image_name();
+    draft_ = draft;
+    ResetImage();
+    // Hide the HWND and drop its textures before opening a draft. Detach
+    // invalidates older drafts. Keep layout from reattaching until Done.
+    placed_ = false;
+    canvas_.Hide();
+    if (life.expired() || draft_ != draft)
+      return true;
+    body_.Visibility(Visibility::Collapsed);
+    loading_.Visibility(Visibility::Visible);
+    if (!api_.begin_image(pane_, id, draft.get(), CopyOriginal,
+                          &draft->frame)) {
+      EndDraft(nullptr, true);
+      return true;
+    }
+    LoadDraft(root_.DispatcherQueue(), this, life, draft);
+    return true;
+  }
+
+  static winrt::fire_and_forget LoadDraft(
+      Microsoft::UI::Dispatching::DispatcherQueue queue,
+      FolioPanel* panel,
+      std::weak_ptr<int> life,
+      std::shared_ptr<ImageDraft> draft) {
+    try {
+      co_await winrt::resume_background();
+      auto& image = draft->preview;
+      const bool ok = FolioImages::Decode(image.bytes.data(),
+                                          image.bytes.size(), image.pixels);
+      std::vector<uint8_t>().swap(image.bytes);
+      queue.TryEnqueue([panel, life, draft, ok] {
+        if (life.expired() || panel->draft_ != draft)
+          return;
+        if (!ok) {
+          panel->EndDraft(nullptr, true);
+          return;
+        }
+        try {
+          panel->image_editor_.Show(std::move(draft->preview.pixels),
+                                    draft->frame, draft->name, panel->api_);
+          panel->loading_.Visibility(Visibility::Collapsed);
+          panel->image_editor_.root().Visibility(Visibility::Visible);
+          panel->image_editor_.Focus();
+        } catch (...) {
+          if (!life.expired() && panel->draft_ == draft)
+            panel->EndDraft(nullptr, true);
+        }
+      });
+    } catch (...) {
+      // The dispatcher may already be shutting down.
+    }
+  }
+
   void ResetImage() {
     image_.reset();
     image_notice_.Visibility(Visibility::Collapsed);
@@ -987,6 +1127,9 @@ class FolioPanel {
     const bool added = width && height && canvas_.Insert(request, request->at);
     if (life.expired() || token != generation_)
       return;
+    image_notice_.Text(
+        L"Couldn’t add the image. Try a local PNG or JPEG up to 32 MB and 40 "
+        L"megapixels.");
     image_notice_.Visibility(added ? Visibility::Collapsed
                                    : Visibility::Visible);
     if (added && !life.expired() && token == generation_)
@@ -1107,9 +1250,17 @@ class FolioPanel {
     editor_.Children().Append(header);
     image_notice_.Margin({14, 2, 14, 8});
     image_notice_.TextWrapping(TextWrapping::Wrap);
-    image_notice_.Text(
-        L"Couldn’t add the image. Try a local PNG or JPEG up to 32 MB and 40 "
-        L"megapixels.");
+    loading_.Text(L"Opening image…");
+    loading_.HorizontalAlignment(HorizontalAlignment::Center);
+    loading_.VerticalAlignment(VerticalAlignment::Center);
+    loading_.Visibility(Visibility::Collapsed);
+    root_.Children().Append(loading_);
+    image_editor_.root().Visibility(Visibility::Collapsed);
+    root_.Children().Append(image_editor_.root());
+    image_editor_.finish = [this, life](const AvenFolioImage* frame) {
+      if (!life.expired())
+        EndDraft(frame);
+    };
     image_notice_.Visibility(Visibility::Collapsed);
     Automation::AutomationProperties::SetLiveSetting(
         image_notice_, Automation::Peers::AutomationLiveSetting::Polite);
@@ -1327,6 +1478,7 @@ class FolioPanel {
 
   bool RetirePane() {
     const auto life = Weak();
+    DiscardDraft();
     const auto close = api_.close;
     const auto token = ++generation_;
     placed_ = false;
@@ -1534,7 +1686,8 @@ class FolioPanel {
   }
 
   void Position() {
-    if (positioning_ || !visible_ || !pane_ || failed_ || !stage_.IsLoaded())
+    if (draft_ || positioning_ || !visible_ || !pane_ || failed_ ||
+        !stage_.IsLoaded())
       return;
     positioning_ = true;
     struct Reset {
@@ -1617,6 +1770,9 @@ class FolioPanel {
   bool placed_ = false, positioning_ = false;
   bool compact_ = false, compact_empty_ = false;
   Frame last_frame_{};
+  FolioImageEditor image_editor_{style_};
+  std::shared_ptr<ImageDraft> draft_;
+  TextBlock loading_;
   TextBlock image_notice_;
   std::shared_ptr<ImageRequest> image_;
   Grid root_, body_, list_, page_, editor_, stage_;
