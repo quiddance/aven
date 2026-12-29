@@ -129,7 +129,11 @@ private final class DesktopCommandBar {
             }
             folioLookup = lookup
             // A title can still be private when its writer belongs to another window.
-            hasFolioMatches = !matches.isEmpty
+            // Add Split hides visible documents from results only. Their titles
+            // must get the same suggestion suppression as a normal lookup.
+            hasFolioMatches =
+                !matches.isEmpty
+                || (addingSplit && !library.matchingFolios(workflow.query, split: false, visible: []).isEmpty)
             if hasFolioMatches || searchingFolios { clearSuggestions() }
             return true
         }

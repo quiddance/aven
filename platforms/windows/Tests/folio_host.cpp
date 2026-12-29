@@ -241,7 +241,7 @@ void Render(AvenCoreFolio pane) {
 #endif
 
 struct NativeRow {
-  std::string tab, document, name;
+  std::string tab, document, name, profile;
   bool selected = false;
 };
 
@@ -249,13 +249,14 @@ NativeRow FolioTab(AvenCoreWorkspaceHandle owner) {
   NativeRow result;
   aven_core_workspace_visit(
       owner, &result,
-      [](void* context, int32_t kind, const char* id, const char*, const char*,
-         const char* name, const char* url, const char* icon, uint32_t flags) {
+      [](void* context, int32_t kind, const char* id, const char*,
+         const char* profile, const char* name, const char* url,
+         const char* icon, uint32_t flags) {
         if (kind != AVEN_WORKSPACE_TAB || !(flags & AVEN_WORKSPACE_FOLIO))
           return;
         auto& row = *static_cast<NativeRow*>(context);
         REQUIRE(row.tab.empty() && !*url && *icon);
-        row = {id, icon, name, (flags & AVEN_WORKSPACE_SELECTED) != 0};
+        row = {id, icon, name, profile, (flags & AVEN_WORKSPACE_SELECTED) != 0};
       });
   return result;
 }
@@ -299,6 +300,32 @@ std::string CommandFolio(AvenCoreWorkspaceHandle owner,
   return document;
 }
 
+// This uses the bridge only. No suggestion request leaves the test process.
+bool SuggestionAllowed(AvenCoreWorkspaceHandle owner,
+                       const NativeRow& row,
+                       const char* query) {
+  auto bar = aven_core_command_open_split_in_window(owner, nullptr);
+  REQUIRE(bar && aven_core_command_enable_folios(bar));
+  aven_core_command_set_query(bar, query);
+  REQUIRE(aven_core_command_enable_folios(bar));
+  const char* url = "https://example.invalid/search";
+  REQUIRE(aven_core_command_set_native_search(bar, row.profile.c_str(), query,
+                                              &query, &url, 1,
+                                              AVEN_NATIVE_SEARCH_READY, 1, 1));
+  char* profile = nullptr;
+  char* text = nullptr;
+  auto token = aven_core_command_begin_suggestions(bar, &profile, &text);
+  const bool allowed = token != nullptr;
+  if (token)
+    aven_core_dispose_string(token);
+  if (profile)
+    aven_core_dispose_string(profile);
+  if (text)
+    aven_core_dispose_string(text);
+  aven_core_command_close(bar);
+  return allowed;
+}
+
 void Promote(AvenCoreWorkspaceHandle owner,
              AvenCoreFolio pane,
              const fs::path& path) {
@@ -321,6 +348,8 @@ void Promote(AvenCoreWorkspaceHandle owner,
   REQUIRE(CommandFolio(owner, true, "folio field", true).empty());
   const auto row = FolioTab(owner);
   REQUIRE(row.document == id && row.selected && row.name == "Field notes");
+  REQUIRE(!SuggestionAllowed(owner, row, "Field notes"));
+  REQUIRE(SuggestionAllowed(owner, row, "unrelated search"));
   REQUIRE(!action(4, id) && !action(1, page));
   REQUIRE(action(6, row.tab, id.c_str()) && !action(5, row.tab, page.c_str()));
   REQUIRE(action(12, row.tab, id.c_str()));

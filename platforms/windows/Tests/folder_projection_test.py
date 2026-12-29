@@ -1492,6 +1492,7 @@ struct Library : Surface {
   bool SpaceAutosavePresented() const { return autosave; }
   bool CanInvokeSpacesManager(int request) const { return !request && focused; }
   bool ShowingFolios() const { return false; }
+  struct NativeTabs { bool composing() const { return false; } } tabs;
   struct Panel { bool composing() const { return false; } } *folios_ = nullptr;
   LIBRARY_COMPOSING
   LIBRARY_EDITOR
