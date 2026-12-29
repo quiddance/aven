@@ -1,5 +1,6 @@
 //! One per-process worker. Restore verified data even when automatic checks are off.
 //! The browser loads this library for its lifetime. Tests never start a real worker.
+use crate::packs;
 use lorica::{
     EASYLIST, EASYPRIVACY, Filter, Source,
     update::{INDEX_LIMIT, INTERVAL, MAX_BYTES, RETRY, Updater},
@@ -57,6 +58,7 @@ const INDEX: &str =
 const RELEASES: &str = "https://github.com/quiddance/lorica/releases/download/";
 #[derive(Clone, Copy, Default)]
 struct Checks {
+    selection_changed: bool,
     automatic: bool,
     ready: bool,
     requested: bool,
@@ -105,6 +107,11 @@ static CHANGED: Condvar = Condvar::new();
 
 fn checks() -> std::sync::MutexGuard<'static, Checks> {
     CHECKS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn selection_changed() {
+    checks().selection_changed = true;
+    CHANGED.notify_one();
 }
 
 pub(super) fn enable(value: bool) {
@@ -213,16 +220,32 @@ fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, Failure> {
     Ok(data)
 }
 
-fn refresh(worker: &mut Updater<'_>, custom: Option<&str>) -> Result<bool, Failure> {
+fn refresh(
+    worker: &mut Updater<'_>,
+    custom: Option<&str>,
+    channel: Option<(&str, u8)>,
+) -> Result<bool, Failure> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     if let Some(url) = custom {
         return Ok(worker.apply(&fetch(url, MAX_BYTES)?, now)?);
     }
-    let index = fetch(INDEX, INDEX_LIMIT)?;
+    let (index_url, prefix) = match channel {
+        Some((id, _)) => (INDEX.replace("list-channel", &format!("list-{id}")), id),
+        None => (INDEX.to_owned(), "lists"),
+    };
+    let still_selected = || {
+        if channel.is_some_and(|(_, bit)| packs::selected() & bit == 0) {
+            return Err("list deselected");
+        }
+        Ok(())
+    };
+    still_selected()?;
+    let index = fetch(&index_url, INDEX_LIMIT)?;
     worker
         .refresh(&index, now, |revision| {
+            still_selected()?;
             fetch(
-                &format!("{RELEASES}lists-v1-{revision}/lorica.bin"),
+                &format!("{RELEASES}{prefix}-v1-{revision}/lorica.bin"),
                 MAX_BYTES,
             )
         })
@@ -261,11 +284,15 @@ fn wait_until_due(delay: Duration) {
     let guard = checks();
     if !guard.automatic {
         let _guard = CHANGED
-            .wait_while(guard, |s| !s.automatic && !s.requested)
+            .wait_while(guard, |s| {
+                !s.automatic && !s.requested && !s.selection_changed
+            })
             .unwrap_or_else(|e| e.into_inner());
     } else if !delay.is_zero() {
         let _result = CHANGED
-            .wait_timeout_while(guard, delay, |s| s.automatic && !s.requested)
+            .wait_timeout_while(guard, delay, |s| {
+                s.automatic && !s.requested && !s.selection_changed
+            })
             .unwrap_or_else(|e| e.into_inner());
     }
 }
@@ -323,6 +350,10 @@ pub(super) fn start(filter: &'static Filter) {
                     eprintln!("Lorica list refresh unavailable. Keeping active rules.");
                     return;
                 };
+                // Each channel owns a separate updater, revision and writer lease.
+                // Load an opted-in cache even when automatic downloads are off.
+                let catalog = packs::CHANNELS.map(|(pack, _)| [pack.source()]);
+                let mut optional: [Option<Updater<'_>>; 3] = [None, None, None];
                 let mut delay = remaining(&cache, filter.current().revision() != 0);
                 let last_success = cache
                     .join("success")
@@ -345,11 +376,52 @@ pub(super) fn start(filter: &'static Filter) {
                             .duration_since(SystemTime::now())
                             .unwrap_or_default(),
                     );
+                    let changed = std::mem::take(&mut checks().selection_changed);
+                    let selected = packs::selected();
+                    let mut missing = false;
+                    for (index, (pack, bit)) in packs::CHANNELS.into_iter().enumerate() {
+                        if selected & bit == 0 {
+                            optional[index] = None;
+                            continue;
+                        }
+                        if optional[index].is_none() {
+                            let input = packs::filter(index);
+                            let path = root.join(public).join("optional").join(pack.source().id);
+                            optional[index] =
+                                Updater::open(input, &catalog[index], key, &path).ok();
+                            if input.current().revision() != 0 {
+                                packs::changed();
+                            }
+                        }
+                        missing |= packs::filter(index).current().revision() == 0
+                            || optional[index].is_none();
+                    }
+                    if changed && selected != 0 && missing {
+                        deadline = SystemTime::now();
+                    }
                     if !checks().begin(SystemTime::now() >= deadline) {
                         continue;
                     }
                     mark(&cache, "attempt");
-                    let success = refresh(&mut worker, custom).is_ok();
+                    let base = refresh(&mut worker, custom, None);
+                    if matches!(base, Ok(true)) {
+                        packs::changed();
+                    }
+                    let mut success = base.is_ok();
+                    for (index, (pack, bit)) in packs::CHANNELS.into_iter().enumerate() {
+                        if selected & packs::selected() & bit == 0 {
+                            continue;
+                        }
+                        let refreshed = optional[index]
+                            .as_mut()
+                            .map(|updater| refresh(updater, None, Some((pack.source().id, bit))));
+                        match refreshed {
+                            Some(Ok(true)) => packs::changed(),
+                            Some(Ok(false)) => {}
+                            _ if packs::selected() & bit != 0 => success = false,
+                            _ => {}
+                        }
+                    }
                     if success {
                         mark(&cache, "success");
                         delay = INTERVAL;

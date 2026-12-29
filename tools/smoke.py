@@ -81,6 +81,7 @@ class Fixture(BaseHTTPRequestHandler):
         "/fullscreen-child": "fullscreen-child.html",
         "/full-page": "full-page.html",
         "/cosmetic": "cosmetic.html",
+        "/optional-lists": "optional-lists.html",
         "/cosmetic-frame": "cosmetic.html",
         "/cosmetic-control": "cosmetic.html",
     }
@@ -1146,6 +1147,8 @@ def main(
                     }
                     if b"aven-lorica-controls-v1" in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
                         expected.add("aven-lorica-controls-v1")
+                    if os.environ.get("AVEN_SMOKE_LORICA_PACKS") == "1":
+                        expected.add("aven-lorica-packs-v1")
                 if full_page_only:
                     expected = {
                         "bridge-version",

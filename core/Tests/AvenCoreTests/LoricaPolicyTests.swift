@@ -23,4 +23,24 @@ final class LoricaPolicyTests: XCTestCase {
         policy.setProtection(true, for: "site.example")
         XCTAssertTrue(policy.exceptions.isEmpty)
     }
+
+    func testOptionalListsRequireExplicitSelectionAndRoundTrip() throws {
+        var policy = try JSONDecoder().decode(
+            ContentBlockingPreferences.self,
+            from: Data(#"{"blockAds":false,"blockTrackers":false,"germany":"true"}"#.utf8))
+        XCTAssertEqual(policy.selectedLists, 0)
+        policy.germany = true
+        policy.italy = true
+        policy.cookieBanners = true
+        XCTAssertEqual(policy.selectedLists, 11)
+        XCTAssertFalse(policy.blockAds || policy.blockTrackers)
+        policy.setProtection(false, for: "news.example")
+        XCTAssertEqual(policy.engineExceptions, ["news.example": 1])
+        let saved = try JSONEncoder().encode(policy)
+        XCTAssertEqual(try JSONDecoder().decode(ContentBlockingPreferences.self, from: saved), policy)
+        policy.useStandardProtection()
+        XCTAssertEqual(policy.selectedLists, 9)
+        XCTAssertFalse(policy.cookieBanners)
+        XCTAssertEqual(policy.engineExceptions, ["news.example": 1])
+    }
 }

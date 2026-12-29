@@ -94,7 +94,9 @@ struct SiteBlockingControls: View {
     let host: String
 
     var body: some View {
-        SettingsToggle("Allow ads on this site", isOn: exception(\.allowAds))
+        SettingsToggle(
+            store.preferences.contentBlocking.cookieBanners ? "Allow ads and cookie banners" : "Allow ads on this site",
+            isOn: exception(\.allowAds))
         SettingsToggle("Allow trackers on this site", isOn: exception(\.allowTrackers))
     }
 

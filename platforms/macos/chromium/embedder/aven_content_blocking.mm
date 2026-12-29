@@ -44,6 +44,10 @@ struct AvenListStatus {
 };
 extern "C" AvenListStatus aven_adblock_list_status();
 extern "C" bool aven_adblock_check_now();
+extern "C" bool aven_adblock_packs_supported();
+extern "C" uint8_t aven_adblock_suggest_pack(const char*);
+extern "C" uint64_t aven_adblock_pack_revision(uint8_t);
+extern "C" void aven_adblock_select_packs(uint8_t, bool, void (*)());
 extern "C" uint64_t aven_adblock_revision();
 extern "C" void aven_adblock_initialize();
 extern "C" void aven_adblock_automatic_updates(bool enabled);
@@ -101,6 +105,7 @@ PAGE_USER_DATA_KEY_IMPL(BlockingCounts);
 
 struct BlockingSettings {
   bool hiding = true;
+  bool banners = false;
   bool ads = true;
   bool trackers = true;
   std::map<std::string, int> exceptions;
@@ -129,8 +134,8 @@ using CosmeticPage = aven::cosmetic::Page<aven::mojom::Transparency>;
 aven::cosmetic::Policy CosmeticPolicy(const GURL& top) {
   const int allowed = AllowedCategories(top);
   return {Settings().hiding ? aven_adblock_stylesheet : nullptr,
-          Settings().ads && !(allowed & 1),
-          Settings().trackers && !(allowed & 2)};
+          (Settings().ads || Settings().banners) && !(allowed & 1),
+          Settings().trackers && !(allowed & 2), Settings().ads};
 }
 
 const char* RequestType(network::mojom::RequestDestination destination) {
@@ -190,7 +195,7 @@ struct RequestPolicy {
     auto* state = CosmeticPage::FromWebContents(contents);
     const bool paused =
         state && state->ads_paused() && source_page && source_page->IsPrimary();
-    ads = settings.ads && !(allowed & 1) && !paused;
+    ads = (settings.ads || settings.banners) && !(allowed & 1) && !paused;
     trackers = settings.trackers && !(allowed & 2);
     source = request.request_initiator && !request.request_initiator->opaque()
                  ? request.request_initiator->GetURL().spec()
@@ -457,6 +462,12 @@ NSDictionary<NSString*, NSNumber*>* AvenFilterListStatus() {
   const auto status = aven_adblock_list_status();
   return @{
     @"revision" : @(aven_adblock_revision()),
+    @"supportsPacks" : @(aven_adblock_packs_supported()),
+    @"germany" : @(aven_adblock_pack_revision(1)),
+    @"italy" : @(aven_adblock_pack_revision(8)),
+    @"cookie" : @(aven_adblock_pack_revision(2)),
+    @"suggested" : @(aven_adblock_suggest_pack(
+        NSLocale.preferredLanguages.firstObject.UTF8String)),
     @"extraLists" : @(status.extra_lists),
     @"ready" : @(status.ready),
     @"automatic" : @(status.automatic),
@@ -481,7 +492,8 @@ void AvenSetAutomaticHiding(bool enabled) {
 
 void AvenSetContentBlocking(BOOL ads,
                             BOOL trackers,
-                            NSDictionary<NSString*, NSNumber*>* exceptions) {
+                            NSDictionary<NSString*, NSNumber*>* exceptions,
+                            uint8_t packs) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   aven_adblock_initialize();
   // Match BrowserUpdatePolling.preferenceKey and its first-run default.
@@ -503,6 +515,14 @@ void AvenSetContentBlocking(BOOL ads,
   BlockingSettings next;
   next.hiding = Settings().hiding;
   next.ads = ads;
+  next.banners = aven_adblock_packs_supported() && (packs & 2);
+  // The Rust worker never touches a WebContents. Re-resolve the open
+  // documents with the current selection when a verified sheet arrives.
+  aven_adblock_select_packs(packs, ads, [] {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      CosmeticPage::PolicyChanged();
+    });
+  });
   next.trackers = trackers;
   for (NSString* key in exceptions) {
     if (![key isKindOfClass:NSString.class] ||

@@ -46,31 +46,67 @@
             let requests: UInt64
         }
 
+        struct Packs: Encodable, Equatable {
+            let germany: Bool
+            let italy: Bool
+            let cookie: Bool
+            let suggested: String?
+
+            init?(_ data: [String: NSNumber], prefs: ContentBlockingPreferences) {
+                guard data["supportsPacks"]?.boolValue == true else { return nil }
+                germany = prefs.germany
+                italy = prefs.italy
+                cookie = prefs.cookieBanners
+                switch data["suggested"]?.intValue {
+                case 1: suggested = "germany"
+                case 8: suggested = "italy"
+                default: suggested = nil
+                }
+            }
+        }
+
         struct Lists: Encodable, Equatable {
             let summary: String
             let details: String
             let canUpdate: Bool
 
-            init(_ data: [String: NSNumber]) {
+            init(_ data: [String: NSNumber], packs: Packs? = nil) {
                 let revision = data["revision"]?.uint64Value ?? 0
                 let checking = data["checking"]?.boolValue == true
                 let ready = data["ready"]?.boolValue == true
                 let automatic = data["automatic"]?.boolValue == true
                 let failed = data["failed"]?.boolValue == true
                 let active = revision == 0 ? "Packaged" : "Verified"
-                let state = checking ? "Checking…" : failed ? "Check failed" : active
                 var names = ["EasyList", "EasyPrivacy"]
                 if revision != 0, let mask = data["extraLists"]?.uint64Value {
                     if mask & 1 != 0 { names.append("EasyList Germany") }
                     if mask & 2 != 0 { names.append("EasyList Cookie") }
                     if mask & 4 != 0 { names.append("Fanboy’s Annoyance") }
                 }
-                summary = "\(names.count) lists · \(state)"
-                canUpdate = ready && !checking
                 var lines = [
-                    names.joined(separator: ", ") + " · \(active) rules"
+                    names.joined(separator: ", ") + " · " + active
                         + (revision == 0 ? "" : " · Revision \(revision)")
                 ]
+                var missing = false
+                if let packs {
+                    for (name, key, selected) in [
+                        ("EasyList Germany", "germany", packs.germany),
+                        ("EasyList Italy", "italy", packs.italy),
+                        ("EasyList Cookie", "cookie", packs.cookie),
+                    ] where selected {
+                        let version = data[key]?.uint64Value ?? 0
+                        if version > 0 {
+                            names.append(name)
+                            lines.append("\(name) · Revision \(version)")
+                        } else {
+                            missing = true
+                            lines.append("\(name) · Awaiting download")
+                        }
+                    }
+                }
+                let state = checking ? "Checking…" : failed ? "Check failed" : missing ? "Pending" : active
+                summary = "\(names.count) lists · \(state)"
+                canUpdate = ready && !checking
                 if checking {
                     lines.append("Checking for updates…")
                 } else if failed {
@@ -101,6 +137,7 @@
         let site: Site?
         let lists: Lists?
         let error: String?
+        var packs: Packs?
     }
 
     struct LoricaControls: View {
@@ -113,7 +150,7 @@
 
         private struct Intent: Decodable {
             enum Operation: String, Decodable {
-                case ads, trackers, hiding, standard, update, exceptions
+                case ads, trackers, hiding, standard, update, exceptions, germany, italy, cookie
                 case protect, allowAds, allowTrackers, reset, reload, privacy, reveal, reloadOnce, inspect
             }
             let op: Operation
@@ -123,6 +160,7 @@
         @ObservedObject var store: AvenStore
         var document: Document?
         var openExceptions: () -> Void = {}
+        @State private var packs: ProtectionSnapshot.Packs?
         @State private var status: ProtectionSnapshot.Lists?
         @State private var error: String?
         @State private var repair: ProtectionSnapshot.Repair?
@@ -179,11 +217,14 @@
             return ProtectionSnapshot(
                 ads: prefs.blockAds, trackers: prefs.blockTrackers,
                 hiding: canHide ? prefs.hideElements : nil, exceptionCount: site == nil ? prefs.exceptions.count : 0,
-                site: site, lists: status, error: error)
+                site: site, lists: status, error: error, packs: packs)
         }
 
         private func refresh() {
-            let next = store.engine?.filterListStatus.map(ProtectionSnapshot.Lists.init)
+            let data = store.engine?.filterListStatus
+            let selection = data.flatMap { ProtectionSnapshot.Packs($0, prefs: store.preferences.contentBlocking) }
+            if packs != selection { packs = selection }
+            let next = data.map { ProtectionSnapshot.Lists($0, packs: selection) }
             if next != status { status = next }
             guard let target = document, current(target) else { return }
             let available = ProtectionSnapshot.Repair(target.page.siteRepairState)
@@ -240,7 +281,7 @@
                     guard let value = intent.value else { return }
                     change {
                         var rule = $0.exception(for: target.host)
-                        if intent.op == .allowAds && $0.blockAds { rule.allowAds = value }
+                        if intent.op == .allowAds && ($0.blockAds || $0.cookieBanners) { rule.allowAds = value }
                         if intent.op == .allowTrackers && $0.blockTrackers { rule.allowTrackers = value }
                         $0.replaceException(rule)
                     }
@@ -255,6 +296,18 @@
                         case .ads: $0.blockAds = value
                         case .trackers: $0.blockTrackers = value
                         case .hiding: $0.hideElements = value
+                        default: break
+                        }
+                    }
+                case .germany, .italy, .cookie:
+                    guard let value = intent.value, store.engine?.applyProtection != nil,
+                        store.engine?.filterListStatus?["supportsPacks"]?.boolValue == true
+                    else { return }
+                    change {
+                        switch intent.op {
+                        case .germany: $0.germany = value
+                        case .italy: $0.italy = value
+                        case .cookie: $0.cookieBanners = value
                         default: break
                         }
                     }

@@ -26,6 +26,27 @@
                 "Expected \(label) in \(buttons.map { $0.accessibilityLabel() ?? $0.title })")
         }
 
+        func testSelectionsDistinguishPendingAndVerifiedLists() throws {
+            var prefs = ContentBlockingPreferences()
+            prefs.cookieBanners = true
+            prefs.germany = true
+            var status: [String: NSNumber] = ["ready": 1, "cookie": 23, "suggested": 8]
+            XCTAssertNil(ProtectionSnapshot.Packs(status, prefs: prefs))
+            status["supportsPacks"] = 1
+            let packs = try XCTUnwrap(ProtectionSnapshot.Packs(status, prefs: prefs))
+            XCTAssertEqual(packs.suggested, "italy")
+            XCTAssertFalse(packs.italy)
+            var lists = ProtectionSnapshot.Lists(status, packs: packs)
+            XCTAssertEqual(lists.summary, "3 lists · Pending")
+            XCTAssertTrue(lists.details.contains("Germany · Awaiting download"))
+            status["germany"] = 24
+            status["failed"] = 1
+            lists = ProtectionSnapshot.Lists(status, packs: packs)
+            XCTAssertEqual(lists.summary, "4 lists · Check failed")
+            XCTAssertTrue(lists.details.contains("Cookie · Revision 23"))
+            XCTAssertTrue(lists.details.contains("Germany · Revision 24"))
+        }
+
         func testListHealthKeepsFallbackExplicit() {
             var state: [String: NSNumber] = ["ready": 1, "failed": 1, "revision": 0]
             state["extraLists"] = 5

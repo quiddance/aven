@@ -60,8 +60,16 @@ extension EngineSmoke {
         else { return finish(error: "Repair form submission: \(page.title)") }
         do {
             try await checkFrameLimit(page, base: base)
+            #if AVEN_LORICA
+                if ProcessInfo.processInfo.environment["AVEN_SMOKE_LORICA_PACKS"] == "1" {
+                    page.load(base.appendingPathComponent("optional-lists"))
+                    guard await ready("packs-000") else { return finish(error: "Initial packs: \(page.title)") }
+                    try await exerciseProtectionViews(page, packs: true)
+                    checks.append("aven-lorica-packs-v1")
+                }
+            #endif
         } catch {
-            return finish(error: "Frame count: \(error)")
+            return finish(error: "Protection boundary: \(error)")
         }
         checks.append("cosmetic-repair-boundaries")
         finish(error: nil)

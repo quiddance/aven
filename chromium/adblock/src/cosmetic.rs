@@ -1,9 +1,6 @@
 //! Synchronous, call-scoped handoff. Only CSS leaves the filter library.
 use crate::filter;
-use lorica::{
-    Categories,
-    cosmetic::{Document, Frame},
-};
+use lorica::cosmetic::{Document, Frame};
 use std::ffi::{CStr, c_char, c_void};
 
 /// # Safety
@@ -34,11 +31,16 @@ pub unsafe extern "C" fn aven_adblock_stylesheet(
     } else {
         Frame::TopLevel
     };
-    let css = filter().current().stylesheet(Document {
-        url,
-        frame,
-        enabled: Categories { ads, trackers },
-        auto_hide: true,
+    let css = crate::packs::with_selection(ads, trackers, |layers, enabled| {
+        layers.stylesheet(
+            &filter().current(),
+            Document {
+                url,
+                frame,
+                enabled,
+                auto_hide: true,
+            },
+        )
     });
     if !css.is_empty() {
         copy(context, css.as_ptr(), css.len());

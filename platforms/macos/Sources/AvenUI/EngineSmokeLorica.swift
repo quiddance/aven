@@ -79,7 +79,7 @@ extension EngineSmoke {
     }
 
     #if AVEN_LORICA
-        private func exerciseProtectionViews(_ page: AVPage) async throws {
+        func exerciseProtectionViews(_ page: AVPage, packs: Bool = false) async throws {
             let rect = NSRect(x: 0, y: 0, width: 304, height: 760)
             let panel = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
             panel.isReleasedWhenClosed = false
@@ -107,9 +107,10 @@ extension EngineSmoke {
                 control.performClick(nil)
                 try await Task.sleep(for: .milliseconds(180))
             }
-            func toggleFirst(_ state: NSControl.StateValue) throws {
+            func toggle(_ state: NSControl.StateValue, at index: Int = 0) throws {
                 guard let root = panel.contentView,
-                    let toggle = descendants(root).compactMap({ $0 as? NSSwitch }).first, toggle.isEnabled
+                    let toggle = descendants(root).compactMap({ $0 as? NSSwitch }).dropFirst(index).first,
+                    toggle.isEnabled
                 else { throw ProtectionFailure("Missing protection switch") }
                 toggle.state = state
                 guard toggle.sendAction(toggle.action, to: toggle.target) else {
@@ -136,17 +137,66 @@ extension EngineSmoke {
                 let url = URL(fileURLWithPath: folder).appendingPathComponent(name + ".png")
                 try bitmap.representation(using: .png, properties: [:])?.write(to: url, options: .withoutOverwriting)
             }
+            func showPrivacy(height: CGFloat) {
+                let size = NSSize(width: 550, height: height)
+                panel.setContentSize(size)
+                let privacy = ContentBlockingSettings(store: shortcutStore)
+                panel.contentView = NSHostingView(rootView: privacy.background(Color(nsColor: .windowBackgroundColor)))
+                panel.setContentSize(size)
+            }
+            if packs {
+                showPrivacy(height: 610)
+                try await click("Filter lists")
+                func choose(_ index: Int, _ value: Bool, _ expected: UInt8) async throws {
+                    try toggle(value ? .on : .off, at: index)
+                    guard await waitFor({ self.shortcutStore.preferences.contentBlocking.selectedLists == expected })
+                    else { throw ProtectionFailure("List selection at \(index) failed") }
+                }
+                try await choose(0, true, 1)
+                try await choose(1, true, 9)
+                try await choose(2, true, 11)
+                guard engine.filterListStatus?["automatic"] == 0, page.title == "packs-000" else {
+                    throw ProtectionFailure("Unexpected automatic download")
+                }
+                try await click("Update now")
+                guard await waitFor({ self.engine.filterListStatus?["checking"] == 0 }, iterations: 2400),
+                    engine.filterListStatus?["failed"] == 0,
+                    await waitFor({ page.title == "packs-111" }), await hidden(page) == 3,
+                    await waitFor({ button("Update now")?.isEnabled == true })
+                else {
+                    throw ProtectionFailure(
+                        "Verified pack activation: \(page.title) \(String(describing: engine.filterListStatus))")
+                }
+                try await capture("active")
+                try await click("Back")
+                try await capture("summary")
+                try await click("Protection level")
+                try await capture("custom")
+                try await choose(3, false, 9)
+                guard await waitFor({ page.title == "packs-110" }) else { throw ProtectionFailure("Notice opt-out") }
+                try await click("Back")
+                try await click("Filter lists")
+                try await choose(0, false, 8)
+                guard await waitFor({ page.title == "packs-010" }) else { throw ProtectionFailure("German opt-out") }
+                try await choose(1, false, 0)
+                guard await waitFor({ page.title == "packs-000" }) else { throw ProtectionFailure("Italian opt-out") }
+                try await choose(2, true, 2)
+                guard await waitFor({ page.title == "packs-001" }) else { throw ProtectionFailure("Notice opt-in") }
+                try await choose(2, false, 0)
+                guard await waitFor({ page.title == "packs-000" }) else { throw ProtectionFailure("Notice restore") }
+                return
+            }
             guard await waitFor({ button("Site not working?") != nil }) else {
                 throw ProtectionFailure("Missing embedded repair view")
             }
             try await capture("page")
             let original = shortcutStore.preferences.contentBlocking
-            try toggleFirst(.off)
+            try toggle(.off)
             guard await waitFor({ page.title == "visible" }),
                 shortcutStore.preferences.contentBlocking.exception(for: "cosmetic.aven.test").allowTrackers,
                 page.siteRepairState?["canReload"] == 0
             else { throw ProtectionFailure("Site switch did not apply") }
-            try toggleFirst(.on)
+            try toggle(.on)
             guard await waitFor({ page.title == "hidden" }), shortcutStore.preferences.contentBlocking == original
             else {
                 throw ProtectionFailure("Site switch did not reset")
@@ -176,14 +226,11 @@ extension EngineSmoke {
                     page.profileDocument != before && !page.loading && page.siteRepairState?["adsPaused"] == 1
                 })
             else { throw ProtectionFailure("Temporary reload did not settle") }
-            panel.setContentSize(NSSize(width: 550, height: 540))
-            let privacy = ContentBlockingSettings(store: shortcutStore)
-            panel.contentView = NSHostingView(rootView: privacy.background(Color(nsColor: .windowBackgroundColor)))
-            panel.setContentSize(NSSize(width: 550, height: 540))
+            showPrivacy(height: 670)
             try await capture("privacy")
             try await click("Protection level")
             try await capture("level")
-            try toggleFirst(.off)
+            try toggle(.off)
             guard await waitFor({ !self.shortcutStore.preferences.contentBlocking.blockAds }),
                 shortcutStore.preferences.contentBlocking.blockTrackers
             else { throw ProtectionFailure("Privacy switch did not apply") }
