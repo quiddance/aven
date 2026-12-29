@@ -138,6 +138,11 @@ struct AvenView: View {
             && !store.selectingPageContent
             && editingSpace == nil && creation == nil && tabEdit == nil && !popoverPresented && mediaLibrary.preview == nil
     }
+    static func toastInset(windowWidth: CGFloat, panelWidth: CGFloat) -> CGFloat {
+        // Keep 320 points for two lines of text and controls, plus the two outer margins.
+        min(panelWidth + 6, max(0, windowWidth - 360))
+    }
+
     private var panelWidth: CGFloat {
         guard let section = store.librarySection else { return sidebarWidth }
         return libraryPanelWidth(section)
@@ -315,9 +320,10 @@ struct AvenView: View {
             }
         )
         .overlay(alignment: .bottom) {
+            let inset = panelPinned ? Self.toastInset(windowWidth: availableWidth, panelWidth: panelWidth) : 0
             ToastView(store: store).padding(.horizontal, 20).padding(.bottom, 22)
-                .padding(.leading, panelPinned && panelPosition == .left ? panelWidth + 6 : 0)
-                .padding(.trailing, panelPinned && panelPosition == .right ? panelWidth + 6 : 0)
+                .padding(.leading, panelPosition == .left ? inset : 0)
+                .padding(.trailing, panelPosition == .right ? inset : 0)
                 .animation(sidebarAnimation, value: panelPinned)
                 .allowsHitTesting(store.toast != nil)
         }
@@ -794,13 +800,7 @@ struct AvenView: View {
                     .padding(.top, 8)
             )
             .padding(.top, -8)
-            let captures = store.deviceCaptures
-            if !captures.isEmpty || !store.mediaTabs.isEmpty {
-                SidebarMediaControls(store: store, captures: captures).padding(.horizontal, 8)
-            }
-            if let updates {
-                SidebarUpdateBadge(updates: updates, restart: restartToUpdate).padding(.horizontal, 8)
-            }
+            sidebarBottomRows()
         }
         .padding(.bottom, 52)  // Reserve the footer and its spacing beneath the preview.
         .background {
@@ -913,7 +913,20 @@ struct AvenView: View {
         spaceSwipe.select(id, store: store, reduceMotion: reduceMotion)
     }
 
-    private var sidebarFooter: some View {
+    @ViewBuilder func sidebarBottomRows(defaults: UserDefaults = .standard) -> some View {
+        let captures = store.deviceCaptures
+        if !captures.isEmpty || !store.mediaTabs.isEmpty {
+            SidebarMediaControls(store: store, captures: captures).padding(.horizontal, 8)
+        }
+        if let updates {
+            SidebarUpdateBadge(updates: updates, restart: restartToUpdate).padding(.horizontal, 8)
+        }
+        SidebarFeedback(store: store, defaults: defaults) {
+            FeedbackSheet.present(in: promptWindow(), store: store)
+        }
+    }
+
+    var sidebarFooter: some View {
         SidebarFooter(spaces: store.hasSpaceSidebar ? store.presentationWorkspace.spaces : [], selection: store.space.id) {
             if store.sidebarPosition == .left { downloadsButton } else { addMenu }
         } spaceButton: { saved in
