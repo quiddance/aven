@@ -37,7 +37,7 @@
             XCTAssertEqual(packs.suggested, "italy")
             XCTAssertFalse(packs.italy)
             var lists = ProtectionSnapshot.Lists(status, packs: packs)
-            XCTAssertEqual(lists.summary, "3 lists · Pending")
+            XCTAssertEqual(lists.summary, "3 lists · Download pending")
             XCTAssertTrue(lists.details.contains("Germany · Awaiting download"))
             status["germany"] = 24
             status["failed"] = 1
@@ -60,7 +60,7 @@
             state["revision"] = 42
             let busy = ProtectionSnapshot.Lists(state)
             XCTAssertTrue(busy.details.contains("Revision 42"))
-            XCTAssertTrue(busy.summary.hasPrefix("4 lists"))
+            XCTAssertEqual(busy.summary, "Updating lists…")
             XCTAssertTrue(busy.details.contains("Germany"))
             XCTAssertFalse(busy.canUpdate)
         }

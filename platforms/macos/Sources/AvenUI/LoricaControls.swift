@@ -104,23 +104,23 @@
                         }
                     }
                 }
-                let state = checking ? "Checking…" : failed ? "Check failed" : missing ? "Pending" : active
-                summary = "\(names.count) lists · \(state)"
+                let state = failed ? "Check failed" : missing ? "Download pending" : active
+                summary = checking ? "Updating lists…" : "\(names.count) lists · \(state)"
                 canUpdate = ready && !checking
-                if checking {
-                    lines.append("Checking for updates…")
-                } else if failed {
+                if !checking && failed {
                     lines.append("Check failed. The current rules remain active.")
                 }
+                lines.append("")
                 if let date = Self.date(data["lastSuccess"]) { lines.append("Last checked \(date)") }
                 if !ready {
                     lines.append("Update service unavailable.")
                 } else if !automatic {
                     lines.append("Automatic downloads are off in General.")
+                    if missing && !checking { lines.append("Choose Update now to download selected lists.") }
                 } else if let date = Self.date(data["nextAttempt"]) {
                     lines.append("Next check \(date)")
                 }
-                lines.append("Powered by Brave’s open-source adblock-rust engine.")
+                lines.append("Powered by Brave’s adblock-rust.")
                 details = lines.joined(separator: "\n")
             }
 

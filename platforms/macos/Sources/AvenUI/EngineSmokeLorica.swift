@@ -159,6 +159,7 @@ extension EngineSmoke {
                     throw ProtectionFailure("Unexpected automatic download")
                 }
                 try await click("Update now")
+                try await capture("checking")
                 guard await waitFor({ self.engine.filterListStatus?["checking"] == 0 }, iterations: 2400),
                     engine.filterListStatus?["failed"] == 0,
                     await waitFor({ page.title == "packs-111" }), await hidden(page) == 3,
@@ -168,6 +169,9 @@ extension EngineSmoke {
                         "Verified pack activation: \(page.title) \(String(describing: engine.filterListStatus))")
                 }
                 try await capture("active")
+                try await click("List details")
+                try await capture("expanded")
+                try await click("List details")
                 try await click("Back")
                 try await capture("summary")
                 try await click("Protection level")
