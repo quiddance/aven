@@ -9,6 +9,47 @@ from pathlib import Path
 
 from release_plan import MAC, REPO, URL, numeric
 
+# Only presentation and packaging conventions live here. Availability comes
+# from the published release, including for channels with just one installer.
+PLATFORMS = {
+    "macos": ("Mac", {"dmg", "pkg"}),
+    "windows": ("Windows", {"zip", "exe", "msi", "msix"}),
+    "linux": ("Linux", {"AppImage", "deb", "rpm"}),
+    "android": ("Android", {"apk"}),
+}
+MAC_CHIPS = {"arm64": "Apple silicon", "x64": "Intel", "x86_64": "Intel"}
+PACKAGE = re.compile(
+    r"([a-z]+)-(arm64|x64|x86_64|amd64|aarch64|universal|x86)"
+    r"(-unsigned)?\.([a-zA-Z]+)"
+)
+
+
+def downloads(assets, version, tag):
+    prefix = f"Aven-{version}-"
+    names = {
+        asset["name"]
+        for asset in assets
+        if asset.get("state") == "uploaded" and isinstance(asset.get("name"), str) and asset["name"].startswith(prefix)
+    }
+    for name in sorted(names):
+        package = PACKAGE.fullmatch(name.removeprefix(prefix))
+        if not package:
+            continue
+        system, arch, unsigned, extension = package.groups()
+        if system not in PLATFORMS:
+            continue
+        platform, formats = PLATFORMS[system]
+        if extension not in formats:
+            continue
+        if system == "macos" and arch in MAC_CHIPS:
+            arch = f"({MAC_CHIPS[arch]})"
+        label = f"{platform} {arch}"
+        if unsigned or extension != "dmg":
+            kind = extension if extension == "AppImage" else extension.upper()
+            label += f" ({'unsigned ' if unsigned else ''}{kind})"
+        # Use the trusted repository and validated filename, never free-form URLs or labels.
+        yield f"[Download for {label}]({URL}/releases/download/{tag}/{name})"
+
 
 def announcement(event):
     repo = event["repository"]
@@ -31,13 +72,14 @@ def announcement(event):
         return None
     channel = "Nightly" if nightly else "Stable"
     page = f"{URL}/releases/tag/{tag}"
-    installer = f"Aven-{version}-macos-arm64.dmg"
-    links = f"[Release notes]({page})"
-    if any(asset["name"] == installer and asset["state"] == "uploaded" for asset in release.get("assets", [])):
-        links = f"[Download for Apple silicon]({URL}/releases/download/{tag}/{installer}) · {links}"
+    links = list(downloads(release.get("assets", []), version, tag))
+    links.append(f"[Release notes]({page})")
+    description = "\n".join(links)
+    if len(description) > 4096:
+        description = f"[Downloads and release notes]({page})"
     return {
         "allowed_mentions": {"parse": []},
-        "embeds": [{"title": f"Aven {channel} {version} for macOS", "url": page, "description": links}],
+        "embeds": [{"title": f"Aven {channel} {version}", "url": page, "description": description}],
     }
 
 
