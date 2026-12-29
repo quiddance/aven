@@ -4370,6 +4370,13 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
 - (BOOL)checkFilterLists {
   return !_privateProfile && !_shuttingDown && AvenCheckFilterLists();
 }
+- (void)applyProtection:(BOOL)ads
+               trackers:(BOOL)trackers
+             exceptions:(NSDictionary<NSString*, NSNumber*>*)exceptions
+                  packs:(uint8_t)packs {
+  if (!_privateProfile && !_shuttingDown)
+    AvenSetContentBlocking(ads, trackers, exceptions, packs);
+}
 - (void)setAutomaticHiding:(BOOL)enabled {
   if (!_privateProfile && !_shuttingDown)
     AvenSetAutomaticHiding(enabled);

@@ -485,6 +485,10 @@ NS_SWIFT_UI_ACTOR
 @property(nonatomic, readonly)
     NSDictionary<NSString*, NSNumber*>* filterListStatus;
 - (BOOL)checkFilterLists;
+- (void)applyProtection:(BOOL)ads
+               trackers:(BOOL)trackers
+             exceptions:(NSDictionary<NSString*, NSNumber*>*)exceptions
+                  packs:(uint8_t)packs;
 - (void)setAutomaticHiding:(BOOL)enabled;
 - (nullable id<AVPDFPreview>)previewPDF:(NSData*)data
                                    name:(NSString*)name

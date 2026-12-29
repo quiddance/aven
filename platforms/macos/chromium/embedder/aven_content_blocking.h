@@ -42,7 +42,8 @@ void AvenCountHidden(content::WebContents* contents, void (^reply)(NSInteger));
 void AvenSetAutomaticHiding(bool enabled);
 void AvenSetContentBlocking(BOOL ads,
                             BOOL trackers,
-                            NSDictionary<NSString*, NSNumber*>* exceptions);
+                            NSDictionary<NSString*, NSNumber*>* exceptions,
+                            uint8_t packs = 0);
 #endif
 
 #endif

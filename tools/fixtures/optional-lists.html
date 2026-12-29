@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style>body { min-height: 3000px } #onetrust-banner-sdk { position: fixed; inset: 0 }</style>
+<div id="WerbungOben">German supplement</div>
+<div class="ad-fisso">Italian supplement</div>
+<div id="onetrust-banner-sdk" role="dialog">
+  <button id="accept">Accept</button>
+  <button id="reject">Reject</button>
+</div>
+<button id="settings">Privacy settings</button>
+<script>
+  const settings = document.getElementById("settings");
+  for (const button of document.querySelectorAll("[role=dialog] button")) {
+    button.onclick = () => {
+      document.cookie = "decision=" + button.id;
+      localStorage.setItem("decision", button.id);
+    };
+  }
+  settings.focus({preventScroll: true});
+  scrollTo(0, 175);
+  setInterval(() => {
+    const intact = document.activeElement === settings && scrollY > 0 &&
+      !document.cookie.includes("decision=") && !localStorage.getItem("decision");
+    const flags = ["#WerbungOben", ".ad-fisso", "#onetrust-banner-sdk"]
+      .map(selector => Number(getComputedStyle(document.querySelector(selector)).display === "none"));
+    document.title = intact ? "packs-" + flags.join("") : "unexpected consent, scroll or focus change";
+  }, 50);
+</script>

@@ -12,6 +12,21 @@ https://easylist.to/easylist/easyprivacy.txt
 Used under Creative Commons Attribution-ShareAlike 3.0 Unported.
 https://easylist.to/pages/licence.html
 
+Optional subscriptions downloaded only when selected
+
+EasyList Germany (unchanged) and EasyList Italy (assembled from 14 upstream sections
+with a Lorica header and separators), by The EasyList authors.
+https://easylist.to/easylistgermany/easylistgermany.txt
+https://github.com/easylist/easylistitaly
+https://creativecommons.org/licenses/by-sa/3.0/
+
+EasyList Cookie (unchanged) by The EasyList authors and Fanboy.
+https://secure.fanboy.co.nz/fanboy-cookiemonster.txt
+https://creativecommons.org/licenses/by/3.0/
+
+Signed release receipts and source revisions
+https://github.com/quiddance/lorica/releases
+
 Creative Commons Legal Code
 
 Attribution-ShareAlike 3.0 Unported
@@ -9497,7 +9512,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 Lorica and additional Rust dependencies (including platform transport and tooling)
-https://github.com/quiddance/lorica/tree/f71fcfac79e3b35e1a9cf2695b822267934b5b01
+https://github.com/quiddance/lorica/tree/bb10af94fc2bbb673bda7a914fc94691ad39e29f
 Identical license texts below are grouped under the corresponding package names.
 
 

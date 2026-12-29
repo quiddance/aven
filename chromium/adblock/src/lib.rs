@@ -1,4 +1,5 @@
 mod cosmetic;
+mod packs;
 use lorica::{Categories, EASYLIST, EASYPRIVACY, Filter, Snapshot};
 use std::{
     ffi::{CStr, c_char},
@@ -113,11 +114,12 @@ pub unsafe extern "C" fn aven_adblock_matches(
     ) else {
         return 0;
     };
-    mask(
-        filter()
-            .current()
-            .check(url, source, kind, method, Categories { ads, trackers }),
-    )
+    packs::with_selection(ads, trackers, |layers, enabled| {
+        let result = layers.check(&filter().current(), url, source, kind, method, enabled);
+        // Preserve the two existing count buckets. Banner matches contribute
+        // to the ad bucket once, even when the same ad rule also matched.
+        mask(result.categories) | u8::from(result.cookie)
+    })
 }
 
 #[cfg(test)]

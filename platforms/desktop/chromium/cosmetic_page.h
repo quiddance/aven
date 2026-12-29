@@ -41,6 +41,7 @@ struct Policy {
   Stylesheet stylesheet;
   bool ads;
   bool trackers;
+  bool can_pause_ads = true;
 };
 
 // Owned by the same WebContents as the network policy. The platform supplies
@@ -90,7 +91,7 @@ class Page final : public content::WebContentsObserver,
            !controller.GetPendingEntry() && entry && !entry->GetHasPostData() &&
            entry->GetURL() == url && url.SchemeIsHTTPOrHTTPS() &&
            !url.has_username() && !url.has_password() && policy.ads &&
-           policy.trackers;
+           policy.trackers && policy.can_pause_ads;
   }
 
   bool ReloadOnce() {
@@ -113,7 +114,7 @@ class Page final : public content::WebContentsObserver,
         handle->IsErrorPage())
       return false;
     const auto policy = resolve_(handle->GetURL());
-    return policy.ads && policy.trackers;
+    return policy.ads && policy.trackers && policy.can_pause_ads;
   }
 
   // Sample only on an explicit detail request. Keep the receivers here so
