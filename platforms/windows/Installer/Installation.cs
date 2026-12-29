@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Security.AccessControl;
 using System.Security.Principal;
 
@@ -160,27 +162,85 @@ namespace Aven.Setup
             finally { File.Delete(temp); }
         }
 
-        static void Discard(string path)
+        [DataContract]
+        sealed class Identity
         {
-            if (!Directory.Exists(path)) return;
-            OwnTree(path);
-            Directory.Delete(path, true);
+            [DataMember(Name = "version", IsRequired = true)]
+            public string Version { get; set; }
         }
 
-        internal static void Apply(Payload payload, bool remove, Action committing)
+        static string InstalledVersion()
+        {
+            using (var source = File.OpenRead(Path.Combine(App, "Nightly.json")))
+            {
+                var data = (Identity)new DataContractJsonSerializer(typeof(Identity)).ReadObject(source);
+                Package.Require(Version.TryParse(data.Version, out _), Unknown);
+                return data.Version;
+            }
+        }
+
+        static string RetiredPath() => Path.Combine(Root, ".retired-" + Guid.NewGuid().ToString("N"));
+
+        // Previous is exclusively a complete rollback. Only delete from retired
+        // slots, keeping the file inventory until all listed children are gone.
+        static bool Reclaim(string path)
+        {
+            try
+            {
+                string marker = Path.Combine(path, Marker);
+                var entries = Contents(path, false);
+                var owned = new HashSet<string>(File.ReadAllLines(marker), StringComparer.Ordinal);
+                if (!owned.Contains("Aven.exe") || !owned.Contains("Uninstall.exe") || !entries.All(owned.Contains))
+                    return false;
+                bool complete = true;
+                foreach (string name in entries.Reverse())
+                {
+                    string entry = Path.Combine(path, name);
+                    try
+                    {
+                        if (Directory.Exists(entry)) Directory.Delete(entry);
+                        else File.Delete(entry);
+                    }
+                    catch (IOException) { complete = false; }
+                    catch (UnauthorizedAccessException) { complete = false; }
+                }
+                if (!complete) return false;
+                File.Delete(marker);
+                Directory.Delete(path);
+                return true;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+        }
+
+        internal static bool Apply(Payload payload, bool remove, Action committing)
         {
             PlainDirectory(Root);
+            foreach (var old in Directory.EnumerateDirectories(Root, ".retired-*"))
+                if (Guid.TryParseExact(Path.GetFileName(old).Substring(".retired-".Length), "N", out _))
+                    Reclaim(old);
+            string retired = RetiredPath();
             if (Directory.Exists(Previous))
             {
                 OwnTree(Previous);
                 if (!Directory.Exists(App)) Directory.Move(Previous, App);
-                else { OwnTree(App); Discard(Previous); }
+                else
+                {
+                    OwnTree(App);
+                    CheckShell(true);
+                    Register(InstalledVersion());
+                    string interrupted = RetiredPath();
+                    Directory.Move(Previous, interrupted);
+                    Reclaim(interrupted);
+                }
             }
             bool installed = Directory.Exists(App);
             Package.Require(installed || !remove, "Aven Nightly is already removed.");
             CheckClosed();
             CheckShell(installed);
-            string oldVersion = (string)Registry.GetValue(@"HKEY_CURRENT_USER\" + Key, "DisplayVersion", "") ?? "";
+            string oldVersion = installed ? InstalledVersion() : "";
             if (!remove && installed && Version.TryParse(oldVersion, out var prior))
                 Package.Require(prior <= new Version(Package.Version), "A newer Nightly is installed. Download the latest installer.");
             string stage = Path.Combine(Root, ".install-" + Guid.NewGuid().ToString("N"));
@@ -209,6 +269,7 @@ namespace Aven.Setup
                         Directory.Move(stage, App);
                         Register(Package.Version);
                     }
+                    if (installed) Directory.Move(Previous, retired);
                 }
                 catch
                 {
@@ -221,10 +282,7 @@ namespace Aven.Setup
                     else Unregister();
                     throw;
                 }
-                // A locked old file can be reclaimed by the next maintenance run.
-                try { Discard(Previous); }
-                catch (IOException) when (!remove) { }
-                catch (UnauthorizedAccessException) when (!remove) { }
+                return !installed || Reclaim(retired);
             }
             finally
             {

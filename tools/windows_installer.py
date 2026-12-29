@@ -74,6 +74,7 @@ def build(source, output):
         "System.Core",
         "System.Xml",
         "System.Xaml",
+        "System.Runtime.Serialization",
         "System.IO.Compression",
         "WindowsBase",
         "PresentationCore",

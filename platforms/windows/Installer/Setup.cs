@@ -188,7 +188,7 @@ namespace Aven.Setup
             });
             try
             {
-                await Task.Run(() => Installation.Apply(payload, removing, () => {
+                bool cleaned = await Task.Run(() => Installation.Apply(payload, removing, () => {
                     // Resolve a pending warning before swapping anything. Cancellation
                     // and entry to the short commit phase are serialized on the UI thread.
                     while (true)
@@ -203,8 +203,9 @@ namespace Aven.Setup
                         })) return;
                     }
                 }));
-                if (removing) Show(Page.Done, "Nightly removed", "Your browsing data is still on this PC.", "Done", null);
-                else Show(Page.Done, "Nightly is ready", "Aven Nightly  ·  " + Package.Version, "Open Nightly", "Close");
+                const string deferred = "Windows is using some old files. Setup will retry cleanup next time.";
+                if (removing) Show(Page.Done, "Nightly removed", cleaned ? "Your browsing data is still on this PC." : deferred, "Done", null);
+                else Show(Page.Done, "Nightly is ready", cleaned ? "Aven Nightly  ·  " + Package.Version : deferred, "Open Nightly", "Close");
             }
             catch (Exception ex)
             {
