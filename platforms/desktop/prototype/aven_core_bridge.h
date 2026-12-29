@@ -203,6 +203,8 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_SHARED_ESSENTIAL = 1u << 16,
   // Complete tab rows include Essentials embedded in splits.
   AVEN_WORKSPACE_ESSENTIAL_TAB = 1u << 17,
+  // Native editor. URL is empty and icon carries the document UUID.
+  AVEN_WORKSPACE_FOLIO = 1u << 18,
 };
 
 enum AvenCoreWorkspaceAction {
@@ -2214,6 +2216,7 @@ enum AvenCoreCommandBarRowKind {
   AVEN_COMMAND_ACTION,
   AVEN_COMMAND_BROWSE,
   AVEN_COMMAND_FREQUENT,
+  AVEN_COMMAND_FOLIO,
 };
 
 // NAVIGATION.id marks an opted-in native DEFAULT search independently of its
@@ -2251,6 +2254,10 @@ enum AvenWindowsCommandCapability {
 int32_t aven_core_command_windows_catalog(AvenCoreCommandBarHandle session,
                                           int32_t capabilities);
 int32_t aven_core_command_is_local(AvenCoreCommandBarHandle session);
+// Optional Windows Canvas build. The UI thread opts in on open and refreshes
+// before each row visit. A Folio row's ID is document UUID.generation UUID.
+// Only the native Folio action accepts it. It is never a page destination.
+int32_t aven_core_command_enable_folios(AvenCoreCommandBarHandle session);
 // Only catalog settings destinations can be restored. Opening also checks
 // the exact Space, selected tab, site (if applicable) and profile access.
 int32_t aven_core_command_settings_allowed(const char* address);

@@ -886,6 +886,7 @@ class CommandBar {
     bool selected = false;
     bool provider = false;
     bool local = false;
+    bool folio = false;
     Button button{nullptr};
     Grid row, icon_slot;
     TextBlock title, detail, action;
@@ -1383,9 +1384,19 @@ class CommandBar {
     };
     // Resolve keyboard text while keeping pointer indices on their shown query.
     if (!index || !shown_query || *shown_query != text) {
+      // A document may be renamed, trashed or restored while the bar is
+      // open. Return must not switch to another document or a web search.
+      const auto selected_folio = [this] {
+        for (const auto& [id, row] : controls_) {
+          if (row->selected && row->folio && CurrentRow(row))
+            return id;
+        }
+        return std::string();
+      };
+      const auto document = selected_folio();
       const auto preview = preview_draft_ ? completion_ : suspended_preview_;
       Resolve();
-      if (!current(text) || index ||
+      if (!current(text) || index || selected_folio() != document ||
           (!preview.empty() && (!preview_draft_ || preview != completion_)))
         return false;
     }
@@ -1771,6 +1782,7 @@ class CommandBar {
       control->selected = row.selected;
       control->provider = row.kind == CommandPresentationKind::kProvider;
       control->local = IsCatalogRow(row.kind);
+      control->folio = row.kind == CommandPresentationKind::kFolio;
       const bool details = row.kind == CommandPresentationKind::kAction ||
                            row.kind == CommandPresentationKind::kHistory ||
                            row.kind == CommandPresentationKind::kClosedTab;
@@ -1806,7 +1818,10 @@ class CommandBar {
       const bool invalid_address =
           row.kind == CommandPresentationKind::kNavigation &&
           row.action == L"Cannot Open Address";
-      if (control->local) {
+      if (row.kind == CommandPresentationKind::kFolio) {
+        control->glyph.Glyph(aven::icons::FontGlyph(L"doc.text"));
+        ReconcileSidebarChildren(control->icon_slot, {control->glyph});
+      } else if (control->local) {
         const std::string_view id(row.id);
         const auto glyph =
             id.ends_with(":downloads")
@@ -1880,7 +1895,9 @@ class CommandBar {
           !row.icon.id || !*row.icon.id ||
           std::string_view(row.icon.id) != row.id ||
           static_cast<unsigned>(row.kind) >
-              static_cast<unsigned>(CommandPresentationKind::kFrequent) ||
+              static_cast<unsigned>(CommandPresentationKind::kFolio) ||
+          (row.kind == CommandPresentationKind::kFolio &&
+           (private_mode_ || presentation.provider)) ||
           (row.selected && std::exchange(has_selection, true)) ||
           !identities.emplace(row.id, true).second)
         return;

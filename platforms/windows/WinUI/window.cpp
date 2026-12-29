@@ -992,6 +992,16 @@ class AvenWindow {
   }
 
   bool PresentPrimaryPages(const HWND* pages, size_t count) {
+    if (!ApplyPageRegions(pages, count))
+      return false;
+    if (count)
+      presented_pages_.assign(pages, pages + count);
+    else
+      presented_pages_.clear();
+    return true;
+  }
+
+  bool ApplyPageRegions(const HWND* pages, size_t count) {
     if (!primary_lifetime_ || !hwnd_ || !site_ || (count && !pages))
       return false;
     const HWND site = Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
@@ -1043,6 +1053,19 @@ class AvenWindow {
           CombineRgn(chrome.get(), chrome.get(), page_region.get(), RGN_DIFF) ==
               ERROR) {
         return false;
+      }
+    }
+    if (view_) {
+      POINT origin{};
+      if (!ClientToScreen(hwnd_, &origin))
+        return false;
+      for (auto rect : view_->folio_tabs().bounds()) {
+        OffsetRect(&rect, origin.x - island.left, origin.y - island.top);
+        if (!SetRectRgn(page_region.get(), rect.left, rect.top, rect.right,
+                        rect.bottom) ||
+            CombineRgn(chrome.get(), chrome.get(), page_region.get(), RGN_OR) ==
+                ERROR)
+          return false;
       }
     }
     if (GetWindowRgn(site, page_region.get()) != ERROR &&
@@ -3013,6 +3036,25 @@ class AvenWindow {
                   FolioOwner resolve) {
     return OwnsPinnedLibrary(owner, context) &&
            view_->BindFolios(owner, context, module, resolve);
+  }
+
+  bool BindFolioTabs(FolioTabsChanged changed) {
+    return view_ && view_->BindFolioTabs(changed);
+  }
+
+  bool UpdateFolioTabs(const FolioTabDisplay* rows, size_t count) {
+    if (!view_)
+      return false;
+    const bool ok = view_->UpdateFolioTabs(rows, count);
+    if (!ApplyPageRegions(presented_pages_.data(), presented_pages_.size())) {
+      view_->folio_tabs().Hide();
+      return false;
+    }
+    return ok;
+  }
+
+  bool RunFolioTab(FolioTabAction action, const char* id) {
+    return view_ && id && view_->folio_tabs().Action(action, id, nullptr, true);
   }
 
   bool FlushFolios() { return !view_ || view_->FlushFolios(); }
@@ -5150,6 +5192,7 @@ class AvenWindow {
   Microsoft::UI::Dispatching::DispatcherQueueController dispatcher_{nullptr};
   DesktopWindowXamlSource island_{nullptr};
   UiCallbacks view_callbacks_{};
+  std::vector<HWND> presented_pages_;
   std::unique_ptr<winui::AvenView> view_;
   std::unique_ptr<SidebarDragGhost> sidebar_drag_ghost_;
   void* pinned_split_context_ = nullptr;
@@ -8569,6 +8612,33 @@ const ArchiveTools archive_tools = {
       }
     }};
 
+const FolioTabsApi folio_tabs_api = {
+    [](HWND owner, void* context, FolioTabsChanged changed) {
+      try {
+        auto target = FindPinnedLibraryOwner(owner, context);
+        return target && target->BindFolioTabs(changed);
+      } catch (const hresult_error&) {
+        return false;
+      }
+    },
+    [](HWND owner, void* context, const FolioTabDisplay* rows, size_t count) {
+      try {
+        auto target = FindPinnedRegularOwner(owner, context);
+        return target && target->UpdateFolioTabs(rows, count);
+      } catch (const hresult_error&) {
+        return false;
+      }
+    },
+    [](HWND owner, void* context, FolioTabAction action, const char* id) {
+      try {
+        auto target = FindPinnedLibraryOwner(owner, context);
+        return target && target->RunFolioTab(action, id);
+      } catch (const hresult_error&) {
+        return false;
+      }
+    },
+};
+
 const FolioLibraryApi folio_library_api = {
     [](HWND owner, void* context, HMODULE module, FolioOwner resolve) {
       try {
@@ -10079,6 +10149,11 @@ AvenGetReopenArchiveApi1() {
 extern "C" __declspec(dllexport) const aven::ArchiveTools*
 AvenGetArchiveTools1() {
   return &aven::archive_tools;
+}
+
+extern "C" __declspec(dllexport) const aven::FolioTabsApi*
+AvenGetFolioTabsApi1() {
+  return &aven::folio_tabs_api;
 }
 
 extern "C" __declspec(dllexport) const aven::FolioLibraryApi*

@@ -36,6 +36,7 @@
 #include "DownloadDrag.h"
 #include "DownloadPdfPreview.h"
 #include "FolioPanel.h"
+#include "FolioTabs.h"
 #include "LibrarySearchField.h"
 #include "MediaPanel.h"
 #include "RelativeAge.h"
@@ -233,7 +234,8 @@ class LibraryView {
 
   Grid Root() const { return root_; }
   bool composing() const {
-    return (open() &&
+    return tabs.composing() ||
+           (open() &&
             (composing_ || (ShowingFolios() && folios_->composing()))) ||
            spaces_manager_.EditorComposing();
   }
@@ -641,9 +643,22 @@ class LibraryView {
     return open_ && section_ == LibrarySection::kFolios && folios_;
   }
 
-  bool FlushFolios() { return !folios_ || folios_->Flush(); }
+  FolioTabs tabs;
+
+  bool BindFolioTabs(FolioTabsChanged changed) {
+    return tabs.Bind(folios_owner_, folios_context_, folio_api_,
+                     resolve_folios_, changed);
+  }
+
+  bool UpdateFolioTabs(const FolioTabDisplay* rows, size_t count) {
+    return tabs.Update(style_, rows, blocks_page() ? 0 : count);
+  }
+
+  bool FlushFolios() { return (!folios_ || folios_->Flush()) && tabs.Flush(); }
 
   void ActivateFolios(bool active) {
+    if (!active)
+      tabs.Hide();
     if (!ShowingFolios())
       return;
     if (!active || !CanPresentFolios() || !folios_->Refresh())
@@ -2454,13 +2469,15 @@ class LibraryView {
         throw hresult_access_denied();
       if (!folios_) {
         folios_ = std::make_unique<FolioPanel>(style_);
+        tabs.Connect(*folios_);
         auto body = folios_->root();
         Grid::SetColumn(body, 1);
         Grid::SetColumnSpan(body, 2);
         surface_.Children().Append(body);
       }
       folios_->root().Visibility(Visibility::Visible);
-      if (!folios_->Open(folios_owner_, folio_api_, workspace,
+      if (!tabs.Release() ||
+          !folios_->Open(folios_owner_, folio_api_, workspace,
                          static_cast<AvenCoreRegularWindowHandle>(child)))
         throw hresult_access_denied();
       return;

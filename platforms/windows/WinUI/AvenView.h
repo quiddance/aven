@@ -389,6 +389,7 @@ class AvenView {
 
     background_.Attach(root_);
     root_.Children().Append(browsing_);
+    root_.Children().Append(library_.tabs.root());
     root_.Children().Append(title_bar_.Root());
     reopen_status_.Foreground(style.secondary());
     reopen_status_.FontSize(12);
@@ -2328,6 +2329,13 @@ class AvenView {
     return library_.BindFolios(owner, context, module, resolve);
   }
 
+  bool BindFolioTabs(FolioTabsChanged changed) {
+    return library_.BindFolioTabs(changed);
+  }
+  bool UpdateFolioTabs(const FolioTabDisplay* rows, size_t count) {
+    return library_.UpdateFolioTabs(rows, count);
+  }
+  FolioTabs& folio_tabs() { return library_.tabs; }
   bool FlushFolios() { return library_.FlushFolios(); }
 
   void ActivateFolios(bool active) { library_.ActivateFolios(active); }
@@ -2390,7 +2398,8 @@ class AvenView {
   bool WatchLibraryPopup() const {
     // The fallback Media grid uses the same row actions as Downloads.
     return (library_.downloads_open() && !library_.media_open()) ||
-           library_.archive_restoring() || library_.ShowingFolios();
+           library_.archive_restoring() || library_.ShowingFolios() ||
+           !library_.tabs.bounds().empty();
   }
 
   bool OpenLibrarySection(LibrarySection section) {

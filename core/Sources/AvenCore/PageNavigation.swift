@@ -103,12 +103,10 @@ extension Workspace {
     package func navigationAction(
         tab id: UUID, to url: URL, originatingProfile: UUID?, isPrivate: Bool
     ) -> TabNavigationAction? {
-        guard let current = profile(forTab: id) else { return nil }
-        if let position = tabLocation(id),
-            spaces[position.space].tabs[position.tab].isSharedEssential
-                || spaces[position.space].tabs[position.tab].liveItem != nil
-                || spaces[position.space].tabs[position.tab].keepsSourceProfile == true
-        {
+        guard let current = profile(forTab: id), let position = tabLocation(id) else { return nil }
+        let tab = spaces[position.space].tabs[position.tab]
+        guard tab.folioID == nil else { return nil }
+        if tab.isSharedEssential || tab.liveItem != nil || tab.keepsSourceProfile == true {
             return .load(binding: nil)
         }
         if protectedSpace(forProfile: current) != nil { return .load(binding: nil) }
@@ -135,7 +133,7 @@ extension Workspace {
     package mutating func prepareNavigation(
         tab id: UUID, url: URL, binding: UUID?, updatesURL: Bool, visitedAt: Date
     ) {
-        guard let position = tabLocation(id) else { return }
+        guard let position = tabLocation(id), spaces[position.space].tabs[position.tab].folioID == nil else { return }
         if let binding { spaces[position.space].tabs[position.tab].profileID = navigationProfile(binding, inSpace: position.space) }
         if updatesURL { spaces[position.space].tabs[position.tab].url = url }
         spaces[position.space].tabs[position.tab].pendingWebNavigation = nil
@@ -147,7 +145,7 @@ extension Workspace {
     ) -> AvenTab? {
         guard let position = tabLocation(id) else { return nil }
         var tab = spaces[position.space].tabs[position.tab]
-        guard !tab.isSharedEssential || profile == nil else { return nil }
+        guard tab.folioID == nil, !tab.isSharedEssential || profile == nil else { return nil }
         tab.id = UUID()
         tab.pendingWebNavigation = webLink ? true : nil
         tab.profileID = navigationProfile(profile, inSpace: position.space)
@@ -206,6 +204,7 @@ extension Workspace {
     ) -> Bool {
         guard let position = tabLocation(id) else { return false }
         var tab = spaces[position.space].tabs[position.tab]
+        guard tab.folioID == nil else { return false }
         let original = tab
         if (tab.muted ?? false) != snapshot.muted { tab.muted = snapshot.muted }
         if let favicon = snapshot.favicon { tab.faviconData = favicon }

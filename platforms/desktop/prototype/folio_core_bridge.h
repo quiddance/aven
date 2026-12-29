@@ -19,6 +19,18 @@ typedef struct AvenCoreFolioPane* AvenCoreFolio;
 // trash: [{id,name,generation}]}. Recovery rows have no generation.
 char* aven_core_folio_list(AvenCoreWorkspaceHandle workspace,
                            AvenCoreRegularWindowHandle child);
+// Optional tab extension. Action 0 selects, 1 closes, 2 closes if selected
+// (tab UUID). 3 opens, 4 adds a split (document UUID, optional row generation).
+// 5 and 6 validate display of a visible or selected tab, respectively, against
+// the supplied document UUID. 7 and 8 check Open and Split availability.
+// 9 detaches a pane, 10 cycles the layout and 11 rotates the panes.
+// 12 checks the current writer in this window and Space.
+// 13 checks whether a different split layout exists.
+bool aven_core_folio_tab(AvenCoreWorkspaceHandle workspace,
+                         AvenCoreRegularWindowHandle child,
+                         int32_t action,
+                         const char* id,
+                         const char* expected);
 // Optional even on builds with the editor. Use the opaque generation from
 // this window's listing. 1 duplicate, 2 move to Trash, 3 restore, 4 delete
 // permanently. Results: {id} or {error: "stale"|"busy"|"shared"|"storage"}.

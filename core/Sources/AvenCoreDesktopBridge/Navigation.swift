@@ -83,6 +83,7 @@ extension Workspace {
     ) throws {
         guard let position = tabLocation(tab) else { throw WorkspaceStatus.invalid }
         let current = spaces[position.space].tabs[position.tab]
+        guard current.folioID == nil else { throw WorkspaceStatus.unsupported }
         if current.pendingWebNavigation == true {
             guard url == nil || url == current.url else { throw WorkspaceStatus.unsupported }
             if !title.isEmpty { spaces[position.space].tabs[position.tab].title = title }

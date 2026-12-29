@@ -240,6 +240,138 @@ void Render(AvenCoreFolio pane) {
 }
 #endif
 
+struct NativeRow {
+  std::string tab, document, name, profile;
+  bool selected = false;
+};
+
+NativeRow FolioTab(AvenCoreWorkspaceHandle owner) {
+  NativeRow result;
+  aven_core_workspace_visit(
+      owner, &result,
+      [](void* context, int32_t kind, const char* id, const char*,
+         const char* profile, const char* name, const char* url,
+         const char* icon, uint32_t flags) {
+        if (kind != AVEN_WORKSPACE_TAB || !(flags & AVEN_WORKSPACE_FOLIO))
+          return;
+        auto& row = *static_cast<NativeRow*>(context);
+        REQUIRE(row.tab.empty() && !*url && *icon);
+        row = {id, icon, name, profile, (flags & AVEN_WORKSPACE_SELECTED) != 0};
+      });
+  return result;
+}
+
+std::string CommandFolio(AvenCoreWorkspaceHandle owner,
+                         bool split,
+                         const char* query,
+                         bool local) {
+  auto bar = split ? aven_core_command_open_split_in_window(owner, nullptr)
+                   : aven_core_command_open(owner, 0);
+  REQUIRE(bar && aven_core_command_enable_folios(bar));
+  aven_core_command_set_query(bar, query);
+  REQUIRE(aven_core_command_is_local(bar) == local);
+  if (local) {
+    char* profile = nullptr;
+    char* search = nullptr;
+    REQUIRE(!aven_core_command_begin_history(bar, &profile, &search));
+    REQUIRE(!profile && !search);
+  }
+  REQUIRE(aven_core_command_enable_folios(bar));
+  std::string document;
+  aven_core_command_visit(
+      bar, &document,
+      [](void* context, int32_t kind, const char* token, const char* title,
+         const char* detail, const char*, int32_t selected, int32_t enabled) {
+        REQUIRE(!Has(detail, "about:blank"));
+        if (kind != AVEN_COMMAND_FOLIO)
+          return;
+        auto& id = *static_cast<std::string*>(context);
+        REQUIRE(id.empty() && selected && enabled && !*detail &&
+                std::string_view(title) == "Field notes");
+        id = token;
+      });
+  // Only a typed Folio action may consume this result.
+  if (!split && !document.empty()) {
+    int32_t kind = -1;
+    REQUIRE(!aven_core_command_submit(bar, -1, 0, &kind));
+    REQUIRE(kind == AVEN_COMMAND_NONE);
+  }
+  aven_core_command_close(bar);
+  return document;
+}
+
+// This uses the bridge only. No suggestion request leaves the test process.
+bool SuggestionAllowed(AvenCoreWorkspaceHandle owner,
+                       const NativeRow& row,
+                       const char* query) {
+  auto bar = aven_core_command_open_split_in_window(owner, nullptr);
+  REQUIRE(bar && aven_core_command_enable_folios(bar));
+  aven_core_command_set_query(bar, query);
+  REQUIRE(aven_core_command_enable_folios(bar));
+  const char* url = "https://example.invalid/search";
+  REQUIRE(aven_core_command_set_native_search(bar, row.profile.c_str(), query,
+                                              &query, &url, 1,
+                                              AVEN_NATIVE_SEARCH_READY, 1, 1));
+  char* profile = nullptr;
+  char* text = nullptr;
+  auto token = aven_core_command_begin_suggestions(bar, &profile, &text);
+  const bool allowed = token != nullptr;
+  if (token)
+    aven_core_dispose_string(token);
+  if (profile)
+    aven_core_dispose_string(profile);
+  if (text)
+    aven_core_dispose_string(text);
+  aven_core_command_close(bar);
+  return allowed;
+}
+
+void Promote(AvenCoreWorkspaceHandle owner,
+             AvenCoreFolio pane,
+             const fs::path& path) {
+  const auto id = Identifier(pane);
+  int32_t status = -1;
+  const auto page = Take(aven_core_workspace_apply(
+      owner, AVEN_WORKSPACE_ADD_TAB, "", "https://example.invalid/",
+      "Reference", &status, nullptr));
+  REQUIRE(status == 0 && !page.empty());
+  const auto token = Generation(owner, nullptr, id);
+  const auto action = [&](int kind, const std::string& target,
+                          const char* expected = nullptr) {
+    return aven_core_folio_tab(owner, nullptr, kind, target.c_str(), expected);
+  };
+  REQUIRE(!action(4, id, "stale") && action(8, id, token.c_str()));
+  const auto command = CommandFolio(owner, false, "FoLios field", true);
+  REQUIRE(command.starts_with(id + ".") &&
+          CommandFolio(owner, true, "notes", false) == command);
+  REQUIRE(!action(4, id + ".stale") && action(4, command));
+  REQUIRE(CommandFolio(owner, true, "folio field", true).empty());
+  const auto row = FolioTab(owner);
+  REQUIRE(row.document == id && row.selected && row.name == "Field notes");
+  REQUIRE(!SuggestionAllowed(owner, row, "Field notes"));
+  REQUIRE(SuggestionAllowed(owner, row, "unrelated search"));
+  REQUIRE(!action(4, id) && !action(1, page));
+  REQUIRE(action(6, row.tab, id.c_str()) && !action(5, row.tab, page.c_str()));
+  REQUIRE(action(12, row.tab, id.c_str()));
+  REQUIRE(action(13, row.tab));
+  if (auto recent = aven_core_recent_tabs_open(owner, 0)) {
+    REQUIRE(!aven_core_recent_tabs_choice(recent, row.tab.c_str()));
+    aven_core_recent_tabs_close(recent);
+  }
+  REQUIRE(action(10, row.tab) && action(11, row.tab));
+  REQUIRE(aven_core_folio_rename(pane, "Research") == 2 &&
+          FolioTab(owner).name == "Research");
+  REQUIRE(!Has(Read(path), "Research") && !Has(Read(path), id));
+  REQUIRE(action(9, row.tab));
+  REQUIRE(!action(2, row.tab) && action(3, id) &&
+          FolioTab(owner).tab == row.tab);
+  REQUIRE(action(2, row.tab) && FolioTab(owner).tab.empty());
+  REQUIRE(!Has(Read(path), id) && !Has(Read(path), "Research"));
+  REQUIRE(aven_core_folio_rename(pane, "Field notes") == 2);
+  std::cout << "Folio split, layout, rename, reselect, close and storage passed"
+            << std::endl;
+}
+
 // Manage a child window's document from the primary. Only a successful
 // transition may retire the writer. Restoring never reactivates old handles.
 std::string ManageLibrary(AvenCoreWorkspaceHandle owner,
@@ -253,6 +385,15 @@ std::string ManageLibrary(AvenCoreWorkspaceHandle owner,
   const auto file = storage / (id + ".folio");
   const auto trash = storage / (id + ".trashed");
   const auto snapshot = Read(file);
+  REQUIRE(aven_core_folio_tab(owner, child, 3, id.c_str(), nullptr));
+  const auto native = FolioTab(owner);
+  REQUIRE(native.document == id);
+  REQUIRE(!aven_core_folio_tab(owner, nullptr, 1, native.tab.c_str(), nullptr));
+  REQUIRE(CommandFolio(owner, false, "folio Outline", true).empty());
+  REQUIRE(
+      !aven_core_folio_tab(owner, nullptr, 12, native.tab.c_str(), id.c_str()));
+  REQUIRE(
+      aven_core_folio_tab(owner, child, 12, native.tab.c_str(), id.c_str()));
   const auto token = Generation(owner, nullptr, id);
   const auto manage = [&](int action, const std::string& generation) {
     return Take(aven_core_folio_manage(owner, nullptr, action, id.c_str(),
@@ -268,10 +409,12 @@ std::string ManageLibrary(AvenCoreWorkspaceHandle owner,
   REQUIRE(Edit(other, FolioNote) == 2 && Read(file) == snapshot);
   std::ofstream(trash, std::ios::binary) << "conflict";
   REQUIRE(Has(manage(2, token), "storage"));
+  REQUIRE(FolioTab(owner).tab == native.tab);
   REQUIRE(Read(trash) == "conflict" && Read(file) == snapshot);
   REQUIRE(Identifier(pane) == id);
   fs::rename(trash, storage / "conflict");
   REQUIRE(DocumentID(manage(2, token)) == id);
+  REQUIRE(FolioTab(owner).tab.empty());
   REQUIRE(!fs::exists(file) && Read(trash) == snapshot);
   REQUIRE(!aven_core_folio_info(pane) && Edit(pane, FolioNote) == 0);
   REQUIRE(!aven_core_folio_open(owner, nullptr, id.c_str(), 0));
@@ -325,6 +468,7 @@ int Run(const fs::path& directory, bool render) {
   const auto file = storage / (id + ".folio");
   REQUIRE(fs::is_regular_file(file));
   REQUIRE(aven_core_folio_rename(pane, "Field notes") == 2);
+  Promote(owner, pane, workspace);
   REQUIRE(Has(Take(aven_core_folio_info(pane)), R"("name":"Field notes")"));
   REQUIRE(Edit(pane, FolioSize, 640, 480) == 1);
   REQUIRE(Edit(pane, FolioPasteText, 0, 0, 1, "tea \xF0\x9F\x8D\xB5") == 2);

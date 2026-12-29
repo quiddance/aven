@@ -122,10 +122,19 @@ package struct RegularWindowSelection {
         if incoming == nil {
             for (space, id) in tabs {
                 guard let current = workspace.spaces.first(where: { $0.id == space }),
-                    !current.tabs.contains(where: { $0.id == id }),
-                    let location = workspace.tabLocation(id), workspace.spaces[location.space].id != space
+                    !current.tabs.contains(where: { $0.id == id })
                 else { continue }
-                result.tabs[space] = nil
+                if let location = workspace.tabLocation(id), workspace.spaces[location.space].id != space {
+                    result.tabs[space] = nil
+                } else if let source = previous.spaces.first(where: { $0.id == space }),
+                    source.tabs.contains(where: { $0.id == id && $0.folioID != nil })
+                {
+                    // Another window closed the editor, or a disk snapshot removed all
+                    // local editors. Preserve the first surviving pane in this split.
+                    result.tabs[space] = source.split(containing: id)?.tabIDs.first { pane in
+                        current.tabs.contains { $0.id == pane }
+                    }
+                }
             }
         }
         for space in previous.spaces {

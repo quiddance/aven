@@ -163,7 +163,7 @@ extension Workspace {
         let name = BrowserEditorInput.name(name)
         guard !name.isEmpty, let position = tabLocation(id) else { return false }
         var tab = spaces[position.space].tabs[position.tab]
-        guard name != tab.displayTitle else { return false }
+        guard tab.folioID == nil, name != tab.displayTitle else { return false }
         tab.customTitle = name
         tab.customTitleURL = tab.pinned ? nil : tab.url
         spaces[position.space].tabs[position.tab] = tab
@@ -202,6 +202,7 @@ extension Workspace {
     package mutating func duplicateTab(_ id: UUID, websiteProfile: UUID?) -> UUID? {
         guard let position = tabLocation(id) else { return nil }
         let original = spaces[position.space].tabs[position.tab]
+        guard original.folioID == nil else { return nil }
         var copy = AvenTab(url: original.url, title: original.title)
         copy.profileID = navigationProfile(websiteProfile ?? original.profileID, inSpace: position.space)
         copy.customTitle = original.activeCustomTitle

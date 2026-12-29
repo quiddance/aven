@@ -38,6 +38,7 @@ private enum Flag {
     static let muted: UInt32 = 1 << 8
     static let pickedLocalFile: UInt32 = 1 << 14
     static let essentialTab: UInt32 = 1 << 17
+    static let folio: UInt32 = 1 << 18
 }
 
 private struct Row {
@@ -553,7 +554,9 @@ final class DesktopWorkspace {
     }
 
     func beginRegularTabClose(in window: UUID, tab: UUID, page: UUID) throws -> UUID {
-        guard !visiting, let workspace = commandSnapshot(in: window), let route = closeRoute(for: tab, in: workspace)
+        guard !visiting, let workspace = commandSnapshot(in: window), let route = closeRoute(for: tab, in: workspace),
+            let position = workspace.tabLocation(tab),
+            workspace.spaces[position.space].tabs[position.tab].folioID == nil
         else { throw WorkspaceStatus.invalid }
         guard !hasCloseConflict(tab, route: route), let token = session.beginUnload(forTab: tab)
         else { throw WorkspaceStatus.busy }
@@ -574,7 +577,7 @@ final class DesktopWorkspace {
         try closeRegularTab(in: window, tab: tab, removePin: false)
     }
 
-    func closeRegularTab(in window: UUID, tab: UUID, removePin: Bool) throws {
+    func closeRegularTab(in window: UUID, tab: UUID, removePin: Bool, closingFolio: UUID? = nil) throws {
         guard let workspace = commandSnapshot(in: window), let location = workspace.tabLocation(tab),
             let route = closeRoute(for: tab, in: workspace)
         else {
@@ -583,7 +586,10 @@ final class DesktopWorkspace {
         guard !hasCloseConflict(tab, route: route) else { throw WorkspaceStatus.busy }
         let source = workspace.spaces[location.space].tabs[location.tab]
         guard !removePin || source.pinned else { throw WorkspaceStatus.invalid }
-        try mutate(in: window, deselectOutside: source.pinned && !removePin ? [tab] : []) { workspace in
+        guard source.folioID == closingFolio else { throw WorkspaceStatus.unsupported }
+        try mutate(
+            in: window, deselectOutside: source.pinned && !removePin ? [tab] : [], closingFolio: closingFolio
+        ) { workspace in
             guard workspace.finishClosing(removePin ? source.removedPin() : source, selectNext: true) != nil else {
                 throw WorkspaceStatus.invalid
             }
@@ -1758,6 +1764,7 @@ final class DesktopWorkspace {
         detachingLiveFolderTabs detached: Set<UUID> = [],
         changingProtection authorized: UUID? = nil,
         removingProfile removed: UUID? = nil,
+        closingFolio: UUID? = nil, beforePublish: (() throws -> Void)? = nil,
         _ change: (inout Workspace) throws -> Result
     ) throws -> Result {
         guard !visiting, var workspace = session.snapshot(in: window), let primary = rawSnapshot
@@ -1765,6 +1772,24 @@ final class DesktopWorkspace {
         let previous = workspace
         let result = try change(&workspace)
         if workspace != previous || !tabs.isEmpty {
+            // A renderer-only batch has no authority to retire a native writer.
+            // The editor's close and Trash paths preflight composition and saves.
+            #if AVEN_DESKTOP_FOLIO
+                for space in previous.spaces {
+                    // An authorized lock replaces the entire unsealed Space with its
+                    // sealed placeholder. A local pane cannot postpone access loss.
+                    if space.id == authorized, previous.unsealedSpaces.contains(space.id),
+                        !workspace.unsealedSpaces.contains(space.id)
+                    {
+                        continue
+                    }
+                    for tab in space.tabs where tab.folioID != nil && tab.folioID != closingFolio {
+                        guard let location = workspace.tabLocation(tab.id),
+                            workspace.spaces[location.space].tabs[location.tab].folioID == tab.folioID
+                        else { throw WorkspaceStatus.busy }
+                    }
+                }
+            #endif
             workspace.pruneSavedNavigation()
             guard protectedAccess.permitsMutation(from: previous, to: workspace, changingProtection: authorized)
             else { throw WorkspaceStatus.unsupported }
@@ -1782,6 +1807,8 @@ final class DesktopWorkspace {
                     }
                 }
                 if isPrimary || canonical != primary { try file.save(canonical, removingProfile: removed) }
+                // File-backed native tabs retire only after the document move succeeds.
+                try beforePublish?()
             }
             guard updated, let newPrimary = rawSnapshot
             else { throw WorkspaceStatus.invalid }
@@ -1874,7 +1901,9 @@ final class DesktopWorkspace {
             let url = try browserURL(value)
             return try workspace.addDesktopTab(url, title: argument, in: active, isPrivate: false)
         case .selectTab:
-            guard let tab = UUID(uuidString: id), workspace.selectTab(tab, visitedAt: Date())
+            guard let tab = UUID(uuidString: id), let location = workspace.tabLocation(tab),
+                workspace.spaces[location.space].tabs[location.tab].folioID == nil,
+                workspace.selectTab(tab, visitedAt: Date())
             else { throw WorkspaceStatus.invalid }
         case .updateTab:
             guard let tab = UUID(uuidString: id) else { throw WorkspaceStatus.invalid }
@@ -1882,7 +1911,8 @@ final class DesktopWorkspace {
             try workspace.updateDesktopTab(tab, url: url, title: argument, isPrivate: false)
         case .closeTab:
             guard let tab = UUID(uuidString: id), let route = closeRoute(for: tab, in: workspace),
-                let location = workspace.tabLocation(tab)
+                let location = workspace.tabLocation(tab),
+                workspace.spaces[location.space].tabs[location.tab].folioID == nil
             else { throw WorkspaceStatus.invalid }
             guard !hasCloseConflict(tab, route: route) else { throw WorkspaceStatus.unsupported }
             guard
@@ -2207,11 +2237,13 @@ extension Workspace {
             | (tab.hasFileSelection(in: space.profileID) ? Flag.pickedLocalFile : 0)
             | (kind == .tab && tab.isEssential ? Flag.essentialTab : 0)
             | tab.desktopSharedEssentialFlag
+            | (tab.folioID == nil ? 0 : Flag.folio)
         return Row(
             kind: kind, id: tab.id.uuidString,
             containerID: (kind == .folderTab ? tab.folderID : nil)?.uuidString ?? space.id.uuidString,
             profileID: (tab.profileID ?? space.profileID).uuidString, title: tab.displayTitle,
-            url: tab.url.absoluteString, icon: tab.icon ?? "", flags: flags)
+            url: tab.folioID == nil ? tab.url.absoluteString : "", icon: tab.folioID?.uuidString ?? tab.icon ?? "",
+            flags: flags)
     }
 }
 

@@ -10806,6 +10806,7 @@ struct SidebarSpacesTest {
       LibraryView& view;
       void* workspace;
       bool allowed = true;
+      bool promoted = false;
     } session{library, workspace.get()};
     library.BindRail(&session, [](void* p, LibrarySection section) {
       static_cast<Owner*>(p)->view.SelectSection(section, L"");
@@ -12062,7 +12063,78 @@ struct SidebarSpacesTest {
     drop(dir / L"late.png");
     library.SelectSection(LibrarySection::kArchive, L"");
     Check(!panel.editing() && !panel.visible_, "Switch retained a canvas");
-    library.Close();
+    if (library.folio_api_.tab) {
+      const auto apply = reinterpret_cast<decltype(&aven_core_workspace_apply)>(
+          GetProcAddress(module, "aven_core_workspace_apply"));
+      const auto visit = reinterpret_cast<decltype(&aven_core_workspace_visit)>(
+          GetProcAddress(module, "aven_core_workspace_visit"));
+      Check(apply && visit && library.BindFolioTabs([](void* p, bool promoted) {
+        static_cast<Owner*>(p)->promoted |= promoted;
+      }),
+            "Failed to bind native tabs");
+      host.Children().InsertAt(0, library.tabs.root());
+      library.tabs.Connect(panel);
+      auto* reference =
+          apply(workspace.get(), AVEN_WORKSPACE_ADD_TAB, "",
+                "https://example.invalid/", "Reference", &status, nullptr);
+      Check(reference && !status, "Could not prepare the other pane");
+      library.folio_api_.dispose(reference);
+      library.SelectSection(LibrarySection::kFolios, L"");
+      show_list();
+      choose(panel.entries_.front(), 1);
+      PumpUntil([&] { return session.promoted; }, "The split action failed");
+      library.Close();
+      struct Native {
+        std::string tab, document;
+      } native;
+      visit(workspace.get(), &native,
+            [](void* p, int32_t kind, const char* tab, const char*, const char*,
+               const char*, const char* url, const char* doc, uint32_t flags) {
+              if (kind == AVEN_WORKSPACE_TAB &&
+                  (flags & AVEN_WORKSPACE_SELECTED) &&
+                  (flags & AVEN_WORKSPACE_FOLIO) && !*url)
+                *static_cast<Native*>(p) = {tab, doc};
+            });
+      Check(native.document == id, "Split lost the document");
+      RECT bounds{};
+      Check(GetClientRect(hwnd, &bounds), "No tab viewport");
+      bounds.left = bounds.right / 2;
+      FolioTabDisplay slot{native.tab.c_str(), native.document.c_str(), bounds,
+                           true, true};
+      Check(library.UpdateFolioTabs(&slot, 1), "Native split failed to mount");
+      auto& embedded = *library.tabs.panes_.front().panel;
+      PumpUntil([&] { return embedded.placed_; }, "No native split canvas");
+      Check(embedded.list_.Visibility() == Visibility::Collapsed &&
+                embedded.back_.Visibility() == Visibility::Collapsed &&
+                embedded.tab_actions_.Visibility() == Visibility::Visible &&
+                embedded.id_ == id,
+            "Split included Library controls");
+      Check(embedded.canvas_.Invoke(FolioNote),
+            "Native split edit was refused");
+      Check(library.UpdateFolioTabs(nullptr, 0) && !embedded.canvas_.window(),
+            "Hidden tab kept a native window");
+      Check(library.tabs.Action(FolioTabAction::kSelect, native.tab, nullptr,
+                                true) &&
+                library.UpdateFolioTabs(&slot, 1),
+            "Native split did not resume");
+      PumpUntil([&] { return embedded.placed_; }, "No restored split canvas");
+      if (GetForegroundWindow() == hwnd)
+        Check(GetFocus() == embedded.canvas_.window(),
+              "Selected Folio did not regain keyboard focus");
+      Check(embedded.canvas_.Invoke(FolioUndo),
+            "Lost undo across tab selection");
+      session.allowed = false;
+      Check(!library.UpdateFolioTabs(&slot, 1) && !embedded.canvas_.window(),
+            "Native pane survived access loss");
+      session.allowed = true;
+      Check(library.tabs.Action(FolioTabAction::kCloseSelected, native.tab) &&
+                !library.UpdateFolioTabs(&slot, 1) &&
+                library.UpdateFolioTabs(nullptr, 0) &&
+                library.tabs.panes_.empty(),
+            "Closed tab accepted a stale layout");
+    } else {
+      library.Close();
+    }
     host.Children().Clear();
   }
 

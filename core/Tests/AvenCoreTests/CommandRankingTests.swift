@@ -3,6 +3,24 @@ import Foundation
 import XCTest
 
 final class CommandRankingTests: XCTestCase {
+    func testLocalFolioInsertionPreservesPagesAndSkipsPlaceholder() throws {
+        let id = UUID()
+        var drawing = AvenTab(url: try XCTUnwrap(URL(string: "about:blank")))
+        drawing.folioID = id
+        let page = AvenTab(url: try XCTUnwrap(URL(string: "https://notes.test/")))
+        let rows: [CommandCatalogRow] = [
+            .destination(.navigation), .destination(.tab(drawing)), .destination(.tab(page)), .browse(""),
+        ]
+        let title = "Field notes"
+        let normal = CommandCatalogRow.insertingFolios([(id, title)], in: rows, first: false)
+        XCTAssertEqual(normal, [.destination(.navigation), .destination(.tab(page)), .folio(id, title), .browse("")])
+        let priority = CommandCatalogRow.insertingFolios([(id, title)], in: rows, first: true)
+        XCTAssertEqual(priority, [.folio(id, title), .destination(.navigation), .destination(.tab(page)), .browse("")])
+        var session = CommandBarSession()
+        session.previewSelection(in: priority)
+        XCTAssertNil(session.completion(in: priority, tab: false, input: nil))
+    }
+
     func testAutomaticAndClientResolvedInputsGiveIdenticalResults() throws {
         let mail = AvenTab(url: try XCTUnwrap(URL(string: "https://app.fastmail.com/inbox")), title: "Inbox")
         let weak = AvenTab(url: try XCTUnwrap(URL(string: "https://other.test/fastmail")), title: "About Fastmail")

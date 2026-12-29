@@ -145,7 +145,7 @@
             folios.library.load()
         }
 
-        private static func allowed(_ owner: DesktopWorkspace, _ window: UUID?) -> UUID? {
+        static func allowed(_ owner: DesktopWorkspace, _ window: UUID?) -> UUID? {
             guard !owner.visiting, owner.onboarding.page == .closed,
                 let state = owner.rawCommandSnapshot(in: window), !DesktopOnboarding.pending(state),
                 let space = state.spaces.first(where: { $0.id == state.selectedSpaceID }),
@@ -236,7 +236,13 @@
             guard let entry = library.entry(id) else { return 0 }
             guard entry.title != title else { return unsaved ? 4 : 1 }
             images.invalidateDraft()
-            return save { library.update(id, title: title) } ? 2 : 4
+            let saved = save { library.update(id, title: title) }
+            if let owner = access.owner, let name = library.entry(id)?.name,
+                owner.rawSnapshot?.tabsForFolio(id).isEmpty == false
+            {
+                try? owner.mutate(in: access.window ?? owner.primaryWindowID) { $0.renameFolioTabs(id, title: name) }
+            }
+            return saved ? 2 : 4
         }
 
         func flush() -> Bool {
@@ -340,7 +346,8 @@
         case delete
 
         @MainActor
-        func perform(_ id: UUID, in folios: DesktopFolios) -> [String: String] {
+        func perform(_ id: UUID, in access: FolioAccess) -> [String: String] {
+            let folios = access.folios
             let library = folios.library
             let active = self == .duplicate || self == .trash
             let item = active ? library.entry(id) : library.trash.first { $0.id == id }
@@ -355,7 +362,21 @@
                 case .duplicate:
                     return ["id": try library.duplicate(id).uuidString]
                 case .trash:
-                    try library.moveToTrash(id)
+                    guard let owner = access.owner else { return ["error": "stale"] }
+                    if owner.rawSnapshot?.tabsForFolio(id).isEmpty == false {
+                        try owner.mutate(
+                            in: access.window ?? owner.primaryWindowID,
+                            closingFolio: id, beforePublish: { try library.moveToTrash(id) }
+                        ) { workspace in
+                            for tab in workspace.tabsForFolio(id) {
+                                guard workspace.finishClosing(tab, selectNext: true) != nil else {
+                                    throw WorkspaceStatus.invalid
+                                }
+                            }
+                        }
+                    } else {
+                        try library.moveToTrash(id)
+                    }
                     folios.editing[id] = nil
                     writer?.detach()
                 case .restore:
@@ -383,7 +404,143 @@
             let document, let text = String(validatingCString: document), let id = UUID(uuidString: text),
             let generation, String(validatingCString: generation) == access.generation(id)
         else { return folioJSON(["error": "stale"]) }
-        return folioJSON(operation.perform(id, in: access.folios))
+        return folioJSON(operation.perform(id, in: access))
+    }
+
+    extension DesktopWorkspace {
+        @MainActor
+        func folioTabLibrary(in child: UUID?) -> LocalFolioLibrary? {
+            guard FolioAccess.allowed(self, child) != nil else { return nil }
+            file.folios.library.load()
+            return file.folios.library
+        }
+
+        @MainActor
+        func permitsFolioTab(_ entry: FolioFile, in child: UUID?) -> Bool {
+            if let writer = file.folios.editing[entry.id]?.pane,
+                writer.access.window != child || !writer.current
+            {
+                return false
+            }
+            return (try? file.folios.library.needsSharingClient(entry)) == false
+        }
+
+        @MainActor
+        fileprivate func prepareFolio(
+            _ id: UUID, split: Bool, in child: UUID?, workspace: inout Workspace
+        ) throws -> UUID {
+            guard !hasPresentedQuickView(in: child), let index = workspace.spaceIndex(workspace.selectedSpaceID),
+                let library = folioTabLibrary(in: child), let entry = library.entry(id),
+                permitsFolioTab(entry, in: child)
+            else { throw WorkspaceStatus.unsupported }
+            let space = workspace.spaces[index]
+            if split {
+                guard !space.tabs.contains(where: { $0.folioID == id && space.visibleTabIDs.contains($0.id) })
+                else { throw WorkspaceStatus.invalid }
+                try validateSplitMembers(space.visibleTabIDs, in: workspace, space: index)
+            }
+            guard let target = workspace.spaces[index].prepareFolioTab(entry, split: split),
+                workspace.selectTab(target, visitedAt: Date())
+            else { throw WorkspaceStatus.invalid }
+            return target
+        }
+
+        @MainActor
+        func openFolioTab(_ id: UUID, split: Bool, in child: UUID?) throws -> UUID {
+            try mutate(in: child ?? primaryWindowID) {
+                try prepareFolio(id, split: split, in: child, workspace: &$0)
+            }
+        }
+    }
+
+    private enum FolioTabAction: Int32 {
+        case select, close, closeSelected, open, split, visible, selected, canOpen, canSplit, detach, layout, rotate,
+            member, canChangeLayout
+    }
+
+    @MainActor
+    @c(aven_core_folio_tab)
+    public func desktopFolioTab(
+        _ workspace: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ action: Int32,
+        _ identifier: UnsafePointer<CChar>?, _ expected: UnsafePointer<CChar>?
+    ) -> Bool {
+        guard let request = FolioTabAction(rawValue: action),
+            let identifier, let text = String(validatingCString: identifier),
+            let access = FolioAccess(workspace, child), let owner = access.owner,
+            var snapshot = owner.commandSnapshot(in: access.window), let index = snapshot.spaceIndex(access.space)
+        else { return false }
+        let identifiers = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard let first = identifiers.first, let id = UUID(uuidString: String(first)) else { return false }
+        if identifiers.count != 1 {
+            guard identifiers.count == 2, request == .open || request == .split,
+                identifiers[1] == access.folios.library.generation(id).uuidString
+            else { return false }
+        }
+        let window = access.window ?? owner.primaryWindowID
+        do {
+            switch request {
+            case .open, .split, .canOpen, .canSplit:
+                if let expected, String(validatingCString: expected) != access.generation(id) { return false }
+                if request == .canOpen || request == .canSplit {
+                    _ = try owner.prepareFolio(id, split: request == .canSplit, in: access.window, workspace: &snapshot)
+                } else {
+                    _ = try owner.openFolioTab(id, split: request == .split, in: access.window)
+                }
+                return true
+            default: break
+            }
+            let space = snapshot.spaces[index]
+            guard let document = space.tabs.first(where: { $0.id == id })?.folioID else { return false }
+            switch request {
+            case .visible, .selected, .member:
+                guard let expected, String(validatingCString: expected) == document.uuidString,
+                    request == .member || space.visibleTabIDs.contains(id), access.folios.library.entry(document) != nil
+                else { return false }
+                if request == .member {
+                    guard let writer = access.folios.editing[document]?.pane else { return false }
+                    return writer.access.window == access.window && writer.current
+                }
+                return request != .selected || space.selectedTabID == id
+            case .canChangeLayout:
+                guard let group = space.activeSplit, group.tabIDs.contains(id) else { return false }
+                return SplitLayout.allCases.contains { $0.tileCount == group.tabIDs.count && $0 != group.layout }
+            case .close, .closeSelected:
+                guard request == .close || space.selectedTabID == id else { return false }
+                if let writer = access.folios.editing[document]?.pane {
+                    guard writer.access.window == access.window, writer.current, writer.flush() else { return false }
+                }
+                try owner.closeRegularTab(in: window, tab: id, removePin: false, closingFolio: document)
+            case .select:
+                if let writer = access.folios.editing[document]?.pane, writer.access.window != access.window {
+                    return false
+                }
+                try owner.mutate(in: window) {
+                    guard $0.selectTab(id, visitedAt: Date()) else { throw WorkspaceStatus.invalid }
+                }
+            case .detach, .layout, .rotate:
+                guard let group = space.activeSplit, group.tabIDs.contains(id) else { return false }
+                try owner.validateSplitMembers(group.tabIDs, in: snapshot, space: index)
+                try owner.mutate(in: window) { current in
+                    if request == .detach {
+                        _ = try current.applyScopedDesktopSplit(.detach, target: id, layout: "", in: index)
+                    } else if request == .rotate {
+                        _ = try current.applyScopedDesktopSplit(.rotate, target: group.id, layout: "", in: index)
+                    } else {
+                        let choices = SplitLayout.allCases.filter { $0.tileCount == group.tabIDs.count }
+                        guard let position = choices.firstIndex(of: group.layout), choices.count > 1 else {
+                            throw WorkspaceStatus.unsupported
+                        }
+                        let next = choices[(position + 1) % choices.count]
+                        _ = try current.applyScopedDesktopSplit(
+                            .layout, target: group.id, layout: next.rawValue, in: index)
+                    }
+                }
+            default: return false
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     @MainActor

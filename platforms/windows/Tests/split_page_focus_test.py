@@ -184,7 +184,7 @@ struct Owner {
  std::optional<int>split_layout_=1;
  std::optional<Split>group=Split{};
  std::array<Pane,4>panes_{};
- auto GetActiveSplit()const{return group;}
+ auto DisplaySplit()const{return group;}
 """
             + method
             + r"""

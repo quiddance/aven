@@ -20,7 +20,10 @@ private final class DesktopRecentTabs {
         self.privateWindow = privateWindow
         self.child = child
         self.isPrivate = privateWindow != nil
-        recent.advance(in: snapshot, selected: snapshot.spaces[active].selectedTabID, backward: backward)
+        // The current desktop switcher can only activate and close page rows.
+        // A native editor must pass its writer and pending-save checks instead.
+        let pages = snapshot.excludingLocalFolios()
+        recent.advance(in: pages, selected: snapshot.spaces[active].selectedTabID, backward: backward)
         guard !recent.ids.isEmpty else { return nil }
     }
 
@@ -32,7 +35,7 @@ private final class DesktopRecentTabs {
         guard !visiting, let snapshot else { return false }
         prune(in: snapshot)
         guard !recent.ids.isEmpty else { return false }
-        recent.advance(in: snapshot, selected: nil, backward: backward)
+        recent.advance(in: snapshot.excludingLocalFolios(), selected: nil, backward: backward)
         return true
     }
 

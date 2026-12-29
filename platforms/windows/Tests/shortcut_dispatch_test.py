@@ -73,6 +73,7 @@ struct Window {
     }
   } website_fullscreen_;
   struct { int pin_prompt=1,pin_reset=1; } native_spaces_;
+  bool folio_tabs_visible_=false;
   struct Library { LibrarySection section=LibrarySection::kFolios; } *pinned_library_=nullptr;
   int resized=0;
   Window* ExtensionViewport(bool priv){return priv ? nullptr : this;}

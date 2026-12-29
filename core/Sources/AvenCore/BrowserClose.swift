@@ -52,7 +52,7 @@ extension Workspace {
                 let hours =
                     profiles.first { $0.id == profile }?.preferences?.archiveHours
                     ?? ProfilePreferences().archiveHours
-                return hours > 0 && !tab.pinned && tab.id != space.selectedTabID
+                return hours > 0 && tab.folioID == nil && !tab.pinned && tab.id != space.selectedTabID
                     && space.split(containing: tab.id) == nil
                     && !isSelected(tab.id) && now.timeIntervalSince(tab.lastVisitedAt ?? now) >= Double(hours) * 3600
                     && !hasProtectedMedia(tab.id)
@@ -82,6 +82,14 @@ extension Workspace {
                 archivedTabs?.append(
                     ArchivedTab(
                         tab: archived, spaceID: spaces[index].id, profileID: tab.profileID ?? spaces[index].profileID))
+            } else {
+                // The last editor closing can leave no active Folio for the
+                // snapshot filter to find. Retire its window references now.
+                regularWindowStates = regularWindowStates?.compactMap { state in
+                    var updated = state.replacingSelection(tab.id, with: remainingSplit)
+                    updated.tabIDs = state.tabIDs?.filter { $0 != tab.id }
+                    return updated.tabIDs?.isEmpty == true ? nil : updated
+                }
             }
             spaces[index].tabs.remove(at: position.tab)
         }

@@ -235,6 +235,28 @@ package enum CommandCatalogRow: Equatable {
         selected?.result?.providerForTab(in: rows.compactMap(\.result), input: input)
     }
 
+    // Keep local documents distinct from page destinations. The host supplies only
+    // display names and IDs, never drawing bytes or the tab's placeholder URL.
+    package static func insertingFolios(
+        _ matches: [(id: UUID, name: String)], in destinations: [Self], first: Bool
+    ) -> [Self] {
+        var rows = destinations
+        let folios = matches.map { Self.folio($0.id, $0.name) }
+        rows.removeAll {
+            if case .destination(.tab(let tab)) = $0 { return matches.contains { $0.id == tab.folioID } }
+            return false
+        }
+        let index =
+            rows.firstIndex { row in
+                switch row {
+                case .destination(.navigation), .destination(.tab), .destination(.provider): false
+                default: true
+                }
+            } ?? rows.endIndex
+        rows.insert(contentsOf: folios, at: first ? 0 : index)
+        return rows
+    }
+
     package static func commandQuery(_ query: String, enabled: Bool) -> String? {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard enabled, text.first == ">" else { return nil }

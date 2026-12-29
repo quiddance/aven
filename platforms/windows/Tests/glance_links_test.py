@@ -209,7 +209,7 @@ namespace content{struct WebContents;}
 struct TabState{std::string id,space_id;static TabState* Get(content::WebContents*);};
 namespace content{struct WebContents{TabState state;};}
 TabState*TabState::Get(content::WebContents*page){return &page->state;}
-struct WorkspaceSpace{struct Tab{std::string id,profile_id,url;std::u16string title;bool selected=false,pending_web_navigation=true;std::string raw_url;};std::string space_id="space",profile_id="base";std::vector<Tab>tabs;};
+struct WorkspaceSpace{struct Tab{std::string id,profile_id,url;std::u16string title;bool selected=false,pending_web_navigation=true;std::string raw_url;bool folio=false;};std::string space_id="space",profile_id="base";std::vector<Tab>tabs;};
 struct Profile{bool ShutdownStarted()const{return false;}bool IsRegularProfile()const{return true;}bool IsOffTheRecord()const{return false;}};
 struct RegularWindow{std::shared_ptr<int>handle=std::make_shared<int>(1);};
 struct Desktop;
@@ -291,6 +291,10 @@ int main(){
  auto parts=std::make_shared<Parts>();auto workspace=std::make_shared<Workspace>();auto first=std::make_shared<Desktop>(parts.get(),workspace),other=std::make_shared<Desktop>(parts.get(),workspace);parts->owners={first,other};
  auto state=std::make_shared<State>();state->parts=parts;state->workspace=workspace;auto plan=std::static_pointer_cast<void>(workspace);auto saved=std::make_shared<std::string>();auto custody=std::make_shared<base::ScopedClosureRunner>();
  LinksSettingsCore core{workspace.get(),+[](void*,void*,Visitor){return valid?1:0;},+[](void* value,void*,char**)->char*{if(write_refused)return nullptr;auto&space=static_cast<Workspace*>(value)->space;space.tabs.push_back({"row","mapped","https://owned.test/",u"Owned",false,true,"https://owned.test"});if(on_save)on_save();auto*id=new char[4];std::memcpy(id,"row",4);return id;},+[](void*){return 1;},+[](void*){++ready_calls;return valid?1:0;},+[](char*value){delete[]value;}};
+ // A native tab must never reach the renderer restore path.
+ WorkspaceSpace native;native.tabs.push_back({"native","base","",u"Drawing",true,false,"",true});
+ first->RestoreSpace(native,false);
+ assert(!loads&&!first->active_);
  // Acquiring custody precedes restoration. A disabled window still cannot
  // be used and an existing adoption cannot be reserved a second time.
  first->minimized=true;
