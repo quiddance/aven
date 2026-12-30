@@ -91,6 +91,13 @@ async function openMeetingPip(details) {
   try {
     const pip = await documentPictureInPicture.requestWindow({width:420,height:480});
     meetingWindow = pip;
+    // This fixture leaves the source tab before automatic entry. A service
+    // may open a window but skip mounting its UI for a foreground document.
+    if (details.enterPictureInPictureReason === 'contentoccluded' &&
+        (!document.hidden || document.hasFocus())) {
+      document.title = 'meeting-pip-source-still-foreground';
+      return;
+    }
     pip.document.body.innerHTML = `<style>
       body { margin:0; font:16px system-ui; color-scheme:light dark }
       button { position:absolute; top:12px; width:130px; height:40px }

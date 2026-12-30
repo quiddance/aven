@@ -14,7 +14,10 @@ struct TimeTicks {
   TimeTicks operator+(int seconds) const { return {tick + seconds}; }
   auto operator<=>(const TimeTicks&) const = default;
 };
-int Seconds(int n) {
+constexpr int Milliseconds(int n) {
+  return n;
+}
+constexpr int Seconds(int n) {
   return n;
 }
 template <class T>
@@ -41,7 +44,16 @@ enum class MediaSessionAction {
   kToggleCamera
 };
 }
+namespace blink::mojom {
+enum class PageVisibilityState { kVisible, kHidden };
+}
 namespace content {
+struct RenderViewHostImpl {
+  blink::mojom::PageVisibilityState visibility =
+      blink::mojom::PageVisibilityState::kVisible;
+  auto* GetPageLifecycleStateManager() { return this; }
+  auto& last_acknowledged_state() { return *this; }
+};
 using GlobalRenderFrameHostId = int;
 enum class PictureInPictureResult { kSuccess, kNotSupported };
 struct MediaPlayerId {
@@ -54,7 +66,8 @@ struct WeakDocumentPtr {
   RenderFrameHost* frame;
   RenderFrameHost* AsRenderFrameHostIfValid() const { return frame; }
 };
-struct RenderFrameHost {
+struct RenderFrameHost : RenderViewHostImpl {
+  auto* GetRenderViewHost() { return this; }
   bool IsActive() const { return true; }
   WeakDocumentPtr GetWeakDocumentPtr() { return {this}; }
   static RenderFrameHost* FromID(int id) {
@@ -77,6 +90,7 @@ struct WebContents : std::enable_shared_from_this<WebContents> {
   auto* media_web_contents_observer() { return this; }
   bool muted = false;
   bool IsAudioMuted() const { return muted; }
+  bool IsBeingVisiblyCaptured() const { return false; }
   bool IsCurrentlyAudible() const { return false; }
   bool IsBeingDestroyed() const { return false; }
   bool HasPictureInPictureVideo() const { return active; }

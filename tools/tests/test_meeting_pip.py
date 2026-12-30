@@ -298,7 +298,7 @@ int main() {
 const assert = require('node:assert/strict');
 const handlers = new Map(), panels = [];
 global.document = {
-  title: 'pip-ready',
+  title: 'pip-ready', hidden: true, hasFocus: () => false,
   createElement: () => ({getContext: () => ({})})
 };
 global.video = {addEventListener() {}, pause() {}};
@@ -353,6 +353,14 @@ global.documentPictureInPicture = {requestWindow: async () => {
   panels[2].document.getElementById('hangup').onclick();
   assert.equal(document.title, 'meeting-ended'); assert.equal(panels[2].closed, true);
   assert.equal(handlers.get('enterpictureinpicture'), null);
+  for (const [hidden, focused] of [[false, false], [true, true]]) {
+    document.hidden = hidden;
+    document.hasFocus = () => focused;
+    await openMeetingPip({enterPictureInPictureReason:'contentoccluded'});
+    assert.equal(document.title, 'meeting-pip-source-still-foreground');
+    assert.equal(panels.at(-1).document.body.innerHTML, undefined);
+    panels.at(-1).close();
+  }
   documentPictureInPicture.requestWindow = async () => { throw Error('refused'); };
   await openMeetingPip({enterPictureInPictureReason:'useraction'}); assert.match(document.title, /^meeting-pip-error:/);
 })().catch(error => { console.error(error); process.exitCode = 1; });

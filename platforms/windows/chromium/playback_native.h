@@ -166,17 +166,10 @@ void RequestMeeting(content::WebContents* page, tools::Players& players) {
       return;
     visit.SetBackground(page, true);
   }
-  // Visibility and Media Session messages use different channels. Wait
-  // at most one second for the hidden state, never retry a sent action.
-  auto* view = static_cast<content::RenderViewHostImpl*>(
-      page->GetPrimaryMainFrame()->GetRenderViewHost());
-  if (!contents->IsBeingVisiblyCaptured() &&
-      view->GetPageLifecycleStateManager()
-              ->last_acknowledged_state()
-              .visibility == blink::mojom::PageVisibilityState::kVisible) {
+  if (AwaitingMeetingVisibility(page)) {
     if (!visit.waiting_until)
-      visit.waiting_until = now + base::Seconds(1);
-    players.WakeMeeting(base::Milliseconds(20));
+      visit.waiting_until = now + kMeetingVisibilityTimeout;
+    players.WakeMeeting(kMeetingVisibilityPoll);
     return;
   }
   auto* session = AutomaticMeetingHandler(page, players);
