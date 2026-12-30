@@ -4,6 +4,7 @@
 #include "host.h"
 #include "windows-fixture-watchdog.h"
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <dwrite.h>
@@ -320,6 +321,137 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
                 Control<controls::TextBox>(L"find.query") == editor,
             "clear");
     CheckEditor(editor);
+    retained = editor;
+    retainedCount = count;
+    panel.Children().Clear();
+    shell.BorderThickness({0.5, 0.5, 0.5, 0.5});
+    slot.Height(46);
+    slot.Children().Append(root);
+    shell.Child(slot);
+    panel.Children().Append(shell);
+    Later(&Probe::Boundary);
+  }
+
+  controls::Border shell;
+  controls::Canvas slot;
+  controls::TextBox retained{nullptr};
+  controls::TextBlock retainedCount{nullptr};
+  enum class CountState { Short, Long, Empty };
+  static constexpr std::array widths{360, 240, 249, 250, 360};
+  static constexpr std::array states{CountState::Short, CountState::Long,
+                                     CountState::Empty};
+  static constexpr std::array themes{xaml::ElementTheme::Light,
+                                     xaml::ElementTheme::Dark};
+  static constexpr auto stepsPerTheme = widths.size() * states.size();
+  size_t step = 0;
+
+  auto Theme() const { return themes[step / stepsPerTheme]; }
+  auto Width() const { return widths[step % widths.size()]; }
+  auto State() const { return states[(step % stepsPerTheme) / widths.size()]; }
+
+  void Boundary() {
+    phase = "mounted Find boundary";
+    const auto theme = Theme();
+    const auto width = Width();
+    const auto state = State();
+    std::fprintf(stderr, "Find theme=%s state=%d outer=%d\n",
+                 theme == xaml::ElementTheme::Light ? "light" : "dark",
+                 static_cast<int>(state), width);
+    panel.RequestedTheme(theme);
+    root.RequestedTheme(theme);
+    shell.Width(width);
+    shell.UpdateLayout();
+    const auto inner = slot.ActualWidth();
+    Require(shell.ActualWidth() == width && inner > 0 && inner < width &&
+                slot.ActualHeight() == 46,
+            "mounted dimensions");
+    Check(eidos_windows_host_resize(host, static_cast<float>(inner), 46));
+    std::string data = "{\"outer_width\":" + std::to_string(width) + ",";
+    if (step % stepsPerTheme == 0)
+      data += R"("replace_query":"東京",)";
+    if (state == CountState::Short)
+      data +=
+          R"("count":"1 of 2","spoken_count":"Match 1 of 2","previous":true,"next":true,"close":true})";
+    if (state == CountState::Long)
+      data +=
+          R"("count":"123456789 of 987654321","spoken_count":"Match 123456789 of 987654321","previous":true,"next":true,"close":true})";
+    if (state == CountState::Empty)
+      data +=
+          R"("replace_query":"","count":"","previous":false,"next":false,"close":true})";
+    Snapshot(data);
+    Later(&Probe::VerifyBoundary);
+  }
+
+  void VerifyBoundary() {
+    shell.UpdateLayout();
+    const bool compact = Width() < 250;
+    const auto state = State();
+    const bool empty = state == CountState::Empty;
+    const auto editor = Control<controls::TextBox>(L"find.query");
+    const auto count = Control<controls::TextBlock>(L"find.count");
+    const auto icon = Control<controls::TextBlock>(L"find.magnifier");
+    Require(root.IsLoaded() && root.ActualTheme() == Theme() &&
+                root.ActualWidth() == slot.ActualWidth() &&
+                root.ActualHeight() == 46,
+            "root layout or theme");
+    Require(editor == retained && editor.IsLoaded() &&
+                editor.Visibility() == xaml::Visibility::Visible &&
+                editor.Text() == (empty ? L"" : L"東京"),
+            "retained editor");
+    CheckEditor(editor);
+    Require(icon.IsLoaded() && icon.Visibility() == xaml::Visibility::Visible &&
+                icon.Text() == L"\uE721" &&
+                AX::GetAccessibilityView(icon) == peers::AccessibilityView::Raw,
+            "decorative magnifier");
+    Require(count == retainedCount &&
+                count.Visibility() == (empty ? xaml::Visibility::Collapsed
+                                             : xaml::Visibility::Visible),
+            "count presence");
+    if (!empty) {
+      const bool longLabel = state == CountState::Long;
+      Require(count.IsLoaded() &&
+                  count.Text() ==
+                      (longLabel ? L"123456789 of 987654321" : L"1 of 2") &&
+                  peers::TextBlockAutomationPeer(count).GetName() ==
+                      (longLabel ? L"Match 123456789 of 987654321"
+                                 : L"Match 1 of 2"),
+              "full count and spoken name");
+      Require(count.TextTrimming() == xaml::TextTrimming::CharacterEllipsis &&
+                  count.IsTextTrimmed() == longLabel &&
+                  count.ActualWidth() > 0 &&
+                  count.ActualWidth() <= (compact ? 40 : 96) &&
+                  (!longLabel || compact || count.ActualWidth() > 40),
+              "count truncation");
+    }
+    double right = 0;
+    auto button = [&](const wchar_t* id, const wchar_t* name,
+                      const wchar_t* glyph, bool enabled) {
+      const auto item = Control<controls::Button>(id);
+      CheckIcon(item, name, glyph);
+      const auto pt = item.TransformToVisual(root).TransformPoint({0, 0});
+      Require(item.IsLoaded() &&
+                  item.Visibility() == xaml::Visibility::Visible &&
+                  item.IsEnabled() == enabled && item.ActualWidth() == 24 &&
+                  item.ActualHeight() == 24 && pt.Y >= 0 &&
+                  pt.Y + 24 <= root.ActualHeight() && pt.X >= 0 &&
+                  pt.X + 24 <= root.ActualWidth(),
+              "mounted button");
+      if (right)
+        Require(pt.X - right == (compact ? 4 : 9), "button gap");
+      right = pt.X + 24;
+    };
+    button(L"find.previous", L"Find Previous", L"\uE70E", !empty);
+    button(L"find.next", L"Find Next", L"\uE70D", !empty);
+    button(L"find.close", L"Close Find", L"\uE711", true);
+    Require(root.ActualWidth() - right == (compact ? 6 : 12), "trailing inset");
+    if (++step < stepsPerTheme * themes.size()) {
+      Later(&Probe::Boundary);
+      return;
+    }
+    slot.Children().Clear();
+    shell.Child(nullptr);
+    retained = nullptr;
+    retainedCount = nullptr;
     Later(&Probe::Complete);
   }
 

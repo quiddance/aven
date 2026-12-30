@@ -130,3 +130,32 @@ comparisons matched the table and the typed text stayed opaque.
 The AppKit presentation and accessibility checks passed unchanged.
 These checks did not exercise actual pointer movement, live Windows focus,
 system contrast transitions or pixel rendering.
+
+## Mounted WinUI width boundary · QUI-547
+
+Run the same hidden [WinUI executable](FindPresentation.cpp) without
+arguments. After the original checks it mounts the same root in a 0.5 DIP
+border, reads the actual inner width and passes that width and a 46 DIP
+height to Eidos. Each snapshot carries the outer width separately. This
+exercises the [Windows breakpoint](../../../platforms/windows/WinUI/PageFindBar.h#L163-L170)
+even when the available inner width at 250 DIP is below 250.
+
+Expect 30 diagnostic lines followed by the success line and exit 0.
+For light and then dark appearance, each state visits 360 → 240 → 249 →
+250 → 360 DIP. Only the test tree changes appearance.
+
+| State | Expected mounted behavior |
+| --- | --- |
+| 0 | The editor contains 東京. The short count fits and its peer reports “Match 1 of 2”. |
+| 1 | The same editor retains 東京. The long count trims with an ellipsis and its peer retains “Match 123456789 of 987654321”. |
+| 2 | Clearing the editor collapses the count and disables both directions. Close stays enabled. |
+
+Every step checks the decorative magnifier and all three named 24 DIP
+buttons inside the row. Below 250 DIP, the count cap, button gap and
+trailing inset are 40, 4 and 6 DIP. At 250 and above they are 96, 9 and
+12 DIP. The long count must grow beyond 40 DIP on the wider layout.
+
+The hidden Windows ARM64 guest passed the sequence on 31 December 2026
+with Eidos #13. This checks mounted properties and automation peer names.
+It leaves popup placement, keyboard and pointer interaction, screen reader
+output, and rendered pixels to separate checks.
