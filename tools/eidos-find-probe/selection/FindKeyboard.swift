@@ -45,8 +45,13 @@ final class FindRoot {
 
     init(_ generation: Int, seed: String) {
         self.generation = generation
+        #if AVEN_FIND_APPLE_TEMPLATES
+            guard let registry = try? FindTemplates.registry() else { fail("missing Aven templates") }
+        #else
+            let registry = EidosNativeRegistry()
+        #endif
         guard let app = makeFind() else { fail("Find factory") }
-        host = EidosHost(application: app, registry: EidosNativeRegistry())
+        host = EidosHost(application: app, registry: registry)
         let frame = CGRect(x: 0, y: 0, width: 360, height: 40)
         window = FindWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -93,6 +98,34 @@ final class FindRoot {
         events.removeAll()
     }
 
+    #if AVEN_FIND_APPLE_TEMPLATES
+        func checkEditorReuse(_ editor: NSTextView, query: NSTextField) async {
+            let fill = editor.selectedTextAttributes[.backgroundColor] as? NSColor
+            let ordinary = NSTextField(string: "ordinary")
+            ordinary.frame = CGRect(x: 12, y: 8, width: 100, height: 24)
+            host.root.addSubview(ordinary)
+            defer { ordinary.removeFromSuperview() }
+            guard window.makeFirstResponder(ordinary) else { fail("plain field focus") }
+            await waitFor("editor handoff") { ordinary.currentEditor() === editor }
+            guard query.currentEditor() == nil, editor.string == "ordinary", events.isEmpty,
+                let normal = editor.selectedTextAttributes[.foregroundColor] as? NSColor,
+                editor.selectedTextAttributes[.backgroundColor] as? NSColor == fill
+            else { fail("plain field inherited Find selection or emitted an edit") }
+
+            snapshot("", seed: "", focus: true)
+            await waitFor("empty Find focus") { query.currentEditor() === editor && editor.string.isEmpty }
+            guard !editor.hasMarkedText(), editor.selectedRange() == NSRange(location: 0, length: 0),
+                editor.selectedTextAttributes[.foregroundColor] == nil,
+                editor.selectedTextAttributes[.backgroundColor] as? NSColor == fill, events.isEmpty
+            else { fail("empty Find selection or echoed edit") }
+            guard window.makeFirstResponder(nil) else { fail("end editing") }
+            await waitFor("editor release") { query.currentEditor() == nil }
+            guard editor.selectedTextAttributes[.foregroundColor] as? NSColor == normal, events.isEmpty else {
+                fail("selection foreground not restored on release or unexpected edit")
+            }
+        }
+    #endif
+
     func close() {
         guard events.isEmpty, host.close() == nil else { fail("unexpected event or teardown failure") }
         window.close()
@@ -121,6 +154,11 @@ func exercise() async {
         await waitFor("Find focus") { query.currentEditor() != nil && window.firstResponder === query.currentEditor() }
         guard let editor = query.currentEditor() as? NSTextView else { fail("Find editor unavailable") }
 
+        #if AVEN_FIND_APPLE_TEMPLATES
+            guard editor.selectedRange() == NSRange(location: 0, length: "sample".utf16.count),
+                editor.selectedTextAttributes[.foregroundColor] == nil, root.events.isEmpty
+            else { fail("initial Find selection") }
+        #endif
         for shift in [false, true] {
             let next = window.releases + 1
             for type in [NSEvent.EventType.keyDown, .keyUp] {
@@ -145,19 +183,37 @@ func exercise() async {
         let marked = editor.markedRange()
         let selection = editor.selectedRange()
         guard editor.hasMarkedText(), editor.string == draft else { fail("marked text setup") }
+        #if AVEN_FIND_APPLE_TEMPLATES
+            guard marked == NSRange(location: 0, length: draft.utf16.count),
+                selection == NSRange(location: draft.utf16.count, length: 0),
+                editor.selectedTextAttributes[.foregroundColor] == nil
+            else { fail("marked selection or foreground") }
+        #endif
         root.snapshot("2 of 2")
         await waitFor("count update") { root.field("find.count").stringValue == "2 of 2" }
         guard root.events.isEmpty, window.firstResponder === editor, editor.hasMarkedText(), editor.string == draft,
             editor.markedRange() == marked, editor.selectedRange() == selection
         else { fail("composition disturbed") }
+        #if AVEN_FIND_APPLE_TEMPLATES
+            guard editor.selectedTextAttributes[.foregroundColor] == nil else { fail("count changed selection ink") }
+        #endif
         editor.insertText(committed, replacementRange: marked)
         await root.expect("edit", committed)
         guard !editor.hasMarkedText(), editor.string == committed, !peer.window.isKeyWindow, peer.events.isEmpty,
             peer.field("find.query").stringValue == "peer", peer.field("find.count").stringValue == "1 of 2"
         else { fail("commit or peer isolation") }
+        #if AVEN_FIND_APPLE_TEMPLATES
+            await root.checkEditorReuse(editor, query: query)
+            guard peer.events.isEmpty, peer.field("find.query").stringValue == "peer", !peer.window.isKeyWindow else {
+                fail("inactive window changed during editor reuse")
+            }
+        #endif
         root.close()
     }
     peer.close()
+    #if AVEN_FIND_APPLE_TEMPLATES
+        print("PASS template selection, marked and empty ranges, plain field editor reuse and release")
+    #endif
     print("PASS queued Return and Shift+Return, scoped commits, peer isolation and remount")
 }
 
