@@ -1,0 +1,124 @@
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import desktop_client as worker
+import linux_engine_client as linux
+
+HOST = {
+    "GITHUB_REPOSITORY": "quiddance/aven",
+    "GITHUB_EVENT_NAME": "workflow_dispatch",
+    "GITHUB_REF": "refs/heads/main",
+    "GITHUB_REF_PROTECTED": "true",
+    "GITHUB_RUN_ATTEMPT": "1",
+    "GITHUB_ACTOR_ID": "767890",
+    "GITHUB_WORKFLOW_REF": worker.WORKFLOW,
+    "GITHUB_JOB": "client",
+    "RUNNER_ENVIRONMENT": "github-hosted",
+    "RUNNER_ARCH": "X64",
+}
+
+
+@patch.dict(os.environ, HOST, clear=True)
+class DesktopClient(unittest.TestCase):
+    def test_owner_dispatch_on_native_worker(self):
+        with patch("platform.system", return_value="Darwin"), patch("platform.machine", return_value="x86_64"):
+            worker.guard("macos-intel", "0" * 64)
+            for key in (*HOST, "RUNNER_DEBUG"):
+                with (
+                    patch.dict(os.environ, {key: "1" if key == "RUNNER_DEBUG" else "bad"}),
+                    self.assertRaises(ValueError),
+                ):
+                    worker.guard("macos-intel", "0" * 64)
+            with self.assertRaises(ValueError):
+                worker.guard("macos-arm64", "0" * 64)
+            with self.assertRaises(ValueError):
+                worker.guard("macos-intel", "latest")
+
+    def test_verification_precedes_execution_and_credentials_stay_out(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(worker.subprocess, "run") as run:
+            root = Path(folder)
+            path = root / "desktop.zip"
+            with ZipFile(path, "w") as out:
+                out.writestr("client.json", json.dumps(dict(target="windows-x64")))
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            with self.assertRaises(ValueError):
+                worker.build(path, "windows-x64", "0" * 64)
+            with self.assertRaises(ValueError):
+                worker.build(path, "macos-intel", digest)
+            run.assert_not_called()
+            run.return_value.returncode = 0
+            private = {"AWS_SESSION_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "TEST_P12_BASE64", "GH_TOKEN"}
+            with patch.dict(os.environ, dict.fromkeys(private, "fixture")):
+                worker.build(path, "windows-x64", digest)
+            run.assert_called_once()
+            self.assertTrue(private.isdisjoint(run.call_args.kwargs["env"]))
+            self.assertFalse(path.exists())
+
+    def test_linux_runtime_rejects_changed_or_extra_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = Path(folder)
+            chrome = runtime / "chrome"
+            chrome.write_bytes(b"fixture")
+            entries = {"chrome": hashlib.sha256(chrome.read_bytes()).hexdigest()}
+            approved = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+            with patch.object(linux, "RUNTIME", approved):
+                linux.verify(runtime)
+                chrome.write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    linux.verify(runtime)
+                chrome.write_bytes(b"fixture")
+                (runtime / "profile").write_bytes(b"extra")
+                with self.assertRaises(ValueError):
+                    linux.verify(runtime)
+
+    def test_linux_namespace_policy_expires_on_failure(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, RUNNER_TEMP=str(Path(folder).resolve())),
+            patch.object(Path, "exists", return_value=True),
+            patch.object(Path, "read_text", return_value="1"),
+            patch.object(linux.subprocess, "run") as invoke,
+        ):
+            chrome = Path(folder).resolve() / "native-client/engine/chrome"
+            chrome.parent.mkdir(parents=True)
+            chrome.touch()
+            with self.assertRaises(ValueError), linux.sandbox(chrome.parent):
+                self.fail("Only the exact browser may get a profile")
+            invoke.assert_not_called()
+            with self.assertRaises(RuntimeError), linux.sandbox(chrome):
+                raise RuntimeError("simulated timeout")
+            add, remove = invoke.call_args_list
+            self.assertEqual(add.args[0][-1], "--add")
+            self.assertEqual(remove.args[0][-1], "--remove")
+            self.assertEqual(add.kwargs["input"], remove.kwargs["input"])
+            self.assertIn(f" {chrome} ", add.kwargs["input"])
+            self.assertNotIn("*", add.kwargs["input"])
+
+    def test_workflows_are_disposable(self):
+        base = Path(worker.__file__).resolve().parents[1] / ".github/workflows"
+        for name in ("desktop-build", "desktop-client"):
+            body = (base / (name + ".yml")).read_text()
+            for forbidden in (
+                "upload-artifact",
+                "contents: write",
+                "actions/cache",
+                "pull_request",
+                "depot-",
+                "TEST_P12",
+            ):
+                self.assertNotIn(forbidden, body)
+        for module in ("updater", "network/vpn"):
+            mod = (base.parents[1] / module / "go.mod").read_text()
+            required = next(line.split()[1] for line in mod.splitlines() if line.startswith("go "))
+            self.assertIn(f"go-version: '{required}'", body)
+        self.assertIn("environment: desktop-engines", body)
+        self.assertIn("output-env-credentials: false", body)
+        self.assertNotIn("secrets.", body.split("- name: Assemble")[1])
