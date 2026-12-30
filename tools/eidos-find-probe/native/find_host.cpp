@@ -13,6 +13,7 @@
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.Provider.h>
+#include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.UI.Xaml.Markup.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
@@ -65,7 +66,9 @@ void Find(const xaml::DependencyObject& node,
 struct Surface {
   EidosWindowsHost* host{};
   xaml::FrameworkElement root{nullptr};
-  std::string_view expected;
+  std::string expected;
+  std::string current;
+  unsigned accepted{}, stale{};
   unsigned received{};
 
   void Mount(const controls::StackPanel& panel) {
@@ -81,7 +84,13 @@ struct Surface {
                   std::string_view(reinterpret_cast<const char*>(bytes.data),
                                    bytes.len) == surface.expected,
               "unexpected or misrouted Find intent");
-          surface.expected = {};
+          if (!surface.current.empty()) {
+            if (surface.expected == surface.current)
+              ++surface.accepted;
+            else
+              ++surface.stale;
+          }
+          surface.expected.clear();
           ++surface.received;
         }));
     Check(eidos_windows_host_lifecycle(host, EIDOS_LAUNCH));
@@ -121,8 +130,27 @@ struct Surface {
     auto button = Control<controls::Button>(id);
     Require(button.IsEnabled() && expected.empty(), "invalid button state");
     expected = intent;
+    unsigned clicks = 0;
+    auto revoke = button.Click(
+        winrt::auto_revoke, [&clicks](auto const&, auto const&) { ++clicks; });
     xaml::Automation::Peers::ButtonAutomationPeer(button).Invoke();
+    Require(clicks == 1, "expected one native click");
     Require(!expected.empty(), "intent delivered synchronously");
+  }
+
+  // Use literal JSON number tokens. A double would merge the adjacent tags.
+  void Replace(const char* tags, const char* query) {
+    auto editor = Control<controls::TextBox>(L"find.query");
+    auto next = Control<controls::Button>(L"find.next");
+    Snapshot(
+        std::string("{") + tags + R"(,"replace_query":")" + query +
+        R"(","count":"1 of 2","previous":false,"next":true,"close":true})");
+    Require(root == eidos_windows_root(host) &&
+                editor == Control<controls::TextBox>(L"find.query") &&
+                next == Control<controls::Button>(L"find.next"),
+            "scoped snapshot replaced controls");
+    Verify(winrt::to_hstring(query).c_str(), L"1 of 2", false, true, true);
+    current = std::string(R"({"action":"find.next",)") + tags + "}";
   }
 
   void Dispose() {
@@ -256,11 +284,56 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
         R"({"replace_query":"beta","count":"2 of 2","previous":true,"next":false,"close":true})");
     two.Verify(L"beta", L"2 of 2", true, false, true);
     two.Invoke(L"find.previous", R"({"action":"find.previous"})");
-    Later(&Probe::Complete);
+    Later(&Probe::StartScoped);
+  }
+
+  void StartScoped() {
+    Require(one.received == 2 && two.received == 1, "missing Previous intent");
+    phase = "delayed generation";
+    two.Replace(R"("generation":1)", "first");
+    Switch(R"("generation":2)", "second");
+  }
+
+  void Switch(const char* tags, const char* query) {
+    two.Invoke(L"find.next", two.current);
+    two.Replace(tags, query);
+    Require(!two.expected.empty() && two.expected != two.current,
+            "callback ran during replacement or tags unchanged");
+    Later(&Probe::CheckStale);
+  }
+
+  void CheckStale() {
+    Require(two.expected.empty() && two.stale == two.accepted + 1,
+            "missing delayed action or accepted stale action");
+    two.Invoke(L"find.next", two.current);
+    Later(&Probe::CheckCurrent);
+  }
+
+  void CheckCurrent() {
+    Require(two.expected.empty() && two.accepted == two.stale,
+            "missing or rejected current action");
+    if (two.accepted == 1) {
+      phase = "delayed query revision";
+      two.Replace(
+          R"("generation":18446744073709551614,"query_revision":18446744073709551614)",
+          "before");
+      Switch(
+          R"("generation":18446744073709551614,"query_revision":18446744073709551615)",
+          "after");
+    } else if (two.accepted == 2) {
+      phase = "delayed document change";
+      Switch(
+          R"("generation":18446744073709551615,"query_revision":18446744073709551615)",
+          "rebound");
+    } else {
+      Later(&Probe::Complete);
+    }
   }
 
   void Complete() {
-    Require(one.received == 2 && two.received == 1, "missing Previous intent");
+    Require(one.received == 2 && two.received == 7 && two.accepted == 3 &&
+                two.stale == 3,
+            "unexpected scoped intent totals");
     panel.Children().Clear();
     two.Dispose();
     phase = "dispatcher shutdown";
@@ -294,6 +367,10 @@ int wmain() {
   Require(completed, "application exited early");
   std::fputs(
       "PASS: two hidden WinUI Find roots, snapshots, routing and disposal\n",
+      stderr);
+  std::fputs(
+      "PASS: delayed Find generations and query revisions retained exact "
+      "UInt64 tags\n",
       stderr);
   return 0;
 }

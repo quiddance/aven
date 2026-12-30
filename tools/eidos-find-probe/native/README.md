@@ -164,3 +164,32 @@ rejected old clicks after a same-document query replacement and a
 document change. It accepted the new clicks, including at the maximum
 unsigned 64-bit revision and generation. The executable SHA-256 was
 `84b63e7350489100d2f3e1e596c6241cc02caca5eba43c285aa64fbbaaf76c14`.
+
+### WinUI delayed delivery · QUI-511
+
+Run the [WinUI commands](#winui) with the clean Eidos #16 revision above
+for the backend, headers and default-feature Rust archive. Build the archive
+on macOS with the same Windows ARM64 SDK and linker as the native host.
+
+```sh
+CARGO_TARGET_DIR="$PWD/.local/find-target" cargo build --offline --locked \
+  --lib --target aarch64-pc-windows-msvc --manifest-path tools/eidos-find-probe/Cargo.toml
+```
+
+Require both success lines from [FindHost](find_host.cpp) in the isolated
+Windows guest. After the two-root checks, the surviving root exercises the
+same three transitions as [FindIntent.swift](FindIntent.swift). A native
+Click must occur exactly once before replacement. The callback must still
+be pending after applying the new query to the same editor and Next button.
+On the next low-priority dispatcher turn, the fixture requires delivery
+with the old tags and counts it as stale. It then invokes Next again and
+requires one accepted action carrying the current tags. The fixture compares
+the entire serialized action, including key order and decimal number tokens,
+so adjacent unsigned 64-bit values stay distinct. These assertions cover
+one synthetic receiver. Browser command routing and real input remain open.
+
+On 31 December 2026 the hidden Windows ARM64 guest passed both sequences
+at Aven base `6a2a599e` with Eidos #16. Three stale and three current actions
+arrived on the surviving root. The process exited with status 0 without
+activating the window. Executable SHA-256
+`fd3e20271e2faaed6735a54009b61f6b3b695584411131fc5d7ec4fb90835ca0`.
