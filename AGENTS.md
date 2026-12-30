@@ -34,7 +34,7 @@ Only for QUI-506 and its migration slices, read the [migration plan](plans/eidos
 
 - Keep one draft root PR from `shared/QUI-506-eidos-desktop` to `main`. Start each slice in a fresh worktree from the updated root branch. Review and merge it **only into that branch**. Verify inclusion there before the next slice. Keep the root current with `origin/main`. No partial merge to main or auto-merge.
 - Track both clients on the same migration issue. Skip per-client parity and fix ticket fan-out for this refactor. Shared Eidos views belong in a reusable UI layer. Keep platform chrome and native adapters. Consult the Eidos chat before any local framework workaround and delegate reusable gaps to Eidos.
-- Require unchanged E2E coverage and per-platform evidence for every state, interaction and transition. Keep normal isolation, confirmation, checks, independent reviews and release rules. Remove this section and retire the temporary plan instructions at final review. All unrelated work follows the ordinary workflow.
+- Require unchanged E2E coverage and per-platform evidence for every state, interaction and transition. The maintainer waived routine PR approvals for migration slices. The project driver reviews, iterates, verifies and integrates checked slices without separate sign-off. Keep isolation, checks, branch protections and release rules. Leave final review and merge of the draft root to the maintainer and driver together. Remove this section and retire the temporary plan instructions at final review. All unrelated work follows the ordinary workflow.
 
 ## Task worktrees and pull requests
 
