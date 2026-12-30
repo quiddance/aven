@@ -165,3 +165,27 @@ requests Find dismissal before editing. These paths have different lifetimes.
 The mounted fixture exercises direct palette application only. Whether an
 open popup stays visible and renders the same pixels during a real system
 change remains unverified.
+
+## Paired replay with feedback and accelerators
+
+On 31 December 2026 the Mac host cross-built the Windows ARM64 collector
+using [Eidos #19](https://github.com/quiddance/eidos/pull/19)
+`8a215e3765edc891d9aa940d61c5ac086b488829`. The [Mac replay](../macos/README.md#feedback-and-accelerator-replay)
+used the same combined Rust feature set. The Windows guest ran both
+versions with main `a3cfd503` and candidate `9f56ca1e`. Each comparison
+covered 24 static panels in a hidden host. Both sides reproduced their own
+frames exactly in the completed runs.
+
+| Setup | First pair, changed frames / pixels | Second pair, changed frames / pixels | Maximum channel delta | Paired exit |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh | 0 / 0 | 0 / 0 | 0 | 0 |
+| Mounted | 16 / 2368 | 16 / 2368 | 219 | 1 |
+
+The first fresh reference execution stopped at the count check for the
+light short 360 DIP case before returning a frame. Retained that failure
+and used one unchanged retry in the completed set. Two transport failures
+were recorded separately. A successful repeat leaves that intermittent
+failure unresolved. The strict [evidence export](../../../../plans/eidos/desktop-snapshots.md)
+retained each raw frame and all channel deltas. None became a stable
+baseline. See the [button state diagnostic](../../presentation/WindowsInput.md#accelerator-and-feedback-readback-with-eidos-19)
+for separate forced template comparisons.
