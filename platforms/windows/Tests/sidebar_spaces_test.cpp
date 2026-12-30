@@ -10807,6 +10807,8 @@ struct SidebarSpacesTest {
       void* workspace;
       bool allowed = true;
       bool promoted = false;
+      uint64_t capture = 0;
+      std::string opened = {};
     } session{library, workspace.get()};
     library.BindRail(&session, [](void* p, LibrarySection section) {
       static_cast<Owner*>(p)->view.SelectSection(section, L"");
@@ -11870,8 +11872,76 @@ struct SidebarSpacesTest {
           "Missing image changed the drawing");
     root.UpdateLayout();
     panel.canvas_.Focus();
+    const auto image_session = panel.canvas_.session_;
+    const auto image_target = image_session->window;
+    const auto drop_bytes = [&] {
+      FolioDrop::Payload payload;
+      payload.image.assign(bands, bands + sizeof(bands));
+      Check(image_session->Receive(std::move(payload), {80, 80}) &&
+                panel.image_ && !image_session->CanDrop(),
+            "Image bytes did not reserve the drop");
+    };
+    panel.canvas_.Tool(FolioSelect);
+    drop_bytes();
+    Check(panel.canvas_.Escape() && !panel.image_ && panel.editing(),
+          "Escape in Select did not cancel pending image placement");
+    drop_bytes();
+    Check(panel.canvas_.Invoke(FolioNote) && !panel.image_ &&
+              panel.canvas_.Invoke(FolioUndo) &&
+              state().GetNamedNumber(L"count") == before_image,
+          "An intervening edit retained a pending image");
+
+    // Deliver a decoded image at a deterministic point in each gesture.
+    // Pumping the queue can end synthetic contacts before the worker runs.
+    auto prepare = [&] {
+      const auto request = panel.BeginImage();
+      Check(
+          request && FolioImages::Decode(bands, sizeof(bands), request->pixels),
+          "Failed to prepare the decoded drop");
+      request->bytes.assign(bands, bands + sizeof(bands));
+      request->at = FolioCanvas::WorldPoint{80, 80};
+      return request;
+    };
+    POINT first{80, 80}, second{160, 80};
+    Check(ClientToScreen(image_target, &first) &&
+              ClientToScreen(image_target, &second),
+          "Missing image drop screen coordinates");
+    const auto pinch_start = MAKELPARAM(first.x, first.y);
+    const auto pinched = prepare();
+    SendMessageW(image_target, WM_POINTERDOWN, 11, pinch_start);
+    SendMessageW(image_target, WM_POINTERDOWN, 12,
+                 MAKELPARAM(second.x, second.y));
+    SendMessageW(image_target, WM_POINTERUPDATE, 12,
+                 MAKELPARAM(second.x + 20, second.y));
+    panel.FinishImage(pinched, 240, 144);
+    Check(!!image_session->deferred, "Pinch lost the image completion");
+    Check(panel.image_ && state().GetNamedNumber(L"count") == before_image,
+          "The image was inserted during a pinch");
+    SendMessageW(image_target, WM_POINTERUP, 11, pinch_start);
+    PumpUntil([&] { return !panel.image_; }, "Pinch did not resume the drop");
+    Check(state().GetNamedNumber(L"count") == before_image + 1 &&
+              panel.canvas_.Invoke(FolioUndo),
+          "Pinch lost the image or its undo step");
+
+    const auto panned = prepare();
+    SendMessageW(image_target, WM_MBUTTONDOWN, MK_MBUTTON, MAKELPARAM(80, 80));
+    SendMessageW(image_target, WM_MOUSEMOVE, MK_MBUTTON, MAKELPARAM(96, 80));
+    panel.FinishImage(panned, 240, 144);
+    Check(!!image_session->deferred, "Pan lost the image completion");
+    Check(panel.image_ && state().GetNamedNumber(L"count") == before_image,
+          "The image was inserted while panning");
+    SendMessageW(image_target, WM_MBUTTONUP, 0, MAKELPARAM(96, 80));
+    PumpUntil([&] { return !panel.image_; }, "Pan did not resume the drop");
+    Check(state().GetNamedNumber(L"count") == before_image + 1 &&
+              panel.canvas_.Invoke(FolioUndo),
+          "Pan lost the image or its undo step");
+
     drop(image_path);
     const auto dropped = panel.image_->at.value();
+    SendMessageW(image_target, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA),
+                 pinch_start);
+    Check(panel.image_ && panel.image_->at == dropped,
+          "Wheel zoom discarded the file drop");
     SendMessageW(panel.canvas_.window(), WM_KEYDOWN, VK_RIGHT, 0);
     SendMessageW(panel.canvas_.window(), WM_KEYUP, VK_RIGHT, 0);
     PumpUntil([&] { return !panel.image_; }, "Image drop did not resolve");
@@ -12062,7 +12132,8 @@ struct SidebarSpacesTest {
     verify_tools();
     drop(dir / L"late.png");
     library.SelectSection(LibrarySection::kArchive, L"");
-    Check(!panel.editing() && !panel.visible_, "Switch retained a canvas");
+    Check(!panel.editing() && !panel.visible_ && !panel.image_,
+          "Switch retained a canvas or pending drop");
     if (library.folio_api_.tab) {
       const auto apply = reinterpret_cast<decltype(&aven_core_workspace_apply)>(
           GetProcAddress(module, "aven_core_workspace_apply"));
@@ -12072,6 +12143,18 @@ struct SidebarSpacesTest {
         static_cast<Owner*>(p)->promoted |= promoted;
       }),
             "Failed to bind native tabs");
+      if (library.folio_api_.links()) {
+        Check(library.tabs.BindLinks(
+                  {[](void* p, IDataObject*, const char*, uint64_t id) {
+                     static_cast<Owner*>(p)->capture = id;
+                     return true;
+                   },
+                   [](void* p, const char* url) {
+                     static_cast<Owner*>(p)->opened = url;
+                     return true;
+                   }}),
+              "Could not bind native link actions");
+      }
       host.Children().InsertAt(0, library.tabs.root());
       library.tabs.Connect(panel);
       auto* reference =
@@ -12109,8 +12192,80 @@ struct SidebarSpacesTest {
                 embedded.tab_actions_.Visibility() == Visibility::Visible &&
                 embedded.id_ == id,
             "Split included Library controls");
+      if (library.folio_api_.links()) {
+        auto current = embedded.canvas_.session_;
+        RECT rect{};
+        Check(GetClientRect(current->window, &rect), "Missing split boundary");
+        const POINT middle{rect.right / 2, rect.bottom / 2};
+        winrt::com_ptr<IDataObject> source;
+        Check(SUCCEEDED(SHCreateDataObject(nullptr, 0, nullptr, nullptr,
+                                           IID_PPV_ARGS(source.put()))),
+              "No synthetic source");
+        const auto link = [&](const wchar_t* url) {
+          FolioDrop::Payload payload;
+          payload.url = url;
+          payload.source = source.get();
+          return current->Receive(std::move(payload), middle);
+        };
+        Check(!link(L"https://user@example.org/") && !session.capture,
+              "Credential URL reached the source");
+        Check(link(L"https://example.org/notes") && session.capture &&
+                  current->pending == session.capture,
+              "No pending preview");
+        chord(true, false, false, [&] {
+          Check(current->ZoomKey(VK_ADD) && current->ZoomKey('0') &&
+                    current->pending == session.capture,
+                "Keyboard zoom canceled a pending preview");
+        });
+        current->drag = FolioCanvas::Session::Drag::kHand;
+        library.tabs.FinishLink(session.capture, bands, sizeof(bands));
+        Check(current->pending && current->deferred,
+              "Panning lost a pending drop");
+        current->Release();
+        PumpUntil([&] { return !current->pending; },
+                  "Pan did not release a drop");
+        Check(!current->pending && embedded.canvas_.Paint() &&
+                  current->OpenLink() &&
+                  session.opened == "https://example.org/notes",
+              "Lost destination on split capture");
+        Check(embedded.canvas_.Invoke(FolioUndo) && !current->OpenLink(),
+              "Could not undo dropped card");
+        session.capture = 0;
+        Check(link(L"https://youtu.be/abcdefghijk") && !session.capture &&
+                  current->OpenLink() &&
+                  session.opened ==
+                      "https://www.youtube.com/watch?v=abcdefghijk" &&
+                  embedded.canvas_.Invoke(FolioUndo),
+              "Provider triggered a capture");
+        Check(link(L"https://example.org/obsolete") && session.capture &&
+                  embedded.canvas_.Invoke(FolioNote) &&
+                  !embedded.FinishLink(session.capture, bands, sizeof(bands)) &&
+                  embedded.canvas_.Invoke(FolioUndo),
+              "Delayed preview replaced an intervening edit");
+        Check(link(L"https://example.org/blocked"),
+              "Could not stage a revoked capture");
+        session.allowed = false;
+        library.tabs.FinishLink(session.capture, bands, sizeof(bands));
+        session.allowed = true;
+        Check(!current->pending && current->CanDrop(),
+              "Denied completion blocked new drops");
+      }
       Check(embedded.canvas_.Invoke(FolioNote),
             "Native split edit was refused");
+      if (library.folio_api_.links()) {
+        auto current = embedded.canvas_.session_;
+        winrt::com_ptr<IDataObject> source;
+        Check(SUCCEEDED(SHCreateDataObject(nullptr, 0, nullptr, nullptr,
+                                           IID_PPV_ARGS(source.put()))),
+              "No delayed source");
+        FolioDrop::Payload payload;
+        payload.source = source.get();
+        payload.url = L"https://example.org/cancel";
+        session.capture = 0;
+        Check(current->Receive(std::move(payload), {42, 42}) &&
+                  session.capture && current->pending == session.capture,
+              "Could not start delayed preview");
+      }
       Check(library.UpdateFolioTabs(nullptr, 0) && !embedded.canvas_.window(),
             "Hidden tab kept a native window");
       Check(library.tabs.Action(FolioTabAction::kSelect, native.tab, nullptr,
@@ -12118,6 +12273,9 @@ struct SidebarSpacesTest {
                 library.UpdateFolioTabs(&slot, 1),
             "Native split did not resume");
       PumpUntil([&] { return embedded.placed_; }, "No restored split canvas");
+      if (session.capture)
+        Check(!embedded.FinishLink(session.capture, bands, sizeof(bands)),
+              "A delayed capture changed the reattached editor");
       if (GetForegroundWindow() == hwnd)
         Check(GetFocus() == embedded.canvas_.window(),
               "Selected Folio did not regain keyboard focus");

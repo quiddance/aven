@@ -85,6 +85,37 @@ typedef bool (*AvenCoreFolioImageDecoder)(const uint8_t* bytes,
 // Explicit detach and close (including a vetoed close) clear the callback.
 bool aven_core_folio_set_image_decoder(AvenCoreFolio pane,
                                        AvenCoreFolioImageDecoder decoder);
+// Optional page cards. As with the image decoder, the poster and its sink
+// borrow all arguments for a single synchronous call. The strings are UTF-8
+// (summary can be empty). The preview may be null. Width and height are the
+// current card proportions. Fit within max_side before calling sink.
+typedef bool (*AvenCoreFolioLinkPoster)(const char* url,
+                                        const char* title,
+                                        const char* summary,
+                                        const uint8_t* preview,
+                                        size_t length,
+                                        uint32_t width,
+                                        uint32_t height,
+                                        uint32_t max_side,
+                                        void* context,
+                                        AvenCoreFolioImageSink sink);
+bool aven_core_folio_set_link_poster(AvenCoreFolio pane,
+                                     AvenCoreFolioLinkPoster poster);
+bool aven_core_folio_link_allowed(const char* url);
+// Skip capture for recognized media services.
+bool aven_core_folio_link_is_provider(const char* url);
+// Original destination, optional title and optional JPEG/PNG pane still.
+// Coordinates are world points. Returns 0, 2 or 4 as for insert_image.
+uint32_t aven_core_folio_insert_link(AvenCoreFolio pane,
+                                     const char* url,
+                                     const char* title,
+                                     const uint8_t* preview,
+                                     size_t length,
+                                     double x,
+                                     double y);
+// Only the current single selection can supply a destination. The caller
+// must release a non-null result with aven_core_dispose_string.
+char* aven_core_folio_selected_link(AvenCoreFolio pane, uint32_t id);
 // Paint another frame when there are more visible thumbnails to load.
 bool aven_core_folio_images_pending(AvenCoreFolio pane);
 // Convert local logical points to world coordinates before reading a file.

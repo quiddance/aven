@@ -236,6 +236,13 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/page_zoom.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
+#include "content/public/common/drop_data.h"
+#include "ui/aura/client/drag_drop_client.h"
+#include "ui/base/dragdrop/drag_drop_types.h"
+#include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
+#include "ui/base/dragdrop/os_exchange_data.h"
+#include "ui/base/dragdrop/os_exchange_data_provider_win.h"
+#include "ui/display/screen.h"
 #include "ui/aura/client/focus_client.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_tree_host.h"
@@ -2378,6 +2385,7 @@ class WindowsWindow final : public Desktop,
     pinned_library_api_ = primary.pinned_library_api_;
     folio_library_api_ = primary.folio_library_api_;
     folio_tabs_api_ = primary.folio_tabs_api_;
+    folio_links_api_ = primary.folio_links_api_;
     archive_tools_ = primary.archive_tools_;
     spaces_manager_api_ = primary.spaces_manager_api_;
     sidebar_selection_api_ = primary.sidebar_selection_api_;
@@ -3473,6 +3481,12 @@ class WindowsWindow final : public Desktop,
     const auto* tabs_api = get_folio_tabs ? get_folio_tabs() : nullptr;
     if (tabs_api && tabs_api->bind && tabs_api->update && tabs_api->action)
       folio_tabs_api_ = tabs_api;
+    const auto get_folio_links = reinterpret_cast<GetFolioLinksApi>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  kGetFolioLinksApiSymbol));
+    const auto* link_api = get_folio_links ? get_folio_links() : nullptr;
+    if (link_api && link_api->bind && link_api->finish)
+      folio_links_api_ = link_api;
     const auto get_archive_tools = reinterpret_cast<GetArchiveTools>(
         base::GetFunctionPointerFromNativeLibrary(library,
                                                   kGetArchiveToolsSymbol));
@@ -13090,6 +13104,187 @@ class WindowsWindow final : public Desktop,
 
 #include "aven_desktop/devtools_native.h"
 
+  // Match the browser-issued drag ID as well as the document and URL. Never
+  // infer the source from the focused page, or from a matching URL alone.
+  class FolioDragOrigin final : public content::WebContentsObserver {
+   public:
+    void Track(content::WebContents* page) {
+      if (page == web_contents())
+        return;
+      drag_.reset();
+      Observe(page);
+    }
+
+    void DidStartDrag(content::RenderFrameHost* source,
+                      const content::DropData& data) override {
+      drag_.reset();
+      if (source != web_contents()->GetPrimaryMainFrame() || !data.drag_id ||
+          data.url_infos.size() != 1)
+        return;
+      Arm(*data.drag_id, data.url_infos.front().url, source);
+    }
+
+    void Arm(base::UnguessableToken token,
+             const GURL& url,
+             content::RenderFrameHost* source) {
+      drag_ = token;
+      destination_ = url;
+      source_url_ = web_contents()->GetLastCommittedURL();
+      document_ = source->GetWeakDocumentPtr();
+    }
+
+    bool Matches(const base::UnguessableToken& id, const GURL& url) const {
+      return drag_ == id && destination_ == url && web_contents() &&
+             source_url_ == web_contents()->GetLastCommittedURL() &&
+             document_.AsRenderFrameHostIfValid() ==
+                 web_contents()->GetPrimaryMainFrame();
+    }
+
+   private:
+    std::optional<base::UnguessableToken> drag_;
+    GURL destination_;
+    GURL source_url_;
+    content::WeakDocumentPtr document_;
+  };
+
+  void TrackFolioOrigins(bool visible) {
+    for (size_t i = 0; i < panes_.size(); ++i) {
+      auto* web = panes_[i].web.get();
+      folio_origins_[i].Track(visible && web ? web->web_contents() : nullptr);
+    }
+  }
+
+  bool CanUseFolioLinks() {
+    void* workspace = nullptr;
+    void* child = nullptr;
+    return folio_links_api_ && folio_tabs_visible_ && !publishing_folios_ &&
+           !private_key_.window && !pinned_close_queued_ && !parked_ &&
+           !pinned_library_ && !ApplicationQuitPending() &&
+           OwnsPinnedLibraryForeground() && LocalFolioOwner(&workspace, &child);
+  }
+
+  bool VisibleFolioSource(content::WebContents* page) {
+    if (!page || !split_layout_ || !CanUseFolioLinks() ||
+        (reader_ && reader_->showing) || native_space_locked_ ||
+        !InActiveSpace(page) || !IsWorkspacePageAccessible(page) ||
+        !page->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
+        page->GetLastCommittedURL().has_username() ||
+        page->GetLastCommittedURL().has_password() ||
+        page->GetLastCommittedURL().spec().size() > 4096 ||
+        page->GetController().GetPendingEntry() ||
+        page->GetBrowserContext()->IsOffTheRecord() ||
+        page->GetVisibility() != content::Visibility::VISIBLE)
+      return false;
+    const auto split = DisplaySplit();
+    if (!split || split->layout != split_layout_)
+      return false;
+    for (size_t i = 0; i < panes_.size() && i < split->pane_ids.size(); ++i) {
+      const auto& tile = panes_[i];
+      if (tile.frame && tile.frame->IsDrawn() && tile.web &&
+          tile.web->web_contents() == page && tile.web->IsDrawn() &&
+          split->pane_ids[i] == SidebarPageTabID(page))
+        return true;
+    }
+    return false;
+  }
+
+  // Saving an accessible address remains available without screen capture.
+  bool CanCaptureFolioSource(content::WebContents* page) {
+    return VisibleFolioSource(page) && screenshot::Allowed(*page) &&
+           !screenshot::FullPage::InFlight(*page);
+  }
+
+  // XAML has recognised a drag on Copy Link. Leave its event handler
+  // before entering the native drag loop. Bind the original URL to this
+  // document, then give it the same provenance as a Chromium page drag.
+  void QueueFolioAddressDrag() {
+    const auto url = CurrentPinnedCopyURL();
+    if (!url || !VisibleFolioSource(active()))
+      return;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            &WindowsWindow::DragFolioAddress, weak_factory_.GetWeakPtr(),
+            active()->GetPrimaryMainFrame()->GetWeakDocumentPtr(), *url));
+  }
+
+  void DragFolioAddress(content::WeakDocumentPtr document, GURL address) {
+    auto* frame = document.AsRenderFrameHostIfValid();
+    if (!frame || !active() || active()->GetPrimaryMainFrame() != frame ||
+        CurrentPinnedCopyURL() != address || !VisibleFolioSource(active()) ||
+        !board_ || !board_->GetWidget() || !display::Screen::Get() ||
+        !(GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON
+                                                           : VK_LBUTTON) &
+          0x8000))
+      return;
+    auto* source = board_->GetWidget()->GetNativeWindow();
+    auto* root = source ? source->GetRootWindow() : nullptr;
+    auto* client = root ? aura::client::GetDragDropClient(root) : nullptr;
+    if (!client || client->IsDragDropInProgress())
+      return;
+    for (auto& origin : folio_origins_) {
+      if (origin.web_contents() != active())
+        continue;
+      auto data = std::make_unique<ui::OSExchangeData>();
+      const auto token = base::UnguessableToken::Create();
+      data->SetURL(address, {});
+      data->SetChromeDragId(token);
+      base::CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop allow;
+      ScopedIslandDrag motion;
+      if (!motion.timer)
+        return;
+      origin.Arm(token, address, frame);
+      client->StartDragAndDrop(std::move(data), root, source,
+                               display::Screen::Get()->GetCursorScreenPoint(),
+                               ui::DragDropTypes::DRAG_COPY,
+                               ui::mojom::DragEventSource::kMouse);
+      return;
+    }
+  }
+
+  bool CaptureFolioSource(IDataObject* source,
+                          const GURL& url,
+                          uint64_t request) {
+    if (!source || !request || !url.SchemeIsHTTPOrHTTPS() ||
+        !CanUseFolioLinks() || !split_layout_ || !board_ ||
+        !board_->GetWidget())
+      return false;
+    auto* root = board_->GetWidget()->GetNativeWindow();
+    auto* client =
+        root ? aura::client::GetDragDropClient(root->GetRootWindow()) : nullptr;
+    if (!client || !client->IsDragDropInProgress())
+      return false;
+    const auto self = weak_factory_.GetWeakPtr();
+    const auto id = ui::OSExchangeDataProviderWin(source).GetChromeDragId();
+    if (!self || !id)
+      return false;
+    for (auto& origin : folio_origins_) {
+      auto* page = origin.web_contents();
+      if (!origin.Matches(*id, url) || !CanCaptureFolioSource(page))
+        continue;
+      screenshot::CopySurface(
+          *page, {0, 0, 1, 1}, true,
+          base::BindOnce(&WindowsWindow::FinishFolioCapture, self, request,
+                         page->GetWeakPtr(), page->GetLastCommittedURL()));
+      return true;
+    }
+    return false;
+  }
+
+  void FinishFolioCapture(uint64_t request,
+                          base::WeakPtr<content::WebContents> page,
+                          GURL address,
+                          SkBitmap bitmap) {
+    std::optional<std::vector<uint8_t>> png;
+    if (!bitmap.drawsNothing() && CanCaptureFolioSource(page.get()) &&
+        page->GetLastCommittedURL() == address)
+      png = gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, true);
+    if (host_ && folio_links_api_)
+      folio_links_api_->finish(host_, PinnedLibraryContext(), request,
+                               png ? png->data() : nullptr,
+                               png ? png->size() : 0);
+  }
+
   // The renderer owns the Split geometry, even when its selected tile is
   // native. Send only validated local tile bounds in owner-client pixels.
   void PublishFolioTabs(bool visible) {
@@ -13155,6 +13350,7 @@ class WindowsWindow final : public Desktop,
     const auto self = weak_factory_.GetWeakPtr();
     publishing_folios_ = true;
     folio_tabs_visible_ = !display.empty();
+    TrackFolioOrigins(folio_tabs_visible_ && split.has_value());
     const bool ok = folio_tabs_api_->update(host_, PinnedLibraryContext(),
                                             display.data(), display.size());
     if (!self)
@@ -19294,6 +19490,31 @@ class WindowsWindow final : public Desktop,
                                    owner->weak_factory_.GetWeakPtr(), promoted,
                                    owner->pinned_library_serial_));
               });
+          if (folio_tabs_bound_ && folio_links_api_) {
+            folio_links_api_->bind(
+                host_, CallbackContext(context),
+                {[](void* value, IDataObject* data, const char* url,
+                    uint64_t id) {
+                   auto* owner = CallbackWindow<Context>(value);
+                   return owner && url &&
+                          owner->CaptureFolioSource(data, GURL(url), id);
+                 },
+                 [](void* value, const char* text) {
+                   auto* owner = CallbackWindow<Context>(value);
+                   const GURL url(text ? text : "");
+                   if (!owner || !url.is_valid() ||
+                       !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
+                       url.has_password() || !owner->CanUseFolioLinks())
+                     return false;
+                   auto self = owner->weak_factory_.GetWeakPtr();
+                   return owner->FlushLocalFolios() && self &&
+                          self->CanUseFolioLinks() && self->Submit(url, true);
+                 },
+                 [](void* value) {
+                   if (auto* owner = CallbackWindow<Context>(value))
+                     owner->QueueFolioAddressDrag();
+                 }});
+          }
         }
       }
     }
@@ -20522,6 +20743,31 @@ class WindowsWindow final : public Desktop,
     }
   };
 
+  // Both file and address drags leave the island for a native drag loop.
+  // Join the worker before its capture state goes out of scope.
+  struct ScopedIslandDrag {
+    DownloadMotion state;
+    PTP_TIMER timer =
+        CreateThreadpoolTimer(&DownloadMotion::Tick, &state, nullptr);
+
+    ScopedIslandDrag() {
+      if (timer) {
+        FILETIME start{};
+        SetThreadpoolTimer(timer, &start, 16, 0);
+      }
+    }
+    ~ScopedIslandDrag() { Stop(); }
+
+    void Stop() {
+      if (!timer)
+        return;
+      SetThreadpoolTimer(timer, nullptr, 0, 0);
+      WaitForThreadpoolTimerCallbacks(timer, TRUE);
+      CloseThreadpoolTimer(timer);
+      timer = nullptr;
+    }
+  };
+
   // The caller retains the checked stream (including all deny-delete handles)
   // for the whole synchronous OLE loop. A recipient may retain IDataObject
   // longer, but never the right to request another copy after this drag ends.
@@ -20581,21 +20827,15 @@ class WindowsWindow final : public Desktop,
       return;
     // Keep renderer input and profile invalidations live in the native loop.
     base::CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop allow;
-    DownloadMotion motion;
-    const auto timer =
-        CreateThreadpoolTimer(&DownloadMotion::Tick, &motion, nullptr);
-    if (!timer)
+    ScopedIslandDrag motion;
+    if (!motion.timer)
       return;
-    FILETIME start{};
-    SetThreadpoolTimer(timer, &start, 16, 0);
     DWORD effect = DROPEFFECT_NONE;
     const HRESULT result =
         DoDragDrop(data.Get(), source.Get(), DROPEFFECT_COPY, &effect);
-    SetThreadpoolTimer(timer, nullptr, 0, 0);
-    WaitForThreadpoolTimerCallbacks(timer, TRUE);
-    CloseThreadpoolTimer(timer);
+    motion.Stop();
     VLOG(1) << "AvenDownloadDrag end hr=" << result << " effect=" << effect
-            << " updates=" << motion.forwarded;
+            << " updates=" << motion.state.forwarded;
   }
 
   bool CurrentLibraryDrag(uint64_t generation,
@@ -28312,6 +28552,8 @@ class WindowsWindow final : public Desktop,
   raw_ptr<const PinnedLibraryApi> pinned_library_api_ = nullptr;
   raw_ptr<const FolioLibraryApi> folio_library_api_ = nullptr;
   bool folio_library_bound_ = false;
+  raw_ptr<const FolioLinksApi> folio_links_api_ = nullptr;
+  std::array<FolioDragOrigin, kSplitLimit> folio_origins_;
   raw_ptr<const FolioTabsApi> folio_tabs_api_ = nullptr;
   bool folio_tabs_bound_ = false;
   bool folio_tabs_visible_ = false;

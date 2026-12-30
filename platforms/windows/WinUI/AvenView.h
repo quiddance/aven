@@ -2329,6 +2329,10 @@ class AvenView {
     return library_.BindFolios(owner, context, module, resolve);
   }
 
+  bool BindFolioLinks(FolioLinkActions actions) {
+    return library_.tabs.BindLinks(actions, page_actions_.CopyAnchor());
+  }
+
   bool BindFolioTabs(FolioTabsChanged changed) {
     return library_.BindFolioTabs(changed);
   }

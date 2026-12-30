@@ -15,7 +15,7 @@ use windows::Win32::{
         Dxgi::{Common::*, *},
     },
     System::Threading::GetCurrentThreadId,
-    UI::WindowsAndMessaging::GetWindowThreadProcessId,
+    UI::WindowsAndMessaging::{GetPropW, GetWindowThreadProcessId},
 };
 fn check_size(width: u16, height: u16) -> Result<(), String> {
     // Bound the reusable presentation buffer to 128 MiB.
@@ -25,7 +25,34 @@ fn check_size(width: u16, height: u16) -> Result<(), String> {
     Ok(())
 }
 
+// A per-paint COLORREF and physical border width supplied by the native
+// drop target. Never add this transient feedback to the saved scene.
+fn highlight_drop(frame: &mut Pixmap, accent: u32) {
+    let [red, green, blue, edge] = accent.to_le_bytes();
+    if !(2..=12).contains(&edge) {
+        return;
+    }
+    let (width, height) = (usize::from(frame.width()), usize::from(frame.height()));
+    let edge = usize::from(edge);
+    for (y, row) in frame
+        .data_as_u8_slice_mut()
+        .chunks_exact_mut(width * 4)
+        .enumerate()
+    {
+        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            if y < edge || x < edge || x + edge >= width || y + edge >= height {
+                pixel.copy_from_slice(&[red, green, blue, 255]);
+            } else {
+                for (c, tint) in pixel.iter_mut().zip([red, green, blue]) {
+                    *c = ((u16::from(*c) * 15 + u16::from(tint)) / 16) as u8;
+                }
+            }
+        }
+    }
+}
+
 struct Target {
+    window: HWND,
     chain: IDXGISwapChain,
     context: ID3D11DeviceContext,
     size: [u16; 2],
@@ -72,6 +99,7 @@ impl Target {
             let factory: IDXGIFactory = chain.GetParent()?;
             factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER)?;
             Ok(Self {
+                window,
                 chain,
                 context,
                 size: [1, 1],
@@ -228,6 +256,11 @@ impl Gpu {
         }
         scene.render(&mut self.frame, &mut self.resources);
         if let Some(target) = &mut self.target {
+            // The child HWND is scoped to this UI thread by attach(). Its
+            // property is a packed integer, never an address to dereference.
+            let accent =
+                unsafe { GetPropW(target.window, windows::core::w!("Aven.FolioDropAccent")) };
+            highlight_drop(&mut self.frame, accent.0 as usize as u32);
             target.present(&self.frame).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -237,6 +270,24 @@ impl Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_feedback_stays_in_the_presented_frame() {
+        let mut frame = Pixmap::new(7, 6);
+        frame.data_as_u8_slice_mut().fill(255);
+        highlight_drop(&mut frame, 0);
+        assert!(frame.data_as_u8_slice().iter().all(|byte| *byte == 255));
+        highlight_drop(&mut frame, u32::from_le_bytes([0, 64, 128, 2]));
+        let bytes = frame.data_as_u8_slice();
+        for i in 0..42 {
+            let expected = if (2..5).contains(&(i % 7)) && (2..4).contains(&(i / 7)) {
+                [239, 243, 247, 255]
+            } else {
+                [0, 64, 128, 255]
+            };
+            assert_eq!(&bytes[i * 4..i * 4 + 4], &expected);
+        }
+    }
 
     #[test]
     fn image_paint_is_local_to_the_surface_and_retired_after_present() {

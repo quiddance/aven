@@ -383,6 +383,9 @@ struct Desktop {
   std::string active_space_id_ = "source";
   bool regular_restore_busy_ = false;
   bool SupportsSplitView() const { return true; }
+  using LocalFolios = std::set<std::string>;
+  LocalFolios folios;
+  LocalFolios LocalFolioTabs() const { return folios; }
   bool SupportsMultipleRegularWindows() const { return true; }
   bool InActiveSpace(TabState* page) const { return page->space_id == active_space_id_; }
   bool IsRegularChild() const { return owners.front().get() != this; }
@@ -503,6 +506,20 @@ struct Desktop {
 """
         main = r"""
 int main() {
+  // The sidebar may project a native pane, but renderer-only commands must
+  // still reject the same group without a live page for every pane.
+  {
+    Desktop owner;
+    owner.owners = {&owner};
+    auto* first = owner.Add("s");
+    auto* second = owner.Add("d");
+    owner.folios.insert("i");
+    bool complete = false;
+    const auto mixed = owner.GetSplitGroups(&complete, false, nullptr, true);
+    assert(complete && mixed.size() == 1);
+    assert((mixed.front().pages == std::vector<TabState*>{first, second, nullptr}));
+    assert(owner.GetSplitGroups(&complete, false, nullptr, false).empty() && !complete);
+  }
   // A manager column has a live managed page in another window and an
   // unloaded row. No managed address may acquire a replacement.
   for (int change = 0; change <= 8; ++change) {
@@ -729,15 +746,15 @@ int main() {
       // saved-only pane. Neither can be mistaken for a local live page.
       bool complete = false;
       std::set<std::string> elsewhere;
-      const auto projected = owner.GetSplitGroups(&complete, true, &elsewhere);
+      const auto projected = owner.GetSplitGroups(&complete, true, &elsewhere, true);
       assert(complete && projected.size() == 1 && projected.front().pages.size() == 3);
       assert(elsewhere == std::set<std::string>{secondary ? "d" : "s"});
       assert(!projected.front().pages[secondary ? 1 : 0] && !projected.front().pages[2]);
       assert(projected.front().pages[secondary ? 0 : 1] == (secondary ? first_draft : last));
-      assert(owner.GetSplitGroups(&complete, true, nullptr).empty() && !complete);
+      assert(owner.GetSplitGroups(&complete, true, nullptr, false).empty() && !complete);
       auto& remote = secondary ? first : second;
       remote.unlocked = false;
-      assert(owner.GetSplitGroups(&complete, true, &elsewhere).empty() && !complete);
+      assert(owner.GetSplitGroups(&complete, true, &elsewhere, true).empty() && !complete);
       remote.unlocked = true;
       assert(!owner.RunNativeSelection(input, source, ids));
       second.Decide(true);

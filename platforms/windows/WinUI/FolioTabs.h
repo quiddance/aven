@@ -2,6 +2,8 @@
 #define AVEN_WINDOWS_WINUI_FOLIO_TABS_H_
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <string>
@@ -32,6 +34,73 @@ class FolioTabs {
     resolve_ = resolve;
     changed_ = changed;
     return true;
+  }
+
+  bool BindLinks(FolioLinkActions actions, Button copy = nullptr) {
+    if (!changed_ || !api_.links() || !actions.open || !actions.capture ||
+        links_.open || !panes_.empty())
+      return false;
+    links_ = actions;
+    if (copy && actions.drag_address) {
+      copy_ = copy;
+      const auto life = std::weak_ptr<int>(life_);
+      // A XAML drag session competes with the native OLE loop. Track the
+      // button's own capture, leaving an ordinary press to its Click handler.
+      using Event = Input::PointerRoutedEventArgs;
+      const auto bind = [&](auto event, Input::PointerEventHandler handler) {
+        copy.AddHandler(event, box_value(handler), true);
+      };
+      // Chromium can take the routed move when the pointer crosses the
+      // island. Follow only this captured press, even across that boundary.
+      address_timer_ = copy.DispatcherQueue().CreateTimer();
+      address_timer_.Interval(std::chrono::milliseconds(16));
+      address_timer_.Tick([this, life](auto&& timer, auto&&) {
+        if (life.expired())
+          timer.Stop();
+        else
+          TrackAddress();
+      });
+      bind(UIElement::PointerPressedEvent(), [this, life](auto&&,
+                                                          const Event& args) {
+        if (life.expired() || !address_available_)
+          return;
+        EndAddressPress();
+        if (args.Pointer().PointerDeviceType() !=
+                Microsoft::UI::Input::PointerDeviceType::Mouse ||
+            args.KeyModifiers() != Windows::System::VirtualKeyModifiers::None ||
+            !args.GetCurrentPoint(copy_).Properties().IsLeftButtonPressed() ||
+            !GetCursorPos(&address_start_))
+          return;
+        address_pointer_ = args.Pointer();
+        if (!HasAddressCapture() && !copy_.CapturePointer(args.Pointer()))
+          return EndAddressPress();
+        address_timer_.Start();
+      });
+      for (const auto& event : {UIElement::PointerReleasedEvent(),
+                                UIElement::PointerCanceledEvent(),
+                                UIElement::PointerCaptureLostEvent()}) {
+        bind(event, [this, life](auto&&, const Event& args) {
+          if (!life.expired() && address_pointer_ &&
+              address_pointer_.PointerId() == args.Pointer().PointerId())
+            EndAddressPress();
+        });
+      }
+    }
+    return true;
+  }
+
+  void FinishLink(uint64_t id, const uint8_t* data, size_t length) {
+    if (!id)
+      return;
+    if (updating_ || !Resolve()) {
+      for (auto& pane : panes_)
+        pane.panel->CancelLink(id);
+      return;
+    }
+    for (auto& pane : panes_) {
+      if (pane.panel->FinishLink(id, data, length))
+        return;
+    }
   }
 
   void Connect(FolioPanel& panel) {
@@ -83,7 +152,19 @@ class FolioTabs {
         panes_, [](const auto& row) { return row.panel->composing(); });
   }
 
+  void AddressDrag(bool available) {
+    if (!copy_ || address_available_ == available)
+      return;
+    address_available_ = available;
+    EndAddressPress();
+    Automation::AutomationProperties::SetHelpText(
+        copy_, available ? L"Drag to the Folio canvas to save the original "
+                           L"link and a visible page preview."
+                         : L"");
+  }
+
   void Hide() {
+    AddressDrag(false);
     for (const auto& row : panes_) {
       row.panel->Hide();
       row.panel->root().Visibility(Visibility::Collapsed);
@@ -173,6 +254,7 @@ class FolioTabs {
             {row.tab, row.document, std::make_unique<FolioPanel>(style)});
         found = std::prev(panes_.end());
         Connect(*found->panel);
+        found->panel->LinkActions(context_, links_);
         root_.Children().Append(found->panel->root());
       }
       auto& panel = *found->panel;
@@ -193,6 +275,7 @@ class FolioTabs {
         return false;
       }
     }
+    AddressDrag(rows[0].split);
     bounds_ = std::move(next);
     root_.UpdateLayout();
     if (!focus_id_.empty()) {
@@ -215,6 +298,45 @@ class FolioTabs {
 
  private:
   friend struct SidebarSpacesTest;
+
+  void EndAddressPress() {
+    if (address_timer_)
+      address_timer_.Stop();
+    address_pointer_ = nullptr;
+  }
+
+  bool HasAddressCapture() const {
+    if (const auto captures = copy_.PointerCaptures())
+      for (const auto& pointer : captures)
+        if (address_pointer_ &&
+            pointer.PointerId() == address_pointer_.PointerId())
+          return true;
+    return false;
+  }
+
+  void TrackAddress() {
+    POINT position{};
+    const auto dpi = GetDpiForWindow(owner_);
+    if (!address_pointer_ || !address_available_ || !dpi || updating_ ||
+        !copy_.IsEnabled() || GetForegroundWindow() != owner_ ||
+        !(GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON
+                                                           : VK_LBUTTON) &
+          0x8000) ||
+        !HasAddressCapture() || !GetCursorPos(&position))
+      return EndAddressPress();
+    if (std::abs(position.x - address_start_.x) <
+            GetSystemMetricsForDpi(SM_CXDRAG, dpi) &&
+        std::abs(position.y - address_start_.y) <
+            GetSystemMetricsForDpi(SM_CYDRAG, dpi))
+      return;
+    const auto life = std::weak_ptr<int>(life_);
+    const auto pointer = address_pointer_;
+    EndAddressPress();
+    copy_.ReleasePointerCapture(pointer);
+    if (!life.expired() && address_available_ && Resolve())
+      links_.drag_address(context_);
+  }
+
   struct Pane {
     std::string tab, document;
     std::unique_ptr<FolioPanel> panel;
@@ -251,6 +373,12 @@ class FolioTabs {
   FolioApi api_;
   FolioOwner resolve_ = nullptr;
   FolioTabsChanged changed_ = nullptr;
+  FolioLinkActions links_{};
+  Button copy_{nullptr};
+  bool address_available_ = false;
+  Input::Pointer address_pointer_{nullptr};
+  POINT address_start_{};
+  Microsoft::UI::Dispatching::DispatcherQueueTimer address_timer_{nullptr};
   HWND owner_ = nullptr, focus_from_ = nullptr;
   std::string focus_id_;
   void* context_ = nullptr;

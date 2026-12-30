@@ -167,6 +167,140 @@ int main(){
 """
         )
 
+    def test_drag_identity_includes_the_committed_route_and_destination(self):
+        host = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+        origin = PEER.method(host, "class FolioDragOrigin final")
+        self.compile_run(
+            r"""
+#include <cassert>
+#include <optional>
+#include <string>
+#include <vector>
+using GURL=std::string;
+namespace base {using UnguessableToken=int;}
+namespace content {
+struct RenderFrameHost;
+struct WeakDocumentPtr {
+ RenderFrameHost* frame=nullptr;
+ RenderFrameHost* AsRenderFrameHostIfValid() const {return frame;}
+};
+struct RenderFrameHost {WeakDocumentPtr GetWeakDocumentPtr(){return {this};}};
+struct WebContents {
+ GURL url;
+ RenderFrameHost* frame;
+ const GURL& GetLastCommittedURL(){return url;}
+ RenderFrameHost* GetPrimaryMainFrame(){return frame;}
+};
+struct DropData {
+ struct Info {GURL url;};
+ std::optional<int> drag_id;
+ std::vector<Info> url_infos;
+};
+struct WebContentsObserver {
+ WebContents* page=nullptr;
+ virtual void DidStartDrag(RenderFrameHost*,const DropData&)=0;
+ WebContents* web_contents() const {return page;}
+ void Observe(WebContents* p){page=p;}
+};
+}
+"""
+            + origin
+            + r""";
+int main(){
+ content::RenderFrameHost first,second;
+ content::WebContents page{"https://source.example/one",&first};
+ FolioDragOrigin origin;
+ origin.Track(&page);
+ GURL target="https://saved.example/";
+ origin.DidStartDrag(&first,{42,{{target}}});
+ assert(origin.Matches(42,target)&&!origin.Matches(43,target)&&!origin.Matches(42,page.url));
+ page.url="https://source.example/two";
+ assert(!origin.Matches(42,target));
+ origin.DidStartDrag(&first,{43,{{target}}});
+ assert(origin.Matches(43,target));
+ page.frame=&second;
+ assert(!origin.Matches(43,target));
+ origin.Track(nullptr);
+ assert(!origin.Matches(43,target));
+}
+"""
+        )
+
+    def test_card_capture_requires_access_to_the_drawn_source_in_this_split(self):
+        host = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+        source = PEER.method(host, "bool VisibleFolioSource(") + PEER.method(host, "bool CanCaptureFolioSource(")
+        self.compile_run(
+            r"""
+#include <cassert>
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <vector>
+namespace content {
+enum class Visibility { VISIBLE, HIDDEN };
+struct WebContents {
+ bool pending=false, private_page=false, credentials=false, shown=true, allowed=true;
+ WebContents* GetBrowserContext(){return this;}
+ bool IsOffTheRecord(){return private_page;}
+ const WebContents& GetLastCommittedURL(){return *this;}
+ bool SchemeIsHTTPOrHTTPS() const {return true;}
+ bool has_username() const {return credentials;}
+ bool has_password() const {return false;}
+ std::string spec() const {return "https://source.example/";}
+ WebContents& GetController(){return *this;}
+ bool GetPendingEntry(){return pending;}
+ Visibility GetVisibility(){return shown?Visibility::VISIBLE:Visibility::HIDDEN;}
+};
+}
+namespace screenshot {
+ bool Allowed(content::WebContents& p){return p.allowed;}
+ struct FullPage {static bool InFlight(content::WebContents&){return false;}};
+}
+struct View {
+ content::WebContents* page;
+ bool drawn=true;
+ bool IsDrawn(){return drawn;}
+ content::WebContents* web_contents(){return page;}
+};
+struct Host {
+ int split_layout_=2;
+ struct Group {int layout=2;std::vector<std::string> pane_ids{"doc","web"};} group;
+ std::optional<Group> DisplaySplit(){return group;}
+ struct Tile {View* frame;View* web;};
+ std::vector<Tile> panes_;
+ struct Reader{bool showing=false;} reader;
+ Reader* reader_=&reader;
+ bool native_space_locked_=false;
+ bool owner=true,space=true,accessible=true;
+ bool CanUseFolioLinks(){return owner;}
+ bool InActiveSpace(content::WebContents*){return space;}
+ bool IsWorkspacePageAccessible(content::WebContents*){return accessible;}
+ std::string SidebarPageTabID(content::WebContents*){return "web";}
+"""
+            + source
+            + r"""
+};
+int main(){
+ Host host;
+ content::WebContents page,other;
+ View empty{nullptr},web{&page};
+ host.panes_={{&empty,&empty},{&web,&web}};
+ auto visible=[&]{return host.CanCaptureFolioSource(&page);};
+ page.allowed=false;assert(host.VisibleFolioSource(&page)&&!visible());page.allowed=true;
+ assert(visible()&&!host.VisibleFolioSource(nullptr)&&!host.VisibleFolioSource(&other));
+ for(auto* gate : {&host.owner,&host.space,&host.accessible,&web.drawn,&page.shown,&page.allowed}){
+  *gate=false;assert(!visible());*gate=true;
+ }
+ for(auto* denied : {&page.credentials,&page.pending,&page.private_page,&host.reader.showing,&host.native_space_locked_}){
+  *denied=true;assert(!visible());*denied=false;
+ }
+ host.group.pane_ids[1]="stale";assert(!visible());
+ host.group.pane_ids[1]="web";assert(visible());
+ host.split_layout_=0;assert(!visible());
+}
+"""
+        )
+
     def test_native_layout_clips_to_viewport_and_retires_hidden_editors(self):
         host = (ROOT / "platforms/windows/chromium/window.cc").read_text()
         publish = PEER.method(host, "void PublishFolioTabs(")
@@ -214,6 +348,7 @@ struct Owner{
  bool active(){return false;}
  struct Local{std::string document;bool selected;};
  using LocalFolios=std::map<std::string,Local>;
+ void TrackFolioOrigins(bool){}
  LocalFolios LocalFolioTabs(){return {{"tab",{"doc",true}},{"background",{"other",false}}};}
  struct SplitGroup{int layout;std::vector<std::string>pane_ids;};
  std::optional<int>split_layout_;std::optional<SplitGroup>DisplaySplit(){return SplitGroup{1,{"web","tab"}};}

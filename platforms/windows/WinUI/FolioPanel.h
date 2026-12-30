@@ -86,6 +86,15 @@ class FolioPanel {
   TabCommand tab_command;
   std::function<void()> tab_change;
 
+  void LinkActions(void* context, FolioLinkActions actions) {
+    canvas_.link_context = context;
+    canvas_.links = actions;
+  }
+  void CancelLink(uint64_t id) { canvas_.CancelLink(id); }
+  bool FinishLink(uint64_t id, const uint8_t* data, size_t length) {
+    return canvas_.FinishLink(id, data, length);
+  }
+
   bool CanLeave() {
     return !draft_ && !image_ && !composing() && !canvas_.manipulating() &&
            Flush();
@@ -1073,7 +1082,7 @@ class FolioPanel {
 
   struct ImageRequest : FolioImages::Prepared {
     std::optional<FolioCanvas::WorldPoint> at;
-    bool paste = false, bitmap = false;
+    bool paste = false, bitmap = false, dropped_bytes = false;
     std::wstring path;
   };
 
@@ -1214,11 +1223,17 @@ class FolioPanel {
                    UINT height) {
     if (image_ != request)
       return;
+    const auto life = Weak();
+    if (request->at &&
+        canvas_.DeferImageDrop([this, life, request, width, height] {
+          if (!life.expired())
+            FinishImage(request, width, height);
+        }))
+      return;
     image_.reset();
     if (!canvas_.CanImport() || composing() ||
         (request->paste && !canvas_.CanPasteImage()))
       return;
-    const auto life = Weak();
     const auto token = generation_;
     const bool added = width && height && canvas_.Insert(request, request->at);
     if (life.expired() || token != generation_)
@@ -1246,6 +1261,8 @@ class FolioPanel {
       if (request->bitmap)
         request->bytes = FolioImages::EncodeBitmap(request->bytes);
       auto& pixels = request->pixels;
+      if (request->dropped_bytes)
+        FolioImages::TrimDropPadding(request->bytes);
       const bool ok = FolioImages::Decode(request->bytes.data(),
                                           request->bytes.size(), pixels);
       queue.TryEnqueue([panel, life, request, w = ok ? pixels.source_width : 0,
@@ -1534,6 +1551,24 @@ class FolioPanel {
         LoadImage(root_.DispatcherQueue(), this, life, request);
       }
     };
+    canvas_.accepts_drop = [this, life] {
+      return !life.expired() && pane_ && visible_ && !failed_ && !draft_ &&
+             !image_ && !composing();
+    };
+    canvas_.drop_bytes = [this, life](FolioDrop::Payload payload,
+                                      FolioCanvas::WorldPoint at) {
+      if (life.expired())
+        return false;
+      auto request = BeginImage();
+      if (!request)
+        return false;
+      request->bytes = std::move(payload.image);
+      request->dropped_bytes = !request->bytes.empty();
+      request->path = std::move(payload.path);
+      request->at = at;
+      LoadImage(root_.DispatcherQueue(), this, life, request);
+      return true;
+    };
     canvas_.paste_image = [this, life] {
       if (life.expired() || !FolioImages::HasClipboardImage())
         return false;
@@ -1747,8 +1782,7 @@ class FolioPanel {
         [this, life, token](uint32_t result) {
           if (life.expired() || token != generation_ || !visible_ || !pane_)
             return;
-          // An intervening canvas action invalidates pending placement.
-          ResetImage();
+          image_notice_.Visibility(Visibility::Collapsed);
           if (!ReadInfo(false)) {
             Hide();
             return;
@@ -1764,6 +1798,12 @@ class FolioPanel {
             if (!life.expired() && token == generation_ && visible_)
               Back();
           });
+        },
+        [this, life, token] {
+          if (life.expired() || token != generation_ || !image_)
+            return false;
+          image_.reset();
+          return true;
         });
   }
 

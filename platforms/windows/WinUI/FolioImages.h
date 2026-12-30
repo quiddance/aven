@@ -206,6 +206,21 @@ class FolioImages {
     return {};
   }
 
+  // GlobalSize can include allocation padding beyond the encoded image.
+  static void TrimDropPadding(Bytes& bytes) {
+    if (Png(bytes)) {
+      if (const auto size = PngLength(bytes))
+        bytes.resize(size);
+    } else if (bytes.size() > 3 && bytes[0] == 0xff && bytes[1] == 0xd8) {
+      for (auto n = bytes.size(); n >= 4 && bytes.size() - n <= 16; --n) {
+        if (bytes[n - 2] == 0xff && bytes[n - 1] == 0xd9) {
+          bytes.resize(n);
+          break;
+        }
+      }
+    }
+  }
+
   static bool Decoder(const uint8_t* bytes,
                       size_t length,
                       uint32_t max_side,

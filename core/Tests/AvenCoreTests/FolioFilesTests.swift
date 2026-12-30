@@ -24,6 +24,122 @@ final class FolioFilesTests: XCTestCase {
         root.appendingPathComponent(id.uuidString + ".folio")
     }
 
+    func testDropAcceptsOneWebDestinationWithoutCredentials() {
+        let address = "https://example.test/page?utm_source=original#position"
+        XCTAssertEqual(FolioLinkCache.droppedURL("\n " + address + "  ")?.absoluteString, address)
+        XCTAssertEqual(FolioLinkCache.droppedURL("www.example.test")?.absoluteString, "https://www.example.test")
+        XCTAssertEqual(FolioLinkCache.droppedURL("youtu.be/example")?.absoluteString, "https://youtu.be/example")
+        for value in [
+            "", "text " + address, address + "\n" + address, "file:///private/local", "data:text/plain,Hello",
+            "https://name:pass@example.test", "https://name@example.test", "https:///page",
+            address + String(repeating: "a", count: 4096),
+        ] {
+            XCTAssertNil(FolioLinkCache.droppedURL(value))
+        }
+    }
+
+    func testProviderDropPreservesMediaAndValidatesCanonicalPageBeforeOpening() throws {
+        let dropped = "https://youtu.be/abcdefghijk?tracking=1"
+        let canonical = "https://www.youtube.com/watch?v=abcdefghijk"
+        let embed = "https://www.youtube.com/embed/abcdefghijk"
+        let descriptor = Data(
+            """
+            {"kind":"youtube","source":"\(canonical)","url":"\(embed)","name":"YouTube",
+             "label":"Video","width":432,"height":275,"bar":32}
+            """.utf8)
+        var requests = [(String, String)]()
+        let resolve: FolioMediaItem.Provider.Resolver = { input, size, token, count, output, capacity in
+            guard let output, capacity >= descriptor.count else { return 0 }
+            let source = String(decoding: UnsafeBufferPointer(start: input, count: size), as: UTF8.self)
+            let kind = String(decoding: UnsafeBufferPointer(start: token, count: count), as: UTF8.self)
+            requests.append((source, kind))
+            descriptor.copyBytes(to: output, count: descriptor.count)
+            return descriptor.count
+        }
+        let item = try XCTUnwrap(FolioMediaItem.link(" \(dropped)\n", using: resolve))
+        XCTAssertEqual(requests.last?.0, dropped)
+        XCTAssertEqual(requests.last?.1, "")
+        XCTAssertEqual(item.kind, .youtube)
+        XCTAssertEqual(item.source, canonical)
+        XCTAssertEqual(item.name, "Video")
+        XCTAssertEqual([item.width, item.height], [432, 275])
+        let saved = try JSONDecoder().decode(FolioMediaItem.self, from: JSONEncoder().encode(item))
+        XCTAssertEqual(saved.provider(using: resolve)?.url.absoluteString, embed)
+        let card = try XCTUnwrap(saved.linkCard(in: root, using: resolve))
+        XCTAssertEqual(requests.last?.0, canonical)
+        XCTAssertEqual(requests.last?.1, "youtube")
+        XCTAssertEqual(card.url.absoluteString, canonical)
+        XCTAssertNil(card.preview)
+        XCTAssertNil(card.response)
+        XCTAssertFalse(fm.fileExists(atPath: root.path))
+        // The adapter must reject a mismatch even if the resolver returns a descriptor.
+        let wrongKind = FolioMediaItem(kind: .spotify, source: canonical, name: "", width: 1, height: 1)
+        let wrongSource = FolioMediaItem(kind: .youtube, source: dropped, name: "", width: 1, height: 1)
+        XCTAssertNil(wrongKind.linkCard(in: root, using: resolve))
+        XCTAssertNil(wrongSource.linkCard(in: root, using: resolve))
+        XCTAssertNil(saved.linkCard(in: root) { _, _, _, _, _, _ in 0 })
+    }
+
+    @MainActor
+    func testDroppedCardKeepsLocalPreviewAndDestinationAcrossUndoAndCopy() async throws {
+        let workspace = root.resolvingSymlinksInPath().appendingPathComponent("Workspace.json")
+        let library = LocalFolioLibrary(workspace: workspace) { _ in true }
+        let id = try library.create(drawing: page())
+        let directory = library.mediaDirectory(id)
+        let address = try XCTUnwrap(FolioLinkCache.droppedURL("https://example.test/page?key=value#anchor"))
+        let link = FolioLinkCache(url: address, preview: Data([1, 2]), response: nil, mime: nil)
+        var record = Data()
+        XCTAssertTrue(
+            try library.insertLocalLink(id, link: link, title: "Field notes") {
+                record = $0
+                return true
+            })
+        let card = try JSONDecoder().decode(FolioMediaItem.self, from: record)
+        XCTAssertEqual(card.kind, .page)
+        XCTAssertEqual(card.name, "Field notes")
+        XCTAssertEqual([card.width, card.height], [368, 282])
+        XCTAssertTrue(FolioFiles.assetName(card.source))
+        XCTAssertNil(card.imageData(in: directory, limit: 4096))
+        let drawing = Data(#"{"version":1,"media":{"7":\#(String(decoding: record, as: UTF8.self))}}"#.utf8)
+        library.update(id, drawing: drawing)
+        library.update(id, drawing: page())
+        XCTAssertEqual(card.page(in: directory)?.url, address)
+        library.update(id, drawing: drawing)
+        let copy = try library.duplicate(id)
+        let reopened = LocalFolioLibrary(workspace: workspace) { _ in true }
+        reopened.load()
+        XCTAssertEqual(reopened.entry(copy)?.drawing, drawing)
+        let cached = try XCTUnwrap(card.page(in: reopened.mediaDirectory(copy)))
+        XCTAssertEqual(cached.url, address)
+        XCTAssertEqual(cached.preview, link.preview)
+        XCTAssertNil(cached.response)
+    }
+
+    @MainActor
+    func testDroppedCardRefusesUnsafeOrRejectedAssetsAndKeepsOtherCards() async throws {
+        let workspace = root.resolvingSymlinksInPath().appendingPathComponent("Workspace.json")
+        let library = LocalFolioLibrary(workspace: workspace) { _ in true }
+        let id = try library.create(drawing: page())
+        let directory = library.mediaDirectory(id)
+        let address = try XCTUnwrap(FolioLinkCache.droppedURL("http://example.test/"))
+        let link = FolioLinkCache(url: address, preview: nil, response: nil, mime: nil)
+        let first = try link.store(title: "", in: directory)
+        XCTAssertEqual(first.name, "example.test")
+        XCTAssertEqual(first.height, 76)
+        XCTAssertFalse(try library.insertLocalLink(id, link: link, title: "Rejected") { _ in false })
+        let invalid = FolioLinkCache(url: workspace, preview: nil, response: nil, mime: nil)
+        XCTAssertThrowsError(try library.insertLocalLink(id, link: invalid, title: "File") { _ in true })
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: directory.path), [first.source])
+        let file = try XCTUnwrap(first.file(in: directory))
+        try PropertyListEncoder().encode(invalid).write(to: file)
+        XCTAssertNil(first.page(in: directory))
+        try fm.removeItem(at: file)
+        let other = directory.appendingPathComponent("Other.foliolink")
+        try PropertyListEncoder().encode(link).write(to: other)
+        try fm.createSymbolicLink(at: file, withDestinationURL: other)
+        XCTAssertNil(first.page(in: directory))
+    }
+
     @MainActor
     func testLocalImageSurvivesSaveRetryUndoAndDuplication() async throws {
         let workspace = root.resolvingSymlinksInPath().appendingPathComponent("Workspace.json")
