@@ -85,6 +85,7 @@
 #include "chrome/common/chrome_paths_internal.h"
 #include "base/command_line.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/supports_user_data.h"
 #include "base/containers/span.h"
 #include "chrome/browser/download/download_prefs.h"
@@ -331,6 +332,7 @@ class AvenDownloads;
   BOOL _pipBackground;
   BOOL _pipAutomatic;
   BOOL _pipDismissed;
+  base::OneShotTimer _meetingVisibilityTimer;
   AVExtensions* _extensions;
   std::unique_ptr<password_manager::PasswordFormManagerForUI> _pendingPassword;
   __weak NSWindow* _passwordPrompt;
@@ -1085,6 +1087,7 @@ class PageDelegate : public content::WebContentsObserver,
   }
   void DidStartNavigation(content::NavigationHandle* handle) override {
     if (handle->IsInPrimaryMainFrame() && !handle->IsSameDocument()) {
+      page_->_meetingVisibilityTimer.Stop();
       UpdateTargetURL(web_contents(), GURL());
       [page_ cancelPasswordPrompt];
       if (page_->_sitePreviewToken) {
@@ -2794,6 +2797,7 @@ class PageDelegate : public content::WebContentsObserver,
       [self openDevToolsPanel:"sources"];
       break;
     case AVPageActionPictureInPicture:
+      _meetingVisibilityTimer.Stop();
       [self enterPictureInPictureAutomatically:NO];
       break;
     case AVPageActionExitPictureInPicture:
@@ -2918,13 +2922,13 @@ class PageDelegate : public content::WebContentsObserver,
   [self updatePresentationRetention];
   if (!visible)
     [self cancelPasswordPrompt];
-  [self updatePictureInPicture];
   _nativeHost.hidden = !visible;
   _contents->GetNativeView().GetNativeNSView().hidden = !visible;
   if (visible)
     _contents->WasShown();
   else
     _contents->WasHidden();
+  [self updatePictureInPicture];
   [self layoutContent];
 }
 - (BOOL)hasDisplayFrame {
@@ -3009,6 +3013,26 @@ class PageDelegate : public content::WebContentsObserver,
     [self layoutContent];
   }
 }
+- (void)requestHiddenMeeting:(content::WeakDocumentPtr)document
+                       until:(base::TimeTicks)deadline {
+  if (!_contents || _closing || _accessLocked || _visible || !_pipBackground ||
+      _pipDismissed || _linkPreview || base::TimeTicks::Now() >= deadline ||
+      document.AsRenderFrameHostIfValid() != _contents->GetPrimaryMainFrame() ||
+      _contents->GetController().GetPendingEntry() || !self.meeting ||
+      PictureInPictureWindowManager::GetInstance()->GetWebContents() ||
+      !aven::MeetingPictureHandler(_contents.get(), true))
+    return;
+
+  if (aven::AwaitingMeetingVisibility(_contents.get())) {
+    __weak AVPageImpl* weakPage = self;
+    _meetingVisibilityTimer.Start(
+        FROM_HERE, aven::kMeetingVisibilityPoll, base::BindOnce(^{
+          [weakPage requestHiddenMeeting:document until:deadline];
+        }));
+    return;
+  }
+  [self enterPictureInPictureAutomatically:YES];
+}
 - (void)updatePictureInPicture {
   if (!_contents || _closing || _accessLocked)
     return;
@@ -3019,12 +3043,22 @@ class PageDelegate : public content::WebContentsObserver,
       aven::PictureChange(_pipBackground, background, self.pictureInPicture,
                           _pipAutomatic, _pipDismissed);
   _pipBackground = background;
+  if (_visible)
+    _meetingVisibilityTimer.Stop();
   if (!background)
     _pipDismissed = NO;
   if (change == aven::PictureTransition::kExit)
     [self exitPictureInPicture];
-  if (change == aven::PictureTransition::kEnter)
-    [self enterPictureInPictureAutomatically:YES];
+  if (change == aven::PictureTransition::kEnter) {
+    if (!_visible && self.meeting) {
+      [self requestHiddenMeeting:_contents->GetPrimaryMainFrame()
+                                     ->GetWeakDocumentPtr()
+                           until:base::TimeTicks::Now() +
+                                 aven::kMeetingVisibilityTimeout];
+    } else {
+      [self enterPictureInPictureAutomatically:YES];
+    }
+  }
 }
 - (void)enterPictureInPictureAutomatically:(BOOL)automatic {
   if (!_contents || _closing || _accessLocked || _linkPreview ||
@@ -3045,6 +3079,7 @@ class PageDelegate : public content::WebContentsObserver,
   }
 }
 - (void)exitPictureInPicture {
+  _meetingVisibilityTimer.Stop();
   auto* manager = PictureInPictureWindowManager::GetInstance();
   if (_contents && manager->GetWebContents() == _contents.get())
     manager->ExitPictureInPicture();

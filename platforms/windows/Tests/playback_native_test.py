@@ -14,7 +14,13 @@ class PlaybackTests(unittest.TestCase):
         tools = (WINDOWS / "chromium/page_tools.h").read_text()
         bridge = (WINDOWS / "chromium/page_actions_bridge.h").read_text()
         shared = (WINDOWS.parent / "desktop/chromium/sidebar_playback.h").read_text()
+        picture = (WINDOWS.parent / "desktop/chromium/picture_in_picture.h").read_text()
         headers = {
+            "ack.h": picture[
+                picture.index("inline constexpr auto kMeetingVisibilityTimeout") : picture.index(
+                    "inline void UpdateMeetingPeer"
+                )
+            ],
             "visit.h": tools[tools.index("struct MeetingVisit {") : tools.index("// The Aura view")],
             "visibility.h": tools[tools.index("// The Aura view") : tools.index("// Track players from page creation")],
             "request.h": tools[tools.index("struct VideoRequest {") : tools.index("class Players final")],

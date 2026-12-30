@@ -10,6 +10,7 @@
 
 #include "base/functional/bind.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
@@ -18,6 +19,8 @@
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "content/browser/media/media_web_contents_observer.h"
 #include "content/browser/media/session/media_session_impl.h"
+#include "content/browser/renderer_host/page_lifecycle_state_manager.h"
+#include "content/browser/renderer_host/render_view_host_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/media_player_id.h"
 #include "content/public/browser/media_session.h"
@@ -103,6 +106,21 @@ inline bool HasCallControls(content::WebContents* page) {
           (session->ShouldRouteAction(Action::kEnterPictureInPicture) &&
            (session->ShouldRouteAction(Action::kToggleMicrophone) ||
             session->ShouldRouteAction(Action::kToggleCamera))));
+}
+
+// Visibility and Media Session travel on different channels. Wait for the
+// source renderer before asking a meeting to populate its compact window.
+// A visibly captured page must stay visible to the renderer.
+inline constexpr auto kMeetingVisibilityTimeout = base::Seconds(1);
+inline constexpr auto kMeetingVisibilityPoll = base::Milliseconds(20);
+
+inline bool AwaitingMeetingVisibility(content::WebContents* page) {
+  auto* view = static_cast<content::RenderViewHostImpl*>(
+      page->GetPrimaryMainFrame()->GetRenderViewHost());
+  return !page->IsBeingVisiblyCaptured() &&
+         view->GetPageLifecycleStateManager()
+                 ->last_acknowledged_state()
+                 .visibility == blink::mojom::PageVisibilityState::kVisible;
 }
 
 inline void UpdateMeetingPeer(MeetingPeers& peers,

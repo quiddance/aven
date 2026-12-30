@@ -23,7 +23,7 @@ struct TimeTicks {
   TimeTicks operator+(int seconds) const { return {value + seconds}; }
   auto operator<=>(const TimeTicks&) const = default;
 };
-int Seconds(int n) {
+constexpr int Seconds(int n) {
   return n;
 }
 template <class T>
@@ -39,7 +39,7 @@ struct Timer {
 };
 using OneShotTimer = Timer;
 using RepeatingTimer = Timer;
-int Milliseconds(int value) {
+constexpr int Milliseconds(int value) {
   return value;
 }
 template <class... Args>
@@ -214,6 +214,7 @@ MediaSession* MediaSession::GetIfExists(WebContents* page) {
   return &page->session;
 }
 }  // namespace content
+#include "ack.h"
 namespace tools {
 #include "visibility.h"
 }
