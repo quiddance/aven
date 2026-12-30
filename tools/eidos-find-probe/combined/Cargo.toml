@@ -1,0 +1,19 @@
+[package]
+name = "aven-combined-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+aven-find-probe = { path = "..", default-features = false }
+folio-toolbar = { path = "../../folio-eidos" }
+eidos = { path = "../../../../eidos/crates/eidos" }
+
+# Cargo applies patches only at the workspace root. Match Folio's Lorica override.
+[patch."https://github.com/quiddance/eidos"]
+eidos = { path = "../../../../eidos/crates/eidos" }
