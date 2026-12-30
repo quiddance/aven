@@ -217,6 +217,31 @@ class TestEngine: NSObject, AVEngine {
 }
 
 final class AvenStoreTests: XCTestCase {
+    func testNavigationRepairRequiresTheActualRegularTab() async throws {
+        try await MainActor.run {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let engine = TestEngine()
+            let store = AvenStore(engine: engine, stateURL: root.appendingPathComponent("workspace.json"))
+            defer { store.shutdown() }
+            let sink: AVEngineEvents = store
+            // Builds without Eidos do not implement this optional capability.
+            guard let canRepair = sink.canRepairNavigation else { return }
+            store.navigate("https://news.example/")
+            let id = try XCTUnwrap(store.selectedTab?.id)
+            let page = TestPage(id.uuidString)
+            store.pages[id] = page
+            XCTAssertTrue(canRepair(page))
+            XCTAssertFalse(canRepair(TestPage(id.uuidString)))
+            let auxiliary = UUID()
+            let glance = TestPage(auxiliary.uuidString)
+            store.pages[auxiliary] = glance
+            XCTAssertFalse(canRepair(glance))
+            page.accessLocked = true
+            XCTAssertFalse(canRepair(page))
+        }
+    }
+
     func testContentBlockingReachesEngineAndPersistsIndependentSiteExceptions() async throws {
         try await MainActor.run {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

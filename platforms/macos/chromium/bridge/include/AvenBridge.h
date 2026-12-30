@@ -249,6 +249,8 @@ NS_SWIFT_UI_ACTOR
              screenPoint:(NSPoint)point;
 - (void)debuggingDidChange;
 @optional
+- (BOOL)canRepairNavigation:(id<AVPage>)page
+    NS_SWIFT_NAME(canRepairNavigation(_:));
 - (nullable NSString*)approvedSiteScript:(id<AVPage>)page
                                   origin:(NSString*)origin
                                  profile:(NSString*)profile

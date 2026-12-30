@@ -105,6 +105,13 @@ class Fixture(BaseHTTPRequestHandler):
             if self.headers.get("Referer"):
                 label = "unexpected-referrer"
             return self.repair_page(f"<title>{label}</title>".encode())
+        if self.path == "/navigation-loricachain":
+            self.send_response(302)
+            self.send_header("Location", other + "/navigation-loricachain-final")
+            self.end_headers()
+            return
+        if self.path == "/navigation-loricachain-final":
+            return self.repair_page(b"<title>redirected</title>")
         returns = {
             "/navigation-login?state=opaque&gclid=x": "/navigation-callback?code=opaque&gclid=x",
             "/navigation-checkout?gclid=x": "/navigation-payment?receipt=opaque&gclid=x",
@@ -139,6 +146,7 @@ class Fixture(BaseHTTPRequestHandler):
             )
         links = {
             "/navigation-start": other + original + "#part",
+            "/navigation-chain": other + "/navigation-loricachain?gclid=discarded",
             "/navigation-tab": other + original + "#part",
             "/navigation-identity": f"http://via.bounce.test:{port}/navigation-login?state=opaque&gclid=x",
             "/navigation-order": f"http://via.bounce.test:{port}/navigation-checkout?gclid=x",

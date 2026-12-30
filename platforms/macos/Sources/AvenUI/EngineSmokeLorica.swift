@@ -111,13 +111,22 @@ extension EngineSmoke {
             }
             page.goForward()
             guard await waitFor({ page.title == "clean" && !page.loading }),
-                page.openOriginalLink?(document: before) == false
+                (page.originalLinkHost ?? nil) == nil, page.openOriginalLink?(document: before) == false
             else { throw ProtectionFailure("History changed the link or retained a stale retry") }
             try await follow("start", "clean")
             try await exerciseProtectionViews(page, original: true)
             guard await waitFor({ page.title == "original" && !page.loading }),
                 (page.originalLinkHost ?? nil) == nil
             else { throw ProtectionFailure("Retry was cleaned again") }
+            try await follow("chain", "redirected")
+            let history = try await shortcutStore.commandBarHistory(matching: "loricachain")
+            guard (page.originalLinkHost ?? nil) == nil,
+                let urls = page.navigationHistory?["urls"] as? [String],
+                urls.contains(where: { $0.hasSuffix("/navigation-loricachain-final") }),
+                !urls.contains(where: { $0.contains("gclid=discarded") }),
+                history.contains(where: { $0.url == page.committedURL }),
+                !history.contains(where: { $0.url.absoluteString.contains("gclid=discarded") })
+            else { throw ProtectionFailure("Redirect inherited retry or incorrect history") }
             try await follow("same", "original")
             try await follow("signed", "signed")
             try await follow("form", "posted-with-id")
@@ -136,9 +145,10 @@ extension EngineSmoke {
                 shortcutStore.pages.first { !existing.contains($0.key) }
             }
             guard page.clickNavigationFixture?() == true,
-                await waitFor({ child()?.value.loading == false }),
-                let tab = child(), tab.value.title == "clean", page.title == "ready",
-                tab.value.originalLinkHost == shop
+                await waitFor({
+                    guard let tab = child()?.value else { return false }
+                    return !tab.loading && tab.title == "clean" && tab.originalLinkHost == shop
+                }), let tab = child(), page.title == "ready"
             else { throw ProtectionFailure("New tab did not protect the link (\(child()?.value.title ?? "no tab"))") }
             shortcutStore.closeTab(tab.key)
             guard await waitFor({ self.shortcutStore.selectedPage === page }) else {

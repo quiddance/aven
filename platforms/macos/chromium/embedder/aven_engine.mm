@@ -545,7 +545,6 @@ class AvenRemovalMonitor;
   __weak AVEngineImpl* _regularEngine;
   base::CancelableTaskTracker _historyTasks;
   BOOL _shuttingDown;
-  BOOL _supportsNavigationRepair;
   BOOL _reportedDebugging;
   BOOL _reportedDebuggingAllowed;
   NSString* _reportedDebuggingAddress;
@@ -4443,10 +4442,8 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
                trackers:(BOOL)trackers
              exceptions:(NSDictionary<NSString*, NSNumber*>*)exceptions
                   packs:(uint8_t)packs {
-  if (!_privateProfile && !_shuttingDown) {
-    _supportsNavigationRepair = YES;
+  if (!_privateProfile && !_shuttingDown)
     AvenSetContentBlocking(ads, trackers, exceptions, packs);
-  }
 }
 - (void)setAutomaticHiding:(BOOL)enabled {
   if (!_privateProfile && !_shuttingDown)
@@ -7169,11 +7166,11 @@ class AvenLinkThrottle : public content::NavigationThrottle {
     }
     if (RouteWebsiteProfile(page))
       return CANCEL_AND_IGNORE;
-    AVEngineImpl* engine = page->_engine;
-    if (engine && !page->_linkPreview && !page->_accessLocked &&
-        !page->_closing &&
+    id<AVEngineEvents> sink = page->_engine.eventSink;
+    if (!page->_linkPreview && !page->_accessLocked && !page->_closing &&
         !handle->GetWebContents()->GetBrowserContext()->IsOffTheRecord() &&
-        engine->_supportsNavigationRepair) {
+        [sink respondsToSelector:@selector(canRepairNavigation:)] &&
+        [sink canRepairNavigation:page]) {
       page->_navigationPrivacy.Prepare(*handle, AvenProtectNavigation);
     }
     return PROCEED;
