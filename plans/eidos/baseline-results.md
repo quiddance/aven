@@ -123,4 +123,6 @@ At `03c75f16`, including the QUI-540 fixture, host discovery ran 320 tests in 26
 - The macOS debugging consent peer included unrelated filter methods. The regular WinUI reload peer lacked the release view and current page state. QUI-542 isolated the consent methods and exercised production reload navigation with release notes selected and deselected. At `d007c391`, the two test files passed nine checks. Including `local_form_test`, all 14 passed. The integrated tree at `6fde9028` matches that revision.
 - Three download hover helper pins were stale. Tab drag also rejected the feature helper. The [historical diagnostic](fixture-evidence.md) passed using the original files. Neither that diagnostic nor the component fixes resolve the current-source pin failures.
 
+The same discovery command at `41899e44` after both component repairs ran 320 tests in 323.794 seconds. Both compiler errors were resolved. The three download hover mismatches and the tab drag mismatch remained. The runs used separate temporary directories. No E2E file or pin changed.
+
 The [Find map](find-checks.md) distinguishes active browser checks from tests bound to the existing UI and shared commands. Helper and component results cannot establish browser parity.
