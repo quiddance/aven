@@ -14,3 +14,13 @@ The jobs run on separate disposable machines. The workflow discards private tool
 ## Basis
 
 QUI-488, 30 December 2026. Based on the public Aven build at e3e5300c, the [module contract](../modules/README.md), [Folio pins](../tools/folio-eidos/pins.json), [GitHub environment controls](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) and [secure workflow guidance](https://docs.github.com/en/actions/reference/security/secure-use). See tools/intel_ci.py, tools/mac_integration.py and tools/tests/test_intel_ci.py.
+
+## Native signed rehearsal
+
+QUI-488, 30 December 2026. The existing public native check and the protected signing contract above are the implementation basis. The separate **Signed Intel rehearsal** consumes the SHA-256 of a reviewed private Intel package for engine 51453000094. It runs only from protected main under the maintainer account. A fresh dispatch is required. Never put a credential, URL or private repository name in the dispatch form.
+
+Assembly and the example integration run on separate Intel machines. The assembler reports the receipt and package hashes. Before approving notarization, independently verify both against the private transfer and check the source and controller pins. Set HOSTED_RUN and HOSTED_RECEIPT in the signing environment for this run. A different run or receipt fails before signing. The signer fetches the independent HOSTED_SIGNER_REVISION through the existing read-only signing adapter credentials. Apple secrets reach just the signing step. The test app and DMG go to Apple for notarization.
+
+The two environments use separate temporary transfer roles bound to the reusable worker, main, repository and maintainer. The build role reads the approved engine and exchanges unsigned or verified packages. Only the signer writes signed packages. Each transfer uses a run-specific private key, a create-only write and SHA-256 verification. Temporary objects use the one-day expiration policy. No public artifacts, release or update feed are produced.
+
+Separate native runners verify the signed installer, relinking, browser smoke, rollback and the automatic upgrade with release notes. Only a successful final result counts. This rehearsal targets the pinned Intel test build. It does not approve redistribution, qualify Apple silicon or change scheduled builds.
