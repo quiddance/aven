@@ -196,3 +196,25 @@ the hidden comparison returned identical data for the 15 pairs.
 - Referred the constrained text measurement to Eidos. Preserve the
   existing count caps. The detached reference and live-popup limitations
   above still apply.
+
+## Constrained count measurement · QUI-547
+
+On 31 December 2026 the same Aven code from `63ae8aa2` used
+[Eidos #12](https://github.com/quiddance/eidos/pull/12) at `011da894`.
+The runtime measures ellipsized text under its existing width cap before
+allocating an intrinsic column. No consumer offsets or adjusted limits
+were needed. Both hidden Windows ARM64 runs produced identical data.
+
+- All 15 pairs agreed at 0.1 DIP precision for the editor, count and
+  three button rectangles, the magnifier center and width, and count
+  visibility and trimming. Long counts received 37 and 91 DIP under the
+  40 and 96 DIP limits. The magnifier boxes still differ in height.
+- At 144 DIP with either count, both Close buttons ended at 150 DIP.
+  Both panels had a 24 DIP editor inside a 2 DIP frame there and at
+  250 DIP with a long count. Matching an overflow does not establish
+  that all actions work. Verify clipping and hit targets in a real popup.
+  The reference still lacked the attached editor template.
+- The Mac guest repeated the #11 geometry, including the slight background
+  sample difference. Native presentation checks on both systems, Mac
+  accessibility checks, 44 host Rust tests and 18 Windows Rust tests passed.
+  The shipping pin and existing E2E inputs remain unchanged.
