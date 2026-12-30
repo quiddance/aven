@@ -4,6 +4,8 @@
 
 ## macOS
 
+On the 27 smoke routes, **24 passed, two failed and one needs manual authentication**. The default sequence and Developer Mode failed. Count each route once using the matching build and profile. The VPN matrix is separate.
+
 Apple silicon host, macOS 26.5, Python 3.14, Chromium 159.0.8154.113. The signed build receipt's source tree was `4085fead613676c6e8fba5bc8eee4940997a7a1f`. Compared the Mac application, engine inputs, shared core, modules, assets, network, package manifest, smoke source and fixtures against the reference. No differences in those inputs. Used the standard isolated staging slot under the engine operation lock with independent copies, checked relocated artifact digests and signature before launch. Each run used disposable data. No user profile or installed executable was used for E2E.
 
 Each passing invocation reported the expected Chromium version, `passed=true`, the hidden-window protocol and the expected [check names](baseline-smoke.md). Counts include repeated checks across invocations. Elapsed seconds include launch and teardown.
@@ -17,23 +19,88 @@ Each passing invocation reported the expected Chromium version, `passed=true`, t
 | `--glance-colors-only` | Passed | 2 | 2.67 |
 | `--history-only` | Passed | 16 | 12.64 |
 | `--module-settings-only` | Blocked before app launch. Requires the [example module build](../../modules/README.md#try-the-example). | 0 | 0.06 |
+| `--module-settings-only` | Passed with the example module and debug UI | 6 | 198.75 |
 | `--pdf-only` | Passed | 7 | 8.66 |
 
 The default suite ran in a hidden Tart guest on macOS 26.6.2 in an Aqua session with virtual media. Guest policy rejected the first development provisioning profile at launch. The app exited with signal 9 before reporting any checks.
 
-A second isolated copy used a development profile covering the guest. Verified the same UI digest and signed entitlements, then checked the signature. The default suite remains **failed**. It completed 77 of 111 checks through `tab-media-lifecycle` and stopped when the picture-in-picture fixture did not start video. Its title stayed at `pip-ready`. The two targeted runs used separate disposable data. Both passed, so the failure in the full sequence remains unexplained. Keep the remaining guest routes open.
+A second isolated copy used a development profile covering the guest. Verified the same UI digest and signed entitlements, then checked the signature. The default suite remains **failed**. It completed 77 of 111 checks through `tab-media-lifecycle` and stopped when the picture-in-picture fixture did not start video. Its title stayed at `pip-ready`. The two targeted runs used separate disposable data. Both passed, so the failure in the full sequence remains unexplained.
 
 | Guest run with updated profile | Result | Checks completed | Seconds |
 | --- | --- | ---: | ---: |
-| Default | Failed at video startup | 77 | 117.18 |
-| `--pip-only` | Passed | 19 | 64.39 |
-| `--meeting-pip-only` | Passed | 10 | 79.65 |
+| `default` | Failed | 77 / 111 | 117.18 |
+| `--pip-only` | Passed | 19 / 19 | 64.39 |
+| `--meeting-pip-only` | Passed | 10 / 10 | 79.65 |
+| `--tab-media-only` | Passed | 6 / 6 | 47.82 |
+| `--media-panel-only` | Passed | 7 / 7 | 39.81 |
+| `--website-profiles-only` | Passed | 3 / 3 | 41.68 |
+| `--protected-page-only` | Passed | 5 / 5 | 38.19 |
+| `--renderer-stability-only` | Passed | 4 / 4 | 41.18 |
+| `--tab-switch-only` | Passed | 6 / 6 | 47.73 |
+| `--error-page-only` | Passed | 5 / 5 | 41.22 |
+| `--roadmap-only` | Passed | 6 / 6 | 46.20 |
+| `--quick-view-hover-only` | Passed | 6 / 6 | 47.20 |
+| `--developer-mode-only` | Failed | 5 / 8 | 55.89 |
+| `--glance-focus-only` | Passed | 5 / 5 | 40.70 |
+| `--fullscreen-only` | Passed | 9 / 9 | 46.71 |
+| `--dock-only` | Passed | 5 / 5 | 37.18 |
+| `--extension-actions-only` | Passed | 5 / 5 | 51.37 |
+| `--private-storage-only` | Passed with debug UI and Guardian | 12 / 12 | 89.08 |
+| `--private-storage-interactive` | Blocked on user authentication, lock and sleep | 0 / 6 | — |
 
-Retired all three owned copies under the lock after process and path checks. Host free space was 156.07 → 156.03 GiB for local runs, 157.52 → 156.58 GiB for the first guest run and 157.32 → 152.97 GiB across the subsequent guest runs. The guest reported 14 GiB free initially and 13 GiB after the focused checks. Confirmed guest cleanup and returned it to its stopped state. Free space readings include unrelated activity.
+The default run used `AVEN_SMOKE_VM_MEDIA=1` and the guest’s virtual media flags. Check 55, `find-in-page`, completed before the later failure. The focused PiP runs did not use virtual media and did not traverse the full preceding sequence. The `--tab-media-only` route also passed on its own. These results leave the transition from tab media to video playback unverified.
+
+The 14 guest selectors from tab media through extension actions used a single copy of the same signed runtime and fixtures in the hidden guest. Verified the guest signature, UI digest and runner digest before execution. Each ran serially in its own process with fresh data via `env -u AVEN_SMOKE_VM python3 smoke.py Aven.app 159.0.8154.113 SELECTOR --headed` on the guest only. Times for these rows exclude shared provisioning and teardown. Checked each passing report against the complete assertion set. No runner, fixture or timeout was changed.
+
+Developer Mode passed toolbar, screenshot, region interaction and developer tools after the bridge check. With the sidebar on the right and hidden, the permissions fixture loaded and the click helper returned success. The expected location request and denial button did not appear. The page title stayed at `permissions-ready`. No root cause is established. Keep the subsequent developer split coverage open.
+
+The [PiP fixture](../../tools/fixtures/pip.html#L54) records generated media and starts playback before changing the title. The failed step precedes the PiP command. The [click helper](../../platforms/macos/Sources/AvenUI/EngineSmoke.swift#L3084) does not confirm delivery to the DOM. Neither title distinguishes missed input from an unfinished callback.
+
+The additional host copy and guest workspace were retired after process checks. Host free space was 156.53 → 153.55 GiB during that batch. The guest’s 26.6.2 ARM64 Aqua session used Python 3.15.2. Both Private Space routes require a debug UI. Interactive enrollment also requires device owner authentication and a manual lock and sleep sequence in the guest.
+
+The noninteractive Private Space run used a separate debug build and matching Guardian with the guest-compatible development profile. The module run used the example-enabled debug build on the host. Each reported all expected checks. The separate [VPN matrix](../../tools/vpn_smoke.py) passed headlessly in 120.41 seconds with a local fixture server and matching helper. Its report included 14 check entries across direct, tunnel, retirement and disconnected states. Verified the three staging copies were retired and the guest was stopped.
+
+Retired the first three owned copies under the lock after process and path checks. Host free space was 156.07 → 156.03 GiB for local runs, 157.52 → 156.58 GiB for the first guest run and 157.32 → 152.97 GiB across the subsequent guest runs. The guest reported 14 GiB free initially and 13 GiB after the focused checks. Confirmed guest cleanup and returned it to its stopped state. Free space readings include unrelated activity.
+
+### Native Find and module tests
+
+SwiftPM debug discovery with the pinned Custos SDK, without optional modules, reported 1,912 unique test identifiers. Of these, 401 belong to AvenUITests. The hidden guest has Command Line Tools but no Xcode XCTest runner. Do not run the unfiltered window suite on the host.
+
+An initial broad host filter was denied before execution. After source review, narrower windowless and synthetic filters passed 1,055 distinct identifiers from discovery, including 17 debug-only account and pairing tests with fake providers. Totals by suite were 524 Core, 438 DesktopBridge, 67 UI, 14 Kit, six Browser and six WebKit.
+
+The remaining 857 did not run locally. A [prior release CI job](https://github.com/quiddance/aven/actions/runs/52799211635/job/163432198284) at `86c3529d` had the same tree as `2ff48539`. Changes through `ec115296` were confined to Intel rehearsal workflows, scripts and documentation. Of the 857 matching test names, 846 passed and 11 were skipped there. Skips covered background rendering, installed browser imports, folder motion, feed download, Space selection and hover, FairPlay and WebKit. The job reported 1,871 XCTest results including those skips and 24 Swift Testing passes. Keep this historical release evidence separate from local debug results.
+
+Two of the 1,055 tests each ran once and passed on the host. The first rendered all four offscreen Find combinations. The second checked the selected page and command transitions. See the [assertion map](find-checks.md) for the scope of these results.
+
+```sh
+swift build --scratch-path .local/swift-build --product AvenUI
+swift build --scratch-path .local/swift-build --build-tests
+swift test --scratch-path .local/swift-build list --skip-build
+swift test --scratch-path .local/swift-build --skip-build --filter '^AvenUITests\.PageFindBarTests/testFindCountContrastAndPlacementOverLightAndDarkPages$'
+swift test --scratch-path .local/swift-build --skip-build --filter '^AvenKitTests\.AvenStoreTests/testFindCommandsFollowTheSelectedPageAndDismissWhenLeavingIt$'
+```
+
+A separate debug build used `python3 tools/build_modules.py --bundle modules/example --test-example` with the pinned local Eidos and Custos inputs and locked Rust dependencies. The first SwiftPM invocation could not access the compiler cache in the sandbox, before any test ran. The build with cache access passed five XCTest cases and 39 Swift Testing cases. The linker warned that a Custos SQLite object targeted macOS 26.5 while the deployment target was 14. These results only cover the recorded OS.
+
+### Shared command and workspace bridge
+
+The [desktop workspace test](../../platforms/desktop/prototype/Tests/workspace_test.cc) was compiled unchanged on macOS with C++20 and the matching debug AvenCoreDesktopBridge. The default invocation, `search-providers`, `regular-window-layout`, `regular-window-sidebar`, `regular-window-selection-space` and `regular-window-selection-tab` each exited 0 with a fresh empty directory. The default invocation includes `CheckFindAction`. See the [build and run command](../../platforms/desktop/prototype/README.md#L115). Temporary data and executable were retired.
 
 ## Windows
 
-The available ARM64 build record points to `c3325cde`. Changes since then include shared Folio behavior, Picture in Picture and Windows playback. No Windows browser run counts against this reference yet. Re-stage the exact sources with the host toolchain, rebuild the desktop bridge and WinUI, verify the ABI, capture a matching stage receipt and run in the Windows guest. Keep the [physical tab drag prerequisites](baselines.md#dispatch-gaps) open.
+The prior Windows ARM64 build record at `c3325cde` was stale for Folio, Picture in Picture and playback. On 30 December 2026, the Mac host cross-built WinUI, Core and download bridges, the content blocker and capture helper from the unchanged inputs at `03c75f16`. WinUI retained 142 declared ordinals and seven additional named exports. Core exposed 355 C exports in the build without Folio. The download bridge exposed 19.
+
+For Chromium 159.0.8154.113, the host verified 41 patch inputs and used the recorded Ninja dependencies to identify the two affected translation units. Clang used an isolated filesystem overlay for `desktop.obj` and `window.obj`. Dependency files confirmed the reference sources and excluded the later Folio helpers. The linker used the existing graph with those two objects replaced. All 21,649 frozen inputs were stable, the import library matched and compiler processes retired. ARM64 `chrome.dll` SHA-256 was `c69567b7369deeb19add1bdf82b60922c03010c78e5b7163f411bbdb4cbd1b5b`. Keep the [physical tab drag prerequisites](baselines.md#dispatch-gaps) open.
+
+### Windows ARM64 guest
+
+The isolated Windows stage contained 1,269 files and 1,389,886,505 bytes. Receipt SHA-256 was `218430f397dbc1be1a4c8fdb492010f2bd089b937b4e11fbfa4def8a1ecf4aba`. With the [documented invocation](baselines.md) for `-PinnedCase Normal -Dock left -Architecture ARM64`, the unchanged runner opened a child with Ctrl-N and found an empty WinUI field. After setting the URL, [the submit guard](../../platforms/windows/Tests/pinned_child_normal.ps1#L181-L185) failed before Enter. Only the primary page was requested. Result SHA-256 was `75b24afea4cc2300a73719c449612be5b6264a1c7f0afec322e70d4ed0fd61fa`.
+
+The last foreground window was an owned popup. The [native guard](../../platforms/windows/Tests/pinned_input.cs#L505-L511) requires the exact owner. The snapshot came after the error and cannot identify which field, focus or value condition changed. Strong remains deferred. After normal close failed to retire the primary, cleanup verified the identities of the remaining test processes before terminating them. No owned processes remained. The failed reproduction was retained.
+
+The `SaveRecovery` preflight stopped before browser launch because the guest desktop was not exclusive. It produced no browser result. Keep all other Windows modes in the [execution inventory](baselines.md#windows-browser) open until an isolated run has its own evidence.
+
+### Focused component tests
 
 The following host component tests compile selected Windows source with synthetic peers. These are separate from the Windows E2E suites.
 
@@ -42,3 +109,18 @@ PYTHONPATH=.:platforms/windows/Tests python3.14 -B -m unittest -v command_bar_mo
 ```
 
 On the unchanged reference 14 tests passed. The local form relayout fixture failed to compile because its peer lacked the release selection used by `CanUsePageHistory`. The production view already has that member. QUI-540 adds it to the peer and checks both focus and history across selection. The same command passed all 15 cases on the corrected peer after synchronization. The original failure remains the reference observation. This result does not establish Windows browser coverage.
+
+### Broad host discovery
+
+From the repository root with a disposable `TMPDIR`, run the host checks with this command.
+
+```sh
+PYTHONPATH=.:platforms/windows/Tests python3.14 -B -m unittest discover -v -s platforms/windows/Tests -p '*_test.py'
+```
+
+At `03c75f16`, including the QUI-540 fixture, host discovery ran 320 tests in 262.819 seconds. Two component peers failed to compile and two other tests produced four failing hash assertions. Preserve these failures independently of the corrections.
+
+- The macOS debugging consent peer included unrelated filter methods. The regular WinUI reload peer lacked the release view and current page state. QUI-542 isolated the consent methods and exercised production reload navigation with release notes selected and deselected. At `d007c391`, the two test files passed nine checks. Including `local_form_test`, all 14 passed. The integrated tree at `6fde9028` matches that revision.
+- Three download hover helper pins were stale. Tab drag also rejected the feature helper. The [historical diagnostic](fixture-evidence.md) passed using the original files. Neither that diagnostic nor the component fixes resolve the current-source pin failures.
+
+The [Find map](find-checks.md) distinguishes active browser checks from tests bound to the existing UI and shared commands. Helper and component results cannot establish browser parity.

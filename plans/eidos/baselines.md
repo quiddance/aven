@@ -2,7 +2,7 @@
 
 Source discovery on 30 December 2026 at Aven `2a8ad69ee830ff1f2c13efd5951c7e1cba9c9d10` for the [Eidos migration](../eidos-desktop.md). These are execution instructions and expected results. Discovery establishes neither runtime availability nor a pass. The [file and option index](baseline-files.md) includes helpers and fixtures. The [Mac assertion index](baseline-smoke.md) expands the runner's exact expected sets.
 
-See the [first reference run](baseline-results.md) for observed results and open requirements.
+See the [first reference run](baseline-results.md) for observed results and open requirements. The [Find assertion map](find-checks.md) separates browser journeys from component checks and traces each to its intended owner. The [Windows fixture diagnostic](fixture-evidence.md) records historical pin drift separately from current browser results.
 
 ## Record each invocation
 
