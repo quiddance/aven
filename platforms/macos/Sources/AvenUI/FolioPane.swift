@@ -409,6 +409,11 @@ struct FolioPane: View {
                     }
                     .frame(minWidth: 0, maxWidth: split ? .infinity : nil, alignment: .trailing)
                     #if AVEN_FOLIO_SHARING
+                        if let session, !store.isPrivate, !store.isSpaceLocked(store.space.id),
+                            store.isProfileAccessible(store.selectedProfileID)
+                        {
+                            FolioOnlineView(people: session.people)
+                        }
                         FolioApprovalHost(store: store, entry: entry) { approvals in
                             FolioShareButton(store: store, entry: entry, approvals: approvals, session: session)
                         }.id(entry.id)

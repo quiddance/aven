@@ -66,7 +66,7 @@ extension AvenStore {
         guard let styles = styleUpdates.catalog.rendererStyles(preferences: preferences, isPrivate: isPrivate)
         else { return }
         #if AVEN_FOLIO_SHARING
-            // Suppress our own install link locally. No browser identifier is sent to the site.
+            // Only the configured viewer can opt into anonymous online summaries.
             var rules = styles.overrides
             var opaque = styles.opaqueHosts
             #if AVEN_FOLIO_DISTRIBUTION
@@ -77,7 +77,9 @@ extension AvenStore {
             for host in hosts {
                 let css = rules[host] ?? styles.defaults[host] ?? ""
                 if css.isEmpty { opaque.append(host) }
-                rules[host] = css + "\n[data-aven-folio-viewer] #aven-folio-download { display: none !important }"
+                rules[host] =
+                    css + "\n[data-aven-folio-viewer] { --aven-online-v1: 1 !important }"
+                    + "\n[data-aven-folio-viewer] #aven-folio-download { display: none !important }"
             }
             engine?.setTransparencyStyles(styles.defaults, overrides: rules, opaqueHosts: opaque)
         #else

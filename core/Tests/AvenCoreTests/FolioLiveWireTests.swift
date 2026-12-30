@@ -40,3 +40,21 @@ final class FolioLiveWireTests: XCTestCase {
         }
     }
 }
+
+final class FolioOnlineTests: XCTestCase {
+    func testBoundedOtherPeople() throws {
+        let roster = try XCTUnwrap(FolioOnline.parse(#"{"online":[0,32,255],"others":2}"#))
+        XCTAssertEqual(roster.count, 5)
+        XCTAssertEqual(FolioOnline.animal(255), "🦦")
+        XCTAssertEqual(FolioOnline.animal(0), FolioOnline.animal(32))
+        XCTAssertNotEqual(FolioOnline.color(0), FolioOnline.color(32))
+        XCTAssertEqual(FolioOnline.parse(#"{"online":[],"others":0}"#)?.count, 0)
+        for invalid in [
+            #"{"online":[0],"others":2}"#, #"{"online":[0,1,2,3],"others":0}"#,
+            #"{"online":[256],"others":0}"#, #"{"online":[0],"others":-1}"#,
+            #"{"online":[0,1,2],"others":4097}"#, String(repeating: " ", count: 129),
+        ] {
+            XCTAssertNil(FolioOnline.parse(invalid))
+        }
+    }
+}

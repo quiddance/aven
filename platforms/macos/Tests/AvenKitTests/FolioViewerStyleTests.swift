@@ -21,9 +21,11 @@
             for host in hosts {
                 let css = try XCTUnwrap(engine.transparencyOverrides[host])
                 XCTAssertTrue(css.contains("[data-aven-folio-viewer] #aven-folio-download"))
+                XCTAssertTrue(css.contains("[data-aven-folio-viewer] { --aven-online-v1: 1"))
                 XCTAssertTrue(engine.opaqueStyleHosts.contains(host))
             }
             XCTAssertFalse(engine.transparencyOverrides[other]?.contains("aven-folio-download") == true)
+            XCTAssertFalse(engine.transparencyOverrides[other]?.contains("--aven-online-v1") == true)
         }
     }
 #endif

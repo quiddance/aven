@@ -97,6 +97,13 @@
             return try JSONDecoder().decode(Revision.self, from: bytes).revision
         }
 
+        func observePeople(_ people: FolioParticipants) {
+            guard lease.online == 1, accessible() else { return }
+            socket?.start { [weak people, accessible] summary in
+                people?.summary = accessible() ? summary : nil
+            }
+        }
+
         func close() { socket?.stop() }
 
         private func transmit(
@@ -217,6 +224,7 @@
                     try Task.checkCancellation()
                     guard !stopped, let canvas else { return }
                     provider = relay
+                    relay.observePeople(canvas.people)
                     previews = FolioPreviews(
                         relay: relay, client: client, canvas: canvas, local: local, session: UUID())
                     defer { disconnect() }
