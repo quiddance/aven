@@ -72,8 +72,24 @@ for the arrows and keeps the bare Close title. Hosts own formatting.
 [The synthetic test](src/help_tests.rs) checks retained button identities,
 names and dynamic Eidos commands with sibling Eidos #17 `b25384ab`.
 Its AppKit backend also sets accessibility help. WinUI sets the tooltip
-only. Separate Windows accelerator metadata for the input and arrows,
-native hover behavior and host shortcut subscriptions remain unverified.
+independently of the accelerator label.
+
+With [Eidos #19](https://github.com/quiddance/eidos/pull/19) at `8a215e3765edc891d9aa940d61c5ac086b488829`,
+run `cargo test --locked --offline --features windows-accelerator` to
+exercise Windows UI Automation metadata on the presented surface. The host
+supplies complete [shortcut labels](../../platforms/windows/WinUI/TitleBar.h#L23-L49)
+for the query and arrows on each snapshot. For example,
+
+```json
+{"count":"","previous":false,"next":false,"close":true,"accelerator":{"query":"Ctrl+F","previous":"Ctrl+Shift+G","next":"Ctrl+G"}}
+```
+
+Omitting the object, omitting a key or supplying an empty string clears
+the corresponding metadata. Close has no accelerator. Embedded NUL rejects
+the whole snapshot even with the feature off. The plain surface and default
+build emit no accelerator commands. This feature registers no shortcuts.
+The Rust checks cover command output only. Native hover, UI Automation
+readback and live host subscriptions require separate checks.
 
 The host supplies display text and all three button enablement flags.
 Omit `replace_query` or use null to preserve the draft during unrelated updates.

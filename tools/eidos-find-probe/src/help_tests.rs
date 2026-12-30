@@ -11,7 +11,7 @@ fn update(ui: &mut Ui, extra: &str, accepted: bool) {
     assert_eq!(unsafe { eidos_ui_snapshot(ui, input) }, i32::from(accepted));
 }
 
-// Copy only identifiers and native tooltips before mutating the root again.
+// Copy only identifiers, native tooltips and Windows accelerator labels before mutating the root again.
 fn drain(ui: &mut Ui) -> HashMap<(u32, u32), String> {
     let mut batch = Commands::default();
     let mut result = HashMap::new();
@@ -19,7 +19,7 @@ fn drain(ui: &mut Ui) -> HashMap<(u32, u32), String> {
         assert_eq!(eidos_ui_updates(ui, &mut batch), 1);
         for i in 0..batch.len {
             let command = &*batch.data.add(i);
-            if matches!(command.op, 33 | 45) {
+            if matches!(command.op, 33 | 45 | 51) {
                 let text = if command.text.len == 0 {
                     String::new()
                 } else {
@@ -95,5 +95,69 @@ fn localized_help_follows_bindings_and_preserves_button_identity() {
             assert_eq!(tips[&(33, ids[2])], defaults[2]);
         }
         assert_eq!(buttons(&ui), ids);
+    }
+}
+
+#[test]
+fn accelerator_labels_are_optional_and_follow_the_presented_controls() {
+    for presented in [false, true] {
+        let mut ui = Ui::new("Find", "space.aven.findprobe", 360., 40.);
+        mount(&mut ui, presented);
+        let initial = drain(&mut ui);
+        let [query, previous, next] = ["find.query", "find.previous", "find.next"].map(|key| {
+            initial
+                .iter()
+                .find_map(|(&(op, id), text)| (op == 45 && text == key).then_some(id))
+                .unwrap()
+        });
+        let enabled = presented && cfg!(feature = "windows-accelerator");
+        let expected = |values: &[(u32, &str)]| -> HashMap<_, _> {
+            values
+                .iter()
+                .filter(|_| enabled)
+                .map(|(id, text)| ((51, *id), text.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            initial
+                .into_iter()
+                .filter(|((op, _), _)| *op == 51)
+                .collect::<HashMap<_, _>>(),
+            expected(&[(query, ""), (previous, ""), (next, "")])
+        );
+        update(
+            &mut ui,
+            r#","accelerator":{"query":"Ctrl+F","previous":"Ctrl+Shift+G","next":"Ctrl+G"}"#,
+            true,
+        );
+        assert_eq!(
+            drain(&mut ui),
+            expected(&[
+                (query, "Ctrl+F"),
+                (previous, "Ctrl+Shift+G"),
+                (next, "Ctrl+G")
+            ])
+        );
+        for key in ["query", "previous", "next"] {
+            update(
+                &mut ui,
+                &format!(
+                    r#","help":{{"next":"rejected"}},"accelerator":{{"{key}":"bad\u0000key"}}"#
+                ),
+                false,
+            );
+            assert!(drain(&mut ui).is_empty());
+        }
+        update(
+            &mut ui,
+            r#","accelerator":{"query":"","next":"Ctrl+Ö / F3"}"#,
+            true,
+        );
+        assert_eq!(
+            drain(&mut ui),
+            expected(&[(query, ""), (previous, ""), (next, "Ctrl+Ö / F3")])
+        );
+        update(&mut ui, "", true);
+        assert_eq!(drain(&mut ui), expected(&[(next, "")]));
     }
 }

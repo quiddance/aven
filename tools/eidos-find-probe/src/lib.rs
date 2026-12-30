@@ -19,6 +19,14 @@ struct Help {
     close: Option<String>,
 }
 
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+struct Accelerator {
+    query: String,
+    previous: String,
+    next: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
@@ -34,6 +42,8 @@ struct Snapshot {
     spoken_count: Option<String>,
     #[serde(default)]
     help: Help,
+    #[serde(default)]
+    accelerator: Accelerator,
     // Host border is outside the Eidos viewport. WinUI uses the whole panel
     // width for compact spacing and the count cap.
     outer_width: Option<f32>,
@@ -121,6 +131,13 @@ fn mount(ui: &mut Ui, presented: bool) {
             field
         };
         field.automation_id("find.query");
+        #[cfg(feature = "windows-accelerator")]
+        let accelerator = signal(Accelerator::default());
+        #[cfg(feature = "windows-accelerator")]
+        if presented {
+            let keys = accelerator.clone();
+            field.windows_accelerator_key(move || keys.with(|a| a.query.clone()));
+        }
         // Copy the binding into the payload before Eidos queues delivery.
         // The host must still discard retired generations when it receives them.
         let active = Rc::new(Delivery::default());
@@ -208,6 +225,19 @@ fn mount(ui: &mut Ui, presented: bool) {
             let fallback = if presented { name } else { "" };
             button.tooltip(move || help.get().unwrap_or_else(|| fallback.into()));
             button.automation_id(id);
+            #[cfg(feature = "windows-accelerator")]
+            if presented && id != "find.close" {
+                let keys = accelerator.clone();
+                button.windows_accelerator_key(move || {
+                    keys.with(|a| {
+                        if id == "find.previous" {
+                            a.previous.clone()
+                        } else {
+                            a.next.clone()
+                        }
+                    })
+                });
+            }
         }
 
         ui.on_snapshot(move |bytes| {
@@ -219,6 +249,11 @@ fn mount(ui: &mut Ui, presented: bool) {
             if [&state.help.previous, &state.help.next, &state.help.close]
                 .into_iter()
                 .flatten()
+                .chain([
+                    &state.accelerator.query,
+                    &state.accelerator.previous,
+                    &state.accelerator.next,
+                ])
                 .any(|s| s.contains('\0'))
                 || state.count.contains('\0')
                 || state
@@ -233,6 +268,8 @@ fn mount(ui: &mut Ui, presented: bool) {
                 return Err("Invalid Find text".into());
             }
             active.bind(&state)?;
+            #[cfg(feature = "windows-accelerator")]
+            accelerator.set(state.accelerator);
             previous_help.set(state.help.previous);
             next_help.set(state.help.next);
             close_help.set(state.help.close);
