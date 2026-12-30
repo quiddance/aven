@@ -238,6 +238,55 @@ Both generations passed Return, Shift+Return, composition and peer isolation.
 The same editor restored its native selection foreground after leaving Find
 and inherited the query color on return. The guest was stopped after the run.
 
+### Escape during AppKit composition · QUI-543
+
+On 31 December 2026 the first [keyboard probe](selection/FindKeyboard.swift#L147)
+at Aven base `022034f4` and Eidos #16 `51130b8a` failed in the hidden guest.
+The executable with SHA-256
+`7d84d4141e705ffd7ebf14696649983095bfed516d3d48fbc08736769b4a42a6`
+assumed Escape would cancel synthetic marked text. The editor kept focus
+and the mark, with zero intents. The ordinary query remained selected.
+
+A separate control mounted the unchanged [SwiftUI Find bar](../../platforms/macos/Sources/AvenUI/PageFindBar.swift)
+from main `a3cfd503` with the disposable [reference fixture](geometry/FindReference.swift).
+An initial control timed out waiting for focus before dispatch. The second
+control (`EscapeControl2`, SHA-256
+`ca035927dcd96eb44b25969346ab8e1571b8e29b664117de1de652495975f631`)
+staged the peer first and requested Find through `store.performCommand(.find)`
+after the target window became key. It posted the same Escape down and up
+to AppKit without the browser shortcut monitor. Both editors kept focus
+and the store query stayed `sample`. These are the measured UTF-16 ranges.
+
+| Setup | Editor text after Escape | Selection | Marked range |
+| --- | --- | --- | --- |
+| Ordinary | `sample` | {0, 6} | none |
+| Append marked `に` at index 6 | `sampleに` | {7, 0} | {6, 1} |
+
+Use the template recipe above with a fresh `FindKeyboardEscape` executable.
+Run `./FindKeyboardEscape --guest-keyboard` in the isolated guest. Require
+both rows, one key pair per target, unchanged field identity and focus, zero
+intents and an unaffected peer. The Eidos check observes emitted intents
+instead of a store binding. Require both success lines and exit zero.
+
+[AvenWindow](../../platforms/macos/Sources/AvenUI/AvenWindow.swift#L1182-L1207)
+passes marked Escape through and otherwise offers a fresh dismissal binding
+to [AvenStore](../../platforms/macos/Sources/AvenKit/AvenStore.swift#L659-L682).
+The standalone host has no browser shortcut monitor, store or page.
+[EidosHost](https://github.com/quiddance/eidos/blob/51130b8ad168589a6e1099be2fe72863c9c02ab7/backends/apple/EidosHost.swift#L1775-L1802)
+handles submit and leaves Escape to AppKit for this field. Synthetic
+`setMarkedText` exercises the field editor without installing an input
+method or creating a candidate panel. This does not establish how a real
+input method handles candidate cancellation.
+Browser dismissal and page focus remain separate checks.
+
+The isolated Eidos #16 run passed both rows on 31 December 2026. The
+signed executable had SHA-256
+`73238902dbbc890d515c1e4e1234590126fbf165449e818f68492e15890e54a3`.
+Neither Escape emitted an intent. In the reference fixture one Find
+request appeared during marked text setup before Escape. This control
+establishes the editor state only. The request timing and the delivery of
+committed text to a browser still need a separate comparison.
+
 ### Open input checks
 
 Compare the real Japanese and Chinese input methods, candidate acceptance

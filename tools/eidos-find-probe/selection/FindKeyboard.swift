@@ -13,11 +13,21 @@ func fail(_ reason: String) -> Never {
 final class FindWindow: NSWindow {
     var dispatchingKey = false
     var releases = 0
+    var escapeDown: [Bool] = []
+    var escapeReleases = 0
 
     override func sendEvent(_ event: NSEvent) {
         guard event.type == .keyDown || event.type == .keyUp else { return super.sendEvent(event) }
         dispatchingKey = true
         defer { dispatchingKey = false }
+        if event.keyCode == 53 {
+            if event.type == .keyDown {
+                guard let editor = firstResponder as? NSTextView else { fail("Escape missed editor") }
+                escapeDown.append(editor.hasMarkedText())
+            } else {
+                escapeReleases += 1
+            }
+        }
         super.sendEvent(event)
         if event.type == .keyUp && event.keyCode == 36 { releases += 1 }
     }
@@ -132,6 +142,58 @@ final class FindRoot {
     }
 }
 
+// Observe native delivery without installing Aven's browser shortcut monitor.
+@MainActor
+func checkEscape(peer: FindRoot, marked: Bool) async {
+    let root = FindRoot(marked ? 5 : 4, seed: "sample")
+    let window = root.window
+    window.makeKeyAndOrderFront(nil)
+    await waitFor("Escape key window") { window.isKeyWindow }
+    let query = root.field("find.query")
+    root.snapshot("1 of 2", focus: true)
+    await waitFor("Escape focus") { query.currentEditor() != nil }
+    guard let editor = query.currentEditor() as? NSTextView, window.firstResponder === editor,
+        !editor.hasMarkedText(), editor.string == "sample"
+    else { fail("Escape setup") }
+    if marked {
+        editor.setMarkedText(
+            "に", selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: 6, length: 0))
+        await waitFor("Escape preedit") { editor.hasMarkedText() }
+        guard editor.string == "sampleに", editor.markedRange() == NSRange(location: 6, length: 1),
+            root.events.isEmpty
+        else { fail("Escape preedit changed committed text") }
+    }
+    for type in [NSEvent.EventType.keyDown, .keyUp] {
+        guard
+            let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)
+        else { fail("cannot construct Escape") }
+        NSApp.postEvent(event, atStart: false)
+    }
+    await waitFor("Escape key up") { window.escapeReleases == 1 }
+    let focused = query.currentEditor() === editor && window.firstResponder === editor
+    let restored = query.stringValue == "sample" && (!focused || editor.string == "sample")
+    print(
+        "Escape marked=\(marked) focused=\(focused) composing=\(editor.hasMarkedText()) restored=\(restored) intents=\(root.events.count)"
+    )
+    guard window.escapeDown == [marked], window.isKeyWindow, root.field("find.query") === query,
+        peer.window.escapeDown.isEmpty, peer.window.escapeReleases == 0, !peer.window.isKeyWindow,
+        peer.events.isEmpty, peer.field("find.query").stringValue == "peer",
+        peer.field("find.count").stringValue == "1 of 2"
+    else { fail("Escape routing or peer isolation") }
+    // Match the standalone SwiftUI PageFindBar control. This checks synthetic preedit only.
+    let expectedSelection = marked ? NSRange(location: 7, length: 0) : NSRange(location: 0, length: 6)
+    print("Escape selection", editor.selectedRange(), "marked range", editor.markedRange())
+    guard focused, editor.hasMarkedText() == marked, restored == !marked,
+        editor.string == (marked ? "sampleに" : "sample"), editor.selectedRange() == expectedSelection,
+        !marked || editor.markedRange() == NSRange(location: 6, length: 1), root.events.isEmpty
+    else { fail("Escape diverged from standalone PageFindBar") }
+    root.close()
+}
+
 @MainActor
 func exercise() async {
     let directory = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
@@ -210,6 +272,8 @@ func exercise() async {
         #endif
         root.close()
     }
+    await checkEscape(peer: peer, marked: false)
+    await checkEscape(peer: peer, marked: true)
     peer.close()
     #if AVEN_FIND_APPLE_TEMPLATES
         print("PASS template selection, marked and empty ranges, plain field editor reuse and release")
