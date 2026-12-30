@@ -126,3 +126,17 @@ At `03c75f16`, including the QUI-540 fixture, host discovery ran 320 tests in 26
 The same discovery command at `41899e44` after both component repairs ran 320 tests in 323.794 seconds. Both compiler errors were resolved. The three download hover mismatches and the tab drag mismatch remained. The runs used separate temporary directories. No E2E file or pin changed.
 
 The [Find map](find-checks.md) distinguishes active browser checks from tests bound to the existing UI and shared commands. Helper and component results cannot establish browser parity.
+
+## Reference refresh · 31 December 2026
+
+Rechecked main `a3cfd503` against the original inventory revision `2a8ad69e`.
+The Mac and Windows client trees, shared core, smoke runner and fixtures
+had no changes between those inputs. On migration head `854d1e12` the only
+differences from main in those paths were the three Windows host component
+test files described above. Existing E2E files and helper pins were unchanged.
+
+A read-only check of Windows desktop exclusivity still returned false.
+No foreground test, browser or input action was started. Preserve the
+original Normal failure and blocked SaveRecovery and Strong runs.
+The isolated [control measurements](../../tools/eidos-find-probe/geometry/README.md)
+do not exercise Chromium or resolve a browser baseline failure.
