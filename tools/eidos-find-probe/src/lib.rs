@@ -104,4 +104,5 @@ pub fn surface() -> Ui {
     ui
 }
 
+#[cfg(feature = "default-factory")]
 eidos::app!(surface);
