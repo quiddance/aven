@@ -12,7 +12,10 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[3]
 OUT = ROOT / ".local/visual-mac"
-EIDOS = "51130b8ad168589a6e1099be2fe72863c9c02ab7"
+EIDOS = {
+    "16": "51130b8ad168589a6e1099be2fe72863c9c02ab7",
+    "17": "b25384ab0e3d75af01814d74b1f19e0de76962c7",
+}
 
 
 def digest(path):
@@ -45,12 +48,17 @@ def link(args):
     ):
         raise SystemExit("Dirty product or probe inputs")
     backend = ROOT.parent / "eidos"
-    if git(backend, "rev-parse", "HEAD") != EIDOS or git(backend, "status", "--porcelain"):
-        raise SystemExit("Expected clean Eidos #16")
+    if git(backend, "rev-parse", "HEAD") != EIDOS[args.eidos] or git(backend, "status", "--porcelain"):
+        raise SystemExit(f"Expected clean Eidos #{args.eidos}")
     host = args.host.resolve()
     archive = args.archive.resolve()
     if digest(host / "eidos_ui.h") != digest(backend / "include/eidos_ui.h"):
         raise SystemExit("Host header mismatch")
+    if args.eidos == "17":
+        if archive.name != "libaven_combined_probe.a":
+            raise SystemExit("Expected the combined Find, Folio and Lorica archive")
+        if digest(host / "EidosHost.swiftmodule") != args.module_sha256:
+            raise SystemExit("Expected the verified #17 Swift module digest")
     frontend = host / "libEidosHost.a"
     if digest(archive) != args.archive_sha256 or digest(frontend) != args.host_sha256:
         raise SystemExit("Archive mismatch")
@@ -132,6 +140,8 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ["main", "host-sha256", "archive-sha256"]:
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--eidos", choices=EIDOS, default="16", help="Backend generation (historical default: 16)")
+    parser.add_argument("--module-sha256", help="Reviewed EidosHost.swiftmodule digest for #17")
     args = parser.parse_args()
     OUT.mkdir(exist_ok=True, parents=True)
     shared = Path(git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent

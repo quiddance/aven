@@ -13,7 +13,7 @@ Neither executable starts Aven or changes a shipping dependency.
 
 Use an Apple silicon Mac with Xcode. Fetch and verify main independently.
 Record the intended candidate revision and build inputs before linking.
-Use clean, pinned Eidos #16 `51130b8ad168589a6e1099be2fe72863c9c02ab7`
+Use clean, pinned Eidos #17 `b25384ab0e3d75af01814d74b1f19e0de76962c7`
 beside the Aven worktree for **all** steps here, including those adapted
 from earlier probes. Keep the existing production pin.
 
@@ -25,23 +25,36 @@ from earlier probes. Keep the existing production pin.
    main sources. The linker checks tracked source equality, but cannot
    establish the origin of previously built objects.
 2. Build just the AppKit module and static library using the
-   [native host commands](../../native/README.md#appkit) with the #16
+   [native host commands](../../native/README.md#appkit) with the #17
    header, a dedicated `.local/templates-native` output and macOS 14 target.
 3. From the candidate root build the [combined archive](../../combined/README.md)
-   with the Mac template feature under the same build policy. Check the
+   with the Mac submit-selection feature under the same build policy. Check the
    Swift module, header and both archive hashes against the producer's
    receipt. Supply the reviewed archive digests as `HOST_SHA` and `RUST_SHA`.
+   Set `MODULE_SHA` to the reviewed SHA-256 of `EidosHost.swiftmodule`.
+   Check the Cargo build receipt for both `apple-submit-selection` and
+   `apple-templates`. The link step checks the inputs by digest. It cannot
+   infer the feature set from the static library.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/.local/templates-target"
 cargo build --offline --locked --target aarch64-apple-darwin \
   --manifest-path tools/eidos-find-probe/combined/Cargo.toml \
-  --lib --features aven-find-probe/apple-templates
+  --lib --features aven-find-probe/apple-submit-selection
 python3 -B tools/eidos-find-probe/visual/macos/build.py \
+  --eidos 17 --module-sha256 "$MODULE_SHA" \
   --main "$MAIN" --reference .local/reference --host .local/templates-native \
   --archive "$CARGO_TARGET_DIR/aarch64-apple-darwin/debug/libaven_combined_probe.a" \
   --host-sha256 "$HOST_SHA" --archive-sha256 "$RUST_SHA"
 ```
+
+For the historical #16 recipe use the clean sibling revision
+`51130b8ad168589a6e1099be2fe72863c9c02ab7` throughout. Rebuild the
+AppKit module with its matching header, pass
+`--features aven-find-probe/apple-templates` to Cargo and omit both
+`--eidos 17` and `--module-sha256`. The linker defaults to #16 so the
+original command still works. Keep separate verified receipts for each
+backend and never mix their modules or archives.
 
 [build.py](build.py) takes the shared and worktree locks for linking.
 It requires empty executable slots in `.local/visual-mac`. It stamps
@@ -72,25 +85,24 @@ set -e
 
 Use fresh run IDs and destinations. Retain console logs outside the frame
 directories. Require exit 0 and 20 frames from each capture. A failure leaves
-partial output for diagnosis and no complete manifest. Review and pin each
-first manifest independently. Back on the host, use the [snapshot checker](../../../../plans/eidos/desktop-snapshots.md)
-with the same independently reviewed main pin for all three comparisons.
+partial output for diagnosis and no complete manifest. Review the first main manifest and
+pin its SHA-256 independently before running the [paired checker](../../../../plans/eidos/desktop-snapshots.md)
+on the host. Set `TOOL` to the absolute path to `tools/desktop_snapshots.py`
+and use the two reviewed revisions from the build receipt.
 
 ```sh
 cd "$EVIDENCE"
-for run in main-repeat candidate candidate-repeat; do
-  python3 "$TOOL" compare required.json main "$run" \
-    --main-revision "$MAIN" --baseline-sha256 "$PIN" > "$run-report.json"
-done
+python3 "$TOOL" paired required.json main candidate \
+  --main-repeat main-repeat --candidate-repeat candidate-repeat \
+  --main-revision "$MAIN" --candidate-revision "$CANDIDATE" \
+  --baseline-sha256 "$PIN" > paired-report.json
 ```
 
-Set `TOOL` to the absolute path to `tools/desktop_snapshots.py`. Inspect
-each exit status, revision and build identity separately. Require distinct
-run IDs, the same build per repeat and identical ordered manifest frames
-including hashes within each pair of repeats. Compare the complete frame
-lists even if the same IDs differ from main twice. Never substitute a
-candidate repeat for a main baseline. Differences, missing evidence
-and metadata mismatches block a visual pass.
+Check the executable identities against the receipt. Inspect `main_repeat`
+and `candidate_repeat` before interpreting `frames` and `repeat_cross`.
+Exit 0 requires all four comparisons to match. Exit 1 reports differences
+even when only a repeat changed. Exit 2 blocks invalid evidence. Keep
+the original files and report for review. This step never promotes a baseline.
 
 ## What each frame establishes
 
@@ -215,3 +227,17 @@ The signed scratch executables had SHA-256
 for SwiftUI and
 `d45e6f0f27be28234ac1364e36a786fb0d2e8d11193fa552a91a6875d5fe10a5`
 for the mounted host.
+
+## Common submit-selection build · QUI-548 and QUI-511
+
+On 31 December 2026 the hidden guest ran the four captures with main
+`a3cfd503`, candidate `212064e7` and the [same combined configuration as
+Windows](../../combined/Windows.md#combined-selection-build-and-paired-snapshots--qui-511)
+using Eidos #17. The reference manifest had SHA-256
+`65e4ee0b218bcdf3c30e608e90e03cdd9dbb6ed738d8c268887c142cc3719d79`.
+All 80 Mac buffers matched their corresponding #16 captures byte for
+byte. The paired checker exited 1. Both builds repeated exactly, yet
+both comparisons still differed on all 20 panels at 10,678 pixels
+in total, by at most two levels per channel. These are static states.
+Use the [input checks](../../README.md#opt-in-mac-selection-on-submit--qui-543)
+to verify the change after Return.
