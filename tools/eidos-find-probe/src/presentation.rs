@@ -153,6 +153,19 @@ pub fn count(ui: &Ui, label: &Element, spoken: Signal<String>, outer_width: Sign
     }
 }
 
+#[cfg(feature = "button-feedback")]
+fn feedback(windows: bool, scheme: Option<eidos::ColorScheme>) -> eidos::ButtonFeedback {
+    // WinUI's header buttons use 12% rather than the ordinary row's 8%.
+    // AppKit resolves the semantic label color, using only the alpha bytes.
+    let rgb = if windows { primary(scheme) } else { 0 };
+    eidos::ButtonFeedback {
+        hover: eidos::Color(rgb | if windows { 31 } else { 20 }),
+        pressed: eidos::Color(rgb | 36),
+        macos_label_foreground: !windows,
+        macos_hover_ms: 140,
+    }
+}
+
 pub fn button(
     ui: &mut Ui,
     name: &'static str,
@@ -178,6 +191,11 @@ pub fn button(
             style! {font_family: ICON_FAMILY, font_size: if WINDOWS {12} else {16}, inset_free_text: !WINDOWS}
         });
     });
+    #[cfg(feature = "button-feedback")]
+    {
+        let scheme = ui.color_scheme();
+        button.button_feedback(move || Some(feedback(WINDOWS, scheme.get())));
+    }
     let scheme = ui.color_scheme();
     button.style(move || {
         let mut style = style! {enabled: enabled.get(), button_variant: ButtonVariant::Plain,
@@ -187,6 +205,10 @@ pub fn button(
         {
             style.macos_label_foreground = true;
             style.apple_preserve_disabled_content = true;
+        }
+        #[cfg(feature = "button-feedback")]
+        {
+            style.radius = Some(8.);
         }
         if WINDOWS {
             style.grid_column = GridPlacement::at(column, 1);
@@ -204,6 +226,53 @@ pub fn button(
 mod tests {
     use super::*;
     use eidos::{eidos_ui_destroy, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands};
+
+    #[cfg(feature = "button-feedback")]
+    #[test]
+    fn standard_feedback_preserves_platform_brushes() {
+        use eidos::ColorScheme::{Dark, Light};
+        let mac = feedback(false, Some(Dark));
+        assert!(mac.macos_label_foreground);
+        assert_eq!(
+            (mac.hover.0, mac.pressed.0, mac.macos_hover_ms),
+            (20, 36, 140)
+        );
+        for (scheme, rgb) in [(Light, 0x1a202b00), (Dark, 0xf5f7fa00)] {
+            let win = feedback(true, Some(scheme));
+            assert!(!win.macos_label_foreground);
+            assert_eq!((win.hover.0, win.pressed.0), (rgb | 31, rgb | 36));
+        }
+    }
+
+    #[test]
+    fn feedback_only_targets_the_three_presented_buttons_when_requested() {
+        for presented in [true, false] {
+            let mut ui = Ui::new("Find", "space.aven.findprobe", 360., HEIGHT.into());
+            super::super::mount(&mut ui, presented);
+            let nodes = ui.inspect();
+            let mut batch = Commands::default();
+            // Read the borrowed commands before any subsequent UI calls.
+            let commands = unsafe {
+                assert_eq!(eidos_ui_updates(&mut ui, &mut batch), 1);
+                assert!(batch.len > 0);
+                std::slice::from_raw_parts(batch.data, batch.len)
+            };
+            let mut names = commands
+                .iter()
+                .filter(|c| c.op == 50)
+                .map(|c| {
+                    assert_eq!(c.checked, if WINDOWS { 1 } else { 2 });
+                    nodes.iter().find(|n| n.id == c.id).unwrap().label.as_str()
+                })
+                .collect::<Vec<_>>();
+            names.sort_unstable();
+            if presented && cfg!(feature = "button-feedback") {
+                assert_eq!(names, ["Close Find", "Find Next", "Find Previous"]);
+            } else {
+                assert!(names.is_empty());
+            }
+        }
+    }
 
     #[cfg(all(target_os = "macos", feature = "apple-templates"))]
     #[test]

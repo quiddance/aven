@@ -27,6 +27,28 @@ factory for native controls. The default factory still builds the original row.
 The optional [Mac template comparison](geometry/README.md#mac-template-comparison)
 requires Eidos #16 and matching Swift and Rust flags in a separate build slot.
 
+## Native button feedback
+
+For the presented buttons use a clean sibling [Eidos #18](https://github.com/quiddance/eidos/pull/18)
+at `7e4b6d5d6c561a7ab9d4bbc9c854f06810672360`. Rebuild native hosts and headers
+from the same revision. From this crate run
+
+```sh
+cargo test --offline --locked --features apple-submit-selection,button-feedback
+cargo build --offline --locked --lib --target aarch64-apple-darwin --features apple-submit-selection,button-feedback
+cargo build --offline --locked --lib --target aarch64-pc-windows-msvc --features apple-submit-selection,button-feedback
+```
+
+The optional `button-feedback` binding applies to Previous, Next and Close.
+Both platforms use radius 8 and 14% primary color for press. AppKit takes
+8% label color for hover and eases out over 140 ms unless Reduce Motion is on.
+These follow [Mac SidebarHover and AvenButtonStyle](../../platforms/macos/Sources/AvenUI/SidebarStyle.swift#L41-L85).
+WinUI takes the [header brush](presentation/WindowsInput.md#feedback-and-color)
+at 12% and leaves transitions to the native template. The Rust tests cover
+the encoded colors, assignment and opt-in scope. Quantization to 8-bit alpha,
+corner rendering, high contrast, disabled states, tracking and animation
+need separate native evidence. No app feature or dependency pin changes.
+
 ## Synthetic protocol
 
 Send a UTF-8 JSON snapshot via `eidos_ui_snapshot`. For example,
