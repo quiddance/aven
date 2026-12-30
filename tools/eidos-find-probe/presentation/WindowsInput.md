@@ -3,7 +3,7 @@
 Source audit on 31 December 2026. The WinUI reference at Aven
 `a3cfd503a83a29eeb315b8295dae404918f97a3d` matched the probe checkout
 `249e5a4eccd13dd107d9ee0532ef3848d3499e78` under `platforms/windows/WinUI`.
-The candidate uses [Eidos #17](https://github.com/quiddance/eidos/pull/17).
+The original candidate used [Eidos #17](https://github.com/quiddance/eidos/pull/17).
 These findings describe assigned properties and event handlers.
 The [documented browser run](../../../docs/UI_BEHAVIOR.md#L4536) covered
 ordinary Find behavior. It did not establish remap, pointer or contrast parity.
@@ -34,9 +34,9 @@ failed binding lookup can skip refresh altogether. Check both cases, then
 restore defaults and verify a second owner does not retain stale labels.
 
 The initial probe at `249e5a4e` assigned bare button titles unconditionally.
-The [updated binding](../src/lib.rs#L179-L238) accepts complete tooltip
+The [updated binding](../src/lib.rs#L196-L238) accepts complete tooltip
 strings from the [host](../README.md#L38-L55). Eidos [sets native tooltips](https://github.com/quiddance/eidos/blob/b25384ab0e3d75af01814d74b1f19e0de76962c7/backends/windows/main.cpp#L707-L710).
-No assignment of WinUI AcceleratorKey was found in that backend. The
+The #17 backend did not assign WinUI AcceleratorKey. The
 [visual collector](../visual/windows/Capture.cpp#L257-L281) extracts a closed
 panel without supplying browser shortcuts, so even exact resting pixels
 could miss this gap.
@@ -48,7 +48,7 @@ could miss this gap.
   can focus and select the query, and refuses a constrained popup.
   [Recent Tabs](../../../platforms/windows/WinUI/PageFindBar.h#L149-L159)
   can block hit testing, switch the panel to raw accessibility and restore
-  focus outside composition. The probe has a [selection request](../src/lib.rs#L230-L255)
+  focus outside composition. The probe has a [selection request](../src/lib.rs#L275-L288)
   but no browser popup owner.
 - [Field preview](../../../platforms/windows/WinUI/PageFindBar.h#L81-L106)
   skips composition. Escape dismisses, Ctrl+F selects all, Enter or Ctrl+G
@@ -62,7 +62,7 @@ could miss this gap.
   for each popup HWND.
 - [Eidos Return handling](https://github.com/quiddance/eidos/blob/b25384ab0e3d75af01814d74b1f19e0de76962c7/backends/windows/main.cpp#L723-L750)
   checks composition and suppresses repeated submissions. The
-  [probe](../src/lib.rs#L150-L201) emits modifier-bearing submit intents
+  [probe](../src/lib.rs#L165-L222) emits modifier-bearing submit intents
   and button actions. It does not install Find-specific Ctrl+F, Ctrl+G or
   Escape bindings. Check held keys, IME commit and cancellation, Tab order
   in both directions, focus restoration, and a single action per gesture.
@@ -82,7 +82,7 @@ uses 12% primary, pressed uses 14% (alpha 31 and 36).
 mutate the shared brushes. The probe sets the ordinary secondary foreground
 and requests Plain. [WinUI maps Plain](https://github.com/quiddance/eidos/blob/b25384ab0e3d75af01814d74b1f19e0de76962c7/backends/windows/appearance.h#L365-L390)
 to SubtleButtonStyle when available. It supports an optional hover override.
-The probe omits the header hover brush, pressed and disabled resources,
+The #17 probe omitted the header hover brush, pressed and disabled resources,
 and explicit button radius. Check resolved template colors
 and glyphs at rest, over, pressed, disabled and after release. The separate
 [140 ms sidebar panel transition](../../../platforms/windows/WinUI/SidebarStyle.h#L168-L175)
@@ -123,7 +123,7 @@ A forced visual state or automation peer invocation does not establish
 those transitions. Reserve real gestures and visible tooltip checks for
 an exclusive test guest. The property readback below used no real input.
 
-## Mounted property readback
+## Mounted property readback with Eidos #17
 
 On 31 December 2026 the Mac host cross-built a scratch variant of the
 [collector](../visual/windows/Capture.cpp) at Aven
@@ -143,7 +143,7 @@ button strings through `help`. Neither process read or wrote user bindings.
 | Empty map or omitted help | Bare button names | All empty |
 | Defaults restored | Exact default strings above | Ctrl+F, Ctrl+Shift+G, Ctrl+G |
 
-**Candidate accelerator values stayed empty at every checkpoint.**
+**With #17, candidate accelerators stayed empty at every checkpoint.**
 Both panels retained the same three loaded and enabled buttons, their
 automation peer names, the field name and the unfocused query `alpha`.
 The input had no tooltip. Close had no accelerator and kept its bare
@@ -158,3 +158,48 @@ progress lines. The host split the literal newline separators for the
 recorded reference repeat and candidate run. The executable stayed unchanged
 and each process retired. Executable SHA-256
 `ebd127dc9ae6c615a874175ad22d7fbfe1399aa77bd5f807a60fb86417b74f57`.
+
+## Accelerator and feedback readback with Eidos #19
+
+On 31 December 2026 the Mac host built the standalone Find archive at
+Aven `9f56ca1ee0bd6d3f4813d7a8dd921ded9fc321bf` with
+`apple-submit-selection,button-feedback,windows-accelerator` and
+[Eidos #19](https://github.com/quiddance/eidos/pull/19)
+`8a215e3765edc891d9aa940d61c5ac086b488829`. A scratch collector used the
+same reference files as above. Two independent hidden runs per side
+exited 0 on Windows ARM64 at 100% scale with ordinary contrast.
+
+Both sides now matched the five label checkpoints above, including
+[field](../src/lib.rs#L134-L140) and [arrow](../src/lib.rs#L228-L238)
+accelerators, tooltip text and stable button peer names. Close had no
+accelerator. A partial candidate update cleared Query explicitly, omitted
+Previous and set Next to F4 with separate tooltip text. The localized
+override and reset checks also passed. These were synthetic snapshots,
+without the browser settings subscription or key delivery.
+
+Across light → dark → light, all three retained buttons on both sides
+had 8 DIP corners, pointer-over and pressed resources using the active
+primary RGB with alpha 31 and 36, and transparent disabled resources.
+The candidate passed both the regular and Subtle
+[resource checks](https://github.com/quiddance/eidos/blob/8a215e3765edc891d9aa940d61c5ac086b488829/backends/windows/appearance.h#L137-L153).
+
+For each palette the diagnostic requested Normal → PointerOver → Pressed
+→ Disabled → Normal without transitions and confirmed the template's
+current state before and after each bitmap. All buttons remained enabled,
+unfocused and free of pointer contact. The following exact comparisons
+cover 15 full 360 × 48 DIP panels each, without masking.
+
+| Comparison | Changed frames | Changed pixels | Maximum channel delta |
+| --- | ---: | ---: | ---: |
+| Main vs candidate | 3 | 30 | 23 |
+| Main repeat vs candidate repeat | 3 | 24 | 22 |
+| Main vs its repeat | 0 | 0 | 0 |
+| Candidate vs its repeat | 3 | 18 | 23 |
+
+Only forced PointerOver and Pressed differed, at six positions along the
+right rounded edge of each affected button. Positions and sizes matched.
+The source of the variation is unresolved. This test does not qualify
+real hover, press, transitions, disabled interaction or visible tooltips.
+It used a different query setup from the paired snapshot collector and
+does not supersede its results. Scratch executable SHA-256
+`6bf65acddb0cfa6ea2b07ca0ad82c9a384c91c024c031147feac89e8ced60a45`.
