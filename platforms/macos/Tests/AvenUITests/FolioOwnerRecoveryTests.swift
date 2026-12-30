@@ -154,6 +154,43 @@
             XCTAssertEqual(try resumed.snapshot(id).assets[name], data)
         }
 
+        func testSharedImageKeepsLocalTIFFThroughPublishAndRecovery() async throws {
+            let service = Service()
+            defer { service.close() }
+            let (files, owner) = try service.open()
+            let canvas = try XCTUnwrap(FolioSession())
+            let name = UUID().uuidString + ".tiff"
+            canvas.applyMedia(.init(kind: .image, source: name, name: "Image", width: 64, height: 48))
+            let id = try files.create(drawing: canvas.drawing)
+            let directory = files.mediaDirectory(id)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent(name)
+            let bitmap = try XCTUnwrap(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 48, bitsPerSample: 8, samplesPerPixel: 4,
+                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            bitmap.setColor(NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1), atX: 2, y: 2)
+            let original = try XCTUnwrap(bitmap.tiffRepresentation)
+            try original.write(to: url)
+            XCTAssertEqual(try owner.snapshot(id, legacy: true).assets[name], original)
+            _ = try await owner.publish(id, visibility: .invite)
+            let received = try await owner.download(id).document
+            let preview = try XCTUnwrap(received.assets[name])
+            XCTAssertTrue(preview.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
+            let decoded = try XCTUnwrap(NSBitmapImageRep(data: preview))
+            XCTAssertEqual(decoded.pixelsWide, 64)
+            XCTAssertEqual(decoded.pixelsHigh, 48)
+            XCTAssertEqual(try owner.sanitized(received).assets[name], preview)
+            try owner.installMedia(received, for: id)
+            let (_, reopened) = try service.open()
+            try await reopened.update(id)
+            XCTAssertEqual(service.revision, 1)
+            XCTAssertEqual(try Data(contentsOf: url), original)
+            try Data([1, 2, 3]).write(to: url)
+            XCTAssertThrowsError(try reopened.installMedia(received, for: id))
+            XCTAssertEqual(try Data(contentsOf: url), Data([1, 2, 3]))
+        }
+
         func testPageSnapshotExcludesPrivateResponseAndLinkedPlayers() async throws {
             let service = Service()
             defer { service.close() }

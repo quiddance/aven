@@ -32,6 +32,7 @@
             let grants: [Member]
         }
         typealias Download = FolioDownload
+        private let images = FolioSharedImage()
         private let library: FolioLibrary
         private let transport: WorkspaceSnapshots
         private var vault: SnapshotVault { transport.vault }
@@ -86,8 +87,13 @@
             let items = try references(canvas)
             guard Set(items.keys) == Set(document.assets.keys) else { throw ShareFailure.invalid }
             var assets = document.assets
-            for (name, item) in items where item.kind == .page {
-                if let page = assets[name] { assets[name] = try FolioLinkCache.pagePreview(page) }
+            var remaining = FolioMediaManifest.maxBytes
+            for (name, item) in items {
+                guard let raw = assets[name] else { throw ShareFailure.invalid }
+                let shared = try item.sharedBytes(raw, renderPNG: images.png)
+                guard shared.count <= remaining else { throw ShareFailure.tooLarge }
+                remaining -= shared.count
+                assets[name] = shared
             }
             return FolioShareDocument(
                 title: document.title, drawing: document.drawing, assets: assets, objectIDs: document.objectIDs)
@@ -98,15 +104,18 @@
                 let session = FolioSession(entry.drawing)
             else { throw ShareFailure.invalid }
             var assets = [String: Data]()
+            // Input and published sizes differ after conversion. Keep each
+            // limit independent of which asset the dictionary visits first.
+            var sourceBudget = FolioMediaManifest.maxBytes
             var remaining = FolioMediaManifest.maxBytes
             for item in try references(session).values {
                 guard let file = item.file(in: library.mediaDirectory(local)) else { throw ShareFailure.missingMedia }
                 let stream = try FileHandle(forReadingFrom: file)
                 defer { try? stream.close() }
-                let limit = item.kind == .page ? 12 * 1024 * 1024 : remaining
+                let limit = item.kind == .page ? 12 * 1024 * 1024 : sourceBudget
                 guard remaining > 0, let raw = try stream.read(upToCount: limit + 1), raw.count <= limit
                 else { throw ShareFailure.tooLarge }
-                let bytes = item.kind == .page && !legacy ? try FolioLinkCache.pagePreview(raw) : raw
+                let bytes = legacy ? raw : try item.sharedBytes(raw, renderPNG: images.png)
                 guard bytes.count <= remaining else { throw ShareFailure.tooLarge }
                 assets[item.source] = bytes
                 remaining -= bytes.count
@@ -311,9 +320,9 @@
             try library.installShared(local, title: next.title, drawing: next.drawing, objectIDs: next.objectIDs)
         }
         func installMedia(_ next: FolioShareDocument, for local: UUID) throws {
-            guard let session = FolioSession(next.drawing),
-                Set(session.status.media.values.filter { $0.kind.local }.map(\.source)) == Set(next.assets.keys)
-            else { throw ShareFailure.invalid }
+            guard let session = FolioSession(next.drawing) else { throw ShareFailure.invalid }
+            let items = try references(session)
+            guard Set(items.keys) == Set(next.assets.keys) else { throw ShareFailure.invalid }
             if !next.assets.isEmpty {
                 let directory = library.mediaDirectory(local)
                 try FileManager.default.createDirectory(
@@ -336,8 +345,9 @@
                         let current = try Data(contentsOf: file)
                         if current != bytes {
                             guard
-                                session.status.media.values.contains(where: { $0.source == name && $0.kind == .page }),
-                                try FolioLinkCache.pagePreview(current) == FolioLinkCache.pagePreview(bytes)
+                                let item = items[name],
+                                try item.sharedBytes(current, renderPNG: images.png)
+                                    == item.sharedBytes(bytes, renderPNG: images.png)
                             else { throw ShareFailure.conflict }
                         }
                     } else {

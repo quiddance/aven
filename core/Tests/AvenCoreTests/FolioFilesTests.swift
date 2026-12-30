@@ -140,6 +140,21 @@ final class FolioFilesTests: XCTestCase {
         XCTAssertNil(first.page(in: directory))
     }
 
+    func testSharedImageUsesContentAndPreservesOpaqueSource() throws {
+        let image = FolioMediaItem(kind: .image, source: "local.tiff", name: "Photo", width: 64, height: 48)
+        let png = Data([137, 80, 78, 71, 13, 10, 26, 10])
+        let tiff = Data([73, 73, 42, 0])
+        for input in [tiff, Data([77, 77, 0, 42]), Data([0, 0, 0, 24]) + Data("ftypheic".utf8)] {
+            XCTAssertEqual(try image.sharedBytes(input) { _ in png }, png)
+        }
+        for input in [png, Data([255, 216, 255]), Data([0, 0, 0, 24]) + Data("ftypavif".utf8)] {
+            XCTAssertEqual(try image.sharedBytes(input) { _ in throw CocoaError(.fileReadCorruptFile) }, input)
+        }
+        let video = FolioMediaItem(kind: .video, source: "a.mov", name: "Clip", width: 64, height: 48)
+        XCTAssertEqual(try video.sharedBytes(tiff) { _ in png }, tiff)
+        XCTAssertThrowsError(try image.sharedBytes(tiff) { _ in throw CocoaError(.fileReadCorruptFile) })
+    }
+
     @MainActor
     func testLocalImageSurvivesSaveRetryUndoAndDuplication() async throws {
         let workspace = root.resolvingSymlinksInPath().appendingPathComponent("Workspace.json")
