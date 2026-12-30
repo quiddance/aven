@@ -71,5 +71,41 @@ Only the first problem is reported. Diagnostics omit paths and trace values.
 The [checker](../../tools/compare_desktop_traces.py) trusts supplied identifiers.
 It cannot verify build provenance, active UI ownership, capture completeness,
 or correctness of evidence shared by both runs. The [tests](../../tools/tests/test_compare_desktop_traces.py)
-use invented values. Full Find journeys, native capture, visual and accessibility
-review and unchanged E2E qualification remain open pending QUI-508.
+use invented values. The first native captures cover isolated Find controls. Full browser
+journeys, visual and accessibility review and unchanged E2E qualification
+remain open under QUI-508 and QUI-509.
+
+## Rendered frames · QUI-509
+
+Pair the state trace with [exact pixel comparison](../../tools/compare_desktop_pixels.py).
+Use the actual main version and the active candidate of the **same platform**.
+Record the two build identities, renderer, capture API, pixel scale, color space,
+alpha convention, OS, theme, locale, motion setting, window dimensions, focus,
+selection, clock and checkpoint. Validate those attributes and match the complete
+list of required states before comparing. A missing or unpaired frame blocks the
+journey. Never capture personal pages, the desktop or another window.
+
+For each synthetic frame, save the same native surface extent on both sides,
+including its chrome. Use packed, top-left, row-major RGBA or BGRA with four
+8-bit channels and no stride padding. Keep the encoding identical on both sides.
+For example, run this on two raw 360 × 48 Windows frames at 1×.
+
+```sh
+python3 tools/compare_desktop_pixels.py main.bgra candidate.bgra --format bgra --width 360 --height 48
+python3 -B -m unittest tools.tests.test_compare_desktop_pixels
+```
+
+Exit 0 means identical bytes. Exit 1 reports a difference. Both return JSON
+with the two SHA-256 digests, differing pixel count, total pixel count, maximum
+absolute channel difference and a bounding box in device pixels. The box excludes
+its right and bottom edges and is null on equality. Exit 2 rejects invalid inputs
+including uniform or transparent captures. Limits are 16,384 per edge and
+16,777,216 pixels per frame. Do not mask the border, resample or round away
+differences. Require actual visible content in each expected region. Repeat
+captures to identify unstable pixels and record them separately.
+
+Pair every transition with intermediate frames on the same timeline. Confirm
+actions, effects, focus recovery, shortcuts, hit tests and accessible state
+independently. A static match cannot demonstrate any of these. See the
+[Find comparisons](../../tools/eidos-find-probe/geometry/README.md) for
+the first discrepancies.

@@ -8,13 +8,13 @@ Each host owns and destroys its root on its UI thread.
 
 ## Reproduce offline
 
-Place a clean checkout of [Eidos draft #12](https://github.com/quiddance/eidos/pull/12)
+Place a clean checkout of [Eidos draft #13](https://github.com/quiddance/eidos/pull/13)
 beside the Aven worktree as `eidos`. The lockfile covers registry dependencies.
 Check the path dependency separately. From this directory with dependencies cached, run
 
 ```sh
 set -e
-test "$(git -C ../../../eidos rev-parse HEAD)" = 011da8945b8883a437874cfd0def47aa22e8b32b
+test "$(git -C ../../../eidos rev-parse HEAD)" = c4344fbdeff5697b25dbb7041574ff8ac2db67b7
 test -z "$(git -C ../../../eidos status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/../../.local/find-target"
 cargo fmt --check
@@ -111,7 +111,7 @@ accessibility peers and the browser journey remain unverified.
 
 The 30 December 2026 experiment uses the Aven sources linked above at `3ddb50ab`,
 the [Find behavior](../../docs/UI_BEHAVIOR.md#L1517) and the
-[upstream host contract](https://github.com/quiddance/eidos/blob/011da8945b8883a437874cfd0def47aa22e8b32b/include/eidos_ui.h).
+[upstream host contract](https://github.com/quiddance/eidos/blob/c4344fbdeff5697b25dbb7041574ff8ac2db67b7/include/eidos_ui.h).
 It isolates the shared editor transaction before either browser hosts it.
 Keep the two process models on the same Rust surface. Build on the Mac host with
 Rust 1.96.0, using the checked inputs and target directory above.
@@ -207,7 +207,7 @@ Compare the real Japanese and Chinese input methods, candidate acceptance
 and cancellation, Escape, focus recovery and shortcuts in both browsers.
 Use an exclusive Windows guest for keyboard tests. The existing
 [WinUI bar](../../platforms/windows/WinUI/PageFindBar.h) handles Enter
-without an explicit repeat guard. [Eidos #12](https://github.com/quiddance/eidos/blob/011da8945b8883a437874cfd0def47aa22e8b32b/backends/windows/main.cpp#L723-L749)
+without an explicit repeat guard. [Eidos #13](https://github.com/quiddance/eidos/blob/c4344fbdeff5697b25dbb7041574ff8ac2db67b7/backends/windows/main.cpp#L723-L749)
 suppresses held-key repeats. The Eidos team confirmed no current per-field
 opt-in. Compare held Return and Shift+Return, including while confirming
 composition, then release and press again. Confirm reference behavior before
