@@ -5446,6 +5446,17 @@ std::optional<MigrationCookie> ParseMigrationCookie(
 - (void)fetchNetworkRequest:(NSString*)identifier request:(NSURLRequest*)request profile:(NSString*)profileID
                      space:(NSString*)spaceID
                 completion:(void (^)(NSData*, NSInteger, NSDictionary<NSString*, NSString*>*, NSURL*, NSString*))completion {
+  [self fetchNetworkRequest:identifier
+                    request:request
+                    profile:profileID
+                      space:spaceID
+             allowRedirects:YES
+                 completion:completion];
+}
+- (void)fetchNetworkRequest:(NSString*)identifier request:(NSURLRequest*)request profile:(NSString*)profileID
+                     space:(NSString*)spaceID
+            allowRedirects:(BOOL)allowRedirects
+                completion:(void (^)(NSData*, NSInteger, NSDictionary<NSString*, NSString*>*, NSURL*, NSString*))completion {
   if (![[NSUUID alloc] initWithUUIDString:identifier] || ![self canLoadProfile:profileID] ||
       (spaceID && ![[NSUUID alloc] initWithUUIDString:spaceID]) || _networkRequests.size() >= 128 ||
       !request.URL || ![@[@"GET", @"HEAD", @"POST"] containsObject:request.HTTPMethod ?: @"GET"] ||
@@ -5518,7 +5529,8 @@ std::optional<MigrationCookie> ParseMigrationCookie(
           base::SysNSStringToUTF8([request valueForHTTPHeaderField:@"Content-Type"] ?: @"application/octet-stream"));
     }
     const bool authenticated = [request valueForHTTPHeaderField:@"Authorization"] || [request valueForHTTPHeaderField:@"PRIVATE-TOKEN"];
-    const bool noRedirect = authenticated || [request.HTTPMethod isEqual:@"HEAD"];
+    const bool noRedirect = !allowRedirects || authenticated ||
+                            [request.HTTPMethod isEqual:@"HEAD"];
     state.loader->SetOnRedirectCallback(base::BindRepeating(^(const GURL& before, const net::RedirectInfo& redirect, const network::mojom::URLResponseHead&, std::vector<std::string>*) {
       if (noRedirect || !redirect.new_url.SchemeIsHTTPOrHTTPS() || redirect.new_url.has_username() || redirect.new_url.has_password() ||
           (before.SchemeIs("https") && !redirect.new_url.SchemeIs("https"))) {

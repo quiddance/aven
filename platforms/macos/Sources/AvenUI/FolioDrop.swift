@@ -310,7 +310,8 @@ struct FolioAddressDrag: ViewModifier {
                                         store.isProfileAccessible(profile)
                                     else { throw CancellationError() }
                                     return try await store.fetchNetwork(
-                                        URLRequest(url: address, timeoutInterval: 5), profile: profile, space: space)
+                                        URLRequest(url: address, timeoutInterval: 5), profile: profile, space: space,
+                                        allowRedirects: false)
                                 })
                         {
                             artwork = try? await renderer.render()
