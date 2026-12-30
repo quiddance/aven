@@ -203,6 +203,41 @@ setting `中文查询` in the sibling delivered one edit with generation 17.
 Neither snapshot echoed an edit. This exercises the native change callback.
 It does not exercise a physical key or the Windows composition manager.
 
+### Mac keyboard check with registered templates
+
+For QUI-543, use the [Mac template comparison](geometry/README.md#mac-template-comparison)
+inputs from 31 December 2026, including Eidos #16 `51130b8a` and Rust
+`apple-templates`. The default keyboard check above still uses the icon font.
+For the template variant, use the comparison's Python link step with these changes.
+
+1. Set `exe = out / "FindKeyboardTemplates"`. Copy the unmodified keyboard
+   source to a fresh `main.swift` in that isolated output directory with
+   `shutil.copyfile(src.parent / "selection/FindKeyboard.swift", out / "main.swift")`.
+   Swift requires this filename for top-level statements in a multi-file build.
+2. Remove `"-parse-as-library"` and replace the two inputs `FindCandidate.swift`
+   and `FindInk.swift` with `out / "main.swift"`. Keep `FindTemplates.swift`,
+   `AVEN_FIND_APPLE_TEMPLATES`, Aven's icon renderer, catalog objects and the
+   signature check.
+3. Stage the executable with `Aven_AvenKit.bundle`, the font and license.
+   In the hidden guest only, run `./FindKeyboardTemplates --guest-keyboard`.
+   Require exit 0 and both success lines.
+
+Both generations check Find's inherited selection foreground on initial
+selection and during marked text across a count update. After the commit,
+a plain field must receive the same editor with its native selection color.
+An empty Find snapshot must reclaim the editor with a collapsed selection
+and release it without leaking the Find color or emitting an edit.
+The inactive window must retain its query. This exercises AppKit's field
+editor and synthetic composition. System input methods still need separate
+verification.
+
+On 31 December 2026 the hidden Mac guest passed both checks on Aven base
+`f0178fe5` with Eidos #16. The signed executable had SHA-256
+`72401cf89d69bfad1d5aeb62dc46dbcb3151beefd96305338056e09309fbe321`.
+Both generations passed Return, Shift+Return, composition and peer isolation.
+The same editor restored its native selection foreground after leaving Find
+and inherited the query color on return. The guest was stopped after the run.
+
 ### Open input checks
 
 Compare the real Japanese and Chinese input methods, candidate acceptance
