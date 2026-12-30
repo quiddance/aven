@@ -1,10 +1,16 @@
-name: Signed Intel rehearsal
-run-name: ${{ inputs.recheck_run && 'Verify prior signed Intel build' || 'Signed Intel rehearsal' }}
+name: Signed Mac rehearsal
+run-name: ${{ inputs.recheck_run && 'Verify prior signed Mac build' || 'Signed Mac rehearsal' }} · ${{ inputs.target }}
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: Native Mac architecture
+        type: choice
+        required: true
+        default: macos-intel
+        options: [macos-intel, macos-arm64]
       digest:
-        description: SHA-256 of the reviewed staged Intel package
+        description: SHA-256 of the reviewed staged Mac package
         required: true
         type: string
       recheck_run:
@@ -35,6 +41,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/intel-worker.yml
     with:
+      target: ${{ inputs.target }}
       stage: assemble
       digest: ${{ inputs.digest }}
     secrets:
@@ -47,6 +54,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/intel-worker.yml
     with:
+      target: ${{ inputs.target }}
       stage: example
       digest: ${{ inputs.digest }}
       unsigned: ${{ needs.assemble.outputs.handoff }}
@@ -61,6 +69,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/intel-worker.yml
     with:
+      target: ${{ inputs.target }}
       stage: notarize
       digest: ${{ inputs.digest }}
       unsigned: ${{ needs.assemble.outputs.handoff }}
@@ -90,6 +99,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/intel-worker.yml
     with:
+      target: ${{ inputs.target }}
       stage: verify
       digest: ${{ inputs.digest }}
       previous: ${{ inputs.recheck_run }}
@@ -107,6 +117,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/intel-worker.yml
     with:
+      target: ${{ inputs.target }}
       stage: upgrade
       digest: ${{ inputs.digest }}
       verified: ${{ needs.verify.outputs.handoff }}

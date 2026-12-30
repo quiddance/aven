@@ -1,4 +1,4 @@
-"""Supervise a nonpublishing, native Intel rehearsal. Never print child output."""
+"""Supervise a nonpublishing, native Mac rehearsal. Never print child output."""
 
 import base64
 import hashlib
@@ -60,7 +60,13 @@ PHASES = {
 }
 
 
+def target():
+    return integration.checked(os.environ["MAC_TARGET"], "macos-(intel|arm64)")
+
+
 def guard():
+    arm = target() == "macos-arm64"
+    cpu_key, cpu_value = ("hw.optional.arm64", b"1") if arm else ("machdep.cpu.vendor", b"GenuineIntel")
     expected = {
         "GITHUB_WORKFLOW_REF": WORKFLOW,
         "GITHUB_REPOSITORY": "quiddance/aven",
@@ -72,7 +78,7 @@ def guard():
         "GITHUB_JOB": "worker",
         "RUNNER_ENVIRONMENT": "github-hosted",
         "RUNNER_OS": "macOS",
-        "RUNNER_ARCH": "X64",
+        "RUNNER_ARCH": "ARM64" if arm else "X64",
         "GITHUB_ACTIONS": "true",
     }
     stage = os.environ["INTEL_STAGE"]
@@ -80,8 +86,8 @@ def guard():
         any(os.environ.get(key) != value for key, value in expected.items())
         or os.environ.get("RUNNER_DEBUG") == "1"
         or platform.system() != "Darwin"
-        or platform.machine() != "x86_64"
-        or subprocess.check_output(["/usr/sbin/sysctl", "-n", "machdep.cpu.vendor"]).strip() != b"GenuineIntel"
+        or platform.machine() != ("arm64" if arm else "x86_64")
+        or subprocess.check_output(["/usr/sbin/sysctl", "-n", cpu_key]).strip() != cpu_value
         or subprocess.check_output(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"]).strip() == b"1"
     ):
         raise ValueError("Unexpected worker")
@@ -130,7 +136,8 @@ def clean_env():
     }
     env.update(
         MODE="rehearse",
-        ENGINE_RUN="51453000094",
+        MAC_TARGET=target(),
+        ENGINE_RUN="52804017224" if target() == "macos-arm64" else "51453000094",
         AVEN_DISABLE_DIAGNOSTICS="1",
         RUSTUP_TOOLCHAIN="1.96.0",
         MACOSX_DEPLOYMENT_TARGET="14.0",
@@ -147,7 +154,7 @@ def digest(path):
 
 def key(kind):
     if kind == "engine":
-        return "probe/desktop-v1/macos-intel.zip"
+        return f"probe/desktop-v1/{target()}.zip"
     run = os.environ["GITHUB_RUN_ID"]
     if os.environ["INTEL_STAGE"] == "verify" and kind in {"signed", "unsigned"}:
         run = os.environ.get("PREVIOUS_RUN") or run
@@ -208,7 +215,7 @@ def fetch(root, stage):
         if kind == "engine":
             root.mkdir(mode=0o700)
             with ZipFile(path) as package:
-                if json.loads(package.read("client.json"))["target"] != "macos-intel":
+                if json.loads(package.read("client.json"))["target"] != target():
                     raise ValueError("Unexpected package")
                 package.extractall(root)
             path.unlink()
@@ -270,7 +277,8 @@ MILESTONES = (
 )
 
 
-# Only the exact historical test source may provide public assertion numbers.
+# Only reviewed test sources may provide public assertion numbers.
+ARM_SMOKE_SOURCE = "5914e1d13232773e0b0a7f5020603004441a0600fb7e6c19535831a87229cace"
 SMOKE_SOURCE = "65f1beabf4ea6a432046a7311100f8044b1e89933c3e3ea5323f0787cc58ffc2"
 
 
@@ -284,7 +292,8 @@ def assertion_line(root, report):
     if not source.is_file() or source.is_symlink() or source.stat().st_size > 1_000_000:
         return None
     data = source.read_bytes()
-    if hashlib.sha256(data).hexdigest() != SMOKE_SOURCE:
+    expected = ARM_SMOKE_SOURCE if target() == "macos-arm64" else SMOKE_SOURCE
+    if hashlib.sha256(data).hexdigest() != expected:
         return None
     detail = report[error.end() :]
     lines = []
@@ -342,7 +351,7 @@ def execute(root, stage, operation):
             label = phase if phase in PHASES else "startup"
             if stage == "verify" and label == "headed":
                 label = desktop_phase(log, root)
-            raise SystemExit("Intel rehearsal failed during " + label + ".")
+            raise SystemExit("Mac rehearsal failed during " + label + ".")
 
 
 def store(root, stage):
@@ -379,5 +388,5 @@ if __name__ == "__main__":
     try:
         main(sys.argv[1])
     except Exception:
-        sys.exit("Protected Intel rehearsal step failed. Check the approved inputs and runner.")
-    print("Intel rehearsal step passed.")
+        sys.exit("Protected Mac rehearsal step failed. Check the approved inputs and runner.")
+    print("Mac rehearsal step passed.")
