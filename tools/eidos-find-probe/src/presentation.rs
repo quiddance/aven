@@ -1,5 +1,7 @@
 //! Opt-in field and count probe. The host owns panel chrome and placement.
-use eidos::{style, Align, ButtonVariant, Element, Justify, Signal, Ui};
+use eidos::{
+    style, Align, ButtonVariant, Element, GridPlacement, GridTrack, Justify, Signal, TrackSize, Ui,
+};
 
 const WINDOWS: bool = cfg!(target_os = "windows");
 const HEIGHT: u16 = if WINDOWS { 46 } else { 40 };
@@ -19,13 +21,30 @@ const ICON_FAMILY: &str = if WINDOWS {
     "Aven Interface Icons"
 };
 
-pub fn row(ui: &mut Ui) {
+fn compact(ui: &Ui, outer_width: Signal<Option<f32>>) -> impl Fn() -> bool + 'static {
     let viewport = ui.viewport();
+    move || outer_width.get().unwrap_or_else(|| viewport.get().width) < 250.
+}
+
+pub fn row(ui: &mut Ui, outer_width: Signal<Option<f32>>) {
+    let compact = compact(ui, outer_width);
     ui.style(move || {
-        let compact = WINDOWS && viewport.get().width < 250.;
-        style! {align: Align::Center, height: HEIGHT, max_width: 360,
-        gap: if compact {4} else {9}, padding_x: if compact {6} else {12},
-        padding_y: if WINDOWS {8} else {0}}
+        if !WINDOWS {
+            return style! {align: Align::Center, height: HEIGHT, max_width: 360, gap: 9, padding_x: 12};
+        }
+        let compact = compact();
+        // Match PageFindBar's six columns. The empty count retains its track
+        // so hiding the label never removes either neighboring gap.
+        let mut columns = vec![GridTrack::default(); 6];
+        let intrinsic = GridTrack::minmax(TrackSize::MaxContent, TrackSize::MaxContent);
+        columns[0] = intrinsic;
+        columns[1] = GridTrack::fraction(1.);
+        columns[2] = intrinsic;
+        style! {
+            grid_columns: columns, align: Align::Center, height: HEIGHT, max_width: 360,
+            gap_x: if compact {4} else {9},
+            padding_x: if compact {6} else {12}, padding_y: 8
+        }
     });
 
     // assets/icons/catalog.json maps E721 to the regular MagnifyingGlass.
@@ -35,12 +54,12 @@ pub fn row(ui: &mut Ui) {
         let scheme = ui.color_scheme();
         icon.style(move || {
             style! {
-                font_family: ICON_FAMILY, font_size: 14, shrink: 0,
+                grid_column: GridPlacement::at(1, 1), font_family: ICON_FAMILY, font_size: 14, shrink: 0,
                 foreground: primary(scheme.get()) | 184
             }
         });
     } else {
-        icon.style(|| style! {font_family: ICON_FAMILY, font_size: 16, opacity: 0.8, shrink: 0});
+        icon.style(|| style! {font_family: ICON_FAMILY, font_size: 16, inset_free_text: true, opacity: 0.8, shrink: 0});
     }
 }
 
@@ -66,7 +85,7 @@ fn windows_input_style(scheme: Option<eidos::ColorScheme>) -> eidos::Style {
 pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
     if !WINDOWS {
         let field = ui.input("Find in page", draft);
-        field.plain_input(0, 0);
+        field.plain_input_content_bounds(0, 0);
         field.style(|| style! {grow: 1, shrink: 1, min_width: 0, font_size: 13});
         return field;
     }
@@ -80,7 +99,8 @@ pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
         let scheme = ui.color_scheme();
         ui.style(move || {
             let rgb = primary(scheme.get());
-            style! {grow: 1, shrink: 1, min_width: 26, padding: 1, align: Align::Center,
+            style! {grid_column: GridPlacement::at(2, 1), justify_self: Align::Stretch,
+            min_width: 0, padding: 1, align: Align::Center,
             radius: 6, background: rgb | 23, border_width: 1,
             border_color: if focused.get() {rgb | 184} else {0}}
         });
@@ -89,18 +109,18 @@ pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
     editor.expect("row builds its editor synchronously")
 }
 
-pub fn count(ui: &Ui, label: &Element, spoken: Signal<String>) {
+pub fn count(ui: &Ui, label: &Element, spoken: Signal<String>, outer_width: Signal<Option<f32>>) {
     label.text_accessible_label(move || spoken.get());
     if WINDOWS {
         let scheme = ui.color_scheme();
-        let viewport = ui.viewport();
+        let compact = compact(ui, outer_width);
         label.style(move || {
-            style! {font_family: "Consolas", font_size: 11, shrink: 0, character_ellipsis: true,
+            style! {grid_column: GridPlacement::at(3, 1), font_family: "Consolas", font_size: 11, shrink: 0, character_ellipsis: true,
             foreground: primary(scheme.get()) | 184,
-            max_width: if viewport.get().width < 250. {40} else {96}}
+            max_width: if compact() {40} else {96}}
         });
     } else {
-        label.style(|| style! {font_size: 12, font_weight: 500, tabular_digits: true, shrink: 0});
+        label.style(|| style! {font_size: 12, font_weight: 500, tabular_digits: true, inset_free_text: true, shrink: 0});
     }
 }
 
@@ -112,16 +132,16 @@ pub fn button(
     clicked: impl FnMut() + 'static,
 ) -> Element {
     // assets/icons/catalog.json maps the regular CaretUp, CaretDown and X.
-    let glyph = match id {
-        "find.previous" => "\u{E70E}",
-        "find.next" => "\u{E70D}",
-        "find.close" => "\u{E711}",
+    let (glyph, column) = match id {
+        "find.previous" => ("\u{E70E}", 4),
+        "find.next" => ("\u{E70D}", 5),
+        "find.close" => ("\u{E711}", 6),
         _ => unreachable!("unknown Find button"),
     };
     let button = ui.button_content(name, clicked, |ui| {
         let scheme = ui.color_scheme();
         ui.text(move || glyph.to_owned()).style(move || {
-            let mut text = style! {font_family: ICON_FAMILY, font_size: if WINDOWS {12} else {16}};
+            let mut text = style! {font_family: ICON_FAMILY, font_size: if WINDOWS {12} else {16}, inset_free_text: !WINDOWS};
             if WINDOWS {
                 text.foreground = Some(eidos::Color(primary(scheme.get()) | 184));
             }
@@ -130,9 +150,13 @@ pub fn button(
     });
     button.tooltip(move || name.into());
     button.style(move || {
-        style! {enabled:enabled.get(),button_variant:ButtonVariant::Plain,
+        let mut style = style! {enabled: enabled.get(), button_variant: ButtonVariant::Plain,
         width: 24, height: 24, min_width: 24, min_height: 24, shrink: 0, padding: 0,
-        align:Align::Center,justify:Justify::Center}
+        align: Align::Center, justify: Justify::Center};
+        if WINDOWS {
+            style.grid_column = GridPlacement::at(column, 1);
+        }
+        style
     });
     button
 }
@@ -297,6 +321,82 @@ mod tests {
                     .iter()
                     .any(|n| n.id == count && n.text == "1 of 3"));
             }
+            eidos_ui_destroy(root);
+        }
+    }
+
+    #[test]
+    fn compact_spacing_uses_the_outer_panel_when_supplied() {
+        let ui = Ui::new("Find", "space.aven.findprobe", 248., 46.);
+        let width = eidos::signal(None);
+        let compact = compact(&ui, width.clone());
+        assert!(compact());
+        width.set(Some(250.));
+        assert!(!compact());
+        width.set(Some(249.));
+        assert!(compact());
+        width.set(Some(360.));
+        assert!(!compact());
+        width.set(None);
+        assert!(compact());
+    }
+
+    #[test]
+    fn presented_editor_requests_content_bounds_only_on_mac() {
+        let root = aven_find_presented_create();
+        assert!(!root.is_null());
+        // EIDOS_PLAIN_INPUT carries the content-bounds flag in checked.
+        // Read the borrowed commands on the owning thread before teardown.
+        unsafe {
+            let mut batch = Commands::default();
+            assert_eq!(eidos_ui_updates(root, &mut batch), 1);
+            assert!(batch.len > 0);
+            let commands = std::slice::from_raw_parts(batch.data, batch.len);
+            let field = commands.iter().find(|c| c.op == 46).unwrap();
+            assert_eq!(field.checked, u8::from(!WINDOWS));
+            eidos_ui_destroy(root);
+        }
+    }
+
+    #[test]
+    fn invalid_panel_width_preserves_the_editor_and_generation() {
+        let root = aven_find_presented_create();
+        assert!(!root.is_null());
+        // Keep each payload alive through its call. Drain before the next
+        // snapshot so a rejected update cannot hide a partial UI change.
+        unsafe {
+            let apply = |data: &str, expected| {
+                let payload = Bytes {
+                    data: data.as_ptr(),
+                    len: data.len(),
+                };
+                assert_eq!(eidos_ui_snapshot(root, payload), expected);
+                let mut batch = Commands::default();
+                assert_eq!(eidos_ui_updates(root, &mut batch), 1);
+                if expected == 0 {
+                    assert_eq!(batch.len, 0);
+                }
+            };
+            apply(
+                r#"{"generation":1,"outer_width":250,"count":"1 of 2","previous":true,"next":true,"close":true,"replace_query":"first"}"#,
+                1,
+            );
+            for width in ["0", "-1", "1e100"] {
+                apply(
+                    &format!(
+                        r#"{{"generation":2,"outer_width":{width},"count":"","previous":false,"next":false,"close":false,"shown":false,"replace_query":"other"}}"#
+                    ),
+                    0,
+                );
+                assert!((*root)
+                    .inspect()
+                    .iter()
+                    .any(|n| n.label == "Find in page" && n.text == "first"));
+            }
+            apply(
+                r#"{"generation":1,"outer_width":249,"count":"2 of 2","previous":true,"next":true,"close":true}"#,
+                1,
+            );
             eidos_ui_destroy(root);
         }
     }
