@@ -113,6 +113,9 @@ class IntelChecks(unittest.TestCase):
             if file != "mac-integration.yml":
                 self.assertNotIn("secrets.", body)
                 self.assertNotIn("environment:", body)
+        suite = (workflows / "intel-mac.yml").read_text()
+        self.assertIn("python3 -u tools/ci_swift.py", suite)
+        self.assertIn("Test run with [1-9][0-9]* tests .*passed", suite)
         before, after = body.split("  notarize:\n")
         self.assertNotIn("TEST_P12", before)
         self.assertNotIn("MODULE_READ_TOKEN", after)

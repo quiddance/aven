@@ -30,10 +30,8 @@ jobs:
         run: |
           mkdir -p .local
           export AVEN_TEST_SCRATCH="$(mktemp -d "$(pwd -P)/.local/aven-import-tests.XXXXXX")"
-          swift test -c release --disable-swift-testing --enable-xctest 2>&1 | tee "$RUNNER_TEMP/xctest.log"
-          grep -E "Test Suite 'All tests' passed" "$RUNNER_TEMP/xctest.log"
-          swift test -c release --skip-build --disable-xctest --enable-swift-testing 2>&1 | tee "$RUNNER_TEMP/swift-testing.log"
-          grep -E 'Test run with [1-9][0-9]* tests .*passed' "$RUNNER_TEMP/swift-testing.log"
+          python3 -u tools/ci_swift.py 2>&1 | tee "$RUNNER_TEMP/swift-tests.log"
+          grep -E 'Test run with [1-9][0-9]* tests .*passed' "$RUNNER_TEMP/swift-tests.log"
         shell: bash
 
   modules:
