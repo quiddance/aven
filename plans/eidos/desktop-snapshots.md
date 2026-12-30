@@ -1,0 +1,131 @@
+# Desktop snapshot checks · QUI-548
+
+Run the [offline checker](../../tools/desktop_snapshots.py) separately for macOS
+and Windows with Python 3.10+. Require both results. Use isolated synthetic
+captures only. Keep raw frames and reports in private evidence storage outside
+the checkout. Never use the personal browser. Follow the [capture and trace
+rules](trace-comparison.md) for surface extent, rendering and independent
+interaction evidence. This tool neither launches an app nor changes E2E tests.
+
+## Prepare the inputs
+
+Define each platform's ordered `required.json` before capture. This one-state
+example illustrates the schema. Include every required state and intermediate
+frame, with a unique case-insensitive ID for each sample.
+
+```json
+{
+  "platform": "macos",
+  "frames": [
+    {
+      "id": "open", "journey": "find", "input": "cmd+f", "state": "empty",
+      "os": "26.1", "theme": "light", "contrast": "normal", "motion": "normal",
+      "scale_percent": 200, "locale": "en-US", "width": 720, "height": 96,
+      "format": "rgba", "renderer": "native", "capture_api": "bitmap",
+      "color_space": "srgb", "alpha": "premultiplied", "focus": "field",
+      "selection": "none", "clock": "0ms"
+    }
+  ]
+}
+```
+
+For each run supply a separate directory containing exactly `manifest.json`
+and one `<id>.raw` per frame. Use packed top-left 8-bit `rgba` or `bgra` in
+device pixels. The manifest records observed values for every field above,
+plus these fields.
+
+- At the top level add `run` (distinct capture ID), `build` (artifact ID) and
+  `revision` (40 lowercase Git hex digits). Same-build repeats test stability.
+- Add `sha256` to each frame with 64 lowercase hex digits over its raw bytes.
+- Use [trace identifiers](trace-comparison.md#format-and-boundaries) for text.
+  Record the controlled sample clock relative to the trigger. Record observed
+  absence as `none`. Never infer missing data. For triage only, `--diagnostic`
+  permits `unknown` in identifiers, motion and contrast on all matching inputs.
+
+## Compare and pin
+
+In each platform's evidence directory set `tool` to the absolute script path.
+Verify the initial reference build against fetched main and record the full
+revision and SHA-256 of the exact manifest bytes independently. Supply those
+reviewed values as `MAIN` and `PIN`. Never compute the expected pin from the
+current test input at comparison time.
+
+```sh
+python3 "$tool" compare required.json main candidate \
+  --main-revision "$MAIN" --baseline-sha256 "$PIN" > comparison.json
+```
+
+Comparison is read-only. Exit 0 requires byte equality. Exit 1 reports all
+changed IDs. Exit 2 blocks invalid evidence, including extra files, missing
+states, metadata drift, stale hashes, uniform or transparent frames. A valid
+diagnostic report exits 3 even on equality. Inspect the JSON for manifest
+digests, run identities, frame hashes, pixel counts, maximum channel deltas
+and bounding boxes with exclusive right and bottom edges.
+
+To initialize, first compare `main` with a fresh `main-repeat` from the same
+verified build. Require identical results and inspect the images. Use the
+repeat manifest digest from that report as `REPEAT_PIN`. Use a synthetic
+reviewer ID and record the human decision on the issue.
+
+```sh
+python3 "$tool" initialize required.json main main-repeat \
+  --main-revision "$MAIN" --baseline-sha256 "$PIN" \
+  --candidate-sha256 "$REPEAT_PIN" --reviewer "$REVIEWER" --issue QUI-548 \
+  --output stable-v1
+```
+
+Record the returned `proposed_sha256` as `STABLE_PIN` only after approval.
+For the first stable snapshot set `STABLE` to the verified main revision.
+
+```sh
+python3 "$tool" compare required.json stable-v1 candidate \
+  --stable-revision "$STABLE" --baseline-sha256 "$STABLE_PIN"
+```
+
+## Intentional UI changes only
+
+Review the differences and the reason for the design change first. Pin
+`CANDIDATE_PIN` to the reviewed candidate manifest digest. Capture the same
+build again under a fresh run ID. Supply one `--changed` per approved ID.
+The complete difference set must match exactly.
+
+```sh
+python3 "$tool" propose required.json stable-v1 candidate \
+  --stable-revision "$STABLE" --baseline-sha256 "$STABLE_PIN" \
+  --candidate-sha256 "$CANDIDATE_PIN" --repeat candidate-repeat \
+  --changed open --reviewer "$REVIEWER" --issue "$CHANGE_ISSUE" --output stable-v2
+```
+
+Both write commands require a new directory. The new manifest records review
+details, the predecessor digest and the source and repeat digests. No command
+advances the approved pin. The snapshot's `run` and review's `repeat_run`
+identify both contributors. Use fresh runs for every subsequent comparison
+and update. Run, build and reviewer IDs cannot be `unknown`. Review the proposal
+separately before adopting its revision and digest. Keep the previous approved baseline for rollback.
+Changes to required coverage or environment need a separately reviewed new
+reference. Never regenerate expectations from a failing candidate.
+
+## Verification and limits
+
+On 31 December 2026 the migration requirements and Aven `f0178fe5` supplied the
+basis for this workflow, including the [pixel](../../tools/compare_desktop_pixels.py)
+and [trace](../../tools/compare_desktop_traces.py) validators.
+Run `python3 -B -m unittest tools.tests.test_desktop_snapshots` from the root.
+The [tests](../../tools/tests/test_desktop_snapshots.py) use invented frames.
+The checker trusts the recorded identities and reviewer. Verify build origin,
+capture independence, visible content, full journey coverage and approval
+separately. Stable snapshots do not replace migration comparisons against
+current main or the unchanged E2E suites.
+
+The [tooling job](../../.github/workflows/ci.yml) discovers the checker
+tests. It does not launch capture hosts. A native job must produce the
+full metadata and frames and run the comparison on both clients before
+a visual pass can be claimed.
+
+On 31 December 2026 the first offline replay used the [Find captures](../../tools/eidos-find-probe/geometry/README.md)
+against main `a3cfd503` with Mac candidate `2ea3c8b0` and Windows
+candidate `684e288a`. The original captures lack some metadata, including
+motion and contrast. Strict comparison rejected both sets. Diagnostic
+comparison reproduced every earlier digest, bounding box and count. All
+20 Mac pairs differed at 10,678 total pixels. One Windows pair out of 12
+differed at one pixel. No stable snapshot was created from these runs.
