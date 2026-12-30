@@ -28,6 +28,14 @@ This policy governs research and implementation throughout this project. Require
 
 Aven implements its written browsing requirements independently. This policy does not itself establish clean-room provenance or legal clearance.
 
+## Temporary exception for the Eidos desktop migration
+
+Only for QUI-506 and its migration slices, read the [migration plan](plans/eidos-desktop.md) before branching or reviewing. The maintainer authorized this exception on 30 December 2026. It takes precedence over conflicting workflow steps below and in the platform guide.
+
+- Keep one draft root PR from `shared/QUI-506-eidos-desktop` to `main`. Start each slice in a fresh worktree from the updated root branch. Review and merge it **only into that branch**. Verify inclusion there before the next slice. Keep the root current with `origin/main`. No partial merge to main or auto-merge.
+- Track both clients on the same migration issue. Skip per-client parity and fix ticket fan-out for this refactor. Shared Eidos views belong in a reusable UI layer. Keep platform chrome and native adapters. Consult the Eidos chat before any local framework workaround and delegate reusable gaps to Eidos.
+- Require unchanged E2E coverage and per-platform evidence for every state, interaction and transition. Keep normal isolation, confirmation, checks, independent reviews and release rules. Remove this section and retire the temporary plan instructions at final review. All unrelated work follows the ordinary workflow.
+
 ## Task worktrees and pull requests
 
 Each root agent owns one task at a time. Before starting a new task, fetch `origin/main` and read its `AGENTS.md` and [platform workflow](docs/PLATFORM_DEVELOPMENT.md). An older checkout may have stale rules.
