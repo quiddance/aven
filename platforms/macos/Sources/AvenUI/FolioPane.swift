@@ -27,6 +27,28 @@ private struct NewFolioButton<Label: View>: View {
     }
 }
 
+struct FolioLibraryLabel: View {
+    let title: String
+    let approvalRequested: Bool
+    let unsaved: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(avenSymbol: "doc.text").accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).lineLimit(1).truncationMode(.tail).fontWeight(.medium)
+                if approvalRequested {
+                    Text("Approval requested").font(.caption.weight(.medium))
+                }
+                if unsaved {
+                    Text("Not saved").font(.caption).foregroundStyle(.red)
+                }
+            }
+            Spacer(minLength: 0)
+        }.padding(10).contentShape(Rectangle())
+    }
+}
+
 struct FolioList: View {
     @ObservedObject var store: AvenStore
     @ObservedObject var library: FolioLibrary
@@ -124,30 +146,7 @@ struct FolioList: View {
                                 store.selectedFolioID = entry.id
                                 problem = nil
                             } label: {
-                                HStack {
-                                    Image(avenSymbol: "doc.text").accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(entry.name).lineLimit(1).fontWeight(.medium)
-                                        #if AVEN_FOLIO_SHARING
-                                            if entry.objectIDs != nil && !store.isSpaceLocked(store.space.id)
-                                                && !store.isPrivate
-                                                && store.isProfileAccessible(store.selectedProfileID)
-                                            {
-                                                FolioApprovalHost(store: store, entry: entry) { approvals in
-                                                    VStack {
-                                                        if !approvals.requests.isEmpty {
-                                                            Text("Approval requested").font(.caption.weight(.medium))
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        #endif
-                                        if library.unsaved.contains(entry.id) {
-                                            Text("Not saved").font(.caption).foregroundStyle(.red)
-                                        }
-                                    }
-                                    Spacer()
-                                }.padding(10).contentShape(Rectangle())
+                                rowLabel(entry)
                             }.buttonStyle(AvenButtonStyle(layout: .row)).help(entry.name)
                                 .accessibilityAddTraits(selected ? .isSelected : [])
                                 .accessibilityAction(named: "Duplicate") { duplicate(entry.id) }
@@ -188,6 +187,25 @@ struct FolioList: View {
                         remove(request)
                     }, secondaryButton: .cancel())
             }
+    }
+
+    @ViewBuilder
+    private func rowLabel(_ entry: FolioLibrary.Entry) -> some View {
+        let unsaved = library.unsaved.contains(entry.id)
+        #if AVEN_FOLIO_SHARING
+            if entry.objectIDs != nil && !store.isSpaceLocked(store.space.id) && !store.isPrivate
+                && store.isProfileAccessible(store.selectedProfileID)
+            {
+                FolioApprovalHost(store: store, entry: entry) { approvals in
+                    FolioLibraryLabel(
+                        title: entry.name, approvalRequested: !approvals.requests.isEmpty, unsaved: unsaved)
+                }
+            } else {
+                FolioLibraryLabel(title: entry.name, approvalRequested: false, unsaved: unsaved)
+            }
+        #else
+            FolioLibraryLabel(title: entry.name, approvalRequested: false, unsaved: unsaved)
+        #endif
     }
 
     private func removalMessage(_ request: Removal) -> String {
