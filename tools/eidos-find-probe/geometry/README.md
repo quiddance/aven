@@ -304,15 +304,15 @@ composition, input, accessibility and intermediate animation frames open.
 
 ### Mac template comparison
 
-QUI-547 uses [Eidos #15](https://github.com/quiddance/eidos/pull/15)
+QUI-547 uses [Eidos #16](https://github.com/quiddance/eidos/pull/16)
 only for this opt-in comparison. Keep the default font-based checks on
 #13. Build in a separate slot. Compile the AppKit host as above from
-the same #15 checkout as Rust, with its matching C header and module
+the same #16 checkout as Rust, with its matching C header and module
 map, targeting macOS 14. From the Aven root run
 
 ```sh
 set -e
-test "$(git -C ../eidos rev-parse HEAD)" = d7e25c40435c7f83e7ccdde77371ecc61ebff36b
+test "$(git -C ../eidos rev-parse HEAD)" = 51130b8ad168589a6e1099be2fe72863c9c02ab7
 test -z "$(git -C ../eidos status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/.local/templates-target"
 probe=tools/eidos-find-probe/Cargo.toml
@@ -322,7 +322,7 @@ cargo build --manifest-path "$probe" --locked --offline --features apple-templat
 
 Use the reference script's `debug`, `maps`, `src` and `out` variables
 and replace its reference link step with the following. Use a dedicated
-`.local/templates-native` folder for the #15 AppKit build.
+`.local/templates-native` folder for the #16 AppKit build.
 
 ```python
 host = Path(".local/templates-native").resolve()
@@ -397,3 +397,26 @@ in the standalone geometry comparison. Its approximate magnifier ink
 measured 13 × 13 against 14 × 14 in the reference at both widths.
 Keep this separate from the mounted measurements. Screen reader
 navigation, full browser behavior and rendered parity remain open.
+
+#### Selected query text
+
+On 31 December 2026 the active AppKit field editor in #15 supplied an
+opaque selected foreground, black in light appearance and white in dark.
+The original SwiftUI field at main `a3cfd503` inherited the text foreground.
+Both hosts agreed on the selection background, typing attributes,
+editor colors, font descriptors, storage and attributed text runs.
+Collecting these properties after each selected 360-point capture left
+all 40 reference and candidate buffers unchanged.
+
+The #16 comparison opts in to `macos_inherit_selection_foreground`
+only on the Mac template query. The same field editor moved from Find
+to an ordinary field and back after capture in both appearances. The
+ordinary field recovered the selection foreground and Find inherited
+the text color again. The measured attributes now matched main. The
+standalone geometry and decorative accessibility checks also passed.
+
+All reference hashes stayed unchanged. Only the four selected-query
+candidate buffers changed from #15. Full-panel differences dropped
+from 12,176 to 10,678 pixels out of 254,400. The maximum absolute channel
+difference fell from 53 to 2. All 20 pairs still differ. Preserve these
+results without rounding, masking or accepting a threshold.
