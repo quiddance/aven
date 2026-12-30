@@ -3,10 +3,12 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 # Only runtime files from the verified Chromium 159 build. The Swift bridge
@@ -39,6 +41,35 @@ def checkout(name, revision):
     run("git", "checkout", "--detach", revision, cwd=name)
     if run("git", "rev-parse", "HEAD", cwd=name) != revision:
         raise ValueError("Unexpected checkout")
+
+
+@contextmanager
+def sandbox(executable):
+    # Ubuntu 24.04 requires an AppArmor attachment for Chromium's user namespace.
+    # Load it only in memory on this VM and bind it to the verified executable.
+    restriction = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+    if not restriction.exists() or restriction.read_text().strip() == "0":
+        yield
+        return
+    expected = Path(os.environ["RUNNER_TEMP"]) / "native-client/engine/chrome"
+    if (
+        os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+        or executable.resolve(strict=True) != expected
+        or not re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(expected))
+        or executable.is_symlink()
+    ):
+        raise ValueError("Require the isolated Chromium executable")
+    policy = f"""abi <abi/4.0>,
+profile aven-desktop-check {expected} flags=(unconfined) {{
+  userns,
+}}
+"""
+    parser = ["sudo", "-n", "apparmor_parser"]
+    subprocess.run([*parser, "--add"], input=policy, text=True, check=True)
+    try:
+        yield
+    finally:
+        subprocess.run([*parser, "--remove"], input=policy, text=True, check=True)
 
 
 def main():
@@ -91,7 +122,13 @@ def main():
             "workspace-test",
         )
         run("./workspace-test", tmp)
-    with tempfile.TemporaryDirectory() as profile:
+    with (root / "chrome").open("rb") as binary:
+        if (
+            hashlib.file_digest(binary, "sha256").hexdigest()
+            != "d1b2fb0ed52e850b2915a1572a2e2f42c4885056a2ff409d387925004fe90a14"
+        ):
+            raise ValueError("Engine changed during assembly")
+    with sandbox(root / "chrome"), tempfile.TemporaryDirectory() as profile:
         page = subprocess.check_output(
             [
                 root / "chrome",

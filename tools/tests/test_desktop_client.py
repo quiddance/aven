@@ -79,6 +79,29 @@ class DesktopClient(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     linux.verify(runtime)
 
+    def test_linux_namespace_policy_expires_on_failure(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, RUNNER_TEMP=str(Path(folder).resolve())),
+            patch.object(Path, "exists", return_value=True),
+            patch.object(Path, "read_text", return_value="1"),
+            patch.object(linux.subprocess, "run") as invoke,
+        ):
+            chrome = Path(folder).resolve() / "native-client/engine/chrome"
+            chrome.parent.mkdir(parents=True)
+            chrome.touch()
+            with self.assertRaises(ValueError), linux.sandbox(chrome.parent):
+                self.fail("Only the exact browser may get a profile")
+            invoke.assert_not_called()
+            with self.assertRaises(RuntimeError), linux.sandbox(chrome):
+                raise RuntimeError("simulated timeout")
+            add, remove = invoke.call_args_list
+            self.assertEqual(add.args[0][-1], "--add")
+            self.assertEqual(remove.args[0][-1], "--remove")
+            self.assertEqual(add.kwargs["input"], remove.kwargs["input"])
+            self.assertIn(f" {chrome} ", add.kwargs["input"])
+            self.assertNotIn("*", add.kwargs["input"])
+
     def test_workflows_are_disposable(self):
         base = Path(worker.__file__).resolve().parents[1] / ".github/workflows"
         for name in ("desktop-build", "desktop-client"):
