@@ -1,0 +1,34 @@
+name: Workflow policy
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Workflow security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install pinned workflow checkers
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum --check
+          tar -xzf actionlint.tar.gz actionlint
+          curl -fsSL --retry 3 -o zizmor.tar.gz https://github.com/zizmorcore/zizmor/releases/download/v1.34.0/zizmor-x86_64-unknown-linux-gnu.tar.gz
+          echo '00033f081cb32597a3b65c1eb127d463fa2ea3a568ff3f0c0a0b7eeb4c0fed50  zizmor.tar.gz' | sha256sum --check
+          tar -xzf zizmor.tar.gz zizmor
+      - name: Validate workflow syntax and expressions
+        run: '"$RUNNER_TEMP/actionlint" -shellcheck="" -pyflakes=""'
+      - name: Enforce workflow and action policy
+        if: success() || failure()
+        run: >-
+          "$RUNNER_TEMP/zizmor" --offline --no-config --no-ignores --strict-collection
+          --collect=all --min-severity=medium .

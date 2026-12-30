@@ -1,0 +1,6 @@
+# Keep the reviewer list, automation and local action definitions under owner review.
+/.github/ @nick-skriabin
+action.yml @nick-skriabin
+action.yaml @nick-skriabin
+# Worker entry points and the shared build, packaging and release modules they import.
+/tools/*.py @nick-skriabin
