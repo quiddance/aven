@@ -13,6 +13,7 @@ from zipfile import ZipFile
 HOSTS = {
     "macos-intel": ("Darwin", "x86_64", "X64"),
     "macos-arm64": ("Darwin", "arm64", "ARM64"),
+    "linux-arm64": ("Linux", "aarch64", "ARM64"),
     "windows-x64": ("Windows", "amd64", "X64"),
 }
 WORKFLOW = "quiddance/aven/.github/workflows/desktop-build.yml@refs/heads/main"
@@ -87,8 +88,9 @@ def build(path, target, digest):
     env.update(AVEN_DISABLE_DIAGNOSTICS="1", MODE="main-check")
     if target.startswith("macos-"):
         env.update(MACOSX_DEPLOYMENT_TARGET="14.0", RUSTUP_TOOLCHAIN="1.96.0")
+    script = Path(__file__).with_name("linux_engine_client.py") if target == "linux-arm64" else "client_check.py"
     result = subprocess.run(
-        [sys.executable, "client_check.py"],
+        [sys.executable, "-E", "-s", script],
         cwd=root,
         env=env,
         check=False,

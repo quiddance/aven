@@ -10,6 +10,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import desktop_client as worker
+import linux_engine_client as linux
 
 HOST = {
     "GITHUB_REPOSITORY": "quiddance/aven",
@@ -60,6 +61,23 @@ class DesktopClient(unittest.TestCase):
             run.assert_called_once()
             self.assertTrue(private.isdisjoint(run.call_args.kwargs["env"]))
             self.assertFalse(path.exists())
+
+    def test_linux_runtime_rejects_changed_or_extra_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = Path(folder)
+            chrome = runtime / "chrome"
+            chrome.write_bytes(b"fixture")
+            entries = {"chrome": hashlib.sha256(chrome.read_bytes()).hexdigest()}
+            approved = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+            with patch.object(linux, "RUNTIME", approved):
+                linux.verify(runtime)
+                chrome.write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    linux.verify(runtime)
+                chrome.write_bytes(b"fixture")
+                (runtime / "profile").write_bytes(b"extra")
+                with self.assertRaises(ValueError):
+                    linux.verify(runtime)
 
     def test_workflows_are_disposable(self):
         base = Path(worker.__file__).resolve().parents[1] / ".github/workflows"

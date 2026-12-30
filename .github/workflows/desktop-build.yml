@@ -5,7 +5,7 @@ on:
       target:
         description: Native client or standalone Linux components
         type: choice
-        options: [macos-intel, macos-arm64, windows-x64, linux-components]
+        options: [macos-intel, macos-arm64, windows-x64, linux-arm64, linux-components]
         required: true
       digest:
         description: Approved SHA-256 of the staged engine package (leave empty for Linux components)
