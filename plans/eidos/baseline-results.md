@@ -19,9 +19,17 @@ Each passing invocation reported the expected Chromium version, `passed=true`, t
 | `--module-settings-only` | Blocked before app launch. Requires the [example module build](../../modules/README.md#try-the-example). | 0 | 0.06 |
 | `--pdf-only` | Passed | 7 | 8.66 |
 
-The default suite ran through the hidden Tart guest on macOS 26.6.2 in an Aqua session with virtual media. Guest policy rejected the development provisioning profile at launch. The app exited with signal 9 before reporting any checks. Keep all 111 default checks and other guest routes pending. Use a guest-compatible signed build with the required capabilities. Preserve both the original failure and the new result.
+The default suite ran in a hidden Tart guest on macOS 26.6.2 in an Aqua session with virtual media. Guest policy rejected the first development provisioning profile at launch. The app exited with signal 9 before reporting any checks.
 
-Both owned copies were retired under the lock after process and path checks. Host free space was 156.07 → 156.03 GiB for local runs and 157.52 → 156.58 GiB for the guest run. The guest reported 14 GiB before and after. The test share was empty apart from its lock and the guest returned to its stopped state. Free space readings include unrelated activity.
+A second isolated copy used a development profile covering the guest. Verified the same UI digest and signed entitlements, then checked the signature. The default suite remains **failed**. It completed 77 of 111 checks through `tab-media-lifecycle` and stopped when the picture-in-picture fixture did not start video. Its title stayed at `pip-ready`. The two targeted runs used separate disposable data. Both passed, so the failure in the full sequence remains unexplained. Keep the remaining guest routes open.
+
+| Guest run with updated profile | Result | Checks completed | Seconds |
+| --- | --- | ---: | ---: |
+| Default | Failed at video startup | 77 | 117.18 |
+| `--pip-only` | Passed | 19 | 64.39 |
+| `--meeting-pip-only` | Passed | 10 | 79.65 |
+
+Retired all three owned copies under the lock after process and path checks. Host free space was 156.07 → 156.03 GiB for local runs, 157.52 → 156.58 GiB for the first guest run and 157.32 → 152.97 GiB across the subsequent guest runs. The guest reported 14 GiB free initially and 13 GiB after the focused checks. Confirmed guest cleanup and returned it to its stopped state. Free space readings include unrelated activity.
 
 ## Windows
 
