@@ -292,21 +292,30 @@ int main(){
     def test_winui_reload_capability_rejects_other_window_or_generation(self):
         root = Path(__file__).resolve().parents[1] / "WinUI"
         primary = (root / "AvenView.h").read_text()
+        release = (root / "AppRelease.h").read_text()
         private = (root / "PrivateWindow.h").read_text()
         ui = (root / "window.cpp").read_text()
         fixture = r"""
 #include <cassert>
 #include <cstdint>
+#include <string>
+using hstring=std::wstring;
 using HWND=int;
 namespace winrt {struct hresult_error{};}
 namespace aven {
 struct Button {bool enabled=false;void IsEnabled(bool value){enabled=value;}};
 struct Context {void* context;};
 struct View {
-  Button reload_;
-  bool reload_eligible_=true;
+  Button back_,forward_,reload_;
+  struct {void Update(const hstring&,bool){}} address_;
+  struct {bool selected_=false; RELEASE_SELECTED} release_;
+  hstring page_address_;
+  bool page_insecure_=false,page_back_=false,page_forward_=false;
+  bool has_page_=false,reload_eligible_=true;
   VIEW_SET
-  void Update(bool has_page){ VIEW_UPDATE }
+  VIEW_NAVIGATION
+  void Update(bool has_page){has_page_=has_page;UpdateReleaseNavigation();}
+  void SelectRelease(bool selected){release_.selected_=selected;UpdateReleaseNavigation();}
 };
 int regular_token=1,private_token=2;
 struct Owner {
@@ -333,10 +342,17 @@ int main(){
   auto& view=owner.view;
   view.Update(true);child.Update(true,true);
   assert(view.reload_.enabled&&child.reload_.enabled); // earlier caller without export
+  view.SelectRelease(true);
+  assert(!view.reload_.enabled&&child.reload_.enabled);
+  view.SelectRelease(false);
+  assert(view.reload_.enabled&&child.reload_.enabled);
   assert(!set(2,&regular_token,0,false)&&!set(1,&private_token,0,false));
   assert(!set(2,&regular_token,7,false)&&!set(2,&private_token,8,false));
   assert(set(1,&regular_token,0,false));
   view.Update(true);child.Update(true,true);
+  assert(!view.reload_.enabled&&child.reload_.enabled);
+  view.SelectRelease(true);
+  view.SelectRelease(false);
   assert(!view.reload_.enabled&&child.reload_.enabled);
   assert(set(2,&private_token,7,false));
   child.Update(true,true);assert(!child.reload_.enabled);
@@ -351,14 +367,16 @@ int main(){
 }
 """
         for token, source, signature in (
+            ("RELEASE_SELECTED", release, "bool selected() const"),
+            ("VIEW_NAVIGATION", primary, "void UpdateReleaseNavigation("),
             ("VIEW_SET", primary, "void SetReloadEligibility("),
             ("OWNER_SET", ui, "bool SetReloadEligibility("),
             ("CHILD_SET", private, "bool SetReloadEligibility("),
             ("EXPORT", ui, "bool AvenSetPageReloadEligibility1("),
         ):
             fixture = fixture.replace(token, PEERS.method(source, signature))
-        for token, source in (("VIEW_UPDATE", primary), ("CHILD_UPDATE", private)):
-            fixture = fixture.replace(token, next(line for line in source.splitlines() if "reload_.IsEnabled(" in line))
+        child_update = next(line for line in private.splitlines() if "reload_.IsEnabled(" in line)
+        fixture = fixture.replace("CHILD_UPDATE", child_update)
         PEERS.BASE.LinksSettingsTests.compile_run(self, fixture)
 
     def test_glance_and_its_quick_view_install_progress_before_attaching(self):

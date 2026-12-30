@@ -45,12 +45,28 @@ class DebuggingSessionTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "Foundation required")
     def test_macos_sheet(self):
         engine = (WINDOWS.parent / "macos/chromium/embedder/aven_engine.mm").read_text()
-        state = engine[
-            engine.index("- (BOOL)remoteDebuggingAllowed {") : engine.index("- (void)setContentBlockingAds:")
-        ]
-        approval = engine[
+
+        # Only top-level methods close at column zero. Select each consent method
+        # independently so unrelated engine methods can move between them.
+        def definition(signature):
+            start = engine.index("\n" + signature + "\n") + 1
+            end = engine.index("\n}\n", start) + 3
+            return engine[start:end]
+
+        state = "".join(
+            definition(signature)
+            for signature in (
+                "- (BOOL)remoteDebuggingAllowed {",
+                "- (BOOL)debuggingListenerEnabled {",
+                "- (BOOL)remoteDebuggingEnabled {",
+                "- (void)setRemoteDebuggingEnabled:(BOOL)enabled {",
+                "- (NSString*)remoteDebuggingAddress {",
+                "- (void)reportDebuggingState {",
+            )
+        )
+        constructors = engine[
             engine.index("aven::DebuggingConsent::DebuggingConsent()") : engine.index(
-                "NSWindow* EligibleWebAuthnWindow("
+                "bool AvenRequestDebuggingConnection("
             )
         ]
         source = (
@@ -61,7 +77,8 @@ class DebuggingSessionTests(unittest.TestCase):
             + MAC_PEERS
             + state
             + "@end\n"
-            + approval.rsplit("namespace {", 1)[0]
+            + constructors
+            + definition("bool AvenRequestDebuggingConnection(")
             + MAC_CASES
         )
         self.run_fixture(source, "objective-c++", "-fobjc-arc", "-framework", "Foundation")
