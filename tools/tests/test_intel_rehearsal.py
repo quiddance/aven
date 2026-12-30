@@ -1,5 +1,6 @@
 import hashlib
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -87,7 +88,7 @@ class Rehearsal(unittest.TestCase):
                 worker.execute(Path(tmp), "verify", "work")
         with tempfile.TemporaryFile() as stream:
             stream.write(b"private data\n" * 10000)
-            self.assertEqual(worker.desktop_phase(stream), "headed")
+            self.assertEqual(worker.desktop_phase(stream, Path(tmp)), "headed")
 
     def test_signer_requires_exact_approval(self):
         with (
@@ -131,6 +132,46 @@ class Rehearsal(unittest.TestCase):
                     )
                     self.assertEqual(env["MODE"], "rehearse")
 
+    def test_interrupted_read_restarts_once_and_checks_digest(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker, "transfer") as transfer:
+            root = Path(tmp) / "worker"
+            path = root.parent / "unsigned.zip"
+            failure = subprocess.CalledProcessError(1, "aws")
+
+            def read(operation, kind, dest):
+                self.assertEqual((operation, kind, dest), ("get-object", "unsigned", path))
+                self.assertFalse(path.exists())
+                if transfer.call_count == 1:
+                    dest.write_bytes(b"partial")
+                    raise failure
+                dest.write_bytes(b"complete")
+
+            transfer.side_effect = read
+            with patch.dict(os.environ, UNSIGNED_DIGEST=hashlib.sha256(b"complete").hexdigest()):
+                worker.fetch(root, "notarize")
+            self.assertEqual(transfer.call_count, 2)
+            path.unlink()
+            transfer.reset_mock()
+            transfer.side_effect = failure
+            with self.assertRaises(subprocess.CalledProcessError):
+                worker.fetch(root, "notarize")
+            self.assertEqual(transfer.call_count, 2)
+
+    def test_assertion_line_uses_pinned_source_only(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as stream:
+            root = Path(tmp)
+            source = root / "aven/platforms/macos/Sources/AvenUI/EngineSmoke.swift"
+            source.parent.mkdir(parents=True)
+            source.write_text('func test() {\n    return fail("Quick View layout: \\(detail)")\n}\n')
+            stream.write(
+                b"RuntimeError: Incomplete or failed browser smoke test: {'error': 'Quick View layout: PRIVATE'}"
+            )
+            self.assertEqual(worker.desktop_phase(stream, root), "quick-view")
+            with patch.object(worker, "SMOKE_SOURCE", worker.digest(source).hex()):
+                self.assertEqual(worker.desktop_phase(stream, root), "quick-view (EngineSmoke.swift line 2)")
+                source.write_text("changed")
+                self.assertEqual(worker.desktop_phase(stream, root), "quick-view")
+
     def test_wrong_package_never_runs(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(worker, "transfer") as transfer:
             root = Path(tmp) / "worker"
@@ -138,6 +179,7 @@ class Rehearsal(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worker.fetch(root, "notarize")
             self.assertFalse(root.exists())
+            self.assertEqual(transfer.call_count, 1)
             self.assertEqual(transfer.call_args.args[1], "unsigned")
 
     def test_single_write_and_verified_sha(self):
