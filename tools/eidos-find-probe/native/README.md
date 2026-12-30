@@ -15,7 +15,7 @@ VoiceOver, Narrator, motion and Chromium layers open.
 ## Build on a Mac
 
 Start at the Aven worktree root with the verified sibling checkout of Eidos
-at `c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4`. Use the two target archives
+at `c755ce75e28a1c5637bfeda9e3bb2d0126e70968`. Use the two target archives
 built with the same inputs. Both examples use the target directory from
 the [probe instructions](../README.md).
 
@@ -55,7 +55,7 @@ a root discards a pending intent before the next run-loop turn.
 Use the host LLVM bin directory, extracted MSVC SDK root and pinned WinUI
 providers in `EIDOS_LLVM_BIN`, `EIDOS_MSVC_ROOT` and
 `EIDOS_WINUI_PROVIDERS`. Use the same ARM64 toolchain as the
-[Eidos cross-builder](https://github.com/quiddance/eidos/blob/c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4/scripts/winui.py).
+[Eidos cross-builder](https://github.com/quiddance/eidos/blob/c755ce75e28a1c5637bfeda9e3bb2d0126e70968/scripts/winui.py).
 Run this from a clean shell without global compiler, linker or SDK flags.
 
 ```sh
@@ -98,14 +98,14 @@ dispatch. A diagnostic build reported `0x80040111`. With all 53 runtime files
 the checks reached their success line, but forced process exit failed with
 `0xC0000409`. The final consumer closes its window, requests explicit WinUI
 shutdown and verifies completion after the dispatcher returns. That build
-passed and exited 0. Those initial runs used Eidos draft #4 at `aa890416`. The commands above now target draft #5. Neither
+passed and exited 0. Those initial runs used Eidos draft #4 at `aa890416`. The commands above now target draft #8. Neither
 consumer exercises Chromium or proves the application's shutdown behavior.
 
 ## Sources
 
 Based on Aven's Find probe at `a9c93b4b` and Eidos's
-[AppKit example](https://github.com/quiddance/eidos/blob/c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4/scripts/EmbeddedCheck.swift)
-and [WinUI example](https://github.com/quiddance/eidos/blob/c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4/scripts/check-windows-embedded.cpp),
+[AppKit example](https://github.com/quiddance/eidos/blob/c755ce75e28a1c5637bfeda9e3bb2d0126e70968/scripts/EmbeddedCheck.swift)
+and [WinUI example](https://github.com/quiddance/eidos/blob/c755ce75e28a1c5637bfeda9e3bb2d0126e70968/scripts/check-windows-embedded.cpp),
 reviewed on 30 December 2026. The checks use synthetic controls in Aven's
 [AppKit](FindHost.swift) and [WinUI](find_host.cpp) consumers.
 
@@ -114,3 +114,24 @@ ARM64 against draft #5. The Mac host built both targets. A guest transport
 error occurred before one Windows launch. Confirmed the test process and
 staging directory were absent before dispatching it. This check still leaves
 live WinUI selection, IME handling and accessibility traversal open.
+
+## Queued actions across documents
+
+Build the [windowless AppKit check](FindIntent.swift) with the same AppKit
+command above, replacing `FindHost.swift` with `FindIntent.swift` and the
+output filename with `FindIntent`. Keep the EidosHost module and both
+libraries unchanged. Use the isolated guest and run
+`./FindIntent --guest-intent`. Require exit 0 and the success line.
+
+On 31 December 2026, with Aven base `07cbaa63` and Eidos `524012f7`, the
+AppKit guest queued Next on generation 1, changed the document and field
+before draining the queue, rejected the delayed action, then accepted Next
+from generation 2. Both clicks used the same native button.
+
+A temporary hidden WinUI consumer at the same revisions invoked Next via
+the button automation peer, confirmed the native click, switched to generation
+2 on the same editor and rejected the delivered generation 1 payload.
+Close carried generation 2. Disposing the root after one more Next click
+suppressed that delivery through a sibling callback and a low-priority
+dispatcher turn. Filtering stale generations is the receiving host's job.
+Neither check used physical input or a real page.

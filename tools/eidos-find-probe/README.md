@@ -8,19 +8,22 @@ Each host owns and destroys its root on its UI thread.
 
 ## Reproduce offline
 
-Place a clean checkout of [Eidos draft #5](https://github.com/quiddance/eidos/pull/5)
+Place a clean checkout of [Eidos draft #8](https://github.com/quiddance/eidos/pull/8)
 beside the Aven worktree as `eidos`. The lockfile covers registry dependencies.
 Check the path dependency separately. From this directory with dependencies cached, run
 
 ```sh
 set -e
-test "$(git -C ../../../eidos rev-parse HEAD)" = c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4
+test "$(git -C ../../../eidos rev-parse HEAD)" = c755ce75e28a1c5637bfeda9e3bb2d0126e70968
 test -z "$(git -C ../../../eidos status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/../../.local/find-target"
 cargo fmt --check
 cargo test --offline --locked
 cargo clippy --offline --locked --all-targets -- -D warnings
 ```
+
+The [presentation experiment](presentation/README.md) adds an independent
+factory for native controls. The default factory still builds the original row.
 
 ## Synthetic protocol
 
@@ -53,6 +56,40 @@ escaping. The probe attempts `{"error":"edit-undelivered"}` on rejection.
 Delivery during shutdown is not guaranteed. Recovery and preventing subsequent
 commands against stale data require host qualification.
 
+## Delayed host actions · QUI-511
+
+Use a separate root per window. Give every binding of the root to a document
+and open Find session a new, strictly increasing positive 64-bit integer
+`generation`. Use an integer codec that preserves all 64 bits. Start scoped
+hosts with a complete snapshot, for example
+
+```json
+{"generation":1,"replace_query":"","count":"","previous":false,"next":false,"close":true}
+```
+
+Keep the generation on every refresh. When changing it, supply the new
+document's query explicitly, even if empty. First binding also requires the
+query. A malformed, missing or older generation after binding rejects the
+entire snapshot before the editor changes. Never wrap or reuse a generation.
+The original unscoped fixture remains available for hosts that never bind.
+
+The Rust view copies the generation into the top level of edits, submits,
+button actions and delivery errors **when emitting them**. For instance,
+`{"action":"find.next","generation":1}` may be delivered after switching
+to generation 2. The receiving host must match both the originating root and
+its current active generation before dispatch. Retire the binding immediately
+on dismissal, navigation, tab change or shutdown, including a hidden retained
+row. Reject unscoped deliveries in a scoped host. If binding fails, keep the
+destination inactive until a complete snapshot succeeds. Do not route by the
+window or tab focused at delivery time.
+
+[ABI tests](src/generation_tests.rs) cover independent roots, delayed batches,
+hidden edits, teardown, oversize edits and invalid transitions. The
+[native checks](native/README.md#queued-actions-across-documents) exercise
+actual deferred host callbacks. This contract starts when Rust receives an
+event. Native input still in flight before that point, IME composition during
+rebinding and Chromium completion callbacks need separate browser checks.
+
 ## Limits
 
 [Headless tests](tests/surface.rs) use the public Eidos ABI and inspect real Rust
@@ -67,7 +104,7 @@ accessibility peers and the browser journey remain unverified.
 
 The 30 December 2026 experiment uses the Aven sources linked above at `3ddb50ab`,
 the [Find behavior](../../docs/UI_BEHAVIOR.md#L1517) and the
-[upstream host contract](https://github.com/quiddance/eidos/blob/c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4/include/eidos_ui.h).
+[upstream host contract](https://github.com/quiddance/eidos/blob/c755ce75e28a1c5637bfeda9e3bb2d0126e70968/include/eidos_ui.h).
 It isolates the shared editor transaction before either browser hosts it.
 Keep the two process models on the same Rust surface. Build on the Mac host with
 Rust 1.96.0, using the checked inputs and target directory above.
