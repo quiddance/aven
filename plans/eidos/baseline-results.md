@@ -4,7 +4,7 @@
 
 ## macOS
 
-On the 27 smoke routes, **24 passed, two failed and one needs manual authentication**. The default sequence and Developer Mode failed. Count each route once using the matching build and profile. The VPN matrix is separate.
+**26 of 27 smoke routes now have a passing run.** Two of those, the default sequence and Developer Mode, failed in the first batch and passed in the [repeat checks](#mac-smoke-repeat-checks--31-december-2026). Keep both failures open as intermittent. Interactive Private Space still needs manual authentication, lock and sleep in the isolated guest. The VPN matrix is separate.
 
 Apple silicon host, macOS 26.5, Python 3.14, Chromium 159.0.8154.113. The signed build receipt's source tree was `4085fead613676c6e8fba5bc8eee4940997a7a1f`. Compared the Mac application, engine inputs, shared core, modules, assets, network, package manifest, smoke source and fixtures against the reference. No differences in those inputs. Used the standard isolated staging slot under the engine operation lock with independent copies, checked relocated artifact digests and signature before launch. Each run used disposable data. No user profile or installed executable was used for E2E.
 
@@ -24,7 +24,7 @@ Each passing invocation reported the expected Chromium version, `passed=true`, t
 
 The default suite ran in a hidden Tart guest on macOS 26.6.2 in an Aqua session with virtual media. Guest policy rejected the first development provisioning profile at launch. The app exited with signal 9 before reporting any checks.
 
-A second isolated copy used a development profile covering the guest. Verified the same UI digest and signed entitlements, then checked the signature. The default suite remains **failed**. It completed 77 of 111 checks through `tab-media-lifecycle` and stopped when the picture-in-picture fixture did not start video. Its title stayed at `pip-ready`. The two targeted runs used separate disposable data. Both passed, so the failure in the full sequence remains unexplained.
+A second isolated copy used a development profile covering the guest. Verified the same UI digest and signed entitlements, then checked the signature. The initial default suite **failed**. It completed 77 of 111 checks through `tab-media-lifecycle` and stopped when the picture-in-picture fixture did not start video. Its title stayed at `pip-ready`. The two targeted runs used separate disposable data. Both passed, so the failure in the full sequence remains unexplained.
 
 | Guest run with updated profile | Result | Checks completed | Seconds |
 | --- | --- | ---: | ---: |
@@ -52,7 +52,7 @@ The default run used `AVEN_SMOKE_VM_MEDIA=1` and the guest’s virtual media fla
 
 The 14 guest selectors from tab media through extension actions used a single copy of the same signed runtime and fixtures in the hidden guest. Verified the guest signature, UI digest and runner digest before execution. Each ran serially in its own process with fresh data via `env -u AVEN_SMOKE_VM python3 smoke.py Aven.app 159.0.8154.113 SELECTOR --headed` on the guest only. Times for these rows exclude shared provisioning and teardown. Checked each passing report against the complete assertion set. No runner, fixture or timeout was changed.
 
-Developer Mode passed toolbar, screenshot, region interaction and developer tools after the bridge check. With the sidebar on the right and hidden, the permissions fixture loaded and the click helper returned success. The expected location request and denial button did not appear. The page title stayed at `permissions-ready`. No root cause is established. Keep the subsequent developer split coverage open.
+Developer Mode passed toolbar, screenshot, region interaction and developer tools after the bridge check. With the sidebar on the right and hidden, the permissions fixture loaded and the click helper returned success. The expected location request and denial button did not appear. The page title stayed at `permissions-ready`. No root cause is established. The initial run did not reach the subsequent developer split checks.
 
 The [PiP fixture](../../tools/fixtures/pip.html#L54) records generated media and starts playback before changing the title. The failed step precedes the PiP command. The [click helper](../../platforms/macos/Sources/AvenUI/EngineSmoke.swift#L3084) does not confirm delivery to the DOM. Neither title distinguishes missed input from an unfinished callback.
 
@@ -243,3 +243,40 @@ distinct guest passes do not overlap. Only installed browser favicon
 caches and the installed Dia preview remain skipped. Both require
 explicit inputs outside the synthetic profile scope. The guest copies
 and scratch folders were retired and the VM stopped.
+
+## Mac smoke repeat checks · 31 December 2026
+
+Verified the Mac client, shared core, assets, modules, smoke runner and fixtures
+against main `a3cfd503`. At root `212064e7` those inputs still matched.
+The three changed Windows component test files remain separate. No existing
+E2E file or helper pin changed. These are **reference** runs. They do not
+establish that a browser with migrated controls passes.
+
+A diagnostic invocation of the unchanged Developer Mode selector completed
+all eight checks in the hidden guest. The observer did not attach. No event
+timeline or cause of the earlier location failure was established. Then a
+fresh isolated copy ran both affected routes once through the standard
+[smoke launcher](../../tools/smoke.py). Verified the same signed UI,
+guest-compatible provisioning profile and unchanged entitlements. Used
+Chromium 159.0.8154.113 and a new disposable workspace per process.
+Clipboard sharing was off. Verified staging retirement and guest shutdown.
+
+```sh
+export AVEN_SMOKE_VM=aven-test AVEN_SMOKE_VM_MEDIA=1
+python3 tools/smoke.py "$APP" 159.0.8154.113 --developer-mode-only
+python3 tools/smoke.py "$APP" 159.0.8154.113
+```
+
+Only the default route uses virtual media with this configuration.
+Checked each result against the [inventory](baseline-smoke.md) by exact
+name set and count. Each reported the expected version and successful exit.
+
+| Route | Passed | Seconds | SHA-256 of the standard runner output |
+| --- | ---: | ---: | --- |
+| `--developer-mode-only` | 8 / 8 | 52.31 | `58eee5da4b2fb90d2235aebd99b3593962a8819efefa6bceeaf6d793d1876f0c` |
+| `default` | 111 / 111 | 168.24 | `ebbbd4594a16dd2b3897bc1ca36f8cdddd926d1f5f3fb5bddbfadcc71241cf0f` |
+
+The permission bubble, developer pane checks and full PiP sequence all
+completed. Retain the original 5/8 and 77/111 failures and the earlier
+36/111 nonvirtual media diagnostic. The passing repeats do not identify
+a fix or establish consistent behavior.
