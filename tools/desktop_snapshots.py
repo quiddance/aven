@@ -154,6 +154,41 @@ def propose(args, required, baseline, candidate, report):
     report["proposed_sha256"] = hashlib.sha256(raw).hexdigest()
 
 
+def differences(left_dir, left, right_dir, right):
+    frames = {}
+    changed = []
+    for ref, new in zip(left["frames"], right["frames"], strict=True):
+        result = pixels.compare(read(left_dir, ref), read(right_dir, new), ref["width"], ref["height"], ref["format"])
+        frames[ref["id"]] = result
+        if result["changed_pixels"]:
+            changed.append(ref["id"])
+    return {"frames": frames, "changed": changed}
+
+
+def paired(args, required, baseline, candidate, report):
+    if candidate["revision"] != args.candidate_revision:
+        raise Invalid("candidate revision mismatch")
+    runs = {baseline["run"], candidate["run"]}
+
+    def repeat(role, directory, original_dir, original):
+        data, sha = load(directory / "manifest.json", role, required)
+        if data["run"] in runs:
+            raise Invalid("reused repeat run")
+        runs.add(data["run"])
+        if data["build"] != original["build"] or data["revision"] != original["revision"]:
+            raise Invalid(f"{role} build or revision mismatch")
+        report[role] = {
+            "sha256": sha,
+            **{key: data[key] for key in SOURCE},
+            **differences(original_dir, original, directory, data),
+        }
+        return data
+
+    main_repeat = repeat("main_repeat", args.main_repeat, args.baseline, baseline)
+    candidate_repeat = repeat("candidate_repeat", args.candidate_repeat, args.candidate, candidate)
+    report["repeat_cross"] = differences(args.main_repeat, main_repeat, args.candidate_repeat, candidate_repeat)
+
+
 def run(args):
     required, required_hash = load(args.required, "required")
     baseline, before = load(args.baseline / "manifest.json", "baseline", required)
@@ -180,33 +215,41 @@ def run(args):
         "candidate_sha256": after,
         "baseline": {key: baseline[key] for key in SOURCE},
         "candidate": {key: candidate[key] for key in SOURCE},
-        "frames": {},
-        "changed": [],
     }
-    for ref, new in zip(baseline["frames"], candidate["frames"], strict=True):
-        result = pixels.compare(
-            read(args.baseline, ref), read(args.candidate, new), ref["width"], ref["height"], ref["format"]
-        )
-        report["frames"][ref["id"]] = result
-        if result["changed_pixels"]:
-            report["changed"].append(ref["id"])
-    if args.command != "compare":
+    report.update(differences(args.baseline, baseline, args.candidate, candidate))
+    if args.command == "paired":
+        paired(args, required, baseline, candidate, report)
+    elif args.command != "compare":
         propose(args, required, baseline, candidate, report)
     print(json.dumps(report, indent=2))
     if diagnostic:
         return 3
+    if args.command == "paired":
+        return int(
+            any(
+                item["changed"]
+                for item in (report, report["main_repeat"], report["candidate_repeat"], report["repeat_cross"])
+            )
+        )
     return int(args.command == "compare" and bool(report["changed"]))
 
 
 def main(argv):
     parser = pixels.Parser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("compare", "initialize", "propose"):
+    for command in ("compare", "paired", "initialize", "propose"):
         sub = commands.add_parser(command, allow_abbrev=False)
         sub.add_argument("required", type=Path)
         sub.add_argument("baseline", type=Path)
         sub.add_argument("candidate", type=Path)
         sub.add_argument("--baseline-sha256", required=True)
+        if command == "paired":
+            sub.set_defaults(stable_revision=None)
+            sub.add_argument("--main-revision", required=True)
+            sub.add_argument("--candidate-revision", required=True)
+            sub.add_argument("--main-repeat", type=Path, required=True)
+            sub.add_argument("--candidate-repeat", type=Path, required=True)
+            continue
         revision = sub.add_mutually_exclusive_group(required=True)
         revision.add_argument("--main-revision", help="verified main SHA of initial capture")
         revision.add_argument("--stable-revision", help="approved successor SHA")

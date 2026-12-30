@@ -62,6 +62,33 @@ diagnostic report exits 3 even on equality. Inspect the JSON for manifest
 digests, run identities, frame hashes, pixel counts, maximum channel deltas
 and bounding boxes with exclusive right and bottom edges.
 
+## Compare two runs per implementation
+
+For a strict read-only comparison, independently verify the candidate
+revision as `CANDIDATE` and use four distinct run IDs. The two runs of
+each implementation must match in build and revision. A shared test
+executable may exercise separate factories. Verify which factory ran
+outside the tool. Matching labels alone cannot establish provenance.
+
+```sh
+python3 "$tool" paired required.json main candidate \
+  --main-repeat main-repeat --candidate-repeat candidate-repeat \
+  --main-revision "$MAIN" --candidate-revision "$CANDIDATE" --baseline-sha256 "$PIN"
+```
+
+Top-level `frames` and `changed` compare main with candidate.
+`repeat_cross` compares their repeats. `main_repeat` and `candidate_repeat`
+each compare the first run with its own repeat and include the repeat
+manifest digest and identity. Inspect these two sections for instability
+before attributing any cross-implementation difference. A frame can appear
+in all four comparisons. Each comparison uses exact bytes and the same
+ordered requirements. Exit 0 requires all four comparisons to match.
+Exit 1 reports every difference, including repeat-only changes. Exit 2
+rejects invalid evidence, stable baselines, diagnostic mode and output
+options. The command writes only to standard output and standard error.
+
+## Initialize the baseline
+
 To initialize, first compare `main` with a fresh `main-repeat` from the same
 verified build. Require identical results and inspect the images. Use the
 repeat manifest digest from that report as `REPEAT_PIN`. Use a synthetic
@@ -129,3 +156,21 @@ motion and contrast. Strict comparison rejected both sets. Diagnostic
 comparison reproduced every earlier digest, bounding box and count. All
 20 Mac pairs differed at 10,678 total pixels. One Windows pair out of 12
 differed at one pixel. No stable snapshot was created from these runs.
+
+## First strict repeat comparison
+
+On 31 December 2026 the paired command checked synthetic Find panels
+from main `a3cfd503` and candidate `022034f4` with Eidos #16. Each pair
+below gives changed frames and changed pixels, with no exclusions.
+
+| Setup | Main vs candidate | Repeat vs repeat | Main stability | Candidate stability |
+| --- | --- | --- | --- | --- |
+| [Mac mounted](../../tools/eidos-find-probe/visual/macos/README.md), 20 panels | 20 / 10,678 | 20 / 10,678 | 0 / 0 | 0 / 0 |
+| Windows fresh, 24 panels | 2 / 2 | 3 / 3 | 3 / 3 | 2 / 2 |
+| Windows recolored after mounting, 24 panels | 15 / 2,367 | 16 / 2,368 | 0 / 0 | 1 / 1 |
+
+All three comparisons exited 1. A repeat difference does not excuse a
+cross-implementation difference. The Windows setups differ in whether the
+palette is applied before or after attachment. Verify them separately in
+a real popup. These runs cover static controls, without browser motion.
+No snapshot was promoted.

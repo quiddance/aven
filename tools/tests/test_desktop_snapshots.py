@@ -187,3 +187,81 @@ class Snapshots(unittest.TestCase):
         review = json.loads((self.output / "manifest.json").read_text())["review"]
         self.assertEqual(review["previous_sha256"], self.args[4])
         self.check_fresh(report, ("new", "repeat"), CHANGE)
+
+    def paired_args(self):
+        self.pair()
+        self.capture("main-repeat")
+        self.capture("new-repeat")
+        return [
+            "paired",
+            *self.args,
+            "--main-repeat",
+            self.root / "main-repeat",
+            "--candidate-repeat",
+            self.root / "new-repeat",
+            "--candidate-revision",
+            REV,
+        ]
+
+    def test_paired_same_executable_and_independent_revisions(self):
+        for platform in ("macos", "windows"):
+            self.spec["platform"] = platform
+            args = self.paired_args()
+            report = self.invoke(0, *args)
+            self.assertFalse(report["diagnostic"])
+            for key in ("main_repeat", "candidate_repeat", "repeat_cross"):
+                self.assertEqual(report[key]["changed"], [])
+            rev = "b" * 40
+            self.capture("new", CHANGE, build="test", revision=rev)
+            sha = self.capture("new-repeat", CHANGE, build="test", revision=rev)
+            self.invoke(2, *args)
+            report = self.invoke(1, *args[:-1], rev)
+            self.assertEqual(report["changed"], ["open"])
+            self.assertEqual(report["repeat_cross"]["changed"], ["open"])
+            self.assertEqual(report["candidate_repeat"]["sha256"], sha)
+            self.assertEqual(report["candidate_repeat"]["run"], "new-repeat")
+            self.assertEqual(report["main_repeat"]["changed"], [])
+            self.assertEqual(report["candidate_repeat"]["changed"], [])
+
+    def test_paired_instability_even_if_cross_comparisons_match(self):
+        args = self.paired_args()
+        self.capture("main-repeat", PIXELS, CHANGE)
+        report = self.invoke(1, *args)
+        self.assertEqual(report["repeat_cross"]["changed"], ["edit"])
+        self.assertEqual(report["candidate_repeat"]["changed"], [])
+        self.capture("new-repeat", PIXELS, CHANGE)
+        files = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        report = self.invoke(1, *args)
+        self.assertEqual(report["changed"], [])
+        self.assertEqual(report["repeat_cross"]["changed"], [])
+        for role in ("main_repeat", "candidate_repeat"):
+            self.assertEqual(report[role]["changed"], ["edit"])
+            self.assertEqual(report[role]["frames"]["edit"]["changed_pixels"], 1)
+        self.assertEqual(files, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+    def test_paired_invalid_repeat(self):
+        for name in ("main-repeat", "new-repeat"):
+            args = self.paired_args()
+            other = "new-repeat" if name == "main-repeat" else "main-repeat"
+            for source in ({"build": "other"}, {"revision": "b" * 40}, {"run": "main"}, {"run": "new"}, {"run": other}):
+                self.capture(name, **source)
+                self.invoke(2, *args)
+            self.capture(name, PIXELS, BLACK * 2)
+            self.invoke(2, *args)
+            self.capture(name)
+            (self.root / name / "edit.raw").write_bytes(CHANGE)
+            self.invoke(2, *args)
+            self.spec["frames"].reverse()
+            self.capture(name)
+            self.invoke(2, *args)
+            self.spec["frames"].reverse()
+
+    def test_paired_requires_strict_main_and_no_output(self):
+        args = self.paired_args()
+        for option in (["--diagnostic"], ["--stable-revision", REV], ["--output", self.output]):
+            self.invoke(2, *args, *option)
+        self.assertFalse(self.output.exists())
+        self.invoke(2, *args[:-2])
+        self.invoke(2, *args[:5], "0" * 64, *args[6:])
+        self.spec["frames"][0]["contrast"] = "unknown"
+        self.invoke(2, *self.paired_args())
