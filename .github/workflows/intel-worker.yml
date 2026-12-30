@@ -5,6 +5,7 @@ on:
       stage: {type: string, required: true}
       digest: {type: string, required: true}
       unsigned: {type: string}
+      previous: {type: string}
       signed: {type: string}
       verified: {type: string}
       receipt: {type: string}
@@ -45,6 +46,7 @@ jobs:
       receipt: ${{ steps.store.outputs.receipt }}
     env:
       INTEL_STAGE: ${{ inputs.stage }}
+      PREVIOUS_RUN: ${{ inputs.previous }}
       ENGINE_DIGEST: ${{ inputs.digest }}
       UNSIGNED_DIGEST: ${{ inputs.unsigned }}
       SIGNED_DIGEST: ${{ inputs.signed }}
