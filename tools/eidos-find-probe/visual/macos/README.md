@@ -48,6 +48,16 @@ python3 -B tools/eidos-find-probe/visual/macos/build.py \
   --host-sha256 "$HOST_SHA" --archive-sha256 "$RUST_SHA"
 ```
 
+To reproduce the feedback and accessibility run at Aven `9f56ca1e`,
+use [Eidos #19](https://github.com/quiddance/eidos/pull/19)
+`8a215e3765edc891d9aa940d61c5ac086b488829` for all artifacts.
+Pass `--eidos 19` to the linker and use the following Cargo feature list
+on both platforms. Keep the same module, header and digest checks.
+
+```sh
+--features aven-find-probe/apple-submit-selection,aven-find-probe/button-feedback,aven-find-probe/windows-accelerator
+```
+
 For the historical #16 recipe use the clean sibling revision
 `51130b8ad168589a6e1099be2fe72863c9c02ab7` throughout. Rebuild the
 AppKit module with its matching header, pass
@@ -241,3 +251,15 @@ both comparisons still differed on all 20 panels at 10,678 pixels
 in total, by at most two levels per channel. These are static states.
 Use the [input checks](../../README.md#opt-in-mac-selection-on-submit--qui-543)
 to verify the change after Return.
+
+## Feedback and accelerator replay
+
+On 31 December 2026 the isolated Mac guest replayed all 20 states
+twice per implementation against main `a3cfd503`. The combined candidate
+at `9f56ca1e` used the #19 settings above. The previous and current
+references matched across every frame and both implementations were
+individually stable. Each cross comparison still changed 10,678 pixels
+across all 20 frames with maximum channel difference 2. The strict
+[paired checker](../../../../plans/eidos/desktop-snapshots.md) exited 1.
+Verified all exported channel deltas against the report. These static
+frames omit pointer transitions. No baseline update.

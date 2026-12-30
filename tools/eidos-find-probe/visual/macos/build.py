@@ -15,6 +15,7 @@ OUT = ROOT / ".local/visual-mac"
 EIDOS = {
     "16": "51130b8ad168589a6e1099be2fe72863c9c02ab7",
     "17": "b25384ab0e3d75af01814d74b1f19e0de76962c7",
+    "19": "8a215e3765edc891d9aa940d61c5ac086b488829",
 }
 
 
@@ -54,11 +55,11 @@ def link(args):
     archive = args.archive.resolve()
     if digest(host / "eidos_ui.h") != digest(backend / "include/eidos_ui.h"):
         raise SystemExit("Host header mismatch")
-    if args.eidos == "17":
+    if args.eidos != "16":
         if archive.name != "libaven_combined_probe.a":
             raise SystemExit("Expected the combined Find, Folio and Lorica archive")
         if digest(host / "EidosHost.swiftmodule") != args.module_sha256:
-            raise SystemExit("Expected the verified #17 Swift module digest")
+            raise SystemExit("Expected the verified Swift module digest")
     frontend = host / "libEidosHost.a"
     if digest(archive) != args.archive_sha256 or digest(frontend) != args.host_sha256:
         raise SystemExit("Archive mismatch")
@@ -141,7 +142,7 @@ def main():
     for name in ["main", "host-sha256", "archive-sha256"]:
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--eidos", choices=EIDOS, default="16", help="Backend generation (historical default: 16)")
-    parser.add_argument("--module-sha256", help="Reviewed EidosHost.swiftmodule digest for #17")
+    parser.add_argument("--module-sha256", help="Reviewed EidosHost.swiftmodule digest for #17 or #19")
     args = parser.parse_args()
     OUT.mkdir(exist_ok=True, parents=True)
     shared = Path(git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
