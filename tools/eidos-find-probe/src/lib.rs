@@ -1,4 +1,6 @@
 //! Synthetic, non-shipping Find surface. Browser decisions belong to its host.
+mod presentation;
+
 use eidos::{signal, style, Ui};
 use serde::Deserialize;
 use serde_json::json;
@@ -11,6 +13,7 @@ struct Snapshot {
     #[serde(default)]
     select_all: bool,
     count: String,
+    spoken_count: Option<String>,
     previous: bool,
     next: bool,
     close: bool,
@@ -23,8 +26,13 @@ fn default_shown() -> bool {
 }
 
 pub fn find_view(ui: &mut Ui) {
+    mount(ui, false);
+}
+
+fn mount(ui: &mut Ui, presented: bool) {
     let draft = signal(String::new());
     let count = signal(String::new());
+    let spoken = signal(String::new());
     let previous = signal(false);
     let next = signal(false);
     let close = signal(false);
@@ -32,9 +40,15 @@ pub fn find_view(ui: &mut Ui) {
     let shown = signal(true);
     let visibility = shown.clone();
     let row = ui.row(style! {gap: 9, padding: 12}, |ui| {
-        let field = ui.input("Find in page", draft.clone());
+        let field = if presented {
+            presentation::row(ui);
+            presentation::input(ui, draft.clone())
+        } else {
+            let field = ui.input("Find in page", draft.clone());
+            field.style(|| style! {grow: 1, shrink: 1, min_width: 0});
+            field
+        };
         field.automation_id("find.query");
-        field.style(|| style! {grow: 1, shrink: 1, min_width: 0});
         let edits = ui.host_intents();
         field.on_committed_edit(move |query| {
             if !edits.send(json!({"edit": query}).to_string()) {
@@ -55,6 +69,9 @@ pub fn find_view(ui: &mut Ui) {
         let display = count.clone();
         let label = ui.text(move || display.get());
         label.automation_id("find.count");
+        if presented {
+            presentation::count(ui, &label, spoken.clone());
+        }
         let nonempty = count.clone();
         label.visible(move || nonempty.with(|text| !text.is_empty()));
         for (name, id, enabled) in [
@@ -63,17 +80,27 @@ pub fn find_view(ui: &mut Ui) {
             ("Close Find", "find.close", close.clone()),
         ] {
             let clicks = ui.host_intents();
-            let button = ui.button(name, move || {
+            let clicked = move || {
                 clicks.send(json!({"action": id}).to_string());
-            });
+            };
+            let button = if presented {
+                presentation::button(ui, name, id, enabled, clicked)
+            } else {
+                let button = ui.button(name, clicked);
+                button.style(move || style! {enabled: enabled.get()});
+                button
+            };
             button.automation_id(id);
-            button.style(move || style! {enabled: enabled.get()});
         }
 
         ui.on_snapshot(move |bytes| {
             let state: Snapshot =
                 serde_json::from_slice(bytes).map_err(|_| "Invalid Find snapshot")?;
             if state.count.contains('\0')
+                || state
+                    .spoken_count
+                    .as_ref()
+                    .is_some_and(|s| s.contains('\0'))
                 || state
                     .replace_query
                     .as_ref()
@@ -85,6 +112,7 @@ pub fn find_view(ui: &mut Ui) {
                 draft.set(query);
             }
             count.set(state.count);
+            spoken.set(state.spoken_count.unwrap_or_default());
             previous.set(state.previous);
             next.set(state.next);
             close.set(state.close);
@@ -104,4 +132,5 @@ pub fn surface() -> Ui {
     ui
 }
 
+#[cfg(feature = "default-factory")]
 eidos::app!(surface);

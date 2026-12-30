@@ -13,3 +13,7 @@ serde_json = "1"
 
 [lib]
 crate-type = ["staticlib", "rlib"]
+
+[features]
+default = ["default-factory"]
+default-factory = []
