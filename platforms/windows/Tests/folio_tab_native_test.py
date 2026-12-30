@@ -213,15 +213,22 @@ int main(){
  origin.Track(&page);
  GURL target="https://saved.example/";
  origin.DidStartDrag(&first,{42,{{target}}});
- assert(origin.Matches(42,target)&&!origin.Matches(43,target)&&!origin.Matches(42,page.url));
- page.url="https://source.example/two";
+ assert(!origin.Matches(42,target)&&!origin.Matches(42,page.url));
+ // Navigating to the link mid-drag must not make the old drag eligible.
+ page.url=target;
  assert(!origin.Matches(42,target));
  origin.DidStartDrag(&first,{43,{{target}}});
- assert(origin.Matches(43,target));
+ assert(origin.Matches(43,target)&&!origin.Matches(42,target));
+ page.url=target+"#section";
+ assert(!origin.Matches(43,target));
+ origin.DidStartDrag(&first,{44,{{target}}});
+ assert(!origin.Matches(44,target));
+ origin.Arm(45,page.url,&first);
+ assert(origin.Matches(45,page.url));
  page.frame=&second;
- assert(!origin.Matches(43,target));
+ assert(!origin.Matches(45,page.url));
  origin.Track(nullptr);
- assert(!origin.Matches(43,target));
+ assert(!origin.Matches(45,page.url));
 }
 """
         )

@@ -49,11 +49,12 @@ struct FolioAddressDrag: ViewModifier {
                 needsDisplay = true
                 return session.status.selection != nil
             }
-            var source: UUID?
+            var source: FolioDrop.Source?
             if case .web(let url, _) = payload {
                 // Only capture a visible page matching the pasted address, never an unrelated pane.
                 if let store = session.browser, let tab = session.folioTabID, store.visibleTabIDs.contains(tab) {
                     source = store.visibleTabIDs.first { store.pages[$0]?.url == url }
+                        .map { FolioDrop.Source(id: $0, page: store.pages[$0]) }
                 }
             }
             return drop.insert(payload, from: source, at: CGPoint(x: bounds.midX, y: bounds.midY), in: self)
@@ -65,9 +66,31 @@ struct FolioAddressDrag: ViewModifier {
             [.png, .tiff]
             + [UTType.jpeg, .gif, .webP, .heic, .heif, .bmp, .image].map { NSPasteboard.PasteboardType($0.identifier) }
         static let types: [NSPasteboard.PasteboardType] = images + [.fileURL, .URL, .string]
+        // A tab can navigate or replace its AVPage while a drag is in progress.
+        @MainActor struct Source {
+            let id: UUID
+            private weak var page: AVPage?
+            private let address: URL?
+            private let document: String?
+
+            init(id: UUID, page: AVPage?) {
+                self.id = id
+                self.page = page
+                // Chromium can expose a provisional URL while still painting the old page.
+                address = page?.url == page?.committedURL ? page?.url : nil
+                document = page?.profileDocument
+            }
+
+            func matches(_ destination: URL, in current: AVPage?) -> Bool {
+                guard let page, page === current, let document, !document.isEmpty else { return false }
+                return address == destination && page.url == destination && page.committedURL == destination
+                    && page.profileDocument == document
+            }
+        }
+
         private var mouse: Any?
-        private var origin: UUID?
-        private var dragOrigin: UUID?
+        private var origin: Source?
+        private var dragOrigin: Source?
         private let outline = CAShapeLayer()
         private var task: Task<Void, Never>?
 
@@ -87,7 +110,7 @@ struct FolioAddressDrag: ViewModifier {
                         !view.isHiddenOrHasHiddenAncestor
                     else { return false }
                     return view.visibleRect.contains(view.convert(event.locationInWindow, from: nil))
-                }
+                }.map { Source(id: $0, page: store.pages[$0]) }
                 return event
             }
         }
@@ -138,14 +161,15 @@ struct FolioAddressDrag: ViewModifier {
             dragOrigin = origin
             if let store = canvas.session.browser, let source {
                 if let view = source as? NSView {
-                    dragOrigin =
-                        store.visibleTabIDs.first { id in
-                            guard let host = store.pages[id]?.nativeView else { return false }
-                            return view === host || view.isDescendant(of: host)
-                        } ?? origin
+                    if let id = store.visibleTabIDs.first(where: { id in
+                        guard let host = store.pages[id]?.nativeView else { return false }
+                        return view === host || view.isDescendant(of: host)
+                    }), id != origin?.id {
+                        dragOrigin = Source(id: id, page: store.pages[id])
+                    }
                 }
                 if dragOrigin == nil, let url, let selected = store.selectedTab?.id, store.pages[selected]?.url == url {
-                    dragOrigin = selected
+                    dragOrigin = Source(id: selected, page: store.pages[selected])
                 }
             }
             highlight(true, in: canvas)
@@ -207,7 +231,7 @@ struct FolioAddressDrag: ViewModifier {
             return insert(value, from: source, at: point, in: canvas)
         }
 
-        func insert(_ value: Payload, from source: UUID?, at point: CGPoint, in canvas: FolioMetalView) -> Bool {
+        func insert(_ value: Payload, from source: Source?, at point: CGPoint, in canvas: FolioMetalView) -> Bool {
             let session = canvas.session
             guard !session.importing else { return false }
             if let store = session.browser, store.isPrivate || store.isSpaceLocked(store.space.id) { return false }
@@ -225,19 +249,7 @@ struct FolioAddressDrag: ViewModifier {
             guard let directory = session.mediaDirectory else { return false }
             let store = session.browser
             let space = store?.space.id
-            let profile = source.flatMap { store?.profile(forTab: $0) } ?? store?.space.profileID
-            let page = source.flatMap { store?.pages[$0] }
-            let address = page?.url
-            let title = page?.title ?? ""
-            let capture = source.flatMap { id -> AVPage? in
-                guard let store, let tab = session.folioTabID, store.visibleTabIDs.contains(tab),
-                    store.visibleTabIDs.contains(id), !store.isPrivate, !store.isSpaceLocked(store.space.id),
-                    store.profile(forTab: id) != nil, let page, page.nativeView.window === canvas.window,
-                    !page.nativeView.isHiddenOrHasHiddenAncestor, !page.screenshotViewport.isEmpty,
-                    let address, FolioLinkCache.allowed(address), store.readerArticle?.tabID != id
-                else { return nil }
-                return page
-            }
+            let profile = source.flatMap { store?.profile(forTab: $0.id) } ?? store?.space.profileID
             session.importing = true
             task = Task { [weak canvas] in
                 defer { session.importing = false }
@@ -254,13 +266,24 @@ struct FolioAddressDrag: ViewModifier {
                         guard let store, !store.isPrivate, let space, let profile, store.space.id == space,
                             !store.isSpaceLocked(space), store.isProfileAccessible(profile)
                         else { throw URLError(.noPermissionsToReadFile) }
+                        // A link on the page can point elsewhere. Only the destination may supply pixels.
+                        @MainActor func capturePage() -> AVPage? {
+                            guard let source, let tab = session.folioTabID,
+                                let page = store.pages[source.id], source.matches(url, in: page),
+                                store.visibleTabIDs.contains(tab), store.visibleTabIDs.contains(source.id),
+                                store.profile(forTab: source.id) == profile, store.readerArticle?.tabID != source.id,
+                                let window = canvas?.window, page.nativeView.window === window,
+                                !page.nativeView.isHiddenOrHasHiddenAncestor, !page.screenshotViewport.isEmpty
+                            else { return nil }
+                            return page
+                        }
+                        let capture = capturePage()
+                        let title = capture?.title ?? ""
                         let preview = await Self.capture(capture)
                         try Task.checkCancellation()
                         guard store.space.id == space, !store.isSpaceLocked(space), store.isProfileAccessible(profile)
                         else { return }
-                        let valid =
-                            capture != nil && source.flatMap { store.pages[$0] } === capture && capture?.url == address
-                        let name = url == address && valid ? title : label
+                        let valid = capture != nil && capturePage() === capture
                         let response = try? await store.fetchNetwork(
                             URLRequest(url: url, timeoutInterval: 20), profile: profile, space: space)
                         try Task.checkCancellation()
@@ -280,7 +303,7 @@ struct FolioAddressDrag: ViewModifier {
                         guard store.space.id == space, !store.isSpaceLocked(space), store.isProfileAccessible(profile)
                         else { return }
                         item = try await Self.cache(
-                            url, title: name.isEmpty ? details?.title ?? "" : name, preview: artwork,
+                            url, title: valid && !title.isEmpty ? title : details?.title ?? label, preview: artwork,
                             response: response, summary: details?.summary, in: directory)
                     }
                     guard !Task.isCancelled, let canvas, canvas.session === session, store?.space.id == space

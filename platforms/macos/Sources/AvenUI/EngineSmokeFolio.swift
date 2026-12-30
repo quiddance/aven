@@ -125,14 +125,27 @@
             }
             let pasted = fixture.appendingPathComponent("folio-page")
             board.clearContents()
-            board.setString(pasted.absoluteString, forType: .string)
+            board.setString(pasted.absoluteString, forType: .URL)
             guard !canvas.pasteContent(from: board) else { finish(error: "Pasted over selection"); return }
+            board.setString("Read more", forType: NSPasteboard.PasteboardType("public.url-name"))
+            guard canvas.drop.enter(board, operations: .link, source: page.nativeView, in: canvas) == .link,
+                canvas.drop.accept(board, at: point, in: canvas), await waitFor({ !session.importing }),
+                let link = session.selectedMedia, link.kind == .page, link.name == "Field notes",
+                let savedLink = link.file(in: session.mediaDirectory), let destination = FolioLinkCache.read(savedLink),
+                destination.url == pasted, destination.summary == "A local study", let artwork = destination.preview,
+                NSBitmapImageRep(data: artwork)?.pixelsWide == 1, page.url == url
+            else { finish(error: session.mediaError ?? "Dropped link used the referring page"); return }
+            session.send(FolioUndo)
+            guard session.status.count == 2 else { finish(error: "Could not undo link drop"); return }
+            checks.append("folio-drop-destination")
+            board.clearContents()
+            board.setString(pasted.absoluteString, forType: .string)
             session.send(FolioClearSelection)
             guard canvas.pasteContent(from: board), await waitFor({ !session.importing }),
                 let card = session.selectedMedia, card.kind == .page, card.name == "Field notes",
                 let file = card.file(in: session.mediaDirectory), let cached = FolioLinkCache.read(file),
                 cached.url == pasted, cached.summary == "A local study", let preview = cached.preview,
-                NSBitmapImageRep(data: preview)?.pixelsWide == 1, await FolioPixels.decode(card, file: file) != nil
+                preview == artwork, await FolioPixels.decode(card, file: file) != nil
             else { finish(error: session.mediaError ?? "Missing pasted page preview"); return }
             session.send(FolioUndo)
             guard session.status.count == 2 else { finish(error: "Could not undo paste"); return }

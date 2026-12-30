@@ -23,7 +23,9 @@ final class QuickViewTestPage: NSObject, AVPage {
     var favicon: NSImage?
     var url: URL?
     var siteScriptOrigin: String?
-    var committedURL: URL? { url }
+    var committedURLOverride: URL?
+    var committedURL: URL? { committedURLOverride ?? url }
+    var profileDocument = "fixture"
     var loading = false
     var blockedAds: UInt = 0
     var blockedTrackers: UInt = 0

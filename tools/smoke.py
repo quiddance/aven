@@ -1119,6 +1119,7 @@ def main(
                         "folio-split-header",
                         "folio-viewport-cache",
                         "folio-image-cache",
+                        "folio-drop-destination",
                         "folio-paste-preview",
                         "folio-provider-parity",
                         "folio-image-paste",

@@ -15,6 +15,26 @@
             return try XCTUnwrap(image.representation(using: .png, properties: [:]))
         }
 
+        func testViewportRequiresTheSameCommittedDocumentThroughoutTheDrag() throws {
+            let id = UUID()
+            let page = QuickViewTestPage(id.uuidString)
+            let destination = try XCTUnwrap(URL(string: "https://example.org/article"))
+            page.url = destination
+            page.committedURLOverride = URL(string: "https://example.org/index")
+            let pending = FolioDrop.Source(id: id, page: page)
+            XCTAssertFalse(pending.matches(destination, in: page))
+            page.committedURLOverride = nil
+            XCTAssertFalse(pending.matches(destination, in: page))
+
+            let committed = FolioDrop.Source(id: id, page: page)
+            XCTAssertTrue(committed.matches(destination, in: page))
+            page.url = URL(string: "https://example.org/article#next")
+            XCTAssertFalse(committed.matches(destination, in: page))
+            page.url = destination
+            page.profileDocument = "replacement"
+            XCTAssertFalse(committed.matches(destination, in: page))
+        }
+
         func testPageArtworkCoversWideAndTallCards() throws {
             let url = try XCTUnwrap(URL(string: "https://example.org/"))
             for (w, h) in [(20, 100), (100, 20)] {
