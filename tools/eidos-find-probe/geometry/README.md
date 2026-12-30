@@ -301,3 +301,122 @@ where the prototype uses an icon font. Sent the differences to Eidos.
 
 These results cover isolated, settled controls at 1×. Keep browser
 composition, input, accessibility and intermediate animation frames open.
+
+### Mac template comparison
+
+QUI-547 uses [Eidos #16](https://github.com/quiddance/eidos/pull/16)
+only for this opt-in comparison. Keep the default font-based checks on
+#13. Build in a separate slot. Compile the AppKit host as above from
+the same #16 checkout as Rust, with its matching C header and module
+map, targeting macOS 14. From the Aven root run
+
+```sh
+set -e
+test "$(git -C ../eidos rev-parse HEAD)" = 51130b8ad168589a6e1099be2fe72863c9c02ab7
+test -z "$(git -C ../eidos status --porcelain)"
+export CARGO_TARGET_DIR="$PWD/.local/templates-target"
+probe=tools/eidos-find-probe/Cargo.toml
+cargo test --manifest-path "$probe" --locked --offline --features apple-templates
+cargo build --manifest-path "$probe" --locked --offline --features apple-templates --target aarch64-apple-darwin --lib
+```
+
+Use the reference script's `debug`, `maps`, `src` and `out` variables
+and replace its reference link step with the following. Use a dedicated
+`.local/templates-native` folder for the #16 AppKit build.
+
+```python
+host = Path(".local/templates-native").resolve()
+lib = Path(".local/templates-target/aarch64-apple-darwin/debug/libaven_find_probe.a")
+objects = [debug / "AvenKit.build" / (name + ".swift.o")
+           for name in ["AvenIconCatalog", "resource_bundle_accessor"]]
+exe = out / "FindCandidateTemplates"
+subprocess.run([
+    "xcrun", "swiftc", "-target", "arm64-apple-macosx14.0", "-Onone", "-swift-version", "5",
+    "-D", "AVEN_FIND_APPLE_TEMPLATES", "-package-name", "aven", "-parse-as-library",
+    "-I", debug / "Modules", "-I", host, "-module-cache-path", host / "cache", *maps,
+    src / "FindCandidate.swift", src / "FindInk.swift", src / "FindTemplates.swift",
+    "platforms/macos/Sources/AvenUI/AvenIcon.swift", *objects,
+    host / "libEidosHost.a", lib, "-framework", "AppKit", "-framework", "CoreText", "-o", exe,
+], check=True)
+subprocess.run(["codesign", "--verify", "--strict", exe], check=True)
+```
+
+Stage the candidate with the reference's `Aven_AvenKit.bundle` as well
+as the font and license. Use `--guest-candidate` as above. The registry
+requires the same four [Aven icons](../../../platforms/macos/Sources/AvenUI/AvenIcon.swift)
+as PageFindBar. Check that the button provides the accessible name
+and enabled state and that each image remains decorative. Check that the magnifier
+stays out of the accessible tree and keyboard navigation. Keep this geometry check separate from the
+temporary mounted SwiftUI capture, which includes the rounded backing.
+
+#### Observations on 31 December 2026
+
+The main `a3cfd503` reference hashes matched the previous 20 Mac
+captures throughout. The first #14 run used template buttons and native
+label colors with a font magnifier. The repeat linked the final button
+helper and reproduced both sides byte for byte. Replacing the standalone
+magnifier with the Aven template reduced the maximum absolute difference
+in that region from 98 to 2 channel levels. These measurements use the
+same main sampling rectangles in each run.
+
+| Region | #13 pixels | #14 buttons only | #14 all artwork | All artwork max channel difference |
+| --- | ---: | ---: | ---: | ---: |
+| Magnifier | 3,380 | 3,296 | 1,714 | 2 |
+| Query | 10,653 | 3,001 | 2,635 | 53 |
+| Count | 1,591 | 1,505 | 1,505 | 2 |
+| Previous | 3,620 | 1,478 | 1,478 | 1 |
+| Next | 3,948 | 1,320 | 1,320 | 1 |
+| Close | 2,272 | 60 | 60 | 1 |
+| Outside sampled controls | 10,338 | 4,734 | 3,464 | 2 |
+| Full panel | 35,802 | 15,394 | 12,176 | 53 |
+
+All 20 pairs still differed. Every absolute difference above 2 was in
+the selected query in four frames. Maximum differences were 53 in light
+and 24 in dark appearance. No tolerance was applied. The mounted host
+checked original template data, labels, enabled buttons and disabled
+arrows against the actual query. It also checked decorative treatment,
+keyboard exclusion and opacity of the magnifier.
+
+The separate plain AppKit geometry host failed its first #14 template
+check. A diagnostic with explicit frame alignment, pending events drained
+and a per-property failure reason isolated the accessible image cell
+at 360 points. The view itself was ignored but the unignored children
+of the window still exposed its cell. Reported the difference to Eidos.
+
+#### Accessibility recheck
+
+With #15 at `d7e25c40` the same template check passed in the plain
+AppKit host at both widths. It verified the view and cell are absent
+from the window's unignored accessibility children, plus artwork,
+opacity, keyboard exclusion and button labels. Removed the extra frame
+assignments and event delays from the diagnostic. The Eidos host already
+sets its root size. The mounted comparison passed all 20 state checks and
+every reference and candidate pixel buffer matched its own #14 result.
+The editor, query, caret and six-unit selection matched the reference
+in the standalone geometry comparison. Its approximate magnifier ink
+measured 13 × 13 against 14 × 14 in the reference at both widths.
+Keep this separate from the mounted measurements. Screen reader
+navigation, full browser behavior and rendered parity remain open.
+
+#### Selected query text
+
+On 31 December 2026 the active AppKit field editor in #15 supplied an
+opaque selected foreground, black in light appearance and white in dark.
+The original SwiftUI field at main `a3cfd503` inherited the text foreground.
+Both hosts agreed on the selection background, typing attributes,
+editor colors, font descriptors, storage and attributed text runs.
+Collecting these properties after each selected 360-point capture left
+all 40 reference and candidate buffers unchanged.
+
+The #16 comparison opts in to `macos_inherit_selection_foreground`
+only on the Mac template query. The same field editor moved from Find
+to an ordinary field and back after capture in both appearances. The
+ordinary field recovered the selection foreground and Find inherited
+the text color again. The measured attributes now matched main. The
+standalone geometry and decorative accessibility checks also passed.
+
+All reference hashes stayed unchanged. Only the four selected-query
+candidate buffers changed from #15. Full-panel differences dropped
+from 12,176 to 10,678 pixels out of 254,400. The maximum absolute channel
+difference fell from 53 to 2. All 20 pairs still differ. Preserve these
+results without rounding, masking or accepting a threshold.
