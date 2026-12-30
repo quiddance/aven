@@ -1,0 +1,11 @@
+# Desktop client checks
+
+Run **Desktop client checks** on protected main. For a Mac or Windows client, first stage the existing engine in the private controller. Compare its selected source, architecture, producer and controller revision with the intended test. Supply only the target and SHA-256 from that run. The digest is public. Never supply a URL, credential or private repository name. If the package expires or is replaced, stage and approve a fresh digest.
+
+The manually dispatched owner job calls a fixed reusable workflow. The main-only desktop-engines environment supplies CLIENT_READER and CLIENT_BUCKET. Its short-lived role can read the designated temporary packages only. Restrict trust to the repository and owner IDs, dispatching maintainer, main ref, environment and exact reusable workflow. The job checks the digest before extraction, discards tool output, strips transfer credentials and tests the client on a new native runner. Only the reviewed build adapter, pinned revisions and finished engine are needed. No compiler checkout, build artifact, installer, signing identity or release is shared through public Actions.
+
+The Mac check builds the client, guardian and VPN helper and runs isolated history smoke with an ad hoc signature. The Windows check builds the unsigned installer, exercises installation and launches the installed client on the disposable machine. These are rehearsal checks. Developer ID signing and upgrade qualification remain separate. See [Intel CI](INTEL_CI.md) for the protected integration jobs.
+
+Select **linux-components** with no digest for the standalone x64 Linux client checks. This builds the Swift bridge, checks the workspace ABI, stages the vault and tests the blocker. Linux also compiles native UI into the Chromium target. A component pass cannot certify that browser. Full Linux verification requires an engine package from a qualified Linux producer.
+
+Based on the desktop build requirements of 30 December 2026, the public Aven sources at c035f246, [GitHub hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) and [OIDC claims](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html). The workflow and tools/desktop_client.py implement the checks.

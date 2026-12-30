@@ -1,0 +1,86 @@
+name: Native client from a finished engine
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+      digest:
+        required: true
+        type: string
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  client:
+    if: >-
+      github.workflow_ref == 'quiddance/aven/.github/workflows/desktop-build.yml@refs/heads/main' &&
+      github.repository == 'quiddance/aven' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.actor_id == '767890' &&
+      contains(fromJSON('["macos-intel","macos-arm64","windows-x64"]'), inputs.target)
+    environment: desktop-engines
+    runs-on: ${{ inputs.target == 'macos-intel' && 'macos-26-intel' || inputs.target == 'macos-arm64' && 'macos-26' || 'windows-2025' }}
+    timeout-minutes: 80
+    env:
+      CLIENT_TARGET: ${{ inputs.target }}
+      ENGINE_DIGEST: ${{ inputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/desktop_client.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Verify request and native architecture
+        run: python -I tools/desktop_client.py check
+      - name: Request short-lived read access
+        id: transfer
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: eu-central-1
+          role-to-assume: ${{ secrets.CLIENT_READER }}
+          role-duration-seconds: 900
+          role-session-name: client-${{ github.run_id }}
+          mask-aws-account-id: true
+          retry-max-attempts: 3
+          output-credentials: true
+          output-env-credentials: false
+      - name: Retrieve one package and check its SHA-256
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.transfer.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.transfer.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.transfer.outputs.aws-session-token }}
+          CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
+        run: python -I tools/desktop_client.py fetch
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        if: runner.os == 'macOS'
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - uses: tryswift/setup-swift@8878a700c23da36ceec2cc4951e23013277683eb
+        if: runner.os == 'Windows'
+        with:
+          swift-version: '6.3.3'
+          windows-minimal: true
+      - name: Prepare the native Mac SDK
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          command -v zstd || brew install zstd
+          if [[ "$CLIENT_TARGET" == macos-intel ]]; then
+            for package in libtommath libtomcrypt stoken openconnect; do
+              if ! brew list --versions "$package" >/dev/null; then
+                brew install --formula --ignore-dependencies --force-bottle "$package"
+              fi
+              brew linkage --test "$package"
+            done
+          else
+            brew list --versions openconnect || brew install --formula --force-bottle openconnect
+          fi
+          test "$(pkg-config --modversion openconnect)" = 9.21
+          rustup toolchain install 1.96.0 --profile minimal
+      - name: Assemble and smoke-test the disposable client
+        run: python -I tools/desktop_client.py build
