@@ -1,0 +1,33 @@
+# Desktop host inventory · QUI-510
+
+Source review of Aven `6fde9028`, 30 December 2026. These are integration constraints and test targets. The [startup decision](../eidos-desktop.md#L20) remains open. No live measurements or compatibility claims follow from this inventory.
+
+## macOS
+
+| Boundary | Current owner and handoff to preserve |
+| --- | --- |
+| Startup and loop | Chromium’s [PostBrowserStart](../../platforms/macos/chromium/embedder/aven_engine.mm#L5820) loads the UI image and resolves [Swift entry points](../../platforms/macos/Sources/AvenUI/AvenWindow.swift#L25). Keep Chromium’s main loop and AppKit event delivery coordinated, including reopen and URLs arriving after launch. |
+| Page hosting | [AVPageImpl](../../platforms/macos/chromium/embedder/aven_engine.mm#L312) owns WebContents. [PageContainer](../../platforms/macos/Sources/AvenUI/PageHost.swift#L101) attaches the page view, retains other pages and refreshes renderer geometry on layout and window changes. Supply a native slot per visible pane and test resize, clipping and overlays. |
+| Windows and restore | [AvenWindowController](../../platforms/macos/Sources/AvenUI/AvenWindow.swift#L249) routes to the key owner, tracks a private controller and [restores regular windows](../../platforms/macos/Sources/AvenUI/AvenWindow.swift#L643). Bind a separate root to each window. Keep private pages out of regular restoration and preserve the owner when a sibling closes. |
+| Commands and input | [Menu state](../../platforms/macos/Sources/AvenUI/AvenWindow.swift#L1483) depends on the targeted window. [Command input](../../platforms/macos/Sources/AvenUI/CommandBarInput.swift#L63) guards marked text. AppKit delivers menu actions, text composition and first responder changes. Check that dismissing [Find](../../platforms/macos/Sources/AvenUI/PageFindBar.swift) returns input to the intended page. |
+| Shutdown | Preserve [quit confirmation and store shutdown](../../platforms/macos/Sources/AvenKit/AvenStore.swift#L2008). [PostMainMessageLoopRun](../../platforms/macos/chromium/embedder/aven_engine.mm#L5924) clears callback routes, shuts down UI before engine and keeps the image loaded. Invalidate root callbacks before releasing pages. |
+| Distribution and automation | [Staging](../../tools/engine.py#L938) puts AvenUI.dylib under Contents/Frameworks. Verify the signed app’s resources and helper layout. Preserve [smoke entry](../../tools/smoke.py), [in-app automation](../../platforms/macos/Sources/AvenUI/EngineSmoke.swift) and [Find tests](../../platforms/macos/Tests/AvenUITests/PageFindBarTests.swift). Use the hidden guest for focus and window journeys. |
+
+## Windows
+
+| Boundary | Current owner and handoff to preserve |
+| --- | --- |
+| Startup and loop | The [pinned startup patch](../../platforms/windows/chromium/pinned_winui_startup.patch) integrates the browser ABI. [AvenRunApplication and RunPinnedApplication](../../platforms/windows/WinUI/window.cpp#L10466) initialize the STA and XAML application, enqueue Chromium after launch and request dispatcher exit on return. Check activation failure and early exit as well as normal startup. |
+| Page hosting | [Chromium views](../../platforms/windows/chromium/window.cc#L439) track WebContents focus per slot. [WinUI shell](../../platforms/windows/WinUI/AvenView.h) composes controls around the viewport. Preserve the native parent, geometry and focus callbacks when changing splits, scaling or placing Find over the page. |
+| Windows and restore | The [regular bridge](../../platforms/windows/chromium/pinned_regular_window_bridge.h#L9) requires the exact HWND and context on its UI thread. [Restored windows](../../platforms/windows/chromium/window.cc#L2531) use a distinct open mode. Preserve [private ownership](../../platforms/windows/chromium/private_window_bridge.h) and reject stale targets without redirecting to the primary window. |
+| Commands and input | Preserve [shortcut delivery](../../platforms/windows/WinUI/window.cpp#L1460), [composition start and end](../../platforms/windows/WinUI/CommandBar.h#L193), [native focus transfer](../../platforms/windows/WinUI/window.cpp#L4144) and [Find popup ownership](../../platforms/windows/WinUI/PageFindBar.h). Test an IME commit, Escape and Ctrl+F with each of two windows focused. |
+| Shutdown | [Quit UI](../../platforms/windows/WinUI/ApplicationQuitUi.h) and [native quit integration](../../platforms/windows/chromium/application_quit_native.h) precede [dispatcher exit](../../platforms/windows/WinUI/window.cpp#L10528). Verify prompt cancellation, last-window close and explicit quit independently. |
+| Distribution and automation | [Installer inputs](../../tools/windows_installer.py#L23) include chrome.dll and AvenWinUI.dll. Check app-local activation in the installed layout. Preserve existing automation identities and run [pinned multiwindow](../../platforms/windows/Tests/pinned_multiwindow.ps1) and [private window](../../platforms/windows/Tests/pinned_private.ps1) journeys in the guest. |
+
+## Proposed boundaries for both candidates
+
+- **Shared libraries** own command eligibility, target selection, Find state and effects, regular restore policy, private isolation rules and quit decisions. Exchange typed state, stable IDs, actions and completion or failure results. Keep engine pointers and native handles inside their adapters.
+- **Shared Rust/Eidos UI** owns the window composition, page slot layout, focus intent, accessible control semantics and interaction feedback. **Platform adapters** deliver OS events, manage native windows and page views, apply focus and IME requests, and report actual outcomes.
+- **Embedding** can retain the startup handoffs above. The [Mac Folio mount](../../platforms/macos/Sources/AvenUI/FolioEidosSurface.swift#L12) demonstrates child attachment and dismantling. It leaves full-window composition, a live Chromium slot under overlays and simultaneous roots on both systems unproven. Check teardown with pending callbacks and avoid retaining duplicate shell controls.
+- **Standalone** would need to reproduce both startup sequences or demonstrate an equivalent supported handoff. The [module example](../../modules/example/Cargo.toml#L18) declares external entry. Its build alone cannot establish standalone event-loop ownership. Demonstrate Chromium startup, OS activation, native page parenting and orderly loop exit in each installed layout.
+- **Evidence still needed** for each viable route includes the same Find journey on both systems, including switching and closing windows, private isolation and regular restore. Compare startup, input latency, frame pacing, memory and teardown with native baselines. Record revisions and any source-proven blockers before choosing a host.
