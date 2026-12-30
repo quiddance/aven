@@ -144,11 +144,20 @@ class Fixture(BaseHTTPRequestHandler):
                 return
             marker.with_suffix(".closed").touch()
             return
+        if self.path == "/folio-style.css":
+            body = b"body{margin:0;background:linear-gradient(to right,#00c864 50%,#ffb000 50%)}"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/css")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/folio-page":
             body = (
                 b"<!doctype html><html><head><title>Field notes</title>"
                 b'<meta name="description" content="A local study">'
-                b'<meta property="og:image" content="/folio.png"></head><body></body></html>'
+                b'<meta property="og:image" content="/folio.png"><link rel="stylesheet" href="/folio-style.css">'
+                b'</head><body><script>document.body.style.background="black"</script></body></html>'
             )
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")

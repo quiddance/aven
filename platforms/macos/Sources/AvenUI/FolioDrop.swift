@@ -250,9 +250,19 @@ struct FolioAddressDrag: ViewModifier {
             let store = session.browser
             let space = store?.space.id
             let profile = source.flatMap { store?.profile(forTab: $0.id) } ?? store?.space.profileID
+            if case .web = value {
+                let card = FolioLoadingCard(center: center)
+                card.position(in: canvas)
+                canvas.addSubview(card)
+                session.loadingCard = card
+            }
             session.importing = true
             task = Task { [weak canvas] in
-                defer { session.importing = false }
+                defer {
+                    session.loadingCard?.removeFromSuperview()
+                    session.loadingCard = nil
+                    session.importing = false
+                }
                 do {
                     let item: FolioMedia
                     switch value {
@@ -292,12 +302,18 @@ struct FolioAddressDrag: ViewModifier {
                         var artwork = valid ? preview : nil
                         let details = artwork == nil ? await FolioPagePreview.read(response) : nil
                         try Task.checkCancellation()
-                        if let image = details?.image, image != url, store.space.id == space,
-                            !store.isSpaceLocked(space), store.isProfileAccessible(profile)
+                        if artwork == nil,
+                            let renderer = FolioPageSnapshot(
+                                response,
+                                fetch: { address in
+                                    guard !store.isPrivate, store.space.id == space, !store.isSpaceLocked(space),
+                                        store.isProfileAccessible(profile)
+                                    else { throw CancellationError() }
+                                    return try await store.fetchNetwork(
+                                        URLRequest(url: address, timeoutInterval: 5), profile: profile, space: space)
+                                })
                         {
-                            let data = try? await store.fetchNetwork(
-                                URLRequest(url: image), profile: profile, space: space)
-                            artwork = await FolioPagePreview.thumbnail(data)
+                            artwork = try? await renderer.render()
                         }
                         try Task.checkCancellation()
                         guard store.space.id == space, !store.isSpaceLocked(space), store.isProfileAccessible(profile)

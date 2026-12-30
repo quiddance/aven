@@ -74,6 +74,7 @@
         @Published var localPlayerID: UInt32?
         @Published var hiddenPlayers: Set<UInt32> = []
         @Published var mediaPanel: FolioMediaPanel?
+        var loadingCard: FolioLoadingCard?
         @Published var importing = false
         var fileImport: Task<Void, Never>?
 
@@ -479,6 +480,7 @@
                 initialFit = false
             }
             positionEditor()
+            session.loadingCard?.position(in: self)
             if window != nil && !isHiddenOrHasHiddenAncestor { players.sync(in: self) }
             if let frame { textures.sync(session, surface: frame.renderer, view: self) }
             inlineEditor?.prepare(session)
