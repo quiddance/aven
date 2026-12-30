@@ -13129,11 +13129,13 @@ class WindowsWindow final : public Desktop,
              content::RenderFrameHost* source) {
       drag_ = token;
       destination_ = url;
+      source_url_ = web_contents()->GetLastCommittedURL();
       document_ = source->GetWeakDocumentPtr();
     }
 
     bool Matches(const base::UnguessableToken& id, const GURL& url) const {
       return drag_ == id && destination_ == url && web_contents() &&
+             source_url_ == web_contents()->GetLastCommittedURL() &&
              document_.AsRenderFrameHostIfValid() ==
                  web_contents()->GetPrimaryMainFrame();
     }
@@ -13141,6 +13143,7 @@ class WindowsWindow final : public Desktop,
    private:
     std::optional<base::UnguessableToken> drag_;
     GURL destination_;
+    GURL source_url_;
     content::WeakDocumentPtr document_;
   };
 
@@ -13170,8 +13173,7 @@ class WindowsWindow final : public Desktop,
         page->GetLastCommittedURL().spec().size() > 4096 ||
         page->GetController().GetPendingEntry() ||
         page->GetBrowserContext()->IsOffTheRecord() ||
-        page->GetVisibility() != content::Visibility::VISIBLE ||
-        !screenshot::Allowed(*page) || screenshot::FullPage::InFlight(*page))
+        page->GetVisibility() != content::Visibility::VISIBLE)
       return false;
     const auto split = DisplaySplit();
     if (!split || split->layout != split_layout_)
@@ -13184,6 +13186,12 @@ class WindowsWindow final : public Desktop,
         return true;
     }
     return false;
+  }
+
+  // Saving an accessible address remains available without screen capture.
+  bool CanCaptureFolioSource(content::WebContents* page) {
+    return VisibleFolioSource(page) && screenshot::Allowed(*page) &&
+           !screenshot::FullPage::InFlight(*page);
   }
 
   // XAML has recognised a drag on Copy Link. Leave its event handler
@@ -13252,7 +13260,7 @@ class WindowsWindow final : public Desktop,
       return false;
     for (auto& origin : folio_origins_) {
       auto* page = origin.web_contents();
-      if (!origin.Matches(*id, url) || !VisibleFolioSource(page))
+      if (!origin.Matches(*id, url) || !CanCaptureFolioSource(page))
         continue;
       screenshot::CopySurface(
           *page, {0, 0, 1, 1}, true,
@@ -13268,7 +13276,7 @@ class WindowsWindow final : public Desktop,
                           GURL address,
                           SkBitmap bitmap) {
     std::optional<std::vector<uint8_t>> png;
-    if (!bitmap.drawsNothing() && VisibleFolioSource(page.get()) &&
+    if (!bitmap.drawsNothing() && CanCaptureFolioSource(page.get()) &&
         page->GetLastCommittedURL() == address)
       png = gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, true);
     if (host_ && folio_links_api_)

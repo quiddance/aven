@@ -1223,11 +1223,17 @@ class FolioPanel {
                    UINT height) {
     if (image_ != request)
       return;
+    const auto life = Weak();
+    if (request->at &&
+        canvas_.DeferImageDrop([this, life, request, width, height] {
+          if (!life.expired())
+            FinishImage(request, width, height);
+        }))
+      return;
     image_.reset();
     if (!canvas_.CanImport() || composing() ||
         (request->paste && !canvas_.CanPasteImage()))
       return;
-    const auto life = Weak();
     const auto token = generation_;
     const bool added = width && height && canvas_.Insert(request, request->at);
     if (life.expired() || token != generation_)
@@ -1776,8 +1782,7 @@ class FolioPanel {
         [this, life, token](uint32_t result) {
           if (life.expired() || token != generation_ || !visible_ || !pane_)
             return;
-          // An intervening canvas action invalidates pending placement.
-          ResetImage();
+          image_notice_.Visibility(Visibility::Collapsed);
           if (!ReadInfo(false)) {
             Hide();
             return;
@@ -1793,6 +1798,12 @@ class FolioPanel {
             if (!life.expired() && token == generation_ && visible_)
               Back();
           });
+        },
+        [this, life, token] {
+          if (life.expired() || token != generation_ || !image_)
+            return false;
+          image_.reset();
+          return true;
         });
   }
 

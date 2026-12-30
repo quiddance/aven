@@ -167,9 +167,68 @@ int main(){
 """
         )
 
+    def test_drag_identity_includes_the_committed_route_and_destination(self):
+        host = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+        origin = PEER.method(host, "class FolioDragOrigin final")
+        self.compile_run(
+            r"""
+#include <cassert>
+#include <optional>
+#include <string>
+#include <vector>
+using GURL=std::string;
+namespace base {using UnguessableToken=int;}
+namespace content {
+struct RenderFrameHost;
+struct WeakDocumentPtr {
+ RenderFrameHost* frame=nullptr;
+ RenderFrameHost* AsRenderFrameHostIfValid() const {return frame;}
+};
+struct RenderFrameHost {WeakDocumentPtr GetWeakDocumentPtr(){return {this};}};
+struct WebContents {
+ GURL url;
+ RenderFrameHost* frame;
+ const GURL& GetLastCommittedURL(){return url;}
+ RenderFrameHost* GetPrimaryMainFrame(){return frame;}
+};
+struct DropData {
+ struct Info {GURL url;};
+ std::optional<int> drag_id;
+ std::vector<Info> url_infos;
+};
+struct WebContentsObserver {
+ WebContents* page=nullptr;
+ virtual void DidStartDrag(RenderFrameHost*,const DropData&)=0;
+ WebContents* web_contents() const {return page;}
+ void Observe(WebContents* p){page=p;}
+};
+}
+"""
+            + origin
+            + r""";
+int main(){
+ content::RenderFrameHost first,second;
+ content::WebContents page{"https://source.example/one",&first};
+ FolioDragOrigin origin;
+ origin.Track(&page);
+ GURL target="https://saved.example/";
+ origin.DidStartDrag(&first,{42,{{target}}});
+ assert(origin.Matches(42,target)&&!origin.Matches(43,target)&&!origin.Matches(42,page.url));
+ page.url="https://source.example/two";
+ assert(!origin.Matches(42,target));
+ origin.DidStartDrag(&first,{43,{{target}}});
+ assert(origin.Matches(43,target));
+ page.frame=&second;
+ assert(!origin.Matches(43,target));
+ origin.Track(nullptr);
+ assert(!origin.Matches(43,target));
+}
+"""
+        )
+
     def test_card_capture_requires_access_to_the_drawn_source_in_this_split(self):
         host = (ROOT / "platforms/windows/chromium/window.cc").read_text()
-        source = PEER.method(host, "bool VisibleFolioSource(")
+        source = PEER.method(host, "bool VisibleFolioSource(") + PEER.method(host, "bool CanCaptureFolioSource(")
         self.compile_run(
             r"""
 #include <cassert>
@@ -226,7 +285,8 @@ int main(){
  content::WebContents page,other;
  View empty{nullptr},web{&page};
  host.panes_={{&empty,&empty},{&web,&web}};
- auto visible=[&]{return host.VisibleFolioSource(&page);};
+ auto visible=[&]{return host.CanCaptureFolioSource(&page);};
+ page.allowed=false;assert(host.VisibleFolioSource(&page)&&!visible());page.allowed=true;
  assert(visible()&&!host.VisibleFolioSource(nullptr)&&!host.VisibleFolioSource(&other));
  for(auto* gate : {&host.owner,&host.space,&host.accessible,&web.drawn,&page.shown,&page.allowed}){
   *gate=false;assert(!visible());*gate=true;

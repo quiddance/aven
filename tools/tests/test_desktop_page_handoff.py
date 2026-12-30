@@ -24,16 +24,23 @@ def fixture():
 
 class DesktopPageHandoffTests(unittest.TestCase):
     def test_immediate_layout_and_focus_on_both_clients(self):
-        links_settings_test.LinksSettingsTests.compile_run(self, fixture())
+        source = fixture()
+        for client in ("Windows", "Linux"):
+            with self.subTest(client=client):
+                flags = f"#define IS_WIN {int(client == 'Windows')}\n"
+                links_settings_test.LinksSettingsTests.compile_run(self, flags + source)
 
 
 PEERS = r"""
+#include <algorithm>
 #include <cassert>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
+#define BUILDFLAG(flag) flag
 
 namespace content {
 enum class Visibility { HIDDEN, VISIBLE };
@@ -73,8 +80,15 @@ struct WebContents : std::enable_shared_from_this<WebContents> {
   }
 };
 }
+namespace base {
+template <class T> using WeakPtr = typename T::Weak;
+}
 using Page = content::WebContents;
 using Visibility = content::Visibility;
+struct SplitGroup {
+  std::vector<Page*> pages;
+  std::vector<std::string> pane_ids;
+};
 struct TabState {
   bool pending_web_navigation = false, load_saved_url = true;
   bool attempted_pending_load = false;
@@ -134,13 +148,12 @@ struct Desktop {
     if (on_dismiss) on_dismiss();
   }
   bool closing_ = false, available = true, foreground = true;
-  bool split_layout_ = false;
-  struct Split { std::vector<Page*> pages; };
-  std::optional<Split> GetActiveSplit() const {
-    if (split_layout_)
-      return Split{{active_}};
-    return std::nullopt;
-  }
+  std::optional<SplitGroup> split_layout_;
+  std::optional<SplitGroup> DisplaySplit() const { return split_layout_; }
+#if BUILDFLAG(IS_WIN)
+  std::string selected_folio;
+  std::string SelectedFolioTab() const { return selected_folio; }
+#endif
   int empty_focus = 0, preview_focus = 0;
   struct Preview { Page value; Page* page() { return &value; } } preview, *quick_view_ = nullptr;
   bool CanFocusQuickView(Page*) { return true; }
@@ -214,14 +227,27 @@ void Exercise() {
 
   Client split;
   split.active_ = first.get();
-  split.split_layout_ = true;
+  split.split_layout_ = SplitGroup{{first.get(), second.get()}, {"first", "second"}};
+  second->controller.needs_reload = true;
   split.FocusActive(true);
   assert(split.widget.layouts == 0 && first->focuses == 17);
+  assert(second->controller.navigations == 1 && second->focuses == 15);
   split.find_ = typename Client::Find{first.get()};
   split.active_ = second.get();
   split.on_dismiss = [&] { split.active_ = first.get(); };
   split.FocusActive(true);
   assert(!split.find_ && first->focuses == 17 && second->focuses == 15);
+
+#if BUILDFLAG(IS_WIN)
+  // Restoring a selected native pane loads its web sibling without moving focus.
+  Client native;
+  native.selected_folio = "folio";
+  native.split_layout_ = SplitGroup{{nullptr, second.get()}, {"folio", "second"}};
+  second->controller.needs_reload = true;
+  native.FocusActive(true);
+  assert(!native.empty_focus && !native.widget.layouts);
+  assert(second->controller.navigations == 2 && second->focuses == 15);
+#endif
 
   for (int event = 0; event < 10; ++event) {
     Client owner;
@@ -249,7 +275,10 @@ void Exercise() {
   }
 }
 int main() {
+#if BUILDFLAG(IS_WIN)
   Exercise<Windows>();
+#else
   Exercise<Linux>();
+#endif
 }
 """

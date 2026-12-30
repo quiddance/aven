@@ -87,7 +87,8 @@ class FolioCanvas {
     void* link_context = nullptr;
     bool highlighting = false;
     uint64_t pending = 0;
-    std::optional<std::vector<uint8_t>> deferred;
+    std::function<bool()> cancel_image;
+    std::function<void(Session&)> deferred;
     static constexpr UINT kResumeDrop = WM_APP + 0x26A;
     WorldPoint drop_point{};
     std::string destination;
@@ -127,16 +128,23 @@ class FolioCanvas {
         InvalidateRect(window, nullptr, FALSE);
     }
 
-    void CancelDrop() {
-      pending = 0;
+    bool CancelDrop() {
+      const bool link = std::exchange(pending, 0) != 0;
       destination.clear();
-      deferred.reset();
+      deferred = {};
+      return (cancel_image && cancel_image()) || link;
     }
 
-    void Notify(uint32_t result, bool viewport = false) {
-      // A late compositor response must not add a card over a more recent
-      // edit, replace the new selection or erase the user's redo history.
-      if (!viewport)
+    bool Navigating() const {
+      // A first touch can still turn into a pinch. A single-contact edit
+      // cancels the drop at commit, before the posted resume can run.
+      return drag == Drag::kHand || drag == Drag::kPinch ||
+             (first_id && (drag == Drag::kObject || drag == Drag::kTransform));
+    }
+
+    void Notify(uint32_t result, bool preserve_drop = false) {
+      // A late response must not replace a newer edit or selection.
+      if (!preserve_drop)
         CancelDrop();
       Redraw();
       if (pane && edited)
@@ -374,8 +382,10 @@ class FolioCanvas {
       Disarm();
       ClearPreview();
       EndText();
+      const bool navigation =
+          event == FolioPan || (tool == FolioPan && event == FolioSelect);
       tool = event;
-      Notify(1);
+      Notify(1, navigation);
     }
 
     bool PreviewStyle(double id, const std::string& json) {
@@ -416,7 +426,7 @@ class FolioCanvas {
       if (key == '0' || key == VK_NUMPAD0) {
         const auto result = Edit(FolioSetZoom);
         RefreshHover();
-        Notify(result);
+        Notify(result, true);
         return true;
       }
       const bool plus = key == VK_OEM_PLUS || key == VK_ADD;
@@ -427,7 +437,7 @@ class FolioCanvas {
         const auto result = surface->Pointer(
             FolioZoom, bounds.right * .5, bounds.bottom * .5, plus ? 1.25 : .8);
         RefreshHover();
-        Notify(result);
+        Notify(result, true);
       }
       return true;
     }
@@ -592,7 +602,7 @@ class FolioCanvas {
             BeginText();
           }
         }
-        Notify(result);
+        Notify(result, Navigating());
       }
     }
 
@@ -1260,10 +1270,13 @@ class FolioCanvas {
     bool FinishLink(uint64_t request, const uint8_t* bytes, size_t length) {
       if (!request || pending != request)
         return false;
-      if (drag == Drag::kHand || drag == Drag::kPinch) {
-        deferred.emplace();
+      if (Navigating()) {
+        std::vector<uint8_t> preview;
         if (bytes && length && length <= 1024 * 1024)
-          deferred->assign(bytes, bytes + length);
+          preview.assign(bytes, bytes + length);
+        deferred = [request, data = std::move(preview)](Session& session) {
+          session.FinishLink(request, data.data(), data.size());
+        };
         return true;
       }
       pending = 0;
@@ -1339,7 +1352,7 @@ class FolioCanvas {
               files, DragFinish);
       POINT at{};
       RECT bounds{};
-      if (!files || !drop_image || !CanImport() ||
+      if (!files || pending || !drop_image || !CanImport() ||
           !DragQueryPoint(files, &at) || !GetClientRect(window, &bounds) ||
           !PtInRect(&bounds, at) ||
           DragQueryFileW(files, UINT_MAX, nullptr, 0) != 1)
@@ -1429,10 +1442,8 @@ class FolioCanvas {
     }
 
     bool Escape() {
-      if (pending) {
-        CancelDrop();
+      if (CancelDrop())
         return true;
-      }
       if (composing)
         return true;
       if (drag != Drag::kNone) {
@@ -1525,8 +1536,8 @@ class FolioCanvas {
           break;
         case kResumeDrop:
           if (deferred && drag == Drag::kNone) {
-            auto data = std::exchange(deferred, {});
-            FinishLink(pending, data->data(), data->size());
+            auto resume = std::exchange(deferred, {});
+            resume(*this);
           }
           return 0;
         case WM_PAINT: {
@@ -1737,7 +1748,8 @@ class FolioCanvas {
               const FolioApi& api,
               AvenCoreFolio pane,
               std::function<void(uint32_t)> edited,
-              std::function<void()> back) {
+              std::function<void()> back,
+              std::function<bool()> cancel_image = {}) {
     if (session_ || !parent || !api || !pane ||
         GetWindowThreadProcessId(parent, nullptr) != GetCurrentThreadId())
       return false;
@@ -1751,6 +1763,7 @@ class FolioCanvas {
     next->shortcut = shortcut;
     next->paste_image = paste_image;
     next->edit_image = edit_image;
+    next->cancel_image = std::move(cancel_image);
     next->drop_image = drop_image;
     next->links = links;
     next->link_context = link_context;
@@ -1791,6 +1804,13 @@ class FolioCanvas {
                                   next->links.open && api.links())))
       DragAcceptFiles(next->window, TRUE);
     session_ = std::move(next);
+    return true;
+  }
+
+  bool DeferImageDrop(std::function<void()> resume) {
+    if (!session_ || !session_->Navigating())
+      return false;
+    session_->deferred = [resume = std::move(resume)](Session&) { resume(); };
     return true;
   }
 
