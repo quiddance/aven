@@ -94,12 +94,83 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def navigation_fixture(self):
+        port = self.server.server_port
+        other = f"http://shop.destination.test:{port}"
+        original = "/navigation-land?gclid=x&keep=%2f%26&fbclid=y&keep=one+two&gclid=z"
+        clean = "/navigation-land?keep=%2f%26&keep=one+two"
+        signed = "/navigation-land?gclid=x&signature=opaque"
+        if self.path in (original, clean, signed):
+            label = {original: "original", clean: "clean", signed: "signed"}[self.path]
+            if self.headers.get("Referer"):
+                label = "unexpected-referrer"
+            return self.repair_page(f"<title>{label}</title>".encode())
+        returns = {
+            "/navigation-login?state=opaque&gclid=x": "/navigation-callback?code=opaque&gclid=x",
+            "/navigation-checkout?gclid=x": "/navigation-payment?receipt=opaque&gclid=x",
+        }
+        if self.path in returns:
+            self.send_response(302)
+            self.send_header("Location", other + returns[self.path])
+            self.end_headers()
+            return
+        if self.path in returns.values():
+            return self.repair_page(b"""<script>
+                document.title = localStorage.getItem('own') ? 'session-kept' : 'session-lost';
+                </script>""")
+        if self.path == "/navigation-bounce":
+            return self.repair_page(
+                b"""<script>
+                const seen = localStorage.getItem('visit') && document.cookie.includes('visit=1');
+                localStorage.setItem('visit', '1');
+                document.cookie = "visit=1; SameSite=Lax; Path=/";
+                location.replace('"""
+                + other.encode()
+                + b"""/navigation-destination?' + (seen ? 'again' : 'first'));
+                </script>"""
+            )
+        if self.path in ("/navigation-destination?first", "/navigation-destination?again"):
+            return self.repair_page(
+                b"""<script>
+                const prior = localStorage.getItem('own');
+                document.title = (prior ? 'repeat' : 'initial') + location.search;
+                localStorage.setItem('own', '1');
+                </script>"""
+            )
+        links = {
+            "/navigation-start": other + original + "#part",
+            "/navigation-tab": other + original + "#part",
+            "/navigation-identity": f"http://via.bounce.test:{port}/navigation-login?state=opaque&gclid=x",
+            "/navigation-order": f"http://via.bounce.test:{port}/navigation-checkout?gclid=x",
+            "/navigation-same": original,
+            "/navigation-signed": other + signed,
+            "/navigation-hop": f"http://via.bounce.test:{port}/navigation-bounce",
+            "/navigation-skip": "https://out.reddit.com/?url=https%3A%2F%2Fwww.example.org%2F",
+        }
+        start = '<title>ready</title><meta name="referrer" content="no-referrer">'
+        style = 'style="position:fixed;inset:0;width:100%;height:100%"'
+        if self.path == "/navigation-form":
+            return self.repair_page(
+                (
+                    start
+                    + f'<form method="post" action="{other}/navigation-post?gclid=x"><button {style}>Submit</button></form>'
+                ).encode()
+            )
+        if self.path in links:
+            target = 'target="_blank"' if self.path == "/navigation-tab" else ""
+            return self.repair_page((start + f'<a href="{links[self.path]}" {target} {style}>Follow</a>').encode())
+        self.send_error(404)
+
     def do_POST(self):
+        if self.path == "/navigation-post?gclid=x":
+            return self.repair_page(b"<title>posted-with-id</title>")
         if self.path == "/cosmetic-post":
             return self.repair_page(b"<title>posted</title>")
         self.send_error(404)
 
     def do_GET(self):
+        if self.path.startswith("/navigation-"):
+            return self.navigation_fixture()
         if self.path in {"/cosmetic-16", "/cosmetic-17"}:
             count = int(self.path.removeprefix("/cosmetic-"))
             body = f'<title>frames-{count}</title><div class="aD-sLoT"></div>'.encode()
@@ -816,6 +887,14 @@ def main(
             context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(certificate, key)
+            navigation_hosts = set()
+            if cosmetic_only:
+
+                def note_host(_socket, name, _context):
+                    if name in ("out.reddit.com", "www.example.org"):
+                        navigation_hosts.add(name)
+
+                context.set_servername_callback(note_host)
             tls_server.socket = context.wrap_socket(tls_server.socket, server_side=True)
             tls_worker = threading.Thread(target=tls_server.serve_forever, daemon=True)
             tls_worker.start()
@@ -902,7 +981,11 @@ def main(
                 args.extend(["--aven-smoke-cosmetic-only", "-AvenAutomaticallyUpdates", disabled])
                 args.append("--no-proxy-server")
                 resolver = next(i for i, arg in enumerate(args) if arg.startswith("--host-resolver-rules="))
-                args[resolver] += ", MAP cosmetic.aven.test 127.0.0.1"
+                args[resolver] += (
+                    ", MAP cosmetic.aven.test 127.0.0.1, MAP shop.destination.test 127.0.0.1, MAP via.bounce.test 127.0.0.1"
+                )
+                for host in ("out.reddit.com", "www.example.org"):
+                    args[resolver] += f", MAP {host} 127.0.0.1:{tls_server.server_port}"
             if full_page_only:
                 args.append("--aven-smoke-full-page-only")
             if glance_colors_only:
@@ -1173,6 +1256,10 @@ def main(
                     }
                     if b"aven-lorica-controls-v1" in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
                         expected.add("aven-lorica-controls-v1")
+                        if b"aven-lorica-navigation-v1" in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
+                            expected.add("aven-lorica-navigation-v1")
+                            if navigation_hosts != {"www.example.org"}:
+                                raise RuntimeError("Unexpected navigation TLS hosts")
                     if os.environ.get("AVEN_SMOKE_LORICA_PACKS") == "1":
                         expected.add("aven-lorica-packs-v1")
                 if full_page_only:

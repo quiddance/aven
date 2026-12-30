@@ -377,6 +377,11 @@ class BlockingFactory : public network::SelfDeletingURLLoaderFactory {
 };
 }  // namespace
 
+bool AvenProtectNavigation(const GURL& url) {
+  return url.SchemeIsHTTPOrHTTPS() && Settings().trackers &&
+         !(AllowedCategories(url) & 2);
+}
+
 void AvenObserveCosmeticFiltering(content::WebContents* contents) {
   CosmeticPage::CreateForWebContents(contents, &CosmeticPolicy);
 }

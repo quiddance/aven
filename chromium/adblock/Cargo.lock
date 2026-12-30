@@ -539,7 +539,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lorica"
 version = "0.1.0"
-source = "git+https://github.com/quiddance/lorica?rev=25a3e8e5dabe702bc4bbc1fab9bc5ac6e0aa8c86#25a3e8e5dabe702bc4bbc1fab9bc5ac6e0aa8c86"
+source = "git+https://github.com/quiddance/lorica?rev=acbdeaa673886ad88015cfa9b9643579d59ff223#acbdeaa673886ad88015cfa9b9643579d59ff223"
 dependencies = [
  "adblock",
  "addr",

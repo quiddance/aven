@@ -176,7 +176,13 @@ class ReleaseHistory(unittest.TestCase):
         self.put("changes/cosmetic.md", "macos,windows feature\nHide matching ad slots.")
         before, _ = rp.release_plan(self.commit(), "macos/v1.0.0")
         self.assertFalse(before["native_changed"])
-        for name in ("cosmetic_matches.h", "cosmetic_page.h", "cosmetic_renderer.h"):
+        for name in (
+            "cosmetic_matches.h",
+            "cosmetic_page.h",
+            "cosmetic_renderer.h",
+            "navigation_privacy.h",
+            "navigation_privacy.cc",
+        ):
             with self.subTest(name=name):
                 self.put("platforms/desktop/chromium/" + name, "changed")
                 after, _ = rp.release_plan(self.commit(), "macos/v1.0.0")

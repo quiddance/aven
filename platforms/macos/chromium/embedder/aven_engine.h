@@ -52,6 +52,11 @@ void AvenOfferAddressSave(
     const autofill::AutofillProfile* original_profile,
     autofill::AutofillClient::SaveAddressBubbleType bubble_type,
     autofill::AutofillClient::AddressProfileSavePromptCallback callback);
+namespace blink {
+class URLLoaderThrottle;
+}
+std::unique_ptr<blink::URLLoaderThrottle>
+AvenLinkRequest(content::WebContents* contents, int64_t id, const GURL& url);
 void AvenAddNavigationThrottle(content::NavigationThrottleRegistry& registry);
 bool AvenOwnsWebContents(content::WebContents* contents);
 // Discovery and dispatch must agree on the requesting AppKit window.

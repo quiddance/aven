@@ -38,6 +38,13 @@ final class PageLinkTests: XCTestCase {
         XCTAssertNil(BrowserCommand.reload.pageLink(address, title: "Test"))
     }
 
+    func testProtectedNavigationParametersAlsoPreserveManualCopies() throws {
+        for key in ["RelayState", "checkout", "client_id", "id_token", "session-token", "download"] {
+            let url = try XCTUnwrap(URL(string: "https://example.org/?fbclid=1&\(key)=opaque"))
+            XCTAssertEqual(PageLink.clean(url), url.absoluteString)
+        }
+    }
+
     func testTrackingOnlyLeavesNoQueryDelimiter() throws {
         for suffix in ["", "#", "#here"] {
             let address = try XCTUnwrap(URL(string: "http://a.test/?utm_medium=email&gclid=abc&gclid=xyz" + suffix))

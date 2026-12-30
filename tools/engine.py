@@ -26,6 +26,8 @@ SHARED_EMBEDDER_FILES = (
     Path("platforms/desktop/chromium/cosmetic_matches.h"),
     Path("platforms/desktop/chromium/cosmetic_page.h"),
     Path("platforms/desktop/chromium/cosmetic_renderer.h"),
+    Path("platforms/desktop/chromium/navigation_privacy.cc"),
+    Path("platforms/desktop/chromium/navigation_privacy.h"),
     Path("platforms/desktop/chromium/debugging_consent.h"),
     Path("platforms/desktop/chromium/extension_panel_url.h"),
     Path("platforms/desktop/chromium/full_page_capture.inc"),

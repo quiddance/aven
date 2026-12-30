@@ -98,6 +98,43 @@
             XCTAssertFalse(reopened.preferences.contentBlocking.hideElements)
         }
 
+        func testOriginalLinkRequiresDocumentCapability() throws {
+            _ = NSApplication.shared
+            for available in [false, true] {
+                let view = LoricaSurface.Container(page: true)
+                defer { view.close() }
+                let host = try XCTUnwrap(view.host)
+                var site = ProtectionSnapshot.Site(
+                    host: "shop.example", allowAds: false, allowTrackers: false,
+                    blockedAds: 0, blockedTrackers: 0, blockedRequests: 0)
+                site.canRepair = true
+                site.repair = .init(
+                    ["canReveal": 0, "canReload": 0, "revealed": 0, "adsPaused": 0],
+                    originalHost: available ? "source.example" : nil)
+                var last: String?
+                host.onIntent = { data in
+                    let intent = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    last = intent?["op"] as? String
+                }
+                view.apply(
+                    .init(
+                        ads: true, trackers: true, hiding: true, exceptionCount: 0, site: site, lists: nil, error: nil))
+                view.setFrameSize(host.sizeThatFits(width: 252))
+                settle(view)
+                try button(view, "Site not working?").performClick(nil)
+                view.setFrameSize(host.sizeThatFits(width: 252))
+                settle(view)
+                if available {
+                    try button(view, "Open original link").performClick(nil)
+                    settle(view)
+                    XCTAssertEqual(last, "openOriginal")
+                } else {
+                    XCTAssertFalse(
+                        descendants(view).compactMap { $0 as? NSButton }.contains { $0.title == "Open original link" })
+                }
+            }
+        }
+
         func testMountedSettingsAndPage() throws {
             _ = NSApplication.shared
             for page in [false, true] {

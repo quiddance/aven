@@ -27,8 +27,9 @@
             let canReload: Bool
             let revealed: Bool
             let adsPaused: Bool
+            let originalHost: String?
 
-            init?(_ state: [String: NSNumber]?) {
+            init?(_ state: [String: NSNumber]?, originalHost: String? = nil) {
                 guard let state, let reveal = state["canReveal"], let reload = state["canReload"],
                     let visible = state["revealed"], let paused = state["adsPaused"]
                 else { return nil }
@@ -36,6 +37,7 @@
                 canReload = reload.boolValue
                 revealed = visible.boolValue
                 adsPaused = paused.boolValue
+                self.originalHost = originalHost
             }
         }
 
@@ -168,7 +170,7 @@
             enum Operation: String, Decodable {
                 case ads, trackers, hiding, standard, update, exceptions
                 case germany, italy, china, dutch, portuguese, spanish, cookie
-                case protect, allowAds, allowTrackers, reset, reload, privacy, reveal, reloadOnce, inspect
+                case protect, allowAds, allowTrackers, reset, reload, privacy, reveal, reloadOnce, inspect, openOriginal
             }
             let op: Operation
             let value: Bool?
@@ -244,7 +246,8 @@
             let next = data.map { ProtectionSnapshot.Lists($0, packs: selection) }
             if next != status { status = next }
             guard let target = document, current(target) else { return }
-            let available = ProtectionSnapshot.Repair(target.page.siteRepairState)
+            let available = ProtectionSnapshot.Repair(
+                target.page.siteRepairState, originalHost: target.page.originalLinkHost ?? nil)
             if repair != available { repair = available }
             guard let session = inspection else { return }
             target.page.countHiddenElements?(document: target.token) { count in
@@ -275,6 +278,13 @@
                         error = "Could not change element hiding."
                     }
                     refresh()
+                case .openOriginal:
+                    if target.page.openOriginalLink?(document: target.token) == true {
+                        target.dismiss()
+                    } else {
+                        error = "The original link is no longer available."
+                        refresh()
+                    }
                 case .reloadOnce:
                     if target.page.reloadAllowingAdsOnce?(document: target.token) == true {
                         target.dismiss()

@@ -28,7 +28,7 @@
  
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1798,11 +1798,26 @@
+@@ -1798,11 +1798,28 @@
    }
  
    if (is_mac) {
@@ -47,6 +47,8 @@
 +      "//aven_embedder/aven_network_browser.mm",
 +      "//aven_embedder/aven_engine.h",
 +      "//aven_embedder/aven_engine.mm",
++      "//aven_embedder/navigation_privacy.h",
++      "//aven_embedder/navigation_privacy.cc",
 +      "//aven_embedder/aven_pdf.h",
 +      "//aven_embedder/aven_pdf.mm",
 +      "//aven_embedder/aven_floating_popup.h",
@@ -145,7 +147,17 @@
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -6931,6 +6940,10 @@
+@@ -6279,3 +6288,9 @@
+   CHECK(browser_context, base::NotFatalUntil::M163);
+   Profile* profile = Profile::FromBrowserContext(browser_context);
++#if BUILDFLAG(IS_MAC)
++  if (navigation_id && wc_getter && request.is_outermost_main_frame) {
++    if (auto link = AvenLinkRequest(wc_getter.Run(), *navigation_id, request.url))
++      result.push_back(std::move(link));
++  }
++#endif
+   CHECK(profile, base::NotFatalUntil::M163);
+@@ -6931,6 +6946,10 @@
      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
      bool is_for_network_service) {
