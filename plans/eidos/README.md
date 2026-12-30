@@ -9,6 +9,12 @@ QUI-507 · 30 December 2026 · [Migration plan](../eidos-desktop.md)
 
 These are discovery records for Aven `298ad260`, based on the linked sources, [UI behavior](../../docs/UI_BEHAVIOR.md), [design](../../DESIGN.md), [shortcuts](../../docs/SHORTCUTS.md) and the two Aven client backlogs. They group related interactions for assignment. The counts measure neither feature parity nor test passes. No live observation is implied.
 
+## Business rules before UI changes
+
+QUI-537 compares [shared decisions and contract tests](rules-shared.md), [Mac and AvenKit call sites](rules-macos.md) and [Windows and bridge call sites](rules-windows.md). Join the three tables by the component ticket, then trace every related interaction above. The examples identify responsibilities, not a complete list of assertions. QUI-538 owns shared extraction and headless replay before each component uses a rule.
+
+For example, the host supplies the current window and editing context. Shared code determines the eligible target and whether the command is available. When a close request needs a browser confirmation, the adapter returns the answer with its request identity. Shared code handles veto, stale delivery and the next effect exactly once. The Eidos view reflects the resulting state. Test both callers with the same capability inputs before changing either view.
+
 ## How to use this register
 
 Each section names the responsible migration ticket. Match by capability and outcome across the two catalogs. IDs stay stable when labels change. Expand each group into separate case IDs for every reachable state, input, transition and exit under QUI-509. Record both reference and candidate evidence using [the parity checklist](../eidos-desktop.md#how-to-prove-parity). A test link can cover only part of a group. Resolve every unmapped case and identify missing assertions in linked tests too.
