@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -84,6 +86,11 @@ def guard():
     ):
         raise ValueError("Unexpected worker")
     integration.checked(os.environ["GITHUB_RUN_ID"], "[1-9][0-9]{0,19}")
+    previous = os.environ.get("PREVIOUS_RUN", "")
+    if previous:
+        integration.checked(previous, "[1-9][0-9]{0,19}")
+        if stage != "verify" or previous == os.environ["GITHUB_RUN_ID"]:
+            raise ValueError("Only a fresh verification may read a previous run")
     for kind in {"engine", *INPUTS[stage]}:
         integration.checked(os.environ[kind.upper() + "_DIGEST"], "[a-f0-9]{64}")
     if "unsigned" in INPUTS[stage]:
@@ -141,7 +148,10 @@ def digest(path):
 def key(kind):
     if kind == "engine":
         return "probe/desktop-v1/macos-intel.zip"
-    return "probe/intel-rehearsal/" + os.environ["GITHUB_RUN_ID"] + "/" + kind + ".zip"
+    run = os.environ["GITHUB_RUN_ID"]
+    if os.environ["INTEL_STAGE"] == "verify" and kind in {"signed", "unsigned"}:
+        run = os.environ.get("PREVIOUS_RUN") or run
+    return "probe/intel-rehearsal/" + run + "/" + kind + ".zip"
 
 
 def transfer(operation, kind, *args):
@@ -197,6 +207,70 @@ def fetch(root, stage):
             path.unlink()
 
 
+# Translate only known diagnostics from the pinned desktop smoke suite.
+# The exception can contain raw browser logs. No captured substring may reach Actions.
+DESKTOP_ERRORS = {
+    "The compact meeting viewport": "meeting-viewport",
+    "Meeting focus handoff": "meeting-focus",
+    "Meeting window did not": "meeting-window",
+    "Manual meeting PiP": "meeting-manual",
+    "Meeting Document PiP": "meeting-document",
+    "The meeting": "meeting",
+    "Could not click the location": "location-input",
+    "Location fixture did not reload": "location-reload",
+    "Location fixture could not receive": "location-click",
+    "Fresh location prompt missing": "location-prompt",
+    "Location denial": "location-denial",
+    "Notification permission": "notifications",
+    "Approved fake camera": "camera",
+    "Permission isolation": "device-isolation",
+    "Denied device": "device-denial",
+    "Quick View": "quick-view",
+    "The popup sizing": "popup-sizing",
+    "Aven smoke test failed": "browser-exit",
+    "Chromium smoke test timed out": "browser-timeout",
+    "Incomplete or failed browser smoke test": "browser-report",
+}
+MILESTONES = (
+    "site-permission-bubble",
+    "media-device-denial",
+    "media-device-permission",
+    "meeting-pip-lock",
+    "meeting-pip-links",
+    "meeting-pip-chat",
+    "meeting-pip-resize",
+    "meeting-pip-size-toggle",
+    "meeting-pip",
+    "document-pip",
+    "muted-video-pip",
+    "automatic-app-video-pip",
+    "automatic-video-pip",
+    "video-pip-size-toggle",
+    "video-pip-close-pauses",
+    "video-pip",
+    "tab-media-lifecycle",
+    "quick-view-layout",
+    "glance-page-transfer",
+    "native-extension-actions",
+    "bridge-version",
+)
+
+
+def desktop_phase(log):
+    log.seek(max(0, log.seek(0, os.SEEK_END) - 65536))
+    trace = log.read(65536).decode("utf-8", errors="replace")
+    match = re.search(r"RuntimeError: Incomplete or failed browser smoke test: (.*)", trace)
+    report = match[1] if match else trace
+    label = next((label for text, label in DESKTOP_ERRORS.items() if text in report), "headed")
+    checks = re.search(r"'checks': \[([^\]]*)\]", report)
+    if checks:
+        positions = [(checks[1].rfind(repr(name)), name) for name in MILESTONES]
+        position, last = max(positions)
+        if position >= 0:
+            return f"{label} after {last}"
+    return label
+
+
 def execute(root, stage, operation):
     env = clean_env()
     if operation == "work":
@@ -208,21 +282,25 @@ def execute(root, stage, operation):
             if not os.environ.get(name):
                 raise ValueError("Missing signing input")
             env[name] = os.environ[name]
-    result = subprocess.run(
-        [sys.executable, "-E", "-s", "hosted_intel.py", operation],
-        cwd=root,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    if result.returncode:
-        marker = root / "phase"
-        phase = ""
-        if marker.is_file() and not marker.is_symlink() and marker.stat().st_size <= 32:
-            phase = marker.read_bytes().decode("ascii", errors="replace")
-        raise SystemExit("Intel rehearsal failed during " + (phase if phase in PHASES else "startup") + ".")
+    with tempfile.TemporaryFile() as log:
+        result = subprocess.run(
+            [sys.executable, "-E", "-s", "hosted_intel.py", operation],
+            cwd=root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=log if stage == "verify" else subprocess.DEVNULL,
+            check=False,
+        )
+        if result.returncode:
+            marker = root / "phase"
+            phase = ""
+            if marker.is_file() and not marker.is_symlink() and marker.stat().st_size <= 32:
+                phase = marker.read_bytes().decode("ascii", errors="replace")
+            label = phase if phase in PHASES else "startup"
+            if stage == "verify" and label == "headed":
+                label = desktop_phase(log)
+            raise SystemExit("Intel rehearsal failed during " + label + ".")
 
 
 def store(root, stage):

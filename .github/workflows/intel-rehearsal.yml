@@ -1,10 +1,23 @@
 name: Signed Intel rehearsal
+run-name: ${{ inputs.recheck_run && 'Verify prior signed Intel build' || 'Signed Intel rehearsal' }}
 on:
   workflow_dispatch:
     inputs:
       digest:
         description: SHA-256 of the reviewed staged Intel package
         required: true
+        type: string
+      recheck_run:
+        description: Optional previous signed run for verification and upgrade only
+        type: string
+      recheck_unsigned:
+        description: Previous unsigned package SHA-256 (recheck only)
+        type: string
+      recheck_signed:
+        description: Previous signed package SHA-256 (recheck only)
+        type: string
+      recheck_receipt:
+        description: Previous assembly receipt SHA-256 (recheck only)
         type: string
 permissions:
   contents: read
@@ -14,6 +27,7 @@ concurrency:
 jobs:
   assemble:
     if: >-
+      inputs.recheck_run == '' && !inputs.recheck_unsigned && !inputs.recheck_signed && !inputs.recheck_receipt &&
       github.repository == 'quiddance/aven' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.run_attempt == 1 && github.actor_id == '767890'
     permissions:
@@ -67,6 +81,10 @@ jobs:
       TEST_NOTARY_ISSUER: ${{ secrets.TEST_NOTARY_ISSUER }}
   verify:
     needs: [assemble, notarize]
+    if: >-
+      (cancelled() == false) &&
+      ((inputs.recheck_run == '' && needs.assemble.result == 'success' && needs.notarize.result == 'success') ||
+       (inputs.recheck_run != '' && needs.assemble.result == 'skipped' && needs.notarize.result == 'skipped'))
     permissions:
       contents: read
       id-token: write
@@ -74,14 +92,16 @@ jobs:
     with:
       stage: verify
       digest: ${{ inputs.digest }}
-      unsigned: ${{ needs.assemble.outputs.handoff }}
-      receipt: ${{ needs.assemble.outputs.receipt }}
-      signed: ${{ needs.notarize.outputs.handoff }}
+      previous: ${{ inputs.recheck_run }}
+      unsigned: ${{ inputs.recheck_unsigned || needs.assemble.outputs.handoff }}
+      receipt: ${{ inputs.recheck_receipt || needs.assemble.outputs.receipt }}
+      signed: ${{ inputs.recheck_signed || needs.notarize.outputs.handoff }}
     secrets:
       INTEL_TRANSFER: ${{ secrets.INTEL_TRANSFER }}
       CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
   upgrade:
     needs: verify
+    if: cancelled() == false && needs.verify.result == 'success'
     permissions:
       contents: read
       id-token: write
@@ -100,7 +120,15 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 2
     steps:
-      - name: Require all five stages
+      - name: Require all five fresh stages or both explicit verification stages
         env:
-          PASSED: ${{ join(needs.*.result, ',') }}
-        run: test "$PASSED" = success,success,success,success,success
+          PREVIOUS: ${{ inputs.recheck_run }}
+          PREP: ${{ needs.assemble.result }},${{ needs.example.result }},${{ needs.notarize.result }}
+          CHECKS: ${{ needs.verify.result }},${{ needs.upgrade.result }}
+        run: |
+          test "$CHECKS" = success,success
+          if [ -n "$PREVIOUS" ]; then
+            test "$PREP" = skipped,skipped,skipped
+          else
+            test "$PREP" = success,success,success
+          fi

@@ -48,6 +48,47 @@ class Rehearsal(unittest.TestCase):
             with patch("subprocess.check_output", return_value=b"1"), self.assertRaises(ValueError):
                 worker.guard()
 
+    def test_recheck_reads_only_previous_packages_and_writes_only_to_fresh_run(self):
+        with (
+            patch.dict(os.environ, INTEL_STAGE="verify", PREVIOUS_RUN="122", SIGNED_DIGEST="d" * 64),
+            patch("platform.system", return_value="Darwin"),
+            patch("platform.machine", return_value="x86_64"),
+            patch("subprocess.check_output", side_effect=lambda cmd: b"GenuineIntel" if "-n" in cmd else b"0"),
+        ):
+            self.assertEqual(worker.guard(), "verify")
+            for kind in ("signed", "unsigned"):
+                self.assertEqual(worker.key(kind), f"probe/intel-rehearsal/122/{kind}.zip")
+            self.assertEqual(worker.key("verified"), "probe/intel-rehearsal/123/verified.zip")
+            self.assertEqual(worker.key("engine"), "probe/desktop-v1/macos-intel.zip")
+            for stage in ("assemble", "example", "notarize", "upgrade"):
+                with patch.dict(os.environ, INTEL_STAGE=stage), self.assertRaises(ValueError):
+                    worker.guard()
+            for invalid in ("123", "../122", "0", "122\n"):
+                with patch.dict(os.environ, PREVIOUS_RUN=invalid), self.assertRaises(ValueError):
+                    worker.guard()
+            for key in ("SIGNED_DIGEST", "UNSIGNED_DIGEST", "RECEIPT"):
+                with patch.dict(os.environ, {key: ""}), self.assertRaises(ValueError):
+                    worker.guard()
+
+    def test_desktop_failure_emits_only_known_labels(self):
+        def fail(*args, **kwargs):
+            kwargs["stderr"].write(
+                b"RuntimeError: Incomplete or failed browser smoke test: "
+                b"{'checks': ['meeting-pip', 'meeting-pip-resize', 'private detail'], "
+                b"'error': 'Fresh location prompt missing: private title'}\n::warning::private detail"
+            )
+            return type("Failure", (), {"returncode": 1})
+
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=fail):
+            (Path(tmp) / "phase").write_text("headed")
+            with self.assertRaisesRegex(
+                SystemExit, r"^Intel rehearsal failed during location-prompt after meeting-pip-resize\.$"
+            ):
+                worker.execute(Path(tmp), "verify", "work")
+        with tempfile.TemporaryFile() as stream:
+            stream.write(b"private data\n" * 10000)
+            self.assertEqual(worker.desktop_phase(stream), "headed")
+
     def test_signer_requires_exact_approval(self):
         with (
             patch.object(worker.integration, "fetch") as fetch,
