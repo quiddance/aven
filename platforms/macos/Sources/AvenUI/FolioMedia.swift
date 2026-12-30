@@ -51,46 +51,11 @@
             )
         }
 
-        struct Provider: Decodable {
-            let kind: Kind
-            let source: String
-            let url: URL
-            let name: String
-            let label: String
-            let width: Int
-            let height: Int
-            let bar: Int
-
-            var title: String { String(label.capitalized.prefix(120)) }
-
-            static func resolve(_ source: String, matching kind: Kind? = nil) -> Self? {
-                guard !source.isEmpty, source.utf8.count <= 4096 else { return nil }
-                let expected = Array((kind?.rawValue ?? "").utf8)
-                var data = Data(count: 16 * 1024)
-                let count = data.withUnsafeMutableBytes { output in
-                    Data(source.utf8).withUnsafeBytes { input in
-                        expected.withUnsafeBufferPointer { token in
-                            aven_folio_provider(
-                                input.bindMemory(to: UInt8.self).baseAddress, input.count,
-                                token.baseAddress, token.count, output.bindMemory(to: UInt8.self).baseAddress,
-                                output.count)
-                        }
-                    }
-                }
-                guard count > 0 else { return nil }
-                return try? JSONDecoder().decode(Self.self, from: data.prefix(count))
-            }
-        }
-
         static func link(_ input: String) -> FolioMedia? {
-            guard let provider = Provider.resolve(input.trimmingCharacters(in: .whitespacesAndNewlines))
-            else { return nil }
-            return Self(
-                kind: provider.kind, source: provider.source, name: provider.title, width: provider.width,
-                height: provider.height)
+            link(input, using: aven_folio_provider)
         }
 
-        var provider: Provider? { kind.local ? nil : Provider.resolve(source, matching: kind) }
+        var provider: Provider? { provider(using: aven_folio_provider) }
         var playerURL: URL? { provider?.url }
 
         static func readImage(_ file: URL, limit: Int = 2048) -> CGImage? {

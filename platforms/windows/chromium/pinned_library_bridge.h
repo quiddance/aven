@@ -35,6 +35,21 @@ struct FolioLibraryApi {
 using GetFolioLibraryApi = const FolioLibraryApi* (*)();
 inline constexpr char kGetFolioLibraryApiSymbol[] = "AvenGetFolioLibraryApi1";
 
+// Optional link actions for the local editor. The data object is borrowed
+// during capture only. A request number never identifies a document or grants
+// access. A detached canvas ignores late completions.
+struct FolioLinkActions {
+  bool (*capture)(void*, IDataObject*, const char*, uint64_t);
+  bool (*open)(void*, const char*);
+  void (*drag_address)(void*) = nullptr;
+};
+struct FolioLinksApi {
+  bool (*bind)(HWND, void*, FolioLinkActions);
+  void (*finish)(HWND, void*, uint64_t, const uint8_t*, size_t);
+};
+using GetFolioLinksApi = const FolioLinksApi* (*)();
+inline constexpr char kGetFolioLinksApiSymbol[] = "AvenGetFolioLinksApi1";
+
 // Optional native Folio tabs. The context must match the regular Library.
 // Calls borrow UTF-8 ids for their duration and use physical client bounds.
 // Open and Split address a document. All other actions address a tab.

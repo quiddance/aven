@@ -20,7 +20,7 @@
             let controller = desktopWindowsShortcutController(overrides, scope: .regular)
             let shortcuts = FolioShortcuts(controller)
             // Stable native action IDs, independent of the displayed tool names.
-            // This local editor can import images but cannot insert links.
+            // Link drops don't enable the separate Add Link dialog shortcut.
             let tools: [(FolioAction, String)] = [
                 (.select, "select"), (.hand, "hand"), (.text, "text"), (.note, "note"),
                 (.rectangle, "rectangle"), (.oval, "oval"), (.diamond, "diamond"), (.pen, "pen"),
@@ -180,7 +180,7 @@
 
         var library: LocalFolioLibrary { access.folios.library }
 
-        var editableImageDirectory: URL? {
+        var editableMediaDirectory: URL? {
             guard current, let entry = library.entry(id), (try? library.needsSharingClient(entry)) == false
             else { return nil }
             return library.mediaDirectory(id)
@@ -232,6 +232,18 @@
             }
         }
 
+        func acceptMedia(_ record: Data, drop: Bool, x: Double, y: Double) -> Bool {
+            let action = drop ? FolioDropMedia : FolioMediaChange
+            let result = record.withUnsafeBytes {
+                aven_folio_event(
+                    canvas, action, drop ? x : 0, drop ? y : 0, 1, $0.bindMemory(to: UInt8.self).baseAddress,
+                    $0.count)
+            }
+            guard result == 2 else { return false }
+            images.edit(action, result: result)
+            return true
+        }
+
         func rename(_ title: String) -> UInt32 {
             guard let entry = library.entry(id) else { return 0 }
             guard entry.title != title else { return unsaved ? 4 : 1 }
@@ -252,7 +264,10 @@
         }
 
         func detach(clearDecoder: Bool = true) {
-            if clearDecoder { images.decoder = nil }
+            if clearDecoder {
+                images.decoder = nil
+                images.poster = nil
+            }
             images.reset()
             if let surface { aven_folio_detach(surface) }
             surface = nil
@@ -609,7 +624,7 @@
         guard let pane = FolioPane.get(handle), pane.current, length >= 0, length == 0 || bytes != nil
         else { return 0 }
         let action = FolioEvent(rawValue: event)
-        // Only insert_image can stage an original and issue its local reference.
+        // Only validated insertions can stage media and issue local references.
         guard action != FolioMediaChange, action != FolioDropMedia else { return 0 }
         let result = aven_folio_event(pane.canvas, action, x, y, factor, bytes, length)
         pane.images.edit(action, result: result)
@@ -624,6 +639,74 @@
         guard let pane = FolioPane.get(handle), decoder == nil || pane.current else { return false }
         pane.images.decoder = decoder
         return true
+    }
+
+    @MainActor
+    @c(aven_core_folio_set_link_poster)
+    public func desktopFolioSetLinkPoster(
+        _ handle: UnsafeMutableRawPointer?, _ poster: DesktopFolioLinkPoster?
+    ) -> Bool {
+        guard let pane = FolioPane.get(handle), poster == nil || pane.current else { return false }
+        pane.images.poster = poster
+        return true
+    }
+
+    private func droppedLink(_ raw: UnsafePointer<CChar>?) -> URL? {
+        guard let raw, let value = String(validatingCString: raw) else { return nil }
+        return FolioLinkCache.droppedURL(value)
+    }
+
+    @c(aven_core_folio_link_allowed)
+    public func desktopFolioLinkAllowed(_ raw: UnsafePointer<CChar>?) -> Bool {
+        droppedLink(raw) != nil
+    }
+
+    @c(aven_core_folio_link_is_provider)
+    public func desktopFolioLinkIsProvider(_ raw: UnsafePointer<CChar>?) -> Bool {
+        guard let url = droppedLink(raw) else { return false }
+        return FolioMediaItem.link(url.absoluteString, using: aven_folio_provider) != nil
+    }
+
+    @MainActor
+    @c(aven_core_folio_insert_link)
+    public func desktopFolioInsertLink(
+        _ handle: UnsafeMutableRawPointer?, _ raw: UnsafePointer<CChar>?, _ title: UnsafePointer<CChar>?,
+        _ bytes: UnsafePointer<UInt8>?, _ length: Int, _ x: Double, _ y: Double
+    ) -> UInt32 {
+        guard let pane = FolioPane.get(handle), pane.current, x.isFinite, y.isFinite,
+            let url = droppedLink(raw), (0...FolioLinkCache.byteLimit).contains(length),
+            length == 0 || bytes != nil
+        else { return 0 }
+        if let provider = FolioMediaItem.link(url.absoluteString, using: aven_folio_provider) {
+            guard pane.editableMediaDirectory != nil, let record = try? JSONEncoder().encode(provider),
+                pane.acceptMedia(record, drop: true, x: x, y: y)
+            else { return 0 }
+            return pane.commit() ? 2 : 4
+        }
+        var preview: Data?
+        if let bytes, length > 0 {
+            let data = Data(bytes: bytes, count: length)
+            guard DesktopFolioImages.imageExtension(data) != nil else { return 0 }
+            preview = data
+        }
+        let name = title.flatMap { String(validatingCString: $0) } ?? ""
+        let link = FolioLinkCache(url: url, preview: preview, response: nil, mime: nil)
+        let accepted = try? pane.library.insertLocalLink(pane.id, link: link, title: name) {
+            pane.acceptMedia($0, drop: true, x: x, y: y)
+        }
+        guard accepted == true else { return 0 }
+        return pane.commit() ? 2 : 4
+    }
+
+    @MainActor
+    @c(aven_core_folio_selected_link)
+    public func desktopFolioSelectedLink(_ handle: UnsafeMutableRawPointer?, _ id: UInt32)
+        -> UnsafeMutablePointer<CChar>?
+    {
+        guard let pane = FolioPane.get(handle), let directory = pane.editableMediaDirectory,
+            let page = pane.images.selectedLink(id, on: pane.canvas, directory: directory)
+        else { return nil }
+        return copyString(page.url.absoluteString)
     }
 
     @MainActor
@@ -656,19 +739,12 @@
         else { return 0 }
         let data = Data(bytes: bytes, count: length)
         guard let ext = DesktopFolioImages.imageExtension(data) else { return 0 }
-        let action = drop ? FolioDropMedia : FolioMediaChange
         let accepted = try? pane.library.insertLocalImage(
             pane.id, bytes: data, ext: ext, width: Int(width), height: Int(height)
-        ) { record in
-            record.withUnsafeBytes {
-                aven_folio_event(
-                    pane.canvas, action, drop ? x : 0, drop ? y : 0, 1, $0.bindMemory(to: UInt8.self).baseAddress,
-                    $0.count)
-                    == 2
-            }
+        ) {
+            pane.acceptMedia($0, drop: drop, x: x, y: y)
         }
         guard accepted == true else { return 0 }
-        pane.images.edit(action, result: 2)
         return pane.commit() ? 2 : 4
     }
 
@@ -678,7 +754,7 @@
         _ handle: UnsafeMutableRawPointer?, _ id: UInt32, _ context: UnsafeMutableRawPointer?,
         _ receive: DesktopFolioOriginal?, _ frame: UnsafeMutablePointer<AvenFolioImage>?
     ) -> Bool {
-        guard let pane = FolioPane.get(handle), let directory = pane.editableImageDirectory, let receive, let frame,
+        guard let pane = FolioPane.get(handle), let directory = pane.editableMediaDirectory, let receive, let frame,
             let original = pane.images.begin(
                 id, on: pane.canvas, directory: directory, context: context, receive: receive)
         else { return false }
@@ -692,7 +768,7 @@
         _ handle: UnsafeMutableRawPointer?, _ id: UInt32, _ frame: UnsafePointer<AvenFolioImage>?
     ) -> UInt32 {
         guard let pane = FolioPane.get(handle) else { return 0 }
-        guard let directory = pane.editableImageDirectory else {
+        guard let directory = pane.editableMediaDirectory else {
             pane.images.invalidateDraft()
             return 0
         }
@@ -775,6 +851,7 @@
         guard let handle, let pane = FolioPane.get(handle) else { return 0 }
         pane.images.invalidateDraft()
         pane.images.decoder = nil
+        pane.images.poster = nil
         guard pane.flush() else { return 0 }
         pane.detach()
         aven_folio_close(pane.canvas)

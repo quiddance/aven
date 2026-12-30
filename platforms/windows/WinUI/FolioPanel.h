@@ -86,6 +86,15 @@ class FolioPanel {
   TabCommand tab_command;
   std::function<void()> tab_change;
 
+  void LinkActions(void* context, FolioLinkActions actions) {
+    canvas_.link_context = context;
+    canvas_.links = actions;
+  }
+  void CancelLink(uint64_t id) { canvas_.CancelLink(id); }
+  bool FinishLink(uint64_t id, const uint8_t* data, size_t length) {
+    return canvas_.FinishLink(id, data, length);
+  }
+
   bool CanLeave() {
     return !draft_ && !image_ && !composing() && !canvas_.manipulating() &&
            Flush();
@@ -1073,7 +1082,7 @@ class FolioPanel {
 
   struct ImageRequest : FolioImages::Prepared {
     std::optional<FolioCanvas::WorldPoint> at;
-    bool paste = false, bitmap = false;
+    bool paste = false, bitmap = false, dropped_bytes = false;
     std::wstring path;
   };
 
@@ -1246,6 +1255,8 @@ class FolioPanel {
       if (request->bitmap)
         request->bytes = FolioImages::EncodeBitmap(request->bytes);
       auto& pixels = request->pixels;
+      if (request->dropped_bytes)
+        FolioImages::TrimDropPadding(request->bytes);
       const bool ok = FolioImages::Decode(request->bytes.data(),
                                           request->bytes.size(), pixels);
       queue.TryEnqueue([panel, life, request, w = ok ? pixels.source_width : 0,
@@ -1533,6 +1544,24 @@ class FolioPanel {
         request->at = at;
         LoadImage(root_.DispatcherQueue(), this, life, request);
       }
+    };
+    canvas_.accepts_drop = [this, life] {
+      return !life.expired() && pane_ && visible_ && !failed_ && !draft_ &&
+             !image_ && !composing();
+    };
+    canvas_.drop_bytes = [this, life](FolioDrop::Payload payload,
+                                      FolioCanvas::WorldPoint at) {
+      if (life.expired())
+        return false;
+      auto request = BeginImage();
+      if (!request)
+        return false;
+      request->bytes = std::move(payload.image);
+      request->dropped_bytes = !request->bytes.empty();
+      request->path = std::move(payload.path);
+      request->at = at;
+      LoadImage(root_.DispatcherQueue(), this, life, request);
+      return true;
     };
     canvas_.paste_image = [this, life] {
       if (life.expired() || !FolioImages::HasClipboardImage())

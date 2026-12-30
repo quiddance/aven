@@ -9,15 +9,6 @@
     typealias FolioLinkCache = AvenCore.FolioLinkCache
 
     extension FolioLinkCache {
-        static func read(_ file: URL) -> Self? {
-            guard file.pathExtension == "foliolink",
-                let count = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, count <= 12 * 1024 * 1024,
-                let data = try? Data(contentsOf: file),
-                let entry = try? PropertyListDecoder().decode(Self.self, from: data), allowed(entry.url)
-            else { return nil }
-            return entry
-        }
-
         static let imageLimit = 64 * 1024 * 1024
 
         static func image(_ data: Data, name: String, in directory: URL) throws -> FolioMedia {
@@ -36,17 +27,6 @@
             else { throw CocoaError(.fileReadCorruptFile) }
             return try FolioMedia.storeImage(
                 data, ext: ext, width: frame.width, height: frame.height, name: name, in: directory)
-        }
-
-        func store(title: String, in directory: URL) throws -> FolioMedia {
-            guard Self.allowed(url) else { throw URLError(.unsupportedURL) }
-            let data = try PropertyListEncoder().encode(self)
-            guard data.count <= 12 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
-            let source = try FolioMedia.write(data, ext: "foliolink", in: directory)
-            let name = title.isEmpty || title.utf8.count > 1024 ? url.host ?? "Link" : title
-            return FolioMedia(
-                kind: .page, source: source, name: name, width: 368,
-                height: (preview == nil ? 76 : 282) + (summary == nil ? 0 : 38))
         }
 
         @MainActor static func snapshot(_ image: NSImage) -> Data? {

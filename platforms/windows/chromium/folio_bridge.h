@@ -41,6 +41,17 @@ struct FolioApi {
   decltype(&aven_core_folio_colors) colors = nullptr;
   decltype(&aven_core_folio_tab) tab = nullptr;
 
+  decltype(&aven_core_folio_link_allowed) link_allowed = nullptr;
+  decltype(&aven_core_folio_link_is_provider) link_is_provider = nullptr;
+  decltype(&aven_core_folio_insert_link) insert_link = nullptr;
+  decltype(&aven_core_folio_selected_link) selected_link = nullptr;
+  decltype(&aven_core_folio_set_link_poster) set_link_poster = nullptr;
+
+  bool links() const {
+    return images() && link_allowed && link_is_provider && insert_link &&
+           selected_link && set_link_poster;
+  }
+
   bool image_editor() const {
     return images() && begin_image && finish_image && image_step;
   }
@@ -105,6 +116,16 @@ inline FolioApi ResolveFolioApi(HMODULE module) {
       GetProcAddress(module, "aven_core_folio_finish_image"));
   api.image_step = reinterpret_cast<decltype(api.image_step)>(
       GetProcAddress(module, "aven_core_folio_image_step"));
+  api.link_allowed = reinterpret_cast<decltype(api.link_allowed)>(
+      GetProcAddress(module, "aven_core_folio_link_allowed"));
+  api.link_is_provider = reinterpret_cast<decltype(api.link_is_provider)>(
+      GetProcAddress(module, "aven_core_folio_link_is_provider"));
+  api.insert_link = reinterpret_cast<decltype(api.insert_link)>(
+      GetProcAddress(module, "aven_core_folio_insert_link"));
+  api.selected_link = reinterpret_cast<decltype(api.selected_link)>(
+      GetProcAddress(module, "aven_core_folio_selected_link"));
+  api.set_link_poster = reinterpret_cast<decltype(api.set_link_poster)>(
+      GetProcAddress(module, "aven_core_folio_set_link_poster"));
   return api;
 }
 

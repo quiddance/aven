@@ -1015,6 +1015,7 @@ class AvenWindow {
     if (!page_region)
       return false;
     if (!count) {
+      folio_order_.Clear();
       return GetWindowRgn(site, page_region.get()) == ERROR ||
              SetWindowRgn(site, nullptr, TRUE) != 0;
     }
@@ -1067,6 +1068,12 @@ class AvenWindow {
                 ERROR)
           return false;
       }
+    }
+    if (count == 1 && view_ && !view_->folio_tabs().bounds().empty()) {
+      if (!folio_order_.Place(pages[0], site))
+        return false;
+    } else {
+      folio_order_.Clear();
     }
     if (GetWindowRgn(site, page_region.get()) != ERROR &&
         EqualRgn(chrome.get(), page_region.get())) {
@@ -3036,6 +3043,14 @@ class AvenWindow {
                   FolioOwner resolve) {
     return OwnsPinnedLibrary(owner, context) &&
            view_->BindFolios(owner, context, module, resolve);
+  }
+
+  bool BindFolioLinks(FolioLinkActions actions) {
+    return view_ && view_->BindFolioLinks(actions);
+  }
+  void FinishFolioLink(uint64_t id, const uint8_t* bytes, size_t length) {
+    if (view_)
+      view_->folio_tabs().FinishLink(id, bytes, length);
   }
 
   bool BindFolioTabs(FolioTabsChanged changed) {
@@ -5192,6 +5207,7 @@ class AvenWindow {
   Microsoft::UI::Dispatching::DispatcherQueueController dispatcher_{nullptr};
   DesktopWindowXamlSource island_{nullptr};
   UiCallbacks view_callbacks_{};
+  winui::FolioPageOrder folio_order_;
   std::vector<HWND> presented_pages_;
   std::unique_ptr<winui::AvenView> view_;
   std::unique_ptr<SidebarDragGhost> sidebar_drag_ghost_;
@@ -8612,6 +8628,28 @@ const ArchiveTools archive_tools = {
       }
     }};
 
+const FolioLinksApi folio_links_api = {
+    [](HWND owner, void* context, FolioLinkActions actions) {
+      try {
+        auto target = FindPinnedLibraryOwner(owner, context);
+        return target && target->BindFolioLinks(actions);
+      } catch (const hresult_error&) {
+        return false;
+      }
+    },
+    [](HWND owner,
+       void* context,
+       uint64_t id,
+       const uint8_t* bytes,
+       size_t length) {
+      try {
+        if (auto target = FindPinnedRegularOwner(owner, context))
+          target->FinishFolioLink(id, bytes, length);
+      } catch (const hresult_error&) {
+      }
+    },
+};
+
 const FolioTabsApi folio_tabs_api = {
     [](HWND owner, void* context, FolioTabsChanged changed) {
       try {
@@ -10149,6 +10187,11 @@ AvenGetReopenArchiveApi1() {
 extern "C" __declspec(dllexport) const aven::ArchiveTools*
 AvenGetArchiveTools1() {
   return &aven::archive_tools;
+}
+
+extern "C" __declspec(dllexport) const aven::FolioLinksApi*
+AvenGetFolioLinksApi1() {
+  return &aven::folio_links_api;
 }
 
 extern "C" __declspec(dllexport) const aven::FolioTabsApi*

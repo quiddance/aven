@@ -209,7 +209,31 @@ void ImageDraft(AvenCoreWorkspaceHandle owner, const fs::path& storage) {
   REQUIRE(Edit(pane, FolioCancel) == 1 && begin());
   REQUIRE(frame.crop.x == 0.25 && frame.crop.width == 0.5 && frame.flipped &&
           frame.turns == 1 && frame.width == 96 && frame.height == 96);
-  REQUIRE(finish() == 1 && aven_core_folio_close(pane) == 1);
+  REQUIRE(finish() == 1);
+  const char* address = "https://example.org/paper?q=1#two";
+  REQUIRE(aven_core_folio_link_allowed(address));
+  REQUIRE(!aven_core_folio_link_allowed("https://user@example.org/"));
+  REQUIRE(!aven_core_folio_link_allowed("file:///C:/test"));
+  REQUIRE(!aven_core_folio_link_is_provider(address));
+  REQUIRE(aven_core_folio_link_is_provider("https://youtu.be/abcdefghijk"));
+  double point[] = {320, 240};
+  REQUIRE(aven_core_folio_drop_point(pane, point));
+  REQUIRE(!aven_core_folio_insert_link(pane, "about:blank", nullptr, nullptr, 0,
+                                       point[0], point[1]));
+  REQUIRE(aven_core_folio_insert_link(pane, address, nullptr, png, sizeof(png),
+                                      point[0], point[1]) == 2);
+  REQUIRE(!aven_core_folio_selected_link(pane, 1));
+  REQUIRE(Take(aven_core_folio_selected_link(pane, 2)) == address);
+  REQUIRE(Edit(pane, FolioUndo) == 2);
+  REQUIRE(!aven_core_folio_selected_link(pane, 2));
+  REQUIRE(Edit(pane, FolioRedo) == 2 && aven_core_folio_close(pane) == 1);
+  pane = aven_core_folio_open(owner, nullptr, id.c_str(), 0);
+  REQUIRE(pane && Edit(pane, FolioSize, 640, 480) == 1);
+  REQUIRE(Edit(pane, FolioSelect, 320, 240, 0) == 3);
+  REQUIRE(Edit(pane, FolioCancel) == 1);
+  REQUIRE(Take(aven_core_folio_selected_link(pane, 2)) == address);
+  REQUIRE(aven_core_folio_close(pane) == 1);
+  std::cout << "Folio link preview, undo, redo and reopen passed" << std::endl;
 }
 
 #ifdef _WIN32

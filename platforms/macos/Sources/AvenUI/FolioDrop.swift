@@ -154,17 +154,7 @@ struct FolioAddressDrag: ViewModifier {
 
         static func webURL(_ board: NSPasteboard) -> URL? {
             guard let raw = board.string(forType: .URL) ?? board.string(forType: .string) else { return nil }
-            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard value.utf8.count <= 4096, !value.contains(where: \.isWhitespace) else { return nil }
-            let lower = value.lowercased()
-            let address =
-                lower.hasPrefix("www.") || lower.hasPrefix("youtu.be/") || lower.hasPrefix("youtube.com/")
-                    || lower.hasPrefix("open.spotify.com/") || lower.hasPrefix("music.apple.com/")
-                    || lower.hasPrefix("music.youtube.com/")
-                ? "https://" + value : value
-            guard let url = URL(string: address), FolioLinkCache.allowed(url)
-            else { return nil }
-            return url
+            return FolioLinkCache.droppedURL(raw)
         }
 
         static func imageTypes(_ board: NSPasteboard) -> [NSPasteboard.PasteboardType] {

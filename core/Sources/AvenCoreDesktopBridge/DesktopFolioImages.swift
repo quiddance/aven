@@ -11,6 +11,11 @@
         @convention(c) (
             UnsafePointer<UInt8>, Int, UInt32, UnsafeMutableRawPointer, DesktopFolioImageSink
         ) -> Bool
+    public typealias DesktopFolioLinkPoster =
+        @convention(c) (
+            UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<UInt8>?,
+            Int, UInt32, UInt32, UInt32, UnsafeMutableRawPointer, DesktopFolioImageSink
+        ) -> Bool
     public typealias DesktopFolioOriginal =
         @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>, Int) -> Bool
 
@@ -75,17 +80,21 @@
 
         private func selected(_ id: UInt32, on canvas: OpaquePointer) -> FolioMediaItem? {
             guard id != 0, !interacting, let status = Status(canvas), status.selection == id,
-                status.multiple == 0, !status.connecting, !status.movingObjects,
-                let item = status.media[String(id)], item.kind == .image
+                status.multiple == 0, !status.connecting, !status.movingObjects
             else { return nil }
-            return item
+            return status.media[String(id)]
+        }
+
+        func selectedLink(_ id: UInt32, on canvas: OpaquePointer, directory: URL) -> FolioLinkCache? {
+            guard draft == nil else { return nil }
+            return selected(id, on: canvas)?.linkCard(in: directory, using: aven_folio_provider)
         }
 
         func begin(
             _ id: UInt32, on canvas: OpaquePointer, directory: URL, context: UnsafeMutableRawPointer?,
             receive: DesktopFolioOriginal
         ) -> AvenFolioImage? {
-            guard draft == nil, let item = selected(id, on: canvas), item.crop.count == 4,
+            guard draft == nil, let item = selected(id, on: canvas), item.kind == .image, item.crop.count == 4,
                 let bytes = item.imageData(in: directory, limit: Self.byteLimit), Self.imageExtension(bytes) != nil
             else { return nil }
             draft = (id, item)
@@ -130,21 +139,29 @@
 
         var decoder: DesktopFolioImageDecoder? {
             didSet {
-                if oldValue == nil {
+                if (oldValue == nil) != (decoder == nil) {
                     failures.removeAll()
-                    changed = true
+                    dirty = true
+                }
+            }
+        }
+        var poster: DesktopFolioLinkPoster? {
+            didSet {
+                if (oldValue == nil) != (poster == nil) {
+                    failures.removeAll()
+                    dirty = true
                 }
             }
         }
         private var items = [UInt32: FolioMediaItem]()
-        private var loaded = [UInt32: String]()
+        private var loaded = [UInt32: FolioMediaItem]()
         private var failures = Set<UInt32>()
         private var queue = [UInt32]()
         private var dirty = true
         private var changed = true
         private var viewport = (0.0, 0.0)
         private var limit: UInt32 = 2048
-        var pending: Bool { decoder != nil && loaded.count < 1024 && !queue.isEmpty }
+        var pending: Bool { (decoder != nil || poster != nil) && !queue.isEmpty }
 
         func reset() {
             invalidateDraft()
@@ -190,16 +207,18 @@
             dirty = false
             let status = Status(canvas)
             var next = [UInt32: FolioMediaItem]()
-            for (key, item) in status?.media ?? [:] where item.kind == .image {
+            for (key, item) in status?.media ?? [:] {
+                let card = item.kind == .page || !item.kind.local
+                guard (item.kind == .image && decoder != nil) || (card && poster != nil) else { continue }
                 if let id = UInt32(key) { next[id] = item }
             }
-            failures = failures.filter { next[$0]?.source == items[$0]?.source }
+            failures = failures.filter { next[$0] == items[$0] }
             items = next
         }
 
         private func schedule(canvas: OpaquePointer, surface: OpaquePointer) {
+            guard dirty || !queue.isEmpty || loaded.count < items.count else { return }
             queue.removeAll()
-            guard dirty || loaded.count < items.count else { return }
             refresh(canvas)
             let wanted = items.filter { visible($0.key, on: canvas) }
             // Only lower the resolution during the lifetime of a nonempty surface.
@@ -209,8 +228,13 @@
             // Keep offscreen textures while they fit within the raster budget.
             let capacity = min(1024, 32 * 1024 * 1024 / Int(target * target))
             let evict = loaded.count + wanted.keys.filter { loaded[$0] == nil }.count > capacity
-            let stale = loaded.filter {
-                target != limit || items[$0.key]?.source != $0.value || (evict && wanted[$0.key] == nil)
+            let stale = loaded.filter { key, item in
+                guard target == limit, let current = items[key],
+                    current.source == item.source, current.kind == item.kind
+                else { return true }
+                // An offscreen card can change size through undo or a group transform.
+                // Drop that stale texture so it gets scheduled when it returns to view.
+                return wanted[key] == nil && (evict || (item.kind != .image && item != current))
             }
             for key in stale.keys {
                 _ = aven_folio_image(surface, key, 0, 0, nil, 0)
@@ -218,42 +242,63 @@
             }
             if !stale.isEmpty { failures.removeAll() }
             limit = target
-            queue = wanted.keys.filter { loaded[$0] == nil && !failures.contains($0) }.sorted(by: >)
+            // Keep a card's old texture visible until its new proportions are rendered.
+            queue = wanted.keys.filter {
+                guard !failures.contains($0) else { return false }
+                return loaded[$0] == nil || (wanted[$0]?.kind != .image && loaded[$0] != wanted[$0])
+            }.sorted(by: >)
         }
 
         func prepare(
             canvas: OpaquePointer, surface: OpaquePointer, library: LocalFolioLibrary, id: UUID,
             width: Double, height: Double
         ) {
-            guard let decoder else { return }
+            guard decoder != nil || poster != nil else { return }
             if dirty || changed || viewport != (width, height) {
                 viewport = (width, height)
                 changed = false
                 schedule(canvas: canvas, surface: surface)
             }
             guard pending, let key = queue.popLast(), let item = items[key] else { return }
+            guard loaded[key] != nil || loaded.count < 1024 else {
+                queue.removeAll()
+                return
+            }
             guard let entry = library.entry(id), (try? library.needsSharingClient(entry)) == false else {
                 queue.removeAll()
                 return
             }
-            guard let data = item.imageData(in: library.mediaDirectory(id), limit: Self.byteLimit),
-                upload(data, key, surface, decoder)
-            else {
+            guard upload(item, key, surface, library.mediaDirectory(id)) else {
                 failures.insert(key)
                 return
             }
-            loaded[key] = item.source
+            loaded[key] = item
         }
 
         private func upload(
-            _ data: Data, _ id: UInt32, _ surface: OpaquePointer, _ decoder: DesktopFolioImageDecoder
+            _ item: FolioMediaItem, _ id: UInt32, _ surface: OpaquePointer, _ directory: URL
         ) -> Bool {
             var upload = ImageUpload(surface: surface, id: id, limit: limit)
-            let accepted = data.withUnsafeBytes { bytes -> Bool in
-                guard let base = bytes.bindMemory(to: UInt8.self).baseAddress else { return false }
-                return decoder(base, bytes.count, limit, &upload) { context, width, height, pixels, count in
-                    ImageUpload.sink(context, width, height, pixels, count)
+            let sink: DesktopFolioImageSink = { context, width, height, pixels, count in
+                ImageUpload.sink(context, width, height, pixels, count)
+            }
+            let accepted: Bool
+            if let poster, let page = item.linkCard(in: directory, using: aven_folio_provider),
+                let width = UInt32(exactly: item.width), let height = UInt32(exactly: item.height)
+            {
+                accepted = (page.preview ?? Data()).withUnsafeBytes { bytes in
+                    poster(
+                        page.url.absoluteString, item.name, page.summary ?? "",
+                        bytes.isEmpty ? nil : bytes.bindMemory(to: UInt8.self).baseAddress,
+                        bytes.count, width, height, limit, &upload, sink)
                 }
+            } else if let decoder, let data = item.imageData(in: directory, limit: Self.byteLimit) {
+                accepted = data.withUnsafeBytes { bytes in
+                    guard let base = bytes.bindMemory(to: UInt8.self).baseAddress else { return false }
+                    return decoder(base, bytes.count, limit, &upload, sink)
+                }
+            } else {
+                return false
             }
             if !accepted && upload.uploaded { _ = aven_folio_image(surface, id, 0, 0, nil, 0) }
             return accepted && upload.uploaded

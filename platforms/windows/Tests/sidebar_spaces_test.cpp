@@ -10807,6 +10807,8 @@ struct SidebarSpacesTest {
       void* workspace;
       bool allowed = true;
       bool promoted = false;
+      uint64_t capture = 0;
+      std::string opened = {};
     } session{library, workspace.get()};
     library.BindRail(&session, [](void* p, LibrarySection section) {
       static_cast<Owner*>(p)->view.SelectSection(section, L"");
@@ -12072,6 +12074,18 @@ struct SidebarSpacesTest {
         static_cast<Owner*>(p)->promoted |= promoted;
       }),
             "Failed to bind native tabs");
+      if (library.folio_api_.links()) {
+        Check(library.tabs.BindLinks(
+                  {[](void* p, IDataObject*, const char*, uint64_t id) {
+                     static_cast<Owner*>(p)->capture = id;
+                     return true;
+                   },
+                   [](void* p, const char* url) {
+                     static_cast<Owner*>(p)->opened = url;
+                     return true;
+                   }}),
+              "Could not bind native link actions");
+      }
       host.Children().InsertAt(0, library.tabs.root());
       library.tabs.Connect(panel);
       auto* reference =
@@ -12109,8 +12123,75 @@ struct SidebarSpacesTest {
                 embedded.tab_actions_.Visibility() == Visibility::Visible &&
                 embedded.id_ == id,
             "Split included Library controls");
+      if (library.folio_api_.links()) {
+        auto current = embedded.canvas_.session_;
+        RECT rect{};
+        Check(GetClientRect(current->window, &rect), "Missing split boundary");
+        const POINT middle{rect.right / 2, rect.bottom / 2};
+        winrt::com_ptr<IDataObject> source;
+        Check(SUCCEEDED(SHCreateDataObject(nullptr, 0, nullptr, nullptr,
+                                           IID_PPV_ARGS(source.put()))),
+              "No synthetic source");
+        const auto link = [&](const wchar_t* url) {
+          FolioDrop::Payload payload;
+          payload.url = url;
+          payload.source = source.get();
+          return current->Receive(std::move(payload), middle);
+        };
+        Check(!link(L"https://user@example.org/") && !session.capture,
+              "Credential URL reached the source");
+        Check(link(L"https://example.org/notes") && session.capture &&
+                  current->pending == session.capture,
+              "No pending preview");
+        current->drag = FolioCanvas::Session::Drag::kHand;
+        library.tabs.FinishLink(session.capture, bands, sizeof(bands));
+        Check(current->pending && current->deferred,
+              "Panning lost a pending drop");
+        current->Release();
+        PumpUntil([&] { return !current->pending; },
+                  "Pan did not release a drop");
+        Check(!current->pending && embedded.canvas_.Paint() &&
+                  current->OpenLink() &&
+                  session.opened == "https://example.org/notes",
+              "Lost destination on split capture");
+        Check(embedded.canvas_.Invoke(FolioUndo) && !current->OpenLink(),
+              "Could not undo dropped card");
+        session.capture = 0;
+        Check(link(L"https://youtu.be/abcdefghijk") && !session.capture &&
+                  current->OpenLink() &&
+                  session.opened ==
+                      "https://www.youtube.com/watch?v=abcdefghijk" &&
+                  embedded.canvas_.Invoke(FolioUndo),
+              "Provider triggered a capture");
+        Check(link(L"https://example.org/obsolete") && session.capture &&
+                  embedded.canvas_.Invoke(FolioNote) &&
+                  !embedded.FinishLink(session.capture, bands, sizeof(bands)) &&
+                  embedded.canvas_.Invoke(FolioUndo),
+              "Delayed preview replaced an intervening edit");
+        Check(link(L"https://example.org/blocked"),
+              "Could not stage a revoked capture");
+        session.allowed = false;
+        library.tabs.FinishLink(session.capture, bands, sizeof(bands));
+        session.allowed = true;
+        Check(!current->pending && current->CanDrop(),
+              "Denied completion blocked new drops");
+      }
       Check(embedded.canvas_.Invoke(FolioNote),
             "Native split edit was refused");
+      if (library.folio_api_.links()) {
+        auto current = embedded.canvas_.session_;
+        winrt::com_ptr<IDataObject> source;
+        Check(SUCCEEDED(SHCreateDataObject(nullptr, 0, nullptr, nullptr,
+                                           IID_PPV_ARGS(source.put()))),
+              "No delayed source");
+        FolioDrop::Payload payload;
+        payload.source = source.get();
+        payload.url = L"https://example.org/cancel";
+        session.capture = 0;
+        Check(current->Receive(std::move(payload), {42, 42}) &&
+                  session.capture && current->pending == session.capture,
+              "Could not start delayed preview");
+      }
       Check(library.UpdateFolioTabs(nullptr, 0) && !embedded.canvas_.window(),
             "Hidden tab kept a native window");
       Check(library.tabs.Action(FolioTabAction::kSelect, native.tab, nullptr,
@@ -12118,6 +12199,9 @@ struct SidebarSpacesTest {
                 library.UpdateFolioTabs(&slot, 1),
             "Native split did not resume");
       PumpUntil([&] { return embedded.placed_; }, "No restored split canvas");
+      if (session.capture)
+        Check(!embedded.FinishLink(session.capture, bands, sizeof(bands)),
+              "A delayed capture changed the reattached editor");
       if (GetForegroundWindow() == hwnd)
         Check(GetFocus() == embedded.canvas_.window(),
               "Selected Folio did not regain keyboard focus");

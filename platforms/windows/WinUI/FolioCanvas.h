@@ -23,7 +23,10 @@
 
 #include "../chromium/folio_bridge.h"
 #include "../chromium/pinned_library_bridge.h"
+#include "FolioDrop.h"
 #include "FolioImages.h"
+#include "FolioLinkPoster.h"
+#include <atomic>
 #include "FolioSurface.h"
 
 #pragma comment(lib, "shell32.lib")
@@ -77,6 +80,17 @@ class FolioCanvas {
     std::function<bool()> paste_image;
     std::function<bool()> edit_image;
     std::function<void(std::wstring, WorldPoint)> drop_image;
+    FolioDrop drops;
+    std::function<bool(FolioDrop::Payload, WorldPoint)> drop_bytes;
+    std::function<bool()> accepts_drop;
+    FolioLinkActions links{};
+    void* link_context = nullptr;
+    bool highlighting = false;
+    uint64_t pending = 0;
+    std::optional<std::vector<uint8_t>> deferred;
+    static constexpr UINT kResumeDrop = WM_APP + 0x26A;
+    WorldPoint drop_point{};
+    std::string destination;
     HWND window = nullptr;
     std::optional<FolioSurface> surface;
     std::shared_ptr<FolioImages::Prepared> preview_image;
@@ -113,7 +127,17 @@ class FolioCanvas {
         InvalidateRect(window, nullptr, FALSE);
     }
 
-    void Notify(uint32_t result) {
+    void CancelDrop() {
+      pending = 0;
+      destination.clear();
+      deferred.reset();
+    }
+
+    void Notify(uint32_t result, bool viewport = false) {
+      // A late compositor response must not add a card over a more recent
+      // edit, replace the new selection or erase the user's redo history.
+      if (!viewport)
+        CancelDrop();
       Redraw();
       if (pane && edited)
         edited(result);
@@ -137,7 +161,21 @@ class FolioCanvas {
       painting = true;
       const auto image = std::exchange(preview_image, {});
       FolioImages::Painting using_image(image.get());
+      // A flip-model Direct3D surface owns the client pixels. Supply the
+      // native highlight only for this presentation, never in the drawing.
+      const auto child = window;
+      constexpr wchar_t prop[] = L"Aven.FolioDropAccent";
+      const bool marked =
+          highlighting && child &&
+          SetPropW(child, prop,
+                   reinterpret_cast<HANDLE>(
+                       static_cast<uintptr_t>(GetSysColor(COLOR_HIGHLIGHT)) |
+                       (static_cast<uintptr_t>(std::clamp(
+                            MulDiv(3, GetDpiForWindow(child), 96), 2, 12))
+                        << 24)));
       const bool ok = surface->Paint();
+      if (marked)
+        RemovePropW(child, prop);
       if (ok && api.images() && api.images_pending(pane))
         Redraw();
       painting = false;
@@ -163,7 +201,8 @@ class FolioCanvas {
       if (!surface) {
         surface.emplace(pane, window, api.paint_windows, api.detach, api.edit);
         if (api.images() &&
-            !api.set_image_decoder(pane, FolioImages::Decoder)) {
+            (!api.set_image_decoder(pane, FolioImages::Decoder) ||
+             (api.links() && !api.set_link_poster(pane, FolioLinkPoster)))) {
           Hide();
           return false;
         }
@@ -175,6 +214,8 @@ class FolioCanvas {
     }
 
     void Hide() {
+      CancelDrop();
+      highlighting = false;
       Cancel();
       Disarm();
       ClearPreview();
@@ -187,6 +228,7 @@ class FolioCanvas {
     }
 
     void Detach() {
+      drops.Detach();
       Hide();
       pane = nullptr;
       if (auto child = std::exchange(window, nullptr)) {
@@ -213,6 +255,8 @@ class FolioCanvas {
       ResetDraft();
       first_id = second_id = 0;
       drag = Drag::kNone;
+      if (window && deferred && !PostMessageW(window, kResumeDrop, 0, 0))
+        CancelDrop();
       middle = false;
       if (window && GetCapture() == window)
         ReleaseCapture();
@@ -265,6 +309,16 @@ class FolioCanvas {
       Edit(FolioCancel);
     }
 
+    static uint32_t Selection(const Json& status) {
+      if (!status.HasKey(L"selection") ||
+          status.GetNamedValue(L"selection").ValueType() !=
+              winrt::Windows::Data::Json::JsonValueType::Number)
+        return 0;
+      const auto value = status.GetNamedNumber(L"selection");
+      return value > 0 && value <= UINT32_MAX ? static_cast<uint32_t>(value)
+                                              : 0;
+    }
+
     static uint32_t SelectedLink(const Json& info) {
       if (!info)
         return 0;
@@ -273,8 +327,7 @@ class FolioCanvas {
           status.GetNamedValue(L"link").ValueType() !=
               winrt::Windows::Data::Json::JsonValueType::Object)
         return 0;
-      const auto id = status.GetNamedNumber(L"selection");
-      return id > 0 && id <= UINT32_MAX ? static_cast<uint32_t>(id) : 0;
+      return Selection(status);
     }
 
     void ClearPreview() {
@@ -429,7 +482,9 @@ class FolioCanvas {
       }
       if (event != FolioArmConnection && event != FolioGrid)
         RefreshHover();
-      Notify(result);
+      Notify(result, event == FolioPan || event == FolioZoom ||
+                         event == FolioFit || event == FolioSetZoom ||
+                         event == FolioRecenter);
       return result != 0;
     }
 
@@ -525,6 +580,8 @@ class FolioCanvas {
             }
           } else if (twice) {
             Cancel();
+            if (!Ready() || OpenLink())
+              return;
             if (edit_image && info &&
                 info.GetNamedObject(L"status").GetNamedBoolean(L"movingObjects",
                                                                false)) {
@@ -660,7 +717,7 @@ class FolioCanvas {
       const bool zoomed = drag == Drag::kPinch;
       Cancel();
       if (zoomed)
-        Notify(1);
+        Notify(1, true);
     }
 
     // Touch and pen receive implicit pointer capture. A second touch
@@ -746,7 +803,7 @@ class FolioCanvas {
         const auto result =
             surface->Pointer(FolioZoom, pt.x, pt.y, std::pow(1.15, delta));
         RefreshHover();
-        Notify(result);
+        Notify(result, true);
       }
     }
 
@@ -955,8 +1012,8 @@ class FolioCanvas {
       if (!Frame(info))
         return false;
       const auto status = info.GetNamedObject(L"status");
-      const auto selected = status.GetNamedNumber(L"selection", 0);
-      if (!(selected > 0 && selected <= UINT32_MAX) || !status.HasKey(L"text"))
+      const auto selected = Selection(status);
+      if (!selected || !status.HasKey(L"text"))
         return false;
       if (!initial && selected != object)
         return false;
@@ -1195,6 +1252,87 @@ class FolioCanvas {
              drag == Drag::kNone && !painting;
     }
 
+    bool CanDrop() const {
+      return Ready() && !pending && !composing && drag == Drag::kNone &&
+             !painting && accepts_drop && accepts_drop();
+    }
+
+    bool FinishLink(uint64_t request, const uint8_t* bytes, size_t length) {
+      if (!request || pending != request)
+        return false;
+      if (drag == Drag::kHand || drag == Drag::kPinch) {
+        deferred.emplace();
+        if (bytes && length && length <= 1024 * 1024)
+          deferred->assign(bytes, bytes + length);
+        return true;
+      }
+      pending = 0;
+      const auto url = std::exchange(destination, {});
+      if (!CanDrop() || !CanImport())
+        return false;
+      const auto result = api.insert_link(pane, url.c_str(), nullptr, bytes,
+                                          length, drop_point[0], drop_point[1]);
+      if (!result)
+        return false;
+      ClearPreview();
+      Disarm();
+      tool = FolioSelect;
+      Notify(result);
+      return true;
+    }
+
+    bool Receive(FolioDrop::Payload payload, POINT point) {
+      if (!CanDrop())
+        return false;
+      const bool link = payload.image.empty() && payload.path.empty();
+      std::string url;
+      if (link) {
+        if (!links.open || !api.links() || payload.url.empty())
+          return false;
+        url = winrt::to_string(payload.url);
+        if (!api.link_allowed(url.c_str()))
+          return false;
+      }
+      const auto scale = surface->scale();
+      WorldPoint world{point.x / scale, point.y / scale};
+      EndText();
+      if (!CanDrop() || !api.drop_point(pane, world.data()))
+        return false;
+      SetFocus(window);
+      if (!CanDrop() || !CanImport())
+        return false;
+      if (!link)
+        return drop_bytes && drop_bytes(std::move(payload), world);
+      static std::atomic<uint64_t> next{0};
+      const auto request = ++next;
+      pending = request;
+      destination = url;
+      drop_point = world;
+      if (links.capture && payload.source &&
+          !api.link_is_provider(url.c_str()) &&
+          links.capture(link_context, payload.source, url.c_str(), request))
+        return true;
+      return FinishLink(request, nullptr, 0);
+    }
+
+    bool OpenLink() {
+      if (!Ready() || !api.links() || !links.open)
+        return false;
+      const auto info = Info();
+      if (!info)
+        return false;
+      const auto id = Selection(info.GetNamedObject(L"status"));
+      if (!id)
+        return false;
+      auto* address = api.selected_link(pane, id);
+      if (!address)
+        return false;
+      const std::unique_ptr<char, decltype(api.dispose)> owned(address,
+                                                               api.dispose);
+      links.open(link_context, address);
+      return true;
+    }
+
     void Drop(HDROP files) {
       const auto finish =
           std::unique_ptr<std::remove_pointer_t<HDROP>, decltype(&DragFinish)>(
@@ -1291,6 +1429,10 @@ class FolioCanvas {
     }
 
     bool Escape() {
+      if (pending) {
+        CancelDrop();
+        return true;
+      }
       if (composing)
         return true;
       if (drag != Drag::kNone) {
@@ -1365,7 +1507,7 @@ class FolioCanvas {
       } else if (key == VK_DELETE || key == VK_BACK) {
         Invoke(FolioDelete, 1);
       } else if (key == VK_RETURN && tool != FolioArmConnection) {
-        if (tool == FolioSelect && edit_image && edit_image())
+        if (tool == FolioSelect && (OpenLink() || (edit_image && edit_image())))
           return;
         BeginText();
         if (editor)
@@ -1381,6 +1523,12 @@ class FolioCanvas {
             return 0;
           }
           break;
+        case kResumeDrop:
+          if (deferred && drag == Drag::kNone) {
+            auto data = std::exchange(deferred, {});
+            FinishLink(pending, data->data(), data->size());
+          }
+          return 0;
         case WM_PAINT: {
           PAINTSTRUCT paint{};
           const auto dc = BeginPaint(child, &paint);
@@ -1519,6 +1667,7 @@ class FolioCanvas {
           surface.reset();
           break;
         case WM_NCDESTROY:
+          drops.Detach();
           RemovePropW(child, L"Aven.FolioCanvas");
           RemoveWindowSubclass(child, Procedure, 1);
           window = nullptr;
@@ -1569,6 +1718,21 @@ class FolioCanvas {
   std::function<bool()> edit_image;
   std::function<void(std::wstring, WorldPoint)> drop_image;
 
+  FolioLinkActions links{};
+  void* link_context = nullptr;
+  std::function<bool()> accepts_drop;
+  std::function<bool(FolioDrop::Payload, WorldPoint)> drop_bytes;
+
+  void CancelLink(uint64_t id) {
+    if (session_ && id && session_->pending == id)
+      session_->CancelDrop();
+  }
+
+  bool FinishLink(uint64_t id, const uint8_t* data, size_t length) {
+    const auto session = session_;
+    return session && session->FinishLink(id, data, length);
+  }
+
   bool Attach(HWND parent,
               const FolioApi& api,
               AvenCoreFolio pane,
@@ -1588,6 +1752,10 @@ class FolioCanvas {
     next->paste_image = paste_image;
     next->edit_image = edit_image;
     next->drop_image = drop_image;
+    next->links = links;
+    next->link_context = link_context;
+    next->accepts_drop = accepts_drop;
+    next->drop_bytes = drop_bytes;
     next->window = CreateWindowExW(
         0, L"STATIC", L"Folio canvas",
         WS_CHILD | WS_TABSTOP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | SS_NOTIFY,
@@ -1601,7 +1769,26 @@ class FolioCanvas {
       DestroyWindow(next->window);
       return false;
     }
-    if (api.images() && next->drop_image)
+    const std::weak_ptr<Session> weak = next;
+    if (api.images() && next->drop_image &&
+        (!next->drop_bytes || !next->drops.Attach(
+                                  next->window,
+                                  [weak] {
+                                    const auto view = weak.lock();
+                                    return view && view->CanDrop();
+                                  },
+                                  [weak](bool on) {
+                                    if (const auto view = weak.lock()) {
+                                      view->highlighting = on;
+                                      view->Redraw();
+                                    }
+                                  },
+                                  [weak](FolioDrop::Payload data, POINT pt) {
+                                    const auto view = weak.lock();
+                                    return view &&
+                                           view->Receive(std::move(data), pt);
+                                  },
+                                  next->links.open && api.links())))
       DragAcceptFiles(next->window, TRUE);
     session_ = std::move(next);
     return true;
@@ -1695,6 +1882,7 @@ class FolioCanvas {
   }
 
  private:
+  friend struct SidebarSpacesTest;
   std::shared_ptr<Session> session_;
 };
 
