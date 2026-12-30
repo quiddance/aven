@@ -61,3 +61,20 @@ remains specific to #5.
 Neither guest exercised a full browser window. Production Folio extensions,
 WinUI rendering, Chromium startup, keyboard routing, delayed callbacks,
 motion and visual parity remain open.
+
+## Common Mac and Windows build
+
+On 31 December 2026 at Aven `022034f4`, [the Windows host](Windows.md)
+and the Mac mounted Find experiment linked the combined crate built with
+the same feature selection and clean Eidos #16 at `51130b8a`.
+The macOS ARM64 archive had SHA-256
+`31b6b83ad43a237516838aa5727bab65525ca112ab45d7271404f0d34edd34d0`.
+The Windows ARM64 archive had SHA-256
+`3a9826b6c8803ea159d33d3655cdfd0655ef6dfebf15cd159cdbea321de72af1`.
+These identify the tested inputs. Local build paths can affect archive bytes.
+
+In the hidden Mac guest the named Find factory mounted 20 synthetic panels
+twice. Each repeat matched its own frames. All 20 panels still differed
+from the SwiftUI reference at main `a3cfd503`. This verifies common linkage
+and Find mounting. It leaves pixel parity and simultaneous native use of the
+other factories open.
