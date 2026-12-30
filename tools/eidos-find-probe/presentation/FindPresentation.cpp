@@ -119,12 +119,22 @@ void CheckEditor(const controls::TextBox& box) {
           "plain field");
   auto frame = Tree::GetParent(box).as<controls::Canvas>();
   auto grid = Tree::GetParent(frame).as<controls::Grid>();
-  auto outline = grid.Children().GetAt(1).as<controls::Border>();
+  Require(grid.Children().Size() == 3 && grid.Children().GetAt(1) == frame,
+          "expected fill/content/outline");
+  auto fill = grid.Children().GetAt(0).as<controls::Border>();
+  Require(
+      fill.BackgroundSizing() == controls::BackgroundSizing::InnerBorderEdge &&
+          fill.BorderThickness() == xaml::Thickness{1, 1, 1, 1} &&
+          fill.CornerRadius() == xaml::CornerRadius{6, 6, 6, 6} &&
+          Clear(fill.BorderBrush()) && !fill.IsHitTestVisible() &&
+          Clear(frame.Background()),
+      "inner fill");
+  auto outline = grid.Children().GetAt(2).as<controls::Border>();
   Require(
       grid.CornerRadius() == xaml::CornerRadius{6, 6, 6, 6} &&
           outline.BorderThickness() == xaml::Thickness{1, 1, 1, 1} &&
           !outline.IsHitTestVisible() &&
-          frame.Background().as<xaml::Media::SolidColorBrush>().Color().A == 23,
+          fill.Background().as<xaml::Media::SolidColorBrush>().Color().A == 23,
       "editor frame");
   for (auto key :
        {L"TextControlBackgroundPointerOver", L"TextControlBackgroundFocused",

@@ -101,7 +101,7 @@ pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
             let rgb = primary(scheme.get());
             style! {grid_column: GridPlacement::at(2, 1), justify_self: Align::Stretch,
             min_width: 0, padding: 1, align: Align::Center,
-            radius: 6, background: rgb | 23, border_width: 1,
+            radius: 6, background: rgb | 23, border_width: 1, windows_inner_border_background: true,
             border_color: if focused.get() {rgb | 184} else {0}}
         });
         editor = Some(field);
@@ -139,22 +139,22 @@ pub fn button(
         _ => unreachable!("unknown Find button"),
     };
     let button = ui.button_content(name, clicked, |ui| {
-        let scheme = ui.color_scheme();
         ui.text(move || glyph.to_owned()).style(move || {
-            let mut text = style! {font_family: ICON_FAMILY, font_size: if WINDOWS {12} else {16}, inset_free_text: !WINDOWS};
-            if WINDOWS {
-                text.foreground = Some(eidos::Color(primary(scheme.get()) | 184));
-            }
-            text
+            style! {font_family: ICON_FAMILY, font_size: if WINDOWS {12} else {16}, inset_free_text: !WINDOWS}
         });
     });
     button.tooltip(move || name.into());
+    let scheme = ui.color_scheme();
     button.style(move || {
         let mut style = style! {enabled: enabled.get(), button_variant: ButtonVariant::Plain,
         width: 24, height: 24, min_width: 24, min_height: 24, shrink: 0, padding: 0,
         align: Align::Center, justify: Justify::Center};
         if WINDOWS {
             style.grid_column = GridPlacement::at(column, 1);
+            style.border_width = Some(0.0);
+            style.padding_x = Some(0.0);
+            style.padding_y = Some(0.0);
+            style.foreground = Some(eidos::Color(primary(scheme.get()) | 184));
         }
         style
     });

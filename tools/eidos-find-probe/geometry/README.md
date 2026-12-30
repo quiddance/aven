@@ -218,3 +218,86 @@ were needed. Both hidden Windows ARM64 runs produced identical data.
   sample difference. Native presentation checks on both systems, Mac
   accessibility checks, 44 host Rust tests and 18 Windows Rust tests passed.
   The shipping pin and existing E2E inputs remain unchanged.
+
+## Paired visual regression · QUI-509
+
+On 31 December 2026 the reference control sources, Mac package and icon
+inputs matched `origin/main` at `a3cfd503`. The presented Rust view matched
+integration `ade3a38d` with [Eidos #12](https://github.com/quiddance/eidos/pull/12)
+at `011da894`. Temporary test hosts collected synthetic frames only. These
+were control comparisons, with no Chromium or user profile. Treat every
+[unequal pixel result](../../../plans/eidos/trace-comparison.md#rendered-frames--qui-509)
+as open until explained and verified. Frame geometry alone missed differences.
+
+### Windows ARM64 · 1×
+
+A hidden XAML root mounted the actual [Find bar](../../../platforms/windows/WinUI/PageFindBar.h)
+panel outside its closed popup and the candidate in its native border.
+After a check of the combined stack height failed, the diagnostic verified
+both borders' sizes separately and used WinUI RenderTargetBitmap on each.
+Both editors had a loaded template. Compare each entire 48 DIP tall BGRA
+capture with the same requested theme, width and query state. All 12 pairs
+differed. Light and dark were distinct images with the same difference
+counts. Maximum absolute channel difference was 140 on a scale of 255.
+
+| Count | Changed pixels at 360 DIP | Changed pixels at 240 DIP |
+| --- | ---: | ---: |
+| Empty | 590 | 424 |
+| Short | 503 | 337 |
+| Long | 395 | 337 |
+
+The input background reached into the one-DIP border. The three button
+glyphs shifted one pixel to the right and down. The candidate kept arrow
+ink unchanged when both navigation buttons became disabled. The reference
+dimmed them. No other pixels differed, including the magnifier, query,
+placeholder and counts. Referred the rendering differences to Eidos.
+Verify actual pointer, focus, pressed, disabled, keyboard and high contrast
+states in a live popup over Chromium before accepting this surface.
+
+### macOS ARM64 · 1×
+
+The reference rendered the original SwiftUI Find panel over a black
+synthetic page in light mode and white in dark mode. The candidate used
+the experiment's opaque backing. Each collector sampled the full 40-point
+panel with AppKit display caching in sRGB, including the corners.
+The first collection stopped on a focus or selection assertion on the
+second candidate state. In the paired collection both hosts allowed initial
+focus to settle before setting the scene. They checked the key window,
+first responder, actual query and selection before and after capture.
+Initial selection and the requested checkpoint are separate evidence.
+
+All 20 RGBA pairs differed. Compare empty, matching, absent, unfocused
+and selected text in both appearances at 360 and 276 points. The complete
+panel differed at 5,922–7,956 pixels in light mode and 1,007–3,505 in
+dark mode. The original rounded panel, border and backing are absent from
+the flat test host. Differences also occur within the controls. These
+captures cannot establish the final appearance of a mounted component.
+
+### Recheck with Eidos #13
+
+On 31 December 2026 the same main controls and the presentation changes
+in QUI-509 used [Eidos #13](https://github.com/quiddance/eidos/pull/13)
+at `c4344fbd` for the candidate. All 12 Windows reference hashes matched
+the first run. With inner border fill, zero button insets and inherited
+button color, 11 pairs matched byte for byte. The light 360 DIP short
+count case differed at (199, 11) on the top right query curve. One of
+172,800 pixels across all cases differed, by at most 10 channel levels.
+A repeat produced identical bytes for each side, including that pixel.
+
+The isolated [presentation check](../presentation/FindPresentation.cpp)
+initially failed on its old two-child assumption. It now verifies the new
+fill, transparent content and outline layers including the inner edge,
+hit testing and opacity. The updated probe passed in the hidden guest.
+All existing browser E2E files stayed unchanged.
+
+On Mac a second diagnostic mounted the candidate in the original rounded
+SwiftUI backing with the same insets and sampled the 40-point panel,
+excluding exterior shadow. All reference and candidate captures repeated
+exactly between #12 and #13. All 20 pairs still differed. Light appearance
+differed at 1,316–3,475 pixels and dark at 279–1,080. In the empty state
+the candidate dimmed disabled arrows more than main. Query text and
+enabled glyphs also differed in contrast. Main uses Aven vector paths
+where the prototype uses an icon font. Sent the differences to Eidos.
+
+These results cover isolated, settled controls at 1×. Keep browser
+composition, input, accessibility and intermediate animation frames open.
