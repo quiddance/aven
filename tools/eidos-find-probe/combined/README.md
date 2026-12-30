@@ -13,7 +13,7 @@ Retain the actual handle for routing.
 
 ## Reproduce
 
-Use a clean [Eidos #8](https://github.com/quiddance/eidos/pull/8) checkout named
+Use a clean [Eidos #11](https://github.com/quiddance/eidos/pull/11) checkout named
 `eidos` beside Aven. Cargo's lockfile does not pin a path dependency. The
 workspace patch keeps Folio's Lorica dependency at `25a3e8e5` on that same Eidos
 checkout. No application dependency or product build setting changes.
@@ -21,7 +21,7 @@ With dependencies cached, run from this directory.
 
 ```sh
 set -e
-test "$(git -C ../../../../eidos rev-parse HEAD)" = c755ce75e28a1c5637bfeda9e3bb2d0126e70968
+test "$(git -C ../../../../eidos rev-parse HEAD)" = fd72852c06319a1c05b293d4de4025661e508ec7
 test -z "$(git -C ../../../../eidos status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/../../../.local/combined-target"
 cargo tree --offline --locked -i eidos

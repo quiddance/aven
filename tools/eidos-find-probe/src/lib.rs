@@ -22,6 +22,9 @@ struct Snapshot {
     select_all: bool,
     count: String,
     spoken_count: Option<String>,
+    // Host border is outside the Eidos viewport. WinUI uses the whole panel
+    // width for compact spacing and the count cap.
+    outer_width: Option<f32>,
     previous: bool,
     next: bool,
     close: bool,
@@ -45,11 +48,12 @@ fn mount(ui: &mut Ui, presented: bool) {
     let next = signal(false);
     let close = signal(false);
 
+    let outer_width = signal(None);
     let shown = signal(true);
     let visibility = shown.clone();
-    let row = ui.row(style! {gap: 9, padding: 12}, |ui| {
+    let build = |ui: &mut Ui| {
         let field = if presented {
-            presentation::row(ui);
+            presentation::row(ui, outer_width.clone());
             presentation::input(ui, draft.clone())
         } else {
             let field = ui.input("Find in page", draft.clone());
@@ -86,7 +90,7 @@ fn mount(ui: &mut Ui, presented: bool) {
         let label = ui.text(move || display.get());
         label.automation_id("find.count");
         if presented {
-            presentation::count(ui, &label, spoken.clone());
+            presentation::count(ui, &label, spoken.clone(), outer_width.clone());
         }
         let nonempty = count.clone();
         label.visible(move || nonempty.with(|text| !text.is_empty()));
@@ -112,6 +116,9 @@ fn mount(ui: &mut Ui, presented: bool) {
         ui.on_snapshot(move |bytes| {
             let state: Snapshot =
                 serde_json::from_slice(bytes).map_err(|_| "Invalid Find snapshot")?;
+            if state.outer_width.is_some_and(|w| !w.is_finite() || w <= 0.) {
+                return Err("Invalid Find panel width".into());
+            }
             if state.count.contains('\0')
                 || state
                     .spoken_count
@@ -132,6 +139,7 @@ fn mount(ui: &mut Ui, presented: bool) {
                 return Err("Invalid Find generation transition".into());
             }
             active.set(state.generation);
+            outer_width.set(state.outer_width);
             if let Some(query) = state.replace_query {
                 draft.set(query);
             }
@@ -146,7 +154,12 @@ fn mount(ui: &mut Ui, presented: bool) {
             }
             Ok(())
         });
-    });
+    };
+    let row = if presented && cfg!(target_os = "windows") {
+        ui.grid(style! {}, build)
+    } else {
+        ui.row(style! {gap: 9, padding: 12}, build)
+    };
     row.visible(move || visibility.get());
 }
 

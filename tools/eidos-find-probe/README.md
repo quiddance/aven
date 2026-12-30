@@ -8,13 +8,13 @@ Each host owns and destroys its root on its UI thread.
 
 ## Reproduce offline
 
-Place a clean checkout of [Eidos draft #8](https://github.com/quiddance/eidos/pull/8)
+Place a clean checkout of [Eidos draft #11](https://github.com/quiddance/eidos/pull/11)
 beside the Aven worktree as `eidos`. The lockfile covers registry dependencies.
 Check the path dependency separately. From this directory with dependencies cached, run
 
 ```sh
 set -e
-test "$(git -C ../../../eidos rev-parse HEAD)" = c755ce75e28a1c5637bfeda9e3bb2d0126e70968
+test "$(git -C ../../../eidos rev-parse HEAD)" = fd72852c06319a1c05b293d4de4025661e508ec7
 test -z "$(git -C ../../../eidos status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/../../.local/find-target"
 cargo fmt --check
@@ -55,6 +55,13 @@ A serialized edit can exceed Eidos's 1 MiB message limit, including from JSON
 escaping. The probe attempts `{"error":"edit-undelivered"}` on rejection.
 Delivery during shutdown is not guaranteed. Recovery and preventing subsequent
 commands against stale data require host qualification.
+
+On Windows the presented surface uses six grid columns. When a popup
+owns the border, pass its actual outer width in DIP as `outer_width` on
+every snapshot, including after resize. Resize the Eidos viewport to the
+available inner size. The outer width selects the existing compact spacing
+below 250 DIP. When omitted, the viewport width selects the spacing.
+The width must be finite and positive if provided.
 
 ## Delayed host actions · QUI-511
 
@@ -104,7 +111,7 @@ accessibility peers and the browser journey remain unverified.
 
 The 30 December 2026 experiment uses the Aven sources linked above at `3ddb50ab`,
 the [Find behavior](../../docs/UI_BEHAVIOR.md#L1517) and the
-[upstream host contract](https://github.com/quiddance/eidos/blob/c755ce75e28a1c5637bfeda9e3bb2d0126e70968/include/eidos_ui.h).
+[upstream host contract](https://github.com/quiddance/eidos/blob/fd72852c06319a1c05b293d4de4025661e508ec7/include/eidos_ui.h).
 It isolates the shared editor transaction before either browser hosts it.
 Keep the two process models on the same Rust surface. Build on the Mac host with
 Rust 1.96.0, using the checked inputs and target directory above.
