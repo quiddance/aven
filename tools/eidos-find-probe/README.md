@@ -55,8 +55,13 @@ The count uses `find.count`.
 
 A serialized edit can exceed Eidos's 1 MiB message limit, including from JSON
 escaping. The probe attempts `{"error":"edit-undelivered"}` on rejection.
-Delivery during shutdown is not guaranteed. Recovery and preventing subsequent
-commands against stale data require host qualification.
+It also disables both arrows and suppresses submit immediately. Editing and
+host-enabled Close remain available. Count updates cannot clear the block.
+Only a later committed edit accepted for queuing or an authoritative
+`replace_query` restores navigation, subject to the latest host flags.
+The host must independently guard browser shortcuts and any pending work.
+[FindAction](../../core/Sources/AvenCore/BrowserCommands.swift#L262-L269)
+still owns stop versus search. The probe has no search or matching policy.
 
 On Windows the presented surface uses six grid columns. When a popup
 owns the border, pass its actual outer width in DIP as `outer_width` on
@@ -91,6 +96,34 @@ on dismissal, navigation, tab change or shutdown, including a hidden retained
 row. Reject unscoped deliveries in a scoped host. If binding fails, keep the
 destination inactive until a complete snapshot succeeds. Do not route by the
 window or tab focused at delivery time.
+
+### Optional query revisions
+
+For delayed navigation within a generation, include a positive 64-bit
+`query_revision` alongside `generation` and `replace_query` on first binding.
+Hosts omitting this field throughout keep their existing payloads.
+Once enabled, keep the tag on every snapshot. Echo the current revision
+on display updates. Advance it strictly on replacement within the same
+generation. A newer generation may restart at 1 with an explicit seed.
+
+Each committed edit advances the revision before sending, even if rejected.
+Edits, delivery errors, submits and arrow actions include the revision at
+emission. For example, starting at revision 1, a rejected edit emits
+`{"generation":1,"query_revision":2,"error":"edit-undelivered"}` if possible.
+Close carries only the generation because it remains valid across edits.
+At the maximum revision a further edit fails closed without wrapping.
+Treat an error at that limit as invalidating the current revision, even
+if repeated. Rebind under a newer generation to recover.
+
+On the owning loop, ingest edits and failures before dispatching deferred
+navigation. Discard queued navigation unless its root and generation remain
+active and its revision matches the latest successfully applied query with
+no pending or failed edit. Invalidate older work on replacement. Omitted
+tags cannot protect legacy hosts from already queued same-session work.
+[Eidos #16](https://github.com/quiddance/eidos/blob/51130b8ad168589a6e1099be2fe72863c9c02ab7/crates/eidos/src/embedding.rs#L14-L36)
+acknowledges queueing only. Neither a tag nor a successful send detects
+a lost message, guarantees delivery on shutdown or retracts dispatched
+work. Native hosts have yet to adopt or qualify these tags.
 
 [ABI tests](src/generation_tests.rs) cover independent roots, delayed batches,
 hidden edits, teardown, oversize edits and invalid transitions. The
@@ -222,7 +255,7 @@ For the template variant, use the comparison's Python link step with these chang
    In the hidden guest only, run `./FindKeyboardTemplates --guest-keyboard`.
    Require exit 0 and both success lines.
 
-Both generations check Find's inherited selection foreground on initial
+The two composition cases check Find's inherited selection foreground on initial
 selection and during marked text across a count update. After the commit,
 a plain field must receive the same editor with its native selection color.
 An empty Find snapshot must reclaim the editor with a collapsed selection
@@ -237,6 +270,132 @@ On 31 December 2026 the hidden Mac guest passed both checks on Aven base
 Both generations passed Return, Shift+Return, composition and peer isolation.
 The same editor restored its native selection foreground after leaving Find
 and inherited the query color on return. The guest was stopped after the run.
+
+### Escape during AppKit composition · QUI-543
+
+On 31 December 2026 the first [keyboard probe](selection/FindKeyboard.swift#L159)
+at Aven base `022034f4` and Eidos #16 `51130b8a` failed in the hidden guest.
+The executable with SHA-256
+`7d84d4141e705ffd7ebf14696649983095bfed516d3d48fbc08736769b4a42a6`
+assumed Escape would cancel synthetic marked text. The editor kept focus
+and the mark, with zero intents. The ordinary query remained selected.
+
+A separate control mounted the unchanged [SwiftUI Find bar](../../platforms/macos/Sources/AvenUI/PageFindBar.swift)
+from main `a3cfd503` with the disposable [reference fixture](geometry/FindReference.swift).
+An initial control timed out waiting for focus before dispatch. The second
+control (`EscapeControl2`, SHA-256
+`ca035927dcd96eb44b25969346ab8e1571b8e29b664117de1de652495975f631`)
+staged the peer first and requested Find through `store.performCommand(.find)`
+after the target window became key. It posted the same Escape down and up
+to AppKit without the browser shortcut monitor. Both editors kept focus
+and the store query stayed `sample`. These are the measured UTF-16 ranges.
+
+| Setup | Editor text after Escape | Selection | Marked range |
+| --- | --- | --- | --- |
+| Ordinary | `sample` | {0, 6} | none |
+| Append marked `に` at index 6 | `sampleに` | {7, 0} | {6, 1} |
+
+Use the template recipe above with a fresh `FindKeyboardEscape` executable.
+Run `./FindKeyboardEscape --guest-keyboard` in the isolated guest. Require
+both rows, one key pair per target, unchanged field identity and focus, zero
+intents and an unaffected peer. The Eidos check observes emitted intents
+instead of a store binding. Require both success lines and exit zero.
+
+[AvenWindow](../../platforms/macos/Sources/AvenUI/AvenWindow.swift#L1182-L1207)
+passes marked Escape through and otherwise offers a fresh dismissal binding
+to [AvenStore](../../platforms/macos/Sources/AvenKit/AvenStore.swift#L659-L682).
+The standalone host has no browser shortcut monitor, store or page.
+[EidosHost](https://github.com/quiddance/eidos/blob/51130b8ad168589a6e1099be2fe72863c9c02ab7/backends/apple/EidosHost.swift#L1775-L1802)
+handles submit and leaves Escape to AppKit for this field. Synthetic
+`setMarkedText` exercises the field editor without installing an input
+method or creating a candidate panel. This does not establish how a real
+input method handles candidate cancellation.
+Browser dismissal and page focus remain separate checks.
+
+The isolated Eidos #16 run passed both rows on 31 December 2026. The
+signed executable had SHA-256
+`73238902dbbc890d515c1e4e1234590126fbf165449e818f68492e15890e54a3`.
+Neither Escape emitted an intent. In the reference fixture one Find
+request appeared during marked text setup before Escape. This control
+establishes the editor state only. The request timing and the delivery of
+committed text to a browser still need a separate comparison.
+
+### AppKit Return and repeat · QUI-543
+
+Use the registered template keyboard recipe above. On Aven base
+`3daecf04` and Eidos #16 the signed ARM64 host build had SHA-256
+`149045662f15bdf927924818ef3029d1d1c376a40f7eb77949f627eca23e951b`.
+The 31 December 2026 hidden guest receipt `run-149045662f15bd.log`
+including the guest-copy retirement line had SHA-256
+`a605f07a9a9c261199ecaa7847cf1741c03d4c1e5dea0b3521dd025c08b5621d`.
+All 28 phases and both completion checks passed. The 15 down events
+including repeats and the fresh Return after release each delivered one
+scoped submit. Neither releases nor the final wait added intents. The
+seed selection remained `{0, 6}`. After commit, Return and Shift+Return
+kept the end caret at `{2, 0}` for Japanese, `{1, 0}` for Chinese and
+`{6, 0}` for direct input, including both held sequences. Plain and
+marked Escape retained the previously observed ranges with zero intents.
+
+[FindKeyboard](selection/FindKeyboard.swift#L265-L369) uses generations 2
+and 3 for the Japanese and Chinese marked replacements, then 6 for direct
+replacement. Keep both initial key pairs on the seed in the marked cases.
+Require no preedit intent, exactly one scoped edit per commit and a
+collapsed end caret. On each committed query post Return and Shift+Return.
+On `direct` also hold each key for one repeat and issue a new Return
+after releasing Shift+Return. Each printed phase is a zero-based event
+index. The last phase is key-up and the middle phase of a held key is
+the repeated down. Drain after each event to attribute the intents.
+Require exactly one scoped submit per down with the correct modifiers,
+none on release, preserved selection, focus and text, and no late intent
+after 120 ms or activity in the peer. Expect 28 phase rows, 15 submits
+and both existing completion lines.
+
+[EidosHost](https://github.com/quiddance/eidos/blob/51130b8ad168589a6e1099be2fe72863c9c02ab7/backends/apple/EidosHost.swift#L1775-L1794)
+handles Return without a repeat guard or explicit selection command.
+The [SwiftUI reference](selection/input-reference.md#hidden-guest-result--31-december-2026)
+selected the entire query on Return and issued three fresh searches before
+each directional request. Compare the observed ranges separately. The preserved
+end caret is a verified selection difference from the reference. A submit
+intent alone cannot prove page calls, and the host fixture does not recreate
+SwiftUI binding writes. Per-event drains differ from the reference's queued
+burst. Neither probe measures physical repeat timing or a system IME.
+
+### Opt-in Mac selection on submit · QUI-543
+
+Keep the earlier #13 and #16 recipes for reproduction. For the selection
+comparison on Aven base `6a2a599e`, use a clean sibling checkout of
+[Eidos #17](https://github.com/quiddance/eidos/blob/b25384ab0e3d75af01814d74b1f19e0de76962c7/backends/apple/EidosHost.swift#L1775-L1814)
+at `b25384ab0e3d75af01814d74b1f19e0de76962c7`. Rebuild both the Swift
+backend and Rust archive from this revision in the registered template
+recipe above. Substitute `--features apple-submit-selection` for
+`--features apple-templates` in the offline Cargo commands. This includes
+the templates and opts only the Mac query into selection on submit.
+Add `"-D", "AVEN_FIND_SELECT_ALL_ON_SUBMIT"` to the Swift link arguments
+alongside the template define. Name the executable `FindKeyboardSubmit`
+and run `./FindKeyboardSubmit --guest-keyboard` only in the hidden guest
+with the same bundle, font and license. The signed host build on
+31 December 2026 had SHA-256
+`a47a22946acc27fc6f8a2460bc586996006575ed60a72bb304d5a810f9a1d39d`.
+
+Require the original 28 phases and 15 scoped submits. Keep the collapsed
+end caret after each edit. On successful Return, Shift+Return, repeat and
+release, require the full UTF-16 selection and retained editor. The expected
+ranges are `{0, 6}` on the seed and direct input, `{0, 2}` on Japanese
+and `{0, 1}` on Chinese. A separate generation 7 verifies one more
+submit. Immediately after native key-down dispatch, before intent delivery,
+the query must already be selected. Transfer that field editor to an
+ordinary field with a caret at offset three. After the callback and release
+require the new owner, text and caret to survive. Require the handoff
+success line, both prior completion lines and exit zero. This checks one
+delayed handoff without applying any selection from the host callback.
+It leaves real IME, browser routing and page request counts open.
+
+The 31 December 2026 isolated guest run passed all 28 phases and the
+additional handoff. The earlier end-caret discrepancy was absent with #17
+enabled. The plain field kept its caret and focus after delayed delivery.
+The receipt including guest retirement had SHA-256
+`cafddf269deb6936a47bff0324432a627fb1932c3eae5fc14583138d1436738b`.
+The default build and production dependency remain unchanged.
 
 ### Open input checks
 

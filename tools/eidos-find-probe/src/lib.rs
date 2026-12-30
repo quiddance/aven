@@ -7,15 +7,17 @@ use serde_json::{json, Value};
 use std::{cell::Cell, num::NonZeroU64, rc::Rc};
 
 // Omission selects the legacy wire format. An explicit null is malformed.
-fn generation<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<NonZeroU64>, D::Error> {
+fn positive_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<NonZeroU64>, D::Error> {
     NonZeroU64::deserialize(input).map(Some)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
-    #[serde(default, deserialize_with = "generation")]
+    #[serde(default, deserialize_with = "positive_id")]
     generation: Option<NonZeroU64>,
+    #[serde(default, deserialize_with = "positive_id")]
+    query_revision: Option<NonZeroU64>,
     #[serde(default = "default_shown")]
     shown: bool,
     #[serde(default)]
@@ -38,6 +40,51 @@ fn default_shown() -> bool {
 
 pub fn find_view(ui: &mut Ui) {
     mount(ui, false);
+}
+
+// The transport can veto navigation, but never grant it beyond host policy.
+#[derive(Default)]
+struct Delivery {
+    generation: Cell<Option<NonZeroU64>>,
+    revision: Cell<Option<NonZeroU64>>,
+    blocked: Cell<bool>,
+    allowed: Cell<(bool, bool)>,
+}
+
+impl Delivery {
+    fn bind(&self, state: &Snapshot) -> Result<(), String> {
+        let changed = state.generation != self.generation.get();
+        let replacing = state.replace_query.is_some();
+        if state.generation < self.generation.get() || (changed && !replacing) {
+            return Err("Invalid Find generation transition".into());
+        }
+        let revision = state.query_revision;
+        let current = self.revision.get();
+        if (revision.is_some() && state.generation.is_none())
+            || (current.is_some() && revision.is_none())
+            || (!changed && !replacing && revision != current)
+            || (!changed && replacing && current.is_some() && revision <= current)
+        {
+            return Err("Invalid Find query revision".into());
+        }
+        self.generation.set(state.generation);
+        self.revision.set(revision);
+        self.allowed.set((state.previous, state.next));
+        if replacing {
+            self.blocked.set(false);
+        }
+        Ok(())
+    }
+
+    fn advance(&self) -> bool {
+        if let Some(current) = self.revision.get() {
+            let Some(next) = current.checked_add(1) else {
+                return false;
+            };
+            self.revision.set(Some(next));
+        }
+        true
+    }
 }
 
 fn mount(ui: &mut Ui, presented: bool) {
@@ -63,23 +110,45 @@ fn mount(ui: &mut Ui, presented: bool) {
         field.automation_id("find.query");
         // Copy the binding into the payload before Eidos queues delivery.
         // The host must still discard retired generations when it receives them.
-        let active = Rc::new(Cell::new(None::<NonZeroU64>));
+        let active = Rc::new(Delivery::default());
+        let gate = active.clone();
+        let prev_button = previous.clone();
+        let next_button = next.clone();
+        let refresh = move || {
+            let (back, forward) = gate.allowed.get();
+            prev_button.set(back && !gate.blocked.get());
+            next_button.set(forward && !gate.blocked.get());
+        };
         let binding = active.clone();
         let intents = ui.host_intents();
         let send = move |mut payload: Value| {
-            if let Some(id) = binding.get() {
+            if let Some(id) = binding.generation.get() {
                 payload["generation"] = json!(id);
+            }
+            if let Some(revision) = binding.revision.get() {
+                if payload["action"] != "find.close" {
+                    payload["query_revision"] = json!(revision);
+                }
             }
             intents.send(payload.to_string())
         };
         let edits = send.clone();
+        let delivery = active.clone();
+        let update_buttons = refresh.clone();
         field.on_committed_edit(move |query| {
-            if !edits(json!({"edit": query})) {
+            let queued = delivery.advance() && edits(json!({"edit": query}));
+            delivery.blocked.set(!queued);
+            update_buttons();
+            if !queued {
                 edits(json!({"error":"edit-undelivered"}));
             }
         });
         let submissions = send.clone();
+        let submission = active.clone();
         field.on_submit_with_modifiers(move |keys| {
+            if submission.blocked.get() {
+                return;
+            }
             submissions(json!({"submit": {
                 "shift": keys.shift, "control": keys.control,
                 "alt": keys.alt, "command": keys.command
@@ -100,8 +169,11 @@ fn mount(ui: &mut Ui, presented: bool) {
             ("Close Find", "find.close", close.clone()),
         ] {
             let clicks = send.clone();
+            let delivery = active.clone();
             let clicked = move || {
-                clicks(json!({"action": id}));
+                if id == "find.close" || !delivery.blocked.get() {
+                    clicks(json!({"action": id}));
+                }
             };
             let button = if presented {
                 presentation::button(ui, name, id, enabled, clicked)
@@ -131,22 +203,14 @@ fn mount(ui: &mut Ui, presented: bool) {
             {
                 return Err("Invalid Find text".into());
             }
-            // None sorts before every positive ID. Once bound, never downgrade.
-            let current = active.get();
-            if state.generation < current
-                || (state.generation != current && state.replace_query.is_none())
-            {
-                return Err("Invalid Find generation transition".into());
-            }
-            active.set(state.generation);
+            active.bind(&state)?;
             outer_width.set(state.outer_width);
             if let Some(query) = state.replace_query {
                 draft.set(query);
             }
             count.set(state.count);
             spoken.set(state.spoken_count.unwrap_or_default());
-            previous.set(state.previous);
-            next.set(state.next);
+            refresh();
             close.set(state.close);
             shown.set(state.shown);
             if state.select_all {

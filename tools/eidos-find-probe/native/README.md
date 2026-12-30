@@ -117,11 +117,33 @@ live WinUI selection, IME handling and accessibility traversal open.
 
 ## Queued actions across documents
 
-Build the [windowless AppKit check](FindIntent.swift) with the same AppKit
-command above, replacing `FindHost.swift` with `FindIntent.swift` and the
-output filename with `FindIntent`. Keep the EidosHost module and both
-libraries unchanged. Use the isolated guest and run
-`./FindIntent --guest-intent`. Require exit 0 and the success line.
+For the [windowless AppKit check](FindIntent.swift) with
+[query revisions](../README.md#optional-query-revisions), use the AppKit
+commands above with a clean [Eidos #16](https://github.com/quiddance/eidos/pull/16)
+checkout at `51130b8ad168589a6e1099be2fe72863c9c02ab7` instead of #13.
+Build the default Rust probe against that same checkout. Target
+`arm64-apple-macosx14.0` for both Swift commands, replace `FindHost.swift`
+with `FindIntent.swift` and name the output `FindIntent`. Verify with
+`codesign --verify --strict "$out/FindIntent"` and compare the SHA-256
+before and after transfer. In the isolated guest only, run
+`./FindIntent --guest-intent`. Require exit 0 and both success lines.
+
+On 31 December 2026 the host build at Aven base `046209d8` reused the
+matching #16 EidosHost module, header and static library. The signed
+executable had SHA-256
+`84b63e7350489100d2f3e1e596c6241cc02caca5eba43c285aa64fbbaaf76c14`.
+This records compilation and signature verification only.
+
+The check retains the generation-only sequence below. It then changes
+only the query revision from UInt64 maximum minus one to maximum, then
+only the generation across the same boundary. Each replacement must keep
+the same root, Next button and editor while showing the replacement text.
+[EidosHost](https://github.com/quiddance/eidos/blob/51130b8ad168589a6e1099be2fe72863c9c02ab7/backends/apple/EidosHost.swift#L1102-L1107)
+queues a copy on the main thread. Before draining, require no callback.
+After draining, require exactly the previous click's original tags, then
+a fresh click with exactly the current tags. The comparison is a fixture
+assertion for one sender. It does not route browser commands, identify
+other roots, or prove delivery after shutdown.
 
 On 31 December 2026, with Aven base `07cbaa63` and Eidos `524012f7`, the
 AppKit guest queued Next on generation 1, changed the document and field
@@ -135,3 +157,39 @@ Close carried generation 2. Disposing the root after one more Next click
 suppressed that delivery through a sibling callback and a low-priority
 dispatcher turn. Filtering stale generations is the receiving host's job.
 Neither check used physical input or a real page.
+
+On 31 December 2026 the signed AppKit receiver built at Aven `046209d8`
+against clean Eidos #16 passed both checks in the isolated guest. It
+rejected old clicks after a same-document query replacement and a
+document change. It accepted the new clicks, including at the maximum
+unsigned 64-bit revision and generation. The executable SHA-256 was
+`84b63e7350489100d2f3e1e596c6241cc02caca5eba43c285aa64fbbaaf76c14`.
+
+### WinUI delayed delivery · QUI-511
+
+Run the [WinUI commands](#winui) with the clean Eidos #16 revision above
+for the backend, headers and default-feature Rust archive. Build the archive
+on macOS with the same Windows ARM64 SDK and linker as the native host.
+
+```sh
+CARGO_TARGET_DIR="$PWD/.local/find-target" cargo build --offline --locked \
+  --lib --target aarch64-pc-windows-msvc --manifest-path tools/eidos-find-probe/Cargo.toml
+```
+
+Require both success lines from [FindHost](find_host.cpp) in the isolated
+Windows guest. After the two-root checks, the surviving root exercises the
+same three transitions as [FindIntent.swift](FindIntent.swift). A native
+Click must occur exactly once before replacement. The callback must still
+be pending after applying the new query to the same editor and Next button.
+On the next low-priority dispatcher turn, the fixture requires delivery
+with the old tags and counts it as stale. It then invokes Next again and
+requires one accepted action carrying the current tags. The fixture compares
+the entire serialized action, including key order and decimal number tokens,
+so adjacent unsigned 64-bit values stay distinct. These assertions cover
+one synthetic receiver. Browser command routing and real input remain open.
+
+On 31 December 2026 the hidden Windows ARM64 guest passed both sequences
+at Aven base `6a2a599e` with Eidos #16. Three stale and three current actions
+arrived on the surviving root. The process exited with status 0 without
+activating the window. Executable SHA-256
+`fd3e20271e2faaed6735a54009b61f6b3b695584411131fc5d7ec4fb90835ca0`.

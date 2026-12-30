@@ -1,0 +1,331 @@
+import AppKit
+import CoreText
+import SwiftUI
+#if REFERENCE
+    import AvenKit
+    @testable import AvenUI
+#else
+    import EidosHost
+    @_silgen_name("aven_find_presented_create") private func makePresentation() -> OpaquePointer?
+
+    // The host owns sizing, following FolioEidosSurface. The Rust view owns the controls.
+    private struct Embedded: NSViewRepresentable {
+        let host: EidosHost
+        func makeNSView(context: Context) -> Container { Container(host: host) }
+        func updateNSView(_ nsView: Container, context: Context) {}
+        final class Container: NSView {
+            let host: EidosHost
+            private var lastSize = CGSize.zero
+
+            init(host: EidosHost) {
+                self.host = host
+                super.init(frame: .zero)
+                addSubview(host.root)
+                host.lifecycle(0)
+            }
+
+            required init?(coder: NSCoder) { nil }
+
+            override func layout() {
+                super.layout()
+                guard bounds.size != lastSize, bounds.width > 0, bounds.height > 0 else { return }
+                lastSize = bounds.size
+                host.root.frame = bounds
+                host.resize(bounds.size)
+            }
+        }
+    }
+    // Ordinary-page chrome from PageFindBar, without split or reader controls.
+    private struct MountedBar: View {
+        let host: EidosHost
+        static let edgeInset: CGFloat = 12
+        static let height: CGFloat = 40
+        var body: some View {
+            Embedded(host: host)
+                .frame(maxWidth: 360).frame(height: Self.height)
+                .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+                .padding(.horizontal, Self.edgeInset)
+                .padding(.top, Self.edgeInset)
+        }
+    }
+#endif
+
+struct Scene {
+    let name: String
+    let text: String
+    let current: Int
+    let total: Int
+    var count: String { text.isEmpty ? "" : "\(current) of \(total)" }
+    var selected: Bool { name == "selected" }
+    var focused: Bool { name != "unfocused" }
+}
+
+@main @MainActor
+struct Visual {
+    static func main() {
+        let args = CommandLine.arguments
+        let app = NSApplication.shared
+        if args.count == 3, args[1] == "--guest-required" {
+            do {
+                try Frame.requirements(to: URL(fileURLWithPath: args[2]))
+                return
+            } catch {
+                log("Cannot write new requirements file")
+                exit(1)
+            }
+        }
+        guard args.count == 4, args[1] == "--guest-capture",
+            args[3].range(of: #"^[a-zA-Z0-9][a-zA-Z0-9._+-]*$"#, options: .regularExpression) != nil,
+            args[3].lowercased() != "unknown"
+        else {
+            log("Use --guest-required NEW-FILE or --guest-capture NEW-DIRECTORY RUN-ID")
+            exit(2)
+        }
+        app.setActivationPolicy(.regular)
+        Task {
+            do {
+                let dest = URL(fileURLWithPath: args[2], isDirectory: true)
+                try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
+                try await collect(dest, run: args[3])
+                exit(0)
+            } catch {
+                log("Capture failed: " + ((error as? Issue).map { String(describing: $0) } ?? "I/O"))
+                exit(1)
+            }
+        }
+        app.run()
+    }
+
+    static func collect(_ dest: URL, run: String) async throws {
+        guard let exe = Bundle.main.executableURL else { throw Issue.resources }
+        let build = sha256(try Data(contentsOf: exe, options: .mappedIfSafe))
+        #if REFERENCE
+            guard AvenIconCatalog.commands(for: "magnifyingglass") != nil else { throw Issue.resources }
+        #else
+            let folder = exe.deletingLastPathComponent()
+            let font = folder.appendingPathComponent("AvenIcons.ttf") as CFURL
+            guard FileManager.default.isReadableFile(atPath: folder.appendingPathComponent("LICENSE").path),
+                CTFontManagerRegisterFontsForURL(font, .process, nil)
+            else { throw Issue.resources }
+            defer { CTFontManagerUnregisterFontsForURL(font, .process, nil) }
+        #endif
+        let sample = "A🔎日本語"
+        let cases = [
+            Scene(name: "empty", text: "", current: 0, total: 0),
+            Scene(name: "matching", text: sample, current: 1, total: 2),
+            Scene(name: "absent", text: "absent zyx", current: 0, total: 0),
+            Scene(name: "unfocused", text: sample, current: 1, total: 2),
+            Scene(name: "selected", text: sample, current: 1, total: 2),
+        ]
+        var manifest = [[String: Any]]()
+        for dark in [false, true] {
+            NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            for width: CGFloat in [360, 276] {
+                for scene in cases {
+                    let row = try await measure(scene, width, dark, dest)
+                    manifest.append(row)
+                }
+            }
+        }
+        try record(
+            ["platform": "macos", "run": run, "revision": sourceRevision, "build": build, "frames": manifest],
+            to: dest.appendingPathComponent("manifest.json"))
+        print("PASS captured \(manifest.count) synthetic native panels")
+    }
+
+    static func measure(_ scene: Scene, _ width: CGFloat, _ dark: Bool, _ dest: URL) async throws -> [String: Any] {
+        let theme = dark ? "dark" : "light"
+        let filename = "\(theme)-\(Int(width))-\(scene.name)"
+        FileHandle.standardError.write(Data("Capturing \(filename)\n".utf8))
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let size = CGSize(width: width, height: 40)
+        #if REFERENCE
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clipboard = NSPasteboard.withUniqueName()
+            defer { clipboard.releaseGlobally() }
+            let store = AvenStore(
+                engine: nil, stateURL: dir.appendingPathComponent("workspace.json"),
+                pasteboard: clipboard, monitorDownloadFiles: false)
+            defer { store.shutdown() }
+            store.navigate("https://example.test/find")
+            guard let id = store.selectedTab?.id else { throw Issue.state }
+            let page = QuickViewTestPage(id.uuidString)
+            store.pages[id] = page
+            store.findQuery = scene.text
+            page.findActiveMatch = scene.current
+            page.findMatchCount = scene.total
+            let outer = CGSize(width: width + 2 * PageFindBar.edgeInset, height: 100)
+            let content = (dark ? Color.white : Color.black).frame(width: outer.width, height: outer.height)
+                .overlay(alignment: .topTrailing) { PageFindBar(store: store) }
+                .environment(\.colorScheme, dark ? .dark : .light)
+            let root = NSHostingView(rootView: content)
+            let top = PageFindBar.topInset(for: store)
+            let crop = CGRect(
+                x: PageFindBar.edgeInset, y: root.isFlipped ? top : outer.height - top - PageFindBar.height,
+                width: width, height: PageFindBar.height)
+        #else
+            let registry = try FindTemplates.registry()
+            guard let surface = makePresentation() else { throw Issue.state }
+            let host = EidosHost(application: surface, registry: registry)
+            defer { _ = host.close() }
+            var unexpected = false
+            host.onIntent = { _ in unexpected = true }
+            let outer = CGSize(width: width + 2 * MountedBar.edgeInset, height: 100)
+            let content = (dark ? Color.white : Color.black).frame(width: outer.width, height: outer.height)
+                .overlay(alignment: .topTrailing) { MountedBar(host: host) }
+                .environment(\.colorScheme, dark ? .dark : .light)
+            let root = NSHostingView(rootView: content)
+            let top = MountedBar.edgeInset
+            let crop = CGRect(
+                x: MountedBar.edgeInset, y: root.isFlipped ? top : outer.height - top - MountedBar.height, width: width,
+                height: MountedBar.height)
+        #endif
+        let window = NSWindow(
+            contentRect: CGRect(origin: .zero, size: outer), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = appearance
+        window.contentView = root
+        defer { window.close() }
+        #if !REFERENCE
+            root.layoutSubtreeIfNeeded()
+        #endif
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !window.isKeyWindow || !NSApp.isActive {
+            if ContinuousClock.now >= deadline { throw Issue.activation }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #if !REFERENCE
+            let state: [String: Any] = [
+                "replace_query": scene.text, "count": scene.count,
+                "spoken_count": scene.count.isEmpty ? "" : "Match " + scene.count, "previous": !scene.text.isEmpty,
+                "next": !scene.text.isEmpty, "close": true, "select_all": true,
+            ]
+            guard host.updateSnapshot(try JSONSerialization.data(withJSONObject: state)) else { throw Issue.state }
+        #endif
+        let full = NSRange(location: 0, length: scene.text.utf16.count)
+        let desired = NSRange(location: 0, length: scene.selected ? full.length : 0)
+        #if !REFERENCE
+            func field(_ view: NSView, _ id: String) -> NSTextField? {
+                if view.accessibilityIdentifier() == id { return view as? NSTextField }
+                for child in view.subviews {
+                    if let found = field(child, id) { return found }
+                }
+                return nil
+            }
+            guard let query = field(host.root, "find.query") else { throw Issue.editor }
+        #endif
+        func settle() async throws {
+            for _ in 0..<3 {
+                await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+            }
+            root.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(120))
+        }
+        while (window.firstResponder as? NSTextView)?.string != scene.text {
+            if ContinuousClock.now >= deadline { throw Issue.editor }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Both products finish their initial focus transaction before the single scene setup.
+        try await settle()
+        guard window.isKeyWindow, NSApp.isActive, let editor = window.firstResponder as? NSTextView,
+            editor.string == scene.text, !editor.hasMarkedText()
+        else { throw Issue.editor }
+        let initial = editor.selectedRange()
+        #if !REFERENCE
+            guard query.currentEditor() === editor, initial == full else { throw Issue.editor }
+        #endif
+        if scene.selected { editor.selectAll(nil) } else { editor.setSelectedRange(desired) }
+        if !scene.focused && !window.makeFirstResponder(nil) { throw Issue.focus }
+        let trigger = ContinuousClock.now
+        try await settle()
+        root.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        func validate() throws {
+            guard window.isKeyWindow, NSApp.isActive else { throw Issue.activation }
+            if scene.focused {
+                guard window.firstResponder === editor, editor.string == scene.text,
+                    editor.selectedRange() == desired, !editor.hasMarkedText()
+                else { throw Issue.focus }
+            } else {
+                guard !(window.firstResponder is NSTextView) else { throw Issue.focus }
+            }
+            #if !REFERENCE
+                let actualCrop = host.root.convert(host.root.bounds, to: root)
+                guard host.root.window === window, host.root.bounds.size == size, actualCrop == crop else {
+                    print("mounted rect", actualCrop, "expected", crop)
+                    throw Issue.image
+                }
+                guard query.stringValue == scene.text,
+                    scene.focused ? query.currentEditor() === editor : query.currentEditor() == nil
+                else { throw Issue.editor }
+                if !scene.count.isEmpty {
+                    guard let count = field(host.root, "find.count"), !count.isHiddenOrHasHiddenAncestor,
+                        count.stringValue == scene.count
+                    else { throw Issue.state }
+                } else if let count = field(host.root, "find.count"), !count.isHiddenOrHasHiddenAncestor,
+                    !count.stringValue.isEmpty
+                {
+                    throw Issue.state
+                }
+                guard !unexpected else { throw Issue.submission }
+            #else
+                guard store.findQuery == scene.text, store.selectedPage?.findActiveMatch == scene.current,
+                    store.selectedPage?.findMatchCount == scene.total
+                else { throw Issue.state }
+            #endif
+        }
+        try validate()
+        let metadata = try Frame.capture(
+            root, panel: crop, window: window, state: scene.name, dest: dest, trigger: trigger)
+        try validate()
+        #if !REFERENCE
+            func descendants(_ v: NSView) -> [NSView] {
+                [v] + v.subviews.flatMap { descendants($0) }
+            }
+            let magnifiers = descendants(host.root).filter { $0.accessibilityIdentifier() == "find.magnifier" }
+            guard magnifiers.count == 1, let magnifier = magnifiers.first,
+                FindTemplates.isDecorativeMagnifier(magnifier)
+            else {
+                print(
+                    "magnifier mismatch", filename, magnifiers.count, magnifiers.first?.alphaValue ?? -1,
+                    magnifiers.first?.acceptsFirstResponder ?? false, magnifiers.first?.canBecomeKeyView ?? false,
+                    magnifiers.first?.isAccessibilityElement() ?? false)
+                throw Issue.image
+            }
+            let buttons = descendants(host.root).compactMap { $0 as? NSButton }
+            guard buttons.count == FindTemplates.actions.count else { throw Issue.state }
+            for action in FindTemplates.actions {
+                let enabled = action.key == "close" || !scene.text.isEmpty
+                guard let button = buttons.first(where: { $0.accessibilityIdentifier() == "find." + action.key }),
+                    button.accessibilityLabel() == action.label,
+                    button.isEnabled == enabled, button.isAccessibilityEnabled() == enabled,
+                    button.bounds.size == CGSize(width: 24, height: 24)
+                else {
+                    print("button semantics", filename, action.key)
+                    throw Issue.state
+                }
+                let images = descendants(button).compactMap { $0 as? NSImageView }
+                guard images.count == 1, let glyph = images.first, let image = glyph.image,
+                    image.isTemplate, image.size == CGSize(width: 16, height: 16),
+                    !glyph.isAccessibilityElement(), glyph.superview?.alphaValue == 1,
+                    let expected = AvenIcon.image(action.symbol, size: 16).tiffRepresentation,
+                    image.tiffRepresentation == expected
+                else {
+                    print(
+                        "template mismatch", filename, action.key, images.count,
+                        images.first?.superview?.alphaValue ?? -1)
+                    throw Issue.image
+                }
+            }
+        #endif
+        return metadata
+    }
+}
