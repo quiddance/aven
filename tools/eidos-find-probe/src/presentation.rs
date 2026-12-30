@@ -13,7 +13,13 @@ pub extern "C" fn aven_find_presented_create() -> *mut Ui {
     })
 }
 
-pub fn row(ui: &Ui) {
+const ICON_FAMILY: &str = if WINDOWS {
+    "ms-appx:///AvenIcons.ttf#Aven Interface Icons"
+} else {
+    "Aven Interface Icons"
+};
+
+pub fn row(ui: &mut Ui) {
     let viewport = ui.viewport();
     ui.style(move || {
         let compact = WINDOWS && viewport.get().width < 250.;
@@ -21,6 +27,21 @@ pub fn row(ui: &Ui) {
         gap: if compact {4} else {9}, padding_x: if compact {6} else {12},
         padding_y: if WINDOWS {8} else {0}}
     });
+
+    // assets/icons/catalog.json maps E721 to the regular MagnifyingGlass.
+    let icon = ui.decorative_text(|| "\u{E721}".into());
+    icon.automation_id("find.magnifier");
+    if WINDOWS {
+        let scheme = ui.color_scheme();
+        icon.style(move || {
+            style! {
+                font_family: ICON_FAMILY, font_size: 14, shrink: 0,
+                foreground: primary(scheme.get()) | 184
+            }
+        });
+    } else {
+        icon.style(|| style! {font_family: ICON_FAMILY, font_size: 16, opacity: 0.8, shrink: 0});
+    }
 }
 
 // Standard light and dark BrowserBackground primary, with SidebarStyle alpha.
@@ -47,7 +68,7 @@ pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
         let scheme = ui.color_scheme();
         field.style(move || {
             style! {grow: 1, shrink: 1, min_width: 24, min_height: 28,
-            font_size: 13, foreground: primary(scheme.get()) | 0xff}
+            font_size: 13, secondary_placeholder: true, foreground: primary(scheme.get()) | 0xff}
         });
         let focused = field.focused();
         let scheme = ui.color_scheme();
@@ -68,7 +89,7 @@ pub fn count(ui: &Ui, label: &Element, spoken: Signal<String>) {
         let scheme = ui.color_scheme();
         let viewport = ui.viewport();
         label.style(move || {
-            style! {font_family: "Consolas", font_size: 11, shrink: 0,
+            style! {font_family: "Consolas", font_size: 11, shrink: 0, character_ellipsis: true,
             foreground: primary(scheme.get()) | 184,
             max_width: if viewport.get().width < 250. {40} else {96}}
         });
@@ -91,15 +112,10 @@ pub fn button(
         "find.close" => "\u{E711}",
         _ => unreachable!("unknown Find button"),
     };
-    let family = if WINDOWS {
-        "ms-appx:///AvenIcons.ttf#Aven Interface Icons"
-    } else {
-        "Aven Interface Icons"
-    };
     let button = ui.button_content(name, clicked, |ui| {
         let scheme = ui.color_scheme();
         ui.text(move || glyph.to_owned()).style(move || {
-            let mut text = style! {font_family: family, font_size: if WINDOWS {12} else {16}};
+            let mut text = style! {font_family: ICON_FAMILY, font_size: if WINDOWS {12} else {16}};
             if WINDOWS {
                 text.foreground = Some(eidos::Color(primary(scheme.get()) | 184));
             }
@@ -119,6 +135,58 @@ pub fn button(
 mod tests {
     use super::*;
     use eidos::{eidos_ui_destroy, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands};
+
+    #[test]
+    fn magnifier_is_decorative_and_separate_from_the_spoken_count() {
+        let root = aven_find_presented_create();
+        assert!(!root.is_null());
+        // The factory result and borrowed batch stay on this thread until teardown.
+        unsafe {
+            let mut batch = Commands::default();
+            assert_eq!(eidos_ui_updates(root, &mut batch), 1);
+            assert!(batch.len > 0);
+            let commands = std::slice::from_raw_parts(batch.data, batch.len);
+            let id = |name: &[u8]| {
+                commands
+                    .iter()
+                    .find(|c| {
+                        c.op == 45
+                            && c.text.len == name.len()
+                            && std::slice::from_raw_parts(c.text.data, c.text.len) == name
+                    })
+                    .unwrap()
+                    .id
+            };
+            let icon = id(b"find.magnifier");
+            assert_eq!(
+                commands
+                    .iter()
+                    .filter(|c| c.op == 48)
+                    .map(|c| c.id)
+                    .collect::<Vec<_>>(),
+                [icon]
+            );
+            assert!((*root)
+                .inspect()
+                .iter()
+                .any(|n| n.id == icon && n.text == "\u{E721}"));
+            let appearance = |node| {
+                commands
+                    .iter()
+                    .rev()
+                    .find(|c| c.op == 5 && c.id == node)
+                    .unwrap()
+                    .appearance
+            };
+            assert_eq!(appearance(icon).font_size, if WINDOWS { 14. } else { 16. });
+            if !WINDOWS {
+                assert_eq!(appearance(icon).opacity, 0.8);
+            }
+            assert_eq!(appearance(id(b"find.count")).mask & (1 << 24) != 0, WINDOWS);
+            assert_eq!(appearance(id(b"find.query")).mask & (1 << 25) != 0, WINDOWS);
+            eidos_ui_destroy(root);
+        }
+    }
 
     #[test]
     fn content_buttons_keep_their_native_target_size() {

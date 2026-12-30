@@ -13,7 +13,7 @@ Retain the actual handle for routing.
 
 ## Reproduce
 
-Use a clean [Eidos #6](https://github.com/quiddance/eidos/pull/6) checkout named
+Use a clean [Eidos #7](https://github.com/quiddance/eidos/pull/7) checkout named
 `eidos` beside Aven. Cargo's lockfile does not pin a path dependency. The
 workspace patch keeps Folio's Lorica dependency at `25a3e8e5` on that same Eidos
 checkout. No application dependency or product build setting changes.
@@ -21,7 +21,7 @@ With dependencies cached, run from this directory.
 
 ```sh
 set -e
-test "$(git -C ../../../../eidos rev-parse HEAD)" = a8287b78e5b639d8b67dd1257a959d22d3ccca06
+test "$(git -C ../../../../eidos rev-parse HEAD)" = 524012f7e4d55feb5649d6e7fe3b20df83fb5fa2
 test -z "$(git -C ../../../../eidos status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/../../../.local/combined-target"
 cargo tree --offline --locked -i eidos
@@ -54,8 +54,8 @@ reproduce the portable tests and archive builds. The guest consumers were
 one-off linkage checks.
 
 The QUI-546 revision adds a second named Find factory for isolated presentation
-checks. With Eidos #6, both combined archives built on the Mac host and the
-same four-root Rust test passed. The separate guest linkage evidence above
+checks. Both combined archives built on the Mac host and the same four-root
+Rust test passed on Eidos #6 at `a8287b78` and #7 at `524012f7`. The separate guest linkage evidence above
 remains specific to #5.
 
 Neither guest exercised a full browser window. Production Folio extensions,
