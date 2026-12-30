@@ -54,6 +54,15 @@ fn primary(scheme: Option<eidos::ColorScheme>) -> u32 {
     }
 }
 
+fn windows_input_style(scheme: Option<eidos::ColorScheme>) -> eidos::Style {
+    let rgb = primary(scheme);
+    // SidebarStyle::Apply uses 72% of the primary foreground for hints.
+    style! {
+        grow: 1, shrink: 1, min_width: 24, min_height: 28, font_size: 13,
+        foreground: rgb | 0xff, secondary_placeholder: true, placeholder_color: rgb | 184
+    }
+}
+
 pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
     if !WINDOWS {
         let field = ui.input("Find in page", draft);
@@ -66,10 +75,7 @@ pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
         let field = ui.input("Find in page", draft);
         field.plain_input(8, 4);
         let scheme = ui.color_scheme();
-        field.style(move || {
-            style! {grow: 1, shrink: 1, min_width: 24, min_height: 28,
-            font_size: 13, secondary_placeholder: true, foreground: primary(scheme.get()) | 0xff}
-        });
+        field.style(move || windows_input_style(scheme.get()));
         let focused = field.focused();
         let scheme = ui.color_scheme();
         ui.style(move || {
@@ -135,6 +141,22 @@ pub fn button(
 mod tests {
     use super::*;
     use eidos::{eidos_ui_destroy, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands};
+
+    #[test]
+    fn windows_hint_overrides_secondary_without_dimming_typed_text() {
+        use eidos::{Color, ColorScheme};
+        for (scheme, hint, text) in [
+            (None, 0x1a202bb8, 0x1a202bff),
+            (Some(ColorScheme::Light), 0x1a202bb8, 0x1a202bff),
+            (Some(ColorScheme::Dark), 0xf5f7fab8, 0xf5f7faff),
+        ] {
+            let style = windows_input_style(scheme);
+            // Eidos gives the explicit hint precedence over the semantic fallback.
+            assert_eq!(style.placeholder_color, Some(Color(hint)));
+            assert!(style.secondary_placeholder);
+            assert_eq!(style.foreground, Some(Color(text)));
+        }
+    }
 
     #[test]
     fn magnifier_is_decorative_and_separate_from_the_spoken_count() {

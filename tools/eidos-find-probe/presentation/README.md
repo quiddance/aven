@@ -1,7 +1,7 @@
 # Native Find presentation experiment · QUI-546
 
-This is an isolated consumer of [Eidos #7](https://github.com/quiddance/eidos/pull/7)
-at `524012f7e4d55feb5649d6e7fe3b20df83fb5fa2`. The native program calls
+This is an isolated consumer of [Eidos #8](https://github.com/quiddance/eidos/pull/8)
+at `c755ce75e28a1c5637bfeda9e3bb2d0126e70968`. The native program calls
 `aven_find_presented_create`. Both factories use the same Rust editor,
 signals, snapshot handling and intents. The [protocol](../README.md) accepts
 an optional UTF-8 `spoken_count` alongside `count`. Omitting it clears the
@@ -105,3 +105,28 @@ The full range of widths, contrast switching, panel background and shadow,
 button feedback, shortcut hints, transitions, physical input, assistive
 technologies and the Chromium journey remain unqualified. No shipping pin
 or browser implementation changed.
+
+## Explicit Windows placeholder colors · QUI-547
+
+Aven `34664f2a` supplies the foreground in
+[BrowserBackground.h](../../../platforms/windows/WinUI/BrowserBackground.h#L308-L311).
+[SidebarStyle.h](../../../platforms/windows/WinUI/SidebarStyle.h#L282-L291)
+applies 72% opacity for secondary text in standard contrast.
+[PageFindBar.h](../../../platforms/windows/WinUI/PageFindBar.h#L62-L65)
+uses that brush for the normal, pointer-over and focused placeholder.
+With Eidos #8, the presented row requests the same explicit colors.
+The field still uses an opaque primary color for typed text.
+
+| Standard appearance | Text RGBA | Placeholder RGBA |
+| --- | --- | --- |
+| Light | `1A202BFF` | `1A202BB8` |
+| Dark | `F5F7FAFF` | `F5F7FAB8` |
+
+On 31 December 2026 the original hidden WinUI presentation check passed.
+A temporary diagnostic changed only the test root's requested appearance
+from light to dark and back. It checked the actual theme, the same editor
+and the same three resource brushes after each change. All nine RGBA
+comparisons matched the table and the typed text stayed opaque.
+The AppKit presentation and accessibility checks passed unchanged.
+These checks did not exercise actual pointer movement, live Windows focus,
+system contrast transitions or pixel rendering.
