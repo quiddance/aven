@@ -46,8 +46,14 @@ private struct FindCandidate {
         else { fail("missing license or font") }
         defer { CTFontManagerUnregisterFontsForURL(font, .process, nil) }
 
+        #if AVEN_FIND_APPLE_TEMPLATES
+            NSApp.appearance = NSAppearance(named: .aqua)
+            let registry = try FindTemplates.registry()
+        #else
+            let registry = EidosNativeRegistry()
+        #endif
         guard let surface = makePresentation() else { fail("surface creation") }
-        let host = EidosHost(application: surface, registry: EidosNativeRegistry())
+        let host = EidosHost(application: surface, registry: registry)
         host.onIntent = { _ in fail("unexpected intent") }
         let root = host.root
         let window = NSWindow(
@@ -110,6 +116,20 @@ private struct FindCandidate {
                 field.stringValue == sample,
                 (control("count") as? NSTextField)?.stringValue == "1 of 2"
             else { fail("unexpected field or count") }
+            #if AVEN_FIND_APPLE_TEMPLATES
+                guard root.frame == panel.bounds else { fail("unexpected panel geometry") }
+                guard FindTemplates.isDecorativeMagnifier(control("magnifier")) else {
+                    fail("unexpected magnifier at width \(width), root \(root.frame)")
+                }
+                for action in FindTemplates.actions {
+                    guard let button = control(action.key) as? NSButton,
+                        button.accessibilityLabel() == action.label, button.isEnabled, button.isAccessibilityEnabled(),
+                        let glyph = descendants(button).compactMap({ $0 as? NSImageView }).first,
+                        !glyph.isAccessibilityElement(), glyph.image?.isTemplate == true,
+                        glyph.image?.size == CGSize(width: 16, height: 16)
+                    else { fail("unexpected template button " + action.key) }
+                }
+            #endif
             var row: [String: Any] = ["width": width, "scale": window.backingScaleFactor]
             for role in ["query", "magnifier", "count", "previous", "next", "close"] {
                 let view = control(role)
