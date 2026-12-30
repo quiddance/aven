@@ -1,0 +1,110 @@
+# Native consumers for the shared Find experiment
+
+Use the exact [probe inputs and Rust archives](../README.md) from QUI-510.
+These consumers create two roots in one process. Each looks up the same five
+automation IDs inside each root, applies independent synthetic snapshots,
+checks control state and dispatches native button actions. After one root
+closes, the other must keep working. Run the consumers only in the isolated
+guests. Neither should activate a window or read browser data.
+
+The fixtures use wide synthetic dimensions to keep the provisional text
+buttons visible. The checks cover native control binding and event routing.
+They leave the actual Find geometry, native input methods, page focus,
+VoiceOver, Narrator, motion and Chromium layers open.
+
+## Build on a Mac
+
+Start at the Aven worktree root with the verified sibling checkout of Eidos
+at `aa8904166d55aa2f5f0c8c9d6ad91c4fb5122a96`. Use the two target archives
+built with the same inputs. Both examples use the target directory from
+the [probe instructions](../README.md).
+
+### AppKit
+
+Run in zsh with the Xcode Swift compiler. Keep the generated module map,
+header and Swift module together.
+
+```zsh
+set -e
+out="$PWD/.local/mac-native"
+mkdir -p "$out"
+cp ../eidos/include/eidos_ui.h "$out/"
+printf 'module EidosBridge { header "eidos_ui.h" export * }\n' > "$out/module.modulemap"
+sources=(../eidos/backends/apple/*.swift)
+xcrun swiftc -j 4 -Onone -target arm64-apple-macosx13.0 \
+  -module-cache-path "$out/cache" -I "$out" \
+  -Xfrontend -import-module -Xfrontend EidosBridge \
+  -emit-library -static -emit-module -module-name EidosHost \
+  -emit-module-path "$out/EidosHost.swiftmodule" \
+  ${sources:#*/main.swift} -o "$out/libEidosHost.a"
+lib="$PWD/.local/find-target/aarch64-apple-darwin/debug/libaven_find_probe.a"
+xcrun swiftc -Onone -target arm64-apple-macosx13.0 \
+  -module-cache-path "$out/cache" -I "$out" \
+  tools/eidos-find-probe/native/FindHost.swift "$out/libEidosHost.a" "$lib" \
+  -framework AppKit -o "$out/FindHost"
+```
+
+Use [the hidden Tart guest](../../../docs/CHROMIUM_UPDATES.md#run-smoke-tests-off-your-desktop).
+Verify the copy's signature and digest, then run `FindHost` in the guest's
+Aqua session. Require exit 0 and the AppKit success line. Preconditions must
+remain enabled. This consumer creates no window. It also checks that closing
+a root discards a pending intent before the next run-loop turn.
+
+### WinUI
+
+Use the host LLVM bin directory, extracted MSVC SDK root and pinned WinUI
+providers in `EIDOS_LLVM_BIN`, `EIDOS_MSVC_ROOT` and
+`EIDOS_WINUI_PROVIDERS`. Use the same ARM64 toolchain as the
+[Eidos cross-builder](https://github.com/quiddance/eidos/blob/aa8904166d55aa2f5f0c8c9d6ad91c4fb5122a96/scripts/winui.py).
+Run this from a clean shell without global compiler, linker or SDK flags.
+
+```sh
+python3 -B - <<'PY'
+from pathlib import Path
+import sys
+
+eidos = Path("../eidos").resolve()
+sys.path.insert(0, str(eidos / "scripts"))
+from winui import Arm64
+
+tool = Arm64()
+out = Path(".local/win-native").resolve()
+out.mkdir(parents=True, exist_ok=True)
+back = eidos / "backends/windows"
+includes = [back, eidos / "include", eidos / "scripts"]
+defines = ["EIDOS_HOST_STATIC", "EIDOS_EXTERNAL_HOST"]
+source = Path("tools/eidos-find-probe/native/find_host.cpp").resolve()
+archive = Path(".local/find-target/aarch64-pc-windows-msvc/debug/aven_find_probe.lib").resolve()
+tool.compile(back / "main.cpp", out / "backend.obj", includes, defines)
+tool.compile(source, out / "client.obj", includes, defines)
+tool.link(out / "FindHost.exe", [out / "client.obj", out / "backend.obj", archive], console=True)
+PY
+```
+
+Stage the executable with the matching ARM64 Windows App SDK 2.6.5
+runtime in a disposable guest directory. Include the dependencies listed
+in the application manifest, XAML and DirectComposition components,
+`Microsoft.UI.Xaml.Controls.pri`, en-US XAML and Phone MUI files, and the
+matching app-local MSVC runtime. Verify input digests. Run `FindHost.exe` without a console window in the guest. The WinUI
+window must stay hidden. The fixture invokes automation peers directly and
+limits its own lifetime to 15 seconds. Require exit 0 and the WinUI success
+line. Confirm process retirement before deleting either guest's test copies.
+
+## Initial verification
+
+On 30 December 2026 the AppKit consumer passed in the hidden Apple silicon
+guest. The first Windows ARM64 stage with a partial runtime failed during
+dispatch. A diagnostic build reported `0x80040111`. With all 53 runtime files
+the checks reached their success line, but forced process exit failed with
+`0xC0000409`. The final consumer closes its window, requests explicit WinUI
+shutdown and verifies completion after the dispatcher returns. That build
+passed and exited 0. Both runs used the upstream revision above. Neither
+consumer exercises Chromium or proves the application's shutdown behavior.
+
+## Sources
+
+Based on Aven's Find probe at `a9c93b4b` and Eidos's
+[AppKit example](https://github.com/quiddance/eidos/blob/aa8904166d55aa2f5f0c8c9d6ad91c4fb5122a96/scripts/EmbeddedCheck.swift)
+and [WinUI example](https://github.com/quiddance/eidos/blob/aa8904166d55aa2f5f0c8c9d6ad91c4fb5122a96/scripts/check-windows-embedded.cpp),
+reviewed on 30 December 2026. The checks use synthetic controls in Aven's
+[AppKit](FindHost.swift) and [WinUI](find_host.cpp) consumers.
