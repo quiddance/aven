@@ -1,0 +1,150 @@
+name: Native Intel rehearsal worker
+on:
+  workflow_call:
+    inputs:
+      stage: {type: string, required: true}
+      digest: {type: string, required: true}
+      unsigned: {type: string}
+      signed: {type: string}
+      verified: {type: string}
+      receipt: {type: string}
+    outputs:
+      handoff:
+        value: ${{ jobs.worker.outputs.handoff }}
+      receipt:
+        value: ${{ jobs.worker.outputs.receipt }}
+    secrets:
+      INTEL_TRANSFER: {required: true}
+      CLIENT_BUCKET: {required: true}
+      SIGNER_REPOSITORY: {}
+      HOSTED_SIGNER_REVISION: {}
+      SIGNER_READ_TOKEN: {}
+      HOSTED_RUN: {}
+      HOSTED_RECEIPT: {}
+      TEST_P12_BASE64: {}
+      TEST_P12_PASSWORD: {}
+      TEST_APPLE_TEAM_ID: {}
+      TEST_NOTARY_KEY_BASE64: {}
+      TEST_NOTARY_KEY_ID: {}
+      TEST_NOTARY_ISSUER: {}
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  worker:
+    if: >-
+      github.workflow_ref == 'quiddance/aven/.github/workflows/intel-rehearsal.yml@refs/heads/main' &&
+      github.repository == 'quiddance/aven' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.actor_id == '767890' &&
+      contains(fromJSON('["assemble","example","notarize","verify","upgrade"]'), inputs.stage)
+    environment: ${{ inputs.stage == 'notarize' && 'macos-intel-signing' || 'desktop-engines' }}
+    runs-on: macos-26-intel
+    timeout-minutes: 105
+    outputs:
+      handoff: ${{ steps.store.outputs.handoff }}
+      receipt: ${{ steps.store.outputs.receipt }}
+    env:
+      INTEL_STAGE: ${{ inputs.stage }}
+      ENGINE_DIGEST: ${{ inputs.digest }}
+      UNSIGNED_DIGEST: ${{ inputs.unsigned }}
+      SIGNED_DIGEST: ${{ inputs.signed }}
+      VERIFIED_DIGEST: ${{ inputs.verified }}
+      RECEIPT: ${{ inputs.receipt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/intel_rehearsal.py
+            tools/mac_integration.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Verify owner, runner and requested inputs
+        run: python -I tools/intel_rehearsal.py check
+      - name: Verify independent approval and fetch the pinned signing adapter
+        if: inputs.stage == 'notarize'
+        env:
+          INPUT_REPOSITORY: ${{ secrets.SIGNER_REPOSITORY }}
+          INPUT_REVISION: ${{ secrets.HOSTED_SIGNER_REVISION }}
+          GH_TOKEN: ${{ secrets.SIGNER_READ_TOKEN }}
+          APPROVED_RUN: ${{ secrets.HOSTED_RUN }}
+          APPROVED_RECEIPT: ${{ secrets.HOSTED_RECEIPT }}
+        run: python -I tools/intel_rehearsal.py signer
+      - name: Get short-lived transfer credentials
+        id: reader
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: eu-central-1
+          role-to-assume: ${{ secrets.INTEL_TRANSFER }}
+          role-duration-seconds: 900
+          role-session-name: intel-${{ github.run_id }}-${{ inputs.stage }}
+          mask-aws-account-id: true
+          retry-max-attempts: 3
+          output-credentials: true
+          output-env-credentials: false
+      - name: Retrieve and check private inputs
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.reader.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.reader.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.reader.outputs.aws-session-token }}
+          CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
+        run: python -I tools/intel_rehearsal.py fetch
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Install native dependencies
+        if: inputs.stage == 'assemble' || inputs.stage == 'example'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          if [[ "$INTEL_STAGE" == assemble ]]; then
+            command -v zstd || brew install zstd
+            for package in libtommath libtomcrypt stoken openconnect; do
+              if ! brew list --versions "$package" >/dev/null; then
+                brew install --formula --ignore-dependencies --force-bottle "$package"
+              fi
+              brew linkage --test "$package"
+            done
+            test "$(pkg-config --modversion openconnect)" = 9.21
+          fi
+      - name: Run isolated native stage without signing credentials
+        run: python -I tools/intel_rehearsal.py work
+      - name: Sign and notarize the receipt-approved rehearsal
+        if: inputs.stage == 'notarize'
+        env:
+          TEST_P12_BASE64: ${{ secrets.TEST_P12_BASE64 }}
+          TEST_P12_PASSWORD: ${{ secrets.TEST_P12_PASSWORD }}
+          TEST_APPLE_TEAM_ID: ${{ secrets.TEST_APPLE_TEAM_ID }}
+          TEST_NOTARY_KEY_BASE64: ${{ secrets.TEST_NOTARY_KEY_BASE64 }}
+          TEST_NOTARY_KEY_ID: ${{ secrets.TEST_NOTARY_KEY_ID }}
+          TEST_NOTARY_ISSUER: ${{ secrets.TEST_NOTARY_ISSUER }}
+        run: python -I tools/intel_rehearsal.py sign
+      - name: Package the rehearsal with its temporary feed key
+        if: inputs.stage == 'notarize'
+        run: python -I tools/intel_rehearsal.py package
+      - name: Get fresh transfer credentials
+        id: writer
+        if: inputs.stage != 'example' && inputs.stage != 'upgrade'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: eu-central-1
+          role-to-assume: ${{ secrets.INTEL_TRANSFER }}
+          role-duration-seconds: 900
+          role-session-name: intel-${{ github.run_id }}-${{ inputs.stage }}
+          mask-aws-account-id: true
+          retry-max-attempts: 3
+          output-credentials: true
+          output-env-credentials: false
+      - name: Store the private, single-run handoff
+        id: store
+        if: inputs.stage != 'example' && inputs.stage != 'upgrade'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.writer.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.writer.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.writer.outputs.aws-session-token }}
+          CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
+        run: python -I tools/intel_rehearsal.py store

@@ -1,0 +1,149 @@
+import hashlib
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import intel_rehearsal as worker
+
+ENV = {
+    "GITHUB_WORKFLOW_REF": worker.WORKFLOW,
+    "GITHUB_REPOSITORY": "quiddance/aven",
+    "GITHUB_REF": "refs/heads/main",
+    "GITHUB_REF_PROTECTED": "true",
+    "GITHUB_EVENT_NAME": "workflow_dispatch",
+    "GITHUB_RUN_ATTEMPT": "1",
+    "GITHUB_ACTOR_ID": "767890",
+    "GITHUB_JOB": "worker",
+    "GITHUB_ACTIONS": "true",
+    "GITHUB_RUN_ID": "123",
+    "RUNNER_ENVIRONMENT": "github-hosted",
+    "RUNNER_OS": "macOS",
+    "RUNNER_ARCH": "X64",
+    "INTEL_STAGE": "notarize",
+    "ENGINE_DIGEST": "f" * 64,
+    "UNSIGNED_DIGEST": "a" * 64,
+    "RECEIPT": "b" * 64,
+}
+
+
+@patch.dict(os.environ, ENV, clear=True)
+class Rehearsal(unittest.TestCase):
+    def test_manual_owner_on_native_intel_only(self):
+        with (
+            patch("platform.system", return_value="Darwin"),
+            patch("platform.machine", return_value="x86_64"),
+            patch("subprocess.check_output", side_effect=lambda cmd: b"GenuineIntel" if "-n" in cmd else b"0"),
+        ):
+            self.assertEqual(worker.guard(), "notarize")
+            for key in (*ENV, "RUNNER_DEBUG"):
+                with (
+                    patch.dict(os.environ, {key: "1" if key == "RUNNER_DEBUG" else "unexpected"}),
+                    self.assertRaises((ValueError, KeyError)),
+                ):
+                    worker.guard()
+            with patch("subprocess.check_output", return_value=b"1"), self.assertRaises(ValueError):
+                worker.guard()
+
+    def test_signer_requires_exact_approval(self):
+        with (
+            patch.object(worker.integration, "fetch") as fetch,
+            patch.dict(os.environ, APPROVED_RUN="124", APPROVED_RECEIPT=ENV["RECEIPT"]),
+        ):
+            with self.assertRaises(ValueError):
+                worker.signer(Path("."), "notarize")
+            with patch.dict(os.environ, APPROVED_RUN="123", APPROVED_RECEIPT="c" * 64), self.assertRaises(ValueError):
+                worker.signer(Path("."), "notarize")
+            fetch.assert_not_called()
+            with patch.dict(os.environ, APPROVED_RUN="123"):
+                worker.signer(Path("."), "notarize")
+            self.assertEqual(fetch.call_args.args[2], "adapter")
+
+    def test_only_sign_step_gets_apple_credentials(self):
+        secrets = dict.fromkeys(
+            (
+                *worker.integration.SIGNING,
+                "GH_TOKEN",
+                "AWS_SESSION_TOKEN",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+                "GITHUB_ENV",
+                "GITHUB_OUTPUT",
+                "SIGNER_READ_TOKEN",
+            ),
+            "private",
+        )
+        with patch.dict(os.environ, secrets), patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            for stage in worker.INPUTS:
+                for op in ("work", "sign", "package"):
+                    if op != "work" and stage != "notarize":
+                        with self.assertRaises(ValueError):
+                            worker.execute(Path("."), stage, op)
+                        continue
+                    worker.execute(Path("."), stage, op)
+                    env = run.call_args.kwargs["env"]
+                    self.assertEqual(
+                        secrets.keys() & env.keys(), set(worker.integration.SIGNING) if op == "sign" else set()
+                    )
+                    self.assertEqual(env["MODE"], "rehearse")
+
+    def test_wrong_package_never_runs(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker, "transfer") as transfer:
+            root = Path(tmp) / "worker"
+            transfer.side_effect = lambda op, kind, path: path.write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                worker.fetch(root, "notarize")
+            self.assertFalse(root.exists())
+            self.assertEqual(transfer.call_args.args[1], "unsigned")
+
+    def test_single_write_and_verified_sha(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker, "transfer") as transfer:
+            root = Path(tmp) / "worker"
+            root.mkdir()
+            (root.parent / "result.zip").write_bytes(b"fixture")
+            output = root / "out"
+            transfer.return_value = {"ChecksumSHA256": "wrong"}
+            with patch.dict(os.environ, GITHUB_OUTPUT=str(output)):
+                with self.assertRaises(ValueError):
+                    worker.store(root, "verify")
+                self.assertFalse(output.exists())
+                self.assertIn("--if-none-match", transfer.call_args.args)
+                self.assertIn("/123/verified.zip", worker.key("verified"))
+                transfer.return_value = {"ChecksumSHA256": transfer.call_args.args[-1]}
+                worker.store(root, "verify")
+                self.assertEqual(output.read_text(), "handoff=" + hashlib.sha256(b"fixture").hexdigest() + "\n")
+
+    def test_fixed_messages_and_stages(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as run:
+            run.return_value.returncode = 1
+            (Path(tmp) / "phase").write_text("private content")
+            with self.assertRaisesRegex(SystemExit, r"^Intel rehearsal failed during startup\.$"):
+                worker.execute(Path(tmp), "example", "work")
+        workflows = Path(worker.__file__).resolve().parents[1] / ".github/workflows"
+        caller = (workflows / "intel-rehearsal.yml").read_text()
+        job = (workflows / "intel-worker.yml").read_text()
+        for blocked in (
+            "secrets: inherit",
+            "upload-artifact",
+            "contents: write",
+            "pull_request",
+            "depot-",
+            "actions/cache",
+        ):
+            self.assertNotIn(blocked, caller + job)
+        self.assertIn("needs: [assemble, example, notarize, verify, upgrade]", caller)
+        self.assertIn("needs: [assemble, example]", caller)
+        self.assertIn("runs-on: macos-26-intel", job)
+        for name in (
+            *worker.integration.SIGNING,
+            "HOSTED_SIGNER_REVISION",
+            "SIGNER_READ_TOKEN",
+            "HOSTED_RECEIPT",
+            "HOSTED_RUN",
+        ):
+            self.assertEqual(caller.count("secrets." + name), 1)
+            self.assertIn("secrets." + name, caller.split("  notarize:\n")[1].split("  verify:\n")[0])
+            self.assertEqual(job.count("secrets." + name), 1)
