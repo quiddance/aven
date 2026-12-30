@@ -1,0 +1,44 @@
+# Desktop coverage and gap register
+
+QUI-507 · 30 December 2026 · [Migration plan](../eidos-desktop.md)
+
+| Application | Interaction groups | No mapped test | Reference |
+| --- | ---: | ---: | --- |
+| [macOS](macos.md) | 209 | 14 | SwiftUI, AppKit and Mac Chromium integration |
+| [Windows](windows.md) | 172 | 2 | WinUI, desktop bridge and Windows Chromium integration |
+
+These are discovery records for Aven `298ad260`, based on the linked sources, [UI behavior](../../docs/UI_BEHAVIOR.md), [design](../../DESIGN.md), [shortcuts](../../docs/SHORTCUTS.md) and the two Aven client backlogs. They group related interactions for assignment. The counts measure neither feature parity nor test passes. No live observation is implied.
+
+## How to use this register
+
+Each section names the responsible migration ticket. Match by capability and outcome across the two catalogs. IDs stay stable when labels change. Expand each group into separate case IDs for every reachable state, input, transition and exit under QUI-509. Record both reference and candidate evidence using [the parity checklist](../eidos-desktop.md#how-to-prove-parity). A test link can cover only part of a group. Resolve every unmapped case and identify missing assertions in linked tests too.
+
+When main changes, add rows for new cases, retain prior IDs and record replaced cases. Review gates, configurations, offline states and private contexts independently. Check for interaction between features. For example, repeat Find in a split, after a tab change and with an overlay dismissing. A source match, static check or closed issue alone cannot establish runtime parity.
+
+## Differences to close under QUI-539
+
+The maintainer requires all feature gaps closed in **both** directions. The following differences come from comparing source entry points. Recheck against current main before implementing. Preserve both clients’ existing flows and add the missing path in the shared component. Keep availability conditions, user consent and service gates intact. Ask the maintainer about uncertain behavior or an OS constraint. A gap remains open until both hosts have evidence.
+
+| Capability and current source difference | Required comparison and owner |
+| --- | --- |
+| Windows [Settings search and Back](../../platforms/windows/WinUI/SettingsHeader.h) span sections. [Mac Settings](../../platforms/macos/Sources/AvenUI/SettingsWindow.swift) has pane-specific search and local Back navigation. | QUI-525. Search across panes, navigate a result, return with query, focus and selection intact. Cover no matches. |
+| Windows [reset from Spaces Manager](../../platforms/windows/WinUI/SpacesManager.h) accepts a target Space. The [Mac menu](../../platforms/macos/Sources/AvenUI/AvenWindow.swift) acts on the current Space. | QUI-519. Verify noncurrent target, confirmation, stale target and unload cancellation. Keep the active Space unchanged. Recheck QUI-197. |
+| [Windows bookmark file import](../../platforms/windows/WinUI/BrowserImport.h) offers standalone Chromium bookmark JSON. [Mac links import](../../platforms/macos/Sources/AvenUI/WorkspaceMigrationView.swift) accepts HTML, ZIP and Markdown. | QUI-527. Test explicit file selection separately from installed profile detection. Compare folders, order, invalid data and cancellation. |
+| Mac [sidebar feedback](../../platforms/macos/Sources/AvenUI/SidebarFeedback.swift), Help and About expose reporting. The [Windows Help menu](../../platforms/windows/WinUI/TitleBar.h) lacks that action. | QUI-518 and QUI-528 with QUI-440. Compare dismiss, manual reopen, consent, error, retry and success with a test transport. |
+| [Mac Recent Tabs preferences](../../platforms/macos/Sources/AvenUI/SettingsWindow.swift) cover layout, count and scope. Windows has a [chooser](../../platforms/windows/WinUI/RecentTabs.h) but lacks the same preferences in the reviewed settings. | QUI-516 and QUI-525. Compare ordering, limits, scoping, modifier release, Escape and persistence. |
+| Mac can expose a configured Account pane. The standalone [Windows section list](../../platforms/windows/WinUI/SettingsParity.h) omits it. | QUI-526. Verify configured, unavailable and signed-out states separately. Preserve the current availability policy. |
+| [Windows protection settings](../../platforms/windows/WinUI/ContentBlockingSettings.h) include ad and tracker switches. [Mac protection settings](../../platforms/macos/Sources/AvenUI/ContentBlockingSettings.swift) can expose additional Lorica controls. | QUI-525 and QUI-529 with QUI-430, QUI-447, QUI-458 and QUI-460. Check manual refresh, status, regional filters, exceptions, failures and recovery. |
+| Windows offers copying and sharing web links. [Mac collection sharing](../../platforms/macos/Sources/AvenUI/CollectionSharing.swift) also supports publishing and revoking a configured snapshot. | QUI-519 and QUI-520 with QUI-271. Compare eligible Space, folder and tab selections, protected exclusions, cancel, retry and revocation using isolated fixtures. |
+| The [Windows Folio panel](../../platforms/windows/WinUI/FolioPanel.h) points to a sharing-enabled version for some operations. [Mac sharing](../../platforms/macos/Sources/AvenUI/FolioSharePanel.swift) has owner controls when configured. | QUI-532 with QUI-269. Verify publication, approvals, participants, errors, retry and stopping sharing with a synthetic provider. |
+
+## Further comparisons
+
+Check these existing work items against the actual build. A backlog can include future work absent from both clients. Keep future proposals separate from existing functionality. Reuse earlier evidence and coordinate with active work before changing code.
+
+- **Command bar and workspace** · QUI-300, QUI-345, QUI-357, QUI-380, QUI-237 and QUI-238. Verify autocomplete, empty states, folder motion, live previews, shared Essentials and nested hierarchy.
+- **Data transfer** · QUI-310 through QUI-316 and QUI-245. Compare source choices, history limits, groups, pins, split restore, review and drag-out.
+- **Services and page tools** · QUI-248, QUI-257, QUI-250, QUI-254, QUI-262 and QUI-303. Verify capability gates, device handoffs, extension panels and local scripts.
+- **Media** · QUI-229, QUI-263, QUI-348, QUI-350, QUI-435 and QUI-497. Compare playback continuity, call windows, private contexts and fullscreen exit. Provider qualification stays separate.
+- **Folio** · QUI-225, QUI-228, QUI-484 and QUI-491. Verify Library operations, file exchange, link previews and presence. Check QUI-249 and QUI-256 for tab organization and QUI-266 and QUI-273 for web captures before inferring support on either client.
+
+Keep Windows caption controls, top bar and address field placement. Keep Mac traffic lights, Dock and application menus. Compare OS-specific handoffs by outcome. Preserve each platform’s motion and accessibility. Document evidence for every intentional difference.

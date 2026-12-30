@@ -1,8 +1,10 @@
 # Aven desktop migration to Eidos
 
-**Planning only · 30 December 2026 · QUI-506**
+**Migration in progress · 30 December 2026 · QUI-506**
 
 The goal is that an existing user cannot tell which implementation is running. Compare macOS to macOS and Windows to Windows. Preserve each platform’s features, layout, shortcuts, native behavior, motion and timing. Build shared components that other clients can adopt without porting those clients in this project.
+
+**Close the feature gaps in both directions (QUI-539).** The [coverage and gap register](eidos/README.md) assigns the union of current features to shared components. Preserve existing flows on each platform. Add missing behavior with that platform’s presentation and motion. Require both hosts to pass the same functional cases and each host to retain its native controls. Ask the maintainer about ambiguous differences or platform limitations. No unresolved gap can pass cutover.
 
 ## Who owns the application?
 
@@ -44,14 +46,14 @@ The Linear project tracks dependencies per issue. The sequence below gives the a
 | 3. Window and navigation | QUI-514–517 | Native chrome, page hosting, address editing, command bar, shortcuts, menus and prompts match both references. |
 | 4. Workspace | QUI-518–522 | Sidebar, Spaces, protected profiles, tabs, folders, Essentials, drag and drop, splits and Glance pass together. |
 | 5. Library and preferences | QUI-523–528 | History, downloads, settings, accounts, modules, onboarding, import, restore and updates pass on disposable profiles. |
-| 6. Page tools and Folio | QUI-529–532 | Permissions, extensions, reader, PDF, capture, media, fullscreen and Folio pass in real windows. |
+| 6. Page tools and Folio | QUI-529–532, QUI-539 | Permissions, extensions, reader, PDF, capture, media, fullscreen and Folio pass in real windows. Verify feature parity in both directions. |
 | 7. Cutover | QUI-533–535 | All incoming changes accounted for, both complete candidates verified, rollback rehearsed and final root reviewed. |
 
 ## How to prove parity
 
 Start with [UI behavior](../docs/UI_BEHAVIOR.md), [design](../DESIGN.md), [shortcuts](../docs/SHORTCUTS.md), both source trees and existing tests. Verify observed behavior on isolated builds. Record discrepancies and unobserved paths explicitly. Text defines the behavior. Synthetic first-party screenshots and recordings provide regression evidence. Do not derive design requirements from images.
 
-**One row per reachable state and transition per platform.** Record a stable case ID, platform and build SHAs, prerequisites and fixture, input, expected state before and after, visible result, accessibility and focus, motion, effects, test command, actual result and evidence link. Include capability differences and every alternate entry, exit, cancellation, failure and recovery. Track intentional native differences separately from missing features. Reuse existing gap issues. Resolve the scope of each difference explicitly before cutover. Never remove a feature to equalize clients.
+**One row per reachable state and transition per platform.** Record a stable case ID, platform and build SHAs, prerequisites and fixture, input, expected state before and after, visible result, accessibility and focus, motion, effects, test command, actual result and evidence link. Include capability differences and every alternate entry, exit, cancellation, failure and recovery. Track intentional native differences separately from missing features. Reuse existing gap issues. Close each missing capability and record the evidence before cutover. Never remove a feature to equalize clients.
 
 | Compare on the same OS and configuration | Evidence required for each applicable case |
 | --- | --- |
