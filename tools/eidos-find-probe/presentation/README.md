@@ -1,7 +1,7 @@
 # Native Find presentation experiment · QUI-546
 
-This is an isolated consumer of [Eidos #8](https://github.com/quiddance/eidos/pull/8)
-at `c755ce75e28a1c5637bfeda9e3bb2d0126e70968`. The native program calls
+This is an isolated consumer of [Eidos #12](https://github.com/quiddance/eidos/pull/12)
+at `011da8945b8883a437874cfd0def47aa22e8b32b`. The native program calls
 `aven_find_presented_create`. Both factories use the same Rust editor,
 signals, snapshot handling and intents. The [protocol](../README.md) accepts
 an optional UTF-8 `spoken_count` alongside `count`. Omitting it clears the
