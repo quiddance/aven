@@ -103,10 +103,16 @@ pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
         field.plain_input_content_bounds(0, 0);
         #[cfg(all(target_os = "macos", feature = "apple-templates"))]
         field.style(|| {
-            style! {
+            let base = style! {
                 grow: 1, shrink: 1, min_width: 0, font_size: 13,
                 macos_label_foreground: true, macos_inherit_selection_foreground: true
-            }
+            };
+            #[cfg(feature = "apple-submit-selection")]
+            let base = eidos::Style {
+                macos_select_all_on_submit: true,
+                ..base
+            };
+            base
         });
         #[cfg(not(all(target_os = "macos", feature = "apple-templates")))]
         field.style(|| style! {grow: 1, shrink: 1, min_width: 0, font_size: 13});
@@ -251,15 +257,23 @@ mod tests {
         let query = commands.iter().find(|c| c.op == 46).unwrap().id;
         let enabled = cfg!(all(target_os = "macos", feature = "apple-templates"));
         let mut inherited = None;
+        let mut selects = None;
         for command in commands.iter().filter(|c| c.op == 5) {
             let inherits = command.appearance.mask & (1 << 30) != 0;
+            let on_submit = command.appearance.mask & (1 << 31) != 0;
             if command.id == query {
+                selects = Some(on_submit);
                 inherited = Some(inherits);
             } else {
                 assert!(!inherits);
+                assert!(!on_submit);
             }
         }
         assert_eq!(inherited, Some(enabled));
+        assert_eq!(
+            selects,
+            Some(enabled && cfg!(feature = "apple-submit-selection"))
+        );
     }
 
     #[test]

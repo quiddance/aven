@@ -12,6 +12,9 @@ func fail(_ reason: String) -> Never {
 
 final class FindWindow: NSWindow {
     var dispatchingKey = false
+    #if AVEN_FIND_SELECT_ALL_ON_SUBMIT
+        var afterReturn: (() -> Void)?
+    #endif
     var releases = 0
     var returnDowns: [Bool] = []
     var escapeDown: [Bool] = []
@@ -31,6 +34,13 @@ final class FindWindow: NSWindow {
         }
         if event.keyCode == 36 && event.type == .keyDown { returnDowns.append(event.isARepeat) }
         super.sendEvent(event)
+        #if AVEN_FIND_SELECT_ALL_ON_SUBMIT
+            if event.type == .keyDown && event.keyCode == 36 {
+                let handoff = afterReturn
+                afterReturn = nil
+                handoff?()
+            }
+        #endif
         if event.type == .keyUp && event.keyCode == 36 { releases += 1 }
     }
 }
@@ -196,6 +206,50 @@ func checkEscape(peer: FindRoot, marked: Bool) async {
     root.close()
 }
 
+#if AVEN_FIND_SELECT_ALL_ON_SUBMIT
+    @MainActor
+    func checkDelayedSubmit(peer: FindRoot) async {
+        let root = FindRoot(7, seed: "sample")
+        let window = root.window
+        window.makeKeyAndOrderFront(nil)
+        await waitFor("handoff key window") { window.isKeyWindow }
+        let query = root.field("find.query")
+        root.snapshot("1 of 2", focus: true)
+        await waitFor("handoff focus") { query.currentEditor() != nil }
+        guard let editor = query.currentEditor() as? NSTextView else { fail("handoff editor") }
+        editor.setSelectedRange(NSRange(location: 6, length: 0))
+        let plain = NSTextField(string: "ordinary")
+        plain.frame = CGRect(x: 12, y: 8, width: 100, height: 24)
+        let caret = NSRange(location: 3, length: 0)
+        window.afterReturn = {
+            guard root.events.isEmpty, editor.selectedRange() == NSRange(location: 0, length: 6)
+            else { fail("selection must precede delayed submit") }
+            root.host.root.addSubview(plain)
+            guard window.makeFirstResponder(plain), plain.currentEditor() === editor else { fail("handoff") }
+            editor.setSelectedRange(caret)
+        }
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard
+                let event = NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: "\r",
+                    charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)
+            else { fail("handoff Return") }
+            NSApp.postEvent(event, atStart: false)
+        }
+        await waitFor("handoff release") { window.releases == 1 }
+        await root.expect("submit", ["shift": false, "command": false, "control": false, "alt": false])
+        guard window.returnDowns == [false], window.isKeyWindow, window.firstResponder === editor,
+            plain.currentEditor() === editor, query.currentEditor() == nil, query.stringValue == "sample",
+            editor.string == "ordinary", editor.selectedRange() == caret, peer.events.isEmpty,
+            !peer.window.isKeyWindow, peer.field("find.query").stringValue == "peer"
+        else { fail("delayed submit disturbed another editor") }
+        plain.removeFromSuperview()
+        root.close()
+        print("PASS submit selected before delivery and preserved the next editor")
+    }
+#endif
+
 @MainActor
 func exercise() async {
     let directory = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
@@ -223,6 +277,14 @@ func exercise() async {
                 editor.selectedTextAttributes[.foregroundColor] == nil, root.events.isEmpty
             else { fail("initial Find selection") }
         #endif
+        func afterSubmit(_ text: String, previous: NSRange) -> NSRange {
+            #if AVEN_FIND_SELECT_ALL_ON_SUBMIT
+                NSRange(location: 0, length: text.utf16.count)
+            #else
+                previous
+            #endif
+        }
+
         func submit(shift: Bool, held: Bool = false) async {
             let text = editor.string
             let selection = editor.selectedRange()
@@ -249,7 +311,7 @@ func exercise() async {
                 guard window.returnDowns == (held && index > 0 ? [false, true] : [false]),
                     window.releases == releases + (up ? 1 : 0), root.events.isEmpty,
                     window.firstResponder === editor, query.currentEditor() === editor, !editor.hasMarkedText(),
-                    editor.string == text, editor.selectedRange() == selection
+                    editor.string == text, editor.selectedRange() == afterSubmit(text, previous: selection)
                 else { fail("Return dispatch, intent or selection") }
             }
         }
@@ -298,7 +360,8 @@ func exercise() async {
         }
         try? await Task.sleep(for: .milliseconds(120))
         guard window.isKeyWindow, window.firstResponder === editor, editor.string == committed,
-            !editor.hasMarkedText(), editor.selectedRange() == caret, root.events.isEmpty,
+            !editor.hasMarkedText(), editor.selectedRange() == afterSubmit(committed, previous: caret),
+            root.events.isEmpty,
             peer.window.returnDowns.isEmpty, peer.window.releases == 0,
             !peer.window.isKeyWindow, peer.events.isEmpty,
             peer.field("find.query").stringValue == "peer", peer.field("find.count").stringValue == "1 of 2"
@@ -311,6 +374,9 @@ func exercise() async {
         #endif
         root.close()
     }
+    #if AVEN_FIND_SELECT_ALL_ON_SUBMIT
+        await checkDelayedSubmit(peer: peer)
+    #endif
     await checkEscape(peer: peer, marked: false)
     await checkEscape(peer: peer, marked: true)
     peer.close()

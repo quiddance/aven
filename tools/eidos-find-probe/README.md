@@ -273,7 +273,7 @@ and inherited the query color on return. The guest was stopped after the run.
 
 ### Escape during AppKit composition · QUI-543
 
-On 31 December 2026 the first [keyboard probe](selection/FindKeyboard.swift#L147)
+On 31 December 2026 the first [keyboard probe](selection/FindKeyboard.swift#L159)
 at Aven base `022034f4` and Eidos #16 `51130b8a` failed in the hidden guest.
 The executable with SHA-256
 `7d84d4141e705ffd7ebf14696649983095bfed516d3d48fbc08736769b4a42a6`
@@ -336,7 +336,7 @@ kept the end caret at `{2, 0}` for Japanese, `{1, 0}` for Chinese and
 `{6, 0}` for direct input, including both held sequences. Plain and
 marked Escape retained the previously observed ranges with zero intents.
 
-[FindKeyboard](selection/FindKeyboard.swift#L211-L304) uses generations 2
+[FindKeyboard](selection/FindKeyboard.swift#L265-L369) uses generations 2
 and 3 for the Japanese and Chinese marked replacements, then 6 for direct
 replacement. Keep both initial key pairs on the seed in the marked cases.
 Require no preedit intent, exactly one scoped edit per commit and a
@@ -359,6 +359,43 @@ end caret is a verified selection difference from the reference. A submit
 intent alone cannot prove page calls, and the host fixture does not recreate
 SwiftUI binding writes. Per-event drains differ from the reference's queued
 burst. Neither probe measures physical repeat timing or a system IME.
+
+### Opt-in Mac selection on submit · QUI-543
+
+Keep the earlier #13 and #16 recipes for reproduction. For the selection
+comparison on Aven base `6a2a599e`, use a clean sibling checkout of
+[Eidos #17](https://github.com/quiddance/eidos/blob/b25384ab0e3d75af01814d74b1f19e0de76962c7/backends/apple/EidosHost.swift#L1775-L1814)
+at `b25384ab0e3d75af01814d74b1f19e0de76962c7`. Rebuild both the Swift
+backend and Rust archive from this revision in the registered template
+recipe above. Substitute `--features apple-submit-selection` for
+`--features apple-templates` in the offline Cargo commands. This includes
+the templates and opts only the Mac query into selection on submit.
+Add `"-D", "AVEN_FIND_SELECT_ALL_ON_SUBMIT"` to the Swift link arguments
+alongside the template define. Name the executable `FindKeyboardSubmit`
+and run `./FindKeyboardSubmit --guest-keyboard` only in the hidden guest
+with the same bundle, font and license. The signed host build on
+31 December 2026 had SHA-256
+`a47a22946acc27fc6f8a2460bc586996006575ed60a72bb304d5a810f9a1d39d`.
+
+Require the original 28 phases and 15 scoped submits. Keep the collapsed
+end caret after each edit. On successful Return, Shift+Return, repeat and
+release, require the full UTF-16 selection and retained editor. The expected
+ranges are `{0, 6}` on the seed and direct input, `{0, 2}` on Japanese
+and `{0, 1}` on Chinese. A separate generation 7 verifies one more
+submit. Immediately after native key-down dispatch, before intent delivery,
+the query must already be selected. Transfer that field editor to an
+ordinary field with a caret at offset three. After the callback and release
+require the new owner, text and caret to survive. Require the handoff
+success line, both prior completion lines and exit zero. This checks one
+delayed handoff without applying any selection from the host callback.
+It leaves real IME, browser routing and page request counts open.
+
+The 31 December 2026 isolated guest run passed all 28 phases and the
+additional handoff. The earlier end-caret discrepancy was absent with #17
+enabled. The plain field kept its caret and focus after delayed delivery.
+The receipt including guest retirement had SHA-256
+`cafddf269deb6936a47bff0324432a627fb1932c3eae5fc14583138d1436738b`.
+The default build and production dependency remain unchanged.
 
 ### Open input checks
 
