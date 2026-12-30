@@ -109,3 +109,6 @@ actions, effects, focus recovery, shortcuts, hit tests and accessible state
 independently. A static match cannot demonstrate any of these. See the
 [Find comparisons](../../tools/eidos-find-probe/geometry/README.md) for
 the first discrepancies.
+
+For a whole capture set, use the [desktop snapshot workflow](desktop-snapshots.md)
+to pin the baseline and check coverage, metadata and every raw frame together.
