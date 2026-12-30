@@ -3,11 +3,19 @@ mod presentation;
 
 use eidos::{signal, style, Ui};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
+use std::{cell::Cell, num::NonZeroU64, rc::Rc};
+
+// Omission selects the legacy wire format. An explicit null is malformed.
+fn generation<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<NonZeroU64>, D::Error> {
+    NonZeroU64::deserialize(input).map(Some)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
+    #[serde(default, deserialize_with = "generation")]
+    generation: Option<NonZeroU64>,
     #[serde(default = "default_shown")]
     shown: bool,
     #[serde(default)]
@@ -49,21 +57,29 @@ fn mount(ui: &mut Ui, presented: bool) {
             field
         };
         field.automation_id("find.query");
-        let edits = ui.host_intents();
+        // Copy the binding into the payload before Eidos queues delivery.
+        // The host must still discard retired generations when it receives them.
+        let active = Rc::new(Cell::new(None::<NonZeroU64>));
+        let binding = active.clone();
+        let intents = ui.host_intents();
+        let send = move |mut payload: Value| {
+            if let Some(id) = binding.get() {
+                payload["generation"] = json!(id);
+            }
+            intents.send(payload.to_string())
+        };
+        let edits = send.clone();
         field.on_committed_edit(move |query| {
-            if !edits.send(json!({"edit": query}).to_string()) {
-                edits.send(br#"{"error":"edit-undelivered"}"#);
+            if !edits(json!({"edit": query})) {
+                edits(json!({"error":"edit-undelivered"}));
             }
         });
-        let submissions = ui.host_intents();
+        let submissions = send.clone();
         field.on_submit_with_modifiers(move |keys| {
-            submissions.send(
-                json!({"submit": {
-                    "shift": keys.shift, "control": keys.control,
-                    "alt": keys.alt, "command": keys.command
-                }})
-                .to_string(),
-            );
+            submissions(json!({"submit": {
+                "shift": keys.shift, "control": keys.control,
+                "alt": keys.alt, "command": keys.command
+            }}));
         });
 
         let display = count.clone();
@@ -79,9 +95,9 @@ fn mount(ui: &mut Ui, presented: bool) {
             ("Find Next", "find.next", next.clone()),
             ("Close Find", "find.close", close.clone()),
         ] {
-            let clicks = ui.host_intents();
+            let clicks = send.clone();
             let clicked = move || {
-                clicks.send(json!({"action": id}).to_string());
+                clicks(json!({"action": id}));
             };
             let button = if presented {
                 presentation::button(ui, name, id, enabled, clicked)
@@ -108,6 +124,14 @@ fn mount(ui: &mut Ui, presented: bool) {
             {
                 return Err("Invalid Find text".into());
             }
+            // None sorts before every positive ID. Once bound, never downgrade.
+            let current = active.get();
+            if state.generation < current
+                || (state.generation != current && state.replace_query.is_none())
+            {
+                return Err("Invalid Find generation transition".into());
+            }
+            active.set(state.generation);
             if let Some(query) = state.replace_query {
                 draft.set(query);
             }
@@ -134,3 +158,6 @@ pub fn surface() -> Ui {
 
 #[cfg(feature = "default-factory")]
 eidos::app!(surface);
+
+#[cfg(test)]
+mod generation_tests;

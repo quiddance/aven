@@ -114,3 +114,24 @@ ARM64 against draft #5. The Mac host built both targets. A guest transport
 error occurred before one Windows launch. Confirmed the test process and
 staging directory were absent before dispatching it. This check still leaves
 live WinUI selection, IME handling and accessibility traversal open.
+
+## Queued actions across documents
+
+Build the [windowless AppKit check](FindIntent.swift) with the same AppKit
+command above, replacing `FindHost.swift` with `FindIntent.swift` and the
+output filename with `FindIntent`. Keep the EidosHost module and both
+libraries unchanged. Use the isolated guest and run
+`./FindIntent --guest-intent`. Require exit 0 and the success line.
+
+On 31 December 2026, with Aven base `07cbaa63` and Eidos `524012f7`, the
+AppKit guest queued Next on generation 1, changed the document and field
+before draining the queue, rejected the delayed action, then accepted Next
+from generation 2. Both clicks used the same native button.
+
+A temporary hidden WinUI consumer at the same revisions invoked Next via
+the button automation peer, confirmed the native click, switched to generation
+2 on the same editor and rejected the delivered generation 1 payload.
+Close carried generation 2. Disposing the root after one more Next click
+suppressed that delivery through a sibling callback and a low-priority
+dispatcher turn. Filtering stale generations is the receiving host's job.
+Neither check used physical input or a real page.
