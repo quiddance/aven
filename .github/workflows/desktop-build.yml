@@ -68,3 +68,22 @@ jobs:
             --cache "$RUNNER_TEMP/providers" --custos-sdk "$RUNNER_TEMP/sdk"
           python3 aven/platforms/linux/Tests/vault_bundle_test.py
           cargo test --locked --manifest-path aven/chromium/adblock/Cargo.toml
+
+  result:
+    if: always()
+    needs: [build, linux]
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require the selected client to pass
+        env:
+          TARGET: ${{ inputs.target }}
+          BUILD: ${{ needs.build.result }}
+          LINUX: ${{ needs.linux.result }}
+        run: |
+          if [ "$TARGET" = linux-components ]; then
+            test "$LINUX" = success && test "$BUILD" = skipped
+          else
+            test "$BUILD" = success && test "$LINUX" = skipped
+          fi

@@ -74,6 +74,10 @@ class DesktopClient(unittest.TestCase):
                 "TEST_P12",
             ):
                 self.assertNotIn(forbidden, body)
+        for module in ("updater", "network/vpn"):
+            mod = (base.parents[1] / module / "go.mod").read_text()
+            required = next(line.split()[1] for line in mod.splitlines() if line.startswith("go "))
+            self.assertIn(f"go-version: '{required}'", body)
         self.assertIn("environment: desktop-engines", body)
         self.assertIn("output-env-credentials: false", body)
         self.assertNotIn("secrets.", body.split("- name: Assemble")[1])
