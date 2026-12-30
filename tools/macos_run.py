@@ -19,6 +19,7 @@ from pathlib import Path
 
 import engine
 import vpn
+from macos_private_space import check_private_space
 
 ROOT = engine.ROOT
 LOCAL = engine.LOCAL
@@ -560,11 +561,19 @@ def relaunch(base, candidate, *, verify=None):
     require_installed(base)
     validate(base)
     validate(candidate)
+    staged = Path(candidate["app"])
+    if Path(base["app"]).parent == staged.parent or processes(staged, children=True):
+        raise ValueError("The replacement must be a separate, inactive build.")
     # Preserve the installed folder. Only a legacy installation moving to
     # the original Dock path needs to replace the Applications link.
     fixed = SLOTS[0] / "out/Aven.app"
-    if Path(base["app"]) == fixed or Path(candidate["app"]) != fixed:
+    in_place = Path(base["app"]) == fixed or staged != fixed
+    if in_place:
         replacement_paths(base, candidate)
+    # Check the exact final link, including reused and Folio-enabled builds,
+    # before either update path can quit the working browser.
+    check_private_space(staged / "Contents/Frameworks/AvenUI.dylib", engine.CUSTOS_ROOT)
+    if in_place:
         return replace_in_place(base, candidate, verify)
     with tempfile.TemporaryDirectory(prefix=".aven-", dir=INSTALLED.parent) as directory:
         update = Path(directory) / "update"

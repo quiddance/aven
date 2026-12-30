@@ -31,14 +31,17 @@ class SwiftCheckTests(unittest.TestCase):
             self.assertTrue(kwargs["check"])
             self.assertEqual(cmd[:5], ["swift", "build", "-c", "release", "--scratch-path"])
             self.assertTrue(Path(cmd[5]).is_dir())
+            scratch.append(Path(cmd[5]))
             products.append(cmd[6:])
 
         products = []
+        scratch = []
         with (
             tempfile.TemporaryDirectory() as folder,
             patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(Path(folder) / "summary")),
             patch("sys.stdout", new_callable=io.StringIO),
             patch.object(subprocess, "run", side_effect=build),
+            patch.object(ci, "check_private_space") as journal,
             patch.object(subprocess, "Popen") as execute,
         ):
             proc = execute.return_value.__enter__.return_value
@@ -46,6 +49,7 @@ class SwiftCheckTests(unittest.TestCase):
             proc.returncode = 0
             ci.run()
             self.assertEqual(products, [["--product", "AvenUI"], ["--product", "CustosGuardian"]])
+            journal.assert_called_once_with(scratch[0] / "release/libAvenUI.dylib")
             execute.assert_called_once()
             self.assertEqual(execute.call_args.args[0], ["swift", "test", "-c", "release", "--skip-build"])
             summary = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
@@ -60,13 +64,16 @@ class SwiftCheckTests(unittest.TestCase):
             if target in cmd:
                 raise subprocess.CalledProcessError(1, cmd)
 
-        for target in ("AvenUI", "CustosGuardian", "list"):
+        for target in ("AvenUI", "CustosGuardian", "journal", "list"):
             with (
                 self.subTest(target=target),
                 patch("sys.stdout", new_callable=io.StringIO),
                 patch.object(subprocess, "run", side_effect=build),
+                patch.object(ci, "check_private_space") as journal,
                 patch.object(subprocess, "Popen") as execute,
             ):
+                if target == "journal":
+                    journal.side_effect = subprocess.CalledProcessError(1, "journal")
                 self.assertRaises(subprocess.CalledProcessError, ci.run)
                 execute.assert_not_called()
 
