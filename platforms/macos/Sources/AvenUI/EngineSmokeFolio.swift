@@ -129,11 +129,18 @@
             guard !canvas.pasteContent(from: board) else { finish(error: "Pasted over selection"); return }
             board.setString("Read more", forType: NSPasteboard.PasteboardType("public.url-name"))
             guard canvas.drop.enter(board, operations: .link, source: page.nativeView, in: canvas) == .link,
-                canvas.drop.accept(board, at: point, in: canvas), await waitFor({ !session.importing }),
+                canvas.drop.accept(board, at: point, in: canvas),
+                let loading = session.loadingCard, loading.superview === canvas, loading.hitTest(.zero) == nil,
+                session.status.count == 2, await waitFor({ !session.importing }, iterations: 120),
+                loading.superview == nil, session.loadingCard == nil,
                 let link = session.selectedMedia, link.kind == .page, link.name == "Field notes",
                 let savedLink = link.file(in: session.mediaDirectory), let destination = FolioLinkCache.read(savedLink),
                 destination.url == pasted, destination.summary == "A local study", let artwork = destination.preview,
-                NSBitmapImageRep(data: artwork)?.pixelsWide == 1, page.url == url
+                let frame = NSBitmapImageRep(data: artwork), frame.pixelsWide >= 1024,
+                let green = frame.colorAt(x: frame.pixelsWide / 4, y: 100)?.usingColorSpace(.sRGB),
+                green.greenComponent > 0.6, green.redComponent < 0.2,
+                let gold = frame.colorAt(x: frame.pixelsWide * 3 / 4, y: 100)?.usingColorSpace(.sRGB),
+                gold.redComponent > 0.8, gold.blueComponent < 0.2, page.url == url
             else { finish(error: session.mediaError ?? "Dropped link used the referring page"); return }
             session.send(FolioUndo)
             guard session.status.count == 2 else { finish(error: "Could not undo link drop"); return }

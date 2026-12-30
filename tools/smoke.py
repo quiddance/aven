@@ -144,11 +144,32 @@ class Fixture(BaseHTTPRequestHandler):
                 return
             marker.with_suffix(".closed").touch()
             return
+        if self.path == "/folio-redirect":
+            self.server.folio_redirects += 1
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{self.server.server_port}/folio-external")
+            self.end_headers()
+            return
+        if self.path == "/folio-external":
+            self.server.folio_external += 1
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path == "/folio-style.css":
+            body = b"body{margin:0;min-height:100vh;background:linear-gradient(to right,#00c864 50%,#ffb000 50%)}"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/css")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/folio-page":
             body = (
                 b"<!doctype html><html><head><title>Field notes</title>"
                 b'<meta name="description" content="A local study">'
-                b'<meta property="og:image" content="/folio.png"></head><body></body></html>'
+                b'<meta property="og:image" content="/folio.png"><link rel="stylesheet" href="/folio-style.css">'
+                b'<link rel="stylesheet" href="/folio-redirect"></head><body>'
+                b'<script>document.body.style.background="black"</script></body></html>'
             )
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -741,6 +762,8 @@ def main(
             raise RuntimeError("This build cannot run hidden Glance color checks; no app was launched.")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     server.website_profile_requests = 0
+    server.folio_redirects = 0
+    server.folio_external = 0
     server.fullscreen_events = []
     server.extension_popup_pending_requests = 0
     server.error_retry_ready = False
@@ -1113,6 +1136,8 @@ def main(
                         "website-profile-redirect-before-request",
                     }
                 if folio_only:
+                    if server.folio_redirects < 2 or server.folio_external:
+                        raise RuntimeError(f"Folio asset redirects attempted {server.folio_redirects}, followed {server.folio_external}")
                     expected = {
                         "bridge-version",
                         "folio-command-split",

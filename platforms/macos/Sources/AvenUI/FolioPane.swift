@@ -517,7 +517,7 @@ struct FolioPane: View {
                         session: session, state: session.navigation, toolsHeight: toolsHeight, activate: activate)
                 }
                 .overlay(alignment: .top) {
-                    if session.importing {
+                    if session.importing && session.loadingCard == nil {
                         ProgressView("Adding to Folio…").padding(12).background(
                             .regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                     } else if let error = session.failure {

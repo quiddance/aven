@@ -171,6 +171,80 @@
             XCTAssertFalse(canvas.pasteContent(from: board))
         }
 
+        func testDetachDiscardsLoadingCardWithoutAddingMedia() async throws {
+            let session = try XCTUnwrap(FolioSession())
+            session.mediaDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let canvas = FolioMetalView(session: session, activate: {})
+            let url = try XCTUnwrap(URL(string: "https://example.org/"))
+            let center = CGPoint(x: 212, y: 180)
+            XCTAssertTrue(canvas.drop.insert(.web(url, ""), from: nil, at: center, in: canvas))
+            let card = try XCTUnwrap(session.loadingCard)
+            XCTAssertEqual(card.frame.midX, center.x, accuracy: 0.01)
+            XCTAssertEqual(card.frame.midY, center.y, accuracy: 0.01)
+            XCTAssertNil(card.hitTest(center))
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                XCTAssertNil(card.layer?.animation(forKey: "loading"))
+            }
+            canvas.detach()
+            for _ in 0..<50 where session.importing { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(session.importing)
+            XCTAssertNil(session.loadingCard)
+            XCTAssertNil(card.superview)
+            XCTAssertEqual(session.status.count, 0)
+            XCTAssertNil(session.mediaError)
+        }
+
+        func testDestinationRendersStylesWithoutScriptsOrSocialArtwork() async throws {
+            let url = try XCTUnwrap(URL(string: "https://example.org:8443/notes"))
+            let headers = try XCTUnwrap(
+                HTTPURLResponse(
+                    url: url, statusCode: 200, httpVersion: nil,
+                    headerFields: ["Content-Type": "text/html"]))
+            let html = """
+                <!doctype html><meta property="og:image" content="/poster.png">
+                <link rel="stylesheet" href="https://example.org:8443/theme.css">
+                <body><main>Field notes</main><script>document.body.innerHTML = ""</script></body>
+                """
+            var requests: [URL] = []
+            let snapshot = try XCTUnwrap(
+                FolioPageSnapshot((Data(html.utf8), headers)) { target in
+                    requests.append(target)
+                    let css = """
+                        body{margin:0;background:#fff}
+                        main{height:340px;padding:70px;background:#184741;color:white;font:64px Georgia}
+                        """
+                    let response = try XCTUnwrap(
+                        HTTPURLResponse(
+                            url: target, statusCode: 200, httpVersion: nil,
+                            headerFields: ["Content-Type": "text/css"]))
+                    return (Data(css.utf8), response)
+                })
+            let result = try await snapshot.render()
+            XCTAssertEqual(requests.map(\.absoluteString), ["https://example.org:8443/theme.css"])
+            let data = try XCTUnwrap(result)
+            let frame = try XCTUnwrap(NSBitmapImageRep(data: data))
+            XCTAssertGreaterThan(frame.pixelsWide, 1024)
+            let sample = try XCTUnwrap(
+                frame.colorAt(x: frame.pixelsWide / 2, y: frame.pixelsHigh / 3)?.usingColorSpace(.sRGB))
+            XCTAssertLessThan(sample.redComponent, 0.2)
+            XCTAssertGreaterThan(sample.greenComponent, 0.2)
+        }
+
+        func testEmptyDestinationFallsBackToText() async throws {
+            let url = try XCTUnwrap(URL(string: "https://example.org/"))
+            let headers = try XCTUnwrap(
+                HTTPURLResponse(
+                    url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"]))
+            let html = "<script>document.body.innerHTML = 'Active'</script>"
+            let renderer = try XCTUnwrap(
+                FolioPageSnapshot((Data(html.utf8), headers)) { _ in
+                    XCTFail("Unexpected asset request")
+                    throw URLError(.badURL)
+                })
+            let preview = try await renderer.render()
+            XCTAssertNil(preview)
+        }
+
         func testPasteHTMLPreviewMetadata() async throws {
             let url = try XCTUnwrap(URL(string: "https://example.org/posts/page"))
             let response = try XCTUnwrap(
@@ -187,13 +261,18 @@
             let page = await FolioPagePreview.read((Data(html.utf8), response))
             XCTAssertEqual(page?.title, "Art & Design")
             XCTAssertEqual(page?.summary, "The exhibit")
-            XCTAssertEqual(page?.image?.absoluteString, "https://example.org/art.png")
+            let renderer = try XCTUnwrap(
+                FolioPageSnapshot((Data(html.utf8), response)) { _ in
+                    throw URLError(.unsupportedURL)
+                })
+            let asset = try XCTUnwrap(URL(string: "aven-folio-page://example.org/theme.css"))
+            XCTAssertEqual(renderer.resource(asset)?.absoluteString, "https://example.org/theme.css")
             for path in [
-                "file:///tmp/a", "data:image/svg+xml,abc", "http://example.org/a.png", "https://u:p@example.org/a",
+                "file:///tmp/a", "data:image/svg+xml,abc", "http://example.org/a.png",
+                "aven-folio-page://u:p@example.org/a", "aven-folio-page://other.org/a",
+                "aven-folio-page://example.org:1234/a",
             ] {
-                let invalid = html.replacingOccurrences(of: "../art.png", with: path)
-                let result = await FolioPagePreview.read((Data(invalid.utf8), response))
-                XCTAssertNil(result?.image)
+                XCTAssertNil(renderer.resource(try XCTUnwrap(URL(string: path))))
             }
         }
 

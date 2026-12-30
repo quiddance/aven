@@ -55,20 +55,27 @@ extension AvenStore {
 }
 
 extension AvenStore {
-    public func fetchNetwork(_ request: URLRequest, profile: UUID, space: UUID? = nil) async throws -> (
-        Data, HTTPURLResponse
-    ) {
+    public func fetchNetwork(
+        _ request: URLRequest, profile: UUID, space: UUID? = nil, allowRedirects: Bool = true
+    ) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         guard isProfileAccessible(profile), let engine,
             engine.responds(to: #selector(AVEngine.fetchNetworkRequest(_:request:profile:space:completion:)))
         else {
             throw URLError(.notConnectedToInternet)
         }
+        if !allowRedirects,
+            !engine.responds(
+                to: #selector(AVEngine.fetchNetworkRequest(_:request:profile:space:allowRedirects:completion:)))
+        {
+            // A legacy engine cannot restrict the request before following a redirect.
+            throw URLError(.unsupportedURL)
+        }
         let id = UUID().uuidString
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                engine.fetchNetworkRequest?(id, request: request, profile: profile.uuidString, space: space?.uuidString)
-                { data, status, headers, url, error in
+                let reply: (Data?, Int, [String: String], URL?, String?) -> Void = {
+                    data, status, headers, url, error in
                     MainActor.assumeIsolated {
                         guard self.isProfileAccessible(profile), error == nil, let data, let url,
                             let response = HTTPURLResponse(
@@ -78,6 +85,15 @@ extension AvenStore {
                         }
                         continuation.resume(returning: (data, response))
                     }
+                }
+                if allowRedirects {
+                    engine.fetchNetworkRequest?(
+                        id, request: request, profile: profile.uuidString, space: space?.uuidString,
+                        completion: reply)
+                } else {
+                    engine.fetchNetworkRequest?(
+                        id, request: request, profile: profile.uuidString, space: space?.uuidString,
+                        allowRedirects: false, completion: reply)
                 }
             }
         } onCancel: {
