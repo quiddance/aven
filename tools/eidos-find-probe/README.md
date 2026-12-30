@@ -8,19 +8,22 @@ Each host owns and destroys its root on its UI thread.
 
 ## Reproduce offline
 
-Place a clean checkout of [Eidos draft #5](https://github.com/quiddance/eidos/pull/5)
+Place a clean checkout of [Eidos draft #6](https://github.com/quiddance/eidos/pull/6)
 beside the Aven worktree as `eidos`. The lockfile covers registry dependencies.
 Check the path dependency separately. From this directory with dependencies cached, run
 
 ```sh
 set -e
-test "$(git -C ../../../eidos rev-parse HEAD)" = c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4
+test "$(git -C ../../../eidos rev-parse HEAD)" = a8287b78e5b639d8b67dd1257a959d22d3ccca06
 test -z "$(git -C ../../../eidos status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/../../.local/find-target"
 cargo fmt --check
 cargo test --offline --locked
 cargo clippy --offline --locked --all-targets -- -D warnings
 ```
+
+The [presentation experiment](presentation/README.md) adds an independent
+factory for native controls. The default factory still builds the original row.
 
 ## Synthetic protocol
 
@@ -67,7 +70,7 @@ accessibility peers and the browser journey remain unverified.
 
 The 30 December 2026 experiment uses the Aven sources linked above at `3ddb50ab`,
 the [Find behavior](../../docs/UI_BEHAVIOR.md#L1517) and the
-[upstream host contract](https://github.com/quiddance/eidos/blob/c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4/include/eidos_ui.h).
+[upstream host contract](https://github.com/quiddance/eidos/blob/a8287b78e5b639d8b67dd1257a959d22d3ccca06/include/eidos_ui.h).
 It isolates the shared editor transaction before either browser hosts it.
 Keep the two process models on the same Rust surface. Build on the Mac host with
 Rust 1.96.0, using the checked inputs and target directory above.
