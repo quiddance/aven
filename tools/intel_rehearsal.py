@@ -195,7 +195,14 @@ def fetch(root, stage):
         path = root.parent / (kind + ".zip")
         if path.exists() or path.is_symlink():
             raise ValueError("Unexpected input")
-        transfer("get-object", kind, path)
+        try:
+            transfer("get-object", kind, path)
+        except subprocess.CalledProcessError:
+            # Only a failed read can be retried. The private runner folder was
+            # created empty and this path was absent immediately before the GET.
+            path.unlink(missing_ok=True)
+            print(f"Retrying the {kind} transfer once.")
+            transfer("get-object", kind, path)
         if digest(path).hex() != os.environ[kind.upper() + "_DIGEST"]:
             raise ValueError("Unexpected transfer digest")
         if kind == "engine":
@@ -235,6 +242,10 @@ MILESTONES = (
     "site-permission-bubble",
     "media-device-denial",
     "media-device-permission",
+    "pip-dismissal",
+    "meeting-pip-participant-navigation",
+    "pip-interaction-keeps-focus",
+    "pip-return-to-space",
     "meeting-pip-lock",
     "meeting-pip-links",
     "meeting-pip-chat",
@@ -252,16 +263,47 @@ MILESTONES = (
     "quick-view-layout",
     "glance-page-transfer",
     "native-extension-actions",
+    "developer-tools-inline",
+    "source-command-inline",
+    "split-shortcut-commands",
     "bridge-version",
 )
 
 
-def desktop_phase(log):
+# Only the exact historical test source may provide public assertion numbers.
+SMOKE_SOURCE = "65f1beabf4ea6a432046a7311100f8044b1e89933c3e3ea5323f0787cc58ffc2"
+
+
+def assertion_line(root, report):
+    # A Python smoke exception embeds the dictionary repr, sometimes with double
+    # quotes for messages containing apostrophes. Never print its dynamic fields.
+    error = re.search(r"""'error': ['"]""", report)
+    if not error:
+        return None
+    source = root / "aven/platforms/macos/Sources/AvenUI/EngineSmoke.swift"
+    if not source.is_file() or source.is_symlink() or source.stat().st_size > 1_000_000:
+        return None
+    data = source.read_bytes()
+    if hashlib.sha256(data).hexdigest() != SMOKE_SOURCE:
+        return None
+    detail = report[error.end() :]
+    lines = []
+    for number, line in enumerate(data.decode().splitlines(), 1):
+        start = re.search(r'(?:fail\(|error:\s*|^\s*)"([^"\\]+)', line)
+        if start and len(start[1]) >= 12 and detail.startswith(start[1]):
+            lines.append(number)
+    return lines[0] if len(lines) == 1 else None
+
+
+def desktop_phase(log, root):
     log.seek(max(0, log.seek(0, os.SEEK_END) - 65536))
     trace = log.read(65536).decode("utf-8", errors="replace")
     match = re.search(r"RuntimeError: Incomplete or failed browser smoke test: (.*)", trace)
     report = match[1] if match else trace
     label = next((label for text, label in DESKTOP_ERRORS.items() if text in report), "headed")
+    line = assertion_line(root, report)
+    if line is not None:
+        label = f"{label} (EngineSmoke.swift line {line})"
     checks = re.search(r"'checks': \[([^\]]*)\]", report)
     if checks:
         positions = [(checks[1].rfind(repr(name)), name) for name in MILESTONES]
@@ -299,7 +341,7 @@ def execute(root, stage, operation):
                 phase = marker.read_bytes().decode("ascii", errors="replace")
             label = phase if phase in PHASES else "startup"
             if stage == "verify" and label == "headed":
-                label = desktop_phase(log)
+                label = desktop_phase(log, root)
             raise SystemExit("Intel rehearsal failed during " + label + ".")
 
 
