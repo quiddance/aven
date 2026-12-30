@@ -195,6 +195,8 @@ int main(){
             body(view, marker)
             for marker in (
                 "bool BrowsingSurfaceAvailable(",
+                "bool BrowsingFocusAvailable(",
+                "bool PageFocusAvailable(",
                 "bool CanUsePageHistory(",
                 "bool CanPresentRegularPages()",
                 "void RenderSidebarFrame()",
@@ -280,6 +282,10 @@ struct View{
    FIND_POPUP
  } find_bar_;
  Peer store_,space_editor_;
+ struct {
+   bool active=false;
+   bool selected()const{return active;}
+ } release_;
  struct {bool OwnsPopup(UIElement child) const {return child.id==91;}} website;
  bool pinned_sidebar_pointer_=true,resizing_=false,application_quit_key_=false;
  std::shared_ptr<int> sidebar_motion_lifetime_=std::make_shared<int>();
@@ -306,6 +312,12 @@ struct View{
 int main(){
  View view;
  assert(view.CanPresentRegularPages()&&view.CanUsePageHistory());
+ // Release notes keep the underlying page from taking focus or navigating.
+ assert(view.PageFocusAvailable(false));
+ view.release_.active=true;
+ assert(!view.PageFocusAvailable(false)&&!view.CanUsePageHistory());
+ view.release_.active=false;
+ assert(view.PageFocusAvailable(false)&&view.CanUsePageHistory());
  // A held chooser above Find can keep painting without granting navigation.
  view.find_open_=true;
  view.find_bar_.panel_={94};
