@@ -15,7 +15,7 @@ VoiceOver, Narrator, motion and Chromium layers open.
 ## Build on a Mac
 
 Start at the Aven worktree root with the verified sibling checkout of Eidos
-at `aa8904166d55aa2f5f0c8c9d6ad91c4fb5122a96`. Use the two target archives
+at `c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4`. Use the two target archives
 built with the same inputs. Both examples use the target directory from
 the [probe instructions](../README.md).
 
@@ -55,7 +55,7 @@ a root discards a pending intent before the next run-loop turn.
 Use the host LLVM bin directory, extracted MSVC SDK root and pinned WinUI
 providers in `EIDOS_LLVM_BIN`, `EIDOS_MSVC_ROOT` and
 `EIDOS_WINUI_PROVIDERS`. Use the same ARM64 toolchain as the
-[Eidos cross-builder](https://github.com/quiddance/eidos/blob/aa8904166d55aa2f5f0c8c9d6ad91c4fb5122a96/scripts/winui.py).
+[Eidos cross-builder](https://github.com/quiddance/eidos/blob/c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4/scripts/winui.py).
 Run this from a clean shell without global compiler, linker or SDK flags.
 
 ```sh
@@ -98,13 +98,19 @@ dispatch. A diagnostic build reported `0x80040111`. With all 53 runtime files
 the checks reached their success line, but forced process exit failed with
 `0xC0000409`. The final consumer closes its window, requests explicit WinUI
 shutdown and verifies completion after the dispatcher returns. That build
-passed and exited 0. Both runs used the upstream revision above. Neither
+passed and exited 0. Those initial runs used Eidos draft #4 at `aa890416`. The commands above now target draft #5. Neither
 consumer exercises Chromium or proves the application's shutdown behavior.
 
 ## Sources
 
 Based on Aven's Find probe at `a9c93b4b` and Eidos's
-[AppKit example](https://github.com/quiddance/eidos/blob/aa8904166d55aa2f5f0c8c9d6ad91c4fb5122a96/scripts/EmbeddedCheck.swift)
-and [WinUI example](https://github.com/quiddance/eidos/blob/aa8904166d55aa2f5f0c8c9d6ad91c4fb5122a96/scripts/check-windows-embedded.cpp),
+[AppKit example](https://github.com/quiddance/eidos/blob/c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4/scripts/EmbeddedCheck.swift)
+and [WinUI example](https://github.com/quiddance/eidos/blob/c6a310d2bf536e7eb61c77cf6d4be5ee2bfd20d4/scripts/check-windows-embedded.cpp),
 reviewed on 30 December 2026. The checks use synthetic controls in Aven's
 [AppKit](FindHost.swift) and [WinUI](find_host.cpp) consumers.
+
+The unchanged WinUI consumer and all eight Rust tests passed on Windows
+ARM64 against draft #5. The Mac host built both targets. A guest transport
+error occurred before one Windows launch. Confirmed the test process and
+staging directory were absent before dispatching it. This check still leaves
+live WinUI selection, IME handling and accessibility traversal open.

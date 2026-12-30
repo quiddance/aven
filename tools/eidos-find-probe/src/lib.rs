@@ -6,12 +6,20 @@ use serde_json::json;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
+    #[serde(default = "default_shown")]
+    shown: bool,
+    #[serde(default)]
+    select_all: bool,
     count: String,
     previous: bool,
     next: bool,
     close: bool,
     // Only explicit replacements write to the editor, never a count refresh.
     replace_query: Option<String>,
+}
+
+fn default_shown() -> bool {
+    true
 }
 
 pub fn find_view(ui: &mut Ui) {
@@ -21,7 +29,9 @@ pub fn find_view(ui: &mut Ui) {
     let next = signal(false);
     let close = signal(false);
 
-    ui.row(style! {gap: 9, padding: 12}, |ui| {
+    let shown = signal(true);
+    let visibility = shown.clone();
+    let row = ui.row(style! {gap: 9, padding: 12}, |ui| {
         let field = ui.input("Find in page", draft.clone());
         field.automation_id("find.query");
         field.style(|| style! {grow: 1, shrink: 1, min_width: 0});
@@ -43,7 +53,10 @@ pub fn find_view(ui: &mut Ui) {
         });
 
         let display = count.clone();
-        ui.text(move || display.get()).automation_id("find.count");
+        let label = ui.text(move || display.get());
+        label.automation_id("find.count");
+        let nonempty = count.clone();
+        label.visible(move || nonempty.with(|text| !text.is_empty()));
         for (name, id, enabled) in [
             ("Find Previous", "find.previous", previous.clone()),
             ("Find Next", "find.next", next.clone()),
@@ -56,27 +69,33 @@ pub fn find_view(ui: &mut Ui) {
             button.automation_id(id);
             button.style(move || style! {enabled: enabled.get()});
         }
-    });
 
-    ui.on_snapshot(move |bytes| {
-        let state: Snapshot = serde_json::from_slice(bytes).map_err(|_| "Invalid Find snapshot")?;
-        if state.count.contains('\0')
-            || state
-                .replace_query
-                .as_ref()
-                .is_some_and(|q| q.contains('\0'))
-        {
-            return Err("Invalid Find text".into());
-        }
-        if let Some(query) = state.replace_query {
-            draft.set(query);
-        }
-        count.set(state.count);
-        previous.set(state.previous);
-        next.set(state.next);
-        close.set(state.close);
-        Ok(())
+        ui.on_snapshot(move |bytes| {
+            let state: Snapshot =
+                serde_json::from_slice(bytes).map_err(|_| "Invalid Find snapshot")?;
+            if state.count.contains('\0')
+                || state
+                    .replace_query
+                    .as_ref()
+                    .is_some_and(|q| q.contains('\0'))
+            {
+                return Err("Invalid Find text".into());
+            }
+            if let Some(query) = state.replace_query {
+                draft.set(query);
+            }
+            count.set(state.count);
+            previous.set(state.previous);
+            next.set(state.next);
+            close.set(state.close);
+            shown.set(state.shown);
+            if state.select_all {
+                field.focus_and_select_all();
+            }
+            Ok(())
+        });
     });
+    row.visible(move || visibility.get());
 }
 
 pub fn surface() -> Ui {
