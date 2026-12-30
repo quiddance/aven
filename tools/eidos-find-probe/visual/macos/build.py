@@ -16,6 +16,7 @@ EIDOS = {
     "16": "51130b8ad168589a6e1099be2fe72863c9c02ab7",
     "17": "b25384ab0e3d75af01814d74b1f19e0de76962c7",
     "19": "8a215e3765edc891d9aa940d61c5ac086b488829",
+    "20": "1db4784a8feb49b4a06c4e00b42d91aaba71ae8a",
 }
 
 
@@ -80,6 +81,7 @@ def link(args):
         "-lsqlite3",
     ]
     mounted = [
+        SOURCE / "PressCheck.swift",
         "-D",
         "AVEN_FIND_APPLE_TEMPLATES",
         "-I",
@@ -142,7 +144,7 @@ def main():
     for name in ["main", "host-sha256", "archive-sha256"]:
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--eidos", choices=EIDOS, default="16", help="Backend generation (historical default: 16)")
-    parser.add_argument("--module-sha256", help="Reviewed EidosHost.swiftmodule digest for #17 or #19")
+    parser.add_argument("--module-sha256", help="Reviewed EidosHost.swiftmodule digest for #17 and later")
     args = parser.parse_args()
     OUT.mkdir(exist_ok=True, parents=True)
     shared = Path(git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent

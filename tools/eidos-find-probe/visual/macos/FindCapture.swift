@@ -76,6 +76,12 @@ struct Visual {
                 exit(1)
             }
         }
+        #if !REFERENCE
+            if args.count == 3, args[1] == "--guest-button-check" {
+                start(app, destination: args[2], run: nil)
+                return
+            }
+        #endif
         guard args.count == 4, args[1] == "--guest-capture",
             args[3].range(of: #"^[a-zA-Z0-9][a-zA-Z0-9._+-]*$"#, options: .regularExpression) != nil,
             args[3].lowercased() != "unknown"
@@ -83,12 +89,16 @@ struct Visual {
             log("Use --guest-required NEW-FILE or --guest-capture NEW-DIRECTORY RUN-ID")
             exit(2)
         }
+        start(app, destination: args[2], run: args[3])
+    }
+
+    static func start(_ app: NSApplication, destination: String, run: String?) {
         app.setActivationPolicy(.regular)
         Task {
             do {
-                let dest = URL(fileURLWithPath: args[2], isDirectory: true)
+                let dest = URL(fileURLWithPath: destination, isDirectory: true)
                 try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
-                try await collect(dest, run: args[3])
+                try await collect(dest, run: run)
                 exit(0)
             } catch {
                 log("Capture failed: " + ((error as? Issue).map { String(describing: $0) } ?? "I/O"))
@@ -98,7 +108,7 @@ struct Visual {
         app.run()
     }
 
-    static func collect(_ dest: URL, run: String) async throws {
+    static func collect(_ dest: URL, run: String?) async throws {
         guard let exe = Bundle.main.executableURL else { throw Issue.resources }
         let build = sha256(try Data(contentsOf: exe, options: .mappedIfSafe))
         #if REFERENCE
@@ -119,6 +129,14 @@ struct Visual {
             Scene(name: "unfocused", text: sample, current: 1, total: 2),
             Scene(name: "selected", text: sample, current: 1, total: 2),
         ]
+        guard let run else {
+            NSApp.appearance = NSAppearance(named: .aqua)
+            for scene in cases where scene.name == "empty" || scene.name == "unfocused" {
+                _ = try await measure(scene, 360, false, dest, checkButton: true)
+            }
+            print("PASS mounted Find Next button checks")
+            return
+        }
         var manifest = [[String: Any]]()
         for dark in [false, true] {
             NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -135,7 +153,9 @@ struct Visual {
         print("PASS captured \(manifest.count) synthetic native panels")
     }
 
-    static func measure(_ scene: Scene, _ width: CGFloat, _ dark: Bool, _ dest: URL) async throws -> [String: Any] {
+    static func measure(_ scene: Scene, _ width: CGFloat, _ dark: Bool, _ dest: URL, checkButton: Bool = false)
+        async throws -> [String: Any]
+    {
         let theme = dark ? "dark" : "light"
         let filename = "\(theme)-\(Int(width))-\(scene.name)"
         FileHandle.standardError.write(Data("Capturing \(filename)\n".utf8))
@@ -324,6 +344,15 @@ struct Visual {
                         images.first?.superview?.alphaValue ?? -1)
                     throw Issue.image
                 }
+            }
+            if checkButton {
+                guard let next = buttons.first(where: { $0.accessibilityIdentifier() == "find.next" }) else {
+                    throw Issue.state
+                }
+                let check = PressCheck(
+                    window: window, root: root, panel: crop, button: next, enabled: !scene.text.isEmpty)
+                host.onIntent = { check.receive($0) }
+                try await check.run()
             }
         #endif
         return metadata

@@ -263,3 +263,36 @@ across all 20 frames with maximum channel difference 2. The strict
 [paired checker](../../../../plans/eidos/desktop-snapshots.md) exited 1.
 Verified all exported channel deltas against the report. These static
 frames omit pointer transitions. No baseline update.
+
+## Mounted button regression
+
+Build from [Eidos #20](https://github.com/quiddance/eidos/pull/20)
+`1db4784a8feb49b4a06c4e00b42d91aaba71ae8a` with the same Cargo features
+as #19 above. Pass `--eidos 20` and the reviewed matching Swift module,
+host and archive digests. In the isolated Mac guest only, use the same
+staging and disposable environment as the paired collectors.
+
+```sh
+./FindMounted --guest-button-check "$EVIDENCE/new-check"
+```
+
+[PressCheck](PressCheck.swift) sends in-process AppKit events after
+verifying the key window, Find Next receiver, bounds and enabled state.
+It samples highlight and model layer alpha during native button tracking.
+It must see no action while pressed, one on release inside, none on
+cancellation outside, one after returning inside and none while disabled.
+Each gesture has a five-second watchdog. Keep the process exit status and
+log. The two setup bitmaps lack a comparison manifest and cannot be
+used as paired evidence.
+
+On 31 December 2026 the original synthetic click in a 360 pt light panel
+changed 544 pixels on main in the pressed sample. Eidos #18 highlighted
+without setting the layer background. Both sides activated once on
+release when enabled. The click regression still failed on #19 with alpha
+0 instead of 36. After Eidos fixed tracking, #20 passed twice including
+drag cancellation and reentry. The additional directed movement check
+observed hover alpha 20 and exit alpha 0. It verifies the installed
+receiver, without proving physical tracking, tooltip display or the
+composited animation. In two separate ordinary capture runs, all #20
+frame hashes matched #19 on each side, including the standing cross
+differences. No pixel tolerance was added.
