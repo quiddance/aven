@@ -55,8 +55,13 @@ The count uses `find.count`.
 
 A serialized edit can exceed Eidos's 1 MiB message limit, including from JSON
 escaping. The probe attempts `{"error":"edit-undelivered"}` on rejection.
-Delivery during shutdown is not guaranteed. Recovery and preventing subsequent
-commands against stale data require host qualification.
+It also disables both arrows and suppresses submit immediately. Editing and
+host-enabled Close remain available. Count updates cannot clear the block.
+Only a later committed edit accepted for queuing or an authoritative
+`replace_query` restores navigation, subject to the latest host flags.
+The host must independently guard browser shortcuts and any pending work.
+[FindAction](../../core/Sources/AvenCore/BrowserCommands.swift#L262-L269)
+still owns stop versus search. The probe has no search or matching policy.
 
 On Windows the presented surface uses six grid columns. When a popup
 owns the border, pass its actual outer width in DIP as `outer_width` on
@@ -91,6 +96,34 @@ on dismissal, navigation, tab change or shutdown, including a hidden retained
 row. Reject unscoped deliveries in a scoped host. If binding fails, keep the
 destination inactive until a complete snapshot succeeds. Do not route by the
 window or tab focused at delivery time.
+
+### Optional query revisions
+
+For delayed navigation within a generation, include a positive 64-bit
+`query_revision` alongside `generation` and `replace_query` on first binding.
+Hosts omitting this field throughout keep their existing payloads.
+Once enabled, keep the tag on every snapshot. Echo the current revision
+on display updates. Advance it strictly on replacement within the same
+generation. A newer generation may restart at 1 with an explicit seed.
+
+Each committed edit advances the revision before sending, even if rejected.
+Edits, delivery errors, submits and arrow actions include the revision at
+emission. For example, starting at revision 1, a rejected edit emits
+`{"generation":1,"query_revision":2,"error":"edit-undelivered"}` if possible.
+Close carries only the generation because it remains valid across edits.
+At the maximum revision a further edit fails closed without wrapping.
+Treat an error at that limit as invalidating the current revision, even
+if repeated. Rebind under a newer generation to recover.
+
+On the owning loop, ingest edits and failures before dispatching deferred
+navigation. Discard queued navigation unless its root and generation remain
+active and its revision matches the latest successfully applied query with
+no pending or failed edit. Invalidate older work on replacement. Omitted
+tags cannot protect legacy hosts from already queued same-session work.
+[Eidos #16](https://github.com/quiddance/eidos/blob/51130b8ad168589a6e1099be2fe72863c9c02ab7/crates/eidos/src/embedding.rs#L14-L36)
+acknowledges queueing only. Neither a tag nor a successful send detects
+a lost message, guarantees delivery on shutdown or retracts dispatched
+work. Native hosts have yet to adopt or qualify these tags.
 
 [ABI tests](src/generation_tests.rs) cover independent roots, delayed batches,
 hidden edits, teardown, oversize edits and invalid transitions. The

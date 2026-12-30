@@ -161,3 +161,179 @@ fn max_generation_survives_edit_delivery_failure() {
         [json!({"generation":u64::MAX,"error":"edit-undelivered"})]
     );
 }
+
+impl Root {
+    fn click(&mut self, label: &str, enabled: bool) -> Vec<Value> {
+        let id = unsafe { (*self.0).inspect() }
+            .into_iter()
+            .find(|n| n.text == label)
+            .unwrap()
+            .id;
+        assert_eq!(
+            unsafe { eidos_ui_event(self.0, id, 0, Bytes::default(), 0) },
+            i32::from(enabled)
+        );
+        self.drain()
+    }
+
+    fn assert_blocked(&mut self) {
+        for button in ["Find Next", "Find Previous"] {
+            assert!(self.click(button, false).is_empty());
+        }
+        self.event(3, "");
+        assert!(self.drain().is_empty());
+    }
+}
+
+#[test]
+fn escaped_overflow_blocks_only_navigation_until_a_new_legacy_edit() {
+    let mut a = Root::new();
+    let mut b = Root::new();
+    for root in [&mut a, &mut b] {
+        root.snapshot("", true);
+        assert!(root.drain().is_empty());
+    }
+    // Small enough before JSON escaping, too large after serialization.
+    a.event(1, &"\"".repeat(512 * 1024));
+    assert_eq!(a.drain(), [json!({"error":"edit-undelivered"})]);
+    a.assert_blocked();
+    let refresh = r#"{"count":"1 of 2","previous":true,"next":false,"close":true}"#;
+    assert_eq!(unsafe { eidos_ui_snapshot(a.0, bytes(refresh)) }, 1);
+    assert!(a.drain().is_empty());
+    a.assert_blocked();
+    assert_eq!(
+        a.click("Close Find", true),
+        [json!({"action":"find.close"})]
+    );
+    assert_eq!(b.click("Find Next", true), [json!({"action":"find.next"})]);
+    a.event(1, "new");
+    assert_eq!(a.drain(), [json!({"edit":"new"})]);
+    assert!(a.click("Find Next", false).is_empty());
+    assert_eq!(
+        a.click("Find Previous", true),
+        [json!({"action":"find.previous"})]
+    );
+    a.event(3, "");
+    assert_eq!(a.drain()[0]["submit"]["shift"], false);
+}
+
+#[test]
+fn scoped_recovery_requires_authoritative_replacement_or_accepted_edit() {
+    let mut root = Root::new();
+    root.snapshot(r#","query_revision":1,"replace_query":"x""#, false);
+    root.snapshot(
+        r#","generation":2,"query_revision":1,"replace_query":"x""#,
+        true,
+    );
+    assert!(root.drain().is_empty());
+    let queued = root.click("Find Next", true);
+    root.event(1, &"a".repeat(1024 * 1024));
+    assert_eq!(
+        root.drain(),
+        [json!({"generation":2,"query_revision":2,"error":"edit-undelivered"})]
+    );
+    assert_eq!(
+        queued,
+        [json!({"generation":2,"query_revision":1,"action":"find.next"})]
+    );
+    for invalid in [
+        r#","generation":2,"query_revision":1"#,
+        r#","generation":2,"query_revision":3"#,
+        r#","generation":2,"query_revision":2,"replace_query":"stale""#,
+        r#","generation":3,"replace_query":"downgrade""#,
+        r#","generation":3,"query_revision":0,"replace_query":"bad""#,
+    ] {
+        root.snapshot(invalid, false);
+        assert!(root.drain().is_empty());
+        root.assert_blocked();
+    }
+    root.snapshot(r#","generation":2,"query_revision":2"#, true);
+    assert!(root.drain().is_empty());
+    root.assert_blocked();
+    assert_eq!(
+        root.click("Close Find", true),
+        [json!({"generation":2,"action":"find.close"})]
+    );
+    root.snapshot(
+        r#","generation":2,"query_revision":3,"replace_query":"seed""#,
+        true,
+    );
+    assert!(root.drain().is_empty());
+    assert_eq!(root.query().text, "seed");
+    assert_eq!(
+        root.click("Find Next", true),
+        [json!({"generation":2,"query_revision":3,"action":"find.next"})]
+    );
+    root.event(1, "changed");
+    assert_eq!(
+        root.drain(),
+        [json!({"generation":2,"query_revision":4,"edit":"changed"})]
+    );
+    root.event(3, "");
+    assert_eq!(
+        root.drain(),
+        [
+            json!({"generation":2,"query_revision":4,"submit":{"shift":false,"command":false,"alt":false,"control":false}})
+        ]
+    );
+}
+
+#[test]
+fn revision_exhaustion_cannot_wrap_or_recover_in_place() {
+    let mut root = Root::new();
+    root.snapshot(
+        &format!(
+            r#","generation":1,"query_revision":{},"replace_query":"seed""#,
+            u64::MAX
+        ),
+        true,
+    );
+    assert!(root.drain().is_empty());
+    root.event(1, "new");
+    assert_eq!(
+        root.drain(),
+        [json!({"generation":1,"query_revision":u64::MAX,"error":"edit-undelivered"})]
+    );
+    root.assert_blocked();
+    root.snapshot(
+        r#","generation":2,"query_revision":1,"replace_query":"seed""#,
+        true,
+    );
+    assert!(root.drain().is_empty());
+    assert_eq!(
+        root.click("Find Next", true),
+        [json!({"generation":2,"query_revision":1,"action":"find.next"})]
+    );
+}
+
+#[test]
+fn stale_counts_cannot_reenable_host_disabled_arrows_after_recovery() {
+    let mut root = Root::new();
+    root.snapshot(
+        r#","generation":1,"query_revision":1,"replace_query":"seed""#,
+        true,
+    );
+    assert!(root.drain().is_empty());
+    root.event(1, &"a".repeat(1024 * 1024));
+    assert_eq!(
+        root.drain(),
+        [json!({"generation":1,"query_revision":2,"error":"edit-undelivered"})]
+    );
+    let disabled = r#"{"generation":1,"query_revision":2,"count":"0 of 0","previous":false,"next":false,"close":true}"#;
+    assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(disabled)) }, 1);
+    assert!(root.drain().is_empty());
+    root.assert_blocked();
+    root.event(1, "new");
+    assert_eq!(
+        root.drain(),
+        [json!({"generation":1,"query_revision":3,"edit":"new"})]
+    );
+    let stale = r#"{"generation":1,"query_revision":2,"count":"1 of 2","previous":true,"next":true,"close":true}"#;
+    assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(stale)) }, 0);
+    assert!(root.drain().is_empty());
+    for name in ["Find Previous", "Find Next"] {
+        assert!(root.click(name, false).is_empty());
+    }
+    root.event(3, "");
+    assert_eq!(root.drain()[0]["query_revision"], 3);
+}
