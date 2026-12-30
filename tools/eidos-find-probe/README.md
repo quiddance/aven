@@ -35,6 +35,24 @@ Send a UTF-8 JSON snapshot via `eidos_ui_snapshot`. For example,
 {"count":"1 of 2","previous":false,"next":true,"close":true,"replace_query":"sample"}
 ```
 
+The optional `help` object supplies complete localized tooltips for
+`previous`, `next` and `close`. Send current strings on each snapshot,
+including after a shortcut change. A sample partial override is
+`"help":{"next":"次へ ⌘J"}`. An omitted object, omitted key or null
+button value restores that button's original default (the bare title
+in the presented surface and no tooltip in the plain one). An empty
+string clears the tooltip. Embedded NUL rejects the entire snapshot.
+
+Follow the existing [Mac shortcut help](../../platforms/macos/Sources/AvenUI/PageFindBar.swift#L35-L53)
+for all three buttons. [Windows](../../platforms/windows/WinUI/PageFindBar.h#L137-L142)
+uses [button hints](../../platforms/windows/WinUI/TitleBar.h#L23-L49)
+for the arrows and keeps the bare Close title. Hosts own formatting.
+[The synthetic test](src/help_tests.rs) checks retained button identities,
+names and dynamic Eidos commands with sibling Eidos #17 `b25384ab`.
+Its AppKit backend also sets accessibility help. WinUI sets the tooltip
+only. Separate Windows accelerator metadata for the input and arrows,
+native hover behavior and host shortcut subscriptions remain unverified.
+
 The host supplies display text and all three button enablement flags.
 Omit `replace_query` or use null to preserve the draft during unrelated updates.
 The optional `shown` flag defaults to true. Set it to false to hide the row

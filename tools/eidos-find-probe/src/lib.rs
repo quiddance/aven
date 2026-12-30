@@ -11,6 +11,14 @@ fn positive_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<NonZ
     NonZeroU64::deserialize(input).map(Some)
 }
 
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Help {
+    previous: Option<String>,
+    next: Option<String>,
+    close: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
@@ -24,6 +32,8 @@ struct Snapshot {
     select_all: bool,
     count: String,
     spoken_count: Option<String>,
+    #[serde(default)]
+    help: Help,
     // Host border is outside the Eidos viewport. WinUI uses the whole panel
     // width for compact spacing and the count cap.
     outer_width: Option<f32>,
@@ -94,6 +104,9 @@ fn mount(ui: &mut Ui, presented: bool) {
     let previous = signal(false);
     let next = signal(false);
     let close = signal(false);
+    let previous_help = signal(None::<String>);
+    let next_help = signal(None::<String>);
+    let close_help = signal(None::<String>);
 
     let outer_width = signal(None);
     let shown = signal(true);
@@ -163,10 +176,20 @@ fn mount(ui: &mut Ui, presented: bool) {
         }
         let nonempty = count.clone();
         label.visible(move || nonempty.with(|text| !text.is_empty()));
-        for (name, id, enabled) in [
-            ("Find Previous", "find.previous", previous.clone()),
-            ("Find Next", "find.next", next.clone()),
-            ("Close Find", "find.close", close.clone()),
+        for (name, id, enabled, help) in [
+            (
+                "Find Previous",
+                "find.previous",
+                previous.clone(),
+                previous_help.clone(),
+            ),
+            ("Find Next", "find.next", next.clone(), next_help.clone()),
+            (
+                "Close Find",
+                "find.close",
+                close.clone(),
+                close_help.clone(),
+            ),
         ] {
             let clicks = send.clone();
             let delivery = active.clone();
@@ -182,6 +205,8 @@ fn mount(ui: &mut Ui, presented: bool) {
                 button.style(move || style! {enabled: enabled.get()});
                 button
             };
+            let fallback = if presented { name } else { "" };
+            button.tooltip(move || help.get().unwrap_or_else(|| fallback.into()));
             button.automation_id(id);
         }
 
@@ -191,7 +216,11 @@ fn mount(ui: &mut Ui, presented: bool) {
             if state.outer_width.is_some_and(|w| !w.is_finite() || w <= 0.) {
                 return Err("Invalid Find panel width".into());
             }
-            if state.count.contains('\0')
+            if [&state.help.previous, &state.help.next, &state.help.close]
+                .into_iter()
+                .flatten()
+                .any(|s| s.contains('\0'))
+                || state.count.contains('\0')
                 || state
                     .spoken_count
                     .as_ref()
@@ -204,6 +233,9 @@ fn mount(ui: &mut Ui, presented: bool) {
                 return Err("Invalid Find text".into());
             }
             active.bind(&state)?;
+            previous_help.set(state.help.previous);
+            next_help.set(state.help.next);
+            close_help.set(state.help.close);
             outer_width.set(state.outer_width);
             if let Some(query) = state.replace_query {
                 draft.set(query);
@@ -238,3 +270,6 @@ eidos::app!(surface);
 
 #[cfg(test)]
 mod generation_tests;
+
+#[cfg(test)]
+mod help_tests;

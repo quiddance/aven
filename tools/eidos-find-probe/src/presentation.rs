@@ -178,7 +178,6 @@ pub fn button(
             style! {font_family: ICON_FAMILY, font_size: if WINDOWS {12} else {16}, inset_free_text: !WINDOWS}
         });
     });
-    button.tooltip(move || name.into());
     let scheme = ui.color_scheme();
     button.style(move || {
         let mut style = style! {enabled: enabled.get(), button_variant: ButtonVariant::Plain,
