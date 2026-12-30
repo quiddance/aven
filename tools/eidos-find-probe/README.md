@@ -56,6 +56,40 @@ escaping. The probe attempts `{"error":"edit-undelivered"}` on rejection.
 Delivery during shutdown is not guaranteed. Recovery and preventing subsequent
 commands against stale data require host qualification.
 
+## Delayed host actions · QUI-511
+
+Use a separate root per window. Give every binding of the root to a document
+and open Find session a new, strictly increasing positive 64-bit integer
+`generation`. Use an integer codec that preserves all 64 bits. Start scoped
+hosts with a complete snapshot, for example
+
+```json
+{"generation":1,"replace_query":"","count":"","previous":false,"next":false,"close":true}
+```
+
+Keep the generation on every refresh. When changing it, supply the new
+document's query explicitly, even if empty. First binding also requires the
+query. A malformed, missing or older generation after binding rejects the
+entire snapshot before the editor changes. Never wrap or reuse a generation.
+The original unscoped fixture remains available for hosts that never bind.
+
+The Rust view copies the generation into the top level of edits, submits,
+button actions and delivery errors **when emitting them**. For instance,
+`{"action":"find.next","generation":1}` may be delivered after switching
+to generation 2. The receiving host must match both the originating root and
+its current active generation before dispatch. Retire the binding immediately
+on dismissal, navigation, tab change or shutdown, including a hidden retained
+row. Reject unscoped deliveries in a scoped host. If binding fails, keep the
+destination inactive until a complete snapshot succeeds. Do not route by the
+window or tab focused at delivery time.
+
+[ABI tests](src/generation_tests.rs) cover independent roots, delayed batches,
+hidden edits, teardown, oversize edits and invalid transitions. The
+[native checks](native/README.md#queued-actions-across-documents) exercise
+actual deferred host callbacks. This contract starts when Rust receives an
+event. Native input still in flight before that point, IME composition during
+rebinding and Chromium completion callbacks need separate browser checks.
+
 ## Limits
 
 [Headless tests](tests/surface.rs) use the public Eidos ABI and inspect real Rust
