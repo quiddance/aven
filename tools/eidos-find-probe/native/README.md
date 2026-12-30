@@ -15,7 +15,7 @@ VoiceOver, Narrator, motion and Chromium layers open.
 ## Build on a Mac
 
 Start at the Aven worktree root with the verified sibling checkout of Eidos
-at `a8287b78e5b639d8b67dd1257a959d22d3ccca06`. Use the two target archives
+at `524012f7e4d55feb5649d6e7fe3b20df83fb5fa2`. Use the two target archives
 built with the same inputs. Both examples use the target directory from
 the [probe instructions](../README.md).
 
@@ -55,7 +55,7 @@ a root discards a pending intent before the next run-loop turn.
 Use the host LLVM bin directory, extracted MSVC SDK root and pinned WinUI
 providers in `EIDOS_LLVM_BIN`, `EIDOS_MSVC_ROOT` and
 `EIDOS_WINUI_PROVIDERS`. Use the same ARM64 toolchain as the
-[Eidos cross-builder](https://github.com/quiddance/eidos/blob/a8287b78e5b639d8b67dd1257a959d22d3ccca06/scripts/winui.py).
+[Eidos cross-builder](https://github.com/quiddance/eidos/blob/524012f7e4d55feb5649d6e7fe3b20df83fb5fa2/scripts/winui.py).
 Run this from a clean shell without global compiler, linker or SDK flags.
 
 ```sh
@@ -98,14 +98,14 @@ dispatch. A diagnostic build reported `0x80040111`. With all 53 runtime files
 the checks reached their success line, but forced process exit failed with
 `0xC0000409`. The final consumer closes its window, requests explicit WinUI
 shutdown and verifies completion after the dispatcher returns. That build
-passed and exited 0. Those initial runs used Eidos draft #4 at `aa890416`. The commands above now target draft #6. Neither
+passed and exited 0. Those initial runs used Eidos draft #4 at `aa890416`. The commands above now target draft #7. Neither
 consumer exercises Chromium or proves the application's shutdown behavior.
 
 ## Sources
 
 Based on Aven's Find probe at `a9c93b4b` and Eidos's
-[AppKit example](https://github.com/quiddance/eidos/blob/a8287b78e5b639d8b67dd1257a959d22d3ccca06/scripts/EmbeddedCheck.swift)
-and [WinUI example](https://github.com/quiddance/eidos/blob/a8287b78e5b639d8b67dd1257a959d22d3ccca06/scripts/check-windows-embedded.cpp),
+[AppKit example](https://github.com/quiddance/eidos/blob/524012f7e4d55feb5649d6e7fe3b20df83fb5fa2/scripts/EmbeddedCheck.swift)
+and [WinUI example](https://github.com/quiddance/eidos/blob/524012f7e4d55feb5649d6e7fe3b20df83fb5fa2/scripts/check-windows-embedded.cpp),
 reviewed on 30 December 2026. The checks use synthetic controls in Aven's
 [AppKit](FindHost.swift) and [WinUI](find_host.cpp) consumers.
 

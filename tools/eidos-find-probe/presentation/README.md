@@ -1,7 +1,7 @@
 # Native Find presentation experiment · QUI-546
 
-This is an isolated consumer of [Eidos #6](https://github.com/quiddance/eidos/pull/6)
-at `a8287b78e5b639d8b67dd1257a959d22d3ccca06`. The native program calls
+This is an isolated consumer of [Eidos #7](https://github.com/quiddance/eidos/pull/7)
+at `524012f7e4d55feb5649d6e7fe3b20df83fb5fa2`. The native program calls
 `aven_find_presented_create`. Both factories use the same Rust editor,
 signals, snapshot handling and intents. The [protocol](../README.md) accepts
 an optional UTF-8 `spoken_count` alongside `count`. Omitting it clears the
@@ -43,7 +43,7 @@ console or visible window. The fixture uses native properties, automation
 peers and DirectWrite. It sends no keyboard or pointer input. Require exit
 0 and the success line from each guest.
 
-## What was checked
+## Initial observations with Eidos #6 at `a8287b78`
 
 On 31 December 2026 the references were Aven `260db9e6` on
 [Mac](../../../platforms/macos/Sources/AvenUI/PageFindBar.swift) and
@@ -59,7 +59,7 @@ test checks the three frames.
   The plain 13-point editor retained focus, Unicode selection and caret
   position across count-only changes. The 12-point medium digits had equal
   widths. The spoken label on the control changed independently of visible
-  text. **Accessibility remains open.** The exposed text cell had no label
+  text. The exposed text cell had no label
   in four traversals. This was referred to Eidos. VoiceOver was not tested.
 - The hidden Windows guest verified plain editor padding, font and frame,
   result text and automation names, quiet snapshots and button dimensions.
@@ -67,9 +67,41 @@ test checks the three frames.
   the expected family, glyph strings and sizes. Actual pixel rendering and
   font fallback still need a visible, isolated comparison.
 
-QUI-547 covers decorative artwork, system colors, placeholder tint and
-single-line ellipsis with Eidos. The standalone magnifier is absent here.
-Narrow widths, large counts, contrast, panel background and shadow, button
-states, shortcut hints, transitions, physical input, assistive technology
-and the Chromium journey remain unqualified. No shipping pin or browser
-implementation changed.
+## Accessibility and compact counts · QUI-547
+
+With Aven base `3ce77ed9` and Eidos #7 at `524012f7` on 31 December 2026,
+the same two native presentation checks passed. Neither original fixture
+changed. The [Rust view](../src/presentation.rs) adds the magnifier from
+the [Aven catalog](../../../assets/icons/catalog.json) as decorative text.
+On Windows it requests character ellipsis and secondary placeholder colors.
+
+Build [the additional AppKit check](FindAccessibility.swift) with the same
+command above, replacing both occurrences of `FindPresentation` with
+`FindAccessibility`. Run `./FindAccessibility --guest-accessibility` in the
+same isolated Aqua setup. Require exit 0 and the success line. In the guest,
+four labels matched on the exposed cell, including a spoken-only update.
+Clearing the override restored the initial label and preserved editor focus.
+The visible glyph matched the regular Aven magnifier. Neither it nor its
+cell appeared in the exposed tree. The control rejected keyboard focus.
+
+A separate temporary WinUI diagnostic verified the following in a hidden
+ARM64 guest. To repeat it, inspect the mounted controls after applying a
+snapshot with a nonempty query, count `123456789 of 987654321` and spoken
+name `Match 123456789 of 987654321`. Resize, measure, arrange and update
+the native layout at each width.
+
+| Row width (DIP) | Count width (DIP) | Native observations |
+| --- | --- | --- |
+| 240 | 40 | One line, character ellipsis, trimmed, full automation name |
+| 360 | 96 | One line, character ellipsis, trimmed, full automation name |
+
+The 14-DIP magnifier used UI Automation's raw view and was outside Tab
+navigation. All three editor placeholder brushes resolved to the system's
+secondary text resource. This does not prove equality to the
+[browser palette](../../../platforms/windows/WinUI/SidebarStyle.h#L282-L291).
+Eidos was asked about supplying the application's exact color.
+
+The full range of widths, contrast switching, panel background and shadow,
+button feedback, shortcut hints, transitions, physical input, assistive
+technologies and the Chromium journey remain unqualified. No shipping pin
+or browser implementation changed.
