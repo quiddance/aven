@@ -55,7 +55,7 @@ python3 "$tool" compare required.json main candidate \
   --main-revision "$MAIN" --baseline-sha256 "$PIN" > comparison.json
 ```
 
-Comparison is read-only. Exit 0 requires byte equality. Exit 1 reports all
+Comparison is read-only by default. Exit 0 requires byte equality. Exit 1 reports all
 changed IDs. Exit 2 blocks invalid evidence, including extra files, missing
 states, metadata drift, stale hashes, uniform or transparent frames. A valid
 diagnostic report exits 3 even on equality. Inspect the JSON for manifest
@@ -84,8 +84,33 @@ before attributing any cross-implementation difference. A frame can appear
 in all four comparisons. Each comparison uses exact bytes and the same
 ordered requirements. Exit 0 requires all four comparisons to match.
 Exit 1 reports every difference, including repeat-only changes. Exit 2
-rejects invalid evidence, stable baselines, diagnostic mode and output
-options. The command writes only to standard output and standard error.
+rejects invalid evidence, stable baselines, diagnostic mode and proposal
+options.
+
+## Retain private review evidence
+
+Append `--evidence review-001` to either comparison command. Use a new
+directory in an existing private local or CI artifact area. Use canonical
+paths without symlinks, hard-linked inputs or parent traversal. Keep inputs
+immutable during the check. Existing destinations and output inside any
+capture are refused. The tool requests owner-only permissions (0700 for the
+directory and 0600 for files). Restrict access to the parent and any CI
+artifacts independently. Never publish these files to public job logs.
+
+The JSON on stdout also appears in `report.json`, written last. It lists
+`ordered_frames` with IDs, dimensions, channel order and capture traits.
+For every frame in each comparison, `evidence.before` and `evidence.after`
+point to exact raw copies checked against `reference_sha256` and
+`candidate_sha256`. Comparisons reuse one copy per frame per run.
+`evidence.delta` stores the absolute difference of every byte in the same
+order, including alpha, with its own `delta_sha256`. Inspect channels as
+data. An unchanged alpha yields zero in the delta even if colors differ.
+Equal frames have an all-zero delta.
+
+Preserve comparison exit codes in CI even when collecting artifacts on
+failure. Exit 2 or a missing or incomplete report blocks review. Use a
+new destination after an interrupted write. Evidence never approves or
+replaces a baseline.
 
 ## Initialize the baseline
 

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -189,6 +190,66 @@ def paired(args, required, baseline, candidate, report):
     report["repeat_cross"] = differences(args.main_repeat, main_repeat, args.candidate_repeat, candidate_repeat)
 
 
+def check_destination(args, captures):
+    # Require canonical paths, including the parent of the fresh destination.
+    output = args.evidence
+    for path in (args.required, *captures, output.parent):
+        if ".." in path.parts or path.absolute() != path.resolve(strict=True):
+            raise Invalid("aliased evidence path")
+    if output.exists() or output.is_symlink() or output.name in ("", ".."):
+        raise Invalid("evidence destination must be new")
+    for directory in captures:
+        if any(directory.samefile(parent) for parent in output.absolute().parents):
+            raise Invalid("evidence inside capture")
+        if any(path.stat().st_nlink != 1 for path in directory.iterdir()):
+            raise Invalid("linked capture file")
+    if args.required.stat().st_nlink != 1:
+        raise Invalid("linked requirements")
+
+
+def write_private(path, data):
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+        stream.write(data)
+
+
+def export_evidence(args, required, report):
+    captures = {"baseline": args.baseline, "candidate": args.candidate}
+    pairs = [("cross", "baseline", "candidate", report)]
+    if args.command == "paired":
+        captures.update(main_repeat=args.main_repeat, candidate_repeat=args.candidate_repeat)
+        pairs.extend(
+            [
+                ("main_repeat", "baseline", "main_repeat", report["main_repeat"]),
+                ("candidate_repeat", "candidate", "candidate_repeat", report["candidate_repeat"]),
+                ("repeat_cross", "main_repeat", "candidate_repeat", report["repeat_cross"]),
+            ]
+        )
+    output = args.evidence
+    check_destination(args, captures.values())
+    output.mkdir(mode=0o700)
+    report["ordered_frames"] = required["frames"]
+    # Each capture is stored once per frame. Recheck the validated digests on the
+    # second pass and publish the index last so partial exports cannot be reviewed.
+    for index, frame in enumerate(required["frames"], 1):
+        saved = {}
+        for name, left, right, comparison in pairs:
+            result = comparison["frames"][frame["id"]]
+            for role, checksum in ((left, "reference_sha256"), (right, "candidate_sha256")):
+                if role not in saved:
+                    saved[role] = read(captures[role], dict(frame, sha256=result[checksum]))
+                    write_private(output / f"{index}-{role}.raw", saved[role])
+            delta = bytes(abs(a - b) for a, b in zip(saved[left], saved[right], strict=True))
+            files = {
+                "before": f"{index}-{left}.raw",
+                "after": f"{index}-{right}.raw",
+                "delta": f"{index}-{name}-delta.raw",
+                "delta_sha256": hashlib.sha256(delta).hexdigest(),
+            }
+            write_private(output / files["delta"], delta)
+            result["evidence"] = files
+    write_private(output / "report.json", (json.dumps(report, indent=2) + "\n").encode())
+
+
 def run(args):
     required, required_hash = load(args.required, "required")
     baseline, before = load(args.baseline / "manifest.json", "baseline", required)
@@ -221,6 +282,8 @@ def run(args):
         paired(args, required, baseline, candidate, report)
     elif args.command != "compare":
         propose(args, required, baseline, candidate, report)
+    if args.command in ("compare", "paired") and args.evidence is not None:
+        export_evidence(args, required, report)
     print(json.dumps(report, indent=2))
     if diagnostic:
         return 3
@@ -243,6 +306,8 @@ def main(argv):
         sub.add_argument("baseline", type=Path)
         sub.add_argument("candidate", type=Path)
         sub.add_argument("--baseline-sha256", required=True)
+        if command in ("compare", "paired"):
+            sub.add_argument("--evidence", type=Path, metavar="NEW_DIR", help="retain private raw frames and deltas")
         if command == "paired":
             sub.set_defaults(stable_revision=None)
             sub.add_argument("--main-revision", required=True)

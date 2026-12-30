@@ -265,3 +265,110 @@ class Snapshots(unittest.TestCase):
         self.invoke(2, *args[:5], "0" * 64, *args[6:])
         self.spec["frames"][0]["contrast"] = "unknown"
         self.invoke(2, *self.paired_args())
+
+    def canonical_evidence_paths(self):
+        # macOS temporary roots may use a system symlink.
+        self.root = self.root.resolve()
+        self.required = self.root / "required.json"
+        self.output = self.root / "evidence"
+
+    def test_compare_private_raw_evidence(self):
+        self.canonical_evidence_paths()
+        self.spec["frames"][0]["format"] = "bgra"
+        modified = bytes((1, 2, 3, 250, 250, 248, 245, 128))
+        self.pair(modified)
+        args = ["compare", *self.args, "--evidence", self.output]
+        report = self.invoke(1, *args)
+        self.assertEqual(report, json.loads((self.output / "report.json").read_bytes()))
+        self.assertEqual(report["ordered_frames"], self.spec["frames"])
+        self.assertEqual(report["candidate_sha256"], self.after)
+        self.assertEqual(report["changed"], ["open"])
+        for key, after, delta in (
+            ("open", modified, bytes((1, 2, 3, 5, 5, 7, 10, 127))),
+            ("edit", PIXELS, bytes(8)),
+        ):
+            result = report["frames"][key]
+            files = result["evidence"]
+            for role, raw, checksum in (
+                ("before", PIXELS, result["reference_sha256"]),
+                ("after", after, result["candidate_sha256"]),
+                ("delta", delta, files["delta_sha256"]),
+            ):
+                self.assertEqual((self.output / files[role]).read_bytes(), raw)
+                self.assertEqual(checksum, digest(raw))
+        self.assertFalse(self.output.stat().st_mode & 0o077)
+        for path in self.output.iterdir():
+            self.assertFalse(path.stat().st_mode & 0o077)
+        original = {path: path.read_bytes() for path in self.output.iterdir()}
+        self.invoke(2, *args)
+        self.assertEqual(original, {path: path.read_bytes() for path in self.output.iterdir()})
+
+    def test_paired_evidence_maps_every_comparison(self):
+        self.canonical_evidence_paths()
+        args = self.paired_args()
+        alpha = BLACK + bytes((255, 255, 255, 2))
+        self.capture("main-repeat", alpha)
+        self.capture("new-repeat", CHANGE)
+        report = self.invoke(1, *args, "--evidence", self.output)
+        self.assertEqual(report, json.loads((self.output / "report.json").read_bytes()))
+        self.assertFalse(report["changed"])
+        for comparison, before, after in (
+            (report, PIXELS, PIXELS),
+            (report["main_repeat"], PIXELS, alpha),
+            (report["candidate_repeat"], PIXELS, CHANGE),
+            (report["repeat_cross"], alpha, CHANGE),
+        ):
+            for key, left, right in (("open", before, after), ("edit", PIXELS, PIXELS)):
+                files = comparison["frames"][key]["evidence"]
+                self.assertEqual((self.output / files["before"]).read_bytes(), left)
+                self.assertEqual((self.output / files["after"]).read_bytes(), right)
+                delta = bytes(abs(a - b) for a, b in zip(left, right, strict=True))
+                self.assertEqual((self.output / files["delta"]).read_bytes(), delta)
+                self.assertEqual(files["delta_sha256"], digest(delta))
+        self.assertEqual(len(list(self.output.iterdir())), 17)
+
+    def test_no_partial_evidence_for_invalid_inputs(self):
+        self.canonical_evidence_paths()
+        args = self.paired_args()
+        self.capture("new-repeat", PIXELS, BLACK * 2)
+        self.invoke(2, *args, "--evidence", self.output)
+        self.assertFalse(self.output.exists())
+        self.pair(CHANGE)
+        self.invoke(2, "compare", *self.args[:-1], "b" * 40, "--evidence", self.output)
+        self.assertFalse(self.output.exists())
+        self.invoke(2, "compare", *self.args, "--diagnostic", "--evidence", self.root / "missing" / "child")
+        self.invoke(3, "compare", *self.args, "--diagnostic", "--evidence", self.output)
+        self.assertTrue(json.loads((self.output / "report.json").read_bytes())["diagnostic"])
+
+    def test_evidence_rejects_nesting_and_aliases(self):
+        self.canonical_evidence_paths()
+        args = self.paired_args()
+        for capture in ("main", "new", "main-repeat", "new-repeat"):
+            nested = self.root / capture / "nested"
+            self.invoke(2, *args, "--evidence", nested)
+            self.assertFalse(nested.exists())
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.invoke(2, *args, "--evidence", alias / "evidence")
+        self.invoke(2, *args, "--evidence", self.root / "main" / ".." / "evidence")
+        self.invoke(2, *args[:2], alias / "main", *args[3:], "--evidence", self.output)
+        self.assertFalse(self.output.exists())
+        (self.root / "alias.raw").hardlink_to(self.root / "main" / "open.raw")
+        self.invoke(2, *args, "--evidence", self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_equal_evidence_and_comparison_scope(self):
+        self.canonical_evidence_paths()
+        args = self.paired_args()
+        for command in ("initialize", "propose"):
+            self.invoke(
+                2, command, *self.args, "--candidate-sha256", self.after, *self.review, "--evidence", self.output
+            )
+            self.assertFalse(self.output.exists())
+        self.output.symlink_to(self.root / "missing")
+        self.invoke(2, *args, "--evidence", self.output)
+        self.assertFalse((self.root / "missing").exists())
+        self.output.unlink()
+        report = self.invoke(0, *args, "--evidence", self.output)
+        self.assertEqual(report["changed"], [])
+        self.assertEqual((self.output / report["frames"]["open"]["evidence"]["delta"]).read_bytes(), bytes(8))
