@@ -98,6 +98,26 @@ class IntelChecks(unittest.TestCase):
                 integration.main("notarize")
             run.assert_not_called()
 
+    def test_standalone_module_probe_can_import_avenkit(self):
+        with (
+            patch.dict(
+                os.environ,
+                GITHUB_JOB="modules",
+                GITHUB_WORKSPACE=str(ROOT.parent),
+                RUNNER_TEMP="/tmp",
+                RUSTUP_TOOLCHAIN="1.96.0",
+                CPATH="/unrelated",
+                GH_TOKEN="fetch-only",
+            ),
+            patch.object(integration, "run") as run,
+        ):
+            integration.main("modules")
+            self.assertEqual(run.call_args.args[-2:], ("tools/build.py", "--verify"))
+            env = run.call_args.args[1]
+            self.assertEqual(env["CPATH"], str(ROOT.parent / "aven/core/Sources/AvenMediaScan"))
+            self.assertTrue((ROOT / "core/Sources/AvenMediaScan/module.modulemap").is_file())
+            self.assertNotIn("GH_TOKEN", env)
+
     def test_no_private_access_in_default_builds(self):
         workflows = ROOT / ".github/workflows"
         for file in ("intel-components.yml", "intel-mac.yml", "mac-integration.yml"):

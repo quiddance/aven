@@ -123,6 +123,8 @@ def main(operation):
         )
         aven = Path(os.environ["GITHUB_WORKSPACE"]) / "aven"
         run(root, env, sys.executable, "tools/configure.py", "--aven", aven)
+        # Standalone Swift probes import AvenKit outside SwiftPM's module search path.
+        env["CPATH"] = str(aven / "core/Sources/AvenMediaScan")
         run(root, env, sys.executable, "tools/build.py", "--verify")
     else:
         env["RECEIPT"] = receipt(root)
