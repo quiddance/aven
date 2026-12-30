@@ -171,6 +171,7 @@ the native dependencies first. The example origin exercises linkage only.
   grep -Fq "$archive(" "$map"
   test "$map" -nt "$archive"
   test .local/release/release/libAvenUI.dylib -nt "$archive"
+  python3 tools/macos_private_space.py .local/release/release/libAvenUI.dylib
   swift build --scratch-path .local/release -c release --product CustosGuardian
 )
 ~~~

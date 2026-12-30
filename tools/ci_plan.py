@@ -104,6 +104,7 @@ def classify(paths):
                 "platforms/ios",
                 "assets/aven-icon",
                 "tools/macos_application.swift",
+                "tools/macos_private_space.py",
             ),
         )
     )

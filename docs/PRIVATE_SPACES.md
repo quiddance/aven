@@ -125,3 +125,11 @@ This rename does not change protected-Space behavior, saved vaults, recovery kit
 Aven supplies `Aven Vault` to the macOS guardian for new images. The Windows Chromium vault adapter supplies `Aven Private Space`, `Aven Private Storage`, `aven_private_storage` and `AVEN_VAULT` to match the existing packaged provider and controller. The Linux adapter sets `CUSTOS_MOUNT_NAMESPACE=aven-crypto` on the owner process. Keep these values stable across creation, reopening and recovery. Rebuild the Windows SDK and host together.
 
 QUI-295 follows the first-party integration in Aven 41f2e135 and Custos a90a222. Verification covers the existing private Space tests, package fixtures, Custos recovery suites and host cross-compiler checks for the native adapters. Live hardware and mount recovery remain separate platform checks.
+
+### Device unlock after restart
+
+On 30 December 2026, [QUI-502](https://linear.app/quiddance/issue/QUI-502) reported that an existing Space disabled Unlock before any Touch ID prompt. The Folio sharing archive supplied Custos symbols without SQLite. The user confirmed that [enabling SQLite in the owner build](https://github.com/quiddance/aven-web/pull/75) restored access.
+
+[QUI-505](https://linear.app/quiddance/issue/QUI-505) checks the Custos implementation exported by the final Mac browser library. [PrivateSpaceJournal.c](../platforms/macos/Tests/PrivateSpaceJournal.c) creates a disposable This Mac only enrollment, closes and reopens its SQLite journal and loads a fresh vault handle. Availability must offer device unlock without requesting a key or opening the volume. Explicit unlock must recover the original volume key and allow the Space to lock again. Synthetic callbacks stand in for device authentication and the volume. Physical Touch ID, Keychain, APFS and the lock screen require separate verification.
+
+[The runner](../tools/macos_private_space.py) checks the SwiftPM release product in Mac CI and the staged library before either managed local replacement path quits Aven. The [isolated Folio sharing recipe](../tools/folio-eidos/README.md#isolated-sharing-build) includes the same check. On Apple Silicon with Custos `b0ffc57d`, it rejected an isolated copy of the affected library and passed on the corrected sharing build and a fresh release build without sharing.

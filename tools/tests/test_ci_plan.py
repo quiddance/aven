@@ -183,6 +183,8 @@ class CheckPlanTests(unittest.TestCase):
         self.assertFalse(any(ci.classify(["docs/FAQ.md", "changes/topic.md"]).values()))
         for path, names in [
             ("platforms/macos/Sources/AvenUI/UI.swift", {"mac"}),
+            ("platforms/macos/Tests/PrivateSpaceJournal.c", {"mac"}),
+            ("tools/macos_private_space.py", {"mac", "tooling"}),
             ("updater/main.go", {"updater", "mac"}),
             ("network/vpn/main.go", {"vpn", "mac"}),
             ("Package.swift", {"core", "mac", "folio"}),

@@ -43,6 +43,8 @@ class MacRunTests(unittest.TestCase):
             change = patch.object(RUN, key, value)
             change.start()
             self.addCleanup(change.stop)
+        self.journal = self.enterContext(patch.object(RUN, "check_private_space"))
+        self.enterContext(patch.object(RUN, "processes", return_value=[]))
         RUN.RUN.mkdir()
         self.base = self.snapshot("a", "old")
         RUN.INSTALLED.parent.mkdir(parents=True)
@@ -87,6 +89,7 @@ class MacRunTests(unittest.TestCase):
             patch.object(RUN, "launch") as launch,
         ):
             self.assertEqual(self.invoke(), 0)
+        self.journal.assert_not_called()
         stage.assert_not_called()
         stop.assert_not_called()
         self.assertEqual(launch.call_args.args[0]["launch_profile"], self.base["launch_profile"])
@@ -344,6 +347,43 @@ class MacRunTests(unittest.TestCase):
             self.assertTrue(RUN.INSTALLED.is_dir())
         stop.assert_not_called()
         control.assert_not_called()
+
+    def test_failed_private_space_check_preserves_working_browser_before_either_update(self):
+        self.journal.side_effect = ValueError("journal unavailable")
+        for slot in ("b", "c"):
+            candidate = self.snapshot(slot, "new")
+            self.journal.reset_mock()
+            with (
+                self.subTest(slot=slot),
+                patch.object(RUN, "stage", return_value=candidate),
+                patch.object(RUN, "stop") as stop,
+                patch.object(RUN, "launch") as launch,
+                self.assertRaisesRegex(ValueError, "journal unavailable"),
+            ):
+                self.invoke("--build")
+            self.journal.assert_called_once_with(
+                Path(candidate["app"]) / "Contents/Frameworks/AvenUI.dylib", RUN.engine.CUSTOS_ROOT
+            )
+            stop.assert_not_called()
+            launch.assert_not_called()
+            self.assertEqual(RUN.INSTALLED.resolve(), Path(self.base["app"]))
+            self.assertEqual(json.loads(RUN.STATE.read_text()), self.base)
+            self.assertEqual((self.local / "profile/user-data").read_text(), "preserve")
+            RUN.validate(self.base)
+            RUN.validate(candidate)
+
+    def test_private_space_check_never_uses_an_active_or_changed_build(self):
+        candidate = self.snapshot("b", "new")
+        with patch.object(RUN, "stop") as stop:
+            with self.assertRaisesRegex(ValueError, "separate"):
+                RUN.relaunch(self.base, self.base)
+            with patch.object(RUN, "processes", return_value=[123]), self.assertRaisesRegex(ValueError, "inactive"):
+                RUN.relaunch(self.base, candidate)
+            Path(candidate["app"], "Contents/Frameworks/AvenUI.dylib").write_text("changed")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                RUN.relaunch(self.base, candidate)
+        self.journal.assert_not_called()
+        stop.assert_not_called()
 
     def test_installation_changed_during_quit_is_preserved(self):
         candidate = self.snapshot("b", "new")

@@ -8,6 +8,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from macos_private_space import check_private_space
+
 CASE = re.compile(r"Test Case '-\[([\w.]+ \w+)\]' (passed|skipped|failed) \(")
 TOTAL = re.compile(r"Executed (\d+) tests?, with (?:\d+ tests? skipped and )?(\d+) failures? \((\d+) unexpected\)")
 BUILD = re.compile(r"^Build complete! \(([0-9.]+)s\)")
@@ -59,6 +61,7 @@ def build_products(scratch):
         start = time.monotonic()
         subprocess.run(["swift", "build", "-c", "release", "--scratch-path", scratch, "--product", product], check=True)
         durations[product] = time.monotonic() - start
+    check_private_space(Path(scratch) / "release/libAvenUI.dylib")
     return durations
 
 
