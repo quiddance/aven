@@ -171,6 +171,29 @@
             XCTAssertFalse(canvas.pasteContent(from: board))
         }
 
+        func testDetachDiscardsLoadingCardWithoutAddingMedia() async throws {
+            let session = try XCTUnwrap(FolioSession())
+            session.mediaDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let canvas = FolioMetalView(session: session, activate: {})
+            let url = try XCTUnwrap(URL(string: "https://example.org/"))
+            let center = CGPoint(x: 212, y: 180)
+            XCTAssertTrue(canvas.drop.insert(.web(url, ""), from: nil, at: center, in: canvas))
+            let card = try XCTUnwrap(session.loadingCard)
+            XCTAssertEqual(card.frame.midX, center.x, accuracy: 0.01)
+            XCTAssertEqual(card.frame.midY, center.y, accuracy: 0.01)
+            XCTAssertNil(card.hitTest(center))
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                XCTAssertNil(card.layer?.animation(forKey: "loading"))
+            }
+            canvas.detach()
+            for _ in 0..<50 where session.importing { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(session.importing)
+            XCTAssertNil(session.loadingCard)
+            XCTAssertNil(card.superview)
+            XCTAssertEqual(session.status.count, 0)
+            XCTAssertNil(session.mediaError)
+        }
+
         func testDestinationRendersStylesWithoutScriptsOrSocialArtwork() async throws {
             let url = try XCTUnwrap(URL(string: "https://example.org:8443/notes"))
             let headers = try XCTUnwrap(

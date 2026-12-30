@@ -453,10 +453,17 @@ NS_SWIFT_UI_ACTOR
 - (void)fetchNetworkRequest:(NSString*)identifier request:(NSURLRequest*)request profile:(NSString*)profileID
                      space:(nullable NSString*)spaceID
                 completion:(void (^)(NSData* _Nullable data, NSInteger status, NSDictionary<NSString*, NSString*>* headers, NSURL* _Nullable url, NSString* _Nullable error))completion;
-- (void)fetchNetworkRequest:(NSString*)identifier request:(NSURLRequest*)request profile:(NSString*)profileID
-                     space:(nullable NSString*)spaceID
-            allowRedirects:(BOOL)allowRedirects
-                completion:(void (^)(NSData* _Nullable data, NSInteger status, NSDictionary<NSString*, NSString*>* headers, NSURL* _Nullable url, NSString* _Nullable error))completion;
+- (void)fetchNetworkRequest:(NSString*)identifier
+                    request:(NSURLRequest*)request
+                    profile:(NSString*)profileID
+                      space:(nullable NSString*)spaceID
+             allowRedirects:(BOOL)allowRedirects
+                 completion:
+                     (void (^)(NSData* _Nullable data,
+                               NSInteger status,
+                               NSDictionary<NSString*, NSString*>* headers,
+                               NSURL* _Nullable url,
+                               NSString* _Nullable error))completion;
 - (void)cancelNetworkRequest:(NSString*)identifier;
 @property(nonatomic, readonly) NSUInteger pageCountForTesting;
 @property(nonatomic, readonly) NSUInteger spaceNetworkCapabilities;

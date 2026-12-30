@@ -5453,10 +5453,16 @@ std::optional<MigrationCookie> ParseMigrationCookie(
              allowRedirects:YES
                  completion:completion];
 }
-- (void)fetchNetworkRequest:(NSString*)identifier request:(NSURLRequest*)request profile:(NSString*)profileID
-                     space:(NSString*)spaceID
-            allowRedirects:(BOOL)allowRedirects
-                completion:(void (^)(NSData*, NSInteger, NSDictionary<NSString*, NSString*>*, NSURL*, NSString*))completion {
+- (void)fetchNetworkRequest:(NSString*)identifier
+                    request:(NSURLRequest*)request
+                    profile:(NSString*)profileID
+                      space:(NSString*)spaceID
+             allowRedirects:(BOOL)allowRedirects
+                 completion:(void (^)(NSData*,
+                                      NSInteger,
+                                      NSDictionary<NSString*, NSString*>*,
+                                      NSURL*,
+                                      NSString*))completion {
   if (![[NSUUID alloc] initWithUUIDString:identifier] || ![self canLoadProfile:profileID] ||
       (spaceID && ![[NSUUID alloc] initWithUUIDString:spaceID]) || _networkRequests.size() >= 128 ||
       !request.URL || ![@[@"GET", @"HEAD", @"POST"] containsObject:request.HTTPMethod ?: @"GET"] ||
