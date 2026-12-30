@@ -31,9 +31,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          token: ${{ secrets.AVEN_RELEASE_PR_TOKEN || github.token }}
+          persist-credentials: false
       - name: Roll the release branch or freeze the merged candidate
         env:
+          # Authenticate proposal pushes only for this step, without saving a Git credential.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!gh auth git-credential'
           GH_TOKEN: ${{ secrets.AVEN_RELEASE_PR_TOKEN || github.token }}
           BEFORE: ${{ github.event.before }}
           BUMP: ${{ inputs.bump || 'auto' }}

@@ -8,7 +8,6 @@ on:
         type: string
 permissions:
   contents: read
-  id-token: write
 concurrency:
   group: signed-intel-rehearsal
   cancel-in-progress: false
@@ -17,6 +16,9 @@ jobs:
     if: >-
       github.repository == 'quiddance/aven' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.run_attempt == 1 && github.actor_id == '767890'
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/intel-worker.yml
     with:
       stage: assemble
@@ -26,6 +28,9 @@ jobs:
       CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
   example:
     needs: assemble
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/intel-worker.yml
     with:
       stage: example
@@ -37,6 +42,9 @@ jobs:
       CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
   notarize:
     needs: [assemble, example]
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/intel-worker.yml
     with:
       stage: notarize
@@ -59,6 +67,9 @@ jobs:
       TEST_NOTARY_ISSUER: ${{ secrets.TEST_NOTARY_ISSUER }}
   verify:
     needs: [assemble, notarize]
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/intel-worker.yml
     with:
       stage: verify
@@ -71,6 +82,9 @@ jobs:
       CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
   upgrade:
     needs: verify
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/intel-worker.yml
     with:
       stage: upgrade

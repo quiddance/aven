@@ -1,0 +1,13 @@
+# Keep the reviewer list, automation and local action definitions under owner review.
+/.github/ @nick-skriabin
+action.yml @nick-skriabin
+action.yaml @nick-skriabin
+/tools/intel_rehearsal.py @nick-skriabin
+/tools/mac_integration.py @nick-skriabin
+/tools/desktop_client.py @nick-skriabin
+/tools/release_*.py @nick-skriabin
+/tools/chromium_roll.py @nick-skriabin
+/tools/chromium_metadata.py @nick-skriabin
+/tools/ci_plan.py @nick-skriabin
+/tools/intel_ci.py @nick-skriabin
+/tools/folio_build.py @nick-skriabin
