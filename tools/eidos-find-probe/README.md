@@ -8,13 +8,13 @@ Each host owns and destroys its root on its UI thread.
 
 ## Reproduce offline
 
-Place a clean checkout of [Eidos draft #11](https://github.com/quiddance/eidos/pull/11)
+Place a clean checkout of [Eidos draft #12](https://github.com/quiddance/eidos/pull/12)
 beside the Aven worktree as `eidos`. The lockfile covers registry dependencies.
 Check the path dependency separately. From this directory with dependencies cached, run
 
 ```sh
 set -e
-test "$(git -C ../../../eidos rev-parse HEAD)" = fd72852c06319a1c05b293d4de4025661e508ec7
+test "$(git -C ../../../eidos rev-parse HEAD)" = 011da8945b8883a437874cfd0def47aa22e8b32b
 test -z "$(git -C ../../../eidos status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/../../.local/find-target"
 cargo fmt --check
@@ -111,7 +111,7 @@ accessibility peers and the browser journey remain unverified.
 
 The 30 December 2026 experiment uses the Aven sources linked above at `3ddb50ab`,
 the [Find behavior](../../docs/UI_BEHAVIOR.md#L1517) and the
-[upstream host contract](https://github.com/quiddance/eidos/blob/fd72852c06319a1c05b293d4de4025661e508ec7/include/eidos_ui.h).
+[upstream host contract](https://github.com/quiddance/eidos/blob/011da8945b8883a437874cfd0def47aa22e8b32b/include/eidos_ui.h).
 It isolates the shared editor transaction before either browser hosts it.
 Keep the two process models on the same Rust surface. Build on the Mac host with
 Rust 1.96.0, using the checked inputs and target directory above.
@@ -163,3 +163,52 @@ but neither exposed cell reported an ID in this traversal. External automation
 and screen reader output remain unverified. Unicode reselection, marked text
 and focus cancellation passed. The original two-root AppKit consumer also
 passed unchanged against draft #5.
+
+## Native editing and modifier checks · QUI-543
+
+Use the [presented factory](presentation/README.md) and the same build
+inputs as the selection check. Compile [FindKeyboard](selection/FindKeyboard.swift)
+from the Aven root on the Mac host.
+
+```sh
+out="$PWD/.local/mac-native"
+lib="$PWD/.local/find-target/aarch64-apple-darwin/debug/libaven_find_probe.a"
+xcrun swiftc -Onone -target arm64-apple-macosx13.0 \
+  -module-cache-path "$out/cache" -I "$out" \
+  tools/eidos-find-probe/selection/FindKeyboard.swift \
+  "$out/libEidosHost.a" "$lib" -framework AppKit -framework CoreText -o "$out/FindKeyboard"
+```
+
+Stage the signed executable, [icon font](../../assets/icons/AvenIcons.ttf)
+and [license](../../assets/icons/LICENSE) together in the hidden Mac guest.
+Run `./FindKeyboard --guest-keyboard` there only. Require exit 0 and the
+success line. The process activates two synthetic windows and posts events
+only to its own AppKit queue. It does not drive the browser.
+
+On 31 December 2026 at Aven base `63ae8aa2` and Eidos #12 `011da894` the
+guest delivered exactly one deferred submit for each Return and Shift+Return,
+including after remount. Each carried the active generation and expected
+modifier flags. A count change left the editor's marked text and selection
+intact. Explicit commits of Japanese and Chinese text each produced one edit.
+The second window retained its own query and received no intent.
+
+A separate hidden Windows ARM64 diagnostic extended a temporary copy of
+[the two-root consumer](native/find_host.cpp). After binding generations
+7 and 17 it changed the first TextBox's text to `東京駅` outside a snapshot.
+Updating count and availability before dispatch preserved the editor and draft.
+One deferred edit arrived with generation 7. After disposing the first root,
+setting `中文查询` in the sibling delivered one edit with generation 17.
+Neither snapshot echoed an edit. This exercises the native change callback.
+It does not exercise a physical key or the Windows composition manager.
+
+### Open input checks
+
+Compare the real Japanese and Chinese input methods, candidate acceptance
+and cancellation, Escape, focus recovery and shortcuts in both browsers.
+Use an exclusive Windows guest for keyboard tests. The existing
+[WinUI bar](../../platforms/windows/WinUI/PageFindBar.h) handles Enter
+without an explicit repeat guard. [Eidos #12](https://github.com/quiddance/eidos/blob/011da8945b8883a437874cfd0def47aa22e8b32b/backends/windows/main.cpp#L723-L749)
+suppresses held-key repeats. The Eidos team confirmed no current per-field
+opt-in. Compare held Return and Shift+Return, including while confirming
+composition, then release and press again. Confirm reference behavior before
+requesting a new option. No repeat behavior has been changed.
