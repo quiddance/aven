@@ -66,20 +66,29 @@ struct FolioAddressDrag: ViewModifier {
             [.png, .tiff]
             + [UTType.jpeg, .gif, .webP, .heic, .heif, .bmp, .image].map { NSPasteboard.PasteboardType($0.identifier) }
         static let types: [NSPasteboard.PasteboardType] = images + [.fileURL, .URL, .string]
-        private var mouse: Any?
         // A tab can navigate or replace its AVPage while a drag is in progress.
         @MainActor struct Source {
             let id: UUID
-            weak var page: AVPage?
-            let address: URL?
+            private weak var page: AVPage?
+            private let address: URL?
+            private let document: String?
 
             init(id: UUID, page: AVPage?) {
                 self.id = id
                 self.page = page
-                address = page?.url
+                // Chromium can expose a provisional URL while still painting the old page.
+                address = page?.url == page?.committedURL ? page?.url : nil
+                document = page?.profileDocument
+            }
+
+            func matches(_ destination: URL, in current: AVPage?) -> Bool {
+                guard let page, page === current, let document, !document.isEmpty else { return false }
+                return address == destination && page.url == destination && page.committedURL == destination
+                    && page.profileDocument == document
             }
         }
 
+        private var mouse: Any?
         private var origin: Source?
         private var dragOrigin: Source?
         private let outline = CAShapeLayer()
@@ -258,9 +267,9 @@ struct FolioAddressDrag: ViewModifier {
                             !store.isSpaceLocked(space), store.isProfileAccessible(profile)
                         else { throw URLError(.noPermissionsToReadFile) }
                         // A link on the page can point elsewhere. Only the destination may supply pixels.
-                        let capture = source.flatMap { source -> AVPage? in
-                            guard source.address == url, let page = source.page, page.url == url,
-                                store.pages[source.id] === page, let tab = session.folioTabID,
+                        @MainActor func capturePage() -> AVPage? {
+                            guard let source, let tab = session.folioTabID,
+                                let page = store.pages[source.id], source.matches(url, in: page),
                                 store.visibleTabIDs.contains(tab), store.visibleTabIDs.contains(source.id),
                                 store.profile(forTab: source.id) == profile, store.readerArticle?.tabID != source.id,
                                 let window = canvas?.window, page.nativeView.window === window,
@@ -268,13 +277,13 @@ struct FolioAddressDrag: ViewModifier {
                             else { return nil }
                             return page
                         }
+                        let capture = capturePage()
                         let title = capture?.title ?? ""
                         let preview = await Self.capture(capture)
                         try Task.checkCancellation()
                         guard store.space.id == space, !store.isSpaceLocked(space), store.isProfileAccessible(profile)
                         else { return }
-                        let valid =
-                            capture?.url == url && source.flatMap { store.pages[$0.id] } === capture
+                        let valid = capture != nil && capturePage() === capture
                         let response = try? await store.fetchNetwork(
                             URLRequest(url: url, timeoutInterval: 20), profile: profile, space: space)
                         try Task.checkCancellation()
