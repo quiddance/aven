@@ -176,12 +176,11 @@ identifiers, with no failures or skips.
 | Controls | 107 |
 | Stores | 220 |
 
-This brings the total to **1,645 of 1,912** distinct local debug passes.
-The 590 guest IDs are disjoint from the 1,055 host IDs. Automatic approval
+This first selection gave 1,645 of 1,912 distinct local debug passes.
+The first 590 guest IDs are disjoint from the 1,055 host IDs. Automatic approval
 review held the remaining 267 before launch because these groups can
 involve import data, device authentication, sleep, Trash, system UI,
-VPN, WebKit, network and activation. Historical CI results do not fill
-this gap.
+VPN, WebKit, network and activation. Execution then proceeded only after approval for the isolated guest.
 
 ### Mac media diagnostic
 
@@ -202,3 +201,45 @@ took 132 ms and five plan-only registration calls took 202 ms. No browser
 launched and no registry entries changed. The installation access test
 still needs its managed helper built on the host. The desktop exclusivity
 check remained negative on 31 December.
+
+### Remaining Mac debug cases · 31 December 2026
+
+**1,910 passed, two skipped out of 1,912 distinct cases.** This is a
+reconciliation of local debug runs. It does not qualify the browser
+smoke suite. The additional guest tests used synthetic data, no shared
+clipboard, no personal profiles and no external exports. No one
+authenticated on behalf of the user.
+
+| First run in the guest | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Imports | 64 | 8 | 2 |
+| Profiles | 62 | 3 | 0 |
+| Files | 32 | 0 | 1 |
+| VPN | 35 | 0 | 0 |
+| System UI | 15 | 0 | 0 |
+| Web | 43 | 0 | 2 |
+| Total | 251 | 11 | 5 |
+
+All 11 failures involved import paths. The Opera assertion reported
+different spellings of the same temporary path through the system
+`/tmp` alias. A diagnostic moving the whole stage stopped after ten
+completed tests because SwiftPM could no longer locate the AvenKit
+resource bundle at its build path. Exclude that partial run from totals.
+Keeping the original resource and fixture paths, set the test
+scratch location to a fresh private directory without the alias. With
+the same verified artifacts and unchanged identifiers, the 74 import
+cases had 72 passes and two skips, and all 65 profile cases passed.
+This isolates the scratch setup without establishing the cause of
+each original failure.
+
+Three opt-in tests then passed in the isolated guest. The native feed
+used the [smoke fixture](../../tools/smoke.py#L511), WebKit used the
+[loopback frame fixture](../../platforms/ios/UITests/Fixtures/privacy/server.py)
+and the hidden media view used the [FairPlay capability check](../../platforms/macos/Tests/AvenKitTests/StreamingPageTests.swift#L485).
+This does not qualify protected playback. No E2E or XCTest file changed.
+
+Reconciled every result with discovery. The 1,055 host passes and 855
+distinct guest passes do not overlap. Only installed browser favicon
+caches and the installed Dia preview remain skipped. Both require
+explicit inputs outside the synthetic profile scope. The guest copies
+and scratch folders were retired and the VM stopped.

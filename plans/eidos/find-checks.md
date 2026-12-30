@@ -136,3 +136,11 @@ above two levels. The mounted check passed template and accessibility
 assertions, but the separate plain AppKit host exposed the decorative
 magnifier's cell in its accessibility tree. Referred to Eidos. Keep
 these host configurations distinct in the evidence.
+
+[Slice #318](https://github.com/quiddance/aven/pull/318) verified
+that Eidos #15 excluded the magnifier view and its cell in both hosts
+without changing the captured pixels. [Slice #319](https://github.com/quiddance/aven/pull/319)
+used Eidos #16 to inherit the foreground when text is selected. The
+editor restored the normal selection foreground when reused in another
+field and inherited it again on return. The largest absolute channel
+difference dropped from 53 to 2. All 20 mounted pairs still differ.
