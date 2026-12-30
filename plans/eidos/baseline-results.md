@@ -110,6 +110,21 @@ PYTHONPATH=.:platforms/windows/Tests python3.14 -B -m unittest -v command_bar_mo
 
 On the unchanged reference 14 tests passed. The local form relayout fixture failed to compile because its peer lacked the release selection used by `CanUsePageHistory`. The production view already has that member. QUI-540 adds it to the peer and checks both focus and history across selection. The same command passed all 15 cases on the corrected peer after synchronization. The original failure remains the reference observation. This result does not establish Windows browser coverage.
 
+The same command at `3e7d8cb4` used the Windows tree from integration
+head `ade3a38d`. On 30 December 2026 from 20:58:43 to 20:58:57 UTC it
+passed 15 of 15 in 14.375 seconds with exit 0. Xcode reported file event
+and cache directory warnings during compiler selection. All fixtures ran.
+The combined log SHA-256 was
+`5c4499fff25d6a78e1cb96b7804509cb8c091ac40f4cc56e8df710bfdc5447d6`.
+The per-run temporary directory was retired.
+
+The [command bar](command-bar-checks.md) and [split](split-checks.md)
+checks accounted for two and eight cases respectively. Both source files
+are byte-identical to `2a8ad69e`. Counting every literal C++ `assert(`
+including multiple calls on a line gives 44 and 306 sites. These are
+static counts. The controlled peers cannot establish actual frame timing,
+pointer capture or popup focus in a running browser.
+
 ### Broad host discovery
 
 From the repository root with a disposable `TMPDIR`, run the host checks with this command.

@@ -29,8 +29,8 @@ Keep browser E2E unchanged. Before adapting any component test, run its original
 [AvenStoreTests.testFindCommandsFollowTheSelectedPageAndDismissWhenLeavingIt](../../platforms/macos/Tests/AvenKitTests/AvenStoreTests.swift#L615) uses test pages. Replay each step through shared commands and verify the host receives the corresponding effect.
 
 1. Create A and B, select A, open Find and enter `needle`. Require presentation and A’s latest request text.
-2. Next sets continuation true. Previous sets direction false. Check each request independently.
-3. Select B. Require hidden Find and at least one stop on A. Reopen on B and require its request uses `needle`.
+2. After Next the last request has continuation set to true. After Previous the last request has forward set to false. The test reads only the latest flags. Also check that each command appends a new request in the candidate.
+3. Select B. Require hidden Find and a cumulative stop count above zero on A. Verify the stop occurs on departure separately. Reopen on B and require its latest request uses `needle`.
 4. Open Location. Require Find hidden and command bar visible. New Tab closes the bar and leaves two tabs.
 5. Reopen Find and close B. Require Find hidden and B absent.
 
