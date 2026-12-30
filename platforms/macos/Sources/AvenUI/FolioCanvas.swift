@@ -55,6 +55,7 @@
         var mediaDirectory: URL?
         weak var browser: AvenStore?
         #if AVEN_FOLIO_SHARING
+            let people = FolioParticipants()
             var live: FolioLive?
             func displayedDrawing() -> Data? {
                 var count = 0
