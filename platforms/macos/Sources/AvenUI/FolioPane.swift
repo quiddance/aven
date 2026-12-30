@@ -419,7 +419,7 @@ struct FolioPane: View {
                             Menu {
                                 FolioExportActions(store: store, id: entry.id)
                             } label: {
-                                Image(avenSymbol: "square.and.arrow.up")
+                                Image(avenSymbol: "arrow.down.to.line")
                             }.menuStyle(.borderlessButton).fixedSize()
                                 .accessibilityLabel("Export Folio").help("Export Folio")
                                 .disabled(!FolioDocuments.available(store))
