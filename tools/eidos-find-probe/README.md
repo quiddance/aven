@@ -255,7 +255,7 @@ For the template variant, use the comparison's Python link step with these chang
    In the hidden guest only, run `./FindKeyboardTemplates --guest-keyboard`.
    Require exit 0 and both success lines.
 
-Both generations check Find's inherited selection foreground on initial
+The two composition cases check Find's inherited selection foreground on initial
 selection and during marked text across a count update. After the commit,
 a plain field must receive the same editor with its native selection color.
 An empty Find snapshot must reclaim the editor with a collapsed selection
@@ -319,6 +319,46 @@ Neither Escape emitted an intent. In the reference fixture one Find
 request appeared during marked text setup before Escape. This control
 establishes the editor state only. The request timing and the delivery of
 committed text to a browser still need a separate comparison.
+
+### AppKit Return and repeat · QUI-543
+
+Use the registered template keyboard recipe above. On Aven base
+`3daecf04` and Eidos #16 the signed ARM64 host build had SHA-256
+`149045662f15bdf927924818ef3029d1d1c376a40f7eb77949f627eca23e951b`.
+The 31 December 2026 hidden guest receipt `run-149045662f15bd.log`
+including the guest-copy retirement line had SHA-256
+`a605f07a9a9c261199ecaa7847cf1741c03d4c1e5dea0b3521dd025c08b5621d`.
+All 28 phases and both completion checks passed. The 15 down events
+including repeats and the fresh Return after release each delivered one
+scoped submit. Neither releases nor the final wait added intents. The
+seed selection remained `{0, 6}`. After commit, Return and Shift+Return
+kept the end caret at `{2, 0}` for Japanese, `{1, 0}` for Chinese and
+`{6, 0}` for direct input, including both held sequences. Plain and
+marked Escape retained the previously observed ranges with zero intents.
+
+[FindKeyboard](selection/FindKeyboard.swift#L211-L304) uses generations 2
+and 3 for the Japanese and Chinese marked replacements, then 6 for direct
+replacement. Keep both initial key pairs on the seed in the marked cases.
+Require no preedit intent, exactly one scoped edit per commit and a
+collapsed end caret. On each committed query post Return and Shift+Return.
+On `direct` also hold each key for one repeat and issue a new Return
+after releasing Shift+Return. Each printed phase is a zero-based event
+index. The last phase is key-up and the middle phase of a held key is
+the repeated down. Drain after each event to attribute the intents.
+Require exactly one scoped submit per down with the correct modifiers,
+none on release, preserved selection, focus and text, and no late intent
+after 120 ms or activity in the peer. Expect 28 phase rows, 15 submits
+and both existing completion lines.
+
+[EidosHost](https://github.com/quiddance/eidos/blob/51130b8ad168589a6e1099be2fe72863c9c02ab7/backends/apple/EidosHost.swift#L1775-L1794)
+handles Return without a repeat guard or explicit selection command.
+The [SwiftUI reference](selection/input-reference.md#hidden-guest-result--31-december-2026)
+selected the entire query on Return and issued three fresh searches before
+each directional request. Compare the observed ranges separately. The preserved
+end caret is a verified selection difference from the reference. A submit
+intent alone cannot prove page calls, and the host fixture does not recreate
+SwiftUI binding writes. Per-event drains differ from the reference's queued
+burst. Neither probe measures physical repeat timing or a system IME.
 
 ### Open input checks
 

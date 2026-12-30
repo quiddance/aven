@@ -13,6 +13,7 @@ func fail(_ reason: String) -> Never {
 final class FindWindow: NSWindow {
     var dispatchingKey = false
     var releases = 0
+    var returnDowns: [Bool] = []
     var escapeDown: [Bool] = []
     var escapeReleases = 0
 
@@ -28,6 +29,7 @@ final class FindWindow: NSWindow {
                 escapeReleases += 1
             }
         }
+        if event.keyCode == 36 && event.type == .keyDown { returnDowns.append(event.isARepeat) }
         super.sendEvent(event)
         if event.type == .keyUp && event.keyCode == 36 { releases += 1 }
     }
@@ -206,7 +208,7 @@ func exercise() async {
     let peer = FindRoot(1, seed: "peer")
     peer.window.orderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
-    for generation in [2, 3] {
+    for generation in [2, 3, 6] {
         let root = FindRoot(generation, seed: "sample")
         let window = root.window
         window.makeKeyAndOrderFront(nil)
@@ -221,49 +223,86 @@ func exercise() async {
                 editor.selectedTextAttributes[.foregroundColor] == nil, root.events.isEmpty
             else { fail("initial Find selection") }
         #endif
-        for shift in [false, true] {
-            let next = window.releases + 1
-            for type in [NSEvent.EventType.keyDown, .keyUp] {
+        func submit(shift: Bool, held: Bool = false) async {
+            let text = editor.string
+            let selection = editor.selectedRange()
+            let releases = window.releases
+            window.returnDowns.removeAll()
+            for index in 0...(held ? 2 : 1) {
+                let up = index == (held ? 2 : 1)
                 guard
                     let event = NSEvent.keyEvent(
-                        with: type, location: .zero, modifierFlags: shift ? .shift : [],
+                        with: up ? .keyUp : .keyDown, location: .zero, modifierFlags: shift ? .shift : [],
                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                        context: nil,
-                        characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)
+                        context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                        isARepeat: held && index == 1, keyCode: 36)
                 else { fail("cannot construct Return") }
                 NSApp.postEvent(event, atStart: false)
+                if up {
+                    await waitFor("Return key up") { window.releases == releases + 1 }
+                } else {
+                    await root.expect("submit", ["shift": shift, "command": false, "control": false, "alt": false])
+                }
+                print(
+                    "Return", generation, "shift", shift, "held", held, "phase", index, "selection",
+                    editor.selectedRange())
+                guard window.returnDowns == (held && index > 0 ? [false, true] : [false]),
+                    window.releases == releases + (up ? 1 : 0), root.events.isEmpty,
+                    window.firstResponder === editor, query.currentEditor() === editor, !editor.hasMarkedText(),
+                    editor.string == text, editor.selectedRange() == selection
+                else { fail("Return dispatch, intent or selection") }
             }
-            await waitFor("Return key up") { window.releases == next }
-            await root.expect("submit", ["shift": shift, "command": false, "control": false, "alt": false])
-            guard window.firstResponder === editor, editor.string == "sample" else { fail("Return changed editor") }
         }
 
-        let (draft, committed) = generation == 2 ? ("にほん", "日本") : ("zhong", "中")
-        editor.setMarkedText(
-            draft, selectedRange: NSRange(location: draft.utf16.count, length: 0),
-            replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-        let marked = editor.markedRange()
-        let selection = editor.selectedRange()
-        guard editor.hasMarkedText(), editor.string == draft else { fail("marked text setup") }
-        #if AVEN_FIND_APPLE_TEMPLATES
-            guard marked == NSRange(location: 0, length: draft.utf16.count),
-                selection == NSRange(location: draft.utf16.count, length: 0),
-                editor.selectedTextAttributes[.foregroundColor] == nil
-            else { fail("marked selection or foreground") }
-        #endif
-        root.snapshot("2 of 2")
-        await waitFor("count update") { root.field("find.count").stringValue == "2 of 2" }
-        guard root.events.isEmpty, window.firstResponder === editor, editor.hasMarkedText(), editor.string == draft,
-            editor.markedRange() == marked, editor.selectedRange() == selection
-        else { fail("composition disturbed") }
-        #if AVEN_FIND_APPLE_TEMPLATES
-            guard editor.selectedTextAttributes[.foregroundColor] == nil else { fail("count changed selection ink") }
-        #endif
-        editor.insertText(committed, replacementRange: marked)
+        let committed: String
+        if generation == 6 {
+            committed = "direct"
+            editor.insertText(committed, replacementRange: NSRange(location: 0, length: 6))
+        } else {
+            for shift in [false, true] { await submit(shift: shift) }
+            committed = generation == 2 ? "日本" : "中"
+            let draft = generation == 2 ? "にほん" : "zhong"
+            editor.setMarkedText(
+                draft, selectedRange: NSRange(location: draft.utf16.count, length: 0),
+                replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            let marked = editor.markedRange()
+            let selection = editor.selectedRange()
+            guard editor.hasMarkedText(), editor.string == draft else { fail("marked text setup") }
+            #if AVEN_FIND_APPLE_TEMPLATES
+                guard marked == NSRange(location: 0, length: draft.utf16.count),
+                    selection == NSRange(location: draft.utf16.count, length: 0),
+                    editor.selectedTextAttributes[.foregroundColor] == nil
+                else { fail("marked selection or foreground") }
+            #endif
+            root.snapshot("2 of 2")
+            await waitFor("count update") { root.field("find.count").stringValue == "2 of 2" }
+            guard root.events.isEmpty, window.firstResponder === editor, editor.hasMarkedText(), editor.string == draft,
+                editor.markedRange() == marked, editor.selectedRange() == selection
+            else { fail("composition disturbed") }
+            #if AVEN_FIND_APPLE_TEMPLATES
+                guard editor.selectedTextAttributes[.foregroundColor] == nil else {
+                    fail("count changed selection ink")
+                }
+            #endif
+            editor.insertText(committed, replacementRange: marked)
+        }
         await root.expect("edit", committed)
-        guard !editor.hasMarkedText(), editor.string == committed, !peer.window.isKeyWindow, peer.events.isEmpty,
+        let caret = NSRange(location: committed.utf16.count, length: 0)
+        guard !editor.hasMarkedText(), editor.string == committed, editor.selectedRange() == caret,
+            query.stringValue == committed, window.firstResponder === editor
+        else { fail("commit or caret") }
+        for shift in [false, true] { await submit(shift: shift) }
+        if generation == 6 {
+            for shift in [false, true] { await submit(shift: shift, held: true) }
+            await submit(shift: false)
+        }
+        try? await Task.sleep(for: .milliseconds(120))
+        guard window.isKeyWindow, window.firstResponder === editor, editor.string == committed,
+            !editor.hasMarkedText(), editor.selectedRange() == caret, root.events.isEmpty,
+            peer.window.returnDowns.isEmpty, peer.window.releases == 0,
+            !peer.window.isKeyWindow, peer.events.isEmpty,
             peer.field("find.query").stringValue == "peer", peer.field("find.count").stringValue == "1 of 2"
-        else { fail("commit or peer isolation") }
+        else { fail("settled commit or peer isolation") }
         #if AVEN_FIND_APPLE_TEMPLATES
             await root.checkEditorReuse(editor, query: query)
             guard peer.events.isEmpty, peer.field("find.query").stringValue == "peer", !peer.window.isKeyWindow else {
