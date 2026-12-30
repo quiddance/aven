@@ -50,7 +50,7 @@ Use an ordinary Rust static library with Eidos external entry mode. Depend on th
 python3 tools/build_modules.py --bundle /absolute/path/to/checkout/bundle
 ```
 
-Use trusted source and pinned checkouts in a private job. Cargo build scripts and native module code run with the builder's or application's privileges. Keep generated output, cache and logs separate from public jobs. The helper requires an explicit package directory, prepares Eidos in a fresh temporary directory, and supplies the resulting build folder to SwiftPM through `AVEN_MODULES_PATH`. It builds the UI library only. Distribution, signing and release CI remain separate. No remote checkout is needed for the public build.
+Use trusted source and pinned checkouts in a private job or the [protected module check](../docs/INTEL_CI.md). Cargo build scripts and native module code run with the builder's or application's privileges. Keep generated output, cache and logs separate from public jobs. The helper requires an explicit package directory, prepares Eidos in a fresh temporary directory, and supplies the resulting build folder to SwiftPM through `AVEN_MODULES_PATH`. It builds the UI library only. Distribution, signing and release CI remain separate. No remote checkout is needed for the public build.
 
 ## Registration and lifetime
 

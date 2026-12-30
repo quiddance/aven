@@ -1,5 +1,7 @@
 name: Intel component tests
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
@@ -49,6 +51,11 @@ jobs:
           swift build -c release --product CustosGuardian
           lipo .build/release/libAvenUI.dylib -verify_arch x86_64
           lipo .build/release/CustosGuardian -verify_arch x86_64
+      - name: Exercise the guardian with a disposable encrypted image
+        working-directory: aven
+        run: |
+          python3 platforms/macos/Tests/vault_guardian_test.py \
+            --helper .build/release/CustosGuardian --root "$RUNNER_TEMP/guardian"
 
   adblock:
     runs-on: macos-26-intel

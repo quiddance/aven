@@ -1,0 +1,80 @@
+name: Protected Mac integration
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        description: Run one reviewed integration without publishing an artifact
+        required: true
+        options: [modules, notarize]
+permissions:
+  contents: read
+concurrency:
+  group: protected-mac-integration
+  cancel-in-progress: false
+jobs:
+  modules:
+    if: >-
+      github.repository == 'quiddance/aven' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 && inputs.operation == 'modules'
+    environment: macos-intel-modules
+    runs-on: macos-26-intel
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: aven
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
+      - name: Fetch the approved module revision
+        env:
+          INPUT_REPOSITORY: ${{ secrets.MODULE_REPOSITORY }}
+          INPUT_REVISION: ${{ secrets.MODULE_REVISION }}
+          GH_TOKEN: ${{ secrets.MODULE_READ_TOKEN }}
+        run: python3 -I aven/tools/mac_integration.py fetch
+      - name: Prepare public SDKs
+        run: python3 aven/tools/intel_ci.py modules
+      - name: Compare standalone and integrated development builds
+        run: python3 -I aven/tools/mac_integration.py modules
+
+  notarize:
+    if: >-
+      github.repository == 'quiddance/aven' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 && inputs.operation == 'notarize'
+    environment: macos-intel-signing
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: aven
+          persist-credentials: false
+          sparse-checkout: tools/mac_integration.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Fetch approved signing tools and verify the exact rehearsal input
+        env:
+          INPUT_REPOSITORY: ${{ secrets.SIGNER_REPOSITORY }}
+          INPUT_REVISION: ${{ secrets.SIGNER_REVISION }}
+          GH_TOKEN: ${{ secrets.SIGNER_READ_TOKEN }}
+          INPUT_RUN: ${{ secrets.REHEARSAL_RUN }}
+          INPUT_DIGEST: ${{ secrets.REHEARSAL_RECEIPT }}
+        run: python3 -I aven/tools/mac_integration.py fetch
+      - name: Sign, notarize and check Gatekeeper on the disposable runner
+        env:
+          INPUT_DIGEST: ${{ secrets.REHEARSAL_RECEIPT }}
+          TEST_P12_BASE64: ${{ secrets.TEST_P12_BASE64 }}
+          TEST_P12_PASSWORD: ${{ secrets.TEST_P12_PASSWORD }}
+          TEST_APPLE_TEAM_ID: ${{ secrets.TEST_APPLE_TEAM_ID }}
+          TEST_NOTARY_KEY_BASE64: ${{ secrets.TEST_NOTARY_KEY_BASE64 }}
+          TEST_NOTARY_KEY_ID: ${{ secrets.TEST_NOTARY_KEY_ID }}
+          TEST_NOTARY_ISSUER: ${{ secrets.TEST_NOTARY_ISSUER }}
+        run: python3 -I aven/tools/mac_integration.py notarize
