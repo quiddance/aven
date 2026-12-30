@@ -78,4 +78,18 @@ The Eidos embedding consultation on 30 December 2026 confirmed that the [Folio p
 
 Aven owns requests, rejects results for stale tabs and windows, and restores focus to the originating page only while it is valid. Verify independent teardown in two windows with pending results. Record the actual upstream revision and both native outcomes before accepting these rows. The consultation alone provides no runtime evidence.
 
-[Draft Eidos PR #4](https://github.com/quiddance/eidos/pull/4) at `aa890416` implements upstream input and identity changes. Both embedded desktop fixtures linked. The native checks above remain open and Aven’s pin is unchanged.
+[Draft Eidos PR #4](https://github.com/quiddance/eidos/pull/4) at `aa890416` implements upstream input and identity changes. Both embedded desktop fixtures linked. Aven’s shipping pin is unchanged.
+
+On 31 December 2026 the isolated [keyboard checks](../../tools/eidos-find-probe/README.md)
+at migration head `ade3a38d` used [Eidos #12](https://github.com/quiddance/eidos/pull/12).
+AppKit delivered one scoped submit per queued key press across a remount
+and preserved marked text during a result update. Hidden WinUI delivered
+programmatic Unicode edits to the correct roots. These results do not
+establish browser shortcuts or physical IME behavior. Compare held Return
+and Shift+Return on Windows as well as individual presses. Confirm whether
+the reference repeats and how it treats a press that confirms composition.
+
+The [layout results](../../tools/eidos-find-probe/geometry/README.md)
+also require a live check at 144 DIP with a count. Both measured Close
+buttons extended beyond the panel. Verify visible bounds, hit testing and
+keyboard access before deciding whether this is a product gap.

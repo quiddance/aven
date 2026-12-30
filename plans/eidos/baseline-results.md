@@ -131,7 +131,7 @@ The [Find map](find-checks.md) distinguishes active browser checks from tests bo
 
 Rechecked main `a3cfd503` against the original inventory revision `2a8ad69e`.
 The Mac and Windows client trees, shared core, smoke runner and fixtures
-had no changes between those inputs. On migration head `854d1e12` the only
+had no changes between those inputs. On migration head `ade3a38d` the only
 differences from main in those paths were the three Windows host component
 test files described above. Existing E2E files and helper pins were unchanged.
 
