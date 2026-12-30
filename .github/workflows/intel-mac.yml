@@ -1,0 +1,92 @@
+name: Intel Mac builds
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: intel-mac-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  AVEN_DISABLE_DIAGNOSTICS: '1'
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
+jobs:
+  components:
+    uses: ./.github/workflows/intel-components.yml
+
+  swift:
+    runs-on: macos-26-intel
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: aven
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
+      - name: Check native CPU and build pinned Custos
+        run: python3 aven/tools/intel_ci.py prepare
+      - name: Build and run XCTest and Swift Testing
+        working-directory: aven
+        run: |
+          mkdir -p .local
+          export AVEN_TEST_SCRATCH="$(mktemp -d "$(pwd -P)/.local/aven-import-tests.XXXXXX")"
+          python3 -u tools/ci_swift.py 2>&1 | tee "$RUNNER_TEMP/swift-tests.log"
+          grep -E 'Test run with [1-9][0-9]* tests .*passed' "$RUNNER_TEMP/swift-tests.log"
+        shell: bash
+
+  modules:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: aven
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
+      - name: Build pinned Custos and prepare Eidos
+        run: python3 aven/tools/intel_ci.py modules
+      - name: Run the public module kit and host tests
+        working-directory: aven
+        run: |
+          cargo test --manifest-path modules/Cargo.toml --workspace --locked
+          python3 tools/build_modules.py --bundle modules/example --test-example
+          lipo .local/modules-enabled/debug/libAvenUI.dylib -verify_arch x86_64
+
+  folio:
+    runs-on: macos-26-intel
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
+      - name: Build the native canvas and run the offscreen editor tests
+        run: |
+          python3 tools/intel_ci.py toolchain
+          python3 tools/folio_build.py --test
+
+  updater:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: updater/go.mod
+          cache: false
+      - name: Test and build the Intel installer
+        working-directory: updater
+        run: |
+          test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
+          test "$(sysctl -in sysctl.proc_translated)" != 1
+          go test -race ./...
+          go vet ./...
+          go build -o "$RUNNER_TEMP/aven-updater" .
+          lipo "$RUNNER_TEMP/aven-updater" -verify_arch x86_64
+      - run: python3 -m unittest discover -s tools/tests -p 'test_macos_update_package.py'

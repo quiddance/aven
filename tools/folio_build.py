@@ -41,11 +41,13 @@ def verify(root, commit):
         raise ValueError(f"Expected clean {root} at {commit}. Move the old checkout aside before retrying.")
 
 
-def prepare(root, versions):
+def prepare(root, versions, sources=REPOS):
     if root.is_symlink():
         raise ValueError("The Folio SDK directory cannot be a symlink")
     root.mkdir(parents=True, exist_ok=True)
-    for name in REPOS:
+    for name in sources:
+        if name not in REPOS:
+            raise ValueError("Unexpected public dependency")
         checkout = root / name
         commit = versions[name]
         if not checkout.exists():
