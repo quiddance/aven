@@ -185,3 +185,19 @@ extension LocalFolioLibrary {
         return true
     }
 }
+
+extension FolioMediaItem {
+    /// Publication keeps the local source token. Inspect bytes so a hydrated
+    /// PNG under an original TIFF filename is never transcoded a second time.
+    package func sharedBytes(_ data: Data, renderPNG: (Data) throws -> Data) throws -> Data {
+        if kind == .page { return try FolioLinkCache.pagePreview(data) }
+        guard kind == .image else { return data }
+        let tiff = data.starts(with: [0x49, 0x49, 0x2a, 0]) || data.starts(with: [0x4d, 0x4d, 0, 0x2a])
+        let heic =
+            data.count >= 12 && data.dropFirst(4).starts(with: "ftyp".utf8)
+            && ["heic", "heix", "hevc", "hevx", "mif1", "msf1"].contains(
+                String(decoding: data.dropFirst(8).prefix(4), as: UTF8.self))
+        if tiff || heic { return try renderPNG(data) }
+        return data
+    }
+}

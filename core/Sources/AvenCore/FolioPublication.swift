@@ -89,6 +89,7 @@ package protocol FolioPublicationHost {
     func modified(_ local: UUID) -> Date?
     func generation(_ local: UUID) -> UUID
     func snapshot(_ local: UUID, legacy: Bool) throws -> FolioShareDocument
+    func priorImageFingerprint(_ local: UUID) throws -> Data
     func sanitized(_ document: FolioShareDocument) throws -> FolioShareDocument
     func fingerprint(_ document: FolioShareDocument) throws -> Data
     func rebase(_ current: FolioShareDocument, from: FolioShareDocument, onto: FolioShareDocument) throws
