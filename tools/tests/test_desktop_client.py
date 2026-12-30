@@ -28,6 +28,21 @@ HOST = {
 
 @patch.dict(os.environ, HOST, clear=True)
 class DesktopClient(unittest.TestCase):
+    def test_setup_reports_only_a_known_windows_phase(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.assertEqual(worker.failure_phase(root, "macos-intel"), "startup")
+            marker = root / "phase"
+            for phase in worker.WINDOWS_SETUP:
+                marker.write_text(phase)
+                self.assertEqual(worker.failure_phase(root, "windows-x64"), phase)
+                self.assertIsNone(worker.failure_phase(root, "macos-arm64"))
+            for data in (b"setup-unknown", b"setup-terms\nprivate", b"x" * 33, b"\xff"):
+                marker.write_bytes(data)
+                self.assertIsNone(worker.failure_phase(root, "windows-x64"))
+            marker.write_text("smoke")
+            self.assertEqual(worker.failure_phase(root, "linux-arm64"), "smoke")
+
     def test_owner_dispatch_on_native_worker(self):
         with patch("platform.system", return_value="Darwin"), patch("platform.machine", return_value="x86_64"):
             worker.guard("macos-intel", "0" * 64)

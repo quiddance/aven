@@ -17,6 +17,38 @@ HOSTS = {
     "windows-x64": ("Windows", "amd64", "X64"),
 }
 WORKFLOW = "quiddance/aven/.github/workflows/desktop-build.yml@refs/heads/main"
+PHASES = ("startup", "source", "engine", "assembly", "smoke", "sdk", "native", "client", "test-setup")
+WINDOWS_SETUP = (
+    "setup-shell",
+    "setup-desktop",
+    "setup-preflight",
+    "setup-hash",
+    "setup-launch",
+    "setup-window",
+    "setup-process",
+    "setup-offscreen",
+    "setup-terms",
+    "setup-agreement",
+    "setup-consent",
+    "setup-install",
+    "setup-retry",
+    "setup-close",
+    "setup-registration",
+    "setup-files",
+    "setup-runtime",
+)
+
+
+def failure_phase(root, target):
+    marker = root / "phase"
+    if not marker.exists():
+        return "startup"
+    if marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 32:
+        return None
+    phase = marker.read_bytes().decode("ascii", errors="replace")
+    if phase in PHASES or (target == "windows-x64" and phase in WINDOWS_SETUP):
+        return phase
+    return None
 
 
 def guard(target, digest):
@@ -98,9 +130,8 @@ def build(path, target, digest):
         stderr=subprocess.DEVNULL,
     )
     if result.returncode:
-        marker = root / "phase"
-        phase = marker.read_text() if marker.is_file() else "startup"
-        if phase in ("startup", "source", "engine", "assembly", "smoke", "sdk", "native", "client", "test-setup"):
+        phase = failure_phase(root, target)
+        if phase:
             sys.exit(f"Native client failed during {phase}.")
         sys.exit("Native client failed.")
 
