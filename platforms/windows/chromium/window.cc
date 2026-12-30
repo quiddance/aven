@@ -13127,15 +13127,19 @@ class WindowsWindow final : public Desktop,
     void Arm(base::UnguessableToken token,
              const GURL& url,
              content::RenderFrameHost* source) {
+      // Never use a screenshot of a referring page for a different link.
+      if (url != web_contents()->GetLastCommittedURL()) {
+        drag_.reset();
+        return;
+      }
       drag_ = token;
       destination_ = url;
-      source_url_ = web_contents()->GetLastCommittedURL();
       document_ = source->GetWeakDocumentPtr();
     }
 
     bool Matches(const base::UnguessableToken& id, const GURL& url) const {
       return drag_ == id && destination_ == url && web_contents() &&
-             source_url_ == web_contents()->GetLastCommittedURL() &&
+             destination_ == web_contents()->GetLastCommittedURL() &&
              document_.AsRenderFrameHostIfValid() ==
                  web_contents()->GetPrimaryMainFrame();
     }
@@ -13143,7 +13147,6 @@ class WindowsWindow final : public Desktop,
    private:
     std::optional<base::UnguessableToken> drag_;
     GURL destination_;
-    GURL source_url_;
     content::WeakDocumentPtr document_;
   };
 
