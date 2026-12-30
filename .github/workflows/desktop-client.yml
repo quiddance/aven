@@ -1,6 +1,11 @@
 name: Native client from a finished engine
 on:
   workflow_call:
+    secrets:
+      CLIENT_READER:
+        required: true
+      CLIENT_BUCKET:
+        required: true
     inputs:
       target:
         required: true

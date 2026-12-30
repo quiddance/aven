@@ -102,6 +102,16 @@ class DesktopClient(unittest.TestCase):
             self.assertIn(f" {chrome} ", add.kwargs["input"])
             self.assertNotIn("*", add.kwargs["input"])
 
+    def test_caller_forwards_only_the_two_engine_settings(self):
+        base = Path(worker.__file__).resolve().parents[1] / ".github/workflows"
+        caller = (base / "desktop-build.yml").read_text()
+        client = (base / "desktop-client.yml").read_text()
+        self.assertNotIn("secrets: inherit", caller)
+        self.assertEqual(caller.count("secrets."), 2)
+        for key in ("CLIENT_READER", "CLIENT_BUCKET"):
+            self.assertIn(key + ": ${{ secrets." + key + " }}", caller)
+            self.assertIn(f"      {key}:\n        required: true", client.split("    inputs:")[0])
+
     def test_workflows_are_disposable(self):
         base = Path(worker.__file__).resolve().parents[1] / ".github/workflows"
         for name in ("desktop-build", "desktop-client"):
