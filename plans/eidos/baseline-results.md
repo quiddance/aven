@@ -64,11 +64,11 @@ Retired the first three owned copies under the lock after process and path check
 
 ### Native Find and module tests
 
-SwiftPM debug discovery with the pinned Custos SDK, without optional modules, reported 1,912 unique test identifiers. Of these, 401 belong to AvenUITests. The hidden guest has Command Line Tools but no Xcode XCTest runner. Do not run the unfiltered window suite on the host.
+SwiftPM debug discovery with the pinned Custos SDK, without optional modules, reported 1,912 unique test identifiers. Of these, 401 belong to AvenUITests. The hidden guest has Command Line Tools and no installed Xcode XCTest runner. The [guest run](#hidden-guest-xctest) used a read-only mount. Do not run the unfiltered window suite on the host.
 
 An initial broad host filter was denied before execution. After source review, narrower windowless and synthetic filters passed 1,055 distinct identifiers from discovery, including 17 debug-only account and pairing tests with fake providers. Totals by suite were 524 Core, 438 DesktopBridge, 67 UI, 14 Kit, six Browser and six WebKit.
 
-The remaining 857 did not run locally. A [prior release CI job](https://github.com/quiddance/aven/actions/runs/52799211635/job/163432198284) at `86c3529d` had the same tree as `2ff48539`. Changes through `ec115296` were confined to Intel rehearsal workflows, scripts and documentation. Of the 857 matching test names, 846 passed and 11 were skipped there. Skips covered background rendering, installed browser imports, folder motion, feed download, Space selection and hover, FairPlay and WebKit. The job reported 1,871 XCTest results including those skips and 24 Swift Testing passes. Keep this historical release evidence separate from local debug results.
+The other 857 did not run on the host. A [prior release CI job](https://github.com/quiddance/aven/actions/runs/52799211635/job/163432198284) at `86c3529d` had the same tree as `2ff48539`. Changes through `ec115296` were confined to Intel rehearsal workflows, scripts and documentation. Of the 857 matching test names, 846 passed and 11 were skipped there. Skips covered background rendering, installed browser imports, folder motion, feed download, Space selection and hover, FairPlay and WebKit. The job reported 1,871 XCTest results including those skips and 24 Swift Testing passes. Keep this historical release evidence separate from local debug results.
 
 Two of the 1,055 tests each ran once and passed on the host. The first rendered all four offscreen Find combinations. The second checked the selected page and command transitions. See the [assertion map](find-checks.md) for the scope of these results.
 
@@ -155,3 +155,50 @@ No foreground test, browser or input action was started. Preserve the
 original Normal failure and blocked SaveRecovery and Strong runs.
 The isolated [control measurements](../../tools/eidos-find-probe/geometry/README.md)
 do not exercise Chromium or resolve a browser baseline failure.
+
+### Hidden guest XCTest
+
+On 31 December 2026 the Mac host built the same debug suite with the
+pinned Custos input. The hidden macOS 26.6.2 guest used a read-only
+mount of the Xcode 26.6 (17F113) Mac platform Developer directory.
+The SwiftPM bundle failed a strict resource path check. Checked the
+standalone signed executable and verified digests for the staged files
+and fixtures without re-signing. The run used isolated guest directories
+with clipboard sharing disabled. An output name collision stopped one
+batch before launch. Each completed batch had exactly the requested test
+identifiers, with no failures or skips.
+
+| Group | Additional passes |
+| --- | ---: |
+| Kit | 51 |
+| UI | 51 |
+| Surfaces | 161 |
+| Controls | 107 |
+| Stores | 220 |
+
+This brings the total to **1,645 of 1,912** distinct local debug passes.
+The 590 guest IDs are disjoint from the 1,055 host IDs. Automatic approval
+review held the remaining 267 before launch because these groups can
+involve import data, device authentication, sleep, Trash, system UI,
+VPN, WebKit, network and activation. Historical CI results do not fill
+this gap.
+
+### Mac media diagnostic
+
+With the same reference and the virtual media environment option unset,
+the default sequence stopped after 36 of 111 checks in 109.63 seconds.
+The last completed check was `download-file-sync`. WebRTC H.264 loopback
+stalled before the PiP fixture. This independent diagnostic cannot explain
+the later virtual media failure or replace it. Verified staging retirement
+and guest shutdown.
+
+### Windows PowerShell checks
+
+After two transfer and setup failures before testing, the hidden Windows
+ARM64 guest passed the unchanged [launcher tests](../../platforms/windows/Tests/windows_run_test.ps1)
+and [registration tests](../../platforms/windows/Tests/register_browser_test.ps1).
+All four script inputs matched `03c75f16`. The ten mocked launcher cases
+took 132 ms and five plan-only registration calls took 202 ms. No browser
+launched and no registry entries changed. The installation access test
+still needs its managed helper built on the host. The desktop exclusivity
+check remained negative on 31 December.

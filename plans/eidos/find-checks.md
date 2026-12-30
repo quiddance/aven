@@ -93,3 +93,46 @@ The [layout results](../../tools/eidos-find-probe/geometry/README.md)
 also require a live check at 144 DIP with a count. Both measured Close
 buttons extended beyond the panel. Verify visible bounds, hit testing and
 keyboard access before deciding whether this is a product gap.
+
+### Paired rendering evidence
+
+On 31 December 2026 [#317](https://github.com/quiddance/aven/pull/317)
+compared the main controls at `a3cfd503` with the non-shipping Eidos #13
+probe. The initial Windows ARM64 matrix matched 11 of 12 pairs. The light
+360 DIP short-count pair differed by one pixel on the upper input curve.
+All 20 Mac ARM64 pairs differed, even with the same SwiftUI backing.
+See the [measurement details](../../tools/eidos-find-probe/geometry/README.md)
+for conditions and limitations. Compare each platform against its own
+main build. These are settled control captures. The real page, input
+methods, motion, popup ownership and focus restoration still need the
+browser journeys above.
+
+### Capture sequence and resize
+
+The isolated Windows #317 probe also ran a short query through 360 → 240
+→ 360 DIP at 1×. In each group, A denotes main and B the candidate.
+For light and dark together, ABBA at the first two widths then BAAB on
+return produced 10 of 12 identical adjacent pairs. A cold BAAB followed
+by ABBA at each width gave 13 of 16. Reversing the first capture removed
+the light 360 discrepancy before resizing. A dark capture also showed a
+single alpha-level change at (358, 36) on the outer edge.
+
+A third diagnostic put both loaded controls at the same origin with
+identical input bounds. Each theme started in a fresh hidden process.
+Two immediate captures per control yielded 9 of 12 exact pairs. After
+two compositor commits each followed by 100 ms, three more captures
+per control yielded 15 of 18 exact pairs. The settled frames for each
+individual control matched each other at every checkpoint. Main itself
+changed at (199, 11) between initial and restored light 360 widths.
+The candidate stayed stable. Preserve every mismatch, including this
+reference variation. The evidence does not isolate a candidate defect.
+
+With [Eidos #14](https://github.com/quiddance/eidos/pull/14), QUI-547
+tested original Mac vector artwork and native label colors. All 20
+mounted reference hashes matched the previous controls. The number of
+unequal pixels fell from 35,802 to 12,176 across the 20 pairs. All 20
+still differ. The four selected-query states contain all channel deltas
+above two levels. The mounted check passed template and accessibility
+assertions, but the separate plain AppKit host exposed the decorative
+magnifier's cell in its accessibility tree. Referred to Eidos. Keep
+these host configurations distinct in the evidence.
