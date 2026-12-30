@@ -133,3 +133,85 @@ on the 8-bit scale. No threshold was applied and no baseline was promoted.
 The reference linker warned that the Custos SQLite object targeted
 macOS 26.5 above the declared 14.0 minimum. The guest run establishes
 compatibility only for the tested system.
+
+## Where the differences occur · QUI-547
+
+On 31 December 2026 a read-only comparison verified the raw frame hashes
+from both runs of each build above. These counts include every changed
+pixel. Each RGB channel changed by the same signed amount at a given pixel.
+The absolute difference was one level at 10,460 pixels and two at 218.
+Alpha always matched.
+
+| Appearance and panel width | Empty | Matching | Absent | Unfocused | Selected |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Light 360 | 659 | 971 | 980 | 1,036 | 927 |
+| Light 276 | 659 | 1,093 | 1,119 | 1,142 | 1,053 |
+| Dark 360 | 21 | 96 | 107 | 154 | 139 |
+| Dark 276 | 21 | 96 | 107 | 154 | 144 |
+
+At 1×, the rightmost 108 pixels accounted for 5,318 of 9,639 light
+differences and none of the 1,039 dark differences. For each state,
+right-aligning the two widths gave identical positions and signed deltas
+in this strip. It includes both arrows, Close and the spaces between them.
+The two nine-point gaps alone contained 1,700 light differences
+(`[width-78, width-69)` and `[width-45, width-36)`, rows 8 through 31).
+Across the entire light panel, 6,024 changes occurred on opaque white
+reference pixels. The outermost 12 columns on either side matched in all
+frames. Columns 112 through 197 matched in every 360-point frame.
+
+A separate scratch AppKit control at Aven base `4c7e98a8` used the same
+panel bounds, themes, backgrounds and pixel conversion. It varied an empty
+`NSViewRepresentable`, the outer shadow and an explicit `compositingGroup`
+before the shadow. All 32 configurations repeated exactly in reverse order.
+Adding the empty native view changed zero pixels in all 16 comparisons.
+Toggling shadow changed 172 pixels per dark panel. With shadow present,
+toggling grouping changed 20 pixels per dark panel. Both effects stayed
+outside the rectangle inset by 12 points. Neither changed the light panels.
+The signed diagnostic SHA-256 was
+`b60c2f650f7f7ff81c80252897f581e06944608f21556d3f2d4ef3785f76fe8e`.
+
+The empty embedding alone did not reproduce the measured differences.
+This control omits the actual text, buttons and their compositing layers.
+It cannot establish a cause for the populated panels or justify a tolerance.
+
+### Populated shadow control
+
+A second isolated diagnostic at `3daecf04` used scratch copies of the
+SwiftUI and mounted fixtures. The SwiftUI copy used main's PageFindBar
+with a selectable shadow modifier. The mounted copy used the same Eidos
+#16 host and the standalone template archive with identical Find sources.
+The initial transfer failed before unpacking nested folders. The fresh
+guest run supplied eight manifests and 160 raw frames. After validating
+the manifest fields and hashes, all 40 original-mode frames matched the
+official reference and candidate bytes respectively.
+
+| Modifier on both sides | Light differences | Dark differences | Maximum channel delta |
+| --- | ---: | ---: | ---: |
+| Original shadow | 9,639 | 1,039 | 2 |
+| No shadow | 952 | 632 | 2 |
+| Group before shadow | 952 | 632 | 2 |
+| Group without shadow | 952 | 632 | 2 |
+
+All three alternate modes had identical **signed difference maps**.
+Of the original differences, 9,198 disappeared and 104 new ones appeared.
+The remaining 1,584 all fell in these half-open rectangles at 1×, using
+the upper left as origin and W for panel width.
+
+| Region | x | y | Changed pixels |
+| --- | --- | --- | ---: |
+| Magnifier | [12, 28) | [12, 28) | 230 |
+| Query | [33, 113) | [10, 30) | 368 |
+| Count | [W−162, W−108) | [6, 34) | 986 |
+
+No differences remained in the trailing 108 columns under those variants.
+The populated panel's shadow compositing affects the discrepancy. These
+regions alone cannot distinguish rasterization from color conversion.
+Grouping before the shadow also changed 76,447 pixels of the SwiftUI
+reference itself. None of these modified pairs qualifies as an acceptance
+comparison. The original 10,678-pixel failure stands.
+
+The signed scratch executables had SHA-256
+`651e2095506999152ece0d03e5e8e10ccbb8aac373a1de1a938cf0353d8f828f`
+for SwiftUI and
+`d45e6f0f27be28234ac1364e36a786fb0d2e8d11193fa552a91a6875d5fe10a5`
+for the mounted host.
