@@ -15,6 +15,7 @@ pub extern "C" fn aven_find_presented_create() -> *mut Ui {
     })
 }
 
+#[cfg(not(all(target_os = "macos", feature = "apple-templates")))]
 const ICON_FAMILY: &str = if WINDOWS {
     "ms-appx:///AvenIcons.ttf#Aven Interface Icons"
 } else {
@@ -47,9 +48,22 @@ pub fn row(ui: &mut Ui, outer_width: Signal<Option<f32>>) {
         }
     });
 
+    magnifier(ui).automation_id("find.magnifier");
+}
+
+#[cfg(all(target_os = "macos", feature = "apple-templates"))]
+fn magnifier(ui: &mut Ui) -> Element {
+    let icon = ui.template_icon("magnifier", eidos::Icon::Search);
+    icon.style(
+        || style! {width: 16, height: 16, shrink: 0, opacity: 0.8, macos_label_foreground: true},
+    );
+    icon
+}
+
+#[cfg(not(all(target_os = "macos", feature = "apple-templates")))]
+fn magnifier(ui: &mut Ui) -> Element {
     // assets/icons/catalog.json maps E721 to the regular MagnifyingGlass.
     let icon = ui.decorative_text(|| "\u{E721}".into());
-    icon.automation_id("find.magnifier");
     if WINDOWS {
         let scheme = ui.color_scheme();
         icon.style(move || {
@@ -61,6 +75,7 @@ pub fn row(ui: &mut Ui, outer_width: Signal<Option<f32>>) {
     } else {
         icon.style(|| style! {font_family: ICON_FAMILY, font_size: 16, inset_free_text: true, opacity: 0.8, shrink: 0});
     }
+    icon
 }
 
 // Standard light and dark BrowserBackground primary, with SidebarStyle alpha.
@@ -86,6 +101,9 @@ pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
     if !WINDOWS {
         let field = ui.input("Find in page", draft);
         field.plain_input_content_bounds(0, 0);
+        #[cfg(all(target_os = "macos", feature = "apple-templates"))]
+        field.style(|| style! {grow: 1, shrink: 1, min_width: 0, font_size: 13, macos_label_foreground: true});
+        #[cfg(not(all(target_os = "macos", feature = "apple-templates")))]
         field.style(|| style! {grow: 1, shrink: 1, min_width: 0, font_size: 13});
         return field;
     }
@@ -132,14 +150,20 @@ pub fn button(
     clicked: impl FnMut() + 'static,
 ) -> Element {
     // assets/icons/catalog.json maps the regular CaretUp, CaretDown and X.
-    let (glyph, column) = match id {
-        "find.previous" => ("\u{E70E}", 4),
-        "find.next" => ("\u{E70D}", 5),
-        "find.close" => ("\u{E711}", 6),
+    let (artwork, column) = match id {
+        "find.previous" => (("\u{E70E}", "previous", eidos::Icon::Back), 4),
+        "find.next" => (("\u{E70D}", "next", eidos::Icon::Forward), 5),
+        "find.close" => (("\u{E711}", "close", eidos::Icon::Close), 6),
         _ => unreachable!("unknown Find button"),
     };
     let button = ui.button_content(name, clicked, |ui| {
-        ui.text(move || glyph.to_owned()).style(move || {
+        #[cfg(all(target_os = "macos", feature = "apple-templates"))]
+        {
+            let (_, key, fallback) = artwork;
+            ui.template_icon(key, fallback).style(|| style! {width: 16, height: 16});
+        }
+        #[cfg(not(all(target_os = "macos", feature = "apple-templates")))]
+        ui.text(move || artwork.0.to_owned()).style(move || {
             style! {font_family: ICON_FAMILY, font_size: if WINDOWS {12} else {16}, inset_free_text: !WINDOWS}
         });
     });
@@ -149,6 +173,11 @@ pub fn button(
         let mut style = style! {enabled: enabled.get(), button_variant: ButtonVariant::Plain,
         width: 24, height: 24, min_width: 24, min_height: 24, shrink: 0, padding: 0,
         align: Align::Center, justify: Justify::Center};
+        #[cfg(all(target_os = "macos", feature = "apple-templates"))]
+        {
+            style.macos_label_foreground = true;
+            style.apple_preserve_disabled_content = true;
+        }
         if WINDOWS {
             style.grid_column = GridPlacement::at(column, 1);
             style.border_width = Some(0.0);
@@ -165,6 +194,43 @@ pub fn button(
 mod tests {
     use super::*;
     use eidos::{eidos_ui_destroy, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands};
+
+    #[cfg(all(target_os = "macos", feature = "apple-templates"))]
+    #[test]
+    fn templates_keep_named_buttons_and_native_label_colors() {
+        let mut ui = Ui::new("Find", "space.aven.findprobe", 360., 40.);
+        super::super::mount(&mut ui, true);
+        let nodes = ui.inspect();
+        let mut batch = Commands::default();
+        // Inspect borrowed appearance commands before any further UI calls.
+        let commands = unsafe {
+            assert_eq!(eidos_ui_updates(&mut ui, &mut batch), 1);
+            assert!(batch.len > 0);
+            std::slice::from_raw_parts(batch.data, batch.len)
+        };
+        for (label, image) in [
+            ("Find in page", None),
+            ("Find Previous", Some("back:previous")),
+            ("Find Next", Some("forward:next")),
+            ("Close Find", Some("close:close")),
+        ] {
+            let node = nodes.iter().find(|n| n.label == label).unwrap();
+            let mask = commands
+                .iter()
+                .rev()
+                .find(|c| c.op == 5 && c.id == node.id)
+                .unwrap()
+                .appearance
+                .mask;
+            assert_ne!(mask & (1 << 29), 0, "{label}");
+            assert_eq!(mask & (1 << 28) != 0, image.is_some(), "{label}");
+            if let Some(expected) = image {
+                let icon = nodes.iter().find(|n| n.parent == Some(node.id)).unwrap();
+                assert_eq!(icon.text, expected);
+                assert!(icon.label.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn windows_hint_overrides_secondary_without_dimming_typed_text() {
@@ -204,18 +270,6 @@ mod tests {
                     .id
             };
             let icon = id(b"find.magnifier");
-            assert_eq!(
-                commands
-                    .iter()
-                    .filter(|c| c.op == 48)
-                    .map(|c| c.id)
-                    .collect::<Vec<_>>(),
-                [icon]
-            );
-            assert!((*root)
-                .inspect()
-                .iter()
-                .any(|n| n.id == icon && n.text == "\u{E721}"));
             let appearance = |node| {
                 commands
                     .iter()
@@ -224,7 +278,29 @@ mod tests {
                     .unwrap()
                     .appearance
             };
-            assert_eq!(appearance(icon).font_size, if WINDOWS { 14. } else { 16. });
+            if cfg!(all(target_os = "macos", feature = "apple-templates")) {
+                let nodes = (*root).inspect();
+                let image = nodes.iter().find(|n| n.id == icon).unwrap();
+                assert_eq!(image.kind, 16);
+                assert_eq!(image.text, "search:magnifier");
+                assert!(image.label.is_empty());
+                assert_ne!(appearance(icon).mask & (1 << 29), 0);
+                assert!(!commands.iter().any(|c| c.op == 48));
+            } else {
+                assert_eq!(
+                    commands
+                        .iter()
+                        .filter(|c| c.op == 48)
+                        .map(|c| c.id)
+                        .collect::<Vec<_>>(),
+                    [icon]
+                );
+                assert!((*root)
+                    .inspect()
+                    .iter()
+                    .any(|n| n.id == icon && n.text == "\u{E721}"));
+                assert_eq!(appearance(icon).font_size, if WINDOWS { 14. } else { 16. });
+            }
             if !WINDOWS {
                 assert_eq!(appearance(icon).opacity, 0.8);
             }
@@ -261,6 +337,11 @@ mod tests {
             }
             assert!(frames.len > 0);
             let layout = std::slice::from_raw_parts(frames.data, frames.len);
+            #[cfg(all(target_os = "macos", feature = "apple-templates"))]
+            for node in (*root).inspect().iter().filter(|n| n.kind == 16) {
+                let frame = layout.iter().find(|f| f.id == node.id).unwrap();
+                assert_eq!((frame.width, frame.height), (16., 16.), "{}", node.text);
+            }
             for label in ["Find Previous", "Find Next", "Close Find"] {
                 let node = (*root)
                     .inspect()

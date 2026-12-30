@@ -24,6 +24,8 @@ cargo clippy --offline --locked --all-targets -- -D warnings
 
 The [presentation experiment](presentation/README.md) adds an independent
 factory for native controls. The default factory still builds the original row.
+The optional [Mac template comparison](geometry/README.md#mac-template-comparison)
+requires Eidos #15 and matching Swift and Rust flags in a separate build slot.
 
 ## Synthetic protocol
 
