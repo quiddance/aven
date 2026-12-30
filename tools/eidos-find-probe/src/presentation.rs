@@ -102,7 +102,12 @@ pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
         let field = ui.input("Find in page", draft);
         field.plain_input_content_bounds(0, 0);
         #[cfg(all(target_os = "macos", feature = "apple-templates"))]
-        field.style(|| style! {grow: 1, shrink: 1, min_width: 0, font_size: 13, macos_label_foreground: true});
+        field.style(|| {
+            style! {
+                grow: 1, shrink: 1, min_width: 0, font_size: 13,
+                macos_label_foreground: true, macos_inherit_selection_foreground: true
+            }
+        });
         #[cfg(not(all(target_os = "macos", feature = "apple-templates")))]
         field.style(|| style! {grow: 1, shrink: 1, min_width: 0, font_size: 13});
         return field;
@@ -230,6 +235,31 @@ mod tests {
                 assert!(icon.label.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn only_the_mac_template_query_inherits_selection_foreground() {
+        let mut ui = Ui::new("Find", "space.aven.findprobe", 360., HEIGHT.into());
+        super::super::mount(&mut ui, true);
+        let mut batch = Commands::default();
+        // Read the borrowed appearance commands before calling the UI again.
+        let commands = unsafe {
+            assert_eq!(eidos_ui_updates(&mut ui, &mut batch), 1);
+            assert!(batch.len > 0);
+            std::slice::from_raw_parts(batch.data, batch.len)
+        };
+        let query = commands.iter().find(|c| c.op == 46).unwrap().id;
+        let enabled = cfg!(all(target_os = "macos", feature = "apple-templates"));
+        let mut inherited = None;
+        for command in commands.iter().filter(|c| c.op == 5) {
+            let inherits = command.appearance.mask & (1 << 30) != 0;
+            if command.id == query {
+                inherited = Some(inherits);
+            } else {
+                assert!(!inherits);
+            }
+        }
+        assert_eq!(inherited, Some(enabled));
     }
 
     #[test]
