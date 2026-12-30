@@ -154,6 +154,78 @@
             XCTAssertEqual(try resumed.snapshot(id).assets[name], data)
         }
 
+        private func tiff() throws -> Data {
+            let bitmap = try XCTUnwrap(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 48, bitsPerSample: 8, samplesPerPixel: 4,
+                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            bitmap.setColor(NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1), atX: 2, y: 2)
+            return try XCTUnwrap(bitmap.tiffRepresentation)
+        }
+
+        func testSharedImageLimitsCombinedInputBeforePublish() throws {
+            let service = Service()
+            defer { service.close() }
+            let (files, owner) = try service.open()
+            let canvas = try XCTUnwrap(FolioSession())
+            let names = [UUID().uuidString + ".tiff", UUID().uuidString + ".tiff"]
+            for name in names {
+                canvas.applyMedia(.init(kind: .image, source: name, name: "Large", width: 64, height: 48))
+            }
+            let id = try files.create(drawing: canvas.drawing)
+            let directory = files.mediaDirectory(id)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var bytes = try tiff()
+            bytes.count = FolioMediaManifest.maxBytes / 2 + 1
+            for name in names { try bytes.write(to: directory.appendingPathComponent(name)) }
+            XCTAssertThrowsError(try owner.snapshot(id)) { error in
+                guard case ShareFailure.tooLarge = error else { return XCTFail("Unexpected error") }
+            }
+            XCTAssertTrue(service.requests.isEmpty)
+        }
+
+        func testSharedImageInterruptedInstallWithPageBeforeUpgrade() async throws {
+            let service = Service()
+            defer { service.close() }
+            let (files, owner) = try service.open()
+            let canvas = try XCTUnwrap(FolioSession())
+            let name = UUID().uuidString + ".tiff"
+            let link = UUID().uuidString + ".foliolink"
+            canvas.applyMedia(.init(kind: .image, source: name, name: "Photo", width: 64, height: 48))
+            canvas.applyMedia(.init(kind: .page, source: link, name: "Page", width: 100, height: 80))
+            let id = try files.create(drawing: canvas.drawing)
+            let directory = files.mediaDirectory(id)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let photo = try tiff()
+            try photo.write(to: directory.appendingPathComponent(name))
+            let page = FolioLinkCache(
+                url: try XCTUnwrap(URL(string: "https://example.org")), preview: Data([1]),
+                response: Data("private".utf8), mime: "text/html")
+            try PropertyListEncoder().encode(page).write(to: directory.appendingPathComponent(link))
+            _ = try await owner.publish(id, visibility: .invite)
+            let current = try owner.snapshot(id)
+            var assets = current.assets
+            assets[name] = photo
+            let prior = FolioShareDocument(
+                title: current.title, drawing: current.drawing, assets: assets, objectIDs: current.objectIDs)
+            let digest = try prior.fingerprint()
+            XCTAssertNotEqual(digest, try current.fingerprint())
+            XCTAssertNotEqual(digest, try owner.snapshot(id, legacy: true).fingerprint())
+            var journal = try owner.loadJournal()
+            var record = try XCTUnwrap(journal.documents[id])
+            record.pendingInstall = .init(
+                revision: 1, head: try current.fingerprint(), original: Data(), modified: Date(), replacement: digest)
+            journal.documents[id] = record
+            try owner.saveJournal(journal)
+            let (_, resumed) = try service.open()
+            try await resumed.update(id)
+            XCTAssertNil(try resumed.publication(id)?.pendingInstall)
+            XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent(name)), photo)
+            XCTAssertEqual(FolioLinkCache.read(directory.appendingPathComponent(link))?.response, page.response)
+            let downloaded = try await resumed.download(id)
+            XCTAssertEqual(downloaded.document.assets, current.assets)
+        }
+
         func testSharedImageKeepsLocalTIFFThroughPublishAndRecovery() async throws {
             let service = Service()
             defer { service.close() }
@@ -165,12 +237,7 @@
             let directory = files.mediaDirectory(id)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let url = directory.appendingPathComponent(name)
-            let bitmap = try XCTUnwrap(
-                NSBitmapImageRep(
-                    bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 48, bitsPerSample: 8, samplesPerPixel: 4,
-                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-            bitmap.setColor(NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1), atX: 2, y: 2)
-            let original = try XCTUnwrap(bitmap.tiffRepresentation)
+            let original = try tiff()
             try original.write(to: url)
             XCTAssertEqual(try owner.snapshot(id, legacy: true).assets[name], original)
             _ = try await owner.publish(id, visibility: .invite)

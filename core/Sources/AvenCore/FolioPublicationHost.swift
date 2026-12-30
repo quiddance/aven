@@ -66,11 +66,17 @@ package extension FolioPublicationHost {
         else { throw FolioPublicationError.unavailable }
         if let intent = record.pendingInstall, let timestamp = modified(local) {
             let prior = replica(for: record)
-            var result = intent.result(local: try fingerprint(snapshot(local, legacy: false)), modified: timestamp)
+            // Use historical fingerprints only to resolve an interrupted install.
+            // Older owners stripped page responses before image previews existed.
+            var result = FolioReconciliation.Install.Result.conflict
+            if let previous = try? priorImageFingerprint(local) {
+                result = intent.result(local: previous, modified: timestamp)
+            }
+            if result == .conflict, let raw = try? fingerprint(snapshot(local, legacy: true)) {
+                result = intent.result(local: raw, modified: timestamp)
+            }
             if result == .conflict {
-                // A pre-upgrade install intent may have fingerprinted raw page caches.
-                result = intent.result(
-                    local: try fingerprint(snapshot(local, legacy: true)), modified: timestamp)
+                result = intent.result(local: try fingerprint(snapshot(local, legacy: false)), modified: timestamp)
             }
             switch result {
             case .original: break

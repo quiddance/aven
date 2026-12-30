@@ -100,6 +100,14 @@
         }
 
         func snapshot(_ local: UUID, legacy: Bool = false) throws -> FolioShareDocument {
+            try snapshot(local, legacy: legacy, originalImages: legacy)
+        }
+
+        func priorImageFingerprint(_ local: UUID) throws -> Data {
+            try snapshot(local, legacy: false, originalImages: true).fingerprint()
+        }
+
+        private func snapshot(_ local: UUID, legacy: Bool, originalImages: Bool) throws -> FolioShareDocument {
             guard transport.accessible(), let entry = library.entry(local), !library.unsaved.contains(local),
                 let session = FolioSession(entry.drawing)
             else { throw ShareFailure.invalid }
@@ -115,8 +123,11 @@
                 let limit = item.kind == .page ? 12 * 1024 * 1024 : sourceBudget
                 guard remaining > 0, let raw = try stream.read(upToCount: limit + 1), raw.count <= limit
                 else { throw ShareFailure.tooLarge }
-                let bytes = legacy ? raw : try item.sharedBytes(raw, renderPNG: images.png)
-                guard bytes.count <= remaining else { throw ShareFailure.tooLarge }
+                if item.kind != .page { sourceBudget -= raw.count }
+                let preserve = legacy || (originalImages && item.kind == .image)
+                let bytes = preserve ? raw : try item.sharedBytes(raw, renderPNG: images.png)
+                if item.kind == .page { sourceBudget -= bytes.count }
+                guard sourceBudget >= 0, bytes.count <= remaining else { throw ShareFailure.tooLarge }
                 assets[item.source] = bytes
                 remaining -= bytes.count
             }
