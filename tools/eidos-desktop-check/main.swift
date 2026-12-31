@@ -114,4 +114,34 @@ private func journey(_ platform: Find.Session.Host) throws -> Bool {
     return try Data(contentsOf: path) == original
 }
 
-exit((try? journey(.macOS) && journey(.windows)) == true ? 0 : 1)
+// Keep the editor and command opening alive while both toolbar slots change.
+private func combinedWindow() throws -> Bool {
+    let fixture = try ToolbarFixture()
+    guard let space = fixture.owner.snapshot?.selectedSpaceID,
+        let bar = DesktopCommandBar(workspace: fixture.owner, editCurrent: false, addingSplit: false),
+        bar.enableNewDocument()
+    else { return false }
+    let state = DesktopSidebarState(windowID: fixture.window, spaceID: space)
+    let root = DesktopWindowTransfer(owner: fixture.owner, window: fixture.window) { fixture.selection }
+    try FileHandle.standardOutput.write(contentsOf: Data((fixture.window.uuidString + "\n").utf8))
+    var previous: Data?
+    for index in 0..<5 {
+        let expected = fixture.prepare(index)
+        let snapshot = DesktopWindowTransfer.Find(
+            document: 1, generation: 1, queryRevision: 1, count: "1 of 2", spokenCount: "1 of 2",
+            previous: true, next: true, close: true, replacement: index == 0 ? query : nil)
+        guard root.present(state, find: snapshot, bar: bar, send: send), let line = readLine() else { return false }
+        if let previous, root.resolve(previous, state: state) != nil { return false }
+        let current = Data(line.utf8)
+        guard case .toolbar(let target) = root.resolve(current, state: state), target == expected,
+            root.resolve(current, state: state) == nil
+        else { return false }
+        previous = current
+    }
+    guard let line = readLine(), case .command(.newDocument) = root.resolve(Data(line.utf8), state: state),
+        root.clear(send: send), let previous, root.resolve(previous, state: state) == nil
+    else { return false }
+    return true
+}
+
+exit((try? journey(.macOS) && journey(.windows) && combinedWindow() && combinedWindow()) == true ? 0 : 1)

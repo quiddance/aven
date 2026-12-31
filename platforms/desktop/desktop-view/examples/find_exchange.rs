@@ -1,5 +1,6 @@
 //! A disposable regular-window root. All input comes from the paired synthetic owner.
-use aven_desktop_view::mount_window;
+use aven_desktop_view::{mount_window, mount_window_with_toolbar};
+use aven_toolbar_view::Host;
 use eidos::{eidos_ui_event, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands, Ui};
 use std::io::{self, BufRead, Read, Write};
 
@@ -125,7 +126,47 @@ fn journey() {
     assert!(!ui.inspect().iter().any(|n| n.label == FIELD));
 }
 
+fn combined_window(host: Host, address: &str) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    mount_window_with_toolbar(&mut ui, line(), host).unwrap();
+    let mut retained = None;
+    for action in [address, "Back", "Forward", "Stop", "Reload"] {
+        frame(&mut ui);
+        let field = node(&ui, FIELD);
+        let editor = node(&ui, address);
+        let command = node(&ui, "New Document");
+        assert_eq!(field.text, QUERY);
+        let ids = (field.id, editor.id, command.id);
+        assert_eq!(*retained.get_or_insert(ids), ids);
+        let id = if action == address {
+            editor.id
+        } else {
+            ui.inspect().iter().find(|n| n.text == action).unwrap().id
+        };
+        event(&mut ui, id, 0, "", 0);
+        // One click consumes both slots, without retiring the command opening.
+        // SAFETY: Synchronous input to this owned root and an empty borrowed payload.
+        unsafe { eidos_ui_event(&mut ui, editor.id, 0, bytes(""), 0) };
+        assert!(drain(&mut ui).is_empty());
+    }
+    let (_, editor, command) = retained.unwrap();
+    event(&mut ui, command, 0, "", 0);
+    frame(&mut ui);
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label.is_empty() && n.text.is_empty()));
+    // SAFETY: The root is live and the retired address ID must be rejected.
+    assert_eq!(
+        unsafe { eidos_ui_event(&mut ui, editor, 0, bytes(""), 0) },
+        0
+    );
+    assert!(drain(&mut ui).is_empty());
+}
+
 fn main() {
     journey();
     journey();
+    combined_window(Host::Mac, "Address bar");
+    combined_window(Host::Windows, "example.test");
 }
