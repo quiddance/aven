@@ -246,6 +246,11 @@ final class DesktopPrivateWindow {
         owner?.snapshot?.shortcutOverrides(for: .windows)
     }
 
+    var addressPreferences: BrowserPreferences? {
+        guard !visiting, let owner, !owner.visiting, let workspace = owner.snapshot else { return nil }
+        return workspace.preferences ?? BrowserPreferences()
+    }
+
     var snapshot: Workspace? {
         guard owner != nil else { return nil }
         return session.snapshot(in: session.primaryWindowID)
