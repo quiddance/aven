@@ -176,3 +176,12 @@ also passed twice with a synthetic scrollable Profiles pane. The second
 heading started outside the viewport. A search selection revealed it.
 After scrolling to the third heading, replay left the viewport untouched.
 Back returned to General. Actual pane enumeration remains open.
+
+## Find across documents · QUI-621 and QUI-622
+
+With Eidos #43 the [two-document exchange](find-exchange.md) passed for
+both host policies. The owner rejected old results and repeated actions.
+The full component check passed 247 Swift tests in 39 suites, 25 Rust
+configurations with Windows ARM64 checks, five exchanges and 11 runner
+tests. The Find example also compiled for Windows and Linux ARM64.
+The simulated counts exercise reply routing. Chromium delivery stays open.
