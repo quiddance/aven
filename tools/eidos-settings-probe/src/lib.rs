@@ -934,29 +934,33 @@ clear
 /// Synthetic General pane. Never bind this test protocol to application preferences.
 ///
 /// # Safety
-/// All four identity buffers must be readable through construction. Transfer or
+/// All five identity buffers must be readable through construction. Transfer or
 /// destroy a non-null result exactly once on its creating thread.
 #[no_mangle]
 pub unsafe extern "C" fn aven_general_pane_create(
     window: Bytes,
     startup: Bytes,
+    default_browser: Bytes,
     sidebar: Bytes,
     switcher: Bytes,
 ) -> *mut Ui {
     use aven_settings_view::general::{GeneralPane, Sessions};
     use eidos::{signal, style};
     // SAFETY: the caller lends these buffers until return.
-    let (Some(window), Some(startup), Some(sidebar), Some(switcher)) = (unsafe {
+    let (Some(window), Some(startup), Some(default_browser), Some(sidebar), Some(switcher)) = (unsafe {
         (
             identity(window),
             identity(startup),
+            identity(default_browser),
             identity(sidebar),
             identity(switcher),
         )
     }) else {
         return std::ptr::null_mut();
     };
-    let Some(sessions) = Sessions::new(startup, sidebar, switcher) else {
+    let Some(sessions) = Sessions::new(startup, sidebar, switcher)
+        .and_then(|s| s.with_default_browser(default_browser))
+    else {
         return std::ptr::null_mut();
     };
     eidos::create_app(|| {
@@ -1005,22 +1009,26 @@ fn general_step(pane: &mut aven_settings_view::general::GeneralPane, data: &[u8]
     };
     let revision = u64::from_le_bytes(header[1..].try_into().expect("eight revision bytes"));
     match (header[0], payload) {
-        (1, frames) if frames.len() <= 3 * 4096 + 2 && !frames.contains(&b'\r') => {
+        (1, frames) if frames.len() <= 4 * 4096 + 3 && !frames.contains(&b'\r') => {
             let mut lines = frames.split(|&b| b == b'\n');
-            let (Some(a), Some(b), Some(c), None) =
-                (lines.next(), lines.next(), lines.next(), lines.next())
+            let [Some(startup), Some(default_browser), Some(sidebar), Some(switcher), None] =
+                std::array::from_fn(|_| lines.next())
             else {
                 return false;
             };
-            let groups = [a, b, c];
-            groups
+            [startup, default_browser, sidebar, switcher]
                 .iter()
-                .all(|line| line.starts_with(b"{") && line.ends_with(b"}"))
-                && pane.apply(revision, groups)
+                .all(|line| line.len() <= 4096 && line.starts_with(b"{") && line.ends_with(b"}"))
+                && pane.apply_with_default_browser(
+                    revision,
+                    [startup, sidebar, switcher],
+                    default_browser,
+                )
         }
         (2, [0]) => pane.reveal(revision, Heading::Startup),
-        (2, [1]) => pane.reveal(revision, Heading::Sidebar),
-        (2, [2]) => pane.reveal(revision, Heading::Switcher),
+        (2, [1]) => pane.reveal(revision, Heading::DefaultBrowser),
+        (2, [2]) => pane.reveal(revision, Heading::Sidebar),
+        (2, [3]) => pane.reveal(revision, Heading::Switcher),
         _ => false,
     }
 }

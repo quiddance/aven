@@ -398,6 +398,7 @@ extension MacSettingsCommand {
         precondition(general.updateSnapshot(Data()))
         precondition(
             controls(general.root, NSPopUpButton.self).isEmpty && controls(general.root, NSSwitch.self).isEmpty)
+        precondition(defaultButtons(general).isEmpty)
         precondition(general.close() == nil)
         general.root.removeFromSuperview()
         self.general = nil
@@ -414,7 +415,10 @@ extension MacSettingsCommand {
         let pointer = bytes(owner) { window in
             bytes(coordinator.startupSession) { first in
                 bytes(coordinator.sidebarSession) { second in
-                    bytes(coordinator.switcherSession) { third in aven_general_pane_create(window, first, second, third)
+                    bytes(coordinator.switcherSession) { third in
+                        bytes(coordinator.defaultBrowserSession) { browser in
+                            aven_general_pane_create(window, first, browser, second, third)
+                        }
                     }
                 }
             }
@@ -447,11 +451,15 @@ extension MacSettingsCommand {
     private func refresh(_ general: EidosHost) {
         requireKey()
         let c = context()
-        guard let frame = coordinator.present(from: c.scope, current: platform, admitted: c.admitted, facts: facts),
-            frame.revision == generation
+        guard
+            let frame = coordinator.present(
+                from: c.scope, current: platform, admitted: c.admitted, facts: facts, defaultBrowser: .macOS),
+            let browser = frame.defaultBrowser, frame.revision == generation
         else { fatalError("Unmatched group revisions") }
         var data = packet(1)
         data.append(frame.startup)
+        data.append(10)
+        data.append(browser)
         data.append(10)
         data.append(frame.sidebar)
         data.append(10)
@@ -460,6 +468,7 @@ extension MacSettingsCommand {
         pane.layoutSubtreeIfNeeded()
         let menus = controls(general.root, NSPopUpButton.self)
         let toggles = controls(general.root, NSSwitch.self)
+        precondition(defaultButtons(general).count == 1 && defaultButtons(general)[0].isEnabled)
         precondition(menus.count == 4 && toggles.count == 3)
         precondition(menus.map(\.indexOfSelectedItem) == [0, generation == 1 ? 0 : 1, 1, 1])
         precondition(toggles.map(\.state) == [.on, .on, .off])
@@ -471,13 +480,13 @@ extension MacSettingsCommand {
         refresh(general)
         guard let scroll = controls(general.root, NSScrollView.self).first, let document = scroll.documentView
         else { fatalError("Missing General scroll") }
-        let titles = ["Startup", "Sidebar and address bar", "Tab switcher"]
+        let titles = ["Startup", "Default browser", "Sidebar and address bar", "Tab switcher"]
         let labels = controls(document, NSTextField.self).filter {
             titles.contains($0.stringValue) && !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty
                 && $0.window === window
         }
         precondition(labels.map(\.stringValue) == titles)
-        let anchor = labels[2]
+        let anchor = labels[3]
         let rect = anchor.convert(anchor.bounds, to: document)
         precondition(rect.minY > document.visibleRect.maxY && window.firstResponder === pane)
         var deliveries = 0
@@ -486,7 +495,7 @@ extension MacSettingsCommand {
                 target, pane: navigation.snapshot.pane, laidOutStaticTitles: labels.map(\.stringValue), in: context()
             ) { index in
                 deliveries += 1
-                precondition(index == 2)
+                precondition(index == 3)
                 var data = packet(2)
                 data.append(UInt8(index))
                 precondition(general.updateSnapshot(data))
@@ -498,6 +507,7 @@ extension MacSettingsCommand {
         precondition(document.visibleRect.contains(rect) && anchor.visibleRect.contains(anchor.bounds))
         precondition(window.firstResponder === pane && changes.isEmpty)
         try await changeLayout(general)
+        try await verifyDefaultRequest(general)
     }
 
     private func changeLayout(_ general: EidosHost) async throws {
@@ -521,7 +531,8 @@ extension MacSettingsCommand {
         precondition(changes == [event] && !menu.isEnabled)
         let bytes = changes.removeFirst()
         func resolve() throws -> DesktopGeneralSettings.Effect? {
-            try coordinator.resolve(bytes, current: platform, admitted: context().admitted, facts: facts)
+            try coordinator.resolve(
+                bytes, current: platform, admitted: context().admitted, facts: facts, defaultBrowser: .macOS)
         }
         var expected = workspace.preferences?.tabSwitcher ?? TabSwitcherPreferences()
         expected.layout = .gallery
@@ -534,5 +545,43 @@ extension MacSettingsCommand {
         precondition(menu.window == nil && replay == nil)
         choose()
         precondition(changes.isEmpty && workspace.preferences?.tabSwitcher == expected)
+    }
+
+    private func defaultButtons(_ general: EidosHost) -> [NSButton] {
+        controls(general.root, NSButton.self).filter { $0.accessibilityLabel() == "Make Aven the default browser" }
+    }
+
+    private func verifyDefaultRequest(_ general: EidosHost) async throws {
+        requireKey()
+        guard let button = defaultButtons(general).first, button.window === window,
+            !button.isHiddenOrHasHiddenAncestor, button.isEnabled, button.isAccessibilityEnabled(),
+            controls(button, NSTextField.self).map(\.stringValue) == ["Make Default…"],
+            let target = button.target, let selector = button.action
+        else { fatalError("Missing Make Default control") }
+        button.scrollToVisible(button.bounds)
+        precondition(!button.bounds.isEmpty && button.visibleRect.contains(button.bounds))
+        let before = workspace.preferences
+        button.performClick(nil)
+        try await wait { !self.changes.isEmpty }
+        requireKey()
+        button.performClick(nil)
+        let session = coordinator.defaultBrowserSession
+        let event = Data("1|\(owner.uuidString)|\(session.uuidString)|2|default|open".utf8)
+        precondition(changes == [event] && !button.isEnabled)
+        let bytes = changes.removeFirst()
+        func resolve() throws -> DesktopGeneralSettings.Effect? {
+            try coordinator.resolve(
+                bytes, current: platform, admitted: context().admitted, facts: facts, defaultBrowser: .macOS)
+        }
+        // Stop at the typed intent. Never request a change from the operating system.
+        guard try resolve() == .macMakeDefault, try resolve() == nil else {
+            fatalError("Unexpected Default browser request")
+        }
+        generation += 1
+        refresh(general)
+        let replay = try resolve()
+        precondition(replay == nil && button.window == nil)
+        precondition(NSApp.sendAction(selector, to: target, from: button))
+        precondition(changes.isEmpty && workspace.preferences == before && window.firstResponder === pane)
     }
 }

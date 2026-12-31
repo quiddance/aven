@@ -1419,13 +1419,17 @@ fn sidebar_settings_revoke_missing_controls_and_emit_one_current_edit() {
 
 const SWITCHER_SESSION: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000004";
 
-fn general_root(window: &str, sessions: [&str; 3]) -> Option<Root> {
-    let [startup, sidebar, switcher] = sessions.map(|session| bytes(session.as_bytes()));
+const DEFAULT_SESSION: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000005";
+
+fn general_root(window: &str, sessions: [&str; 4]) -> Option<Root> {
+    let [startup, default_browser, sidebar, switcher] =
+        sessions.map(|session| bytes(session.as_bytes()));
     // SAFETY: all buffers live through the call and Root owns the result.
     let ui = unsafe {
         aven_settings_probe::aven_general_pane_create(
             bytes(window.as_bytes()),
             startup,
+            default_browser,
             sidebar,
             switcher,
         )
@@ -1437,6 +1441,8 @@ fn general_frames(revision: u64) -> Vec<u8> {
     let frames = [
         json!({"version":1,"window":WINDOW,"session":SESSION,"revision":revision,
             "restore":true,"warn":true,"canRestore":true,"canWarn":true}),
+        json!({"version":1,"window":WINDOW,"session":DEFAULT_SESSION,"revision":revision,
+            "status":"macOS","canOpen":true}),
         json!({"version":1,"window":WINDOW,"session":PEER,"revision":revision,
             "position":"right","fullURL":false}),
         json!({"version":1,"window":WINDOW,"session":SWITCHER_SESSION,"revision":revision,
@@ -1457,7 +1463,8 @@ fn reveal_request(revision: u64, heading: u8) -> Vec<u8> {
 
 #[test]
 fn general_pane_reveals_each_current_heading_once_without_focus_or_edits() {
-    let mut root = general_root(WINDOW, [SESSION, PEER, SWITCHER_SESSION]).unwrap();
+    let mut root =
+        general_root(WINDOW, [SESSION, DEFAULT_SESSION, PEER, SWITCHER_SESSION]).unwrap();
     assert!(probe_step(&mut root, &general_frames(1)));
     let old = root.node("Show full URL in the address bar").unwrap();
     assert!(probe_step(&mut root, &general_frames(2)));
@@ -1471,8 +1478,9 @@ fn general_pane_reveals_each_current_heading_once_without_focus_or_edits() {
     assert!(scrolls.next().is_none());
     for (index, title) in [
         (0, "Startup"),
-        (1, "Sidebar and address bar"),
-        (2, "Tab switcher"),
+        (1, "Default browser"),
+        (2, "Sidebar and address bar"),
+        (3, "Tab switcher"),
     ] {
         let heading = nodes.iter().find(|n| n.text == title).unwrap().id;
         let request = reveal_request(2, index);
@@ -1488,15 +1496,22 @@ fn general_pane_reveals_each_current_heading_once_without_focus_or_edits() {
         assert!(edits.is_empty());
         assert_eq!(targets, [(heading, scroll)]);
     }
-    assert!(!probe_step(&mut root, &reveal_request(2, 2)));
+    assert!(!probe_step(&mut root, &reveal_request(2, 3)));
     assert!(root.node("View").is_none());
     assert!(!probe_step(&mut root, &general_frames(3)));
 }
 
 #[test]
 fn general_pane_forwards_raw_edits_and_clears_all_groups() {
-    let mut root = general_root(WINDOW, [SESSION, PEER, SWITCHER_SESSION]).unwrap();
+    let mut root =
+        general_root(WINDOW, [SESSION, DEFAULT_SESSION, PEER, SWITCHER_SESSION]).unwrap();
     assert!(probe_step(&mut root, &general_frames(1)));
+    let make_default = root.node("Make Aven the default browser").unwrap();
+    assert_eq!(
+        root.click(make_default),
+        [format!("1|{WINDOW}|{DEFAULT_SESSION}|1|default|open").into_bytes()]
+    );
+    assert!(root.click(make_default).is_empty());
     for (label, value, session, change) in [
         ("Warn before quitting", 0, SESSION, "warn|0"),
         ("Show full URL in the address bar", 1, PEER, "fullURL|1"),
@@ -1518,6 +1533,8 @@ fn general_pane_forwards_raw_edits_and_clears_all_groups() {
         [format!("1|{WINDOW}|{SWITCHER_SESSION}|1|layout|gallery").into_bytes()]
     );
     assert!(probe_step(&mut root, b""));
+    assert!(root.node("Make Aven the default browser").is_none());
+    assert!(root.click(make_default).is_empty());
     assert!(root.node("View").is_none());
     assert!(root.node("Sidebar position").is_none());
     assert!(root.node("Warn before quitting").is_none());
@@ -1527,18 +1544,25 @@ fn general_pane_forwards_raw_edits_and_clears_all_groups() {
 #[test]
 fn general_pane_rejects_malformed_stale_or_partial_delivery_permanently() {
     for ids in [
-        [SESSION, SESSION, PEER],
-        [SESSION, PEER, SESSION],
-        [SESSION, PEER, PEER],
+        [SESSION, SESSION, PEER, SWITCHER_SESSION],
+        [SESSION, "bad", PEER, SWITCHER_SESSION],
+        [SESSION, DEFAULT_SESSION, SESSION, PEER],
+        [SESSION, DEFAULT_SESSION, PEER, SESSION],
+        [SESSION, DEFAULT_SESSION, PEER, PEER],
     ] {
         assert!(general_root(WINDOW, ids).is_none());
     }
-    let ids = [SESSION, PEER, SWITCHER_SESSION];
+    let ids = [SESSION, DEFAULT_SESSION, PEER, SWITCHER_SESSION];
     assert!(general_root("bad", ids).is_none());
-    let mut cross = general_root(WINDOW, [SESSION, SWITCHER_SESSION, PEER]).unwrap();
+    let mut cross =
+        general_root(WINDOW, [SESSION, DEFAULT_SESSION, SWITCHER_SESSION, PEER]).unwrap();
     assert!(!probe_step(&mut cross, &general_frames(1)));
     assert!(cross.node("Warn before quitting").is_none());
     drop(cross);
+    let mut missing = general_frames(2);
+    let first = missing.iter().position(|b| *b == 10).unwrap();
+    let second = missing[first + 1..].iter().position(|b| *b == 10).unwrap();
+    missing.drain(first..=first + second);
     let mut trailing = general_frames(2);
     trailing.push(b'\n');
     let mut truncated = general_frames(2);
@@ -1546,6 +1570,7 @@ fn general_pane_rejects_malformed_stale_or_partial_delivery_permanently() {
     let mut mismatched = general_frames(2);
     mismatched[1] = 3;
     for invalid in [
+        missing,
         trailing,
         truncated,
         mismatched,
@@ -1553,12 +1578,13 @@ fn general_pane_rejects_malformed_stale_or_partial_delivery_permanently() {
         vec![3; 10],
         general_frames(1),
         reveal_request(0, 0),
-        reveal_request(1, 3),
+        reveal_request(1, 4),
     ] {
         let mut root = general_root(WINDOW, ids).unwrap();
         assert!(probe_step(&mut root, &general_frames(1)));
         assert!(!probe_step(&mut root, &invalid));
         assert!(root.node("Warn before quitting").is_none());
+        assert!(root.node("Make Aven the default browser").is_none());
         assert!(root.node("Sidebar position").is_none());
         assert!(root.node("View").is_none());
         assert!(!probe_step(&mut root, &general_frames(4)));
