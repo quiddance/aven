@@ -114,6 +114,8 @@ impl NavigationView {
         self.revision = self.revision.max(revision);
         let frame = bytes
             .filter(|_| newer && page > 0 && page >= self.page)
+            // Serde also accepts positional arrays for named structs.
+            .filter(|bytes| bytes.trim_ascii_start().starts_with(b"{"))
             .and_then(|bytes| serde_json::from_slice::<Frame>(bytes).ok())
             .filter(|f| {
                 f.version == 1 && f.window == self.window && Some(&f.token) != self.token.as_ref()

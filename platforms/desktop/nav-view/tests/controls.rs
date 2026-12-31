@@ -117,6 +117,8 @@ fn retired_buttons_cannot_click_through_batched_replacements() {
 #[test]
 fn stale_or_invalid_input_revokes_all_controls() {
     let line = DATA.lines().nth(1).unwrap();
+    let positional =
+        format!(r#" [1,"{WINDOW}","AAAAAAAA-BBBB-CCCC-DDDD-000000000012",false,true,true,true]"#);
     let foreign = line.replace(WINDOW, "AAAAAAAA-BBBB-CCCC-DDDD-000000000099");
     let extra = line.replacen('{', r#"{"url":"hidden","#, 1);
     let duplicate = line.replacen('{', r#"{"version":1,"#, 1);
@@ -124,6 +126,7 @@ fn stale_or_invalid_input_revokes_all_controls() {
         (2, 2, None),
         (1, 2, Some(frame(1))),
         (2, 1, Some(frame(1))),
+        (2, 2, Some(positional.as_bytes())),
         (2, 2, Some(foreign.as_bytes())),
         (2, 2, Some(extra.as_bytes())),
         (2, 2, Some(duplicate.as_bytes())),
