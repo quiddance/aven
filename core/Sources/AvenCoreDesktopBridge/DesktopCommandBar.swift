@@ -46,7 +46,32 @@ public typealias CommandBarDecorationVisitor =
         UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<UInt8>?, Int32
     ) -> Void
 
-private final class DesktopCommandBar {
+/// Presentation only. IDs are local to one session and lookup, never submission credentials.
+struct DesktopCommandRows: Sendable {
+    enum Target: Hashable, Sendable {
+        case provider(UUID), navigation, openTab(UUID), closedTab(UUID), history(URL), suggestion(String)
+        case action(CommandAction.Target), browse, newDocument, frequent(URL), folio(UUID, generation: UUID?)
+    }
+
+    struct Row: Identifiable, Sendable {
+        struct ID: Hashable, Sendable {
+            fileprivate let scope: UUID
+            let target: Target
+        }
+
+        let id: ID
+        let title: String
+        let detail: String
+        let hint: String
+        let enabled: Bool
+        let selected: Bool
+    }
+
+    let list: [Row]
+    let frequent: [Row]
+}
+
+final class DesktopCommandBar {
     private static let historyLimit = 20
     private static let countedHistoryLimit = 512 + 64
     private static let nativeSearchRowID = "native-search"
@@ -75,6 +100,7 @@ private final class DesktopCommandBar {
         return shownFrequent[index - listCount]
     }
 
+    private var projectionScope: (lookup: CommandBarSession.Lookup, id: UUID)?
     private var shownLookup: CommandBarSession.Lookup?
     private var catalog: DesktopCommandCatalog?
     private var actionsAllowed: Bool { catalog != nil && !addingSplit && workflow.provider == nil }
@@ -223,6 +249,7 @@ private final class DesktopCommandBar {
     func setQuery(_ query: String) {
         guard !visiting, query != workflow.query else { return }
         workflow.query = query
+        projectionScope = nil
         shownLookup = nil
         workflow.queryChanged()
         invalidateNativeSearch()
@@ -235,6 +262,7 @@ private final class DesktopCommandBar {
 
     func clearProvider() {
         guard !visiting else { return }
+        projectionScope = nil
         workflow.clearProvider()
         clearHistory()
         shownRevision = nil
@@ -529,7 +557,66 @@ private final class DesktopCommandBar {
         }
     }
 
+    func projectedRows(includeFrequent: Bool = false) -> DesktopCommandRows? {
+        guard !visiting, let revisions, revisions.context == initialContextRevision else { return nil }
+        if isPrivate {
+            guard workspace == nil, child == nil else { return nil }
+        } else {
+            guard let workspace, !workspace.visiting,
+                child == nil || revisions.window?.owner === workspace,
+                workspace.spaceIsAccessible(spaceID), workspace.profileIsAccessible(profileID)
+            else { return nil }
+        }
+        var rows: [(CommandRow, Bool)] = []
+        enumerateRows(includeFrequent: includeFrequent) { row, selected in rows.append((row, selected)) }
+        guard shownRevision == revisions.rows, let shownLookup, shownLookup == lookup else { return nil }
+        let scope = projectionScope.flatMap { $0.lookup == shownLookup ? $0.id : nil } ?? UUID()
+        projectionScope = (shownLookup, scope)
+        var list: [DesktopCommandRows.Row] = []
+        var frequent: [DesktopCommandRows.Row] = []
+        for (index, (row, selected)) in rows.enumerated() {
+            let target: DesktopCommandRows.Target
+            if shownResults.indices.contains(index) {
+                target = projectionTarget(shownResults[index])
+            } else if shownNewDocument && index == shownResults.count {
+                target = .newDocument
+            } else if let match = self.frequent(at: index) {
+                target = .frequent(match.id)
+            } else {
+                return nil
+            }
+            let item = DesktopCommandRows.Row(
+                id: .init(scope: scope, target: target), title: row.title, detail: row.detail,
+                hint: row.action, enabled: row.enabled, selected: selected)
+            if index < listCount { list.append(item) } else { frequent.append(item) }
+        }
+        return DesktopCommandRows(list: list, frequent: frequent)
+    }
+
+    private func projectionTarget(_ item: CommandCatalogRow) -> DesktopCommandRows.Target {
+        switch item {
+        case .folio(let id, _): return .folio(id, generation: folioGenerations[id])
+        case .action(let action): return .action(action.target)
+        case .browse: return .browse
+        case .destination(let result):
+            switch result {
+            case .provider(let provider): return .provider(provider.id)
+            case .navigation: return .navigation
+            case .tab(let tab): return .openTab(tab.id)
+            case .closed(let tab): return .closedTab(tab.id)
+            case .history(let match): return .history(match.id)
+            case .suggestion(let text): return .suggestion(text)
+            }
+        }
+    }
+
     func visit(_ visitor: CommandBarVisitor, context: UnsafeMutableRawPointer?, includeFrequent: Bool = false) {
+        enumerateRows(includeFrequent: includeFrequent) { row, selected in
+            row.visit(visitor, context: context, selected: selected)
+        }
+    }
+
+    private func enumerateRows(includeFrequent: Bool, emit: (CommandRow, Bool) -> Void) {
         guard !visiting else { return }
         let previousLookup = shownLookup
         let previous = shownResults
@@ -602,21 +689,22 @@ private final class DesktopCommandBar {
                 row = destinationRow(
                     destination, preferences: contextValues.preferences, workspace: contextValues.workspace)
             }
-            row.visit(visitor, context: context, selected: index == workflow.selectedIndex)
+            emit(row, index == workflow.selectedIndex)
         }
         if shownNewDocument {
-            CommandRow(
+            let row = CommandRow(
                 kind: .navigation, id: BrowserCommand.newDocument.rawValue,
                 title: BrowserCommand.newDocument.title, action: "New Document"
             )
-            .visit(visitor, context: context, selected: workflow.selectedIndex == shownResults.count)
+            emit(row, workflow.selectedIndex == shownResults.count)
         }
         for (index, match) in shownFrequent.enumerated() {
-            CommandRow(
+            let row = CommandRow(
                 kind: .frequent, id: String(index + 1), title: match.displayTitle,
                 detail: CommandBarResult.displayAddress(match.url), action: "Frequent site",
                 enabled: canOpen(match.url, workspace: contextValues.workspace)
-            ).visit(visitor, context: context, selected: false)
+            )
+            emit(row, false)
         }
     }
 
@@ -731,7 +819,7 @@ private final class DesktopCommandBar {
             && current() != nil
     }
 
-    func submit(index: Int?, providerOnly: Bool) -> (Submission, String?) {
+    fileprivate func submit(index: Int?, providerOnly: Bool) -> (Submission, String?) {
         guard !addingSplit else { return (.none, nil) }
         return resolveSubmission(index: index, providerOnly: providerOnly)
     }
@@ -746,7 +834,7 @@ private final class DesktopCommandBar {
                 in: child, space: spaceID, selected: splitAnchor, split: initialSplit)) != nil
     }
 
-    func submitSplit(index: Int?, providerOnly: Bool) -> (SplitSubmission, String?) {
+    fileprivate func submitSplit(index: Int?, providerOnly: Bool) -> (SplitSubmission, String?) {
         guard canSubmitSplit, let workspace else { return (.none, nil) }
         let (kind, value) = resolveSubmission(index: index, providerOnly: providerOnly, asSplit: true)
         guard let value else { return (.none, nil) }

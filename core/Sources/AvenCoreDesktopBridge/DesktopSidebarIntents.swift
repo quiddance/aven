@@ -1,0 +1,81 @@
+import AvenCore
+import Foundation
+
+/// One binding per mounted regular window. The host delivers presentations and resolves clicks synchronously.
+final class DesktopSidebarBinding {
+    enum Target: Equatable {
+        case workspace(Action, UUID)
+        case command(BrowserCommand)
+    }
+
+    struct Presentation {
+        let token: UUID
+        let bytes: Data
+    }
+
+    private struct Stamp {
+        let token: UUID
+        let state: DesktopSidebarState
+        let access: UInt64
+        let workspace: UInt64
+        let rows: UInt64
+    }
+
+    private weak var owner: DesktopWorkspace?
+    private let window: UUID
+    private var current: Stamp?
+
+    init(owner: DesktopWorkspace, window: UUID) {
+        self.owner = owner
+        self.window = window
+    }
+
+    func retire() {
+        current = nil
+    }
+
+    func present(_ state: DesktopSidebarState) -> Presentation? {
+        retire()
+        guard let owner, let bytes = owner.sidebarTransfer(in: window, state: state),
+            let revisions = owner.commandRevisions(in: window == owner.primaryWindowID ? nil : window)
+        else { return nil }
+        let token = UUID()
+        current = Stamp(
+            token: token, state: state, access: owner.protectedAccessRevision,
+            workspace: owner.revision, rows: revisions.rows)
+        return Presentation(token: token, bytes: bytes)
+    }
+
+    /// The result is a command target, never authority for a later workspace mutation.
+    func resolve(_ bytes: Data, state: DesktopSidebarState) -> Target? {
+        guard let owner, let current, state.windowID == window, state.spaceID == current.state.spaceID,
+            state.loadedTabIDs == current.state.loadedTabIDs, state.selection == current.state.selection,
+            current.access == owner.protectedAccessRevision, current.workspace == owner.revision,
+            current.rows == owner.commandRevisions(in: window == owner.primaryWindowID ? nil : window)?.rows,
+            bytes.count <= 192, let text = String(data: bytes, encoding: .ascii)
+        else { return nil }
+        let fields = text.components(separatedBy: "|")
+        guard fields.count >= 5, fields[0] == "1", fields[1] == window.uuidString,
+            fields[2] == state.spaceID.uuidString, fields[3] == current.token.uuidString,
+            let snapshot = owner.sidebarSnapshot(in: window, state: state)
+        else { return nil }
+
+        let action = fields.dropFirst(4)
+        for row in snapshot.rows {
+            switch row.content {
+            case .tab(let tab, _) where action == ["tab", tab.id.uuidString]:
+                return .workspace(.selectTab, tab.id)
+            case .split(let split, _, let panes):
+                if let pane = panes.first(where: { action == ["pane", split.uuidString, $0.id.uuidString] }) {
+                    return .workspace(.selectTab, pane.id)
+                }
+            case .folder(let folder) where action == ["folder", folder.id.uuidString]:
+                return .workspace(.toggleFolder, folder.id)
+            case .newTab where action == ["new"]:
+                return .command(.newTab)
+            default: continue
+            }
+        }
+        return nil
+    }
+}

@@ -4,7 +4,7 @@
 
 ## Ownership and input
 
-Keep the returned view for the lifetime of the mount. On the UI thread call `apply` with the destination window and Space IDs and the current transfer. Forward missing data as `None`. The view discards previous controls on rejection, lock or scope change. A fresh grant starts a new set of controls even if revocation and restoration happen in one batch. Drop the view when retiring the mount.
+Keep the returned view for the lifetime of the mount. On the UI thread call `apply` with the destination window and Space IDs and the current [presentation token and transfer](sidebar-intents.md). Forward missing data as `None`. The view discards previous controls on rejection, lock or scope change. A fresh grant starts a new set of controls even if revocation and restoration happen in one batch. Drop the view when retiring the mount.
 
 AvenCore supplies order, disclosure, depth, active state and temporary selection. Each group uses its typed model key within a scope lifetime. Each pane has a separate tab target within its split. Title changes update both text and spoken labels without changing IDs. Buttons emit window and Space IDs with one action to activate a tab, activate a split pane, toggle a folder or request New Tab. The parent must revalidate every request against current access, scope and membership. Never queue or replay snapshots or log private display text.
 

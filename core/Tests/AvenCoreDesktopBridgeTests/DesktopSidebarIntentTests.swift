@@ -1,0 +1,151 @@
+import AvenCore
+import Foundation
+import XCTest
+
+@testable import AvenCoreDesktopBridge
+
+final class DesktopSidebarIntentTests: XCTestCase {
+    private func fixture(protected: Bool = false) throws -> (DesktopWorkspace, DesktopSidebarState, URL) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("workspace.json")
+        var workspace = Workspace()
+        let space = try SidebarFixture.fixture(profile: workspace.profiles[0].id)
+        workspace.spaces = [space]
+        workspace.selectedSpaceID = space.id
+        if protected {
+            workspace.version = 2
+            workspace.spaces[0].protection = .init(method: .password)
+        } else {
+            workspace.spaces.append(AvenSpace(name: "Other", profileID: space.profileID))
+        }
+        try JSONEncoder().encode(workspace).write(to: path)
+        let owner = try DesktopWorkspace(path: path.path, supportsProtection: protected)
+        return (
+            owner,
+            DesktopSidebarState(
+                windowID: owner.primaryWindowID, spaceID: space.id,
+                loadedTabIDs: try [SidebarFixture.id(6)]), path
+        )
+    }
+
+    private func actions(_ binding: DesktopSidebarBinding, _ state: DesktopSidebarState) throws -> [Data] {
+        let presentation = try XCTUnwrap(binding.present(state))
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let path = repo.appendingPathComponent("platforms/desktop/sidebar-view/tests/fixtures/actions-v1.txt")
+        return try String(contentsOf: path, encoding: .ascii)
+            .replacingOccurrences(of: SidebarFixture.id(0).uuidString, with: state.windowID.uuidString)
+            .replacingOccurrences(of: SidebarFixture.id(42).uuidString, with: presentation.token.uuidString)
+            .split(separator: "\n").map { Data($0.utf8) }
+    }
+
+    func testRustIntentsResolveWithoutExecuting() throws {
+        let (owner, state, path) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let before = try Data(contentsOf: path)
+        let revision = owner.revision
+        let id = SidebarFixture.id
+        let expected: [DesktopSidebarBinding.Target] = try [
+            .workspace(.selectTab, id(2)), .workspace(.selectTab, id(3)), .workspace(.toggleFolder, id(5)),
+            .workspace(.selectTab, id(6)), .command(.newTab), .workspace(.selectTab, id(7)),
+            .workspace(.selectTab, id(8)), .workspace(.selectTab, id(9)),
+        ]
+        let inputs = try actions(binding, state)
+        XCTAssertEqual(inputs.count, expected.count)
+        for (input, target) in zip(inputs, expected) {
+            XCTAssertEqual(binding.resolve(input, state: state), target)
+        }
+        XCTAssertEqual(owner.revision, revision)
+        XCTAssertEqual(try Data(contentsOf: path), before)
+    }
+
+    func testRejectMalformedHiddenAndRetiredIntents() throws {
+        let (owner, state, _) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let input = try actions(binding, state)[3]
+        let prefix = String(decoding: input.dropLast(40), as: UTF8.self)
+        let id = SidebarFixture.id
+        for suffix in try [
+            "", "new|", "new\0", "tab|\(id(11))", "folder|\(id(7))", "tab|\(id(8))",
+            "pane|\(id(10))|\(id(7))", "pane|\(id(4))|\(id(8))", String(repeating: "x", count: 200),
+        ] {
+            XCTAssertNil(binding.resolve(Data((prefix + suffix).utf8), state: state))
+        }
+        let valid = String(decoding: input, as: UTF8.self)
+        for invalid in [
+            "2" + valid.dropFirst(), valid.replacingOccurrences(of: state.windowID.uuidString, with: UUID().uuidString),
+            valid.replacingOccurrences(of: state.spaceID.uuidString, with: UUID().uuidString),
+        ] {
+            XCTAssertNil(binding.resolve(Data(invalid.utf8), state: state))
+        }
+        owner.visitSnapshot { _ in XCTAssertNil(binding.resolve(input, state: state)) }
+        var hidden = state
+        hidden.loadedTabIDs.removeAll()
+        XCTAssertNil(binding.resolve(input, state: hidden))
+        let next = try actions(binding, hidden)[3]
+        XCTAssertNil(binding.resolve(next, state: hidden))
+        _ = try actions(binding, state)
+        XCTAssertNil(binding.resolve(input, state: state))
+        let latest = try actions(binding, state)[3]
+        XCTAssertNotNil(binding.resolve(latest, state: state))
+        binding.retire()
+        XCTAssertNil(binding.resolve(latest, state: state))
+        withExtendedLifetime(owner) {}
+    }
+
+    func testSplitReplacementInvalidatesEvenRetainedPane() throws {
+        let (owner, state, _) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let inputs = try actions(binding, state)
+        try owner.mutate { workspace in
+            workspace.spaces[0].splits[0].tabIDs = try [SidebarFixture.id(8), SidebarFixture.id(7)]
+        }
+        XCTAssertNil(binding.resolve(inputs[6], state: state))
+        let fresh = try actions(binding, state)
+        XCTAssertNotNil(binding.resolve(fresh[6], state: state))
+        XCTAssertNil(binding.resolve(fresh[7], state: state))
+        withExtendedLifetime(owner) {}
+    }
+
+    func testSecondaryWindowSwitchReturnAndClose() throws {
+        let (owner, primary, _) = try fixture()
+        let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+        let state = DesktopSidebarState(windowID: child.id, spaceID: primary.spaceID)
+        let binding = DesktopSidebarBinding(owner: owner, window: child.id)
+        let input = try actions(binding, state)[4]
+        XCTAssertNotNil(binding.resolve(input, state: state))
+        XCTAssertNil(binding.resolve(input, state: primary))
+        let other = try XCTUnwrap(owner.snapshot?.spaces.last)
+        for space in [other.id, primary.spaceID] {
+            try owner.selectRegularWindow(id: child.id, action: Action.selectSpace.rawValue, target: space.uuidString)
+            XCTAssertNil(binding.resolve(input, state: state))
+        }
+        let latest = try actions(binding, state)[4]
+        owner.closeRegularWindow(child.id)
+        XCTAssertNil(binding.resolve(latest, state: state))
+    }
+
+    #if !os(Windows)
+        func testLockAndRegrantCannotReviveIntent() throws {
+            let (owner, state, _) = try fixture(protected: true)
+            try owner.enableProtection()
+            let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+            func grant() throws {
+                let request = try owner.beginSpaceAuthentication(in: nil, space: state.spaceID)
+                try owner.finishSpaceAuthentication(in: nil, token: request.token, authenticated: true)
+            }
+            try grant()
+            let input = try actions(binding, state)[0]
+            XCTAssertNotNil(binding.resolve(input, state: state))
+            try owner.lockProtectedSpace(state.spaceID)
+            XCTAssertNil(binding.resolve(input, state: state))
+            try grant()
+            XCTAssertNil(binding.resolve(input, state: state))
+            let latest = try actions(binding, state)[0]
+            XCTAssertNotNil(binding.resolve(latest, state: state))
+            withExtendedLifetime(owner) {}
+        }
+    #endif
+}
