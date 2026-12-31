@@ -1,0 +1,179 @@
+import Foundation
+
+/// One synchronous owner per regular window and native root. No browser actions are executed here.
+final class DesktopWindowTransfer {
+    typealias FindOwner = DesktopFindIntents<UInt64>
+
+    struct Find {
+        let document: UInt64
+        let generation: UInt64
+        var queryRevision: UInt64
+        let count: String
+        let spokenCount: String
+        let previous: Bool
+        let next: Bool
+        let close: Bool
+        let replacement: String?
+
+        fileprivate func encoded() -> Data? {
+            guard document > 0, generation > 0, queryRevision > 0,
+                ![count, spokenCount, replacement ?? ""].contains(where: { $0.utf8.contains(0) })
+            else { return nil }
+            var state: [String: Any] = [
+                "generation": generation, "query_revision": queryRevision, "shown": true,
+                "count": count, "spoken_count": spokenCount, "previous": previous, "next": next, "close": close,
+            ]
+            state["replace_query"] = replacement
+            return try? JSONSerialization.data(withJSONObject: ["document": document, "state": state])
+        }
+    }
+
+    enum Result {
+        case sidebar(DesktopSidebarBinding.Target)
+        case command(DesktopCommandRows.Target)
+        case find(FindOwner.Delivery)
+    }
+
+    private struct Event: Codable {
+        enum Kind: String, Codable { case sidebar, commands, find }
+        let version: UInt8
+        let window: UUID
+        let space: UUID
+        let revision: UInt64
+        let kind: Kind
+        let payload: String
+
+        static func read(_ bytes: Data) -> Self? {
+            guard bytes.count <= 1 << 20, let event = try? JSONDecoder().decode(Self.self, from: bytes),
+                event.version == 1
+            else { return nil }
+            // Match the compact, key-sorted Rust envelope. Reject extra, duplicate or coerced fields.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return (try? encoder.encode(event)) == bytes ? event : nil
+        }
+    }
+
+    private weak var owner: DesktopWorkspace?
+    private let window: UUID
+    private let sidebar: DesktopSidebarBinding
+    private var commands: (bar: DesktopCommandBar, transfer: DesktopCommandTransfer, opening: UInt64)?
+    private var currentSpace: UUID?
+    private var currentFind: Find?
+    private var generation: UInt64 = 0
+    private var sending = false
+    private(set) var revision: UInt64 = 0
+    let root = FindOwner.Root()
+
+    init(owner: DesktopWorkspace, window: UUID) {
+        self.owner = owner
+        self.window = window
+        sidebar = DesktopSidebarBinding(owner: owner, window: window)
+    }
+
+    private func invalidate() {
+        currentSpace = nil
+        currentFind = nil
+        sidebar.retire()
+        commands?.transfer.retire()
+        commands = nil
+    }
+
+    private func start() -> Bool {
+        guard !sending else { return false }
+        guard revision < UInt64.max else { invalidate(); return false }
+        sending = true
+        revision += 1
+        return true
+    }
+
+    private var header: String {
+        #"{"version":1,"window":"\#(window.uuidString)","revision":\#(revision),"content":"#
+    }
+
+    func clear(send: (Data) -> Bool) -> Bool {
+        guard start() else { return false }
+        defer { sending = false }
+        invalidate()
+        return send(Data((header + "null}").utf8))
+    }
+
+    func present(_ state: DesktopSidebarState, find: Find?, bar: DesktopCommandBar?, send: (Data) -> Bool) -> Bool {
+        guard start() else { return false }
+        var accepted = false
+        defer {
+            if !accepted { invalidate() }
+            sending = false
+        }
+        guard let owner, !owner.visiting, let presentation = sidebar.present(state) else { return false }
+        // Only UUIDs and positive integers are interpolated. Preserve each nested encoder's bytes.
+        var bytes = Data(
+            (header
+                + #"{"space":"\#(state.spaceID.uuidString)","sidebar_token":"\#(presentation.token.uuidString)","sidebar":"#)
+                .utf8)
+        bytes.append(presentation.bytes)
+        if let find {
+            if find.generation == generation {
+                guard currentSpace == state.spaceID, let currentFind, currentFind.document == find.document,
+                    find.replacement == nil
+                        ? find.queryRevision == currentFind.queryRevision
+                        : find.queryRevision > currentFind.queryRevision
+                else { return false }
+            } else {
+                guard find.generation > generation, find.replacement != nil else { return false }
+                generation = find.generation
+            }
+            guard let encoded = find.encoded() else { return false }
+            bytes.append(Data(#","find":"#.utf8))
+            bytes.append(encoded)
+        }
+        if commands?.bar !== bar {
+            commands?.transfer.retire()
+            commands = bar.map { ($0, DesktopCommandTransfer(bar: $0, includeFrequent: true), revision) }
+        }
+        if let commands {
+            guard commands.bar.belongs(to: owner, window: window, space: state.spaceID),
+                let rows = commands.transfer.refresh()
+            else { return false }
+            let session = commands.transfer.session.uuidString
+            let prefix =
+                #","commands":{"session":"\#(session)","revision":\#(commands.transfer.revision),"opening":\#(commands.opening),"state":"#
+            bytes.append(Data(prefix.utf8))
+            bytes.append(rows)
+            bytes.append(Data("}".utf8))
+        }
+        bytes.append(Data("}}".utf8))
+        guard bytes.count <= 1 << 20, send(bytes), sidebar.isCurrent(state) else { return false }
+        currentSpace = state.spaceID
+        currentFind = find
+        accepted = true
+        return true
+    }
+
+    func resolve(_ bytes: Data, state: DesktopSidebarState, findOwner: FindOwner? = nil, document: UInt64? = nil)
+        -> Result?
+    {
+        guard !sending, owner?.visiting == false, currentSpace == state.spaceID, sidebar.isCurrent(state),
+            let event = Event.read(bytes), event.window == window, event.space == state.spaceID,
+            event.revision == revision
+        else { return nil }
+        let payload = Data(event.payload.utf8)
+        switch event.kind {
+        case .sidebar: return sidebar.resolve(payload, state: state).map(Result.sidebar)
+        case .commands: return commands?.transfer.resolve(payload).map(Result.command)
+        case .find:
+            guard let currentFind, let document, document == currentFind.document, let findOwner,
+                findOwner.revision == currentFind.queryRevision,
+                findOwner.owns(root, generation: currentFind.generation, on: document)
+            else { return nil }
+            let delivery = findOwner.ingest(payload, from: root, on: document)
+            if case .ignored = delivery { return nil }
+            if findOwner.session.presentation == nil {
+                self.currentFind = nil
+            } else {
+                self.currentFind?.queryRevision = findOwner.revision
+            }
+            return .find(delivery)
+        }
+    }
+}

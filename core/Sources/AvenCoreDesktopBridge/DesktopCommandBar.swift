@@ -574,6 +574,10 @@ final class DesktopCommandBar {
             search: nativeSearch)
     }
 
+    func belongs(to owner: DesktopWorkspace, window: UUID, space: UUID) -> Bool {
+        !isPrivate && workspace === owner && (child ?? owner.primaryWindowID) == window && spaceID == space
+    }
+
     func projectedRows(includeFrequent: Bool = false) -> DesktopCommandRows? {
         guard !visiting, let revisions, revisions.context == initialContextRevision else { return nil }
         if isPrivate {
