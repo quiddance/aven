@@ -40,10 +40,7 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
     private var workspace = Workspace()
     private let source = UUID()
     private var generation: UInt64 = 1
-    private lazy var startup = DesktopStartupSettings(navigation: navigation)
-    private lazy var sidebar = DesktopSidebarSettings(navigation: navigation, macSource: source)
-    private lazy var switcher = DesktopTabSwitcherSettings(navigation: navigation, macSource: source)
-
+    private lazy var coordinator = DesktopGeneralSettings(navigation: navigation, macSource: source)
     private static func requireGuest() {
         var model = [CChar](repeating: 0, count: 128)
         var size = model.count
@@ -397,9 +394,7 @@ extension MacSettingsCommand {
         back.performClick(nil)
         try await finish(again, action: "back")
         precondition(navigation.snapshot.selected == .links && heading.stringValue == "Links")
-        startup.retire()
-        sidebar.retire()
-        switcher.retire()
+        coordinator.retire()
         precondition(general.updateSnapshot(Data()))
         precondition(
             controls(general.root, NSPopUpButton.self).isEmpty && controls(general.root, NSSwitch.self).isEmpty)
@@ -417,9 +412,10 @@ extension MacSettingsCommand {
             }
         }
         let pointer = bytes(owner) { window in
-            bytes(startup.session) { first in
-                bytes(sidebar.session) { second in
-                    bytes(switcher.session) { third in aven_general_pane_create(window, first, second, third) }
+            bytes(coordinator.startupSession) { first in
+                bytes(coordinator.sidebarSession) { second in
+                    bytes(coordinator.switcherSession) { third in aven_general_pane_create(window, first, second, third)
+                    }
                 }
             }
         }
@@ -440,34 +436,26 @@ extension MacSettingsCommand {
         return data
     }
 
-    private var snapshot: DesktopTabSwitcherSettings.MacSnapshot {
-        .init(
+    private var facts: DesktopGeneralSettings.Facts {
+        let prefs = workspace.preferences ?? BrowserPreferences()
+        return .macOS(
             scope: navigation.snapshot.scope, source: source, revision: generation,
-            value: workspace.preferences?.tabSwitcher ?? .init())
+            restore: prefs.restoreSession, warn: true, position: workspace.sidebarPosition ?? .left,
+            fullURL: prefs.showFullURL, switcher: prefs.tabSwitcher)
     }
 
     private func refresh(_ general: EidosHost) {
         requireKey()
         let c = context()
-        let prefs = workspace.preferences ?? BrowserPreferences()
-        let values = DesktopSidebarSettings.MacSnapshot(
-            scope: c.scope, source: source, revision: generation, position: workspace.sidebarPosition ?? .left,
-            fullURL: prefs.showFullURL)
-        guard
-            let first = startup.present(
-                from: c.scope, current: platform, admitted: c.admitted,
-                availability: .macOS(restore: prefs.restoreSession, warn: true)),
-            let second = sidebar.present(
-                from: c.scope, current: platform, admitted: c.admitted, availability: .macOS(values)),
-            let third = switcher.present(from: c.scope, current: platform, admitted: c.admitted, mac: snapshot),
-            [startup.revision, sidebar.revision, switcher.revision].allSatisfy({ $0 == generation })
+        guard let frame = coordinator.present(from: c.scope, current: platform, admitted: c.admitted, facts: facts),
+            frame.revision == generation
         else { fatalError("Unmatched group revisions") }
         var data = packet(1)
-        data.append(first)
+        data.append(frame.startup)
         data.append(10)
-        data.append(second)
+        data.append(frame.sidebar)
         data.append(10)
-        data.append(third)
+        data.append(frame.switcher)
         precondition(general.updateSnapshot(data))
         pane.layoutSubtreeIfNeeded()
         let menus = controls(general.root, NSPopUpButton.self)
@@ -529,20 +517,21 @@ extension MacSettingsCommand {
         try await wait { !self.changes.isEmpty }
         requireKey()
         choose()
-        let event = Data("1|\(owner.uuidString)|\(switcher.session.uuidString)|1|layout|gallery".utf8)
+        let event = Data("1|\(owner.uuidString)|\(coordinator.switcherSession.uuidString)|1|layout|gallery".utf8)
         precondition(changes == [event] && !menu.isEnabled)
         let bytes = changes.removeFirst()
-        func resolve() -> TabSwitcherPreferences? {
-            switcher.resolveMac(bytes, current: platform, admitted: context().admitted, mac: snapshot)
+        func resolve() throws -> DesktopGeneralSettings.Effect? {
+            try coordinator.resolve(bytes, current: platform, admitted: context().admitted, facts: facts)
         }
-        var expected = snapshot.value
+        var expected = workspace.preferences?.tabSwitcher ?? TabSwitcherPreferences()
         expected.layout = .gallery
-        guard let next = resolve(), next == expected, resolve() == nil,
+        guard case .macSwitcher(let next) = try resolve(), next == expected, try resolve() == nil,
             workspace.updateBrowserPreferences({ $0.tabSwitcher = next }) != nil
         else { fatalError("Invalid switcher change") }
         generation += 1
         refresh(general)
-        precondition(menu.window == nil && resolve() == nil)
+        let replay = try resolve()
+        precondition(menu.window == nil && replay == nil)
         choose()
         precondition(changes.isEmpty && workspace.preferences?.tabSwitcher == expected)
     }
