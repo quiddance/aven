@@ -267,3 +267,20 @@ the [unchanged Startup and menu probes](../../tools/eidos-settings-probe/native/
 and the separate diagnostic each passed twice in the isolated Mac guest.
 All 29 combined host checks passed. Retain the two #43 failures. The new
 evidence is for test-only #50, with no shipping SDK change.
+
+## Settings layout and scoped sidebar · QUI-638 through QUI-641
+
+On 1 January 2027 the [search exchange](../../platforms/desktop/settings-view/examples/search_exchange.rs)
+sent mounted Startup and Tab switcher headings to both owners. After the Mac
+menu closed or the Windows header cleared, each delivered index 1 only once.
+The matching Eidos heading emitted one scroll request with no focus or
+preference change. These are test-only layout callbacks over synthetic
+group frames. See [separate native checks](settings-group-reveal.md).
+
+The [sidebar exchange](sidebar-intents.md) checked five targets and rejected
+their earlier events after refresh. The test workspace stayed unchanged.
+All 286 Swift cases in 43 suites, 25 Rust configurations with Windows ARM64
+checks, nine paired checks and 15 runner tests passed on Eidos #51.
+The Recent Tabs fixture now releases its workspace before throwing cleanup.
+The Windows job on 2d1562bb reported eight cleanup errors. Local success
+does not establish Windows file handle behavior.

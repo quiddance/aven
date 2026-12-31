@@ -753,3 +753,10 @@ in the first session and all 20 fresh comparisons were exact in the second.
 The other plan in each session timed out at the initial editor guard. No
 session completed both plans. Do not combine the two results for acceptance.
 The reverse order kept the earlier 33 changed pixels.
+
+The [Eidos #52 diagnostic](mac-find-initial-focus.md) subsequently
+completed both plans in each of two isolated sessions. All 20 fresh
+and 20 retained comparisons matched main f7c1719f exactly each time,
+including repeats. All 96 initial editor requests succeeded. These
+checks cover the diagnostic stack with the native field below the
+embedded host. Keep the existing baselines and the earlier failures.

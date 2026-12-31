@@ -5,7 +5,7 @@ import Foundation
 private typealias Navigation = DesktopSettingsNavigation
 private typealias Demand = DesktopSettingsDemand
 
-// Only synthetic window/session identifiers and the real v1 frames go to the Rust view.
+// Only synthetic identifiers, v1 frames and fixture layout indices go to the Rust peer.
 private func send(_ bytes: Data?) throws {
     guard var bytes, !bytes.contains(10) else { throw CocoaError(.fileWriteUnknown) }
     bytes.append(10)
@@ -16,6 +16,19 @@ private func event(_ window: UUID, _ session: UUID, _ revision: Int, _ action: S
     let expected = "1|\(window.uuidString)|\(session.uuidString)|\(revision)|\(action)"
     guard let line = readLine(), line.utf8.elementsEqual(expected.utf8) else { return nil }
     return Data(line.utf8)
+}
+
+private func reveal(_ complete: ([String], (Int) -> Void) -> Bool) throws -> Bool {
+    guard let first = readLine(), let second = readLine(), first == "Startup", second == "Tab switcher" else {
+        return false
+    }
+    let titles = [first, second]
+    var hits: [Int] = []
+    guard complete(titles, { hits.append($0) }), !complete(titles, { hits.append($0) }), hits == [1] else {
+        return false
+    }
+    try send(Data(String(hits[0]).utf8))
+    return true
 }
 
 private func mac() throws -> Bool {
@@ -61,11 +74,11 @@ private func mac() throws -> Bool {
         let selection = demand.perform(enter, in: context()),
         case .revealAfterLayout(let target) = selection.last, demand.session == nil
     else { return false }
-    var hits: [Int] = []
-    let shown = demand.completeLayout(
-        target, pane: navigation.snapshot.pane, laidOutStaticTitles: ["Startup", "Tab switcher"], in: context()
-    ) { hits.append($0) }
-    return shown && hits == [1] && !demand.canReveal(target, in: context())
+    let shown = try reveal { titles, deliver in
+        demand.completeLayout(
+            target, pane: navigation.snapshot.pane, laidOutStaticTitles: titles, in: context(), deliver: deliver)
+    }
+    return shown && !demand.canReveal(target, in: context())
         && navigation.snapshot.pane == .section(.general)
 }
 
@@ -101,9 +114,17 @@ private func windows() throws -> Bool {
         let selection = transfer.perform(pick, current: host, features: [.tabSwitcher], admitted: true),
         case .revealAfterLayout(let target) = selection.last, target.title == "Tab switcher"
     else { return false }
-    return navigation.snapshot.pane == .section(.general)
-        && transfer.canReveal(target, current: host, features: [.tabSwitcher], admitted: true)
-        && !transfer.canReveal(target, current: host, features: [], admitted: true)
+    guard navigation.snapshot.pane == .section(.general),
+        transfer.canReveal(target, current: host, features: [.tabSwitcher], admitted: true),
+        !transfer.canReveal(target, current: host, features: [], admitted: true)
+    else { return false }
+    try send(
+        transfer.refresh("", from: navigation.snapshot.scope, current: host, features: [.tabSwitcher], admitted: true))
+    return try reveal { titles, deliver in
+        transfer.completeLayout(
+            target, pane: navigation.snapshot.pane, laidOutStaticTitles: titles,
+            current: host, features: [.tabSwitcher], admitted: true, deliver: deliver)
+    }
 }
 
 exit((try? mac() && windows()) == true ? 0 : 1)

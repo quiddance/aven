@@ -12,7 +12,9 @@ The [shared group](../../platforms/desktop/settings-view/src/preferences.rs)
 retains the existing accessible heading for one request per revision.
 A stale or early request returns false without consuming a later target.
 A batched replacement can be requested after the keyed subtree mounts.
-Clearing, invalid input, an accepted edit or disposal retires the request.
+Clearing, invalid input, an accepted edit or disposal prevents future
+requests. An edit cannot cancel an issued scroll to a still-mounted heading.
+Drain the layout updates before dispatching more input.
 A pending menu change blocks a reveal even before its observer runs.
 Visible headings remain reachable when their switches are disabled.
 Revealing a heading leaves its control values and edit eligibility intact.
@@ -28,3 +30,8 @@ The [headless tests](../../platforms/desktop/settings-view/tests/reveal.rs)
 inspect command 64, both heading IDs and the scroll owner, reject focus
 commands, exercise replacement and retirement, and verify edits after
 reveal. They do not verify native offsets, visibility or keyboard focus.
+
+The isolated [WinUI probe](../../tools/eidos-settings-probe/native/windows/reveal.md)
+passed twice on #51. The [AppKit probe](../../tools/eidos-settings-probe/native/Reveal.md)
+caught a 17-point overrun on #51. The same checks passed twice on #53
+with the scrollbar space reserved by Eidos. Browser integration remains open.

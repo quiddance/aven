@@ -3,7 +3,10 @@ mod menus;
 #[path = "support/startup.rs"]
 mod startup;
 use aven_settings_view::{startup::Startup, switcher::Switcher};
-use eidos::{batch, eidos_ui_updates, style, Commands, Ui};
+use eidos::{batch, style, Ui};
+#[path = "support/reveal.rs"]
+mod reveal;
+use reveal::{requests, target};
 use serde_json::json;
 use std::{cell::Cell, rc::Rc};
 
@@ -40,29 +43,6 @@ fn menu_frame(revision: u64) -> Vec<u8> {
     )
     .unwrap()
 }
-fn target(ui: &Ui, title: &str) -> (u32, u32) {
-    let nodes = ui.inspect();
-    let heading = nodes.iter().find(|n| n.text == title).unwrap().id;
-    let scroll = nodes.iter().find(|n| n.kind == 6).unwrap().id;
-    (heading, scroll)
-}
-fn requests(ui: &mut Ui) -> Vec<(u32, u32)> {
-    let mut updates = Commands::default();
-    let mut scrolls = vec![];
-    // SAFETY: copy only scalar fields before calling into the owned UI again.
-    unsafe {
-        assert_eq!(eidos_ui_updates(ui, &mut updates), 1);
-        for i in 0..updates.len {
-            let cmd = &*updates.data.add(i);
-            assert_ne!(cmd.op, 13, "unexpected focus request");
-            if cmd.op == 64 {
-                scrolls.push((cmd.id, cmd.index));
-            }
-        }
-    }
-    scrolls
-}
-
 #[test]
 fn grouped_headings_reveal_once_without_rebuilding_or_consuming_edits() {
     let (mut ui, mut startup, mut switcher, edits) = mount();
@@ -105,6 +85,20 @@ fn stale_and_not_yet_mounted_requests_do_not_consume_the_next_heading() {
     // Eidos coalesces requests sharing the same ordinary scroll owner.
     let expected = target(&ui, "Tab switcher");
     assert_eq!(requests(&mut ui), [expected]);
+}
+
+#[test]
+fn an_edit_does_not_cancel_a_previously_issued_scroll() {
+    let (mut ui, mut startup, _, edits) = mount();
+    assert!(startup.apply(1, Some(&startup_frame(1, true))));
+    let switches = startup::switches(&mut ui, [true, true], [true, true]);
+    let expected = target(&ui, "Startup");
+    assert!(startup.reveal(1));
+    assert!(startup::toggle(&mut ui, switches[0], false));
+    assert_eq!(edits.get(), 1);
+    assert!(!startup.reveal(1));
+    assert_eq!(requests(&mut ui), [expected]);
+    assert!(requests(&mut ui).is_empty());
 }
 
 #[test]
