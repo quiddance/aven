@@ -296,3 +296,31 @@ receiver, without proving physical tracking, tooltip display or the
 composited animation. In two separate ordinary capture runs, all #20
 frame hashes matched #19 on each side, including the standing cross
 differences. No pixel tolerance was added.
+
+## Magnifier opacity diagnostic · QUI-548
+
+On 31 December 2026 a separate ARM64 guest run kept the original shadow
+and varied the SwiftUI reference alone. Starting from `b7301222`, a scratch
+build applied 0.8 opacity to the magnifier view instead of its foreground
+color. The mounted Aven panel at `399de71c` and Eidos #20 at `1db4784a`
+stayed unchanged. All four 20-frame sequences used the standard synthetic
+states. Both sides repeated exactly and the mounted output matched the
+original candidate byte for byte.
+
+| Region at 1× | Original differences | Diagnostic differences |
+| --- | ---: | ---: |
+| Magnifier, x [12, 28) and y [12, 28) | 846 | 652 |
+| Count, x [W−162, W−108) and y [6, 34) | 1505 | 1505 |
+| Rest of panel | 8327 | 8793 |
+| Total | 10678 | 10950 |
+
+The icon region improved by 194 pixels while the whole panel changed
+at 272 more pixels than before. Keep the original reference. The result
+does not isolate text rendering or establish a missing Eidos capability.
+The 230-pixel magnifier result above came from a different shadow setup.
+
+The diagnostic executable had SHA-256
+`e46e0078698e3ce7cc42f309314afcfba7c1c6492cbaa0e28b4cea31979b146d`.
+Its first manifest had SHA-256
+`5effefa74592577aeae52a5da468467c56c982a57582cd78414e241271755c24`.
+Neither is an acceptance baseline.

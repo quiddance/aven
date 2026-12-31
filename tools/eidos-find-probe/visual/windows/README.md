@@ -279,3 +279,40 @@ tracking runs passed on the mounted Mac collector, including cancellation,
 reentry and disabled input. All guest copies were retired. No comparison
 was promoted and no pixel was excluded. Real browser popup focus, native
 input and transitions still require separate checks.
+
+## Initial disabled button comparison · QUI-548 and QUI-547
+
+On 31 December 2026 the Mac host cross-built collector `64182b72` against
+two Eidos checkouts. Both used identical Aven WinUI and icon inputs from
+main `b7301222`. Only the Eidos Windows backend changed among the linked
+dependencies. The ARM64 Windows guest ran with the same display settings
+as above. The required eight-frame set had SHA-256
+`aae085e4d2f067f79126bb3622164b91fb4aa12308c9e2c4a79152ba15b244b8`.
+
+| Eidos | Windows executable SHA-256 | First main manifest SHA-256 |
+| --- | --- | --- |
+| #20 at `1db4784a` | `618bebedc809a988187ded9f7435499217ecf9a3bd5837d6f0b5e8b8cf3ab8f9` | `a9c89f472dce38921e437d1dd8017c3746a0c7530de5257c9a3c06378675ca7e` |
+| Disabled foreground candidate `ae1bd396cbd4a893024e509d4625f518e5583f3b` | `704ce13c4461640c685483b2f7aec5c707a36fe77c2458fbf2c06797ec05eca1` | `9aadddb0fe3a02f019f57e5ae3f853af25c44ed110cead620c9625cd67ac1e29` |
+
+All button assertions passed. The native streams matched across builds.
+Each side repeated exactly. With #20, all four light frames differed by
+48 pixels each in the two arrow glyphs. The largest channel delta was 59.
+All four dark frames matched. With the candidate all eight frames matched
+in both pairs. The Eidos change preserves the owned foreground brush on
+palette changes. This test does not change the shipping SDK or claim
+that real popup behavior is verified.
+
+The candidate also completed all eight fresh and mounted runs without
+a count failure. Both strict comparisons still exited 1.
+
+- Fresh had three single-pixel differences in the first pair and none
+  in the second. All three changed on main between repeats. The candidate
+  repeated exactly. The affected dark frames were short 360, short 240
+  and long 249. The main manifest SHA-256 was
+  `3257d0d42f6fa4dd5535aa623c92b0d15fe015d380d21554b7dbc717d3e59ab9`.
+- Mounted differed in 15 frames and 2,367 pixels on each pair, with both
+  sides stable. The query color differences remain. The main manifest
+  SHA-256 was
+  `6c42b778a9fd7e1bd479a19579fec51170277616e26ee82ee3c41469635efaac`.
+
+These runs used the original required sets. No baseline was promoted.
