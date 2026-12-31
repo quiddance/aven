@@ -241,3 +241,20 @@ extraction. [WinUI Startup](../../tools/eidos-settings-probe/native/windows/star
 passed twice. [AppKit Startup](../../tools/eidos-settings-probe/native/Startup.md)
 failed on forced delivery of a disabled selector. Preserve this failure
 for upstream retest. No real quit, restart or user preference was exercised.
+
+## General preferences and search · QUI-636 and QUI-637
+
+On 1 January 2027 the Mac [menu peer](../../tools/eidos-switcher-check/main.swift)
+applied typed changes to the existing in-memory workspace model, with no
+second workspace lease. The Windows peer retained its disk readback. Both
+verified all three choices and rejected repeat delivery.
+
+The [Settings peers](../../tools/eidos-settings-check/main.swift) entered
+from Links. Mac opened the transient field, selected Tab switcher with
+Return and delivered the second synthetic heading once. Windows returned
+no matches until the owner explicitly announced that group. The same
+query then selected it. Losing the capability prevented a delayed reveal.
+Back invalidated queued menu choices on both platforms in the owner tests.
+Eidos #43 passed 282 Swift tests across 43 suites, 25 Rust configurations
+with Windows ARM64 checks, eight exchanges and 14 runner tests. No live
+pane or native application default changed.

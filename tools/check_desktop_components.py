@@ -272,7 +272,7 @@ def check_switcher(swift, cargo):
     pair = build_peers(swift, cargo, "settings", "switcher_exchange", owner_name="switcher")
     exchange(*pair)
     exchange(*pair, owner_flags=("--windows",))
-    print("Tab switcher: both Settings owners persisted three choices and rejected replay", flush=True)
+    print("Tab switcher: Mac memory and Windows storage applied three choices and rejected replay", flush=True)
 
 
 def check_recent(swift, cargo):

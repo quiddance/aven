@@ -46,6 +46,15 @@ fn mac() {
     let active = reopened.stamp().unwrap();
     assert!(reopened.back(&active));
     assert!(!reopened.back(&active));
+
+    let mut general = TransientSearch::open(&window, &line(), emit).unwrap();
+    assert!(general.apply(1, Some(line().as_bytes())));
+    assert!(general.suggestions().is_none());
+    assert!(general.apply(2, Some(line().as_bytes())));
+    let group = general.suggestions().unwrap();
+    assert_eq!(group.rows(), ["Tab switcher  ·  General"]);
+    assert!(general.choose(&group, Choice::Enter));
+    assert!(!general.choose(&group, Choice::Pick(0)));
 }
 
 fn windows() {
@@ -85,6 +94,16 @@ fn windows() {
         )
     };
     assert_eq!(accepted, 1);
+
+    assert!(view.apply(5, Some(line().as_bytes())));
+    let unavailable = view.suggestions().unwrap();
+    assert_eq!(unavailable.empty_message(), Some("No matching settings"));
+    assert!(!view.choose(&unavailable, Choice::Enter));
+    assert!(view.apply(6, Some(line().as_bytes())));
+    let group = view.suggestions().unwrap();
+    assert_eq!(group.rows(), ["Tab switcher  ·  General"]);
+    assert!(view.choose(&group, Choice::Pick(0)));
+    assert!(!view.choose(&group, Choice::Enter));
 }
 
 fn main() {

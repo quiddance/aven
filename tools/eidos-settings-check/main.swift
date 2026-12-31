@@ -48,7 +48,25 @@ private func mac() throws -> Bool {
     try send(Data(next.uuidString.utf8))
     try send(reopened)
     guard let back = event(window, next, 1, "back"), demand.perform(back, in: context()) != nil else { return false }
-    return navigation.snapshot.pane == .section(.general) && demand.perform(back, in: context()) == nil
+    guard navigation.snapshot.pane == .section(.general), demand.perform(back, in: context()) == nil,
+        navigation.perform(.select(.links), from: navigation.snapshot.scope, current: host, admitted: true)
+    else { return false }
+
+    let opened = demand.open(.menu, in: context())
+    guard let group = demand.session else { return false }
+    try send(Data(group.uuidString.utf8))
+    try send(opened)
+    try send(demand.edit("tab switcher", session: group, revision: 1, in: context()))
+    guard let enter = event(window, group, 2, "enter"),
+        let selection = demand.perform(enter, in: context()),
+        case .revealAfterLayout(let target) = selection.last, demand.session == nil
+    else { return false }
+    var hits: [Int] = []
+    let shown = demand.completeLayout(
+        target, pane: navigation.snapshot.pane, laidOutStaticTitles: ["Startup", "Tab switcher"], in: context()
+    ) { hits.append($0) }
+    return shown && hits == [1] && !demand.canReveal(target, in: context())
+        && navigation.snapshot.pane == .section(.general)
 }
 
 private func windows() throws -> Bool {
@@ -72,8 +90,20 @@ private func windows() throws -> Bool {
     else {
         return false
     }
+    guard navigation.snapshot.pane == .section(.general),
+        transfer.perform(back, current: host, features: [], admitted: true) == nil,
+        navigation.perform(.select(.links), from: navigation.snapshot.scope, current: host, admitted: true)
+    else { return false }
+    let scope = navigation.snapshot.scope
+    try send(transfer.refresh("tab switcher", from: scope, current: host, features: [], admitted: true))
+    try send(transfer.refresh("tab switcher", from: scope, current: host, features: [.tabSwitcher], admitted: true))
+    guard let pick = event(window, transfer.session, 6, "pick:0"),
+        let selection = transfer.perform(pick, current: host, features: [.tabSwitcher], admitted: true),
+        case .revealAfterLayout(let target) = selection.last, target.title == "Tab switcher"
+    else { return false }
     return navigation.snapshot.pane == .section(.general)
-        && transfer.perform(back, current: host, features: [], admitted: true) == nil
+        && transfer.canReveal(target, current: host, features: [.tabSwitcher], admitted: true)
+        && !transfer.canReveal(target, current: host, features: [], admitted: true)
 }
 
 exit((try? mac() && windows()) == true ? 0 : 1)
