@@ -845,6 +845,35 @@ final class DesktopCommandBar {
         return !addingSplit && !isPrivate
     }
 
+    private func tabProvider(for selected: CommandCatalogRow, preferences: ProfilePreferences) -> SearchProvider? {
+        let input = desktopNavigation(workflow.query, searchEngine: preferences.searchEngine)
+        return CommandCatalogRow.providerForTab(selected, rows: shownResults, input: input)
+    }
+
+    /// Resolve the same implicit list selection as submit(index: nil). Tab can target a different provider row.
+    func keyboardTarget(in rows: DesktopCommandRows, draft: String, providerOnly: Bool) -> DesktopCommandRows.Target? {
+        let index = workflow.selectedIndex
+        guard !isPrivate, !addingSplit, workflow.query.utf8.elementsEqual(draft.utf8),
+            rows.list.indices.contains(index), rows.list[index].selected
+        else { return nil }
+        let selected = rows.list[index]
+        if providerOnly {
+            guard shownResults.indices.contains(index), let context = current(),
+                let provider = tabProvider(for: shownResults[index], preferences: context.preferences),
+                rows.list.contains(where: { $0.enabled && $0.id.target == .provider(provider.id) })
+            else { return nil }
+            return .provider(provider.id)
+        }
+        guard selected.enabled, supportsSubmission(of: selected.id.target) else { return nil }
+        return selected.id.target
+    }
+
+    func submitKeyboard(_ key: DesktopCommandTransfer.VerifiedKey) -> (DesktopCommandSubmission, String)? {
+        let (kind, value) = submit(index: nil, providerOnly: key.providerOnly)
+        guard kind != .none, let value else { return nil }
+        return (kind, value)
+    }
+
     func submitRow(_ row: DesktopCommandTransfer.VerifiedRow) -> (DesktopCommandSubmission, String)? {
         guard supportsSubmission(of: row.target) else { return nil }
         let (kind, value) = submit(index: row.index, providerOnly: false)
@@ -976,8 +1005,7 @@ final class DesktopCommandBar {
         }
         let item: CommandBarResult
         if providerOnly {
-            let input = desktopNavigation(workflow.query, searchEngine: context.preferences.searchEngine)
-            guard let provider = CommandCatalogRow.providerForTab(selected, rows: shownResults, input: input) else {
+            guard let provider = tabProvider(for: selected, preferences: context.preferences) else {
                 return (.none, nil)
             }
             item = .provider(provider)

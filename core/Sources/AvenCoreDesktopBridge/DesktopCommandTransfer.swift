@@ -125,15 +125,8 @@ final class DesktopCommandTransfer {
         }
     }
 
-    private func selection(_ bytes: Data) -> VerifiedRow? {
-        guard let bar, let current, let event = Selection.decode(bytes),
-            event.session == session, event.revision == revision
-        else { return nil }
-        let group = event.kind == .result ? current.rows.list : current.rows.frequent
-        guard let index = group.firstIndex(where: { handles.handle(for: $0.id) == event.handle }), group[index].enabled
-        else {
-            return nil
-        }
+    private func validatedRows() -> DesktopCommandRows? {
+        guard let bar, let current else { return nil }
         guard bar.projectionStamp == current.stamp,
             bar.projectedRows(includeFrequent: includeFrequent) == current.rows,
             bar.projectionStamp == current.stamp
@@ -141,6 +134,42 @@ final class DesktopCommandTransfer {
             self.current = nil
             return nil
         }
+        return current.rows
+    }
+
+    struct VerifiedKey {
+        let providerOnly: Bool
+
+        fileprivate init(providerOnly: Bool) {
+            self.providerOnly = providerOnly
+        }
+    }
+
+    func keyboardTarget(_ event: DesktopCommandKeyboard, draft: String) -> DesktopCommandRows.Target? {
+        let providerOnly = event.key == .tab
+        guard event.session == session, event.revision == revision, let bar, let rows = validatedRows()
+        else { return nil }
+        return bar.keyboardTarget(in: rows, draft: draft, providerOnly: providerOnly)
+    }
+
+    func consumeKeyboard(_ event: DesktopCommandKeyboard, draft: String, expected: DesktopCommandRows.Target)
+        -> (DesktopCommandSubmission, String)?
+    {
+        guard let bar, keyboardTarget(event, draft: draft) == expected else { return nil }
+        current = nil
+        return bar.submitKeyboard(VerifiedKey(providerOnly: event.key == .tab))
+    }
+
+    private func selection(_ bytes: Data) -> VerifiedRow? {
+        guard let current, let event = Selection.decode(bytes),
+            event.session == session, event.revision == revision
+        else { return nil }
+        let group = event.kind == .result ? current.rows.list : current.rows.frequent
+        guard let index = group.firstIndex(where: { handles.handle(for: $0.id) == event.handle }), group[index].enabled
+        else {
+            return nil
+        }
+        guard validatedRows() != nil else { return nil }
         let offset = event.kind == .result ? 0 : current.rows.list.count
         return VerifiedRow(target: group[index].id.target, index: offset + index)
     }
