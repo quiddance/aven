@@ -50,6 +50,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopCommandCatalogTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandRankingTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandRowsTests",
+    "AvenCoreDesktopBridgeTests.DesktopCommandKeyboardTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandSubmissionTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopConnectionBindingTests",
@@ -247,6 +248,11 @@ def build_peers(swift, cargo, component, example, *fixtures):
     return owner, cargo / host / "debug/examples" / example
 
 
+def check_command(swift, cargo):
+    exchange(*build_peers(swift, cargo, "command", "keyboard_exchange"))
+    print("Command: Swift and Rust exchanged a committed edit and a single modified Return", flush=True)
+
+
 def check_library(swift, cargo):
     exchange(*build_peers(swift, cargo, "library", "archive_exchange"))
     print("Library: Swift and Rust resolved two records across profiles without restoring either", flush=True)
@@ -281,6 +287,7 @@ def main():
         check_toolbar(swift, cargo)
         check_settings(swift, cargo)
         check_library(swift, cargo)
+        check_command(swift, cargo)
         verify_inputs(swift, cargo)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(f"Desktop component check failed: {error}") from error

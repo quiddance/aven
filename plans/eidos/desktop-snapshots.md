@@ -706,3 +706,12 @@ or threshold changed.
 - [Windows](windows-find-search-sdk.md) matched 21/24 fresh and 9/24
   mounted states. All 96 candidate images matched the corresponding #38
   captures. The reference varied. Mounted query color remains unresolved.
+
+### Mac Find template diagnostic · QUI-611
+
+The [31 December comparison](mac-find-template.md) reproduced the #39 result
+with plain #40 and the SwiftUI count option (17,895 differing pixels).
+Within one diagnostic binary, separating decorative templates reduced the
+total from 18,908 to 2,217. All 40 states still differed in each mode.
+Maximum channel error was two. This is an opt-in experiment. No tolerance
+or baseline changed and no frame qualified for promotion.

@@ -125,3 +125,16 @@ exchanges. The 24 combined host tests included both platform variants.
 Each [AppKit](../../tools/eidos-settings-probe/native/Archive.md) and
 [WinUI](../../tools/eidos-settings-probe/native/windows/archive.md)
 host ran twice in its guest. No browser restore was exercised.
+
+## Command editor and keyboard owner · QUI-612 and QUI-613
+
+On 31 December 2026 the [Rust editor](../../platforms/desktop/command-view/examples/keyboard_exchange.rs)
+and [Swift owner](../../tools/eidos-command-check/main.swift) exchanged
+a committed synthetic edit and Shift-Return in memory. Swift checked the
+exact draft, denied submission while composing and rejected replay after
+acceptance. No navigation ran. This checks the component boundary. Native
+key delivery and focus require separate guest evidence.
+
+With Eidos #39 the run passed 237 Swift tests in 39 suites, 25 Rust
+configurations with Windows ARM64 checks, ten runner tests and the toolbar,
+Settings, Library and command exchanges.
