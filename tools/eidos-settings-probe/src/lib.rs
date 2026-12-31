@@ -386,6 +386,32 @@ pub unsafe extern "C" fn aven_about_probe_create(window: Bytes, platform: u32) -
     })
 }
 
+fn mac_search(window: &str, session: &str) -> (Ui, RefCell<aven_settings_view::header::MacSearch>) {
+    use aven_settings_view::header::{MacEvent, MacSearch};
+    let mut ui = Ui::new("Settings Search", "space.aven.macsearchprobe", 640., 360.);
+    let actions = ui.host_intents();
+    let events = ui.host_intents();
+    let view = MacSearch::mount(
+        &mut ui,
+        window,
+        session,
+        move |bytes| {
+            actions.send(bytes);
+        },
+        move |revision, event| {
+            let marker = match event {
+                MacEvent::Edit(_) => "edit",
+                MacEvent::Escape => "escape",
+                MacEvent::OpenChanged(true) => "visible",
+                MacEvent::OpenChanged(false) => "hidden",
+            };
+            events.send(format!("{marker}:{revision}"));
+        },
+    )
+    .expect("validated Settings identities");
+    (ui, RefCell::new(view))
+}
+
 /// One synthetic Mac search opening. Drop the root after any rejected snapshot.
 ///
 /// # Safety
@@ -393,7 +419,6 @@ pub unsafe extern "C" fn aven_about_probe_create(window: Bytes, platform: u32) -
 /// result exactly once on the creating thread.
 #[no_mangle]
 pub unsafe extern "C" fn aven_mac_search_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
-    use aven_settings_view::header::{MacEvent, MacSearch};
     const WINDOW: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
     const SESSION: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000003";
     let (Some(window), Some(session)) = (unsafe { identity(window) }, unsafe { identity(session) })
@@ -404,28 +429,7 @@ pub unsafe extern "C" fn aven_mac_search_probe_create(window: Bytes, session: By
         return std::ptr::null_mut();
     }
     eidos::create_app(|| {
-        let mut ui = Ui::new("Settings Search", "space.aven.macsearchprobe", 640., 360.);
-        let actions = ui.host_intents();
-        let events = ui.host_intents();
-        let view = MacSearch::mount(
-            &mut ui,
-            WINDOW,
-            SESSION,
-            move |bytes| {
-                actions.send(bytes);
-            },
-            move |revision, event| {
-                let marker = match event {
-                    MacEvent::Edit(_) => "edit",
-                    MacEvent::Escape => "escape",
-                    MacEvent::OpenChanged(true) => "visible",
-                    MacEvent::OpenChanged(false) => "hidden",
-                };
-                events.send(format!("{marker}:{revision}"));
-            },
-        )
-        .expect("fixed Settings identities");
-        let view = RefCell::new(view);
+        let (ui, view) = mac_search(WINDOW, SESSION);
         #[derive(Clone, Copy)]
         enum Step {
             Start,
@@ -472,6 +476,45 @@ pub unsafe extern "C" fn aven_mac_search_probe_create(window: Bytes, session: By
             }
             step.set(next);
             Ok(())
+        });
+        ui
+    })
+}
+
+/// Bind one synthetic Swift-owned opening. A newer revision alone clears the root.
+///
+/// # Safety
+/// Both UUID buffers must be readable during the call. Transfer or destroy a non-null
+/// result exactly once on the creating thread. Never reuse a retired session.
+#[no_mangle]
+pub unsafe extern "C" fn aven_mac_search_session_create(window: Bytes, session: Bytes) -> *mut Ui {
+    let (Some(window), Some(session)) = (unsafe { identity(window) }, unsafe { identity(session) })
+    else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let (ui, view) = mac_search(window.as_str(), session.as_str());
+        let last = Cell::new(0u64);
+        ui.on_snapshot(move |bytes| {
+            let mut view = view.borrow_mut();
+            // Reserve the terminal value on every attempted delivery. Only a valid
+            // presentation can advance this opening again.
+            let previous = last.replace(u64::MAX);
+            if let Some((prefix, frame)) = bytes.split_first_chunk::<8>() {
+                let revision = u64::from_le_bytes(*prefix);
+                if revision > previous {
+                    if frame.is_empty() {
+                        view.dismiss();
+                        return Ok(());
+                    }
+                    if view.apply(revision, Some(frame)) {
+                        last.set(revision);
+                        return Ok(());
+                    }
+                }
+            }
+            view.dismiss();
+            Err("Invalid Mac Settings search presentation".into())
         });
         ui
     })
