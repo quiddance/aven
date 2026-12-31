@@ -75,6 +75,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopSpaceResetTests",
+    "AvenCoreDesktopBridgeTests.DesktopStartupSettingsTests",
     "AvenCoreDesktopBridgeTests.DesktopTabSwitcherSettingsTests",
     "AvenCoreDesktopBridgeTests.DesktopTabSwitcherTests",
     "AvenCoreDesktopBridgeTests.DesktopTabSwitcherTransferTests",
@@ -281,6 +282,13 @@ def check_recent(swift, cargo):
     print("Recent Tabs: both owners resolved duplicate labels once without activation", flush=True)
 
 
+def check_startup(swift, cargo):
+    pair = build_peers(swift, cargo, "settings", "startup_exchange", owner_name="startup")
+    exchange(*pair)
+    exchange(*pair, "--windows", owner_flags=("--windows",))
+    print("Startup: both owners applied restore and quit warning changes once", flush=True)
+
+
 def check_settings(swift, cargo):
     exchange(*build_peers(swift, cargo, "settings", "search_exchange"))
     print("Settings: Swift and Rust exchanged Mac and Windows search selections and Back", flush=True)
@@ -314,6 +322,7 @@ def main():
         check_find(swift, cargo)
         check_switcher(swift, cargo)
         check_recent(swift, cargo)
+        check_startup(swift, cargo)
         verify_inputs(swift, cargo)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(f"Desktop component check failed: {error}") from error

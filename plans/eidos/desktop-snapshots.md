@@ -734,3 +734,13 @@ and field composition within one build reduced differing pixels from
 69 new differences and isolation alone regressed one dark state. All 160
 ordinary frames matched the previous control. Preserve the original
 baseline and failed reports.
+
+## Mac control color and drawing order · QUI-627 and QUI-631
+
+The [native comparison](mac-find-native.md) isolated the unfocused
+field color. With Eidos #49, [drawing the magnifier first](mac-find-order.md)
+and using the control text color matched all 20 fresh panels and 18 of
+20 retained panels against main f7c1719f. The two remaining long counts
+differed at 33 pixels by one level. This is a diagnostic configuration.
+The ordinary build reproduced all 160 earlier #46 images. The original
+failures and baseline remain in effect.

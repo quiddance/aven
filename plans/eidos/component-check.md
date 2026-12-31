@@ -223,3 +223,21 @@ passed twice each. The first Windows check ran before the buttons loaded.
 It now waits for Loaded under the existing watchdog. Both guests rejected
 stale and competing actions. Real browser selection, spoken feedback,
 motion and Gallery remain open.
+
+## Startup · QUI-632 through QUI-634
+
+On 1 January 2027 the [Startup exchange](../../tools/eidos-startup-check/main.swift)
+used a synthetic workspace and an independent Mac warning value. It also
+exercised the existing Windows preference setters on a disposable file.
+Both policies accepted one edit per frame and rejected replay. The Mac
+warning changed without altering its workspace counterpart. The Windows
+peer checked the saved values and tested a disabled restore switch.
+
+Eidos #43 passed 276 Swift tests across 43 suites, 25 Rust configurations,
+eight exchanges, 14 runner tests and 29 combined-host tests. Both guest
+hosts repeated the previous Tab switcher menus twice after the Rust
+[shared binding](../../platforms/desktop/settings-view/src/preferences.rs)
+extraction. [WinUI Startup](../../tools/eidos-settings-probe/native/windows/startup.md)
+passed twice. [AppKit Startup](../../tools/eidos-settings-probe/native/Startup.md)
+failed on forced delivery of a disabled selector. Preserve this failure
+for upstream retest. No real quit, restart or user preference was exercised.

@@ -156,6 +156,19 @@ class DesktopComponentTests(unittest.TestCase):
         self.assertEqual(exchange.call_args_list[0].args, ("owner", "view"))
         exchange.assert_called_with("owner", "view", owner_flags=("--windows",))
 
+    def test_startup_receives_native_availability_on_both_sides(self):
+        with (
+            patch.object(checks, "build_peers", return_value=("owner", "view")) as build,
+            patch.object(checks, "exchange") as exchange,
+        ):
+            checks.check_startup(Path("swift"), Path("cargo"))
+        build.assert_called_once_with(
+            Path("swift"), Path("cargo"), "settings", "startup_exchange", owner_name="startup"
+        )
+        self.assertEqual(exchange.call_count, 2)
+        exchange.assert_any_call("owner", "view")
+        exchange.assert_called_with("owner", "view", "--windows", owner_flags=("--windows",))
+
     def test_toolbar_requires_both_successful_peers(self):
         for owner_status, peer_status in [(1, 0), (0, 1)]:
             owner, peer = MagicMock(), MagicMock()
