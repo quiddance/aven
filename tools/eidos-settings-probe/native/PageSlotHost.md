@@ -203,3 +203,37 @@ were retired and the guest stopped.
 | --- | --- |
 | libaven_settings_probe.a | `8999df182891af6a7c0d3660c0eda245af5bdf87e92839356a39a876397f2be0` |
 | Signed executable | `db33678af0666f80f6244327fa9bda6f60619fb8355b446dc2691056df0afffc` |
+
+## QUI-661 · Pending command edits and dismissal
+
+The fourth guest-only mount uses `aven_command_editor_probe_create` on
+platform 1. It derives four page-one frames in memory from the original
+window and toolbar fixtures. The prior mounts and fixture files are
+unchanged. The new case omits Find so only the command field requests
+initial focus.
+
+1. Require a single editable Command query field with native first
+   responder focus and an unmarked seed. Commit a synthetic replacement
+   through the field editor. Check the exact scoped generation-one marker
+   and removal of the prior result.
+2. Supply matching generation-one results at revision two. Require the
+   same page, frame, field, editor, draft and selection, and a selected
+   New Document result at its native hit target. Commit another edit and
+   check generation two with no current result.
+3. Click the backdrop through the owned AppKit window before returning
+   results. Require one scoped `dismiss` envelope with payload
+   `2|SESSION|1|2|2` and no native page click. Remove commands at root
+   revision three with `focus_page` set to one. Require a single focus
+   callback, the original child as first responder and a delivered click
+   at the same point.
+4. Reopen at root revision four with a fresh session, opening four and
+   generation zero. Require a new focused field, the original seed,
+   restored results and the same page. Clear and dispose the host.
+
+Reviewed 1 January 2027 against Aven `42422fa6`,
+[the editor contract](../../../plans/eidos/command-window.md),
+[CommandHost.swift](CommandHost.swift) and the synthetic Rust factory
+at `2f481022` in `../src/lib.rs`. The event checks compare complete envelopes without
+logging draft text. This probe does not invoke browser commands, physical
+input or an IME. Runtime evidence requires the matching factory and a
+guest run.
