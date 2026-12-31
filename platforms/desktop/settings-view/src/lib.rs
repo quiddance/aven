@@ -4,6 +4,7 @@ pub mod general;
 pub mod header;
 mod preferences;
 pub mod sidebar;
+pub mod site_list;
 pub mod startup;
 pub mod switcher;
 pub mod transparency;
