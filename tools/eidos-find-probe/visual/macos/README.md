@@ -471,3 +471,29 @@ These controls preserve a mounted hierarchy. Neither constructs a new
 empty Eidos application. Hiding the field can change focus. Layer drawing
 and AppKit view caching are different rendering paths, so these observations
 alone cannot establish a cause or justify a tolerance.
+
+**Observation on 31 December 2026.** Two runs of Aven `aa84dd61` with
+Eidos #23 and the pinned Custos above used the hidden macOS 26.6.2 guest
+at 1×. The window and cached bitmaps reported Apple Virtual. Each full
+panel matched the corresponding `116b689f` fresh candidate byte for byte.
+Both passes produced identical reports. The main samples below come
+from the verified `8c70288d` reference of that paired run.
+
+At 276 and 360 points both center scan lines gave the same results.
+Values are straight sRGB. All panel samples had alpha 255.
+
+| Appearance and gap | Main | Mounted | Row children hidden | Host hidden |
+| --- | --- | --- | --- | --- |
+| Light Previous–Next | #ffffff | #ffffff | #ffffff | #ffffff |
+| Light Next–Close | #ffffff | #fefefe | #ffffff | #ffffff |
+| Dark, both gaps | #282828 | #282828 | #282828 | #282828 |
+
+Each isolated full host layer returned transparent black at all four
+samples. At each width 621 pixels elsewhere had nonzero alpha in light
+appearance and 668 in dark. Hiding the row children left zero nontransparent
+pixels in both cases. All 27 inspected views had backing layers with no
+background color set. Both the host and row were nonopaque at opacity 1.
+The light Next–Close difference depends on child visibility in these
+captures. Direct layer rendering found no paint at that gap. These results
+do not isolate an individual child or explain the composite difference.
+All required comparisons remain unchanged.
