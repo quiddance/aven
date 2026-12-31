@@ -14,17 +14,19 @@ final class DesktopSettingsNavigation {
             return .excluded
         }
 
-        fileprivate var supportsDetail: Bool {
+        var supportsDetail: Bool {
             if case .windows(let supported) = self { return supported }
             return true
         }
 
+        func staticTitle(_ section: SettingsSection) -> String {
+            if case .windows = self, section == .icon { return "App Icon" }
+            return section.rawValue
+        }
+
         fileprivate func title(_ section: SettingsSection) -> String {
-            switch (self, section) {
-            case (.windows, .icon): "App Icon"
-            case (.macOS(_, let title?, _, _), .account): title
-            default: section.rawValue
-            }
+            if case .macOS(_, let title?, _, _) = self, section == .account { return title }
+            return staticTitle(section)
         }
     }
 
@@ -65,6 +67,19 @@ final class DesktopSettingsNavigation {
         case select(SettingsSection)
         case openSiteTransparency
         case backToGeneral
+        case back
+    }
+
+    enum BackTarget: Equatable {
+        case siteTransparencyLauncher
+        case section(SettingsSection)
+    }
+
+    private var history: [SettingsSection] = []
+
+    var backTarget: BackTarget? {
+        if location.showsSiteTransparency { return .siteTransparencyLauncher }
+        return history.last.map(BackTarget.section)
     }
 
     // Native sidebar order differs from the command catalog's CaseIterable order.
@@ -125,22 +140,35 @@ final class DesktopSettingsNavigation {
         if !location.section.isAvailable(account: host.account) {
             location = SettingsLocation()
         }
+        // Removing an unavailable destination can leave adjacent copies of the same section.
+        history = history.reduce(into: []) { kept, section in
+            if section.isAvailable(account: host.account), kept.last != section { kept.append(section) }
+        }
+        while history.last == location.section { history.removeLast() }
         if !host.supportsDetail { location.showsSiteTransparency = false }
         return true
     }
 
     /// Recheck the native gate and current capabilities before consuming a scoped request.
-    @discardableResult
-    func perform(_ action: Action, from source: Scope, current: Host, admitted: Bool) -> Bool {
+    func accepts(_ source: Scope, current: Host, admitted: Bool) -> Bool {
         guard source == scope else { return false }
         guard current == host else {
             refresh(window: source.window, host: current)
             return false
         }
-        guard admitted else { return false }
+        return admitted
+    }
+
+    @discardableResult
+    func perform(_ action: Action, from source: Scope, current: Host, admitted: Bool) -> Bool {
+        guard accepts(source, current: current, admitted: admitted) else { return false }
         switch action {
         case .select(let section):
             guard section.isAvailable(account: host.account) else { return false }
+            if section != location.section {
+                if history.count == 64 { history.removeFirst() }
+                history.append(location.section)
+            }
             location.section = section
         case .openSiteTransparency:
             guard canOpenSiteTransparency else { return false }
@@ -148,6 +176,13 @@ final class DesktopSettingsNavigation {
         case .backToGeneral:
             guard location.showsSiteTransparency else { return false }
             location.showsSiteTransparency = false
+        case .back:
+            if location.showsSiteTransparency {
+                location.showsSiteTransparency = false
+            } else {
+                guard let previous = history.popLast() else { return false }
+                location.section = previous
+            }
         }
         scope = Scope(window: source.window)
         return true
