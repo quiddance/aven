@@ -1,4 +1,5 @@
 //! Inactive navigation only. The Settings owner supplies rows, admission and detail Back.
+pub mod header;
 use aven_desktop_identity::Id;
 use eidos::{signal, Signal, Ui};
 use serde::Deserialize;
@@ -110,6 +111,7 @@ struct Item {
 }
 
 pub struct SettingsView {
+    header_owns_back: bool,
     window: Rc<str>,
     session: Rc<str>,
     latest: u64,
@@ -126,9 +128,31 @@ impl SettingsView {
         session: &str,
         emit: impl Fn(Intent) + 'static,
     ) -> Option<Self> {
+        Self::mount_sidebar(ui, window, session, false, emit)
+    }
+
+    /// Use only alongside a separately mounted WindowsHeader. Its Back button
+    /// handles both detail and history while the sidebar still validates v1.
+    pub fn mount_with_windows_header(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        emit: impl Fn(Intent) + 'static,
+    ) -> Option<Self> {
+        Self::mount_sidebar(ui, window, session, true, emit)
+    }
+
+    fn mount_sidebar(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        header_owns_back: bool,
+        emit: impl Fn(Intent) + 'static,
+    ) -> Option<Self> {
         Id::try_from(window.to_owned()).ok()?;
         Id::try_from(session.to_owned()).ok()?;
         let view = Self {
+            header_owns_back,
             window: window.into(),
             session: session.into(),
             latest: 0,
@@ -233,7 +257,7 @@ impl SettingsView {
                 row.id == frame.selected,
             ));
         }
-        if let Some(back) = frame.back {
+        if let Some(back) = frame.back.filter(|_| !self.header_owns_back) {
             items.push(item(Key::Control(Action::BackToGeneral), back, false));
         }
         self.active.set(Some(revision));
