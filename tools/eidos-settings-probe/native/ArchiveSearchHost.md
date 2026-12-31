@@ -43,3 +43,18 @@ search implementation), the QUI-666 factory protocol and Eidos
 `d3d5f3b38a009711ffdf2fec6dcfb950bcfa9108`. This is a synthetic
 committed-text and target-action exercise. Physical typing, IME
 composition, VoiceOver and production routing require separate checks.
+
+## Results · 1 January 2027
+
+Both launches of Aven `da4bcdb1` passed on macOS 26.6.2 in one hidden
+session with separate homes. The field retained its selected character,
+Clear Search restored focus, and the original and replacement rows lost
+their targets on removal. The guest copy was retired and the guest
+stopped. The 44 Rust host tests passed. This covers the Mac heading
+and button actions only with synthetic data. No real restore ran.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| ArchiveSearchHost.swift | `4f5391c203d23f7535bb3a033525b040c6671afc6ea0e4df9fc1a01f7e4acd21` |
+| libaven_settings_probe.a | `af9a467c0b9b5916bf04f248caa5e148909d375019c9232fdca4327eb802a963` |
+| Signed executable | `be5dd900ea4bd2c75ef6b65e0f8b2f1a5ea389ff18908185262423d7e666fa63` |
