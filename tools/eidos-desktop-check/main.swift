@@ -1,0 +1,117 @@
+import AvenCore
+import Foundation
+
+@testable import AvenCoreDesktopBridge
+
+private typealias Find = DesktopWindowTransfer.FindOwner
+private let query = "東京 / café"
+
+// Exchange only synthetic window frames. The owner never sees a real browser or renderer.
+private func send(_ data: Data) -> Bool {
+    do {
+        var line = data
+        line.append(10)
+        try FileHandle.standardOutput.write(contentsOf: line)
+        return readLine() == "ready"
+    } catch {
+        return false
+    }
+}
+
+private func journey(_ platform: Find.Session.Host) throws -> Bool {
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? files.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.json")
+    let workspace = Workspace()
+    let original = try JSONEncoder().encode(workspace)
+    try original.write(to: path, options: .withoutOverwriting)
+    let owner = try DesktopWorkspace(path: path.path)
+    let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
+    let root = DesktopWindowTransfer(owner: owner, window: state.windowID)
+    let find = Find(host: platform)
+    try FileHandle.standardOutput.write(contentsOf: Data((state.windowID.uuidString + "\n").utf8))
+
+    func show(_ page: UInt64, opening: Bool = false) -> Bool {
+        var label = ""
+        if let matches = find.session.matches, let total = matches.total, let ordinal = matches.ordinal {
+            label = "\(ordinal) of \(total)"
+        }
+        let enabled = !find.session.query.isEmpty
+        let snapshot = DesktopWindowTransfer.Find(
+            document: page, generation: page, queryRevision: opening ? 1 : find.revision,
+            count: label, spokenCount: label, previous: enabled, next: enabled, close: true,
+            replacement: opening ? find.session.query : nil)
+        return root.present(state, find: snapshot, bar: nil, send: send)
+    }
+
+    func resolve(_ event: String, on page: UInt64) -> Find.Delivery? {
+        guard case .find(let result) = root.resolve(Data(event.utf8), state: state, findOwner: find, document: page)
+        else { return nil }
+        return result
+    }
+
+    guard show(1, opening: true),
+        let opening = find.bind(root.root, generation: 1, revision: 1, on: 1),
+        opening.count == 2, case .stop(1) = opening[0], case .focusField = opening[1],
+        let edit = readLine(), resolve(edit, on: 2) == nil,
+        case .apply(let effects) = resolve(edit, on: 1), effects.count == 1,
+        case .search(1, let first, query, true, false) = effects[0],
+        resolve(edit, on: 1) == nil,
+        find.receive(first, on: 1, total: 3, ordinal: 1, final: true)
+    else { return false }
+
+    var previous = first
+    for forward in [true, false, true, false] {
+        guard show(1), let action = readLine(), case .deferred(let pending) = resolve(action, on: 1)
+        else { return false }
+        let result = find.dispatch(pending, on: 1, eligible: true)
+        guard result.count == 1, case .search(1, let request, query, forward, true) = result[0],
+            find.dispatch(pending, on: 1, eligible: true).isEmpty,
+            !find.receive(previous, on: 1, total: 500, ordinal: 99, final: true),
+            find.receive(request, on: 1, total: -1, ordinal: forward ? 2 : 1, final: true)
+        else { return false }
+        previous = request
+    }
+
+    let command = workspace.commandIntent(.find, context: .init(selectedTab: nil, findOpen: true), isPrivate: false)
+    func refocus(composing: Bool) -> [Find.Effect]? {
+        find.perform(
+            command, from: root.root, generation: 1, revision: find.revision, on: 1,
+            admitted: true, composing: composing)
+    }
+    guard let field = find.session.presentation, refocus(composing: true) == nil,
+        let refresh = refocus(composing: false), case .focusField(let focused) = refresh.last,
+        focused === field
+    else { return false }
+    switch platform {
+    case .macOS:
+        guard refresh.count == 2, case .search(1, let restarted, query, true, false) = refresh[0],
+            !find.receive(previous, on: 1, total: 2, ordinal: 2, final: true),
+            find.receive(restarted, on: 1, total: 3, ordinal: 1, final: true)
+        else { return false }
+        previous = restarted
+    case .windows:
+        guard refresh.count == 1, find.session.matches?.total == 3, find.session.matches?.ordinal == 1
+        else { return false }
+    }
+
+    guard show(1), let stale = readLine(), case .deferred(let pending) = resolve(stale, on: 1),
+        case .stop(1) = find.retire().first, root.present(state, find: nil, bar: nil, send: send),
+        show(2, opening: true), let rebound = find.bind(root.root, generation: 2, revision: 1, on: 2),
+        rebound.count == 2, case .search(2, let request, query, true, false) = rebound[0],
+        case .focusField = rebound[1], resolve(stale, on: 2) == nil,
+        find.dispatch(pending, on: 2, eligible: true).isEmpty,
+        !find.receive(previous, on: 2, total: 3, ordinal: 2, final: true),
+        !find.receive(request, on: 1, total: 3, ordinal: 1, final: true),
+        find.receive(request, on: 2, total: 0, ordinal: 0, final: true), show(2),
+        let close = readLine(), case .apply(let dismissal) = resolve(close, on: 2),
+        dismissal.count == 2, case .stop(2) = dismissal[0], case .focusPage(2) = dismissal[1],
+        resolve(close, on: 2) == nil, !find.receive(request, on: 2, total: 1, ordinal: 1, final: true),
+        root.clear(send: send)
+    else { return false }
+    return try Data(contentsOf: path) == original
+}
+
+exit((try? journey(.macOS) && journey(.windows)) == true ? 0 : 1)

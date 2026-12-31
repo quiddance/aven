@@ -248,6 +248,11 @@ def build_peers(swift, cargo, component, example, *fixtures):
     return owner, cargo / host / "debug/examples" / example
 
 
+def check_find(swift, cargo):
+    exchange(*build_peers(swift, cargo, "desktop", "find_exchange"))
+    print("Find: Swift and Rust verified navigation, stale replies and document replacement", flush=True)
+
+
 def check_command(swift, cargo):
     exchange(*build_peers(swift, cargo, "command", "keyboard_exchange"))
     print("Command: Swift and Rust verified Shift-Return and both provider Tab decisions", flush=True)
@@ -288,6 +293,7 @@ def main():
         check_settings(swift, cargo)
         check_library(swift, cargo)
         check_command(swift, cargo)
+        check_find(swift, cargo)
         verify_inputs(swift, cargo)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(f"Desktop component check failed: {error}") from error

@@ -121,6 +121,15 @@ class DesktopComponentTests(unittest.TestCase):
             Path("swift/settings-check"), Path("cargo") / host / "debug/examples/search_exchange"
         )
 
+    def test_find_pairs_the_window_owner_and_combined_root(self):
+        with (
+            patch.object(checks, "build_peers", return_value=("owner", "root")) as build,
+            patch.object(checks, "exchange") as exchange,
+        ):
+            checks.check_find(Path("swift"), Path("cargo"))
+        build.assert_called_once_with(Path("swift"), Path("cargo"), "desktop", "find_exchange")
+        exchange.assert_called_once_with("owner", "root")
+
     def test_toolbar_requires_both_successful_peers(self):
         for owner_status, peer_status in [(1, 0), (0, 1)]:
             owner, peer = MagicMock(), MagicMock()
