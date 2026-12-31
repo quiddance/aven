@@ -249,3 +249,112 @@ extension DesktopGeneralSettingsTests {
         XCTAssertNil(group.activeRevision)
     }
 }
+
+extension DesktopGeneralSettingsTests {
+    private func checkTransparency(_ frame: General.Frame, _ group: General, enabled: Bool, readable: Bool) throws {
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(frame.transparency)) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["version", "session", "window", "revision", "enabled", "readable"])
+        XCTAssertEqual(fields["version"] as? Int, 1)
+        XCTAssertEqual(fields["window"] as? String, window.uuidString)
+        XCTAssertEqual(fields["session"] as? String, group.transparencySession.uuidString)
+        XCTAssertEqual(fields["revision"] as? UInt64, frame.revision)
+        XCTAssertEqual(fields["enabled"] as? Bool, enabled)
+        XCTAssertEqual(fields["readable"] as? Bool, readable)
+    }
+
+    func testMacTransparencyUsesTheSameObservationAndOpensScopedDetail() throws {
+        let navigation = Navigation(window: window, host: mac)
+        let group = General(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let values = facts(scope)
+        func show(_ value: General.Transparency?) -> General.Frame? {
+            group.present(
+                from: scope, current: mac, admitted: true, facts: values, defaultBrowser: .macOS, transparency: value)
+        }
+        func send(_ suffix: String, enabled: Bool = false, admitted: Bool = true) throws -> General.Effect? {
+            try group.resolve(
+                event(group.transparencySession, group.revision, suffix), current: mac, admitted: admitted,
+                facts: values, defaultBrowser: .macOS, transparency: .macOS(enabled: enabled))
+        }
+        XCTAssertNil(try XCTUnwrap(show(nil)).transparency)
+        XCTAssertNil(try send("sites|open"))
+        XCTAssertNotNil(group.activeRevision)
+        XCTAssertNil(show(.windows(readable: true)))
+        let off = General.Transparency.macOS(enabled: false)
+        for suffix in ["transparency|0", "transparency|01", "sites|open|"] {
+            XCTAssertNotNil(show(off))
+            XCTAssertNil(try send(suffix))
+            XCTAssertNil(group.activeRevision)
+        }
+        let first = try XCTUnwrap(show(off))
+        try checkTransparency(first, group, enabled: false, readable: true)
+        XCTAssertNotNil(first.defaultBrowser)
+        XCTAssertNil(try send("transparency|1", enabled: true))
+        XCTAssertNotNil(show(off))
+        XCTAssertNil(try send("sites|open", admitted: false))
+        XCTAssertNotNil(show(off))
+        XCTAssertEqual(try send("transparency|1"), .macTransparency(true))
+        XCTAssertNil(try send("sites|open"))
+        XCTAssertNotNil(show(.macOS(enabled: true)))
+        XCTAssertEqual(try send("transparency|0", enabled: true), .macTransparency(false))
+        XCTAssertNotNil(show(off))
+        XCTAssertEqual(try send("sites|open"), .siteTransparencyOpened)
+        XCTAssertEqual(navigation.snapshot.pane, .siteTransparency)
+        XCTAssertEqual(navigation.backTarget, .siteTransparencyLauncher)
+        XCTAssertNil(show(off))
+    }
+
+    func testWindowsTransparencyChecksServiceAndPersistsBeforeReportingSuccess() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("workspace.json")
+        try JSONEncoder().encode(Workspace()).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        defer { withExtendedLifetime(owner) {} }
+        let navigation = Navigation(window: window, host: windows)
+        let group = General(navigation: navigation, owner: owner)
+        let values = General.Facts.windows(canRestore: true, canWarn: true, canPosition: true, canFullURL: true)
+        func show(_ readable: Bool) throws -> General.Frame {
+            try XCTUnwrap(
+                group.present(
+                    from: navigation.snapshot.scope, current: windows, admitted: true, facts: values,
+                    transparency: .windows(readable: readable)))
+        }
+        func send(_ suffix: String, readable: Bool = true) throws -> General.Effect? {
+            try group.resolve(
+                event(group.transparencySession, group.revision, suffix), current: windows, admitted: true,
+                facts: values, transparency: .windows(readable: readable))
+        }
+        let before = owner.revision
+        for suffix in ["transparency|1", "sites|open"] {
+            try checkTransparency(show(false), group, enabled: false, readable: false)
+            XCTAssertNil(try send(suffix, readable: false))
+            _ = try show(true)
+            XCTAssertNil(try send(suffix, readable: false))
+        }
+        XCTAssertEqual(owner.revision, before)
+        _ = try show(true)
+        try owner.mutate { workspace in
+            _ = workspace.updateBrowserPreferences { $0.tabSwitcher.count = .seven }
+        }
+        XCTAssertNil(try send("transparency|1"))
+        for enabled in [true, false] {
+            try checkTransparency(show(true), group, enabled: !enabled, readable: true)
+            XCTAssertEqual(try send(enabled ? "transparency|1" : "transparency|0"), .windowsTransparencyApplied)
+            XCTAssertNil(try send("sites|open"))
+            let saved = try WorkspaceSnapshot.decode(Data(contentsOf: file)).workspace
+            XCTAssertEqual(saved.preferences?.transparentWebContent, enabled)
+            XCTAssertEqual(saved.preferences?.tabSwitcher.count, .seven)
+        }
+        _ = try show(true)
+        XCTAssertEqual(try send("sites|open"), .siteTransparencyOpened)
+        XCTAssertEqual(navigation.snapshot.pane, .siteTransparency)
+        let unsupported = Navigation.Host.windows(siteTransparency: false)
+        navigation.refresh(window: window, host: unsupported)
+        XCTAssertNil(
+            group.present(
+                from: navigation.snapshot.scope, current: unsupported, admitted: true, facts: values,
+                transparency: .windows(readable: true)))
+    }
+}
