@@ -12,6 +12,7 @@ final class DesktopAddressBinding {
     struct Page: Equatable {
         var tab: UUID
         var profile: UUID
+        var workspaceURL: URL
         var visible: URL
         var document: UUID
         /// Nil while provisional or failed. Never attach a previous document's security.
@@ -36,6 +37,7 @@ final class DesktopAddressBinding {
 
     private struct State: Equatable {
         let selection: Selection
+        let selectedTab: UUID?
         let space: UUID
         let revision: UInt64
         let full: Bool
@@ -76,17 +78,25 @@ final class DesktopAddressBinding {
     ) -> State? {
         guard let index = workspace.spaceIndex(workspace.selectedSpaceID) else { return nil }
         let space = workspace.spaces[index]
-        guard live.page?.tab == space.selectedTabID else { return nil }
-        if let page = live.page {
-            guard workspace.profile(forTab: page.tab) == page.profile,
-                space.tabs.first(where: { $0.id == page.tab })?.url == page.visible
-            else { return nil }
+        if let selected = space.selectedTabID {
+            guard let tab = space.tabs.first(where: { $0.id == selected }) else { return nil }
+            if tab.folioID != nil {
+                guard live.page == nil else { return nil }
+            } else {
+                guard let page = live.page, page.tab == selected, page.workspaceURL == tab.url,
+                    workspace.profile(forTab: selected) == page.profile,
+                    page.visible == page.workspaceURL || (live.isPrivate && page.committed == nil)
+                else { return nil }
+            }
+        } else if live.page != nil {
+            return nil
         }
         let context = BrowserCommandContext(selectedTab: space.selectedTabID)
         let intent = workspace.commandIntent(.openLocation, context: context, isPrivate: live.isPrivate)
         guard intent == .openCommandBar(edit: true, split: false) else { return nil }
         return State(
-            selection: live, space: space.id, revision: revision, full: preferences.showFullURL, intent: intent)
+            selection: live, selectedTab: space.selectedTabID, space: space.id, revision: revision,
+            full: preferences.showFullURL, intent: intent)
     }
 
     private func fresh() -> State? {
@@ -106,10 +116,15 @@ final class DesktopAddressBinding {
         var hint = ""
         if let page {
             let url = page.visible
-            guard url.user == nil, url.password == nil,
-                isDesktopPage(url) || (url.isFileURL && (url.host ?? "").isEmpty && url.path.hasPrefix("/"))
-                    || (url.scheme == "chrome" && url.host?.isEmpty == false) || url.absoluteString == "about:blank"
+            guard NavigationInput.isAllowed(url), url.user == nil, url.password == nil,
+                !url.isFileURL || (url.host ?? "").isEmpty
             else { return nil }
+            if url.scheme?.lowercased() == "view-source" {
+                guard let inner = URL(string: String(url.absoluteString.dropFirst("view-source:".count))),
+                    inner.user == nil, inner.password == nil,
+                    !inner.isFileURL || (inner.host ?? "").isEmpty
+                else { return nil }
+            }
             var display = PageActionPresentation()
             display.tabURL = url
             guard let text = display.displayAddress(showFullURL: full),
