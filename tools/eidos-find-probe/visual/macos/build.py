@@ -85,6 +85,7 @@ def link(args):
         "--",
         *inputs,
         "platforms/desktop/find-ui",
+        "platforms/desktop/find-wire",
         "tools/eidos-find-probe/visual/macos",
         "tools/eidos-find-probe/src",
         "tools/eidos-find-probe/geometry",
