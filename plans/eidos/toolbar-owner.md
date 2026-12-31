@@ -12,4 +12,4 @@ Reviewed 31 December 2026 using Aven `10023c68` with the address fix `efd8df14`,
 
 The [separate Swift peer](../../tools/eidos-toolbar-check/main.swift) exchanges synthetic lines with the Rust toolbar example. Both presentation modes resolved edit-current, Back, Forward, Stop and Reload in order and rejected replay. This verifies headless byte delivery. Native application behavior, user input and visual results remain unverified.
 
-Use the [component checks](component-check.md) with Eidos #27 to build both peers and run the two exchanges. The host uses SwiftPM's current bridge object list, a disposable synthetic workspace and anonymous pipes. Only the fixture programs read the frames and events.
+Use the [component checks](component-check.md) with the pinned Eidos sibling to build both peers and run the two exchanges. The host uses SwiftPM's current bridge object list, a disposable synthetic workspace and anonymous pipes. Only the fixture programs read the frames and events.

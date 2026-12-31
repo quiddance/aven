@@ -57,8 +57,8 @@ are included.
   Supply the active scheme and Windows palette. Help includes the detail and,
   for an action, View Certificate. Tooltip and spoken help remain separate.
   [Native Windows](../../platforms/windows/WinUI/PageActions.h) disables
-  text scaling for the passive glyph. Eidos #28 uses ordinary text here.
-  Verify enlarged text and the fixed slot before claiming parity.
+  text scaling for the passive glyph. The Eidos #29 opt-out applies only to this
+  passive icon. Verify enlarged text and the fixed slot before claiming parity.
 
 ## Provenance and verification
 
@@ -69,7 +69,7 @@ Reviewed 31 December 2026 against Aven `20f9fbc4`,
 [connection requirements](../../docs/UI_BEHAVIOR.md),
 [catalog provenance and licenses](../../assets/icons/README.md),
 Swift fixtures `6b60e77d` and
-[Eidos #28](https://github.com/quiddance/eidos/tree/c954a3d9e42320a76c0551c5f0ff247e54b24881/crates/eidos).
+[Eidos #29](https://github.com/quiddance/eidos/tree/6c0430434494c4ecaf0d569187dc5382a9f8a38e/crates/eidos).
 The [headless checks](../../platforms/desktop/connection-view/tests/controls.rs)
 exercise both presentations, emitted help and tooltip commands, role changes,
 single-use routing, batch retirement and missing-resource rejection. Tests

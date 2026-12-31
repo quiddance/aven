@@ -118,6 +118,7 @@ impl Item {
                 let glyph = windows::glyph(&self.symbol).expect("validated catalog symbol");
                 let icon = windows::icon(ui, glyph, self.security);
                 if self.event.is_none() {
+                    icon.windows_disable_text_scaling();
                     let label = self.title.clone();
                     icon.text_accessible_label(move || label.clone());
                 }

@@ -21,6 +21,7 @@ As of 31 December 2026 these slices run without the browser switch. The [activat
 
 | Surface | Shared source and delivery | What still needs a real browser |
 | --- | --- | --- |
+| Page Actions · QUI-529 | [Connection owner](connection-owner.md), [indicator](connection-view.md), [permission decisions](permission-owner.md), [transfer](permission-transfer.md) and [choices](permission-view.md) | Verify private page admission, native inspection, request presentation and dismissal on both platforms. |
 | Toolbar · QUI-515 and QUI-536 | [Selection owner](toolbar-owner.md) and [shared controls](toolbar-view.md) | Verify real page changes, view placement and host delivery on both platforms. |
 | Address · QUI-515 | [Live selection and edit action](address-owner.md) and [Eidos address control](address-view.md) | Preserve native placement, warning indicators, keyboard focus, accessibility and edit behavior in regular and private windows. |
 | Page navigation · QUI-515 | [Back, Forward, Reload and Stop](page-navigation.md) and [Eidos controls](navigation-view.md) | Retain each native toolbar, verify private windows, load and unload transitions, and compare presentation and input under QUI-539. |

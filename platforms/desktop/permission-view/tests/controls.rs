@@ -1,5 +1,5 @@
 use aven_permission_view::{Host, PermissionView};
-use eidos::{batch, eidos_ui_event, Bytes, Ui};
+use eidos::{batch, eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
 use std::{cell::RefCell, rc::Rc};
 
 const WINDOW: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
@@ -228,4 +228,30 @@ fn token_history_and_retirement_are_window_local() {
             format!("1|{other}|AAAAAAAA-BBBB-CCCC-DDDD-000000000012|allow-once")
         )]
     );
+}
+
+#[test]
+fn only_the_mac_origin_is_a_heading() {
+    for host in HOSTS {
+        let (mut ui, mut view, _) = mount(WINDOW, host);
+        assert!(view.apply(1, 1, frame(0).as_bytes()));
+        let origin = node(&ui, "https://request.test");
+        let mut commands = Commands::default();
+        let mut headings = Vec::new();
+        // SAFETY: the command buffer remains borrowed until the next call on this UI.
+        unsafe {
+            assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+            for i in 0..commands.len {
+                let cmd = &*commands.data.add(i);
+                if cmd.op == 54 {
+                    headings.push((cmd.id, cmd.index));
+                }
+            }
+        }
+        if matches!(host, Host::Mac) {
+            assert_eq!(headings, [(origin, 2)]);
+        } else {
+            assert!(headings.is_empty());
+        }
+    }
 }

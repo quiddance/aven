@@ -74,7 +74,10 @@ impl Panel {
         ui.column(body, |ui| {
             let origin = f.origin.clone();
             let header = ui.text(move || origin.clone());
-            if mac { header.style(|| style! {font_weight:600, font_size:13}); }
+            if mac {
+                header.accessibility_heading(2);
+                header.style(|| style! {font_weight:600, font_size:13});
+            }
             if let Some(text) = f.embedding.clone() {
                 let embedding = ui.text(move || text.clone());
                 if mac { embedding.style(|| style! {secondary_text:true, font_size:13}); }

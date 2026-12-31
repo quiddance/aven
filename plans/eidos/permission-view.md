@@ -38,13 +38,13 @@ places Block, optional Allow This Time and Allow in a trailing row.
 [WinUI](../../platforms/windows/WinUI/PageActions.h) stacks stretched buttons
 in reverse order. Both follow the origin, optional embedding line and
 request. The component uses standard text and buttons from
-[Eidos #28](https://github.com/quiddance/eidos/tree/c954a3d9e42320a76c0551c5f0ff247e54b24881/crates/eidos).
-The Mac origin uses semibold text. The native accessibility header trait
-has no identified public equivalent in this pin. Native wrapping, geometry,
+[Eidos #29](https://github.com/quiddance/eidos/tree/6c0430434494c4ecaf0d569187dc5382a9f8a38e/crates/eidos).
+The Mac origin uses semibold text and a heading role on macOS 26 and
+later. The Windows origin remains ordinary text. Native wrapping, geometry,
 button emphasis, colors, keyboard focus through replacement, motion and
 assistive behavior still need qualification before activation.
 
-[Five headless tests](../../platforms/desktop/permission-view/tests/controls.rs)
+[Headless tests](../../platforms/desktop/permission-view/tests/controls.rs)
 use the shared synthetic fixtures from `f595d3c8` to check text and hierarchy,
 both button orders, disabled actions, scoped replies, stale nodes during
 updates, teardown, malformed data, replay and independent windows.

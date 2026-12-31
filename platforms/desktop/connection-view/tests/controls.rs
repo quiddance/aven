@@ -86,11 +86,15 @@ fn check_frame(host: Host, mac: bool) {
         };
         let mut commands = Commands::default();
         let mut seen = Vec::new();
+        let mut fixed_icons = Vec::new();
         // SAFETY: no further UI call until all borrowed commands have been checked.
         unsafe {
             assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
             for i in 0..commands.len {
                 let cmd = &*commands.data.add(i);
+                if cmd.op == 55 {
+                    fixed_icons.push(cmd.id);
+                }
                 if cmd.id != control {
                     continue;
                 }
@@ -115,6 +119,9 @@ fn check_frame(host: Host, mac: bool) {
         assert!(seen.contains(&33) && seen.contains(&53));
         if !inspect && !mac {
             assert!(seen.contains(&47));
+            assert_eq!(fixed_icons, [icon.id]);
+        } else {
+            assert!(fixed_icons.is_empty());
         }
         click(&mut ui, control);
         click(&mut ui, control);

@@ -13,7 +13,7 @@ import folio_build
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ROOT / ".local/desktop-components"
-EIDOS = "76758d57c160b808f49555ef01517ccea76ea052"
+EIDOS = "6c0430434494c4ecaf0d569187dc5382a9f8a38e"
 WINDOWS = "aarch64-pc-windows-msvc"
 CRATES = (
     "platforms/desktop/identity",
@@ -22,9 +22,11 @@ CRATES = (
     "platforms/desktop/sidebar-view",
     "platforms/desktop/command-ui",
     "platforms/desktop/command-view",
+    "platforms/desktop/connection-view",
     "platforms/desktop/find-ui",
     "platforms/desktop/find-wire",
     "platforms/desktop/library-view",
+    "platforms/desktop/permission-view",
     "platforms/desktop/nav-view",
     "platforms/desktop/toolbar-view",
     "platforms/desktop/settings-view",
@@ -47,10 +49,14 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopCommandRankingTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandRowsTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandTransferTests",
+    "AvenCoreDesktopBridgeTests.DesktopConnectionBindingTests",
     "AvenCoreDesktopBridgeTests.DesktopFindIntentsTests",
     "AvenCoreDesktopBridgeTests.DesktopLibraryArchiveTests",
     "AvenCoreDesktopBridgeTests.DesktopLibraryResultsTests",
+    "AvenCoreDesktopBridgeTests.DesktopPageActionsTests",
     "AvenCoreDesktopBridgeTests.DesktopPageNavigationTests",
+    "AvenCoreDesktopBridgeTests.DesktopPermissionPromptTests",
+    "AvenCoreDesktopBridgeTests.DesktopPermissionTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopRootFrameTests",
     "AvenCoreDesktopBridgeTests.DesktopScopedSidebarTests",
     "AvenCoreDesktopBridgeTests.DesktopSettingsNavigationTests",
