@@ -4,8 +4,8 @@ mod host;
 mod page;
 pub mod switcher;
 pub use host::{
-    mount_window, mount_window_with_command_overlay, mount_window_with_page,
-    mount_window_with_toolbar,
+    mount_window, mount_window_with_command_editor, mount_window_with_command_overlay,
+    mount_window_with_page, mount_window_with_toolbar, CommandOwner, CommandSource,
 };
 
 use aven_find_ui::{Appearance, FindIntent, FindSnapshot, FindView};

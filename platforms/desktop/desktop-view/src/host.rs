@@ -1,6 +1,7 @@
 //! One inactive, synchronous host boundary per regular window.
 use crate::{CommandScope, DesktopView, FindScope, Intent, Snapshot};
 use aven_command_ui::CommandRows;
+use aven_command_view::{CommandEditor, EditorEvent, EditorPlatform, TabRequest};
 use aven_find_wire::Delivery;
 use aven_sidebar_ui::{Id, Sidebar};
 use aven_toolbar_view::{Host, ToolbarView};
@@ -54,6 +55,8 @@ struct Find<'a> {
 struct Commands<'a> {
     session: Id,
     opening: NonZeroU64,
+    #[serde(borrow, default, deserialize_with = "present")]
+    generation: Option<&'a RawValue>,
     revision: NonZeroU64,
     #[serde(borrow)]
     state: &'a RawValue,
@@ -106,10 +109,92 @@ pub fn mount_window_with_command_overlay(
     mount(ui, window, Some(host), Body::CommandOverlay)
 }
 
+/// Outer context for a synchronous event. Never queue draft text.
+pub struct CommandSource<'a> {
+    pub scope: &'a CommandScope,
+    pub opening: u64,
+    pub root_revision: u64,
+}
+
+pub trait CommandOwner {
+    /// Accessible label and initial local draft. None denies the opening.
+    fn seed(&self, scope: &CommandScope, opening: u64) -> Option<(String, String)>;
+    fn event(&self, source: CommandSource<'_>, event: EditorEvent);
+    fn tab(&self, source: CommandSource<'_>, request: TabRequest) -> bool;
+}
+
+pub fn mount_window_with_command_editor(
+    ui: &mut Ui,
+    window: String,
+    host: Host,
+    owner: impl CommandOwner + 'static,
+) -> Result<(), String> {
+    let platform = match host {
+        Host::Mac => EditorPlatform::Mac,
+        Host::Windows => EditorPlatform::Windows,
+    };
+    mount(
+        ui,
+        window,
+        Some(host),
+        Body::Editor(platform, Rc::new(owner)),
+    )
+}
+
+fn source<'a>(
+    root: &Weak<RefCell<Window>>,
+    route: &'a crate::CommandRoute,
+    revision: u64,
+) -> Option<CommandSource<'a>> {
+    let root = root.upgrade()?;
+    let state = root.try_borrow().ok()?;
+    if state.view.command_route().as_ref() != Some(route)
+        || state.command_revision != Some(revision)
+    {
+        return None;
+    }
+    Some(CommandSource {
+        scope: route.scope(),
+        opening: route.generation,
+        root_revision: state.view.latest?,
+    })
+}
+
+fn factory(
+    root: Weak<RefCell<Window>>,
+    platform: EditorPlatform,
+    owner: Rc<dyn CommandOwner>,
+) -> crate::commands::Factory {
+    Rc::new(move |route| {
+        let (label, draft) = owner.seed(route.scope(), route.generation)?;
+        let events = owner.clone();
+        let keys = owner.clone();
+        let origin = route.clone();
+        let tab_route = route.clone();
+        let host = root.clone();
+        let tabs = root.clone();
+        CommandEditor::prepare_with_keys(
+            &route.scope().session,
+            &label,
+            draft,
+            platform,
+            move |event| {
+                if let Some(source) = source(&host, &origin, event.revision) {
+                    events.event(source, event);
+                }
+            },
+            move |request| {
+                source(&tabs, &tab_route, request.revision).is_some_and(|s| keys.tab(s, request))
+            },
+        )
+    })
+}
+
 enum Body {
     Controls,
     Page,
     CommandOverlay,
+    Editor(EditorPlatform, Rc<dyn CommandOwner>),
 }
 
 fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Result<(), String> {
@@ -147,23 +232,28 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
         });
         let owner = weak.clone();
         let with_page = !matches!(body, Body::Controls);
-        let dismiss = matches!(body, Body::CommandOverlay).then(|| -> crate::commands::Dismiss {
-            let root = weak.clone();
-            let output = ui.host_intents();
-            Rc::new(move |route| {
-                root.upgrade().is_some_and(|host| {
-                    host.try_borrow()
-                        .is_ok_and(|state| state.dismiss(&output, route))
+        let dismiss = matches!(body, Body::CommandOverlay | Body::Editor(..)).then(
+            || -> crate::commands::Dismiss {
+                let root = weak.clone();
+                let output = ui.host_intents();
+                Rc::new(move |route| {
+                    root.upgrade().is_some_and(|host| {
+                        host.try_borrow()
+                            .is_ok_and(|state| state.dismiss(&output, route))
+                    })
                 })
-            })
-        });
-        let view =
+            },
+        );
+        let mut view =
             DesktopView::mount_body(ui, id.as_str().into(), with_page, dismiss, move |intent| {
                 owner.upgrade().is_some_and(|host| {
                     host.try_borrow()
                         .is_ok_and(|state| state.emit(&intents, intent))
                 })
             });
+        if let Body::Editor(platform, owner) = body {
+            view.commands.factory = Some(factory(weak.clone(), platform, owner));
+        }
         RefCell::new(Window {
             toolbar,
             view,
@@ -177,7 +267,9 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
         return Err("Invalid toolbar mount".into());
     }
     ui.on_snapshot(move |bytes| {
-        let mut state = host.borrow_mut();
+        let mut state = host
+            .try_borrow_mut()
+            .map_err(|_| "Busy desktop host".to_owned())?;
         let Some(frame) = object::<Frame>(bytes) else {
             if state.toolbar.is_some() {
                 state.clear();
@@ -190,8 +282,12 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
         {
             return Err("Rejected desktop frame".into());
         }
-        if state.receive(frame).is_some() {
-            return Ok(());
+        if let Some(accepted) = state.receive(frame) {
+            return if accepted {
+                Ok(())
+            } else {
+                Err("Stale command results".into())
+            };
         }
         if state.toolbar.is_some() {
             state.view.latest = Some(revision);
@@ -223,11 +319,12 @@ impl Window {
         if self.view.command_route().as_ref() != Some(route) {
             return false;
         }
-        let payload = format!(
-            "1|{}|{}|{revision}",
-            route.scope().session,
-            route.generation
-        );
+        let session = &route.scope().session;
+        let opening = route.generation;
+        let payload = match self.view.commands.generation() {
+            Some(query) => format!("2|{session}|{opening}|{revision}|{query}"),
+            None => format!("1|{session}|{opening}|{revision}"),
+        };
         self.send(intents, "dismiss", &payload)
     }
 
@@ -263,9 +360,30 @@ impl Window {
         }
     }
 
+    fn stale_results(&self, commands: &Commands<'_>, space: &str, query: u64) -> bool {
+        let Some(route) = self.view.command_route() else {
+            return false;
+        };
+        if route.scope().session != commands.session.as_str() || route.scope().space != space {
+            return false;
+        }
+        if commands.opening.get() != route.generation {
+            return commands.opening.get() < route.generation;
+        }
+        // A dismissed editor has no generation. Keep its shield until removal.
+        self.view
+            .commands
+            .generation()
+            .is_none_or(|current| query < current)
+            || self
+                .command_revision
+                .is_some_and(|r| commands.revision.get() <= r)
+    }
+
+    // Some(false) rejects stale editor results without mutating the live window.
     // Preflight the complete transfer before touching any controls. Preserve the raw nested
     // bytes so duplicate keys reach each component's own decoder.
-    fn receive(&mut self, frame: Frame<'_>) -> Option<()> {
+    fn receive(&mut self, frame: Frame<'_>) -> Option<bool> {
         let window = frame.window.as_str();
         let revision = frame.revision.get();
         if frame.version != 1 {
@@ -274,10 +392,25 @@ impl Window {
         if frame.content.get() == "null" {
             self.view.latest = Some(revision);
             self.clear();
-            return Some(());
+            return Some(true);
         };
         let content: Content = object(frame.content.get().as_bytes())?;
         let space = content.space.as_str();
+        let input: Option<Commands> = match content.commands {
+            Some(raw) => Some(object(raw.get().as_bytes())?),
+            None => None,
+        };
+        let generation = match (&input, self.view.commands.factory.is_some()) {
+            (Some(commands), true) => {
+                let query = serde_json::from_str::<u64>(commands.generation?.get()).ok()?;
+                if self.stale_results(commands, space, query) {
+                    return Some(false);
+                }
+                Some(query)
+            }
+            (Some(commands), false) if commands.generation.is_some() => return None,
+            _ => None,
+        };
         let sidebar = content.sidebar.get().as_bytes();
         if !sidebar.starts_with(b"{") || !Sidebar::default().replace(window, space, Some(sidebar)) {
             return None;
@@ -307,10 +440,6 @@ impl Window {
         } else {
             None
         };
-        let input: Option<Commands> = match content.commands {
-            Some(raw) => Some(object(raw.get().as_bytes())?),
-            None => None,
-        };
         let commands = if let Some(input) = &input {
             let session = input.session.as_str();
             let number = input.revision.get();
@@ -323,7 +452,9 @@ impl Window {
                         return None;
                     }
                 }
-                _ if input.opening.get() != revision => return None,
+                _ if input.opening.get() != revision || generation.is_some_and(|n| n != 0) => {
+                    return None
+                }
                 _ => {}
             }
             if !input.state.get().starts_with('{')
@@ -389,8 +520,9 @@ impl Window {
         }
         if let Some(input) = &input {
             let route = self.view.command_route()?;
-            if !self.view.apply_commands(
+            if !self.view.commands.apply_frame(
                 &route,
+                generation,
                 input.revision.get(),
                 Some(input.state.get().as_bytes()),
             ) {
@@ -413,6 +545,6 @@ impl Window {
         if let Some(next) = delivery {
             self.find = next;
         }
-        Some(())
+        Some(true)
     }
 }

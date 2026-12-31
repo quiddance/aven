@@ -1,4 +1,4 @@
-use aven_command_view::{CommandView, Intent};
+use aven_command_view::{CommandEditor, CommandView, Intent};
 use eidos::{signal, style, Layout, Signal, Ui};
 use std::{cell::RefCell, rc::Rc};
 
@@ -47,7 +47,20 @@ impl CommandEvent {
 #[derive(Clone)]
 struct Opening {
     route: CommandRoute,
-    view: Rc<RefCell<CommandView>>,
+    view: Rc<RefCell<Content>>,
+}
+
+enum Content {
+    Rows(CommandView),
+    Editor(CommandEditor),
+}
+
+impl Opening {
+    fn retire(&self) {
+        if let Content::Editor(editor) = &mut *self.view.borrow_mut() {
+            editor.retire();
+        }
+    }
 }
 
 impl PartialEq for Opening {
@@ -58,13 +71,17 @@ impl PartialEq for Opening {
 
 pub(super) type Dismiss = Rc<dyn Fn(&CommandRoute) -> bool>;
 
+pub(super) type Factory = Rc<dyn Fn(&CommandRoute) -> Option<CommandEditor>>;
+
 pub(super) struct CommandSlot {
+    pub factory: Option<Factory>,
     opening: Signal<Option<Opening>>,
 }
 
 impl CommandSlot {
     pub fn new() -> Self {
         Self {
+            factory: None,
             opening: signal(None),
         }
     }
@@ -88,6 +105,11 @@ impl CommandSlot {
                 ui.scrim(move || {
                     if !sent && active.with(|o| o.as_ref().is_some_and(|o| o.route == route)) {
                         sent = send(&route);
+                        if sent {
+                            if let Some(open) = active.get().filter(|o| o.route == route) {
+                                open.retire();
+                            }
+                        }
                     }
                 })
                 .style(|| style! {grow:1,shrink:1,min_width:0,min_height:0});
@@ -107,7 +129,12 @@ impl CommandSlot {
                 let Opening { route, view } = item.get();
                 let current = active.clone();
                 let send = send.clone();
-                view.borrow().attach(ui, move |intent| {
+                let content = view.borrow();
+                let rows = match &*content {
+                    Content::Rows(rows) => rows,
+                    Content::Editor(editor) => return editor.attach(ui),
+                };
+                rows.attach(ui, move |intent| {
                     if current.with(|item| item.as_ref().is_some_and(|o| o.route == route)) {
                         send(CommandEvent {
                             route: route.clone(),
@@ -138,14 +165,21 @@ impl CommandSlot {
             return false;
         }
         if !self.route().is_some_and(|route| *route.scope == scope) {
-            let Some(view) = CommandView::prepare(&scope.session) else {
+            let route = CommandRoute {
+                generation,
+                scope: Rc::new(scope),
+            };
+            let Some(view) = (match &self.factory {
+                Some(factory) => factory(&route).map(Content::Editor),
+                None => CommandView::prepare(&route.scope.session).map(Content::Rows),
+            }) else {
                 return false;
             };
+            if let Some(old) = self.opening.get() {
+                old.retire();
+            }
             self.opening.set(Some(Opening {
-                route: CommandRoute {
-                    generation,
-                    scope: Rc::new(scope),
-                },
+                route,
                 view: Rc::new(RefCell::new(view)),
             }));
         }
@@ -153,18 +187,46 @@ impl CommandSlot {
     }
 
     pub fn apply(&self, route: &CommandRoute, revision: u64, bytes: Option<&[u8]>) -> bool {
-        self.opening
-            .get()
-            .is_some_and(|o| o.route == *route && o.view.borrow_mut().apply(revision, bytes))
+        self.apply_frame(route, None, revision, bytes)
+    }
+
+    pub fn apply_frame(
+        &self,
+        route: &CommandRoute,
+        generation: Option<u64>,
+        revision: u64,
+        bytes: Option<&[u8]>,
+    ) -> bool {
+        self.opening.get().is_some_and(|o| {
+            o.route == *route
+                && match (&mut *o.view.borrow_mut(), generation) {
+                    (Content::Rows(rows), None) => rows.apply(revision, bytes),
+                    (Content::Editor(editor), Some(query)) => editor.apply(query, revision, bytes),
+                    _ => false,
+                }
+        })
+    }
+
+    pub fn generation(&self) -> Option<u64> {
+        let open = self.opening.get()?;
+        let view = open.view.borrow();
+        match &*view {
+            Content::Editor(editor) => editor.generation(),
+            Content::Rows(_) => None,
+        }
     }
 
     pub fn is_current(&self, event: &CommandEvent) -> bool {
-        self.opening
-            .get()
-            .is_some_and(|o| o.route == event.route && o.view.borrow().is_current(&event.intent))
+        self.opening.get().is_some_and(|o| {
+            o.route == event.route
+                && matches!(&*o.view.borrow(),Content::Rows(rows) if rows.is_current(&event.intent))
+        })
     }
 
     pub fn close(&self) {
+        if let Some(old) = self.opening.get() {
+            old.retire();
+        }
         self.opening.set(None);
     }
 }
