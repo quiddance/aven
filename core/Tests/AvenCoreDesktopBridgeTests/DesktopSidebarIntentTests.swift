@@ -35,10 +35,31 @@ final class DesktopSidebarIntentTests: XCTestCase {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let path = repo.appendingPathComponent("platforms/desktop/sidebar-view/tests/fixtures/actions-v1.txt")
-        return try String(contentsOf: path, encoding: .ascii)
+        let text = try String(contentsOf: path, encoding: .ascii)
             .replacingOccurrences(of: SidebarFixture.id(0).uuidString, with: state.windowID.uuidString)
             .replacingOccurrences(of: SidebarFixture.id(42).uuidString, with: presentation.token.uuidString)
-            .split(separator: "\n").map { Data($0.utf8) }
+        return try XCTUnwrap(actionRecords(text), "Expected eight nonempty sidebar action records")
+    }
+
+    private func actionRecords(_ text: String) -> [Data]? {
+        // Match Rust str::lines. Swift treats CRLF as a single Character.
+        var lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        guard lines.count == 8, lines.allSatisfy({ !$0.isEmpty }) else { return nil }
+        return lines.map { Data($0.utf8) }
+    }
+
+    func testActionRecordsPreservePayloadAcrossCheckoutLineEndings() {
+        let rows = (1...8).map { "action|\($0)" }
+        let expected = rows.map { Data($0.utf8) }
+        for newline in ["\n", "\r\n"] {
+            let text = rows.joined(separator: newline)
+            XCTAssertEqual(actionRecords(text), expected)
+            XCTAssertEqual(actionRecords(text + newline), expected)
+            XCTAssertNil(actionRecords(rows.dropLast().joined(separator: newline)))
+            XCTAssertNil(actionRecords(text + newline + newline))
+            XCTAssertNil(actionRecords(text.replacingOccurrences(of: "action|4", with: "")))
+        }
     }
 
     func testRustIntentsResolveWithoutExecuting() throws {
