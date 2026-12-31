@@ -75,6 +75,11 @@ final class DesktopSidebarSettings {
         return data
     }
 
+    func isCurrent(current: Navigation.Host, admitted: Bool, availability: Availability) -> Bool {
+        guard let active else { return false }
+        return read(active.scope, current, admitted, availability, revision: revision) == active
+    }
+
     func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, availability: Availability) -> Effect? {
         guard let active else { return nil }
         let prefix = "1|\(active.scope.window.uuidString)|\(session.uuidString)|\(revision)|".utf8
