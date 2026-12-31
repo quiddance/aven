@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <io.h>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <winrt/Microsoft.UI.Composition.h>
@@ -245,9 +246,14 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
     CheckFontFile();
     if (!Fresh()) {
       CreateSurface();
-      panel.Children().Append(surface);
+      if (!Retained())
+        panel.Children().Append(surface);
     }
     Later(&Probe::Exercise);
+  }
+
+  bool Retained() const {
+    return mode == L"--retained-main" || mode == L"--retained-candidate";
   }
 
   bool Initial() const {
@@ -260,7 +266,7 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
 
   void CreateSurface() {
     if (mode == L"--main" || mode == L"--fresh-main" ||
-        mode == L"--initial-main") {
+        mode == L"--initial-main" || mode == L"--retained-main") {
       bar = std::make_unique<Bar>(
           style, [](const wchar_t*, bool, bool) {}, [] {});
       auto popup = (*bar).*PopupMember(PopupTag{});
@@ -325,7 +331,20 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
       auto compositor =
           xaml::Hosting::ElementCompositionPreview::GetElementVisual(panel)
               .Compositor();
-      for (bool dark : {false, true}) {
+      const bool retained = Retained();
+      controls::TextBox::TextChanged_revoker watch;
+      std::shared_ptr<int> events;
+      if (retained) {
+        Require(editor.Text().empty(), "expected an empty editor");
+        events = std::make_shared<int>(0);
+        watch = editor.TextChanged(winrt::auto_revoke,
+                                   [events](auto&&, auto&&) { ++*events; });
+      }
+      for (int pass = 0; pass < (retained ? 3 : 2); ++pass) {
+        const bool dark = pass == 1;
+        if (retained && pass)
+          Require(editor.Text() == L"alpha" && *events == 1,
+                  "query changed before theme switch");
         if (Fresh()) {
           style = aven::winui::SidebarStyle();
           CreateSurface();
@@ -344,22 +363,43 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
           bar->ApplyTheme(bg);
         else
           surface.Background(aven::winui::Brush(bg));
-        if (Fresh())
+        if (Fresh() || (retained && pass == 0))
           panel.Children().Append(surface);
         constexpr int kRegularWidths[] = {360, 240, 249, 250};
         constexpr int kInitialWidths[] = {250, 249, 240, 360};
-        const auto& widths = Initial() ? kInitialWidths : kRegularWidths;
-        for (std::string_view state : {"short", "long", "empty"}) {
-          const bool empty = state == "empty";
+        std::span<const int> widths =
+            Initial() ? kInitialWidths : kRegularWidths;
+        static constexpr std::string_view kStandard[] = {"short", "long",
+                                                         "empty"};
+        static constexpr std::string_view kSeed[] = {"seed"};
+        static constexpr std::string_view kDark[] = {"retain", "wait"};
+        static constexpr std::string_view kReturn[] = {"retain", "wait",
+                                                       "clear", "restore"};
+        static constexpr std::span<const std::string_view> kJourney[] = {
+            kSeed, kDark, kReturn};
+        std::span<const std::string_view> states = kStandard;
+        if (retained) {
+          widths = widths.first(1);
+          states = kJourney[pass];
+        }
+        for (std::string_view state : states) {
+          const bool hold = state == "retain" || state == "wait";
+          const bool empty = state == "empty" || state == "clear";
+          const int expectedEvents = empty ? 2 : state == "restore" ? 3 : 1;
           if (Initial() && !empty)
             continue;
           const bool large = state == "long";
           for (int width : widths) {
             phase = "layout";
-            panel.Width(width);
+            if (!hold)
+              panel.Width(width);
             controls::TextBox::TextChanged_revoker observer;
             std::shared_ptr<bool> changed;
-            if (bar) {
+            if (hold) {
+              // Retain the same editor contents and count without a snapshot.
+              Require(editor.Text() == L"alpha" && *events == 1,
+                      "query changed during theme switch");
+            } else if (bar) {
               bar->Layout(0, width + 24, 720);
               const winrt::hstring query(empty ? L"" : L"alpha");
               if (editor.Text() != query) {
@@ -404,7 +444,7 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
               Require(editor.Text() == (empty ? L"" : L"alpha"),
                       "native query after TextChanged");
             }
-            if (bar)
+            if (bar && !hold)
               bar->UpdateCount(large ? 987654321 : 2, large ? 123456789 : 1);
             for (int i = 0; i < 2; ++i) {
               surface.UpdateLayout();
@@ -428,6 +468,14 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
                           !editor.SelectionLength() &&
                           editor.Text() == (empty ? L"" : L"alpha"),
                       "editor state");
+              if (retained) {
+                Require(editor.ActualTheme() == theme, "editor theme");
+                Require(*events == expectedEvents,
+                        "unexpected TextChanged count");
+                if (host)
+                  Require(Control<controls::TextBox>(L"find.query") == editor,
+                          "query editor replaced");
+              }
               Require(label.Visibility() == (empty ? xaml::Visibility::Collapsed
                                                    : xaml::Visibility::Visible),
                       "count visibility");
@@ -504,7 +552,8 @@ int wmain(int argc, wchar_t** argv) {
   Require(mode == L"--environment" || mode == L"--main" ||
               mode == L"--candidate" || mode == L"--fresh-main" ||
               mode == L"--fresh-candidate" || mode == L"--initial-main" ||
-              mode == L"--initial-candidate",
+              mode == L"--initial-candidate" || mode == L"--retained-main" ||
+              mode == L"--retained-candidate",
           "invalid mode");
   OwnedFixtureWatchdog watchdog;
   try {

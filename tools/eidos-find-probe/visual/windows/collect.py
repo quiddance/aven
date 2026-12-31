@@ -22,6 +22,14 @@ def environment(fields):
 
 
 def cases(setup):
+    if setup == "retained":
+        yield "light", "seed", 360
+        for theme in ("dark", "light"):
+            yield theme, "retain", 360
+            yield theme, "wait", 360
+        yield "light", "clear", 360
+        yield "light", "restore", 360
+        return
     states = ("empty",) if setup == "initial" else ("short", "long", "empty")
     widths = (250, 249, 240, 360) if setup == "initial" else (360, 240, 249, 250)
     for theme in ("light", "dark"):
@@ -31,7 +39,7 @@ def cases(setup):
 
 
 def frame(context, theme, state, width, setup):
-    return dict(
+    metadata = dict(
         context,
         id=f"{setup}-{theme}-{state}-{width}",
         journey="find",
@@ -49,6 +57,10 @@ def frame(context, theme, state, width, setup):
         selection="none",
         clock="layout-2x-commit-100ms",
     )
+    if setup == "retained":
+        metadata["input"] = {"retain": "change-theme", "wait": "none"}.get(state, "snapshot")
+        metadata["clock"] = "dispatch-10ms-layout-2x-commit-100ms"
+    return metadata
 
 
 def save(path, data):
@@ -95,7 +107,7 @@ if __name__ == "__main__":
         parser = commands.add_parser(role)
         parser.add_argument("stream", type=Path)
         parser.add_argument("output", type=Path)
-        parser.add_argument("--setup", choices=["fresh", "mounted", "initial"], required=True)
+        parser.add_argument("--setup", choices=["fresh", "mounted", "initial", "retained"], required=True)
         if role != "plan":
             for key in ("revision", "build", "run"):
                 parser.add_argument("--" + key, required=True)
