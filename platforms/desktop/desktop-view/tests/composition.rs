@@ -250,6 +250,14 @@ fn simultaneous_actions_and_independent_refreshes_retain_their_owners() {
     else {
         panic!("expected all three components")
     };
+    let mut expected = include_str!("fixtures/command-selection-v1.jsonl").lines();
+    for action in [result, frequent] {
+        assert_eq!(
+            view.command_selection(action).unwrap(),
+            expected.next().unwrap().as_bytes()
+        );
+    }
+    assert!(expected.next().is_none());
     assert_eq!(result.scope().window, WINDOW);
     assert_eq!(result.scope().space, SPACE);
     assert_eq!(result.intent().session.as_ref(), SESSION);
@@ -268,6 +276,8 @@ fn simultaneous_actions_and_independent_refreshes_retain_their_owners() {
     assert!(view.is_current_command(result) && view.is_current_command(frequent));
     assert!(view.apply_commands(&route, 2, Some(&commands(SESSION, 2))));
     assert!(!view.is_current_command(result) && !view.is_current_command(frequent));
+    assert!(view.command_selection(result).is_none());
+    assert!(view.command_selection(frequent).is_none());
     assert_eq!(node(&ui, "New Document").id, row);
     assert!(!view.apply_commands(&route, 1, Some(&commands(SESSION, 1))));
     assert!(ui.inspect().iter().all(|n| n.label != "New Document"));
@@ -297,6 +307,7 @@ fn close_reopen_replacement_and_window_loss_retire_command_routes() {
     assert!(next != old);
     assert!(view.apply_commands(&next, 1, Some(&bytes)));
     assert!(!view.is_current_command(&click));
+    assert!(view.command_selection(&click).is_none());
     assert!(!view.apply_commands(&old, 2, None));
     assert_ne!(node(&ui, "New Document").id, row);
     assert_eq!(event(&mut ui, row, 0, ""), 0);

@@ -138,6 +138,27 @@ impl DesktopView {
         self.commands.is_current(event)
     }
 
+    /// Serialize only events originating from the current enabled controls.
+    pub fn command_selection(&self, event: &CommandEvent) -> Option<Vec<u8>> {
+        use aven_command_view::Action;
+        if !self.is_current_command(event) {
+            return None;
+        }
+        let intent = event.intent();
+        let (kind, handle) = match intent.action {
+            Action::Result(handle) => ("result", handle),
+            Action::Frequent(handle) => ("frequent", handle),
+        };
+        serde_json::to_vec(&serde_json::json!({
+            "handle": handle,
+            "kind": kind,
+            "revision": intent.revision,
+            "session": intent.session.as_ref(),
+            "version": 1,
+        }))
+        .ok()
+    }
+
     fn update_editor(
         &self,
         generation: u64,
