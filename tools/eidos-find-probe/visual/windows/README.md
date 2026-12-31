@@ -63,12 +63,11 @@ Keep every failure and never reuse a run ID or overwrite a directory.
 
 First run `--environment` and save stdout as environment.bin. From the private
 evidence directory, set PACK to the absolute path to [collect.py](collect.py).
-Declare the required sets **before** collecting pixels. For the optional
-initial-empty comparison, include `initial` in the loop alongside `fresh`
-and `mounted`.
+Declare the required sets **before** collecting pixels. Include the
+initial-empty comparison for first presentation.
 
 ```sh
-for setup in fresh mounted; do
+for setup in initial fresh mounted retained; do
   python3 -B "$PACK" plan environment.bin "$setup.json" --setup "$setup"
 done
 ```
@@ -81,11 +80,48 @@ a different file for each invocation. Keep the setups separate.
 | fresh | `--fresh-main` | `--fresh-candidate` | Create the controls for each theme, then apply colors before mounting. |
 | mounted | `--main` | `--candidate` | Mount first, then apply light and dark colors to the same controls. |
 | initial | `--initial-main` | `--initial-candidate` | As in fresh, with the query empty from the start. |
+| retained | `--retained-main` | `--retained-candidate` | Apply light before mounting, then switch to dark and back to light on the same editor. |
 
-[AvenView](../../../../platforms/windows/WinUI/AvenView.h#L173-L178)
-constructs Find before [theme application](../../../../platforms/windows/WinUI/AvenView.h#L1107-L1120).
-Fresh models first presentation after that setup. Mounted isolates recoloring
-while attached. Neither reproduces popup opening or a live OS theme switch.
+### Which order to test
+
+Source trace at Aven `fb8e375e`, 31 December 2026. The
+[application launch path](../../../../platforms/windows/WinUI/window.cpp#L192-L204)
+installs XAML control resources before invoking the launch callback.
+[AvenView](../../../../platforms/windows/WinUI/AvenView.h#L173-L178) constructs
+Find with the browser style. [PageFindBar](../../../../platforms/windows/WinUI/PageFindBar.h#L53-L66)
+assigns the editor brush and local resources, then
+[parents the panel to a closed popup](../../../../platforms/windows/WinUI/PageFindBar.h#L128-L132).
+The browser root and the Find popup have separate attachment points.
+
+- The [pinned island](../../../../platforms/windows/WinUI/window.cpp#L5488-L5493)
+  attaches the [browser root during WM_CREATE](../../../../platforms/windows/WinUI/window.cpp#L5063-L5073)
+  and [applies the palette before showing the HWND](../../../../platforms/windows/WinUI/window.cpp#L966-L971).
+  Both [native window](../../../../platforms/windows/WinUI/window.cpp#L766-L800)
+  and [fallback island](../../../../platforms/windows/WinUI/window.cpp#L875-L880)
+  also apply the theme during setup. [Theme application](../../../../platforms/windows/WinUI/AvenView.h#L1107-L1120)
+  [recolors the shared brush](../../../../platforms/windows/WinUI/SidebarStyle.h#L282-L287)
+  and [sets the panel background](../../../../platforms/windows/WinUI/PageFindBar.h#L161).
+- [Private windows](../../../../platforms/windows/WinUI/PrivateWindow.h#L49-L63)
+  [build before attaching root content](../../../../platforms/windows/WinUI/PrivateWindow.h#L83-L87).
+  [Build applies](../../../../platforms/windows/WinUI/PrivateWindow.h#L2012-L2015)
+  a [dark or high-contrast palette](../../../../platforms/windows/WinUI/PrivateWindow.h#L2545-L2580).
+  [Private Find](../../../../platforms/windows/WinUI/PrivateWindow.h#L534-L548)
+  requires a ready, mounted owner.
+- [Regular Find](../../../../platforms/windows/WinUI/AvenView.h#L2685-L2695)
+  and private Find call [Show](../../../../platforms/windows/WinUI/PageFindBar.h#L174-L197).
+  Only then does a closed popup receive its XamlRoot and open. Missing roots
+  or constrained popups fail. The focus flag controls focus and selection.
+  Hiding retains the query. This trace establishes call order only. It
+  cannot date the editor's Loaded event or first rendered glyph.
+
+For regular-window CI, require **initial** and **fresh** for first presentation.
+Also cover an already themed panel with a nonempty query retained through
+light → dark → light, with no intervening query writes or snapshot updates.
+Check a subsequent clear and restore separately. Keep **mounted** as an
+additional diagnostic. It attaches the Find panel before its first palette
+and clears the query before dark. This sequence cannot isolate recoloring
+of a retained query in an open popup. Preserve all existing comparisons and failures. The hidden
+fixture cannot qualify popup opening, focus, private or high-contrast states.
 
 For a changed native query the collector observes `TextChanged` before
 supplying the synthetic count. The [native handler](../../../../platforms/windows/WinUI/PageFindBar.h#L82-L85)
@@ -98,7 +134,7 @@ trimming separately before and after rendering. A late reset could explain
 the earlier #19 failure, but that run did not identify the failed predicate.
 The cause remains unconfirmed.
 
-For each setup, set prefix to `fresh`, `mounted` or `initial` and use the following file names.
+For each setup, set prefix to `fresh`, `mounted`, `initial` or `retained` and use the following file names.
 
 ```sh
 set -e
@@ -127,7 +163,7 @@ python3 -B "$tool" paired "$prefix.json" "$prefix-main-first" "$prefix-candidate
 Exit 1 reports differences. Exit 2 rejects the evidence or command.
 Never promote a mismatching or unreviewed capture.
 
-All setups sample light then dark. Fresh and mounted use short, long and
+The original three setups sample light then dark. Fresh and mounted use short, long and
 empty counts at 360, 240, 249 and 250 DIP. The query is alpha until cleared.
 Initial uses only empty counts at 250, 249, 240 and 360 DIP. Each checkpoint
 uses the dispatch rule above before count refresh, then waits for two compositor
@@ -143,6 +179,32 @@ version, XAML language, system contrast, animation setting and scale.
 High contrast and other scales are outside this fixture. The checked
 protocol covers synthetic static states only. Full journey, motion,
 private windows, screen reader and keyboard checks remain separate.
+
+## Retained query
+
+Use `--setup retained` as its own [suite group](../../../../plans/eidos/desktop-snapshots.md#run-all-migration-groups-together)
+with four distinct runs and independent requirements and main manifest
+digests. This opt-in sequence starts with `retained-light-seed-360`. Each
+frame is 360 × 48 DIP. The last two columns describe the editor at both
+checks around the bitmap. Event counts are cumulative on each side.
+
+| Theme | State | Action | Query | TextChanged |
+| --- | --- | --- | --- | --- |
+| Light | seed | Set query and short count | alpha | 1 |
+| Dark | retain | Switch theme | alpha | 1 |
+| Dark | wait | Wait another sampling interval | alpha | 1 |
+| Light | retain | Switch back | alpha | 1 |
+| Light | wait | Wait another sampling interval | alpha | 1 |
+| Light | clear | Clear query and collapse count | empty | 2 |
+| Light | restore | Restore query and short count | alpha | 3 |
+
+The collector applies no query, count, resize or snapshot commands during
+the four retain and wait frames. Each includes the ordinary 10 ms dispatch
+and two commit waits. It checks the editor's actual theme, text, focus,
+selection and event count before and after rendering. The paired comparison
+checks all pixels, including the query. This synthetic sequence keeps the
+query intact for the full round trip. Earlier scratch captures that also
+cleared the dark query cannot qualify it.
 
 ## Initial empty query
 
