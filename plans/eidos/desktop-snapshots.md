@@ -715,3 +715,12 @@ Within one diagnostic binary, separating decorative templates reduced the
 total from 18,908 to 2,217. All 40 states still differed in each mode.
 Maximum channel error was two. This is an opt-in experiment. No tolerance
 or baseline changed and no frame qualified for promotion.
+
+### Windows Find focus check · QUI-619
+
+On 31 December 2026 the [Eidos #43 comparison](windows-find-focus.md)
+against main f7c1719f passed 7/7 retained checkpoints. Fresh passed 23/24
+and mounted passed 8/24. A one-pixel repeat difference and the mounted
+query colors still block parity. The 65 offline visual checks passed.
+The collector checks editor state and geometry. It does not send keys or
+exercise navigation. No baseline was promoted.

@@ -164,3 +164,15 @@ The [layout owner](settings-reveal.md) passed 18 scoped tests. With this
 slice the Eidos #43 integration ran 244 Swift tests in 39 suites, 25 Rust
 configurations, Windows ARM64 checks, all four exchanges and ten runner
 tests. The native scrolling exercise is tracked separately in QUI-620.
+
+## Native rechecks · QUI-615 and QUI-620
+
+With the reviewed Rust editor at 9d5cef6f and Eidos #43, the unchanged
+[Mac](../../tools/eidos-settings-probe/native/Command.md) and
+[Windows](../../tools/eidos-settings-probe/native/windows/command.md)
+command hosts passed twice each. The activation guard remained enabled.
+The [Mac Settings probe](../../tools/eidos-settings-probe/native/MacSettingsCommand.md)
+also passed twice with a synthetic scrollable Profiles pane. The second
+heading started outside the viewport. A search selection revealed it.
+After scrolling to the third heading, replay left the viewport untouched.
+Back returned to General. Actual pane enumeration remains open.
