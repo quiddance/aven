@@ -62,3 +62,17 @@ values checked before and after the build were as follows.
 | Windows archive | `efaceb6da0bb21ee9f81ed5c8dc204d648d4169182304b73bfa1377e33dca5d3` |
 | Frames | `8de549b295fe2bdad480552d76805b9f8f4108c3fe6e6e8ba523ee0e0024d228` |
 | Events | `47c4bdadcd6014100a02f4662a97b0b7f2f7807770343cceb52f194bb4f35e56` |
+
+## Guest results · 31 December 2026
+
+Two isolated Windows ARM64 runs verified DesktopHost.exe from Aven
+`b48ab90d` (SHA-256
+`4a948e03f84afb711d4becd732888d2d3bdc5678fae5748df4e8459507688ca2`)
+and all 53 app-local runtime files before execution. Both emitted the
+expected PASS line on stderr, left stdout empty and exited with status 0.
+The driver confirmed process exit, removed both guest copies and retired
+the host transfer. The Mac retained the verified executable.
+
+The runs cover the two hidden roots and synthetic revisions above. They
+exercise queued actions through WinUI automation peers. They leave real
+browser routing, keyboard focus and visible presentation unverified.
