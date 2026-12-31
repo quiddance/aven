@@ -69,11 +69,11 @@ fn magnifier(ui: &mut Ui) -> Element {
     // assets/icons/catalog.json maps E721 to the regular MagnifyingGlass.
     let icon = ui.decorative_text(|| "\u{E721}".into());
     if WINDOWS {
-        let scheme = ui.color_scheme();
+        let colors = windows_colors(ui);
         icon.style(move || {
             style! {
                 grid_column: GridPlacement::at(1, 1), font_family: ICON_FAMILY, font_size: 14, shrink: 0,
-                foreground: primary(scheme.get()) | 184
+                foreground: colors().secondary
             }
         });
     } else {
@@ -82,23 +82,60 @@ fn magnifier(ui: &mut Ui) -> Element {
     icon
 }
 
-// Standard light and dark BrowserBackground primary, with SidebarStyle alpha.
-// High contrast needs native system brushes and remains outside this probe.
-fn primary(scheme: Option<eidos::ColorScheme>) -> u32 {
-    if scheme == Some(eidos::ColorScheme::Dark) {
-        0xf5f7fa00
-    } else {
-        0x1a202b00
+// BrowserBackground supplies standard ink. SidebarStyle::Apply replaces
+// secondary alpha in high contrast. The WinUI host owns the popup background.
+#[derive(Clone, Copy)]
+struct WindowsColors {
+    primary: u32,
+    secondary: u32,
+}
+
+impl WindowsColors {
+    fn standard(scheme: Option<eidos::ColorScheme>) -> Self {
+        let rgb = if scheme == Some(eidos::ColorScheme::Dark) {
+            0xf5f7fa00
+        } else {
+            0x1a202b00
+        };
+        Self {
+            primary: rgb | 255,
+            secondary: rgb | 184,
+        }
+    }
+
+    fn brush(self, alpha: u8) -> u32 {
+        (self.primary & 0xffffff00) | u32::from(alpha)
     }
 }
 
-fn windows_input_style(scheme: Option<eidos::ColorScheme>) -> eidos::Style {
-    let rgb = primary(scheme);
-    // SidebarStyle::Apply uses 72% of the primary foreground for hints.
+fn windows_colors(ui: &Ui) -> impl Fn() -> WindowsColors + 'static {
+    let scheme = ui.color_scheme();
+    #[cfg(feature = "windows-palette")]
+    let palette = ui.windows_palette();
+    move || {
+        #[cfg(feature = "windows-palette")]
+        if let Some(system) = palette.get().filter(|p| p.high_contrast) {
+            return WindowsColors {
+                primary: system.foreground.0,
+                secondary: system.foreground.0 | 255,
+            };
+        }
+        WindowsColors::standard(scheme.get())
+    }
+}
+
+fn windows_input_style(colors: WindowsColors) -> eidos::Style {
     style! {
         grow: 1, shrink: 1, min_width: 24, min_height: 28, font_size: 13,
-        foreground: rgb | 0xff, secondary_placeholder: true, placeholder_color: rgb | 184
+        foreground: colors.primary, secondary_placeholder: true, placeholder_color: colors.secondary
     }
+}
+
+fn windows_frame_style(colors: WindowsColors, focused: bool) -> eidos::Style {
+    style! {grid_column: GridPlacement::at(2, 1), justify_self: Align::Stretch,
+    min_width: 0, padding: 1, align: Align::Center,
+    radius: 6, background: colors.brush(23), border_width: 1, windows_inner_border_background: true,
+    border_color: if focused {colors.secondary} else {0}}
 }
 
 pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
@@ -126,17 +163,11 @@ pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
     ui.row(style! {}, |ui| {
         let field = ui.input("Find in page", draft);
         field.plain_input(8, 4);
-        let scheme = ui.color_scheme();
-        field.style(move || windows_input_style(scheme.get()));
+        let colors = windows_colors(ui);
+        field.style(move || windows_input_style(colors()));
         let focused = field.focused();
-        let scheme = ui.color_scheme();
-        ui.style(move || {
-            let rgb = primary(scheme.get());
-            style! {grid_column: GridPlacement::at(2, 1), justify_self: Align::Stretch,
-            min_width: 0, padding: 1, align: Align::Center,
-            radius: 6, background: rgb | 23, border_width: 1, windows_inner_border_background: true,
-            border_color: if focused.get() {rgb | 184} else {0}}
-        });
+        let colors = windows_colors(ui);
+        ui.style(move || windows_frame_style(colors(), focused.get()));
         editor = Some(field);
     });
     editor.expect("row builds its editor synchronously")
@@ -145,11 +176,11 @@ pub fn input(ui: &mut Ui, draft: Signal<String>) -> Element {
 pub fn count(ui: &Ui, label: &Element, spoken: Signal<String>, outer_width: Signal<Option<f32>>) {
     label.text_accessible_label(move || spoken.get());
     if WINDOWS {
-        let scheme = ui.color_scheme();
+        let colors = windows_colors(ui);
         let compact = compact(ui, outer_width);
         label.style(move || {
             style! {grid_column: GridPlacement::at(3, 1), font_family: "Consolas", font_size: 11, shrink: 0, character_ellipsis: true,
-            foreground: primary(scheme.get()) | 184,
+            foreground: colors().secondary,
             max_width: if compact() {40} else {96}}
         });
     } else {
@@ -158,10 +189,10 @@ pub fn count(ui: &Ui, label: &Element, spoken: Signal<String>, outer_width: Sign
 }
 
 #[cfg(feature = "button-feedback")]
-fn feedback(windows: bool, scheme: Option<eidos::ColorScheme>) -> eidos::ButtonFeedback {
+fn feedback(windows: bool, colors: WindowsColors) -> eidos::ButtonFeedback {
     // WinUI's header buttons use 12% rather than the ordinary row's 8%.
     // AppKit resolves the semantic label color, using only the alpha bytes.
-    let rgb = if windows { primary(scheme) } else { 0 };
+    let rgb = if windows { colors.brush(0) } else { 0 };
     eidos::ButtonFeedback {
         hover: eidos::Color(rgb | if windows { 31 } else { 20 }),
         pressed: eidos::Color(rgb | 36),
@@ -197,10 +228,10 @@ pub fn button(
     });
     #[cfg(feature = "button-feedback")]
     {
-        let scheme = ui.color_scheme();
-        button.button_feedback(move || Some(feedback(WINDOWS, scheme.get())));
+        let colors = windows_colors(ui);
+        button.button_feedback(move || Some(feedback(WINDOWS, colors())));
     }
-    let scheme = ui.color_scheme();
+    let colors = windows_colors(ui);
     button.style(move || {
         let mut style = style! {enabled: enabled.get(), button_variant: ButtonVariant::Plain,
         width: 24, height: 24, min_width: 24, min_height: 24, shrink: 0, padding: 0,
@@ -219,7 +250,7 @@ pub fn button(
             style.border_width = Some(0.0);
             style.padding_x = Some(0.0);
             style.padding_y = Some(0.0);
-            style.foreground = Some(eidos::Color(primary(scheme.get()) | 184));
+            style.foreground = Some(eidos::Color(colors().secondary));
         }
         style
     });
@@ -231,18 +262,67 @@ mod tests {
     use super::*;
     use eidos::{eidos_ui_destroy, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands};
 
+    #[cfg(feature = "windows-palette")]
+    #[test]
+    fn windows_colors_follow_same_theme_contrast_changes_and_restore() {
+        use eidos::Color;
+        let mut ui = Ui::new("Find", "space.aven.findprobe", 360., 46.);
+        let colors = windows_colors(&ui);
+        assert_eq!(colors().secondary, 0x1a202bb8);
+        for (contrast, system, expected, secondary) in [
+            (0, 0x339911ff, 0xf5f7faff, 0xf5f7fab8),
+            (1, 0xfada22ff, 0xfada22ff, 0xfada22ff),
+            (1, 0x362371ff, 0x362371ff, 0x362371ff),
+            (0, 0x362371ff, 0xf5f7faff, 0xf5f7fab8),
+        ] {
+            let bytes: Vec<_> = [2, 2, 1, contrast, system, 0x102030ff]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            // SAFETY: the live UI and environment bytes stay on this thread through the call.
+            let result = unsafe {
+                eidos::eidos_ui_environment(
+                    &mut ui,
+                    Bytes {
+                        data: bytes.as_ptr(),
+                        len: bytes.len(),
+                    },
+                )
+            };
+            assert_eq!(result, 1);
+            let ink = colors();
+            let input = windows_input_style(ink);
+            assert_eq!(input.foreground, Some(Color(expected)));
+            assert_eq!(input.placeholder_color, Some(Color(secondary)));
+            let rgb = expected & 0xffffff00;
+            for focused in [false, true] {
+                let frame = windows_frame_style(ink, focused);
+                assert_eq!(frame.background, Some(Color(rgb | 23)));
+                assert_eq!(
+                    frame.border_color,
+                    Some(Color(if focused { secondary } else { 0 }))
+                );
+            }
+            #[cfg(feature = "button-feedback")]
+            {
+                let win = feedback(true, ink);
+                assert_eq!((win.hover.0, win.pressed.0), (rgb | 31, rgb | 36));
+            }
+        }
+    }
+
     #[cfg(feature = "button-feedback")]
     #[test]
     fn standard_feedback_preserves_platform_brushes() {
         use eidos::ColorScheme::{Dark, Light};
-        let mac = feedback(false, Some(Dark));
+        let mac = feedback(false, WindowsColors::standard(Some(Dark)));
         assert!(mac.macos_label_foreground);
         assert_eq!(
             (mac.hover.0, mac.pressed.0, mac.macos_hover_ms),
             (20, 36, 140)
         );
         for (scheme, rgb) in [(Light, 0x1a202b00), (Dark, 0xf5f7fa00)] {
-            let win = feedback(true, Some(scheme));
+            let win = feedback(true, WindowsColors::standard(Some(scheme)));
             assert!(!win.macos_label_foreground);
             assert_eq!((win.hover.0, win.pressed.0), (rgb | 31, rgb | 36));
         }
@@ -356,7 +436,7 @@ mod tests {
             (Some(ColorScheme::Light), 0x1a202bb8, 0x1a202bff),
             (Some(ColorScheme::Dark), 0xf5f7fab8, 0xf5f7faff),
         ] {
-            let style = windows_input_style(scheme);
+            let style = windows_input_style(WindowsColors::standard(scheme));
             // Eidos gives the explicit hint precedence over the semantic fallback.
             assert_eq!(style.placeholder_color, Some(Color(hint)));
             assert!(style.secondary_placeholder);

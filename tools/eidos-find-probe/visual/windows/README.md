@@ -78,6 +78,35 @@ with the matching app-local runtime, [font and license](../../presentation/READM
 Verify independent files and the executable digest on the guest. Use the
 verified executable SHA-256 as BUILD. The builder never runs the collector.
 
+### Optional Windows system palette · QUI-547
+
+The default above stays on Eidos #22. For the palette probe, use a clean
+[Eidos #24](https://github.com/quiddance/eidos/pull/24) sibling at
+`2a465651e9462e3a902977f44a8207350c80838e` instead in every step,
+including the revision check. Append `,aven-find-probe/windows-palette`
+to the feature list before building the Rust archive. Pass `--eidos 24`
+to the builder. Rebuild the archive and native host together. The new
+WinUI host supplies an extended environment snapshot.
+
+The builder requires one presented Find factory. The palette-enabled
+archive must also expose one `aven_find_windows_palette_v1` marker.
+The default archive must have none. The marker checks the chosen feature
+only. Verify source revisions, lockfile, compiler and archive digest
+independently as above.
+
+In the [shared presentation](../../src/presentation.rs), Windows
+high contrast uses the system foreground for query text and opaque
+secondary ink for the count, magnifier, button content and focus edge.
+The placeholder keeps the native high-contrast resource. Fill, hover
+and press use the existing Aven opacities. The host owns popup color.
+This follows Aven `6213bb76` [SidebarStyle](../../../../platforms/windows/WinUI/SidebarStyle.h#L282-L319)
+and [PageFindBar](../../../../platforms/windows/WinUI/PageFindBar.h#L41-L112)
+and the Eidos #24 environment API, reviewed on 31 December 2026.
+Synthetic tests vary system colors without changing light or dark mode.
+The capture groups below exercise ordinary contrast only. The packager
+rejects high-contrast streams. A dedicated guest with high contrast
+enabled is still needed for rendered and live notification checks.
+
 ## Capture
 
 Use disposable private storage outside the checkout. From a hidden guest

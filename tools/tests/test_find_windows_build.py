@@ -23,6 +23,7 @@ class WindowsBuildTests(unittest.TestCase):
         archive = self.root / "aven_combined_probe.lib"
         archive.write_bytes(b"fixture")
         self.args = SimpleNamespace(
+            eidos="22",
             main="a" * 40,
             candidate="b" * 40,
             archive=archive,
@@ -55,11 +56,47 @@ class WindowsBuildTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             build.reserve(other)
 
+    def test_palette_marker_must_match_the_selected_host(self):
+        factory = b"aven_find_presented_create\n"
+        marker = b"aven_find_windows_palette_v1\n"
+        with (
+            patch.dict(os.environ, EIDOS_LLVM_BIN=str(self.root)),
+            patch.object(build.subprocess, "Popen") as nm,
+        ):
+            process = nm.return_value.__enter__.return_value
+            process.wait.return_value = 0
+            for host, valid, mixed in [("22", factory, factory + marker), ("24", factory + marker, factory)]:
+                self.args.eidos = host
+                process.stdout = [b"client.obj:\n", *valid.splitlines(keepends=True)]
+                build.verify_palette(self.args)
+                nm.assert_called_with(
+                    [
+                        self.root / "llvm-nm",
+                        "--defined-only",
+                        "--extern-only",
+                        "--format=just-symbols",
+                        self.args.archive,
+                    ],
+                    stdout=build.subprocess.PIPE,
+                )
+                for invalid in (mixed, b"", marker, valid + factory, factory + marker * 2):
+                    with self.subTest(host=host, symbols=invalid), self.assertRaises(SystemExit):
+                        process.stdout = invalid.splitlines(keepends=True)
+                        build.verify_palette(self.args)
+            with self.assertRaises(SystemExit):
+                process.stdout = [factory, b"aven_find_windows_palette_v1_suffix\n"]
+                build.verify_palette(self.args)
+
+            process.stdout = [factory, marker]
+            process.wait.return_value = 1
+            with self.assertRaises(SystemExit):
+                build.verify_palette(self.args)
+
     def test_provenance_and_archive_rechecked(self):
         answers = {
             (build.ROOT, "rev-parse", "origin/main"): self.args.main,
             (build.ROOT, "rev-parse", "HEAD"): self.args.candidate,
-            (build.EIDOS, "rev-parse", "HEAD"): build.REVISION,
+            (build.EIDOS, "rev-parse", "HEAD"): build.REVISIONS["22"],
             (build.ROOT, "merge-base", self.args.main): self.args.main,
         }
 
@@ -71,8 +108,16 @@ class WindowsBuildTests(unittest.TestCase):
                 self.assertIn("platforms/windows/WinUI", args)
             return answers.get((root, command, *args[:1]), "")
 
-        with patch.object(build, "git", side_effect=git):
+        with patch.object(build, "git", side_effect=git), patch.object(build, "verify_palette") as verify_palette:
             build.verify(self.args)
+            verify_palette.assert_called_once_with(self.args)
+            with patch.object(self.args, "eidos", "24"):
+                with self.assertRaises(SystemExit):
+                    build.verify(self.args)
+                with patch.dict(
+                    answers, {(build.EIDOS, "rev-parse", "HEAD"): "2a465651e9462e3a902977f44a8207350c80838e"}
+                ):
+                    build.verify(self.args)
             for key in [
                 *answers,
                 (build.ROOT, "diff", "--name-only"),

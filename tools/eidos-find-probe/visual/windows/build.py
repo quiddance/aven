@@ -11,7 +11,10 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[3]
 EIDOS = ROOT.parent / "eidos"
-REVISION = "7fc24b92ad237326e1a0b33d902c48df57fe4ee2"
+REVISIONS = {
+    "22": "7fc24b92ad237326e1a0b33d902c48df57fe4ee2",
+    "24": "2a465651e9462e3a902977f44a8207350c80838e",
+}
 PRODUCT = ("platforms/windows/WinUI", "platforms/desktop/icons", "platforms/desktop/prototype", "assets/icons")
 SDK = ("EIDOS_LLVM_BIN", "EIDOS_MSVC_ROOT", "EIDOS_WINUI_PROVIDERS")
 FLAGS = frozenset(
@@ -45,13 +48,34 @@ def git(root, *args):
     return subprocess.check_output(["git", "--no-optional-locks", "-C", root, *args], text=True).strip()
 
 
+def verify_palette(args):
+    nm = Path(os.environ["EIDOS_LLVM_BIN"]) / "llvm-nm"
+    command = [nm, "--defined-only", "--extern-only", "--format=just-symbols", args.archive]
+    factories = markers = 0
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        for line in process.stdout:
+            name = line.rstrip(b"\r\n")
+            if name == b"aven_find_presented_create":
+                factories += 1
+            elif name == b"aven_find_windows_palette_v1":
+                markers += 1
+        if process.wait():
+            raise SystemExit("Could not inspect the Windows archive")
+    # A failed or empty symbol listing must not qualify as a legacy archive.
+    if factories != 1:
+        raise SystemExit("Expected one presented Find factory")
+    expected = 1 if args.eidos == "24" else 0
+    if markers != expected:
+        raise SystemExit(f"Windows palette ABI does not match Eidos #{args.eidos}")
+
+
 def verify(args):
     if git(ROOT, "rev-parse", "origin/main") != args.main or git(ROOT, "rev-parse", "HEAD") != args.candidate:
         raise SystemExit("Expected full fetched main and candidate HEAD revisions")
     if args.main == args.candidate or git(ROOT, "merge-base", args.main, args.candidate) != args.main:
         raise SystemExit("Expected a distinct candidate containing fetched main")
-    if git(EIDOS, "rev-parse", "HEAD") != REVISION:
-        raise SystemExit("Expected Eidos #22")
+    if git(EIDOS, "rev-parse", "HEAD") != REVISIONS[args.eidos]:
+        raise SystemExit(f"Expected Eidos #{args.eidos}")
     for root, includes in ((ROOT, (*PRODUCT, SOURCE)), (EIDOS, ("backends/windows", "include", "scripts"))):
         # Include ignored files in the header search paths. They can shadow tracked headers.
         if git(root, "status", "--porcelain", "--untracked-files=all") or git(
@@ -66,6 +90,7 @@ def verify(args):
         or digest(args.archive) != args.archive_sha256
     ):
         raise SystemExit("Expected the verified combined Windows archive")
+    verify_palette(args)
 
 
 def reserve(root):
@@ -105,11 +130,14 @@ def build(args):
     files = [client, SOURCE.parents[1] / "combined/Cargo.lock", out / "client.obj", out / "backend.obj", exe]
     hashes = {path.name: digest(path) for path in files}
     hashes[args.archive.name] = args.archive_sha256
-    print(json.dumps(dict(main=args.main, candidate=args.candidate, eidos=REVISION, sha256=hashes), indent=2))
+    print(
+        json.dumps(dict(main=args.main, candidate=args.candidate, eidos=REVISIONS[args.eidos], sha256=hashes), indent=2)
+    )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--eidos", choices=REVISIONS, default="22")
     parser.add_argument("--main", required=True)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--archive", type=Path, required=True)

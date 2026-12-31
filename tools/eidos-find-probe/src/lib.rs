@@ -1,6 +1,12 @@
 //! Synthetic, non-shipping Find surface. Browser decisions belong to its host.
 mod presentation;
 
+// The WinUI builder checks the archive before linking a host that sends the
+// second environment format. The shipping app does not link this probe.
+#[cfg(all(target_os = "windows", feature = "windows-palette"))]
+#[no_mangle]
+pub static aven_find_windows_palette_v1: u8 = 1;
+
 use eidos::{signal, style, Ui};
 use serde::Deserialize;
 use serde_json::{json, Value};
