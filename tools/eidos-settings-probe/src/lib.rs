@@ -249,7 +249,7 @@ pub unsafe extern "C" fn aven_download_probe_create(window: Bytes, platform: u32
 /// Only a constant marker crosses the host-intent boundary for editor changes.
 ///
 /// # Safety
-/// Supply two readable UUIDs for this call. Check the packaged arrow.left glyph before
+/// Supply two readable UUIDs for this call. Check both packaged arrow.left and magnifyingglass glyphs before
 /// mounting. Transfer or destroy a non-null result once on its creating thread.
 #[no_mangle]
 pub unsafe extern "C" fn aven_search_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
@@ -268,7 +268,7 @@ pub unsafe extern "C" fn aven_search_probe_create(window: Bytes, session: Bytes)
             &mut ui,
             window.as_str(),
             session.as_str(),
-            |key| key == "arrow.left",
+            |key| matches!(key, "arrow.left" | "magnifyingglass"),
             move |bytes| {
                 actions.send(bytes);
             },
