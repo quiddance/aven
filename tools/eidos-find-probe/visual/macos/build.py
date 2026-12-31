@@ -12,7 +12,9 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[3]
 OUT = ROOT / ".local/visual-mac"
+COMPOSITION = "mac-composition"
 EIDOS = {
+    COMPOSITION: "1480c27978bf5123f335c45a55200d7fb4dd0450",
     "16": "51130b8ad168589a6e1099be2fe72863c9c02ab7",
     "17": "b25384ab0e3d75af01814d74b1f19e0de76962c7",
     "19": "8a215e3765edc891d9aa940d61c5ac086b488829",
@@ -78,6 +80,23 @@ def check_reference_objects(root, debug, commands):
             raise SystemExit(f"Unexpected reference objects for {name}")
 
 
+def composition_flags(eidos, template_probe):
+    if eidos == COMPOSITION:
+        if template_probe:
+            raise ValueError("The supported API requires an ordinary host")
+        return ["-D", "AVEN_FIND_PROJECTED", "-D", "AVEN_FIND_COMPOSITION", "-D", "AVEN_FIND_RETAINED_INPUT"]
+    if not template_probe:
+        return []
+    return [
+        "-D",
+        "EIDOS_COMPOSITION_PROBE",
+        *(["-D", "AVEN_FIND_COMPOSITION"] if eidos in {"42", "44", "45", "46", "49", "52"} else []),
+        *(["-D", "AVEN_FIND_INITIAL_FOCUS"] if eidos == "52" else []),
+        *(["-D", "AVEN_FIND_ORDER"] if eidos in {"49", "52"} else []),
+        *(["-D", "AVEN_FIND_RETAINED_INPUT"] if eidos in {"44", "45", "46", "49", "52"} else []),
+    ]
+
+
 def link(args):
     main = git(ROOT, "rev-parse", "origin/main")
     candidate = git(ROOT, "rev-parse", "HEAD")
@@ -140,19 +159,7 @@ def link(args):
     mounted = [
         SOURCE / "PressCheck.swift",
         SOURCE / "GapCheck.swift",
-        *(["-D", "EIDOS_COMPOSITION_PROBE"] if args.template_probe else []),
-        *(
-            ["-D", "AVEN_FIND_COMPOSITION"]
-            if args.template_probe and args.eidos in {"42", "44", "45", "46", "49", "52"}
-            else []
-        ),
-        *(["-D", "AVEN_FIND_INITIAL_FOCUS"] if args.template_probe and args.eidos == "52" else []),
-        *(["-D", "AVEN_FIND_ORDER"] if args.template_probe and args.eidos in {"49", "52"} else []),
-        *(
-            ["-D", "AVEN_FIND_RETAINED_INPUT"]
-            if args.template_probe and args.eidos in {"44", "45", "46", "49", "52"}
-            else []
-        ),
+        *composition_flags(args.eidos, args.template_probe),
         "-D",
         "AVEN_FIND_APPLE_TEMPLATES",
         "-I",
@@ -192,12 +199,13 @@ def link(args):
                     debug / "Modules",
                     *(
                         ["-D", "AVEN_FIND_STRUCTURED_COUNT"]
-                        if args.eidos in {"22", "23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52"}
+                        if args.eidos
+                        in {COMPOSITION, "22", "23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52"}
                         else []
                     ),
                     *(
                         ["-D", "AVEN_FIND_HORIZONTAL_OVERFLOW"]
-                        if args.eidos in {"23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52"}
+                        if args.eidos in {COMPOSITION, "23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52"}
                         else []
                     ),
                     *maps,

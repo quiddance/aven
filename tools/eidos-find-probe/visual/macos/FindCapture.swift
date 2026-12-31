@@ -61,7 +61,20 @@ import SwiftUI
         static let height: CGFloat = 40
         #if AVEN_FIND_HORIZONTAL_OVERFLOW
             @ObservedObject var panel: PanelSize
-            #if EIDOS_COMPOSITION_PROBE
+            #if AVEN_FIND_PROJECTED
+                let layers: EidosTemplateLayers
+                let field: EidosProjectedInput
+
+                private var surface: some View {
+                    ZStack {
+                        EidosTemplateOverlay(layers: layers, partition: .only("find.magnifier"))
+                        field.zIndex(1)
+                        Embedded(host: host).frame(width: panel.width).zIndex(2)
+                        EidosTemplateOverlay(layers: layers, partition: .excluding("find.magnifier")).zIndex(3)
+                    }
+                    .frame(width: panel.width, height: Self.height)
+                }
+            #elseif EIDOS_COMPOSITION_PROBE
                 let probe: EidosTemplateProbe
                 let separate: Bool
                 #if AVEN_FIND_COMPOSITION
@@ -484,7 +497,20 @@ struct Visual {
                 #endif
             }
             #if AVEN_FIND_HORIZONTAL_OVERFLOW
-                #if AVEN_FIND_COMPOSITION
+                #if AVEN_FIND_PROJECTED
+                    guard !checkButton && !checkClose && !checkGap else { throw Issue.state }
+                    host.lifecycle(0)
+                    try update(scene, initial: true)
+                    let isolated = EidosProjectedInput(
+                        host: host, automationID: "find.query", usesControlTextColor: true)
+                    guard let projected = isolated else { throw Issue.editor }
+                    let probe = EidosTemplateLayers(host: host, tintOpacityFor: "find.magnifier")
+                    let bar = MountedBar(host: host, panel: panel, layers: probe, field: projected)
+                    let mode = "projected"
+                    let controlInk = true
+                    let separateField = true
+                    let useTint = true
+                #elseif AVEN_FIND_COMPOSITION
                     guard let mode = ProcessInfo.processInfo.environment["AVEN_TEMPLATE_MODE"] else {
                         throw Issue.state
                     }
@@ -578,7 +604,7 @@ struct Visual {
             traceFocus("attached")
         #endif
         defer { window.close() }
-        #if EIDOS_COMPOSITION_PROBE
+        #if EIDOS_COMPOSITION_PROBE || AVEN_FIND_PROJECTED
             defer { probe.close() }
         #endif
         #if !REFERENCE
@@ -679,7 +705,7 @@ struct Visual {
             let desired = NSRange(location: 0, length: scene.selected ? full.length : 0)
             if scene.selected { editor.selectAll(nil) } else { editor.setSelectedRange(desired) }
             if !scene.focused && !window.makeFirstResponder(nil) { throw Issue.focus }
-            #if EIDOS_COMPOSITION_PROBE
+            #if EIDOS_COMPOSITION_PROBE || AVEN_FIND_PROJECTED
                 #if AVEN_FIND_RETAINED_INPUT
                     isolated?.refresh()
                 #endif
@@ -717,7 +743,7 @@ struct Visual {
                         #if AVEN_FIND_RETAINED_INPUT
                             let frame = query.convert(query.bounds, to: host.root)
                             if let isolated {
-                                #if AVEN_FIND_ORDER
+                                #if AVEN_FIND_ORDER || AVEN_FIND_PROJECTED
                                     guard isolated.usesControlTextColor == controlInk,
                                         !scene.focused || editor.selectedTextAttributes[.foregroundColor] == nil,
                                         !controlInk || !scene.focused || editor.textColor == .controlTextColor
@@ -801,7 +827,7 @@ struct Visual {
                 }
                 let buttons = descendants(host.root).compactMap { $0 as? NSButton }
                 guard buttons.count == FindTemplates.actions.count else { throw Issue.state }
-                #if EIDOS_COMPOSITION_PROBE
+                #if EIDOS_COMPOSITION_PROBE || AVEN_FIND_PROJECTED
                     guard let symbol = magnifier as? NSImageView else { throw Issue.image }
                     var originals = [symbol]
                 #endif
@@ -827,11 +853,11 @@ struct Visual {
                             images.first?.superview?.alphaValue ?? -1)
                         throw Issue.image
                     }
-                    #if EIDOS_COMPOSITION_PROBE
+                    #if EIDOS_COMPOSITION_PROBE || AVEN_FIND_PROJECTED
                         originals.append(glyph)
                     #endif
                 }
-                #if EIDOS_COMPOSITION_PROBE
+                #if EIDOS_COMPOSITION_PROBE || AVEN_FIND_PROJECTED
                     let visible = originals.filter { $0.visibleRect.contains($0.bounds) }
                     let expected = visible.count
                     guard expected >= buttons.count, originals.dropFirst().allSatisfy({ visible.contains($0) })
@@ -847,7 +873,7 @@ struct Visual {
                     guard probe.templateCount == expected, probe.mountedCount == mounted, mirrors.count == mounted
                     else { throw Issue.image }
                     #if AVEN_FIND_COMPOSITION
-                        #if AVEN_FIND_ORDER
+                        #if AVEN_FIND_ORDER || AVEN_FIND_PROJECTED
                             guard probe.swiftUIPrimaryCount == 0 else { throw Issue.image }
                         #endif
                         let tinted = useTint && visible.contains(symbol)
