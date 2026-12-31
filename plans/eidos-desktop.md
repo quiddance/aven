@@ -49,6 +49,14 @@ The Linear project tracks dependencies per issue. The sequence below gives the a
 | 6. Page tools and Folio | QUI-529–532, QUI-539 | Permissions, extensions, reader, PDF, capture, media, fullscreen and Folio pass in real windows. Verify feature parity in both directions. |
 | 7. Cutover | QUI-533–535 | All incoming changes accounted for, both complete candidates verified, rollback rehearsed and final root reviewed. |
 
+### Implementation and activation
+
+On 31 December the maintainer asked to keep migration moving during the QUI-508 baseline interruption. The table describes acceptance dependencies. Split independent implementation work into linked tickets and leave those dependencies in place.
+
+1. **Implement and integrate into the draft.** Use known Aven inputs and existing policy. Portable components, shared rules, typed adapters and opt-in isolated hosts may proceed if their inputs and outputs can be tested without a browser switch. For example, QUI-553 covers Find sessions, QUI-554 extracts Find presentation and QUI-555 projects sidebar rows. Review source provenance, test both clients’ inputs, check platform builds where applicable and record remaining differences. Downstream slices may consume these reviewed interfaces in isolation.
+2. **Qualify in both browsers.** Keep current routes and the native references available. Return to QUI-508 for unchanged E2Es, QUI-509 for paired state and motion evidence and QUI-510 for host ownership. Rerun against current main. Verify real adapter delivery, rendering, focus, accessibility, transitions and failure recovery. Headless results cannot close those checks. Track any unresolved feature differences through QUI-539.
+3. **Activate only after qualification.** Keep defaults, fallback removal, feature acceptance and cutover gated by the full evidence above. A merged implementation slice only records inclusion in the draft. The maintainer and driver still review the final root together.
+
 ## How to prove parity
 
 Start with [UI behavior](../docs/UI_BEHAVIOR.md), [design](../DESIGN.md), [shortcuts](../docs/SHORTCUTS.md), both source trees and existing tests. Verify observed behavior on isolated builds. Record discrepancies and unobserved paths explicitly. Text defines the behavior. Synthetic first-party screenshots and recordings provide regression evidence. Do not derive design requirements from images.

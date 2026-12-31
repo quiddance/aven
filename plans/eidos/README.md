@@ -48,3 +48,11 @@ Check these existing work items against the actual build. A backlog can include 
 - **Folio** · QUI-225, QUI-228, QUI-484 and QUI-491. Verify Library operations, file exchange, link previews and presence. Check QUI-249 and QUI-256 for tab organization and QUI-266 and QUI-273 for web captures before inferring support on either client.
 
 Keep Windows caption controls, top bar and address field placement. Keep Mac traffic lights, Dock and application menus. Compare OS-specific handoffs by outcome. Preserve each platform’s motion and accessibility. Document evidence for every intentional difference.
+
+## Main reconciliation on 31 December 2026
+
+From `b7301222265b934d67a709e79e81441bc461de66` through `8c70288d5fbf1fefc63fb77cd334813762c9291e` in draft #293, reviewed from Aven source.
+
+- QUI-495 [#316](https://github.com/quiddance/aven/pull/316) moves signed Intel rehearsals onto Apple silicon. QUI-534 retains packaging and signing verification. The rehearsal unit tests cover the workflow logic. No signing rehearsal or release was run for this sync.
+- QUI-549 [#320](https://github.com/quiddance/aven/pull/320) replaces the embedded Mac disclosure with a separate Site protection panel. Reopen `mac.page-actions` and `mac.shields` under QUI-529. Verify eligibility, focus, forward and Back motion, unavailable recovery, counts, repair, original link and reload on the committed document. Compare Windows availability under QUI-539. See [current behavior](../../docs/UI_BEHAVIOR.md) and [Mac inventory](macos.md).
+- QUI-532 tracks the combined pilot lockfile update to Lorica `80230623` and its page panel factory. The host factory test and Windows ARM64 library check cover linking inputs and type compatibility. Both clients still need paired runtime evidence. Previous Find captures retain their recorded main revision.
