@@ -47,6 +47,7 @@ void Retry(const Button& button) {
 
 struct Probe : HiddenHost<Probe> {
   FindRoot surface;
+  xaml::FrameworkElement::Loaded_revoker loaded;
   std::vector<Button> rows;
   std::string pending;
   unsigned revision = 0;
@@ -77,6 +78,7 @@ struct Probe : HiddenHost<Probe> {
     phase = "recent refresh";
     Require(pending.empty(), "missing deferred pick");
     surface.Snapshot(std::to_string(++revision));
+    surface.root.UpdateLayout();
     Later(&Probe::Verify);
   }
 
@@ -93,6 +95,18 @@ struct Probe : HiddenHost<Probe> {
             "wrong recent heading or position");
     Require(list.buttons.size() == (last ? 1 : 2),
             "unexpected recent row count");
+    // A low-priority turn can precede Loaded for a newly attached row.
+    // Use the fixture watchdog as the deadline for each native load.
+    for (const auto& row : list.buttons) {
+      if (!row.IsLoaded()) {
+        loaded =
+            row.Loaded(winrt::auto_revoke, [this](auto const&, auto const&) {
+              loaded.revoke();
+              Later(&Probe::Verify);
+            });
+        return;
+      }
+    }
     for (size_t i = 0; i < list.buttons.size(); ++i) {
       const auto& button = list.buttons[i];
       auto name = last ? L"Last, More, 1 of 1"
