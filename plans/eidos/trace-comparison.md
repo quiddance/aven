@@ -63,9 +63,10 @@ Only the first problem is reported. Diagnostics omit paths and trace values.
   and time exactly. Only exact synthetic timing is accepted, without tolerance.
 - Record keyboard focus separately from the ordered accessibility snapshot.
   Use a stable target ID, `none` for observed absence of focus, or a name such as
-  `native.page` for a native target outside the snapshot. An unknown focus owner
-  is missing evidence. AX IDs must be unique within a checkpoint and stable
-  across runs. An AX entry alone does not establish keyboard focus.
+  `native.page` for a native target outside the snapshot. The checker treats
+  `unknown` in any letter case as missing focus evidence and exits 2 even
+  when both traces agree. AX IDs must be unique within a checkpoint and
+  stable across runs. An AX entry alone does not establish keyboard focus.
 - The effect marker `none` must stand alone. Keep repeated real effects in order.
 
 The [checker](../../tools/compare_desktop_traces.py) trusts supplied identifiers.

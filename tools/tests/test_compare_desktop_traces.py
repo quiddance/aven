@@ -114,6 +114,7 @@ class TraceTests(unittest.TestCase):
     def test_invalid_evidence_even_when_identical(self):
         for key, value in (
             ("focus", " "),
+            ("focus", "unknown"),
             ("ax", []),
             ("ax", [""]),
             ("ax", ["field", "field"]),
@@ -136,6 +137,10 @@ class TraceTests(unittest.TestCase):
                 self.check(2, key)
                 for obj in (self.reference, self.candidate):
                     obj["checkpoints"][1][key] = original
+
+    def test_unknown_focus_is_missing_evidence_before_comparison(self):
+        self.candidate["checkpoints"][0]["focus"] = "UnKnOwN"
+        self.check(2, "candidate checkpoint 1 invalid focus")
 
     def test_native_focus_and_repeated_effects(self):
         for trace in (self.reference, self.candidate):

@@ -37,7 +37,7 @@ CONTEXT = {
 }
 STEP = {"id": identifier, "input": identifier, "state": identifier}
 EVIDENCE = {
-    "focus": identifier,
+    "focus": lambda v: identifier(v) and v.lower() != "unknown",
     "ax": lambda v: identifiers(v) and len(set(v)) == len(v),
     "bounds": bounds,
     "time_ms": lambda v: type(v) is int and v >= 0,
