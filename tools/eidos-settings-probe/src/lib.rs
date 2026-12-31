@@ -1,0 +1,57 @@
+//! Non-shipping combined consumer. Folio keeps the sole default factory.
+pub use aven_combined_probe::{
+    aven_find_create, aven_lorica_page, aven_lorica_privacy, eidos_app_create,
+};
+use aven_desktop_identity::Id;
+use aven_settings_view::SettingsView;
+use eidos::{Bytes, Ui};
+use std::cell::{Cell, RefCell};
+
+/// Create a synthetic Settings root. Window and session are supplied separately from frame data.
+///
+/// # Safety
+/// Both UUID buffers must be readable for the duration of the call. The caller owns a non-null
+/// result and must transfer or destroy it once on the creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_settings_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
+    let identity = |bytes: Bytes| {
+        if bytes.len != 36 || bytes.data.is_null() {
+            return None;
+        }
+        // SAFETY: the caller supplies 36 readable bytes for this call. Copy before returning.
+        let input = unsafe { std::slice::from_raw_parts(bytes.data, bytes.len) };
+        Id::try_from(std::str::from_utf8(input).ok()?.to_owned()).ok()
+    };
+    let (Some(window), Some(session)) = (identity(window), identity(session)) else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Settings", "space.aven.settingsprobe", 320., 740.);
+        let intents = ui.host_intents();
+        let view = SettingsView::mount(&mut ui, window.as_str(), session.as_str(), move |intent| {
+            intents.send(intent.wire());
+        })
+        .expect("validated Settings identities");
+        let view = RefCell::new(view);
+        let last = Cell::new(0);
+        ui.on_snapshot(move |bytes| {
+            let (prefix, frame) = bytes
+                .split_first_chunk::<8>()
+                .ok_or("Missing Settings revision")?;
+            let revision = u64::from_le_bytes(*prefix);
+            if revision <= last.get() {
+                return Err("Stale Settings revision".into());
+            }
+            last.set(revision);
+            if frame.is_empty() {
+                view.borrow_mut().apply(revision, None);
+                return Ok(());
+            }
+            if !view.borrow_mut().apply(revision, Some(frame)) {
+                return Err("Invalid Settings frame".into());
+            }
+            Ok(())
+        });
+        ui
+    })
+}
