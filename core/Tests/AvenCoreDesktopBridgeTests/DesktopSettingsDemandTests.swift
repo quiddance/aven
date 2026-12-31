@@ -225,4 +225,102 @@ final class DesktopSettingsDemandTests: XCTestCase {
         XCTAssertFalse(demand.canReveal(next, in: context()))
         XCTAssertEqual(try frame(demand.open(.menu, in: context()))["back"] as? Bool, false)
     }
+
+    private func requestBlocking() throws -> Search.Heading {
+        XCTAssertNotNil(demand.open(.menu, in: context()))
+        _ = try edit("content blocking")
+        let effects = try XCTUnwrap(demand.perform(event("enter"), in: context()))
+        guard case .revealAfterLayout(let heading) = effects.last else { throw CocoaError(.fileReadUnknown) }
+        return heading
+    }
+
+    @discardableResult
+    private func complete(
+        _ heading: Search.Heading, pane: Navigation.Pane? = nil, titles: [String]? = nil,
+        current: Demand.Context? = nil, deliver: (Int) -> Void = { _ in XCTFail("Unexpected reveal") }
+    ) -> Bool {
+        demand.completeLayout(
+            heading, pane: pane ?? navigation.snapshot.pane, laidOutStaticTitles: titles ?? [heading.title],
+            in: current ?? context(), deliver: deliver)
+    }
+
+    func testUniqueLayoutDeliversOnceEvenAcrossReentry() throws {
+        let heading = try requestBlocking()
+        XCTAssertTrue(demand.canReveal(heading, in: context()))
+        XCTAssertTrue(demand.canReveal(heading, in: context()))
+        var indices = [Int]()
+        let delivered = complete(heading, titles: ["Other", heading.title, "More"]) { index in
+            indices.append(index)
+            XCTAssertFalse(self.complete(heading))
+        }
+        XCTAssertTrue(delivered)
+        XCTAssertEqual(indices, [1])
+        XCTAssertFalse(demand.canReveal(heading, in: context()))
+        XCTAssertFalse(complete(heading))
+    }
+
+    func testFinalLayoutRequiresExactUniqueVisibleTitleAndPane() throws {
+        for titles in [[], ["content blocking"], ["Content blocking "], ["Content blocking", "Content blocking"]] {
+            let heading = try requestBlocking()
+            XCTAssertFalse(complete(heading, titles: titles))
+            XCTAssertFalse(complete(heading))
+        }
+        let heading = try requestBlocking()
+        XCTAssertFalse(complete(heading, pane: .section(.general)))
+        XCTAssertFalse(complete(heading))
+    }
+
+    func testReopeningToSameHeadingRejectsOldLayoutWithoutConsumingReplacement() throws {
+        let old = try requestBlocking()
+        let next = try requestBlocking()
+        XCTAssertFalse(complete(old))
+        XCTAssertTrue(complete(next) { XCTAssertEqual($0, 0) })
+    }
+
+    func testCompletionRejectsLostContextAndRetiredOwner() throws {
+        for focus: Demand.Focus in [
+            .outsideSettings, .localEditor, .transientSearch, .modal, .composing, .recordingShortcut,
+        ] {
+            let heading = try requestBlocking()
+            XCTAssertFalse(complete(heading, current: context(focus)))
+            XCTAssertFalse(complete(heading))
+        }
+        let denied = try requestBlocking()
+        XCTAssertFalse(complete(denied, current: context(admitted: false)))
+        let stale = try requestBlocking()
+        let previous = context()
+        XCTAssertTrue(navigation.refresh(window: window, host: host))
+        XCTAssertFalse(complete(stale, current: previous))
+        let invalidated = try requestBlocking()
+        demand.invalidate()
+        XCTAssertFalse(complete(invalidated))
+        let retired = try requestBlocking()
+        demand.retire()
+        XCTAssertFalse(complete(retired))
+    }
+
+    func testForeignWindowAndChangedCapabilitiesCannotReveal() throws {
+        let heading = try requestBlocking()
+        let other = Navigation(window: UUID(), host: host)
+        let foreign = Demand.Context(
+            scope: other.snapshot.scope, host: host, features: features, focus: .settings, admitted: true)
+        XCTAssertFalse(complete(heading, current: foreign))
+        XCTAssertFalse(complete(heading))
+        let next = try requestBlocking()
+        features = []
+        XCTAssertFalse(complete(next))
+        features = [.blocking]
+        XCTAssertFalse(complete(next))
+    }
+
+    func testLayoutReconcilesOnlyAuthorizedPrivacyDeparture() throws {
+        let changed = try leaveExceptions()
+        features = [.macSiteProtection]
+        XCTAssertFalse(complete(changed))
+        let heading = try leaveExceptions()
+        features = [.macSiteProtection, .macProfiles]
+        XCTAssertTrue(complete(heading) { XCTAssertEqual($0, 0) })
+        XCTAssertFalse(complete(heading))
+        XCTAssertEqual(try frame(demand.open(.menu, in: context()))["back"] as? Bool, true)
+    }
 }
