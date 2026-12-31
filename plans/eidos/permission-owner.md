@@ -31,14 +31,14 @@ with Lorica QUI-550 and QUI-551. Their integration remains unverified.
   possible before that delay. Failed attempts require a fresh projection.
 - A valid choice consumes the token before closing. The closure must
   finish synchronously and leave the same eligible request readable
-  with visibility false and other fields unchanged. On Windows the
+  with visibility false and other fields unchanged. Explicit dismissal ignores only the decision timer before and during close. On Windows the
   post-close read reports foreground and target eligibility separately
   from panel visibility. Report the native request's elapsed-time gate
   independently too. A change during close invalidates the attempt. Nested calls are
   refused. After a matching second read the shared state records one
   answer and returns a named decision and opaque scope for immediate
   use only. Never dispatch a delayed target or cast native enum ordinals.
-  Asynchronous popover closure, including Glance, needs separate lifecycle
+  Asynchronous popover closure, including Windows pointer capture release and Glance, needs separate lifecycle
   qualification before integration. Native final authorization stays in place.
 
 ## Evidence

@@ -67,6 +67,41 @@ final class DesktopPermissionPromptTests: XCTestCase {
             binding.resolve(.dismiss, token: dismiss.token) { host.request.visible = false }?.decision, .dismiss)
     }
 
+    func testDismissalSurvivesDelayBeforeAndDuringClose() throws {
+        for beforeClose in [false, true] {
+            let host = Host()
+            host.request.visible = true
+            host.request.canDecide = false
+            let binding = host.binding
+            let early = try XCTUnwrap(binding.refresh())
+            host.request.canDecide = beforeClose
+            let target = binding.resolve(.dismiss, token: early.token) {
+                host.request.canDecide = true
+                host.request.visible = false
+            }
+            XCTAssertEqual(target, .init(scope: host.request.scope, decision: .dismiss))
+        }
+    }
+
+    func testNamedChoicesRoundTripOnlyForSameEligibleOwner() throws {
+        for decision in [Prompt.Decision.allow, .allowOnce, .block, .dismiss] {
+            let host = Host()
+            host.request.visible = true
+            let binding = host.binding
+            let first = try XCTUnwrap(binding.refresh())
+            XCTAssertNil(
+                binding.resolve(decision, token: first.token) {
+                    host.request.visible = false
+                    host.request.eligible = false
+                })
+            host.request.visible = true
+            host.request.eligible = true
+            let retry = try XCTUnwrap(binding.refresh())
+            let target = binding.resolve(decision, token: retry.token) { host.request.visible = false }
+            XCTAssertEqual(target, .init(scope: host.request.scope, decision: decision))
+        }
+    }
+
     func testReadAndCloseMustStillMatch() throws {
         let host = Host()
         let binding = host.binding
