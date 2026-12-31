@@ -581,6 +581,9 @@ fn packet(revision: u64, index: u32) -> Vec<u8> {
 
 #[test]
 fn search_suggestions_route_only_current_submissions_and_back() {
+    let catalog = include_str!("../../../platforms/desktop/icons/aven_font_icons.h");
+    assert!(catalog.contains(r#"{L"arrow.left", L"\uF018""#));
+    assert!(catalog.contains(r#"{L"magnifyingglass", L"\uF132""#));
     let mut root = search_root(WINDOW, PEER).unwrap();
     let mut frames = SEARCH.lines();
     let field = root.node("Find a setting").unwrap();
@@ -672,6 +675,55 @@ fn search_rejects_wrong_owner_session_or_sequence() {
         // SAFETY: the frame lives through this call and the rejected root is dropped.
         assert_eq!(
             unsafe { eidos_ui_snapshot(root.0, bytes(frame.as_bytes())) },
+            0
+        );
+    }
+}
+
+#[test]
+fn closed_search_only_accepts_two_closed_frames_then_clear() {
+    let create = || {
+        // SAFETY: static identities are readable throughout this call. No native icons render.
+        let ptr = unsafe {
+            aven_settings_probe::aven_closed_search_probe_create(
+                bytes(WINDOW.as_bytes()),
+                bytes(PEER.as_bytes()),
+            )
+        };
+        assert!(!ptr.is_null());
+        let mut root = Root(ptr);
+        assert!(root.drain().is_empty());
+        root
+    };
+    let frames: Vec<_> = SEARCH.lines().collect();
+    assert_eq!(frames.len(), 5);
+    let mut root = create();
+    let field = root.node("Find a setting").unwrap();
+    let mut last = None;
+    for revision in [2, 5] {
+        let frame = frames[revision - 1];
+        let data: Value = serde_json::from_str(frame).unwrap();
+        assert_eq!(data["rows"], json!([]));
+        assert!(data.get("empty").is_none());
+        assert!(search_frame(&mut root, frame).is_none());
+        assert_eq!(root.node("Find a setting"), Some(field));
+        assert!(search_event(&mut root, field, 3, b"").is_empty());
+        if let Some(old) = last {
+            assert!(root.click(old).is_empty());
+        }
+        let back = root.node("Back").unwrap();
+        let action = format!("1|{WINDOW}|{PEER}|{revision}|back");
+        assert_eq!(root.click(back), [action.as_bytes()]);
+        assert!(root.click(back).is_empty());
+        last = Some(back);
+    }
+    assert!(search_frame(&mut root, "").is_none());
+    assert!(root.node("Back").is_none());
+    for frame in [frames[0], frames[2], frames[3], frames[4], ""] {
+        let rejected = create();
+        // SAFETY: the frame lives through this call. Drop immediately on rejection.
+        assert_eq!(
+            unsafe { eidos_ui_snapshot(rejected.0, bytes(frame.as_bytes())) },
             0
         );
     }
