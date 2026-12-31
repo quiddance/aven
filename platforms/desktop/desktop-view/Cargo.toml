@@ -1,0 +1,12 @@
+[package]
+name = "aven-desktop-view"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+aven-find-ui = { path = "../find-ui" }
+aven-sidebar-view = { path = "../sidebar-view" }
+eidos = { path = "../../../../eidos/crates/eidos" }
