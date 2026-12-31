@@ -385,3 +385,94 @@ pub unsafe extern "C" fn aven_about_probe_create(window: Bytes, platform: u32) -
         ui
     })
 }
+
+/// One synthetic Mac search opening. Drop the root after any rejected snapshot.
+///
+/// # Safety
+/// Both UUID buffers must be readable during the call. Transfer or destroy a non-null
+/// result exactly once on the creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_mac_search_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
+    use aven_settings_view::header::{MacEvent, MacSearch};
+    const WINDOW: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
+    const SESSION: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000003";
+    let (Some(window), Some(session)) = (unsafe { identity(window) }, unsafe { identity(session) })
+    else {
+        return std::ptr::null_mut();
+    };
+    if window.as_str() != WINDOW || session.as_str() != SESSION {
+        return std::ptr::null_mut();
+    }
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Settings Search", "space.aven.macsearchprobe", 640., 360.);
+        let actions = ui.host_intents();
+        let events = ui.host_intents();
+        let view = MacSearch::mount(
+            &mut ui,
+            WINDOW,
+            SESSION,
+            move |bytes| {
+                actions.send(bytes);
+            },
+            move |revision, event| {
+                let marker = match event {
+                    MacEvent::Edit(_) => "edit",
+                    MacEvent::Escape => "escape",
+                    MacEvent::OpenChanged(true) => "visible",
+                    MacEvent::OpenChanged(false) => "hidden",
+                };
+                events.send(format!("{marker}:{revision}"));
+            },
+        )
+        .expect("fixed Settings identities");
+        let view = RefCell::new(view);
+        #[derive(Clone, Copy)]
+        enum Step {
+            Start,
+            Blank,
+            Empty,
+            Final,
+            Retired,
+        }
+        use Step::*;
+        let step = Cell::new(Start);
+        const MATCHES: &str = concat!(
+            r#""back":false,"rows":["Search  ·  Profiles","#,
+            r#""Command bar search providers  ·  Profiles"]"#,
+        );
+        ui.on_snapshot(move |bytes| {
+            let mut view = view.borrow_mut();
+            let (next, revision, body) = match (step.replace(Retired), bytes) {
+                (Start, b"1") => (Blank, 1, r#""back":false,"rows":[]"#),
+                (Start, b"B") => (Final, 1, r#""back":true,"rows":[]"#),
+                (Blank, b"2") => (
+                    Empty,
+                    2,
+                    r#""back":false,"rows":[],"empty":"No matching settings""#,
+                ),
+                (Blank | Empty, b"3") => (Final, 3, MATCHES),
+                (Blank | Empty | Final, b"") => {
+                    view.dismiss();
+                    return Ok(());
+                }
+                _ => {
+                    view.dismiss();
+                    return Err("Invalid Mac search sequence".into());
+                }
+            };
+            let frame = format!(
+                concat!(
+                    r#"{{"version":1,"window":"{}","session":"{}","#,
+                    r#""revision":{},{}}}"#
+                ),
+                WINDOW, SESSION, revision, body
+            );
+            if !view.apply(revision, Some(frame.as_bytes())) {
+                return Err("Retired Mac search opening".into());
+            }
+            step.set(next);
+            Ok(())
+        });
+        ui
+    })
+}
