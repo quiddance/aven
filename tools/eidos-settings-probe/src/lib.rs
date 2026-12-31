@@ -156,7 +156,7 @@ impl aven_desktop_view::CommandOwner for EditorProbe {
                 (event.generation, text.as_str()),
                 (1, "local") | (2, "local2")
             ) {
-                self.0.send("unexpected-edit".to_owned());
+                self.0.send("unexpected-edit");
                 return;
             }
             let payload = format!(
