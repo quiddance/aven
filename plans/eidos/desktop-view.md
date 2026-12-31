@@ -51,4 +51,4 @@ cargo clippy --offline --locked --all-features --all-targets -- -D warnings
 cargo check --offline --locked --all-features --target aarch64-pc-windows-msvc
 ```
 
-Inspector data cannot establish native selection ranges. IME, actual page focus, accessibility, native teardown, resizing, clipping, performance and visual parity require separate integration checks. Windows evidence here covers compilation only.
+Inspector data cannot establish native selection ranges. IME, actual page focus, accessibility, native teardown, resizing, clipping, performance and visual parity require separate integration checks. The [native probe runs](window-frame.md#native-probes--qui-575) separately cover synthetic AppKit and WinUI roots.
