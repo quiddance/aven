@@ -18,6 +18,7 @@ REVISIONS = {
     "38": "a05d7fe4ac248bbb7b75df258b34cb55c494c232",
     "39": "8c2ce745cb25b685e86217a3e2dfe5d936819929",
     "43": "7d646505b29ae94ca60f4eb0f5e2cc0eaf40e9ac",
+    "54": "3fb963d01a3226ce0b810bd7fc9478896ff8c691",
 }
 PRODUCT = ("platforms/windows/WinUI", "platforms/desktop/icons", "platforms/desktop/prototype", "assets/icons")
 SDK = ("EIDOS_LLVM_BIN", "EIDOS_MSVC_ROOT", "EIDOS_WINUI_PROVIDERS")
@@ -68,7 +69,7 @@ def verify_palette(args):
     # A failed or empty symbol listing must not qualify as a legacy archive.
     if factories != 1:
         raise SystemExit("Expected one presented Find factory")
-    expected = 1 if args.eidos in ("25", "30", "38", "39", "43") else 0
+    expected = 1 if args.eidos in ("25", "30", "38", "39", "43", "54") else 0
     if markers != expected:
         raise SystemExit(f"Windows palette ABI does not match Eidos #{args.eidos}")
 
@@ -107,6 +108,8 @@ def reserve(root):
 
 
 def build(args):
+    if args.attached != (args.eidos == "54"):
+        raise SystemExit("The separate --attached fixture requires --eidos 54 and vice versa")
     sdk = environment()
     # This single-purpose process passes only the explicit SDK settings to the cross-builder.
     os.environ.clear()

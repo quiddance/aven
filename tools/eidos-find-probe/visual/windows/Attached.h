@@ -4,15 +4,19 @@
 namespace {
 using Popup = controls::Primitives::Popup;
 
+// Avoid WinUI teardown and blocking log writes on a visibility violation.
+[[noreturn]] void VisibilityFailure() {
+  OwnedFixtureWatchdog::fail(126);
+}
+
 void RequireHiddenWindows() {
   Require(EnumWindows(
               [](HWND hwnd, LPARAM) -> BOOL {
                 DWORD pid{};
                 GetWindowThreadProcessId(hwnd, &pid);
                 if (pid == GetCurrentProcessId()) {
-                  Require(!IsWindowVisible(hwnd), "visible fixture window");
-                  Require(hwnd != GetForegroundWindow(),
-                          "foreground fixture window");
+                  if (IsWindowVisible(hwnd) || hwnd == GetForegroundWindow())
+                    VisibilityFailure();
                 }
                 return TRUE;
               },
@@ -30,9 +34,9 @@ struct HiddenWindows {
                                DWORD,
                                DWORD) {
     if (event == EVENT_SYSTEM_FOREGROUND)
-      Fail("fixture became foreground");
+      VisibilityFailure();
     if (hwnd && object == OBJID_WINDOW && GetAncestor(hwnd, GA_ROOT) == hwnd)
-      Fail("fixture window shown");
+      VisibilityFailure();
   }
 
   static HWINEVENTHOOK Watch(DWORD event) {

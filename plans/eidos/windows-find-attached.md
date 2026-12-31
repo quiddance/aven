@@ -9,11 +9,12 @@ whether those observations transfer to the actual popup attachment.
 ## Setup
 
 Use the [QUI-619 Mac cross-build](windows-find-focus.md) with the same five
-features, locked offline Windows ARM64 archive, Eidos #43, debug info off
+features, locked offline Windows ARM64 archive, [Eidos #54](https://github.com/quiddance/eidos/pull/54), debug info off
 and incremental compilation disabled. Add `--attached` to the
 [builder](../../tools/eidos-find-probe/visual/windows/build.py). Only this
 build generates a [separate client](../../tools/eidos-find-probe/visual/windows/attached.py)
-from the digest-pinned collector. It accepts `--environment` and the
+from the digest-pinned collector. Require `--eidos 54` for this variant.
+It accepts `--environment` and the
 following two setups with `-main` or `-candidate` appended.
 
 | Setup | First light | Dark | Return to light |
@@ -99,3 +100,19 @@ after the fixture watchdog so their setup and teardown fall inside its
 lifetime. A generation test checks this order. This source change has
 only been checked offline. It was absent from the executable above and
 does not establish a cause or fix for the incomplete run.
+
+## Pending recheck on Eidos #54
+
+The [upstream fixture watchdog](https://github.com/quiddance/eidos/pull/54)
+at 3fb963d01a3226ce0b810bd7fc9478896ff8c691 now covers observer
+construction and retirement. The generated fixture uses the SDK failure
+helper, including status 126 for a visibility violation. Timeout is 124
+and watchdog failure is 125. The original collector source is unchanged.
+On 1 January 2027 the updated client passed a Mac-hosted Windows ARM64
+syntax check and the stream and builder tests passed. The change has
+not been run in a guest. It does not resolve the earlier incomplete run.
+
+Before relaunching, establish termination of the earlier invocation
+and verify the staging slot. Rebuild with the new pin. Bound the launcher
+independently using the original process handle and bounded stream reads.
+Keep the guest and launcher logs for diagnosis. Stop on any guard failure.

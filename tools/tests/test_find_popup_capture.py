@@ -50,7 +50,15 @@ class FindPopupTests(unittest.TestCase):
             )
             source = (Path(output) / "Attached.cpp").read_text()
         self.assertEqual(source.count("HiddenWindows guard;"), 1)
+        self.assertIn("OwnedFixtureWatchdog::fail(1);", source)
+        self.assertNotIn("std::_Exit(", source)
         self.assertIn("  OwnedFixtureWatchdog watchdog;\n  HiddenWindows guard;\n  try {", source)
+
+    def test_attached_build_requires_separate_watchdog_revision(self):
+        build = runpy.run_path(str(DIRECTORY / "build.py"))["build"]
+        for attached, eidos in ((True, "43"), (False, "54")):
+            with self.assertRaisesRegex(SystemExit, "requires --eidos 54"):
+                build(SimpleNamespace(attached=attached, eidos=eidos))
 
     def test_exact_popup_streams(self):
         for setup, steps in STEPS.items():
