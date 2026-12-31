@@ -200,4 +200,41 @@ extension DesktopWindowToolbarTests {
         XCTAssertNil(try deliver(3))
         XCTAssertEqual(owner.revision, 2)
     }
+
+    func testPageFocusRequiresTheSameWindowAndRetainedDocumentOnce() throws {
+        let fixture = try ToolbarFixture()
+        let state = try state(fixture)
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        let other = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        func reject(_ data: Data) -> Bool {
+            XCTFail("Stale focus reached the host")
+            return false
+        }
+        XCTAssertNil(root.pageFocusTarget(state))
+        for candidate in [root, other] {
+            XCTAssertTrue(candidate.present(state, find: find(1), bar: nil) { _ in true })
+        }
+        let target = try XCTUnwrap(root.pageFocusTarget(state))
+        XCTAssertFalse(other.present(state, find: nil, bar: nil, focusPage: target, send: reject))
+        var bytes = Data()
+        XCTAssertTrue(
+            root.present(state, find: nil, bar: nil, focusPage: target) {
+                bytes = $0
+                return true
+            })
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let content = try XCTUnwrap(frame["content"] as? [String: Any])
+        XCTAssertEqual(content["focus_page"] as? UInt64, 1)
+        XCTAssertFalse(root.present(state, find: nil, bar: nil, focusPage: target, send: reject))
+        XCTAssertNil(root.pageFocusTarget(state))
+        XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
+        let stale = try XCTUnwrap(root.pageFocusTarget(state))
+        try reload(fixture)
+        XCTAssertFalse(root.present(state, find: nil, bar: nil, focusPage: stale, send: reject))
+        XCTAssertNil(root.pageFocusTarget(state))
+        XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
+        let retired = try XCTUnwrap(root.pageFocusTarget(state))
+        XCTAssertTrue(root.clear { _ in true })
+        XCTAssertFalse(root.present(state, find: nil, bar: nil, focusPage: retired, send: reject))
+    }
 }

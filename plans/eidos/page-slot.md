@@ -24,6 +24,15 @@ and its current frame. After complete acceptance the receiver requests focus
 once on the retained slot. It never implicitly requests focus on a key change.
 The host must apply requests in order and revalidate the current target.
 
+The [Swift owner](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowTransfer.swift)
+captures the current root, revision and toolbar page in a short-lived target.
+Supply this target only on the next frame closing the editors. A different
+owner, changed page, stale revision or still-present editor denies delivery.
+The [paired check](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
+expects one focus command for that exact slot. A subsequent ordinary
+refresh must emit none. This checks issuance. A native callback may run
+later and still needs independent verification across replacement.
+
 On 31 December 2026 UTC, reviewed Aven `c7d245e4`, the combined frame contract,
 Eidos `677b434` native extension, visibility and focus APIs and the Eidos team's
 synthetic slot example. The [headless checks](../../platforms/desktop/desktop-view/tests/host.rs)

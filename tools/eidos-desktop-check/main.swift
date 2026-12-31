@@ -139,6 +139,9 @@ private func combinedWindow() throws -> Bool {
         previous = current
     }
     guard let line = readLine(), case .command(.newDocument) = root.resolve(Data(line.utf8), state: state),
+        let target = root.pageFocusTarget(state),
+        root.present(state, find: nil, bar: nil, focusPage: target, send: send),
+        root.present(state, find: nil, bar: nil, send: send),
         root.clear(send: send), let previous, root.resolve(previous, state: state) == nil
     else { return false }
     return true

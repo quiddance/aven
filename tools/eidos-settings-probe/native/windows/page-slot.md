@@ -44,3 +44,8 @@ supplied the existing control and event conventions.
 **Build only.** No guest or executable was launched. Native event delivery,
 geometry, clipping and disposal remain unverified. A synthetic Grid cannot
 qualify real page HWND attachment, occlusion, focus or accessibility.
+
+The host-side headless check fed the exact generated PageFrames.h bytes
+to the same Rust factory with platform 2 selected at Aven `3eefb37d` and
+Eidos #53. The five frames were accepted with keys 1, 1, 2, 0 and 0.
+No frame requested focus or emitted a host intent.

@@ -108,12 +108,36 @@ final class DesktopWindowTransfer {
         return send(Data((header + "null}").utf8))
     }
 
-    func present(_ state: DesktopSidebarState, find: Find?, bar: DesktopCommandBar?, send: (Data) -> Bool) -> Bool {
+    /// An explicit handoff for the next snapshot of the retained native page.
+    /// Only hosts mounted with a page slot may request one.
+    struct PageFocus {
+        fileprivate let root: FindOwner.Root
+        fileprivate let revision: UInt64
+        fileprivate let key: UInt64
+    }
+
+    func pageFocusTarget(_ state: DesktopSidebarState) -> PageFocus? {
+        guard !sending, !submitting, owner?.visiting == false, currentSpace == state.spaceID,
+            sidebar.isCurrent(state), let key = toolbar?.displayedPage
+        else { return nil }
+        return PageFocus(root: root, revision: revision, key: key)
+    }
+
+    func present(
+        _ state: DesktopSidebarState, find: Find?, bar: DesktopCommandBar?,
+        focusPage: PageFocus? = nil, send: (Data) -> Bool
+    ) -> Bool {
         guard start() else { return false }
         var accepted = false
         defer {
             if !accepted { invalidate() }
             sending = false
+        }
+        if let focusPage {
+            guard focusPage.root === root, focusPage.revision == revision - 1,
+                currentSpace == state.spaceID, sidebar.isCurrent(state),
+                toolbar?.displayedPage == focusPage.key, bar == nil, find == nil
+            else { return false }
         }
         guard let owner, !owner.visiting, let presentation = sidebar.present(state) else { return false }
         // Only UUIDs and positive integers are interpolated. Preserve each nested encoder's bytes.
@@ -161,6 +185,10 @@ final class DesktopWindowTransfer {
         if let toolbar {
             guard
                 toolbar.present(send: { frame in
+                    if let focusPage {
+                        guard toolbar.displayedPage == focusPage.key else { return false }
+                        bytes.append(Data(#","focus_page":\#(focusPage.key)"#.utf8))
+                    }
                     if let find {
                         guard let page = toolbar.displayedPage,
                             currentFind?.generation != find.generation || findPage == page

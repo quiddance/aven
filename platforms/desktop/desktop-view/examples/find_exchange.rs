@@ -1,5 +1,5 @@
 //! A disposable regular-window root. All input comes from the paired synthetic owner.
-use aven_desktop_view::{mount_window, mount_window_with_toolbar};
+use aven_desktop_view::{mount_window, mount_window_with_page};
 use aven_toolbar_view::Host;
 use eidos::{eidos_ui_event, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands, Ui};
 use std::io::{self, BufRead, Read, Write};
@@ -27,27 +27,40 @@ fn bytes(value: &str) -> Bytes {
 
 // Copy only host intent bytes. Never re-encode the event before Swift validates it.
 fn drain(ui: &mut Ui) -> Vec<Vec<u8>> {
+    updates(ui, None)
+}
+
+fn updates(ui: &mut Ui, expected_focus: Option<u32>) -> Vec<Vec<u8>> {
     let mut batch = Commands::default();
     let mut events = Vec::new();
+    let mut focus = Vec::new();
     // SAFETY: command storage stays live until the next mutation of this owned UI.
     unsafe {
         assert_eq!(eidos_ui_updates(ui, &mut batch), 1);
         for i in 0..batch.len {
             let c = &*batch.data.add(i);
+            if c.op == 13 {
+                focus.push(c.id);
+            }
             if c.op == 30 {
                 assert!(c.text.len > 0 && c.text.len <= 1 << 20);
                 events.push(std::slice::from_raw_parts(c.text.data, c.text.len).to_vec());
             }
         }
     }
+    assert_eq!(focus, expected_focus.as_slice());
     events
 }
 
 fn frame(ui: &mut Ui) {
+    present(ui, None);
+}
+
+fn present(ui: &mut Ui, expected_focus: Option<u32>) {
     let data = line();
     // SAFETY: the snapshot borrows the frame only during this synchronous call.
     assert_eq!(unsafe { eidos_ui_snapshot(ui, bytes(&data)) }, 1);
-    assert!(drain(ui).is_empty());
+    assert!(updates(ui, expected_focus).is_empty());
     println!("ready");
     io::stdout().flush().unwrap();
 }
@@ -128,7 +141,8 @@ fn journey() {
 
 fn combined_window(host: Host, address: &str) {
     let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
-    mount_window_with_toolbar(&mut ui, line(), host).unwrap();
+    mount_window_with_page(&mut ui, line(), host).unwrap();
+    let slot = ui.inspect().iter().find(|n| n.kind == 9).unwrap().id;
     let mut retained = None;
     for action in [address, "Back", "Forward", "Stop", "Reload"] {
         frame(&mut ui);
@@ -151,6 +165,10 @@ fn combined_window(host: Host, address: &str) {
     }
     let (_, editor, command) = retained.unwrap();
     event(&mut ui, command, 0, "", 0);
+    present(&mut ui, Some(slot));
+    assert!(!ui.inspect().iter().any(|n| n.id == command));
+    frame(&mut ui);
+    assert_eq!(node(&ui, address).id, editor);
     frame(&mut ui);
     assert!(ui
         .inspect()
