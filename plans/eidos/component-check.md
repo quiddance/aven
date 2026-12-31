@@ -21,3 +21,9 @@ Run the [guard tests](../../tools/tests/test_check_desktop_components.py) with `
 ## Evidence
 
 Reviewed 31 December 2026 using the [migration plan](../eidos-desktop.md), Aven `73320d59` with the [window owner](window-owner.md) from `b54daf49`, [named factory fixtures](../../tools/eidos-settings-probe/Desktop.md), the [existing XCTest parser](../../tools/ci_swift.py) and [dependency verification](../../tools/folio_build.py). The bounded local run passed 126 Swift cases across 23 classes and 18 Rust crate configurations, including Windows ARM64 compilation checks. Counts include repeated Rust cases across configurations and are observations, not minimum thresholds.
+
+The integration layout at `c1653dd4` also passed on 31 December 2026 with
+138 Swift tests across 25 classes, including [navigation](page-navigation.md)
+and window transfer. All 19 Rust configurations passed locally and compiled
+for Windows ARM64. Six runner tests passed. The runner rejects a skipped
+XCTest even when another test in that class passes.

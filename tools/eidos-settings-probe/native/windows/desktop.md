@@ -81,3 +81,15 @@ revision. The revised probe checks all six in fixture order, interleaving
 the extra first-revision command to exercise stale delivery. The earlier
 runs provide no evidence for the added assertion. Real browser routing,
 keyboard focus and visible presentation remain unverified.
+
+### Six-event rerun · 31 December 2026
+
+The host cross-build from Aven `7fa41267` produced DesktopHost.exe
+`3a76325f786c018a052da68b8a46cb5499e723f91368cae90d222d2581d184a2`
+with archive `4146c2b25a4bbcc0f9d6397b8cf0f6f507c1463fdbb8b80b38423f741bd77010`.
+Both isolated Windows ARM64 runs verified that executable and all 53
+app-local runtime files, checked the six fixtures in order and passed
+with empty stdout and exit 0. The driver confirmed both processes exited
+and retired both guest copies and the host transfer. The refreshed tab
+and command were accepted. The command from before refresh and the
+Find action delivered after revocation were rejected as stale.
