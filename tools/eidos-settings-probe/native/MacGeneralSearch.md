@@ -84,3 +84,25 @@ The Eidos pin, header, original command checks and limitations are unchanged.
 | AvenCoreDesktopBridge.swiftmodule | `4f6fbb3c4ca2d31ea8a3c4837ca5bae533261bbf5c90dcd0a9d251c75182d34a` |
 | libaven_settings_probe.a | `0a614c8a82b2a6a6aaab5b6d25b9ebd17036ececefdd991c8a563144e2803f11` |
 | Signed MacSettingsCommand | `19b19ecadd90577372c2ac23a99a9fb04130f8a17a1c0a3f4d44069d63e28b6d` |
+
+## QUI-648 four-group verification · 1 January 2027
+
+At Aven `1b751c71` with the group ordering correction, 35 synthetic host
+tests passed. Two launches of the signed probe passed on macOS 26.6.2 with
+Eidos #53. Each had its own temporary home in one hidden, muted, clipboard-
+disabled aven-test session. The verified executable retained the original
+PASS line and added the Default browser checks above. Both runs ended with
+Gallery selected and Back at Links. The guest copy was removed and the
+owned guest stopped. No system default request was executed.
+
+The synthetic factory now requires a fourth group session and four frames.
+Rebuild both sides together. Receipts below supersede the earlier three-group
+builds for the current journey.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| GeneralPaneProbe.h | `0ca4eddbd0cb29a0e7de9af4248265be5d5a049fe0a40aa1dfdfdadbff5ead5a` |
+| MacSettingsCommand.swift | `55d46efe1fb497279ff3fcdde83a1daa67083c580742175d7d36be4f113b8d52` |
+| AvenCoreDesktopBridge.swiftmodule | `0d6c03b316f3a44b0a78ed04a82ea0dd3d82c3a7bfa45af2f1d0bcf88b814115` |
+| libaven_settings_probe.a | `35ba8768cba03cd07740d2517c0a30a15329c0a210d9edbfc678eaf08314fdf6` |
+| Signed MacSettingsCommand | `859449469d7aea0becfb19ab332df9dfd461cc00048b719d52a8ceecdc81ac1a` |
