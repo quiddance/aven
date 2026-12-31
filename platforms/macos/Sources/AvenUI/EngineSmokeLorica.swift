@@ -79,7 +79,87 @@ extension EngineSmoke {
     }
 
     #if AVEN_LORICA
-        func exerciseProtectionViews(_ page: AVPage, packs: Bool = false) async throws {
+        func checkNavigationPrivacy(_ page: AVPage, base: URL) async throws {
+            let shop = "shop.destination.test"
+            func source(_ suffix: String) async throws {
+                page.load(base.appendingPathComponent("navigation-" + suffix))
+                guard await waitFor({ page.title == "ready" && !page.loading }) else {
+                    throw ProtectionFailure("Navigation fixture unavailable")
+                }
+                // Allow the renderer to lay out the link before delivering a real gesture.
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            func follow(_ suffix: String, _ expected: String) async throws {
+                try await source(suffix)
+                let before = page.profileDocument
+                guard page.clickNavigationFixture?() == true,
+                    await waitFor({
+                        if suffix == "skip" { return page.failure != nil && !page.loading }
+                        return page.profileDocument != before && page.title == expected && !page.loading
+                    })
+                else { throw ProtectionFailure("Navigation fixture \(suffix) expected \(expected), got \(page.title)") }
+            }
+            engine.applyProtection?(true, trackers: true, exceptions: [:], packs: 0)
+            defer { engine.applyProtection?(true, trackers: true, exceptions: [:], packs: 0) }
+            try await follow("start", "clean")
+            guard page.committedURL?.fragment == "part", page.originalLinkHost == shop,
+                let before = page.profileDocument, page.openOriginalLink?(document: "stale") == false
+            else { throw ProtectionFailure("Missing original or stale document accepted") }
+            page.goBack()
+            guard await waitFor({ page.title == "ready" && !page.loading }) else {
+                throw ProtectionFailure("Back did not restore the source")
+            }
+            page.goForward()
+            guard await waitFor({ page.title == "clean" && !page.loading }),
+                (page.originalLinkHost ?? nil) == nil, page.openOriginalLink?(document: before) == false
+            else { throw ProtectionFailure("History changed the link or retained a stale retry") }
+            try await follow("start", "clean")
+            try await exerciseProtectionViews(page, original: true)
+            guard await waitFor({ page.title == "original" && !page.loading }),
+                (page.originalLinkHost ?? nil) == nil
+            else { throw ProtectionFailure("Retry was cleaned again") }
+            try await follow("chain", "redirected")
+            let history = try await shortcutStore.commandBarHistory(matching: "loricachain")
+            guard (page.originalLinkHost ?? nil) == nil,
+                let urls = page.navigationHistory?["urls"] as? [String],
+                urls.contains(where: { $0.hasSuffix("/navigation-loricachain-final") }),
+                !urls.contains(where: { $0.contains("gclid=discarded") }),
+                history.contains(where: { $0.url == page.committedURL }),
+                !history.contains(where: { $0.url.absoluteString.contains("gclid=discarded") })
+            else { throw ProtectionFailure("Redirect inherited retry or incorrect history") }
+            try await follow("same", "original")
+            try await follow("signed", "signed")
+            try await follow("form", "posted-with-id")
+            engine.applyProtection?(true, trackers: true, exceptions: [shop: 2], packs: 0)
+            try await follow("start", "original")
+            engine.applyProtection?(true, trackers: false, exceptions: [:], packs: 0)
+            try await follow("start", "original")
+            engine.applyProtection?(true, trackers: true, exceptions: [:], packs: 0)
+            try await follow("hop", "initial?first")
+            try await follow("hop", "repeat?again")
+            try await follow("identity", "session-kept")
+            try await follow("order", "session-kept")
+            try await source("tab")
+            let existing = Set(shortcutStore.pages.keys)
+            func child() -> (key: UUID, value: AVPage)? {
+                shortcutStore.pages.first { !existing.contains($0.key) }
+            }
+            guard page.clickNavigationFixture?() == true,
+                await waitFor({
+                    guard let tab = child()?.value else { return false }
+                    return !tab.loading && tab.title == "clean" && tab.originalLinkHost == shop
+                }), let tab = child(), page.title == "ready"
+            else { throw ProtectionFailure("New tab did not protect the link (\(child()?.value.title ?? "no tab"))") }
+            shortcutStore.closeTab(tab.key)
+            guard await waitFor({ self.shortcutStore.selectedPage === page }) else {
+                throw ProtectionFailure("Source tab did not return")
+            }
+            // Both hosts are confined to the fixture's rejected TLS endpoint.
+            // The runner checks which host was actually contacted.
+            try await follow("skip", "rejected test certificate")
+        }
+
+        func exerciseProtectionViews(_ page: AVPage, packs: Bool = false, original: Bool = false) async throws {
             let rect = NSRect(x: 0, y: 0, width: 304, height: 760)
             let panel = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
             panel.isReleasedWhenClosed = false
@@ -143,6 +223,13 @@ extension EngineSmoke {
                 let privacy = ContentBlockingSettings(store: shortcutStore)
                 panel.contentView = NSHostingView(rootView: privacy.background(Color(nsColor: .windowBackgroundColor)))
                 panel.setContentSize(size)
+            }
+            if original {
+                try await click("Site not working?")
+                try await capture("original")
+                try await click("Open original link")
+                guard dismissed else { throw ProtectionFailure("Retry did not dismiss") }
+                return
             }
             if packs {
                 showPrivacy(height: 750)

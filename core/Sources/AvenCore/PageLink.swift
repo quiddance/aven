@@ -10,15 +10,24 @@ enum PageLink {
         name.hasPrefix("utm_") || name == "fbclid" || name == "gclid"
     }
 
-    private static let protectedNames: Set<String> = [
-        "sig", "signature", "oauth_signature", "hmac", "hash", "token", "access_token", "id_token",
-        "key-pair-id", "policy", "expires", "code", "state", "samlrequest", "samlresponse", "sigalg", "jwt",
-        "auth", "authorization", "signed", "lsig", "hdnts", "hdnea",
-    ]
+    // Copied from Lorica src/protected.txt. The Rust bridge checks the full catalog
+    // for drift so Copy Clean Link also works on platforms without the matcher.
+    private static let protectedParameters = """
+        sig signature oauth_signature hmac hash token access_token id_token
+        key-pair-id policy expires code state samlrequest samlresponse sigalg jwt
+        auth authorization signed lsig hdnts hdnea x-amz-* x-goog-* *_signature *-signature *_sig
+        client_id redirect_uri response_type code_challenge nonce relaystate session_state
+        checkout payment unsubscribe download x-ms-signature access_key api_key
+        *_token *-token *-sig
+        """
+        .split(whereSeparator: \.isWhitespace)
 
     static func isProtectedParameter(_ name: String) -> Bool {
-        protectedNames.contains(name) || name.hasPrefix("x-amz-") || name.hasPrefix("x-goog-")
-            || name.hasSuffix("_signature") || name.hasSuffix("-signature") || name.hasSuffix("_sig")
+        protectedParameters.contains { pattern in
+            if pattern.last == "*" { return name.hasPrefix(pattern.dropLast()) }
+            if pattern.first == "*" { return name.hasSuffix(pattern.dropFirst()) }
+            return name == pattern
+        }
     }
 
     static func clean(_ address: URL) -> String {

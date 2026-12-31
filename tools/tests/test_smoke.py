@@ -238,6 +238,33 @@ class LocalHeadlessTests(unittest.TestCase):
 
 
 class RendererFixtureTests(unittest.TestCase):
+    def test_navigation_receiver_checks_exact_request_and_referrer(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), smoke.Fixture) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                clean = "/navigation-land?keep=%2f%26&keep=one+two"
+                for method, path, headers, status, title in [
+                    ("GET", clean, {}, 200, "clean"),
+                    ("GET", clean, {"Referer": "https://example.test/"}, 200, "unexpected-referrer"),
+                    ("GET", clean.replace("%2f", "%2F"), {}, 404, None),
+                    ("GET", "/navigation-land?keep=one+two&keep=%2f%26", {}, 404, None),
+                    ("POST", "/navigation-post?gclid=x", {}, 200, "posted-with-id"),
+                ]:
+                    with self.subTest(path=path):
+                        client = HTTPConnection(*server.server_address, timeout=5)
+                        try:
+                            client.request(method, path, headers=headers)
+                            response = client.getresponse()
+                            self.assertEqual(response.status, status)
+                            if title:
+                                self.assertEqual(response.read().decode(), f"<title>{title}</title>")
+                        finally:
+                            client.close()
+            finally:
+                server.shutdown()
+                worker.join()
+
     def test_extension_frames_are_available_without_changing_the_default_page(self):
         with ThreadingHTTPServer(("127.0.0.1", 0), smoke.Fixture) as server:
             worker = threading.Thread(target=server.serve_forever, daemon=True)

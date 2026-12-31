@@ -1,4 +1,5 @@
 #include "aven_embedder/aven_engine.h"
+#include "aven_embedder/navigation_privacy.h"
 #include "aven_embedder/automatic_downloads.h"
 #include "aven_embedder/content_fullscreen.h"
 #include "aven_embedder/debugging_consent.h"
@@ -300,6 +301,7 @@ class AvenDownloads;
   NSString* _identifier;
   NSString* _profileID;
   NSString* _profileDocument;
+  aven::NavigationPrivacy _navigationPrivacy;
   NSString* _sitePreviewToken;
   NSURL* _openingURL;
   NSUInteger _openingModifiers;
@@ -1086,6 +1088,7 @@ class PageDelegate : public content::WebContentsObserver,
     TitleWasSet(web_contents()->GetController().GetLastCommittedEntry());
   }
   void DidStartNavigation(content::NavigationHandle* handle) override {
+    page_->_navigationPrivacy.Start(*handle);
     if (handle->IsInPrimaryMainFrame() && !handle->IsSameDocument()) {
       page_->_meetingVisibilityTimer.Stop();
       UpdateTargetURL(web_contents(), GURL());
@@ -1172,6 +1175,7 @@ class PageDelegate : public content::WebContentsObserver,
     [page_ notifyChange];
   }
   void DidFinishNavigation(content::NavigationHandle* handle) override {
+    auto history_chain = page_->_navigationPrivacy.Finish(*handle);
     if (handle->IsInPrimaryMainFrame() && handle->HasCommitted()) {
       if (!handle->IsSameDocument())
         AvenClearPDFController(web_contents());
@@ -1205,8 +1209,8 @@ class PageDelegate : public content::WebContentsObserver,
                 url, entry->GetTimestamp(),
                 history::ContextIDForWebContents(web_contents()),
                 entry->GetUniqueID(), /*local_navigation_id=*/std::nullopt,
-                handle->GetReferrer().url, handle->GetRedirectChain(),
-                transition, hidden, history::SOURCE_BROWSED,
+                handle->GetReferrer().url, history_chain, transition, hidden,
+                history::SOURCE_BROWSED,
                 response_code == 404
                     ? history::VisitResponseCodeCategory::k404
                     : history::VisitResponseCodeCategory::kNot404,
@@ -1752,6 +1756,35 @@ class PageDelegate : public content::WebContentsObserver,
 - (BOOL)revealAutomaticElements:(BOOL)show document:(NSString*)document {
   return [self canUseSiteControls] && [_profileDocument isEqual:document] &&
          AvenReveal(_contents.get(), show);
+}
+- (NSString*)originalLinkHost {
+  if (![self canUseSiteControls] || !_navigationPrivacy.Available(*_contents))
+    return nil;
+  return base::SysUTF8ToNSString(_navigationPrivacy.Host());
+}
+- (BOOL)openOriginalLink:(NSString*)document {
+  return [self canUseSiteControls] && [_profileDocument isEqual:document] &&
+         _navigationPrivacy.OpenOriginal(*_contents);
+}
+- (BOOL)clickNavigationFixture {
+  // Deliver the gesture through Blink only for this isolated local smoke.
+  auto* command = base::CommandLine::ForCurrentProcess();
+  if (!_contents || !command->HasSwitch("aven-smoke-result") ||
+      !command->HasSwitch("aven-smoke-cosmetic-only") ||
+      _contents->GetLastCommittedURL().host() != "cosmetic.aven.test" ||
+      !_contents->GetLastCommittedURL().path().starts_with("/navigation-"))
+    return NO;
+  auto* widget = _contents->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  using Event = blink::WebInputEvent;
+  for (auto type : {Event::Type::kMouseDown, Event::Type::kMouseUp}) {
+    widget->ForwardMouseEvent(blink::WebMouseEvent(
+        type, gfx::PointF(12, 12), gfx::PointF(12, 12),
+        blink::WebMouseEvent::Button::kLeft, 1,
+        type == Event::Type::kMouseDown ? Event::kLeftButtonDown
+                                        : Event::kNoModifiers,
+        base::TimeTicks::Now()));
+  }
+  return YES;
 }
 - (BOOL)reloadAllowingAdsOnce:(NSString*)document {
   return [self canUseSiteControls] && [_profileDocument isEqual:document] &&
@@ -7087,6 +7120,14 @@ bool AvenHandleOpenURLs(NSArray<NSURL*>* urls) {
   return true;
 }
 
+std::unique_ptr<blink::URLLoaderThrottle>
+AvenLinkRequest(content::WebContents* contents, int64_t id, const GURL& url) {
+  AVPageImpl* page = AvenPageForContents(contents);
+  if (!page || page->_accessLocked || page->_linkPreview || page->_closing)
+    return nullptr;
+  return page->_navigationPrivacy.CreateThrottle(id, url);
+}
+
 namespace {
 class AvenLinkThrottle : public content::NavigationThrottle {
  public:
@@ -7123,7 +7164,16 @@ class AvenLinkThrottle : public content::NavigationThrottle {
               screenPoint:page->_lastClick])
         return CANCEL_AND_IGNORE;
     }
-    return RouteWebsiteProfile(page) ? CANCEL_AND_IGNORE : PROCEED;
+    if (RouteWebsiteProfile(page))
+      return CANCEL_AND_IGNORE;
+    id<AVEngineEvents> sink = page->_engine.eventSink;
+    if (!page->_linkPreview && !page->_accessLocked && !page->_closing &&
+        !handle->GetWebContents()->GetBrowserContext()->IsOffTheRecord() &&
+        [sink respondsToSelector:@selector(canRepairNavigation:)] &&
+        [sink canRepairNavigation:page]) {
+      page->_navigationPrivacy.Prepare(*handle, AvenProtectNavigation);
+    }
+    return PROCEED;
   }
   ThrottleCheckResult WillCommitWithoutUrlLoader() override {
     return BlockRestrictedURL() ? CANCEL : PROCEED;

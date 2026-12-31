@@ -1,4 +1,5 @@
 mod cosmetic;
+mod navigation;
 mod packs;
 use lorica::{Categories, EASYLIST, EASYPRIVACY, Filter, Snapshot};
 use std::{

@@ -67,6 +67,8 @@ extension EngineSmoke {
                     try await exerciseProtectionViews(page, packs: true)
                     checks.append("aven-lorica-packs-v1")
                 }
+                try await checkNavigationPrivacy(page, base: base)
+                checks.append("aven-lorica-navigation-v1")
             #endif
         } catch {
             return finish(error: "Protection boundary: \(error)")
