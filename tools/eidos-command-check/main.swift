@@ -3,23 +3,29 @@ import Foundation
 
 @testable import AvenCoreDesktopBridge
 
-// Both peers know this synthetic draft. Only edit markers and modifier facts come back.
+// Both peers know this synthetic draft. Only scoped edit and key markers come back.
 private let draft = "https://command.invalid/"
 
-private func exchange() throws -> Bool {
+private func exchange(provider: Bool) throws -> Bool {
     let files = FileManager.default
     let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? files.removeItem(at: directory) }
     let path = directory.appendingPathComponent("workspace.json")
-    let workspace = Workspace()
+    var workspace = Workspace()
+    if provider {
+        guard let docs = SearchProvider(name: "Docs", queryURL: "https://docs.test/?q={query}") else { return false }
+        var preferences = ProfilePreferences()
+        preferences.searchProviders = [docs]
+        workspace.profiles[0].preferences = preferences
+    }
     let original = try JSONEncoder().encode(workspace)
     try original.write(to: path, options: .withoutOverwriting)
     let owner = try DesktopWorkspace(path: path.path)
     let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
     let root = DesktopWindowTransfer(owner: owner, window: state.windowID)
     guard let bar = DesktopCommandBar(workspace: owner, editCurrent: false, addingSplit: false),
-        bar.enableNewDocument()
+        provider || bar.enableNewDocument()
     else { return false }
 
     func present(_ revision: UInt64) throws -> UUID? {
@@ -44,6 +50,43 @@ private func exchange() throws -> Bool {
     }
 
     guard let session = try present(1), readLine() == "\(session.uuidString)|1|1|edit" else { return false }
+    if provider {
+        bar.setQuery("Docs")
+        guard try present(2) == session else { return false }
+        let event = DesktopCommandKeyboard(
+            window: state.windowID, space: state.spaceID, rootRevision: root.revision, session: session,
+            revision: 2, generation: 1, key: .tab, shift: false, control: false, alt: false, command: false)
+        var admissions = 0
+        var deliveries = 0
+        var validProvider = true
+        func tab(pending: Bool) -> Bool {
+            root.submitKeyboard(
+                event, state: state, bar: bar,
+                editor: {
+                    .init(generation: 1, draft: "Docs", focused: true, composing: false, completionPending: pending)
+                },
+                admit: { target in
+                    admissions += 1
+                    guard case .provider = target else { return false }
+                    return true
+                }
+            ) { _, kind, _ in
+                deliveries += 1
+                validProvider = validProvider && kind == .provider
+            }
+        }
+        for pending in [true, false] {
+            guard readLine() == "\(session.uuidString)|2|1|tab" else { return false }
+            let handled = tab(pending: pending)
+            guard handled != pending, validProvider,
+                admissions == (pending ? 0 : 1), deliveries == admissions,
+                bar.providerName == (pending ? nil : "Docs")
+            else { return false }
+            try FileHandle.standardOutput.write(contentsOf: Data((handled ? "handled\n" : "pass\n").utf8))
+        }
+        guard !tab(pending: false), admissions == 1, deliveries == 1 else { return false }
+        return try Data(contentsOf: path) == original
+    }
     bar.setQuery(draft)
     guard try present(2) == session, readLine() == "\(session.uuidString)|2|1|shift-return" else { return false }
     let event = DesktopCommandKeyboard(
@@ -67,4 +110,13 @@ private func exchange() throws -> Bool {
     return try Data(contentsOf: path) == original
 }
 
-exit((try? exchange()) == true ? 0 : 1)
+// The Rust peer runs Shift-Return, Mac Tab and Windows Tab with separate openings.
+private func run() throws -> Bool {
+    guard try exchange(provider: false) else { return false }
+    #if os(macOS) || os(Windows)
+        return try exchange(provider: true) && exchange(provider: true)
+    #else
+        return true
+    #endif
+}
+exit((try? run()) == true ? 0 : 1)
