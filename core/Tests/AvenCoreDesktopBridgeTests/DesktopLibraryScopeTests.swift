@@ -111,6 +111,23 @@ final class DesktopLibraryScopeTests: XCTestCase {
         }
     }
 
+    func testExcludedFileCannotHideOrdinaryRowOrAuthorizeAmbiguousRestore() throws {
+        state.profiles.append(peer)
+        let visible = try record(peer.id)
+        var excluded = try record(scope().profile, "File")
+        excluded.tab.id = visible.tab.id
+        excluded.tab.url = URL(fileURLWithPath: "/synthetic/private.txt")
+        XCTAssertNotEqual(visible.id, excluded.id)
+        state.archivedTabs = [visible]
+        let baseline = try XCTUnwrap(project())
+        state.archivedTabs = [visible, excluded]
+        let shown = try XCTUnwrap(project())
+        XCTAssertEqual(shown.rows.map(\.id), [visible.id])
+        XCTAssertEqual(shown.rows, baseline.rows)
+        XCTAssertEqual(project("File")?.rows, [])
+        XCTAssertNil(shown.validate(visible.id, against: shown, rawWorkspace: state))
+    }
+
     func testPeerPathEditAndAccessChangeInvalidateChildEvenWithIdenticalRows() throws {
         state.profiles.append(peer)
         var other = try record(peer.id)

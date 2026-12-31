@@ -17,8 +17,12 @@ the recorded restore profile.
   and remove records from protected Spaces or with missing or inconsistent
   profile identities before matching. Keep shared reverse insertion order,
   localized case-insensitive title and full URL matching, and distinct records
-  with identical addresses. Duplicate eligible profile IDs or candidate
-  record or tab IDs invalidate the read before searching.
+  with identical addresses. In all-eligible mode,
+  duplicate eligible profile IDs invalidate the read. Check duplicate record
+  and tab IDs only among displayable records, before applying the query.
+  An excluded file sharing a tab ID cannot suppress an ordinary row. The
+  selected-profile default retains its earlier limitation of rejecting
+  duplicate record IDs across the entire presented archive before filtering.
 - Keep the v1 row and action format. No profile IDs or labels, tab IDs,
   query or address fields cross the boundary. Keep the existing title
   fallback suppression. Never log the frame or selection.
