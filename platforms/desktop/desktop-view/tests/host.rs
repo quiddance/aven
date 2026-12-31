@@ -658,3 +658,6 @@ fn explicit_focus_is_a_single_request_for_a_retained_visible_page() {
         }
     }
 }
+
+#[path = "support/overlays.rs"]
+mod overlays;
