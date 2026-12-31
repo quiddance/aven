@@ -12,8 +12,15 @@ private func desktopPage(
 ) -> PageActionPresentation? {
     guard let committedURL, let address = String(validatingCString: committedURL),
         let url = URL(string: address, encodingInvalidCharacters: false),
-        let pageSecurity = PageSecurity(rawValue: Int(security)),
-        pageSecurity != .secure || url.scheme?.lowercased() == "https",
+        let pageSecurity = PageSecurity(rawValue: Int(security))
+    else { return nil }
+    return desktopPage(url, pageSecurity, zoomFactor, allowInternal: allowInternal)
+}
+
+func desktopPage(
+    _ url: URL, _ pageSecurity: PageSecurity, _ zoomFactor: Double, allowInternal: Bool
+) -> PageActionPresentation? {
+    guard pageSecurity != .secure || url.scheme?.lowercased() == "https",
         zoomFactor.isFinite, (0.2...6).contains(zoomFactor)
     else { return nil }
     let internalPage =
