@@ -1762,3 +1762,73 @@ fn general_transparency_requires_five_distinct_sessions_and_exact_frames() {
     assert!(probe_step(&mut root, &reveal_request(1, 4)));
     assert!(!probe_step(&mut root, &reveal_request(1, 4)));
 }
+
+#[test]
+fn page_editor_emits_only_scoped_edit_markers_and_current_dismissal() {
+    use aven_settings_probe::aven_command_editor_probe_create;
+    const OWNER: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000000";
+    const OPEN: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000081";
+    let frames =
+        include_str!("../../../platforms/desktop/desktop-view/tests/fixtures/window-v1.jsonl");
+    let create = |owner: &str, platform| {
+        // SAFETY: the input lives through creation and Root owns each valid result.
+        let ptr = unsafe { aven_command_editor_probe_create(bytes(owner.as_bytes()), platform) };
+        if ptr.is_null() {
+            None
+        } else {
+            Some(Root(ptr))
+        }
+    };
+    assert!(create("bad", 1).is_none());
+    assert!(create(OWNER, 3).is_none());
+    for platform in [1, 2] {
+        let mut root = create(OWNER, platform).unwrap();
+        let mut field = None;
+        let expected = |kind: &str, revision: usize, payload: String| {
+            json!({
+                "version":1,"window":OWNER,"space":WINDOW,"kind":kind,"revision":revision,"payload":payload
+            })
+        };
+        for (index, (line, toolbar)) in frames.lines().zip(TOOLBAR.lines()).take(2).enumerate() {
+            let revision = index + 1;
+            let mut frame: Value = serde_json::from_str(line).unwrap();
+            let mut bar: Value = serde_json::from_str(&toolbar.replace(WINDOW, OWNER)).unwrap();
+            bar["page"] = json!(1);
+            frame["content"]["toolbar"] = bar;
+            frame["content"]["find"] = Value::Null;
+            frame["content"]["commands"]["generation"] = json!(index);
+            assert!(probe_step(&mut root, &serde_json::to_vec(&frame).unwrap()));
+            let id = root.node("Command query").unwrap();
+            assert_eq!(*field.get_or_insert(id), id);
+            let draft = format!("synthetic draft {index}");
+            let events = search_event(&mut root, id, 1, draft.as_bytes());
+            assert_eq!(events.len(), 1);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&events[0]).unwrap(),
+                expected(
+                    "editor",
+                    revision,
+                    format!("1|{OPEN}|1|{revision}|{revision}|edit")
+                )
+            );
+        }
+        // SAFETY: the root owns this UI on the test thread.
+        let shield = unsafe { (*root.0).inspect() }
+            .into_iter()
+            .find(|node| node.kind == 22)
+            .unwrap()
+            .id;
+        let messages = root.click(shield);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&messages[0]).unwrap(),
+            expected("dismiss", 2, format!("2|{OPEN}|1|2|2"))
+        );
+        assert!(root.click(shield).is_empty());
+        assert!(root.node("Command query").is_none());
+        assert!(probe_step(
+            &mut root,
+            frames.lines().nth(2).unwrap().as_bytes()
+        ));
+    }
+}

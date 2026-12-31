@@ -21,8 +21,6 @@ aven-library-view = { path = "../../platforms/desktop/library-view" }
 aven-about-view = { path = "../../platforms/desktop/about-view" }
 aven-desktop-identity = { path = "../../platforms/desktop/identity" }
 eidos = { path = "../../../eidos/crates/eidos" }
-
-[dev-dependencies]
 serde_json = "1"
 
 [patch."https://github.com/quiddance/eidos"]

@@ -106,7 +106,7 @@ pub unsafe extern "C" fn aven_desktop_toolbar_probe_create(window: Bytes) -> *mu
 #[no_mangle]
 pub unsafe extern "C" fn aven_page_slot_probe_create(window: Bytes, platform: u8) -> *mut Ui {
     // SAFETY: the caller lends the UUID buffer through this call.
-    unsafe { page_probe(window, platform, false) }
+    unsafe { page_probe(window, platform, PageMode::Page) }
 }
 
 /// Page-slot probe with a dismissible command backdrop.
@@ -117,10 +117,63 @@ pub unsafe extern "C" fn aven_page_slot_probe_create(window: Bytes, platform: u8
 #[no_mangle]
 pub unsafe extern "C" fn aven_command_overlay_probe_create(window: Bytes, platform: u8) -> *mut Ui {
     // SAFETY: the caller lends the UUID buffer through this call.
-    unsafe { page_probe(window, platform, true) }
+    unsafe { page_probe(window, platform, PageMode::Overlay) }
 }
 
-unsafe fn page_probe(window: Bytes, platform: u8, overlay: bool) -> *mut Ui {
+/// Synthetic editor on the page-slot root. Emits edit markers without draft text.
+///
+/// # Safety
+/// Supply a readable UUID buffer through construction. Transfer or destroy the
+/// returned non-null root exactly once on the creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_command_editor_probe_create(window: Bytes, platform: u8) -> *mut Ui {
+    // SAFETY: the caller lends the UUID buffer through this call.
+    unsafe { page_probe(window, platform, PageMode::Editor) }
+}
+
+enum PageMode {
+    Page,
+    Overlay,
+    Editor,
+}
+
+struct EditorProbe(eidos::HostIntents);
+
+impl aven_desktop_view::CommandOwner for EditorProbe {
+    fn seed(&self, _: &aven_desktop_view::CommandScope, _: u64) -> Option<(String, String)> {
+        Some(("Command query".into(), "initial".into()))
+    }
+
+    fn event(
+        &self,
+        source: aven_desktop_view::CommandSource<'_>,
+        event: aven_command_view::EditorEvent,
+    ) {
+        if let aven_command_view::EditorInput::Edit(_) = event.input {
+            let payload = format!(
+                "1|{}|{}|{}|{}|edit",
+                source.scope.session, source.opening, event.revision, event.generation
+            );
+            self.0.send(
+                serde_json::json!({
+                    "version":1, "kind":"editor", "window":source.scope.window,
+                    "space":source.scope.space, "revision":source.root_revision, "payload":payload
+                })
+                .to_string(),
+            );
+        }
+    }
+
+    fn tab(
+        &self,
+        _: aven_desktop_view::CommandSource<'_>,
+        _: aven_command_view::TabRequest,
+    ) -> bool {
+        false
+    }
+}
+
+unsafe fn page_probe(window: Bytes, platform: u8, mode: PageMode) -> *mut Ui {
     use aven_toolbar_view::Host;
     let host = match platform {
         1 => Host::Mac,
@@ -133,12 +186,18 @@ unsafe fn page_probe(window: Bytes, platform: u8, overlay: bool) -> *mut Ui {
     };
     eidos::create_app(|| {
         let mut ui = Ui::new("Desktop", "space.aven.pageprobe", 1200., 800.);
-        let mount = if overlay {
-            aven_desktop_view::mount_window_with_command_overlay
-        } else {
-            aven_desktop_view::mount_window_with_page
-        };
-        mount(&mut ui, id.as_str().to_owned(), host).expect("validated desktop identity");
+        let window = id.as_str().to_owned();
+        match mode {
+            PageMode::Page => aven_desktop_view::mount_window_with_page(&mut ui, window, host),
+            PageMode::Overlay => {
+                aven_desktop_view::mount_window_with_command_overlay(&mut ui, window, host)
+            }
+            PageMode::Editor => {
+                let owner = EditorProbe(ui.host_intents());
+                aven_desktop_view::mount_window_with_command_editor(&mut ui, window, host, owner)
+            }
+        }
+        .expect("validated desktop identity");
         ui
     })
 }
