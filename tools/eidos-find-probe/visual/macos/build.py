@@ -28,6 +28,7 @@ EIDOS = {
     "45": "ecb3a1c90be0658161e18c5787e31fa78f794570",
     "46": "ceb7f58ee5122bb400901ec3f8e30b71be22b748",
     "49": "9fa663ccb6de04ea0e7721f664c6a8294d2a5bda",
+    "52": "dc2bf2e6f597f4e6baba2b611804eeb566628351",
 }
 
 
@@ -142,11 +143,16 @@ def link(args):
         *(["-D", "EIDOS_COMPOSITION_PROBE"] if args.template_probe else []),
         *(
             ["-D", "AVEN_FIND_COMPOSITION"]
-            if args.template_probe and args.eidos in {"42", "44", "45", "46", "49"}
+            if args.template_probe and args.eidos in {"42", "44", "45", "46", "49", "52"}
             else []
         ),
-        *(["-D", "AVEN_FIND_ORDER"] if args.template_probe and args.eidos == "49" else []),
-        *(["-D", "AVEN_FIND_RETAINED_INPUT"] if args.template_probe and args.eidos in {"44", "45", "46", "49"} else []),
+        *(["-D", "AVEN_FIND_INITIAL_FOCUS"] if args.template_probe and args.eidos == "52" else []),
+        *(["-D", "AVEN_FIND_ORDER"] if args.template_probe and args.eidos in {"49", "52"} else []),
+        *(
+            ["-D", "AVEN_FIND_RETAINED_INPUT"]
+            if args.template_probe and args.eidos in {"44", "45", "46", "49", "52"}
+            else []
+        ),
         "-D",
         "AVEN_FIND_APPLE_TEMPLATES",
         "-I",
@@ -186,12 +192,12 @@ def link(args):
                     debug / "Modules",
                     *(
                         ["-D", "AVEN_FIND_STRUCTURED_COUNT"]
-                        if args.eidos in {"22", "23", "30", "38", "39", "40", "42", "44", "45", "46", "49"}
+                        if args.eidos in {"22", "23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52"}
                         else []
                     ),
                     *(
                         ["-D", "AVEN_FIND_HORIZONTAL_OVERFLOW"]
-                        if args.eidos in {"23", "30", "38", "39", "40", "42", "44", "45", "46", "49"}
+                        if args.eidos in {"23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52"}
                         else []
                     ),
                     *maps,
@@ -222,11 +228,11 @@ def main():
     parser.add_argument("--eidos", choices=EIDOS, default="16", help="Backend generation (historical default: 16)")
     parser.add_argument("--module-sha256", help="Reviewed EidosHost.swiftmodule digest for #17 and later")
     parser.add_argument(
-        "--template-probe", action="store_true", help="Use a probe-enabled #40, #42, #44, #45, #46 or #49 host"
+        "--template-probe", action="store_true", help="Use a probe-enabled #40, #42, #44, #45, #46, #49 or #52 host"
     )
     args = parser.parse_args()
-    if args.template_probe and args.eidos not in {"40", "42", "44", "45", "46", "49"}:
-        parser.error("--template-probe requires --eidos 40, 42, 44, 45, 46 or 49")
+    if args.template_probe and args.eidos not in {"40", "42", "44", "45", "46", "49", "52"}:
+        parser.error("--template-probe requires --eidos 40, 42, 44, 45, 46, 49 or 52")
     OUT.mkdir(exist_ok=True, parents=True)
     shared = Path(git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     with ExitStack() as stack:
