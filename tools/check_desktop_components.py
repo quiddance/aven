@@ -75,6 +75,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopSpaceResetTests",
+    "AvenCoreDesktopBridgeTests.DesktopTabSwitcherSettingsTests",
     "AvenCoreDesktopBridgeTests.DesktopToolbarBindingTests",
     "AvenCoreDesktopBridgeTests.DesktopWindowTransferTests",
 )
@@ -184,9 +185,9 @@ def check_rust(crate, scratch=SCRATCH / "cargo"):
         run("cargo", "check", *args, "--target", WINDOWS)
 
 
-def exchange(owner, view, *flags):
+def exchange(owner, view, *flags, owner_flags=()):
     # Only the two synthetic probes see frame and event bytes. Let EOF propagate in both directions.
-    with subprocess.Popen([owner], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as swift:
+    with subprocess.Popen([owner, *owner_flags], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as swift:
         try:
             with subprocess.Popen([view, *flags], cwd=ROOT, stdin=swift.stdout, stdout=swift.stdin) as rust:
                 swift.stdout.close()
@@ -209,10 +210,11 @@ def host_target(version):
     return targets[0]
 
 
-def build_peers(swift, cargo, component, example, *fixtures):
+def build_peers(swift, cargo, component, example, *fixtures, owner_name=None):
+    owner_name = owner_name or component
     # Link only the objects in this SwiftPM product, never stale files left by prior builds.
     debug = swift / "debug"
-    owner = swift / f"{component}-check"
+    owner = swift / f"{owner_name}-check"
     run(
         "xcrun",
         "swiftc",
@@ -221,7 +223,7 @@ def build_peers(swift, cargo, component, example, *fixtures):
         "-I",
         debug / "Modules",
         *fixtures,
-        f"tools/eidos-{component}-check/main.swift",
+        f"tools/eidos-{owner_name}-check/main.swift",
         "-Xlinker",
         "-filelist",
         "-Xlinker",
@@ -263,6 +265,13 @@ def check_library(swift, cargo):
     print("Library: Swift and Rust resolved two records across profiles without restoring either", flush=True)
 
 
+def check_switcher(swift, cargo):
+    pair = build_peers(swift, cargo, "settings", "switcher_exchange", owner_name="switcher")
+    exchange(*pair)
+    exchange(*pair, owner_flags=("--windows",))
+    print("Tab switcher: both Settings owners persisted three choices and rejected replay", flush=True)
+
+
 def check_settings(swift, cargo):
     exchange(*build_peers(swift, cargo, "settings", "search_exchange"))
     print("Settings: Swift and Rust exchanged Mac and Windows search selections and Back", flush=True)
@@ -294,6 +303,7 @@ def main():
         check_library(swift, cargo)
         check_command(swift, cargo)
         check_find(swift, cargo)
+        check_switcher(swift, cargo)
         verify_inputs(swift, cargo)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(f"Desktop component check failed: {error}") from error

@@ -1,0 +1,84 @@
+import AvenCore
+import Foundation
+import XCTest
+
+@testable import AvenCoreDesktopBridge
+
+final class DesktopTabSwitcherSettingsTests: XCTestCase {
+    private typealias Navigation = DesktopSettingsNavigation
+    private let host = Navigation.Host.windows(siteTransparency: true)
+
+    private func fixture() throws -> (DesktopWorkspace, Navigation, DesktopTabSwitcherSettings) {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: path) }
+        let file = path.appendingPathComponent("workspace.json")
+        try JSONEncoder().encode(Workspace()).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let navigation = Navigation(window: UUID(), host: host)
+        return (owner, navigation, DesktopTabSwitcherSettings(navigation: navigation, owner: owner))
+    }
+
+    private func event(_ group: DesktopTabSwitcherSettings, _ window: UUID, _ change: String) -> Data {
+        Data("1|\(window.uuidString)|\(group.session.uuidString)|\(group.revision)|\(change)".utf8)
+    }
+
+    func testOnlyTheCurrentGeneralPresentationCanWriteOnce() throws {
+        let (owner, navigation, group) = try fixture()
+        let scope = navigation.snapshot.scope
+        XCTAssertNotNil(group.present(from: scope, current: host, admitted: true))
+        let first = event(group, scope.window, "layout|gallery")
+        XCTAssertNotNil(group.present(from: scope, current: host, admitted: true))
+        XCTAssertFalse(try group.apply(first, current: host, admitted: true))
+        XCTAssertFalse(try group.apply(event(group, UUID(), "count|7"), current: host, admitted: true))
+        let current = event(group, scope.window, "count|7")
+        XCTAssertTrue(try group.apply(current, current: host, admitted: true))
+        XCTAssertFalse(try group.apply(current, current: host, admitted: true))
+        XCTAssertEqual(owner.snapshot?.preferences?.tabSwitcher.count, .seven)
+        XCTAssertEqual(owner.snapshot?.preferences?.tabSwitcher.layout, .list)
+        XCTAssertNotNil(group.present(from: scope, current: host, admitted: true))
+        XCTAssertTrue(navigation.perform(.select(.links), from: scope, current: host, admitted: true))
+        XCTAssertFalse(try group.apply(event(group, scope.window, "count|3"), current: host, admitted: true))
+        XCTAssertNil(group.present(from: navigation.snapshot.scope, current: host, admitted: true))
+        XCTAssertEqual(owner.snapshot?.preferences?.tabSwitcher.count, .seven)
+    }
+
+    func testStaleOrDeniedChangeCannotOverwriteNewSettings() throws {
+        let (owner, navigation, group) = try fixture()
+        let scope = navigation.snapshot.scope
+        XCTAssertNotNil(group.present(from: scope, current: host, admitted: true))
+        try owner.mutate { workspace in
+            _ = workspace.updateBrowserPreferences { $0.tabSwitcher.count = .three }
+        }
+        XCTAssertFalse(try group.apply(event(group, scope.window, "layout|gallery"), current: host, admitted: true))
+        XCTAssertEqual(owner.snapshot?.preferences?.tabSwitcher.count, .three)
+        XCTAssertNotNil(group.present(from: scope, current: host, admitted: true))
+        let pending = event(group, scope.window, "count|7")
+        XCTAssertFalse(try group.apply(pending, current: host, admitted: false))
+        XCTAssertFalse(try group.apply(pending, current: host, admitted: true))
+        XCTAssertNotNil(group.present(from: scope, current: host, admitted: true))
+        group.retire()
+        XCTAssertFalse(try group.apply(event(group, scope.window, "count|5"), current: host, admitted: true))
+        XCTAssertEqual(owner.snapshot?.preferences?.tabSwitcher.count, .three)
+    }
+
+    func testMalformedAndUnchangedValuesNeverWrite() throws {
+        let (owner, navigation, group) = try fixture()
+        let scope = navigation.snapshot.scope
+        let revision = owner.revision
+        for key in [
+            "count|07", "count|4", "scope|current", "layout|list", "count|7|", "layout|gallery\0", "",
+            "count|7" + String(repeating: "x", count: 129),
+        ] {
+            XCTAssertNotNil(group.present(from: scope, current: host, admitted: true))
+            XCTAssertFalse(try group.apply(event(group, scope.window, key), current: host, admitted: true))
+            XCTAssertFalse(try group.apply(event(group, scope.window, "count|7"), current: host, admitted: true))
+        }
+        XCTAssertEqual(owner.revision, revision)
+        let locked = Navigation.Host.macOS(
+            account: .excluded, accountTitle: nil, profileAccessible: false, browserSource: true)
+        let other = Navigation(window: UUID(), host: locked)
+        let disabled = DesktopTabSwitcherSettings(navigation: other, owner: owner)
+        XCTAssertNil(disabled.present(from: other.snapshot.scope, current: locked, admitted: true))
+    }
+}
