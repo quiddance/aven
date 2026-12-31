@@ -141,3 +141,110 @@ final class DesktopGeneralSettingsTests: XCTestCase {
             try WorkspaceSnapshot.decode(Data(contentsOf: file)).workspace.preferences?.tabSwitcher.count, .seven)
     }
 }
+
+extension DesktopGeneralSettingsTests {
+    private func checkBrowser(_ frame: General.Frame, _ group: General, status: String, enabled: Bool) throws {
+        let object = try JSONSerialization.jsonObject(with: XCTUnwrap(frame.defaultBrowser))
+        let expected: [String: Any] = [
+            "version": 1, "window": window.uuidString, "session": group.defaultBrowserSession.uuidString,
+            "revision": frame.revision, "canOpen": enabled, "status": status,
+        ]
+        XCTAssertEqual(
+            try JSONSerialization.data(withJSONObject: object, options: .sortedKeys),
+            try JSONSerialization.data(withJSONObject: expected, options: .sortedKeys))
+        XCTAssertFalse(
+            [group.startupSession, group.sidebarSession, group.switcherSession].contains(group.defaultBrowserSession))
+    }
+
+    func testOptionalDefaultBrowserMacScopeAndConsumption() throws {
+        let navigation = Navigation(window: window, host: mac)
+        let group = General(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let values = facts(scope)
+        func present(_ browser: General.DefaultBrowser?) -> General.Frame? {
+            group.present(from: scope, current: mac, admitted: true, facts: values, defaultBrowser: browser)
+        }
+        func click(_ revision: UInt64, _ suffix: String = "default|open", admitted: Bool = true) throws -> General
+            .Effect?
+        {
+            try group.resolve(
+                event(group.defaultBrowserSession, revision, suffix), current: mac,
+                admitted: admitted, facts: values, defaultBrowser: .macOS)
+        }
+        XCTAssertNil(try XCTUnwrap(present(nil)).defaultBrowser)
+        XCTAssertNil(try click(1))
+        XCTAssertEqual(group.activeRevision, 1)
+        XCTAssertNil(present(.windows(canOpen: true, status: .both)))
+        let frame = try XCTUnwrap(present(.macOS))
+        try checkBrowser(frame, group, status: "macOS", enabled: true)
+        XCTAssertNil(try click(frame.revision - 1))
+        XCTAssertEqual(try click(frame.revision), .macMakeDefault)
+        XCTAssertNil(try click(frame.revision))
+        for suffix in ["default|open|", "default|open\0", "other|open", ""] {
+            let revision = try XCTUnwrap(present(.macOS)).revision
+            XCTAssertNil(try click(revision, suffix))
+            XCTAssertNil(group.activeRevision)
+        }
+        let denied = try XCTUnwrap(present(.macOS)).revision
+        XCTAssertNil(try click(denied, admitted: false))
+        XCTAssertNil(try click(denied))
+        let stale = try XCTUnwrap(present(.macOS)).revision
+        XCTAssertNil(
+            try group.resolve(
+                event(group.defaultBrowserSession, stale, "default|open"),
+                current: mac, admitted: true, facts: facts(scope, source: UUID()), defaultBrowser: .macOS))
+        XCTAssertNil(group.activeRevision)
+        let old = try XCTUnwrap(present(.macOS)).revision
+        navigation.refresh(window: window, host: mac)
+        XCTAssertNil(try click(old))
+    }
+
+    func testDefaultAppsAvailabilityStatusAndWorkspaceRevalidation() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("workspace.json")
+        try JSONEncoder().encode(Workspace()).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let navigation = Navigation(window: window, host: windows)
+        let group = General(navigation: navigation, owner: owner)
+        let values = General.Facts.windows(canRestore: true, canWarn: true, canPosition: true, canFullURL: false)
+        func present(_ browser: General.DefaultBrowser) -> General.Frame? {
+            group.present(
+                from: navigation.snapshot.scope, current: windows, admitted: true, facts: values,
+                defaultBrowser: browser)
+        }
+        func click(_ browser: General.DefaultBrowser?) throws -> General.Effect? {
+            try group.resolve(
+                event(group.defaultBrowserSession, group.revision, "default|open"), current: windows,
+                admitted: true, facts: values, defaultBrowser: browser)
+        }
+        let before = owner.revision
+        XCTAssertNil(present(.macOS))
+        for status in General.DefaultBrowser.Status.allCases {
+            for enabled in [false, true] {
+                let browser = General.DefaultBrowser.windows(canOpen: enabled, status: status)
+                try checkBrowser(XCTUnwrap(present(browser)), group, status: status.rawValue, enabled: enabled)
+                XCTAssertEqual(try click(browser), enabled ? .windowsOpenDefaultApps : nil)
+                XCTAssertNil(group.activeRevision)
+            }
+        }
+        let browser = General.DefaultBrowser.windows(canOpen: true, status: .checking)
+        XCTAssertNotNil(present(browser))
+        XCTAssertNil(try click(nil))
+        XCTAssertNil(try click(browser))
+        XCTAssertNotNil(present(browser))
+        XCTAssertNil(
+            try group.resolve(
+                event(group.switcherSession, group.revision, "count|7"), current: windows,
+                admitted: true, facts: values, defaultBrowser: .windows(canOpen: true, status: .http)))
+        XCTAssertNil(try click(browser))
+        XCTAssertEqual(owner.revision, before)
+        XCTAssertNotNil(present(browser))
+        try owner.mutate { workspace in
+            _ = workspace.updateBrowserPreferences { $0.tabSwitcher.count = .seven }
+        }
+        XCTAssertNil(try click(browser))
+        XCTAssertNil(group.activeRevision)
+    }
+}
