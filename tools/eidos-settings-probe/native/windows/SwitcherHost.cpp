@@ -109,10 +109,19 @@ struct Probe : HiddenHost<Probe> {
     menu.SelectedIndex(targets.at(step));
     Require(menu.SelectedIndex() == targets.at(step) && !pending.empty(),
             "selection failed or callback was synchronous");
+    // The extension dispatches through the host queue. Compete before the
+    // first event is delivered, then check the consumed revision after flush.
+    menus[(step + 1) % 3].SelectedIndex(0);
+    Later(&Probe::Consumed);
+  }
+
+  void Consumed() {
+    phase = "consumed revision";
+    Require(pending.empty(), "missing deferred change");
     for (const auto& item : menus)
       Require(!item.IsEnabled() && !item.IsDropDownOpen(),
               "choice remained active");
-    menus[(step + 1) % 3].SelectedIndex(0);
+    menus[step].SelectedIndex(step == 0 ? 0 : 1);
     ++step;
     Later(&Probe::Exercise);
   }
