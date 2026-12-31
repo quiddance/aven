@@ -108,6 +108,19 @@ class DesktopComponentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             checks.host_target("host: aarch64-pc-windows-msvc")
 
+    def test_settings_runs_both_hosts_in_one_synthetic_exchange(self):
+        host = "aarch64-apple-darwin"
+        with (
+            patch.object(checks, "run", return_value=f"rustc\nhost: {host}\n") as run,
+            patch.object(checks, "exchange") as exchange,
+        ):
+            checks.check_settings(Path("swift"), Path("cargo"))
+        self.assertIn("tools/eidos-settings-check/main.swift", run.call_args_list[0].args)
+        self.assertIn("search_exchange", run.call_args.args)
+        exchange.assert_called_once_with(
+            Path("swift/settings-check"), Path("cargo") / host / "debug/examples/search_exchange"
+        )
+
     def test_toolbar_requires_both_successful_peers(self):
         for owner_status, peer_status in [(1, 0), (0, 1)]:
             owner, peer = MagicMock(), MagicMock()

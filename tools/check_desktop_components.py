@@ -63,6 +63,8 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopPermissionTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopRootFrameTests",
     "AvenCoreDesktopBridgeTests.DesktopScopedSidebarTests",
+    "AvenCoreDesktopBridgeTests.DesktopSettingsCatalogTests",
+    "AvenCoreDesktopBridgeTests.DesktopSettingsDemandTests",
     "AvenCoreDesktopBridgeTests.DesktopSettingsNavigationTests",
     "AvenCoreDesktopBridgeTests.DesktopSettingsSearchTests",
     "AvenCoreDesktopBridgeTests.DesktopSettingsSearchTransferTests",
@@ -189,7 +191,7 @@ def exchange(owner, view, *flags):
                 swift.stdin.close()
                 try:
                     if rust.wait(timeout=10) or swift.wait(timeout=10):
-                        raise ValueError("Toolbar round trip failed")
+                        raise ValueError("Desktop component round trip failed")
                 finally:
                     if rust.poll() is None:
                         rust.kill()
@@ -205,10 +207,10 @@ def host_target(version):
     return targets[0]
 
 
-def check_toolbar(swift, cargo):
+def build_peers(swift, cargo, component, example, *fixtures):
     # Link only the objects in this SwiftPM product, never stale files left by prior builds.
     debug = swift / "debug"
-    owner = swift / "toolbar-check"
+    owner = swift / f"{component}-check"
     run(
         "xcrun",
         "swiftc",
@@ -216,8 +218,8 @@ def check_toolbar(swift, cargo):
         "aven",
         "-I",
         debug / "Modules",
-        "core/Tests/AvenCoreDesktopBridgeTests/ToolbarFixture.swift",
-        "tools/eidos-toolbar-check/main.swift",
+        *fixtures,
+        f"tools/eidos-{component}-check/main.swift",
         "-Xlinker",
         "-filelist",
         "-Xlinker",
@@ -233,15 +235,26 @@ def check_toolbar(swift, cargo):
         "--target",
         host,
         "--manifest-path",
-        ROOT / "platforms/desktop/toolbar-view/Cargo.toml",
+        ROOT / f"platforms/desktop/{component}-view/Cargo.toml",
         "--target-dir",
         cargo,
         "--locked",
         "--offline",
         "--example",
-        "round_trip",
+        example,
     )
-    peer = cargo / host / "debug/examples/round_trip"
+    return owner, cargo / host / "debug/examples" / example
+
+
+def check_settings(swift, cargo):
+    exchange(*build_peers(swift, cargo, "settings", "search_exchange"))
+    print("Settings: Swift and Rust exchanged Mac and Windows search selections and Back", flush=True)
+
+
+def check_toolbar(swift, cargo):
+    owner, peer = build_peers(
+        swift, cargo, "toolbar", "round_trip", "core/Tests/AvenCoreDesktopBridgeTests/ToolbarFixture.swift"
+    )
     exchange(owner, peer)
     exchange(owner, peer, "--windows")
     print("Toolbar: Swift and Rust exchanged five actions for each host style", flush=True)
@@ -260,6 +273,7 @@ def main():
         for crate in CRATES:
             check_rust(crate, cargo)
         check_toolbar(swift, cargo)
+        check_settings(swift, cargo)
         verify_inputs(swift, cargo)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(f"Desktop component check failed: {error}") from error

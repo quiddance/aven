@@ -8,7 +8,7 @@ Create one DesktopSettingsSearchTransfer per opening over the same DesktopSettin
 
 Deliver the exact bytes together with their revision. A nil result revokes the prior presentation at that revision. On failed delivery, popup dismissal without another edit or teardown call retire and clear the presentation. Reissue a closed-list frame with empty text to keep Back available. Drop both owners and pending layout work on window close. Never reuse a session after revision exhaustion.
 
-The v1 JSON object has version, window and session (canonical uppercase UUIDs), revision, back (Boolean) and rows (ordered static labels). An empty list without the optional empty string means closed. An unmatched query has no rows and carries “No matching settings” in empty. Only admitted Windows frames are emitted. No query, navigation destination, keyword, feature list or dynamic title crosses the boundary.
+The v1 JSON object has version, window and session (canonical uppercase UUIDs), revision, back (Boolean) and rows (ordered static labels). An empty list without the optional empty string means closed. An unmatched query has no rows and carries “No matching settings” in empty. The default initializer admits only Windows. The [on-demand owner](settings-demand.md) uses a separate Mac initializer with the same frame shape and a fresh session per invocation. No query, navigation destination, keyword, feature list or dynamic title crosses the boundary.
 
 ## Input
 

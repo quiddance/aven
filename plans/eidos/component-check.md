@@ -79,3 +79,19 @@ included seven [Space reset cases](space-reset.md). All 16 named host
 tests passed, including the two [About fixture checks](../../tools/eidos-settings-probe/tests/host.rs).
 Separate [Mac and Windows guest runs](about-version.md#isolated-native-controls--qui-600)
 inspect the native controls without a browser.
+
+## On-demand Settings exchange · QUI-601 through QUI-603
+
+On 31 December 2026 the [Swift peer](../../tools/eidos-settings-check/main.swift)
+and [Rust peer](../../platforms/desktop/settings-view/examples/search_exchange.rs)
+used the integrated Aven owners at `dd61c724` and Eidos #38. Each peer uses
+only synthetic inputs. Swift sends fresh identities and v1 frames for a
+blank field, no matches and Privacy. Rust returns a Mac row selection
+and a Windows bare Return. The Mac check reopens search under a new session,
+rejects the previous controls and returns to General. The Windows check
+activates the existing Back control. Swift checks both destinations and
+rejects repeated events. No native windows open in this check.
+
+The component run passed 222 Swift tests across 37 suites, 25 Rust
+configurations with Windows ARM64 compilation, both toolbar exchanges,
+the Settings exchange and ten runner tests.
