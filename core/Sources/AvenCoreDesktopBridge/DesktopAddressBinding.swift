@@ -49,54 +49,25 @@ final class DesktopAddressBinding {
     private var reading = false
 
     /// The host returns nil when closing, unavailable, or unable to admit editing.
-    init(owner: DesktopWorkspace, window: UUID, selection: @escaping () -> Selection?) {
-        read = { [weak owner] in
-            guard let live = selection(), live.window == window, !live.isPrivate,
-                let owner, !owner.visiting
-            else { return nil }
-            let child = window == owner.primaryWindowID ? nil : window
-            guard let workspace = owner.commandSnapshot(in: child),
-                owner.spaceIsAccessible(workspace.selectedSpaceID),
-                let revision = owner.commandRevisions(in: child)?.rows
-            else { return nil }
-            return Self.state(live, workspace, revision, workspace.preferences ?? BrowserPreferences())
-        }
+    convenience init(owner: DesktopWorkspace, window: UUID, selection: @escaping () -> Selection?) {
+        self.init(scope: DesktopPageScope(owner: owner, window: window), selection: selection)
     }
 
-    init(privateWindow: DesktopPrivateWindow, selection: @escaping () -> Selection?) {
-        read = { [weak privateWindow] in
-            guard let live = selection(), live.isPrivate, let privateWindow,
-                live.window == privateWindow.generation, let workspace = privateWindow.snapshot,
-                let revision = privateWindow.commandRevisions?.rows, let preferences = privateWindow.addressPreferences
-            else { return nil }
-            return Self.state(live, workspace, revision, preferences)
-        }
+    convenience init(privateWindow: DesktopPrivateWindow, selection: @escaping () -> Selection?) {
+        self.init(scope: DesktopPageScope(privateWindow: privateWindow), selection: selection)
     }
 
-    private static func state(
-        _ live: Selection, _ workspace: Workspace, _ revision: UInt64, _ preferences: BrowserPreferences
-    ) -> State? {
-        guard let index = workspace.spaceIndex(workspace.selectedSpaceID) else { return nil }
-        let space = workspace.spaces[index]
-        if let selected = space.selectedTabID {
-            guard let tab = space.tabs.first(where: { $0.id == selected }) else { return nil }
-            if tab.folioID != nil {
-                guard live.page == nil else { return nil }
-            } else {
-                guard let page = live.page, page.tab == selected, page.workspaceURL == tab.url,
-                    workspace.profile(forTab: selected) == page.profile,
-                    page.visible == page.workspaceURL || (live.isPrivate && page.committed == nil)
-                else { return nil }
-            }
-        } else if live.page != nil {
-            return nil
+    private init(scope: DesktopPageScope, selection: @escaping () -> Selection?) {
+        read = {
+            guard let live = selection(), let match = scope.read(live) else { return nil }
+            let context = BrowserCommandContext(selectedTab: match.selected)
+            let intent = match.workspace.commandIntent(.openLocation, context: context, isPrivate: live.isPrivate)
+            guard intent == .openCommandBar(edit: true, split: false) else { return nil }
+            return State(
+                selection: live, selectedTab: match.selected, space: match.workspace.selectedSpaceID,
+                revision: match.revision,
+                full: match.preferences.showFullURL, intent: intent)
         }
-        let context = BrowserCommandContext(selectedTab: space.selectedTabID)
-        let intent = workspace.commandIntent(.openLocation, context: context, isPrivate: live.isPrivate)
-        guard intent == .openCommandBar(edit: true, split: false) else { return nil }
-        return State(
-            selection: live, selectedTab: space.selectedTabID, space: space.id, revision: revision,
-            full: preferences.showFullURL, intent: intent)
     }
 
     private func fresh() -> State? {

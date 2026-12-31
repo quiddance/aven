@@ -99,10 +99,17 @@ final class DesktopPermissionPrompt {
             canDecide: present && request.visible && request.canDecide)
     }
 
-    private func consume(_ token: UUID) -> Request? {
+    private func matches(_ expected: Request, dismissing: Bool) -> Bool {
+        guard var live = sample() else { return false }
+        // Escape and outside dismissal remain valid across the native decision delay.
+        if dismissing { live.canDecide = expected.canDecide }
+        return live == expected
+    }
+
+    private func consume(_ token: UUID, dismissing: Bool = false) -> Request? {
         guard let current = active, current.token == token else { return nil }
         active = nil
-        guard current.request.eligible, sample() == current.request else { return nil }
+        guard current.request.eligible, matches(current.request, dismissing: dismissing) else { return nil }
         return current.request
     }
 
@@ -120,14 +127,14 @@ final class DesktopPermissionPrompt {
         guard !busy else { return nil }
         busy = true
         defer { busy = false }
-        guard let request = consume(token), request.visible, presented(request),
+        guard let request = consume(token, dismissing: decision == .dismiss), request.visible, presented(request),
             decision == .dismiss || request.canDecide,
             decision != .allowOnce || request.allowsOnce
         else { return nil }
         close()
         var closed = request
         closed.visible = false
-        guard sample() == closed,
+        guard matches(closed, dismissing: decision == .dismiss),
             prompt.answer(request.scope, once: decision == .allowOnce, allowsOnce: request.allowsOnce)
         else { return nil }
         return Target(scope: request.scope, decision: decision)
