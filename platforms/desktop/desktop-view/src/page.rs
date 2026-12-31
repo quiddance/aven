@@ -48,9 +48,12 @@ pub(super) fn mount(
             ui.column(centered, commands);
         };
         let mount_find = |ui: &mut Ui| {
-            ui.column(
-                style! {justify_self:Align::End,align_self:Align::Start,min_width:0,min_height:0},
-                find,
+            // Give the editor spare width even when its intrinsic text is empty.
+            ui.row(
+                style! {justify_self:Align::Stretch,align_self:Align::Start,min_width:0,min_height:0,justify:eidos::Justify::End},
+                |ui| {
+                    ui.column(style! {width:360,shrink:1,min_width:0}, find);
+                },
             );
         };
         if let Some(shield) = shield {

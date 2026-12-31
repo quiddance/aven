@@ -12,6 +12,10 @@ unsafe extern "C" fn measure(_: *mut std::ffi::c_void, _: u32, _: f32, _: f32) -
 }
 
 fn layout(ui: &mut Ui, size: (f32, f32), geometry: &mut Geometry) {
+    layout_with(ui, size, geometry, measure);
+}
+
+fn layout_with(ui: &mut Ui, size: (f32, f32), geometry: &mut Geometry, measure: eidos::Measure) {
     assert!(drain(ui).is_empty());
     let mut frames = Frames::default();
     // SAFETY: copy changed frames before another call on the owned synthetic UI.
@@ -44,6 +48,14 @@ fn layer(ui: &Ui, slot: u32, control: u32) -> u32 {
     child
 }
 
+fn find_panel(ui: &Ui, row: u32) -> u32 {
+    ui.inspect()
+        .into_iter()
+        .find(|n| n.parent == Some(row))
+        .unwrap()
+        .id
+}
+
 #[test]
 fn page_geometry_is_independent_of_both_transient_controls() {
     for host in [Host::Mac, Host::Windows] {
@@ -65,7 +77,8 @@ fn page_geometry_is_independent_of_both_transient_controls() {
         assert!(shield(&ui).is_none());
         let find = node(&ui, "Find in page").id;
         let command = node(&ui, "New Document").id;
-        let a = layer(&ui, slot, find);
+        let row = layer(&ui, slot, find);
+        let a = find_panel(&ui, row);
         let b = layer(&ui, slot, command);
         for (size, (page, toolbar)) in sizes.into_iter().zip(baseline) {
             layout(&mut ui, size, &mut geometry);
@@ -76,6 +89,8 @@ fn page_geometry_is_independent_of_both_transient_controls() {
             assert_eq!(results.x * 2. + results.width, page.x * 2. + page.width);
             assert_eq!(results.y * 2. + results.height, page.y * 2. + page.height);
             assert!(search.width < page.width && results.width < page.width);
+            assert_eq!(search.width, page.width.min(360.));
+
             assert_eq!(search.y, page.y);
             assert_eq!(search.x + search.width, page.x + page.width);
             assert!(results.y >= search.y + search.height);
@@ -99,11 +114,44 @@ fn page_geometry_is_independent_of_both_transient_controls() {
             assert_eq!(geometry[&slot], page);
             assert_eq!(geometry[&back], toolbar);
         }
-        for id in [a, b] {
+        for id in [row, a, b] {
             assert_eq!(geometry[&id].height, 0.);
         }
         assert_eq!(event(&mut ui, find, 1, "late"), 0);
         assert_eq!(event(&mut ui, command, 0, ""), 0);
+    }
+}
+
+#[test]
+fn small_intrinsic_editor_grows_and_shrinks_with_the_page() {
+    unsafe extern "C" fn small(_: *mut std::ffi::c_void, _: u32, _: f32, _: f32) -> UiSize {
+        UiSize {
+            width: 8.,
+            height: 16.,
+        }
+    }
+    for host in [Host::Mac, Host::Windows] {
+        let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+        aven_desktop_view::mount_window_with_page(&mut ui, WINDOW.into(), host).unwrap();
+        let slot = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+        let mut open = combined(1);
+        open["content"]["commands"] = Value::Null;
+        assert!(send(&mut ui, &open));
+        let find = node(&ui, "Find in page").id;
+        let row = layer(&ui, slot, find);
+        let panel = find_panel(&ui, row);
+        let mut geometry = Geometry::new();
+        for width in [1200., 400., 1300.] {
+            layout_with(&mut ui, (width, 700.), &mut geometry, small);
+            let page = geometry[&slot];
+            let field = geometry[&find];
+            let bounds = geometry[&panel];
+            assert_eq!(page.width < 360., width == 400.);
+            assert_eq!(bounds.width, page.width.min(360.));
+            assert_eq!(bounds.x + bounds.width, page.x + page.width);
+            assert!(field.x >= bounds.x && field.x + field.width <= bounds.x + bounds.width);
+            assert!(field.width >= 100.);
+        }
     }
 }
 
