@@ -1,6 +1,6 @@
 import Foundation
 
-/// One owner-thread transfer for a selected-profile archive opening and exact search lifetime.
+/// One owner-thread transfer for one archive scope and exact search lifetime.
 final class DesktopLibraryResults {
     typealias Archive = DesktopLibraryArchive
 
