@@ -22,4 +22,8 @@ cargo clippy --offline --locked --all-targets -- -D warnings
 cargo check --offline --locked --target aarch64-pc-windows-msvc
 ```
 
-Control placement is provisional. Pane content, Site Transparency entry, provider marks, native admission and effects, focus, assistive behavior and visual parity remain outside this check. Windows search and section history still need qualification and extraction of shareable behavior. Windows verification here covers Rust compilation only.
+Control placement is provisional. Pane content, Site Transparency entry, provider marks, native admission and effects, focus, assistive behavior and visual parity remain outside this check. [Shared search and history](settings-search.md) supply the inactive
+[Windows header](settings-header.md). Use the sidebar variant without
+the detail Back button when the header owns Back. Keep the ordinary
+standalone sidebar on Mac. Native input, focus and popup behavior in
+the combined Windows header remain unverified.

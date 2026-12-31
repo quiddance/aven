@@ -63,6 +63,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopScopedSidebarTests",
     "AvenCoreDesktopBridgeTests.DesktopSettingsNavigationTests",
     "AvenCoreDesktopBridgeTests.DesktopSettingsSearchTests",
+    "AvenCoreDesktopBridgeTests.DesktopSettingsSearchTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopSettingsTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarIntentTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",

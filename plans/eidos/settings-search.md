@@ -64,10 +64,15 @@ case folding against Windows `towlower` and coordinate deferred layout with
 sidebar refresh. Every v1 refresh invalidates the prior scope, including
 pending reveals. Apply immediate focus effects synchronously. Drop the
 deferred request if the scope changes before or during layout, even when
-the section remains selected. Plan a coordinated handoff before using the
-v1 transfer alongside the header. The current transport does not carry
-header actions.
-Neither client is wired to this model.
+the section remains selected.
+
+For the inactive Windows header, use the [search transfer](settings-search-transfer.md)
+for header events and [Back and suggestion controls](settings-header.md)
+alongside the sidebar. Keep the editor, composition, native list and
+focus in WinUI. On an accepted selection, update the sidebar from the
+current scope before checking the pending reveal. A profile, admission
+or capability refresh still invalidates the old scope. Neither client
+routes live input through this model.
 
 [In-memory tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSettingsSearchTests.swift)
 use static controls and synthetic capabilities. Run the following with
