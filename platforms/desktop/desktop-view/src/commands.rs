@@ -12,7 +12,7 @@ pub struct CommandScope {
 /// A fresh route for each mount, even on a same-scope regrant or replacement root.
 #[derive(Clone)]
 pub struct CommandRoute {
-    generation: u64,
+    pub(super) generation: u64,
     scope: Rc<CommandScope>,
 }
 

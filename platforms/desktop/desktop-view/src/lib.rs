@@ -1,5 +1,7 @@
 //! Provisional composition for one regular window. The caller owns the Eidos root and page.
 mod commands;
+mod host;
+pub use host::mount_window;
 
 use aven_find_ui::{Appearance, FindIntent, FindSnapshot, FindView};
 use aven_sidebar_view::{Intent as SidebarIntent, SidebarView};

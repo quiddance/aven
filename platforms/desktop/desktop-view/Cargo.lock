@@ -36,10 +36,14 @@ dependencies = [
 name = "aven-desktop-view"
 version = "0.0.0"
 dependencies = [
+ "aven-command-ui",
  "aven-command-view",
  "aven-find-ui",
+ "aven-find-wire",
+ "aven-sidebar-ui",
  "aven-sidebar-view",
  "eidos",
+ "serde",
  "serde_json",
 ]
 
@@ -48,6 +52,15 @@ name = "aven-find-ui"
 version = "0.0.0"
 dependencies = [
  "eidos",
+]
+
+[[package]]
+name = "aven-find-wire"
+version = "0.0.0"
+dependencies = [
+ "aven-find-ui",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
