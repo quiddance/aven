@@ -235,5 +235,21 @@ Reviewed 1 January 2027 against Aven `42422fa6`,
 [CommandHost.swift](CommandHost.swift) and the synthetic Rust factory
 at `2f481022` in `../src/lib.rs`. The event checks compare complete envelopes without
 logging draft text. This probe does not invoke browser commands, physical
-input or an IME. Runtime evidence requires the matching factory and a
-guest run.
+input or an IME.
+
+### Guest evidence · 1 January 2027
+
+Both launches at Aven `1704a0a1` with Eidos `d3d5f3b3` passed on macOS
+26.6.2 with separate synthetic homes in one hidden, muted guest session
+and clipboard sharing disabled. Rust checked both committed strings in
+memory. Range (1, 3) survived refresh on the original focused editor.
+Dismissal while waiting for results left the page untouched. The same
+point reached the page after focus returned. Reopening used a new field.
+The previous layout, cancellation and modal scenarios passed both times.
+The guest copy was retired and the owned VM stopped.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| PageSlotHost.swift | `dd64ede8a65dba855d0edbbe3792636652ce6d4bc8459fb04212f472433dc498` |
+| libaven_settings_probe.a | `35d151bea7d3a4be13efbf25be83b09e862ba87d18ed6f50c0a55a2e732c2eaa` |
+| Signed executable | `50b3a887b5fd532684378b1a6f47f7a866f4687aa9e2dac0e4cb1a95ce0b299c` |
