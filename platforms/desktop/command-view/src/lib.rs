@@ -177,6 +177,21 @@ impl CommandView {
         true
     }
 
+    /// Check a previously emitted intent against the currently enabled controls.
+    /// The owner must still validate its browser target before any submission.
+    pub fn is_current(&self, intent: &Intent) -> bool {
+        let group = match intent.action {
+            Action::Result(_) => &self.list,
+            Action::Frequent(_) => &self.frequent,
+        };
+        self.current.get() == Some(intent.revision)
+            && group.with(|items| {
+                items
+                    .iter()
+                    .any(|item| item.enabled && item.intent == *intent)
+            })
+    }
+
     fn clear(&self) {
         self.current.set(None);
         batch(|| {

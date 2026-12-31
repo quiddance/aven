@@ -9,6 +9,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
+name = "aven-command-ui"
+version = "0.0.0"
+dependencies = [
+ "aven-desktop-identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aven-command-view"
+version = "0.0.0"
+dependencies = [
+ "aven-command-ui",
+ "eidos",
+]
+
+[[package]]
 name = "aven-desktop-identity"
 version = "0.0.0"
 dependencies = [
@@ -19,9 +36,11 @@ dependencies = [
 name = "aven-desktop-view"
 version = "0.0.0"
 dependencies = [
+ "aven-command-view",
  "aven-find-ui",
  "aven-sidebar-view",
  "eidos",
+ "serde_json",
 ]
 
 [[package]]
