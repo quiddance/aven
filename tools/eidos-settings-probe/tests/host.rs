@@ -1293,3 +1293,45 @@ fn startup_publishes_committed_changes_only_from_current_enabled_switches() {
     assert!(root.node(restore).is_none() && root.node(warning).is_none());
     assert!(!probe_step(&mut root, b"1"));
 }
+
+#[test]
+fn reveal_targets_only_current_headings_and_emits_no_preference_changes() {
+    // SAFETY: the identity buffers outlive creation and Root owns the result.
+    let ui = unsafe {
+        aven_settings_probe::aven_reveal_probe_create(
+            bytes(WINDOW.as_bytes()),
+            bytes(SESSION.as_bytes()),
+        )
+    };
+    assert!(!ui.is_null());
+    let mut root = Root(ui);
+    for (step, title) in [
+        (1, None),
+        (2, Some("Tab switcher")),
+        (3, None),
+        (4, None),
+        (5, Some("Tab switcher")),
+        (6, Some("Startup")),
+    ] {
+        // SAFETY: same-thread snapshot and inspection with no intervening mutation.
+        assert_eq!(
+            unsafe { eidos_ui_snapshot(root.0, bytes(&[b'0' + step])) },
+            1
+        );
+        let mut targets = Vec::new();
+        let edits = root.updates(|cmd| {
+            if cmd.op == 64 {
+                targets.push(cmd.id);
+            }
+        });
+        assert!(edits.is_empty());
+        // SAFETY: this root remains live on its creator thread.
+        let nodes = unsafe { (*root.0).inspect() };
+        let expected = title.map(|name| nodes.iter().find(|n| n.text == name).unwrap().id);
+        assert_eq!(targets.as_slice(), expected.as_slice());
+    }
+    assert!(probe_step(&mut root, b""));
+    assert!(root.node("View").is_none());
+    assert!(root.node("Warn before quitting").is_none());
+    assert!(!probe_step(&mut root, b"1"));
+}

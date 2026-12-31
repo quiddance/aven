@@ -799,3 +799,86 @@ fn chooser_sequence(
         Ok(())
     });
 }
+
+/// Scroll between the two mounted Settings groups without changing focus or preferences.
+///
+/// # Safety
+/// Both input buffers remain readable until return. Transfer or destroy a non-null
+/// result once on its creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_reveal_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
+    use aven_settings_view::{startup::Startup, switcher::Switcher};
+    use eidos::{signal, style};
+
+    // SAFETY: the caller lends both buffers until return.
+    let Some((window, session)) = (unsafe { chooser_scope(window, session) }) else {
+        return std::ptr::null_mut();
+    };
+    const MENUS: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000003";
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Settings", "space.aven.revealprobe", 480., 300.);
+        let mut groups = None;
+        let gap = signal(false);
+        let visible = gap.clone();
+        ui.scroll(style! { grow: 1 }, |ui| {
+            let changes = ui.host_intents();
+            let startup = Startup::mount(ui, window.as_str(), session.as_str(), move |bytes| {
+                changes.send(bytes);
+            })
+            .expect("validated Startup scope");
+            // Keep the two headings more than one viewport apart.
+            ui.column(style! {}, |_| {}).style(move || {
+                let height = if visible.get() { 500. } else { 0. };
+                style! { height: height, shrink: 0 }
+            });
+            let changes = ui.host_intents();
+            let menus = Switcher::mount(ui, window.as_str(), MENUS, move |bytes| {
+                changes.send(bytes);
+            })
+            .expect("validated menu scope");
+            groups = Some((startup, menus));
+        });
+        let groups = RefCell::new(groups.expect("mounted groups"));
+        let next = Cell::new(1);
+        ui.on_snapshot(move |data| {
+            let mut pair = groups.borrow_mut();
+            let (startup, menus) = &mut *pair;
+            let step = next.replace(0);
+            let valid = match (step, data) {
+                (1, b"1") | (4, b"4") => {
+                    let index = usize::from(step == 4);
+                    let revision = index as u64 + 1;
+                    let switches = include_str!("../tests/fixtures/startup-v1.jsonl")
+                        .lines()
+                        .nth(index);
+                    let choices = include_str!("../tests/fixtures/switcher-v1.jsonl")
+                        .lines()
+                        .nth(index)
+                        .map(|line| line.replace(session.as_str(), MENUS));
+                    gap.set(true);
+                    startup.apply(revision, switches.map(str::as_bytes))
+                        && menus.apply(revision, choices.as_deref().map(str::as_bytes))
+                        && (step != 4 || !menus.reveal(1))
+                }
+                (2, b"2") => menus.reveal(1),
+                (3, b"3") => !menus.reveal(1),
+                (5, b"5") => menus.reveal(2),
+                (6, b"6") => startup.reveal(2),
+                _ => false,
+            };
+            if valid {
+                next.set(step + 1);
+                return Ok(());
+            }
+            startup.apply(u64::MAX, None);
+            menus.apply(u64::MAX, None);
+            gap.set(false);
+            if step == 7 && data.is_empty() {
+                Ok(())
+            } else {
+                Err("Unexpected reveal sequence".into())
+            }
+        });
+        ui
+    })
+}
