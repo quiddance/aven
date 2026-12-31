@@ -364,11 +364,15 @@ impl Window {
         let Some(route) = self.view.command_route() else {
             return false;
         };
-        if route.scope().session != commands.session.as_str() || route.scope().space != space {
+        if route.scope().space != space {
             return false;
         }
+        // Opening revisions are monotonic across session replacements.
         if commands.opening.get() != route.generation {
             return commands.opening.get() < route.generation;
+        }
+        if route.scope().session != commands.session.as_str() {
+            return false;
         }
         // A dismissed editor has no generation. Keep its shield until removal.
         self.view

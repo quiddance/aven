@@ -34,7 +34,7 @@ impl Owner {
 
 impl CommandOwner for Owner {
     fn seed(&self, scope: &CommandScope, opening: u64) -> Option<(String, String)> {
-        assert_eq!(scope.session, OPEN);
+        assert_eq!(scope.session, if opening == 4 { OTHER } else { OPEN });
         self.0.borrow_mut().push(("seed", opening, opening, 0, 0));
         Some((LABEL.into(), "initial".into()))
     }
@@ -153,11 +153,17 @@ fn dismissal_freezes_opening_and_regrant_rejects_old_results() {
         let mut closed = combined(3);
         closed["content"]["commands"] = Value::Null;
         assert!(send(&mut ui, &closed));
-        assert!(send(&mut ui, &result(4, 4, 0)));
+        let mut replacement = result(4, 4, 0);
+        let commands = &mut replacement["content"]["commands"];
+        commands["session"] = json!(OTHER);
+        commands["state"]["session"] = json!(OTHER);
+        assert!(send(&mut ui, &replacement));
+        let back = back_button(&ui);
         let fresh = node(&ui, LABEL).id;
         assert_ne!(id, fresh);
         assert!(!send(&mut ui, &result(5, 1, 1)));
         assert_eq!(node(&ui, LABEL).id, fresh);
+        assert_eq!(back_button(&ui), back);
         event(&mut ui, id, 1, "late");
         event(&mut ui, shield, 0, "");
         assert!(drain(&mut ui).is_empty());
