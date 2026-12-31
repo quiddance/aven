@@ -2,6 +2,7 @@
 use aven_desktop_identity::Id;
 use aven_settings_view::general::{GeneralPane, Heading, OptionalGroups, Sessions};
 use aven_settings_view::header::{Choice, TransientSearch, WindowsHeader};
+use aven_settings_view::site_list::{Platform, SiteList};
 use eidos::{eidos_ui_event, Bytes, Ui};
 #[path = "../tests/support/menus.rs"]
 mod menus;
@@ -26,6 +27,97 @@ fn emit(event: &[u8]) {
 fn click(ui: &mut Ui, id: u32) -> bool {
     // SAFETY: The synthetic root and empty payload outlive synchronous dispatch.
     unsafe { eidos_ui_event(ui, id, 0, Bytes::default(), 0) == 1 }
+}
+
+fn sites(windows: bool) {
+    let mut ui = Ui::new("Site Transparency", "space.aven.component", 640., 480.);
+    let platform = if windows {
+        Platform::Windows
+    } else {
+        Platform::Mac
+    };
+    let mut pane = SiteList::mount(
+        &mut ui,
+        &line(),
+        platform,
+        |generation, text| {
+            assert_eq!((generation, text.as_str()), (1, "unmatched"));
+            emit(b"filtered");
+            true
+        },
+        |_, action| emit(action),
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let node = |ui: &Ui, name: &str| {
+        ui.inspect()
+            .into_iter()
+            .find(|n| n.label == name || n.text == name)
+            .unwrap()
+            .id
+    };
+    let mut revision = 0;
+    let mut publish = |generation| {
+        revision += 1;
+        let frame = line();
+        assert!(!frame.contains("private-style") && !frame.contains("current.invalid"));
+        assert!(pane.apply(generation, revision, Some(frame.as_bytes())));
+    };
+    publish(0);
+    let label = if windows {
+        "Search site transparency rules"
+    } else {
+        "Find a supported or custom site"
+    };
+    let field = node(&ui, label);
+    let row = node(
+        &ui,
+        if windows {
+            "alpha.invalid · Custom"
+        } else {
+            "Edit transparency for alpha.invalid"
+        },
+    );
+    assert!(click(&mut ui, row));
+    if windows {
+        publish(0);
+        assert!(!click(&mut ui, row));
+        let selected = node(&ui, "Edit Selected Site");
+        assert!(click(&mut ui, selected));
+    }
+    publish(0);
+    assert!(!click(&mut ui, row));
+    let current = node(
+        &ui,
+        if windows {
+            "Edit Current Site"
+        } else {
+            "Edit Current Site…"
+        },
+    );
+    assert!(click(&mut ui, current));
+    publish(0);
+    let stale = node(
+        &ui,
+        if windows {
+            "beta.invalid"
+        } else {
+            "Edit transparency for beta.invalid"
+        },
+    );
+    let value = b"unmatched";
+    let bytes = Bytes {
+        data: value.as_ptr(),
+        len: value.len(),
+    };
+    // SAFETY: the owned field and fixture buffer outlive this synchronous committed edit.
+    assert_eq!(unsafe { eidos_ui_event(&mut ui, field, 1, bytes, 0) }, 1);
+    publish(1);
+    assert_eq!(node(&ui, label), field);
+    assert!(!click(&mut ui, stale));
+    node(&ui, "No sites found");
+    let add = node(&ui, if windows { "Add Site" } else { "Add Site…" });
+    assert!(click(&mut ui, add));
 }
 
 fn default_button(ui: &Ui, windows: bool) -> u32 {
@@ -171,6 +263,7 @@ fn general_pane(window: &str, windows: bool) {
     let (_, launcher) = controls(&ui);
     assert!(click(&mut ui, launcher));
     assert!(!click(&mut ui, launcher));
+    sites(windows);
     snapshot(&mut pane, 7);
     assert!(!click(&mut ui, launcher));
     assert_ne!(controls(&ui).1, launcher);

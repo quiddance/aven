@@ -203,7 +203,7 @@ fn mac_virtual_rows_are_bounded_and_activate_directly() {
 #[test]
 fn denial_and_invalid_rows_are_terminal() {
     for case in 0..10 {
-        let (mut ui, mut view, _) = mount(Platform::Windows);
+        let (ui, mut view, _) = mount(Platform::Windows);
         assert!(apply(&mut view, 0, frame(1, "windows")));
         let mut bad = frame(2, "windows");
         match case {

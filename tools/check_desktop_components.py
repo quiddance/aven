@@ -75,6 +75,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopSidebarIntentTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSettingsTests",
+    "AvenCoreDesktopBridgeTests.DesktopSiteCatalogTests",
     "AvenCoreDesktopBridgeTests.DesktopGeneralSettingsTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopSpaceResetTests",
@@ -304,7 +305,9 @@ def check_startup(swift, cargo):
 
 def check_settings(swift, cargo):
     exchange(*build_peers(swift, cargo, "settings", "search_exchange"))
-    print("Settings: verified search, Back, Gallery, Make Default, Web transparency and update requests", flush=True)
+    print(
+        "Settings: verified search, Back, Gallery, Make Default, Web transparency, site rules and updates", flush=True
+    )
 
 
 def check_toolbar(swift, cargo):

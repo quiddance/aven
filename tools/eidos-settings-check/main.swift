@@ -20,6 +20,40 @@ private func event(_ window: UUID, _ session: UUID, _ revision: Int, _ action: S
     return Data(line.utf8)
 }
 
+// Exercise the actual detail opening. Requests stop at a synthetic owner.
+private func checkSites(_ navigation: Navigation, _ host: Navigation.Host, source: UUID) throws -> Bool {
+    let catalog = DesktopSiteCatalog(navigation: navigation, source: source)
+    defer { catalog.retire() }
+    let name = "alpha.invalid"
+    var preferences = BrowserPreferences()
+    preferences.siteTransparencyRules = [SiteTransparencyRule(host: name)]
+    var live = DesktopSiteCatalog.Live(
+        scope: navigation.snapshot.scope, current: host, admitted: true, source: source,
+        revision: 1, generation: 0, query: "", page: URL(string: "https://current.invalid/path"),
+        preferences: preferences, catalog: SiteStyleCatalog(styles: ["beta.invalid": "private-style"], cleanup: [:]))
+    try send(Data(catalog.session.uuidString.utf8))
+    func publish() throws -> Bool {
+        guard case .frame(let data) = catalog.refresh(live) else { return false }
+        try send(data)
+        return true
+    }
+    func requested(_ expected: DesktopSiteCatalog.Request) -> Bool {
+        guard let line = readLine() else { return false }
+        let action = Data(line.utf8)
+        return catalog.resolve(action, live: live) == expected && catalog.resolve(action, live: live) == nil
+    }
+    guard try publish() else { return false }
+    if case .windows = host {
+        guard requested(.select(name)), try publish() else { return false }
+    }
+    guard requested(.edit(name)), try publish(), requested(.current("current.invalid")),
+        try publish(), readLine() == "filtered"
+    else { return false }
+    live.generation = 1
+    live.query = "unmatched"
+    return try publish() && requested(.add)
+}
+
 private func reveal(
     _ navigation: Navigation, _ host: Navigation.Host,
     complete: ([String], (Int) -> Void) -> Bool
@@ -163,6 +197,7 @@ private func reveal(
         let open = event(window, pane.transparencySession, 6, "sites|open"),
         try resolve(open) == .siteTransparencyOpened, try resolve(open) == nil,
         navigation.snapshot.pane == .siteTransparency, navigation.backTarget == .siteTransparencyLauncher,
+        try checkSites(navigation, host, source: source),
         navigation.perform(.back, from: navigation.snapshot.scope, current: host, admitted: true),
         navigation.snapshot.pane == .section(.general), try publish(7),
         try resolve(open) == nil, pane.activeRevision == 7, readLine() == "returned"
