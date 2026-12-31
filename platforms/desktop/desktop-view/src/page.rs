@@ -38,18 +38,29 @@ pub(super) fn mount(
     ui: &mut Ui,
     commands: impl FnOnce(&mut Ui),
     find: impl FnOnce(&mut Ui),
+    shield: Option<impl FnOnce(&mut Ui)>,
 ) -> Slot {
     let mut page = None;
     ui.stack(style! {grow:1,shrink:1,min_width:0,min_height:0}, |ui| {
         page = Some(native_page(ui));
-        ui.column(
-            style! {justify_self:Align::Center,align_self:Align::Center,min_width:0,min_height:0},
-            commands,
-        );
-        ui.column(
-            style! {justify_self:Align::End,align_self:Align::Start,min_width:0,min_height:0},
-            find,
-        );
+        let mount_commands = |ui: &mut Ui| {
+            let centered = style! {justify_self:Align::Center,align_self:Align::Center,min_width:0,min_height:0};
+            ui.column(centered, commands);
+        };
+        let mount_find = |ui: &mut Ui| {
+            ui.column(
+                style! {justify_self:Align::End,align_self:Align::Start,min_width:0,min_height:0},
+                find,
+            );
+        };
+        if let Some(shield) = shield {
+            mount_find(ui);
+            shield(ui);
+            mount_commands(ui);
+        } else {
+            mount_commands(ui);
+            mount_find(ui);
+        }
     });
     page.expect("synchronous page stack")
 }

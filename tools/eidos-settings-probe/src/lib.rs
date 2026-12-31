@@ -105,6 +105,22 @@ pub unsafe extern "C" fn aven_desktop_toolbar_probe_create(window: Bytes) -> *mu
 /// root exactly once on the thread that created it.
 #[no_mangle]
 pub unsafe extern "C" fn aven_page_slot_probe_create(window: Bytes, platform: u8) -> *mut Ui {
+    // SAFETY: the caller lends the UUID buffer through this call.
+    unsafe { page_probe(window, platform, false) }
+}
+
+/// Page-slot probe with a dismissible command backdrop.
+///
+/// # Safety
+/// Supply readable UUID bytes for the call. Transfer or destroy the returned
+/// non-null root exactly once on its creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_command_overlay_probe_create(window: Bytes, platform: u8) -> *mut Ui {
+    // SAFETY: the caller lends the UUID buffer through this call.
+    unsafe { page_probe(window, platform, true) }
+}
+
+unsafe fn page_probe(window: Bytes, platform: u8, overlay: bool) -> *mut Ui {
     use aven_toolbar_view::Host;
     let host = match platform {
         1 => Host::Mac,
@@ -117,8 +133,12 @@ pub unsafe extern "C" fn aven_page_slot_probe_create(window: Bytes, platform: u8
     };
     eidos::create_app(|| {
         let mut ui = Ui::new("Desktop", "space.aven.pageprobe", 1200., 800.);
-        aven_desktop_view::mount_window_with_page(&mut ui, id.as_str().to_owned(), host)
-            .expect("validated desktop identity");
+        let mount = if overlay {
+            aven_desktop_view::mount_window_with_command_overlay
+        } else {
+            aven_desktop_view::mount_window_with_page
+        };
+        mount(&mut ui, id.as_str().to_owned(), host).expect("validated desktop identity");
         ui
     })
 }

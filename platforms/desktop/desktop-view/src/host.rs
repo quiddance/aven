@@ -84,25 +84,35 @@ struct Window {
 /// The window ID must come from the owner, independently of the first frame.
 /// Install once on a fresh UI. On rejection, send a newer clear or retire the host.
 pub fn mount_window(ui: &mut Ui, window: String) -> Result<(), String> {
-    mount(ui, window, None, false)
+    mount(ui, window, None, Body::Controls)
 }
 
 /// Mount a regular window requiring a complete toolbar with every non-null frame.
 pub fn mount_window_with_toolbar(ui: &mut Ui, window: String, host: Host) -> Result<(), String> {
-    mount(ui, window, Some(host), false)
+    mount(ui, window, Some(host), Body::Controls)
 }
 
 /// Require the combined toolbar frame and a host registration for space.aven.page v1.
 pub fn mount_window_with_page(ui: &mut Ui, window: String, host: Host) -> Result<(), String> {
-    mount(ui, window, Some(host), true)
+    mount(ui, window, Some(host), Body::Page)
 }
 
-fn mount(
+/// Page probe with a pointer shield behind the command results.
+pub fn mount_window_with_command_overlay(
     ui: &mut Ui,
     window: String,
-    placement: Option<Host>,
-    with_page: bool,
+    host: Host,
 ) -> Result<(), String> {
+    mount(ui, window, Some(host), Body::CommandOverlay)
+}
+
+enum Body {
+    Controls,
+    Page,
+    CommandOverlay,
+}
+
+fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Result<(), String> {
     let id = Id::try_from(window)?;
     let intents = ui.host_intents();
     let host = Rc::new_cyclic(|weak: &Weak<RefCell<Window>>| {
@@ -136,12 +146,24 @@ fn mount(
             )
         });
         let owner = weak.clone();
-        let view = DesktopView::mount_body(ui, id.as_str().into(), with_page, move |intent| {
-            owner.upgrade().is_some_and(|host| {
-                host.try_borrow()
-                    .is_ok_and(|state| state.emit(&intents, intent))
+        let with_page = !matches!(body, Body::Controls);
+        let dismiss = matches!(body, Body::CommandOverlay).then(|| -> crate::commands::Dismiss {
+            let root = weak.clone();
+            let output = ui.host_intents();
+            Rc::new(move |route| {
+                root.upgrade().is_some_and(|host| {
+                    host.try_borrow()
+                        .is_ok_and(|state| state.dismiss(&output, route))
+                })
             })
         });
+        let view =
+            DesktopView::mount_body(ui, id.as_str().into(), with_page, dismiss, move |intent| {
+                owner.upgrade().is_some_and(|host| {
+                    host.try_borrow()
+                        .is_ok_and(|state| state.emit(&intents, intent))
+                })
+            });
         RefCell::new(Window {
             toolbar,
             view,
@@ -192,6 +214,21 @@ impl Window {
         self.space = None;
         self.find_scope = None;
         self.command_revision = None;
+    }
+
+    fn dismiss(&self, intents: &HostIntents, route: &crate::CommandRoute) -> bool {
+        let Some(revision) = self.command_revision else {
+            return false;
+        };
+        if self.view.command_route().as_ref() != Some(route) {
+            return false;
+        }
+        let payload = format!(
+            "1|{}|{}|{revision}",
+            route.scope().session,
+            route.generation
+        );
+        self.send(intents, "dismiss", &payload)
     }
 
     fn send(&self, intents: &HostIntents, kind: &str, payload: &str) -> bool {

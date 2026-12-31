@@ -1623,3 +1623,29 @@ fn general_pane_rejects_malformed_stale_or_partial_delivery_permanently() {
         assert!(!probe_step(&mut root, &general_frames(4)));
     }
 }
+
+#[test]
+fn command_overlay_factory_requires_a_window_and_supported_platform() {
+    use aven_settings_probe::aven_command_overlay_probe_create;
+    // SAFETY: all buffers live for the call. Root owns each successful creation on this thread.
+    unsafe {
+        assert!(aven_command_overlay_probe_create(bytes(b"bad"), 1).is_null());
+        let window = WINDOW.as_bytes();
+        assert!(aven_command_overlay_probe_create(bytes(window), 3).is_null());
+        for platform in [1, 2] {
+            let ptr = aven_command_overlay_probe_create(bytes(window), platform);
+            assert!(!ptr.is_null());
+            let mut root = Root(ptr);
+            let mut slots = 0;
+            assert!(root
+                .updates(|cmd| {
+                    if cmd.op == 0 && cmd.kind == 9 {
+                        slots += 1;
+                    }
+                    assert_ne!(cmd.kind, 22);
+                })
+                .is_empty());
+            assert_eq!(slots, 1);
+        }
+    }
+}
