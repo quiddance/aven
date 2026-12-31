@@ -544,3 +544,37 @@ set were isolated pixels on row 11. The mounted setup still differs
 from main in query text color. These ordinary-contrast runs and synthetic
 Rust color checks leave real high-contrast drawing, system notifications,
 assistive input, motion and browser journeys unverified.
+
+### Shared Find component · Windows · 31 December 2026
+
+QUI-548 compared Aven main `8c70288d5fbf1fefc63fb77cd334813762c9291e`
+against draft `116b689f75375328ef42614f0b1a1e473319f7c8` with Eidos
+`75139a99879b82c9dc2425cd019a1764b37e2025`. The host-built ARM64
+collector had SHA-256 `df9ae85554f4c19d724114073114669ee4890be93d9571147a7b59136ad55b4b`.
+The isolated guest used the same environment as the prior SDR run.
+SDR was not independently remeasured. The private result receipt had
+SHA-256 `c2b74011b38af1d01762c57dc39b701622a8a62fbd973072b7766b57e098c72e`.
+Each cell below counts changed frames / pixels. Zero means no change.
+
+| Group | Exact across four comparisons | First pair | Repeat pair | Main repeat | Draft repeat |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Initial | 8/8 | 0 | 0 | 0 | 0 |
+| Retained | 6/7 | 1/1 | 0 | 1/1 | 0 |
+| Private palette | 15/16 | 1/1 | 1/1 | 0 | 0 |
+| Fresh | 22/24 | 2/2 | 1/1 | 0 | 1/1 |
+| Mounted | 10/24 | 14/2368 | 14/2368 | 4/4 | 0 |
+
+Only the initial group passed as a whole. The mounted query color
+difference persists. Three transport failures were recorded. In the
+eight zero-result cases a separate watchdog stopped the repeat of main.
+Both available candidate runs differed from the first reference by one
+pixel in each 250 DIP theme at (89, 11). Exclude that incomplete group
+from the 61/79 result. Against prior candidate `a73e4c3a`, two pixels
+changed over 174 candidate frames, both on row 11. Keep these failures
+and partial runs. No baseline was promoted and no browser E2E was run.
+
+Following consultation with Eidos, the next diagnostic reads the WinUI
+editor's actual theme and foreground after bitmap capture. Record them
+separately from the rendered pixels to distinguish palette delivery
+from delayed native drawing. This synthetic switch cannot establish
+live OS notification delivery.

@@ -561,6 +561,21 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
                         bitmap.PixelHeight() == 48 &&
                         raw.Length() == width * 48u * 4u,
                     "pixel dimensions");
+            // Read only after capture. A native brush update need not have
+            // reached the text rasterizer when the bitmap was committed.
+            if (state == "short" && width == 360 && !privatePalette) {
+              using Solid = xaml::Media::SolidColorBrush;
+              const auto brush = editor.Foreground().try_as<Solid>();
+              if (brush) {
+                const auto ink = brush.Color();
+                std::fprintf(stderr,
+                             "Find theme dark=%d actual=%d argb=%d,%d,%d,%d\n",
+                             dark, static_cast<int>(editor.ActualTheme()),
+                             ink.A, ink.R, ink.G, ink.B);
+              } else {
+                std::fprintf(stderr, "Find theme dark=%d nonsolid\n", dark);
+              }
+            }
             Describe();
             std::printf(" %s %s %s %d %d\n",
                         winrt::to_string(mode.substr(2)).c_str(),
