@@ -53,40 +53,61 @@ impl Switcher {
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Group::<[String; 3]>::mount(ui, window, session, emit, |ui, selected, binding| {
-            ui.text(|| "Tab switcher".into()).accessibility_heading(2);
-            for (menu, initial) in MENUS.into_iter().zip(selected) {
-                let state = signal(ChoiceState {
-                    items: menu
-                        .options
-                        .iter()
-                        .map(|&(key, label)| Choice {
-                            key: key.into(),
-                            label: label.into(),
-                        })
-                        .collect(),
-                    selected: Some(initial.clone()),
-                });
-                let live = binding.clone();
-                ui.row(
-                    style! {align: Align::Center, justify: Justify::SpaceBetween},
-                    |ui| {
-                        ui.decorative_text(move || menu.title.into());
-                        ui.choice(menu.title, state.clone())
-                            .style(move || style! { width: 160, enabled: live.enabled() });
-                    },
-                );
-                let action = binding.clone();
-                effect(move || {
-                    if let Some(key) = state.with(|s| s.selected.clone()).filter(|k| *k != initial)
-                    {
-                        untrack(|| action.send(menu.field, &key));
-                    }
-                });
-            }
-        })
+        Group::<[String; 3]>::mount(
+            ui,
+            window,
+            session,
+            emit,
+            "Tab switcher",
+            |ui, selected, binding| {
+                let mut choices = Vec::new();
+                for (menu, initial) in MENUS.into_iter().zip(selected) {
+                    let state = signal(ChoiceState {
+                        items: menu
+                            .options
+                            .iter()
+                            .map(|&(key, label)| Choice {
+                                key: key.into(),
+                                label: label.into(),
+                            })
+                            .collect(),
+                        selected: Some(initial.clone()),
+                    });
+                    choices.push((state.clone(), initial.clone()));
+                    let live = binding.clone();
+                    ui.row(
+                        style! {align: Align::Center, justify: Justify::SpaceBetween},
+                        |ui| {
+                            ui.decorative_text(move || menu.title.into());
+                            ui.choice(menu.title, state.clone())
+                                .style(move || style! { width: 160, enabled: live.enabled() });
+                        },
+                    );
+                    let action = binding.clone();
+                    effect(move || {
+                        if let Some(key) =
+                            state.with(|s| s.selected.clone()).filter(|k| *k != initial)
+                        {
+                            untrack(|| action.send(menu.field, &key));
+                        }
+                    });
+                }
+                // A menu signal changes immediately, before the edit observer
+                // consumes the revision at the end of an outer batch.
+                move || {
+                    choices.iter().all(|(state, initial)| {
+                        state.with(|s| s.selected.as_ref() == Some(initial))
+                    })
+                }
+            },
+        )
         .map(Self)
     }
+    /// Request a single authorized scroll to the mounted heading without moving focus.
+    pub fn reveal(&self, revision: u64) -> bool {
+        self.0.reveal(revision)
+    }
+
     /// A clear, replay or rejected frame revokes all three choices.
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
         self.0.apply(revision, bytes, |owner, data| {

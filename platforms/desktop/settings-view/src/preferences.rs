@@ -1,6 +1,7 @@
 //! One independently scoped, single-use presentation of a Settings group.
 use aven_desktop_identity::Id;
-use eidos::{signal, Signal, Ui};
+use eidos::{on_cleanup, signal, untrack, Element, Signal, Ui};
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 type Sink = dyn Fn(&[u8]);
@@ -27,6 +28,12 @@ impl Binding {
     }
 }
 
+struct Heading {
+    revision: u64,
+    element: Element,
+    ready: Box<dyn Fn() -> bool>,
+}
+
 pub(super) struct Group<T: Clone + PartialEq + 'static> {
     window: Id,
     session: Id,
@@ -34,15 +41,17 @@ pub(super) struct Group<T: Clone + PartialEq + 'static> {
     active: Signal<Option<u64>>,
     items: Signal<Vec<(u64, T)>>,
     emit: Rc<Sink>,
+    heading: Rc<RefCell<Option<Heading>>>,
 }
 
 impl<T: Clone + PartialEq + 'static> Group<T> {
-    pub fn mount(
+    pub fn mount<F: Fn() -> bool + 'static>(
         ui: &mut Ui,
         window: &str,
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
-        render: impl Fn(&mut Ui, T, Binding) + 'static,
+        title: &'static str,
+        render: impl Fn(&mut Ui, T, Binding) -> F + 'static,
     ) -> Option<Self> {
         let view = Self {
             window: Id::try_from(window.to_owned()).ok()?,
@@ -51,8 +60,10 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
             active: signal(None),
             items: signal(Vec::new()),
             emit: Rc::new(emit),
+            heading: Rc::default(),
         };
         let items = view.items.clone();
+        let heading = view.heading.clone();
         let active = view.active.clone();
         let sink = Rc::downgrade(&view.emit);
         let prefix = format!("1|{window}|{session}");
@@ -63,7 +74,9 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
             |(revision, _)| *revision,
             move |ui, item| {
                 let (revision, values) = item.get();
-                render(
+                let element = ui.text(move || title.into());
+                element.accessibility_heading(2);
+                let ready = render(
                     ui,
                     values,
                     Binding {
@@ -73,10 +86,36 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
                         sink: sink.clone(),
                     },
                 );
+                heading.replace(Some(Heading {
+                    revision,
+                    element,
+                    ready: Box::new(ready),
+                }));
+                let mounted = heading.clone();
+                on_cleanup(move || {
+                    // Replacement can mount before the prior revision is disposed.
+                    mounted.borrow_mut().take_if(|h| h.revision == revision);
+                });
             },
         );
         Some(view)
     }
+
+    pub fn reveal(&self, revision: u64) -> bool {
+        if untrack(|| self.active.get()) != Some(revision) {
+            return false;
+        }
+        let Some(heading) = self
+            .heading
+            .borrow_mut()
+            .take_if(|h| h.revision == revision && untrack(|| (h.ready)()))
+        else {
+            return false;
+        };
+        heading.element.scroll_into_view();
+        true
+    }
+
     pub fn matches(&self, version: u8, window: Id, session: Id, revision: u64) -> bool {
         version == 1 && window == self.window && session == self.session && revision == self.latest
     }

@@ -40,8 +40,8 @@ impl Startup {
             window,
             session,
             emit,
+            "Startup",
             |ui, items: [Toggle; 2], binding| {
-                ui.text(|| "Startup".into()).accessibility_heading(2);
                 for Toggle {
                     title,
                     field,
@@ -64,9 +64,15 @@ impl Startup {
                         },
                     );
                 }
+                || true
             },
         )
         .map(Self)
+    }
+
+    /// Request a single authorized scroll to the mounted heading without moving focus.
+    pub fn reveal(&self, revision: u64) -> bool {
+        self.0.reveal(revision)
     }
 
     /// A clear, replay or rejected frame retires both switches.
