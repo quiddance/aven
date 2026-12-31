@@ -10,3 +10,11 @@ publish = false
 aven-find-ui = { path = "../find-ui" }
 aven-sidebar-view = { path = "../sidebar-view" }
 eidos = { path = "../../../../eidos/crates/eidos" }
+
+[features]
+apple-templates = ["aven-find-ui/apple-templates"]
+apple-submit-selection = ["apple-templates", "aven-find-ui/apple-submit-selection"]
+button-feedback = ["aven-find-ui/button-feedback"]
+windows-accelerator = ["aven-find-ui/windows-accelerator"]
+windows-palette = ["aven-find-ui/windows-palette"]
+localized-counts = ["aven-find-ui/localized-counts"]

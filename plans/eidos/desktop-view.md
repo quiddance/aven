@@ -2,6 +2,10 @@
 
 [DesktopView](../../platforms/desktop/desktop-view/src/lib.rs) mounts the existing [sidebar](sidebar-view.md) and [Find](find-component.md) together in one Eidos root per regular window. The parent still owns the root receiver, chrome, page slot, placement and input routing. The row grouping is provisional. No native integration, binding selection, ABI or route changes are included. [QUI-536](../eidos-desktop.md#implementation-and-activation) still needs both real test hosts.
 
+## Find features
+
+The crate forwards the optional Find features `apple-templates`, `apple-submit-selection` (includes templates), `button-feedback`, `windows-accelerator`, `windows-palette` and `localized-counts`. All six remain off by default. Hosts choose the reviewed subset for their platform. Enabling the formatter leaves label delivery with the caller.
+
 ## Delivery
 
 - Keep the handle on the owning UI thread. Apply complete frames synchronously outside reactive batches, before flushing any native updates. Allocate strictly increasing revisions per mount **when producing** each frame, including revocations. Never relabel delayed responses with a newer revision. Foreign-window and older or duplicate deliveries leave the current mount untouched.
@@ -20,6 +24,9 @@ cargo fmt --all -- --check
 cargo test --offline --locked
 cargo clippy --offline --locked --all-targets -- -D warnings
 cargo check --offline --locked --target aarch64-pc-windows-msvc
+cargo test --offline --locked --all-features
+cargo clippy --offline --locked --all-features --all-targets -- -D warnings
+cargo check --offline --locked --all-features --target aarch64-pc-windows-msvc
 ```
 
 Inspector data cannot establish native selection ranges. IME, actual page focus, accessibility, native teardown, resizing, clipping, performance and visual parity require separate integration checks. Windows evidence here covers compilation only.
