@@ -60,6 +60,10 @@ final class DesktopSettingsSearch {
         self.navigation = navigation
     }
 
+    func retire() {
+        active = nil
+    }
+
     /// Nil closes the list. A nonempty query with zero matches shows an inert empty label.
     func suggest(
         _ text: String, from scope: Navigation.Scope, current: Navigation.Host, features: Set<Feature>, admitted: Bool
