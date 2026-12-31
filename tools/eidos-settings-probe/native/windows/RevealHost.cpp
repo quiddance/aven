@@ -93,6 +93,7 @@ struct Probe : HiddenHost<Probe> {
   Viewer viewer{nullptr};
   Text original{nullptr};
   xaml::DependencyObject focus{nullptr};
+  Viewer::ViewChanged_revoker manual;
   unsigned step = 0;
 
   void Mount() {
@@ -150,13 +151,19 @@ struct Probe : HiddenHost<Probe> {
     Require((original == pane.switcher) == (step < 4),
             "wrong heading lifetime");
     if (step == 2) {
+      manual = viewer.ViewChanged(
+          winrt::auto_revoke, [this](auto const&, auto const& event) {
+            if (!event.IsIntermediate() && viewer.VerticalOffset() == 0) {
+              manual.revoke();
+              Later(&Probe::Manual);
+            }
+          });
       Require(viewer.ChangeView(
                   nullptr,
                   winrt::box_value(0.0)
                       .as<winrt::Windows::Foundation::IReference<double>>(),
                   nullptr, true),
               "manual scroll rejected");
-      Later(&Probe::Manual);
       return;
     }
     Later(&Probe::Exercise);
