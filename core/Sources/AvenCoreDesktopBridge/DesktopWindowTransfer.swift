@@ -179,6 +179,33 @@ final class DesktopWindowTransfer {
         return true
     }
 
+    /// The host returns nil for an ineligible native event (including suppressed repeat).
+    /// Sample the editor again after admission, before revalidating either projection.
+    func submitKeyboard(
+        _ event: DesktopCommandKeyboard, state: DesktopSidebarState, bar: DesktopCommandBar,
+        editor: () -> DesktopCommandKeyboard.Editor?,
+        admit: (DesktopCommandRows.Target) -> Bool,
+        deliver: (DesktopCommandRows.Target, DesktopCommandSubmission, String) -> Void
+    ) -> Bool {
+        func matches() -> Bool {
+            !sending && owner?.visiting == false && event.window == window && event.space == state.spaceID
+                && currentSpace == state.spaceID && event.rootRevision == revision && commands?.bar === bar
+                && sidebar.isCurrent(state)
+        }
+        guard !submitting, matches(), let transfer = commands?.transfer,
+            event.session == transfer.session, event.revision == transfer.revision
+        else { return false }
+        submitting = true
+        defer { submitting = false }
+        guard let first = editor(), event.accepts(first), matches(),
+            let target = transfer.keyboardTarget(event, draft: first.draft), admit(target), matches(),
+            let last = editor(), event.accepts(last), matches(),
+            let (kind, value) = transfer.consumeKeyboard(event, draft: last.draft, expected: target)
+        else { return false }
+        deliver(target, kind, value)
+        return true
+    }
+
     func resolve(_ bytes: Data, state: DesktopSidebarState, findOwner: FindOwner? = nil, document: UInt64? = nil)
         -> Result?
     {
