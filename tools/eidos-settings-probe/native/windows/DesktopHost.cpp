@@ -114,8 +114,8 @@ struct Probe : HiddenHost<Probe> {
     one.Apply(1, firstOpen);
     two.Apply(1, secondOpen);
     one.Invoke(L"Regular, Active", firstTab);
-    one.Invoke(L"Find Next", firstNext);
     one.Invoke(L"New Document", firstCommand);
+    one.Invoke(L"Find Next", firstNext);
     two.Invoke(L"New Document", secondCommand);
     Later(&Probe::Refresh);
   }
@@ -129,19 +129,21 @@ struct Probe : HiddenHost<Probe> {
         editor == one.Control<controls::TextBox>(L"find.query") &&
             two.Control<controls::TextBlock>(L"find.count").Text() == L"1 of 2",
         "replaced editor or changed sibling");
+    one.Invoke(L"Regular, Active", refreshedTab);
     one.Invoke(L"New Document", refreshedCommand);
     Later(&Probe::Retire);
   }
   void Retire() {
     phase = "desktop revocation";
-    Require(one.accepted == 4 && one.stale == 1, "wrong replacement routing");
+    Require(one.accepted == 5 && one.stale == 1 && one.queue.empty(),
+            "wrong replacement routing");
     one.Invoke(L"Find Next", refreshedNext);
     one.Apply(3, firstClear);
     Later(&Probe::Detach);
   }
   void Detach() {
     phase = "desktop disposal";
-    Require(one.stale == 2 && one.accepted == 4 && one.queue.empty(),
+    Require(one.stale == 2 && one.accepted == 5 && one.queue.empty(),
             "wrong revoked routing");
     one.Empty();
     panel.Children().RemoveAt(0);

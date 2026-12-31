@@ -12,13 +12,15 @@ so the test can detect routing by a shared inner identifier alone.
 Callbacks must match the queued bytes in order within each root. No event
 data goes to logs or guest files.
 
-- Invoke the active Regular tab, Find Next and New Document through button
+- Invoke the active Regular tab, New Document and Find Next through button
   automation peers. Check initial query, count and enabled actions.
 - Replace the first frame with the second after another command click.
   Preserve the editor, update only its count and reject the earlier callback
-  by emitting revision. Accept the refreshed command.
+  by emitting revision. Accept the refreshed tab and then the command.
+  Require five accepted deliveries, one stale command and an empty queue.
 - Revoke the first root before delivery of Find Next. Check removal of the
-  editor and sampled actions and reject the delayed callback.
+  editor and sampled actions and reject the delayed callback. Require five
+  accepted deliveries, two stale deliveries and an empty queue.
 - Dispose that root, exercise its sibling and dispose the sibling with
   a command pending. Require no callback after disposal.
 
@@ -73,6 +75,9 @@ expected PASS line on stderr, left stdout empty and exited with status 0.
 The driver confirmed process exit, removed both guest copies and retired
 the host transfer. The Mac retained the verified executable.
 
-The runs cover the two hidden roots and synthetic revisions above. They
-exercise queued actions through WinUI automation peers. They leave real
-browser routing, keyboard focus and visible presentation unverified.
+These runs checked five of the six distinct event fixtures. They skipped
+the refreshed tab and invoked Find Next before New Document on the first
+revision. The revised probe checks all six in fixture order, interleaving
+the extra first-revision command to exercise stale delivery. The earlier
+runs provide no evidence for the added assertion. Real browser routing,
+keyboard focus and visible presentation remain unverified.
