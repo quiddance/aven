@@ -83,6 +83,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopTabSwitcherTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopToolbarBindingTests",
     "AvenCoreDesktopBridgeTests.DesktopWindowTransferTests",
+    "AvenCoreDesktopBridgeTests.DesktopWindowToolbarTests",
 )
 FILTER = "^(" + "|".join(map(re.escape, SWIFT)) + ")/test"
 RUST_RESULT = re.compile(r"^test result: ok\. (\d+) passed; 0 failed;", re.MULTILINE)
@@ -256,8 +257,12 @@ def build_peers(swift, cargo, component, example, *fixtures, owner_name=None):
 
 
 def check_find(swift, cargo):
-    exchange(*build_peers(swift, cargo, "desktop", "find_exchange"))
-    print("Find: Swift and Rust verified navigation, stale replies and document replacement", flush=True)
+    exchange(
+        *build_peers(
+            swift, cargo, "desktop", "find_exchange", "core/Tests/AvenCoreDesktopBridgeTests/ToolbarFixture.swift"
+        )
+    )
+    print("Find: both owners verified navigation, stale replies, document replacement and toolbar refresh", flush=True)
 
 
 def check_command(swift, cargo):
