@@ -49,6 +49,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopCommandCatalogTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandRankingTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandRowsTests",
+    "AvenCoreDesktopBridgeTests.DesktopCommandSubmissionTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopConnectionBindingTests",
     "AvenCoreDesktopBridgeTests.DesktopDownloadRowsTests",

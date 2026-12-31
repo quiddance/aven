@@ -2,6 +2,10 @@
 
 The inactive [desktop root](desktop-view.md) can return a current command click to its [Swift presentation owner](command-transfer.md). The result is a typed `DesktopCommandRows.Target` for immediate inspection. It performs no submission, navigation, persistence or browser routing. It never applies the clicked selection or changes focus. A fresh projection can reconcile an existing preview through the normal session logic. The existing browser owner retains all execution policy.
 
+For a regular-window result click, the [submission adapter](command-submission.md)
+rechecks the original event and consumes a current presentation. Keep lookup
+separate from execution. The host must admit the action before submission.
+
 ## Synchronous contract
 
 1. Open a dedicated `DesktopCommandTransfer` for the current bar and bind its unique UUID to the result mount. Keep the opening, window and Space together. Retire the transfer before replacing or dropping that route, including access loss. Never attach an old transfer to a new mount.
