@@ -14,15 +14,8 @@ use std::cell::{Cell, RefCell};
 /// result and must transfer or destroy it once on the creating thread.
 #[no_mangle]
 pub unsafe extern "C" fn aven_settings_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
-    let identity = |bytes: Bytes| {
-        if bytes.len != 36 || bytes.data.is_null() {
-            return None;
-        }
-        // SAFETY: the caller supplies 36 readable bytes for this call. Copy before returning.
-        let input = unsafe { std::slice::from_raw_parts(bytes.data, bytes.len) };
-        Id::try_from(std::str::from_utf8(input).ok()?.to_owned()).ok()
-    };
-    let (Some(window), Some(session)) = (identity(window), identity(session)) else {
+    let (Some(window), Some(session)) = (unsafe { identity(window) }, unsafe { identity(session) })
+    else {
         return std::ptr::null_mut();
     };
     eidos::create_app(|| {
@@ -52,6 +45,33 @@ pub unsafe extern "C" fn aven_settings_probe_create(window: Bytes, session: Byte
             }
             Ok(())
         });
+        ui
+    })
+}
+
+unsafe fn identity(bytes: Bytes) -> Option<Id> {
+    if bytes.len != 36 || bytes.data.is_null() {
+        return None;
+    }
+    // SAFETY: the caller supplies 36 readable bytes for this call. Copy before returning.
+    let input = unsafe { std::slice::from_raw_parts(bytes.data, bytes.len) };
+    Id::try_from(std::str::from_utf8(input).ok()?.to_owned()).ok()
+}
+
+/// Create a synthetic regular desktop root with an independently supplied window UUID.
+///
+/// # Safety
+/// The caller supplies a readable UUID buffer for this call and transfers or destroys
+/// the returned non-null handle exactly once on its creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_desktop_probe_create(window: Bytes) -> *mut Ui {
+    let Some(id) = (unsafe { identity(window) }) else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Desktop", "space.aven.desktopprobe", 1200., 800.);
+        aven_desktop_view::mount_window(&mut ui, id.as_str().to_owned())
+            .expect("validated desktop identity");
         ui
     })
 }
