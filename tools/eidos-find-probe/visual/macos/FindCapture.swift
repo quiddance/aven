@@ -610,7 +610,15 @@ struct Visual {
                         guard isolated?.isAligned != false, query.window === window,
                             query.isDescendant(of: host.root) != separateField
                         else {
-                            log("Invalid field attachment or placement")
+                            log(
+                                "Field attached=\(query.window === window) embedded=\(query.isDescendant(of: host.root)) hidden=\(query.isHiddenOrHasHiddenAncestor)"
+                            )
+                            log("Field actual=\(query.convert(query.bounds, to: host.root)) root=\(host.root.bounds)")
+                            #if AVEN_FIND_RETAINED_INPUT
+                                if let isolated {
+                                    log("Field original=\(isolated.originalFrame) tracked=\(isolated.currentFrame)")
+                                }
+                            #endif
                             throw Issue.editor
                         }
                         #if AVEN_FIND_RETAINED_INPUT
