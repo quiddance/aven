@@ -41,6 +41,11 @@ fn invalid_or_stale_payloads_clear_and_consume_the_revision() {
         |v| v["revision"] = json!(1),
         |v| v["list"][0]["handle"] = json!(0),
         |v| v["list"][0]["selected"] = json!(false),
+        |v| {
+            let mut duplicate = v["list"][0].clone();
+            duplicate["handle"] = json!(4);
+            v["list"].as_array_mut().unwrap().push(duplicate);
+        },
         |v| v["list"][0]["hint"] = json!("bad\0hint"),
         |v| v["list"][0]["target"] = json!("hidden"),
         |v| v["url"] = json!("https://private.test/"),
@@ -71,7 +76,10 @@ fn an_empty_list_is_distinct_from_a_missing_frame() {
     let mut frame = frames().remove(0);
     frame["list"] = json!([]);
     assert!(model.replace(1, Some(&serde_json::to_vec(&frame).unwrap())));
-    assert!(model.rows().unwrap().list.is_empty());
+    let rows = model.rows().unwrap();
+    assert!(rows.list.is_empty());
+    assert_eq!(rows.frequent.len(), 1);
+    assert!(!rows.frequent[0].selected);
     assert!(!model.replace(2, Some(b"{")));
     assert!(model.rows().is_none());
 }

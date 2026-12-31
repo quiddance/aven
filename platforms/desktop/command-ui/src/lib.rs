@@ -1,4 +1,5 @@
 //! Passive command presentation. Only the owning Swift session knows the targets.
+use aven_desktop_identity::Id;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::num::NonZeroU64;
@@ -22,17 +23,17 @@ pub struct Row {
 #[serde(deny_unknown_fields)]
 struct Frame {
     version: u8,
-    session: String,
+    session: Id,
     revision: u64,
     list: Vec<Row>,
     frequent: Vec<Row>,
 }
 
 impl Frame {
-    fn valid(&self, session: &str, revision: u64) -> bool {
+    fn valid(&self, session: &Id, revision: u64) -> bool {
         let mut seen = HashSet::new();
         self.version == 1
-            && self.session == session
+            && &self.session == session
             && self.revision == revision
             && self.list.iter().filter(|row| row.selected).count()
                 == usize::from(!self.list.is_empty())
@@ -48,23 +49,15 @@ impl Frame {
 
 /// Bind one receiver to the independently supplied opening ID. Drop it on close.
 pub struct CommandRows {
-    session: String,
+    session: Id,
     revision: u64,
     frame: Option<Frame>,
 }
 
 impl CommandRows {
     pub fn new(session: &str) -> Option<Self> {
-        if session.len() != 36
-            || !session.bytes().enumerate().all(|(i, b)| match i {
-                8 | 13 | 18 | 23 => b == b'-',
-                _ => b.is_ascii_digit() || (b'A'..=b'F').contains(&b),
-            })
-        {
-            return None;
-        }
         Some(Self {
-            session: session.into(),
+            session: Id::try_from(session.to_owned()).ok()?,
             revision: 0,
             frame: None,
         })

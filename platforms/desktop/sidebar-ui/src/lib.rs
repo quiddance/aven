@@ -1,32 +1,7 @@
 //! Passive presentation data for one regular window. AvenCore owns order and visibility.
+pub use aven_desktop_identity::Id;
 use serde::Deserialize;
 use std::collections::HashSet;
-
-#[derive(Deserialize, PartialEq, Eq, Hash)]
-#[serde(try_from = "String")]
-pub struct Id(String);
-
-impl TryFrom<String> for Id {
-    type Error = &'static str;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.len() != 36
-            || !value.bytes().enumerate().all(|(i, b)| match i {
-                8 | 13 | 18 | 23 => b == b'-',
-                _ => b.is_ascii_digit() || (b'A'..=b'F').contains(&b),
-            })
-        {
-            return Err("invalid sidebar identity");
-        }
-        Ok(Self(value))
-    }
-}
-
-impl Id {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
