@@ -1,6 +1,7 @@
 //! Inactive Settings views. The owner supplies presentation state and admission.
 pub mod header;
 mod preferences;
+pub mod sidebar;
 pub mod startup;
 pub mod switcher;
 use aven_desktop_identity::Id;
