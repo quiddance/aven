@@ -246,6 +246,14 @@ final class DesktopPrivateWindow {
         owner?.snapshot?.shortcutOverrides(for: .windows)
     }
 
+    func switcherSource(generation expected: UUID) -> DesktopTabSwitcher.Source? {
+        guard expected == generation, let preferences = addressPreferences, let owner,
+            owner.profileIsAccessible(parentProfileID), let snapshot
+        else { return nil }
+        return .init(
+            workspace: snapshot, preferences: preferences.tabSwitcher, access: owner.protectedAccessRevision)
+    }
+
     var addressPreferences: BrowserPreferences? {
         guard !visiting, let owner, !owner.visiting, let workspace = owner.snapshot else { return nil }
         return workspace.preferences ?? BrowserPreferences()
