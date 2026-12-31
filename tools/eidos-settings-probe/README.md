@@ -40,7 +40,7 @@ for lib in .local/settings-target/aarch64-apple-darwin/debug/libaven_settings_pr
 done
 ```
 
-Build the [synthetic consumer](native/main.swift) without launching it. Compile the two existing bridge source files with AvenCore's package name to use their internal test surface without new exports. Keep Swift preconditions enabled.
+Build the [synthetic consumer](native/main.swift) without launching it. Compile the existing bridge source files with AvenCore's package name to use their internal test surface without new exports. Keep Swift preconditions enabled.
 
 ```zsh
 set -e
@@ -56,7 +56,7 @@ tail -2 "$out/build.log"
 core="$PWD/.local/settings-core/debug"
 lib="$PWD/.local/settings-target/aarch64-apple-darwin/debug/libaven_settings_probe.a"
 probe=tools/eidos-settings-probe/native
-xcrun swiftc -Onone -j 4 -target arm64-apple-macosx14.0 -package-name aven -module-cache-path "$out/cache" -I "$out" -I "$core/Modules" -import-objc-header "$probe/SettingsProbe.h" "$probe/main.swift" core/Sources/AvenCoreDesktopBridge/DesktopSettings{Navigation,Transfer}.swift "$core"/AvenCore.build/*.swift.o "$out/libEidosHost.a" "$lib" -framework AppKit -framework CoreText -o "$out/SettingsHost"
+xcrun swiftc -Onone -j 4 -target arm64-apple-macosx14.0 -package-name aven -module-cache-path "$out/cache" -I "$out" -I "$core/Modules" -import-objc-header "$probe/SettingsProbe.h" "$probe/main.swift" core/Sources/AvenCoreDesktopBridge/DesktopSettings{Navigation,Search,Transfer}.swift "$core"/AvenCore.build/*.swift.o "$out/libEidosHost.a" "$lib" -framework AppKit -framework CoreText -o "$out/SettingsHost"
 codesign --force --sign - "$out/SettingsHost"
 codesign --verify --strict --verbose=2 "$out/SettingsHost"
 shasum -a 256 "$out/SettingsHost"
@@ -67,6 +67,6 @@ Run only the verified signed copy in the isolated macOS guest Aqua session, with
 
 ## Evidence and limits
 
-Reviewed Aven `0491dd58` on 31 December 2026 for QUI-573. Sources include the [Settings owner](../../plans/eidos/settings-navigation.md), [transfer](../../core/Sources/AvenCoreDesktopBridge/DesktopSettingsTransfer.swift), [Find consumers](../eidos-find-probe/native/README.md), [Eidos embedding contract](https://github.com/quiddance/eidos/blob/511fc14368bb1be5459189e08f09a102ff529f39/docs/native-integration.md) and [AppKit host](https://github.com/quiddance/eidos/blob/511fc14368bb1be5459189e08f09a102ff529f39/backends/apple/EidosHost.swift).
+Reviewed Aven `0491dd58`, the [Find transport extraction](../../plans/eidos/find-component.md) at `afd8d9fb` and the [Settings owner](../../plans/eidos/settings-search.md) at `0c70a6b6` on 31 December 2026 for QUI-573. Sources include the [Settings owner](../../plans/eidos/settings-navigation.md), [transfer](../../core/Sources/AvenCoreDesktopBridge/DesktopSettingsTransfer.swift), [Find consumers](../eidos-find-probe/native/README.md), [Eidos embedding contract](https://github.com/quiddance/eidos/blob/511fc14368bb1be5459189e08f09a102ff529f39/docs/native-integration.md) and [AppKit host](https://github.com/quiddance/eidos/blob/511fc14368bb1be5459189e08f09a102ff529f39/backends/apple/EidosHost.swift).
 
 [Headless ABI tests](tests/host.rs) exercise named factory ownership, exact intent bytes, replay, independent roots and retirement. On 31 December 2026 the driver reported two isolated macOS guest passes with source `7a474db66133db8599de0413d577c71e05efaba2` and ad hoc signed executable SHA-256 `8e429269cfd7678517e081b419bc410236e4918b06f5738d809943bf79acf80c`. Guest staging retired after verification. These results apply to that candidate only. Native focus, assistive technologies, window chrome, actual provider state, pane content, history, search, visual fidelity and browser activation require separate integration evidence.
