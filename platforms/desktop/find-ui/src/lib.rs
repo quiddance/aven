@@ -65,24 +65,24 @@ pub struct FindView {
     update: Box<dyn Fn(FindSnapshot)>,
 }
 
-impl FindView {
-    /// Validate the entire update before modifying any control.
-    pub fn apply(&self, state: FindSnapshot) -> Result<(), String> {
-        if state.outer_width.is_some_and(|w| !w.is_finite() || w <= 0.) {
+impl FindSnapshot {
+    /// Validate before scheduling a deferred mount or changing a live control.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.outer_width.is_some_and(|w| !w.is_finite() || w <= 0.) {
             return Err("Invalid Find panel width".into());
         }
-        if [&state.help.previous, &state.help.next, &state.help.close]
+        if [&self.help.previous, &self.help.next, &self.help.close]
             .into_iter()
             .flatten()
             .chain([
-                &state.accelerator.query,
-                &state.accelerator.previous,
-                &state.accelerator.next,
+                &self.accelerator.query,
+                &self.accelerator.previous,
+                &self.accelerator.next,
             ])
             .any(|s| s.contains('\0'))
-            || state.count.contains('\0')
-            || state.spoken_count.contains('\0')
-            || state
+            || self.count.contains('\0')
+            || self.spoken_count.contains('\0')
+            || self
                 .replace_query
                 .as_ref()
                 .is_some_and(|q| q.contains('\0'))
@@ -90,6 +90,14 @@ impl FindView {
             return Err("Invalid Find text".into());
         }
 
+        Ok(())
+    }
+}
+
+impl FindView {
+    /// Validate the entire update before modifying any control.
+    pub fn apply(&self, state: FindSnapshot) -> Result<(), String> {
+        state.validate()?;
         batch(|| (self.update)(state));
         Ok(())
     }

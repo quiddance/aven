@@ -44,43 +44,50 @@ impl CommandEvent {
     }
 }
 
+#[derive(Clone)]
+struct Opening {
+    route: CommandRoute,
+    view: Rc<RefCell<CommandView>>,
+}
+
+impl PartialEq for Opening {
+    fn eq(&self, other: &Self) -> bool {
+        self.route == other.route
+    }
+}
+
 pub(super) struct CommandSlot {
-    route: Signal<Option<CommandRoute>>,
-    mounted: Rc<RefCell<Option<CommandView>>>,
+    opening: Signal<Option<Opening>>,
 }
 
 impl CommandSlot {
     pub fn mount(ui: &mut Ui, emit: impl Fn(CommandEvent) + 'static) -> Self {
-        let route = signal(None::<CommandRoute>);
-        let rows = route.clone();
-        let active = route.clone();
-        let mounted = Rc::new(RefCell::new(None));
-        let target = mounted.clone();
+        let opening = signal(None::<Opening>);
+        let rows = opening.clone();
+        let active = opening.clone();
         let send = Rc::new(emit);
         ui.for_each_keyed(
             move || rows.get().into_iter().collect(),
-            |item| item.generation,
+            |item| item.route.generation,
             move |ui, item| {
-                let binding = item.get();
+                let Opening { route, view } = item.get();
                 let current = active.clone();
                 let send = send.clone();
-                let session = binding.scope.session.clone();
-                let view = CommandView::mount(ui, &session, move |intent| {
-                    if current.with(|route| route.as_ref() == Some(&binding)) {
+                view.borrow().attach(ui, move |intent| {
+                    if current.with(|item| item.as_ref().is_some_and(|o| o.route == route)) {
                         send(CommandEvent {
-                            route: binding.clone(),
+                            route: route.clone(),
                             intent,
                         });
                     }
                 });
-                target.replace(view);
             },
         );
-        Self { route, mounted }
+        Self { opening }
     }
 
     pub fn route(&self) -> Option<CommandRoute> {
-        self.route.get()
+        self.opening.get().map(|o| o.route)
     }
 
     pub fn bind(
@@ -98,37 +105,34 @@ impl CommandSlot {
             return false;
         }
         if !self.route().is_some_and(|route| *route.scope == scope) {
-            self.mounted.take();
-            self.route.set(Some(CommandRoute {
-                generation,
-                scope: Rc::new(scope),
+            let Some(view) = CommandView::prepare(&scope.session) else {
+                return false;
+            };
+            self.opening.set(Some(Opening {
+                route: CommandRoute {
+                    generation,
+                    scope: Rc::new(scope),
+                },
+                view: Rc::new(RefCell::new(view)),
             }));
         }
-        // Like Find, a deferred new mount cannot accept synchronous owner input.
-        self.mounted.borrow().is_some()
+        true
     }
 
     pub fn apply(&self, route: &CommandRoute, revision: u64, bytes: Option<&[u8]>) -> bool {
-        self.route().as_ref() == Some(route)
-            && self
-                .mounted
-                .borrow_mut()
-                .as_mut()
-                .is_some_and(|view| view.apply(revision, bytes))
+        self.opening
+            .get()
+            .is_some_and(|o| o.route == *route && o.view.borrow_mut().apply(revision, bytes))
     }
 
     pub fn is_current(&self, event: &CommandEvent) -> bool {
-        self.route().as_ref() == Some(&event.route)
-            && self
-                .mounted
-                .borrow()
-                .as_ref()
-                .is_some_and(|view| view.is_current(&event.intent))
+        self.opening
+            .get()
+            .is_some_and(|o| o.route == event.route && o.view.borrow().is_current(&event.intent))
     }
 
     pub fn close(&self) {
-        self.mounted.take();
-        self.route.set(None);
+        self.opening.set(None);
     }
 }
 

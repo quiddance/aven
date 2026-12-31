@@ -112,21 +112,17 @@ pub struct CommandView {
 impl CommandView {
     /// Mount once per independently supplied session. Retire the mount on close.
     pub fn mount(ui: &mut Ui, session: &str, emit: impl Fn(Intent) + 'static) -> Option<Self> {
+        let view = Self::prepare(session)?;
+        view.attach(ui, emit);
+        Some(view)
+    }
+
+    /// Prepare a scoped receiver before a keyed subtree is constructed.
+    pub fn prepare(session: &str) -> Option<Self> {
         let model = CommandRows::new(session)?;
         let current = Rc::new(Cell::new(None));
-        let active = current.clone();
-        // During an Eidos batch, callbacks from the previous revision may still exist.
-        let send: Rc<dyn Fn(Intent)> = Rc::new(move |intent| {
-            if active.get() == Some(intent.revision) {
-                emit(intent);
-            }
-        });
         let list = signal(Vec::new());
         let frequent = signal(Vec::new());
-        ui.column(style! {}, |ui| {
-            controls(ui, Layout::Column, list.clone(), send.clone());
-            controls(ui, Layout::Row, frequent.clone(), send);
-        });
         Some(Self {
             session: session.into(),
             model,
@@ -135,6 +131,21 @@ impl CommandView {
             list,
             frequent,
         })
+    }
+
+    /// Attach once, on the UI thread. Previously accepted rows populate the initial controls.
+    pub fn attach(&self, ui: &mut Ui, emit: impl Fn(Intent) + 'static) {
+        let active = self.current.clone();
+        // During an Eidos batch, callbacks from the previous revision may still exist.
+        let send: Rc<dyn Fn(Intent)> = Rc::new(move |intent| {
+            if active.get() == Some(intent.revision) {
+                emit(intent);
+            }
+        });
+        ui.column(style! {}, |ui| {
+            controls(ui, Layout::Column, self.list.clone(), send.clone());
+            controls(ui, Layout::Row, self.frequent.clone(), send);
+        });
     }
 
     /// Deliver every owner revision, including missing frames, synchronously.
