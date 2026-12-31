@@ -181,11 +181,15 @@ fn stale_replaced_and_retired_actions_never_inspect() {
         assert!(view.apply(2, 1, Some(refresh.as_bytes())));
         click(&mut ui, old);
     });
-    assert_eq!(id(&ui), old);
+    let refreshed = id(&ui);
+    assert_ne!(refreshed, old);
+    click(&mut ui, old);
     assert!(events.borrow().is_empty());
     let replacement = refresh.replace("000000000090", "000000000091");
     assert!(view.apply(3, 2, Some(replacement.as_bytes())));
     let new = id(&ui);
+    assert_ne!(refreshed, new);
+    click(&mut ui, refreshed);
     assert_ne!(old, new);
     click(&mut ui, old);
     assert!(!view.apply(4, 2, Some(replacement.as_bytes())));

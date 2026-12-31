@@ -76,8 +76,11 @@ impl Item {
         )
     }
 
-    fn same_control(&self, other: &Self) -> bool {
-        self.event.is_some() == other.event.is_some()
+    // Queued native clicks target the old node even after the signal batch drains.
+    // Only passive controls can safely keep their node across token changes.
+    fn same_passive_indicator(&self, other: &Self) -> bool {
+        self.event.is_none()
+            && other.event.is_none()
             && self.security == other.security
             && self.symbol == other.symbol
             && self.title == other.title
@@ -234,7 +237,7 @@ impl ConnectionView {
         if same {
             if let Some(previous) = self.items.with(|rows| {
                 rows.first()
-                    .filter(|b| b.same_control(&item))
+                    .filter(|b| b.same_passive_indicator(&item))
                     .map(|b| b.lifetime)
             }) {
                 item.lifetime = previous;

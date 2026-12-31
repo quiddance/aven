@@ -22,7 +22,10 @@ increasing positive revision before queuing. Keep the positive opening
 generation stable only for the same live panel and document. Advance it
 for replacement, including a same-address reload. Issue a new token on
 every presentation. Rust rejects reuse of the latest token. Never reissue
-older tokens or retag earlier input as current.
+older tokens or retag earlier input as current. Give each inspectable
+token its own button identity even for identical content. A delayed click
+must never resolve to newer evidence after a signal update completes.
+Check focus restoration on replacement before native activation.
 
 A missing or rejected presentation revokes the action and clears the item.
 After a failed native send, retire the owner and explicitly clear or close
@@ -53,6 +56,9 @@ are included.
   mirrors ApplyConnectionColor and defers to system foreground in high contrast.
   Supply the active scheme and Windows palette. Help includes the detail and,
   for an action, View Certificate. Tooltip and spoken help remain separate.
+  [Native Windows](../../platforms/windows/WinUI/PageActions.h) disables
+  text scaling for the passive glyph. Eidos #28 uses ordinary text here.
+  Verify enlarged text and the fixed slot before claiming parity.
 
 ## Provenance and verification
 
