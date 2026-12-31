@@ -1984,7 +1984,7 @@ fn archive_search_retains_the_editor_and_emits_only_fixed_markers() {
         assert_eq!(
             inspect(&root)
                 .iter()
-                .filter(|n| n.text == "No Matches")
+                .filter(|n| n.text == "No Archived Tabs")
                 .count(),
             1
         );

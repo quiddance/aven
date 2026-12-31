@@ -55,7 +55,7 @@ fn apply(view: &mut ArchiveSearch, generation: u64, revision: u64) -> bool {
             revision,
             body: Some(&serde_json::to_vec(&body).unwrap()),
         },
-        "No Matches",
+        "No Archived Tabs",
         |time| {
             if time == 1700000000. {
                 "recent"

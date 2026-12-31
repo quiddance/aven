@@ -16,7 +16,8 @@ restore service or live archive is involved.
    `match` and `refresh`. Both must keep the same field, field editor,
    query and UTF-16 selection with one matching result.
 3. Append x and require `edit:2`. Attempt the stale match and check
-   **No Matches** on both `empty` and `empty-again`.
+   **No Archived Tabs** on both `empty` and `empty-again`, matching
+   the Mac empty heading in Aven `f7c1719f` LibraryView.swift.
 4. Move focus to the pane before activating **Clear Search**. Require
    `clear:3` and focus on the same empty field without a compensating
    focus call. Apply `reset` and recheck all three rows. Retired buttons

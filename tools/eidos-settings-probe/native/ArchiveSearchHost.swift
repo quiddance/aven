@@ -104,12 +104,13 @@ private final class ArchiveSearchHost {
         requireKey()
         let query = field()
         let original = result(all: true)
+        let originals = buttons()
         precondition(window.firstResponder === pane && query.currentEditor() == nil && query.stringValue.isEmpty)
         precondition(buttons().count == 3 && window.makeFirstResponder(query))
         let input = editor(query)
         input.insertText("東京", replacementRange: NSRange(location: 0, length: 0))
         try await expect("edit:1")
-        stale(original)
+        originals.forEach(stale)
         let selection = NSRange(location: 1, length: 1)
         input.setSelectedRange(selection)
         for step in ["match", "refresh"] {
@@ -124,11 +125,12 @@ private final class ArchiveSearchHost {
         for step in ["empty", "empty-again"] {
             send(step, to: host)
             precondition(editor(query) === input && input.string == "東京x")
-            let labels = controls(host.root, NSTextField.self).filter { $0.stringValue == "No Matches" }
+            let labels = controls(host.root, NSTextField.self).filter { $0.stringValue == "No Archived Tabs" }
             precondition(labels.count == 1 && !labels[0].isHiddenOrHasHiddenAncestor && !labels[0].visibleRect.isEmpty)
             precondition(buttons().count == 1)
         }
-        guard let clear = buttons().first, clear.accessibilityLabel() == "Clear Search",
+        guard let clear = buttons().first, clear.title == "Clear Search",
+            clear.accessibilityLabel()?.isEmpty != false || clear.accessibilityLabel() == clear.title,
             clear.isEnabled, !clear.isHiddenOrHasHiddenAncestor, !clear.visibleRect.isEmpty
         else { fatalError("Missing Clear Search") }
         precondition(window.makeFirstResponder(pane) && window.firstResponder === pane && query.currentEditor() == nil)
@@ -137,18 +139,20 @@ private final class ArchiveSearchHost {
         try await expect("clear:3")
         try await wait { query.currentEditor() != nil }
         precondition(editor(query).string.isEmpty && clear.window == nil)
+        stale(clear)
         send("reset", to: host)
         precondition(editor(query).string.isEmpty && buttons().count == 3)
         stale(original)
         stale(match)
         let fresh = result(all: true)
+        let refreshed = buttons()
         fresh.performClick(nil)
         try await expect("restore:3")
         send("close", to: host)
         try await Task.sleep(for: .milliseconds(100))
         requireKey()
         precondition(query.window == nil && query.currentEditor() == nil && buttons().isEmpty)
-        stale(fresh)
+        refreshed.forEach(stale)
         precondition(host.close() == nil && !host.updateSnapshot(Data("initial".utf8)) && pending.isEmpty)
     }
 
