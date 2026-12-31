@@ -8,7 +8,7 @@ def emit(fixtures, out):
     owner = b"AAAAAAAA-BBBB-CCCC-DDDD-000000000000"
     sibling = b"AAAAAAAA-BBBB-CCCC-DDDD-000000000012"
     initial, refresh, clear = (fixtures / "window-v1.jsonl").read_bytes().splitlines()
-    tab, command, find, _, updated_command, updated_find = (
+    tab, command, find, updated_tab, updated_command, updated_find = (
         (fixtures / "window-events-v1.jsonl").read_bytes().splitlines()
     )
     values = {
@@ -20,6 +20,7 @@ def emit(fixtures, out):
         "firstTab": tab,
         "firstCommand": command,
         "firstNext": find,
+        "refreshedTab": updated_tab,
         "refreshedCommand": updated_command,
         "refreshedNext": updated_find,
         "secondOpen": initial.replace(owner, sibling),
