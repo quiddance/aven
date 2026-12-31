@@ -1,0 +1,84 @@
+import AvenCore
+import Foundation
+
+@testable import AvenCoreDesktopBridge
+
+private func send(_ bytes: Data) throws {
+    try FileHandle.standardOutput.write(contentsOf: bytes + Data([10]))
+}
+
+private func exchange() throws -> Bool {
+    var workspace = Workspace()
+    let space = workspace.spaces[0]
+    let peer = AvenProfile(name: "Other profile")
+    workspace.profiles.append(peer)
+    guard let activeID = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-000000000002"),
+        let otherID = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-000000000004"),
+        let activeURL = URL(string: "https://archive.invalid/active-private"),
+        let otherURL = URL(string: "https://archive.invalid/other-private")
+    else { return false }
+    let active = ArchivedTab(
+        id: activeID, tab: AvenTab(url: activeURL, title: "Report"), spaceID: space.id,
+        profileID: space.profileID, closedAt: Date(timeIntervalSince1970: 1_700_000_002))
+    var otherTab = AvenTab(url: otherURL, title: "Report")
+    otherTab.profileID = peer.id
+    let other = ArchivedTab(
+        id: otherID, tab: otherTab, spaceID: space.id, profileID: peer.id,
+        closedAt: Date(timeIntervalSince1970: 1_700_000_000))
+    // The last insertion leads even when its timestamp is older.
+    workspace.archivedTabs = [active, other]
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? files.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("workspace.json")
+    let original = try JSONEncoder().encode(workspace)
+    try original.write(to: file, options: .withoutOverwriting)
+    let owner = try DesktopWorkspace(path: file.path)
+    let startingRevision = owner.revision
+    let scope = DesktopLibraryArchive.Scope(
+        window: owner.primaryWindowID, space: space.id, profile: space.profileID, isPrivate: false,
+        presentation: UUID(), profiles: .allEligible)
+    let query = "Report"
+    let view = DesktopLibraryResults(owner: owner, scope: scope, query: query)
+    let session = view.session.uuidString
+
+    func frame(_ revision: Int, restoring: Bool) throws {
+        // Validate the complete synthetic payload before sending any row to the view.
+        let rows: [[String: Any]] = [other, active].map {
+            [
+                "id": $0.id.uuidString, "title": query, "host": "archive.invalid",
+                "closedAt": $0.closedAt.timeIntervalSince1970, "enabled": true,
+            ]
+        }
+        let expected: [String: Any] = [
+            "version": 1, "session": session, "revision": revision, "restoring": restoring, "rows": rows,
+        ]
+        guard let bytes = view.refresh(in: scope, query: query, restoring: restoring),
+            let actual = try JSONSerialization.jsonObject(with: bytes) as? NSDictionary,
+            actual.isEqual(to: expected), !bytes.contains(10)
+        else { throw CocoaError(.fileWriteUnknown) }
+        try send(bytes)
+    }
+
+    func select(_ record: ArchivedTab, revision: Int) -> Bool {
+        let expected = "1|\(session)|\(revision)|\(record.id.uuidString)\n"
+        guard let line = readLine(strippingNewline: false), line.utf8.elementsEqual(expected.utf8) else {
+            return false
+        }
+        let event = Data(line.utf8.dropLast())
+        return view.resolve(event, in: scope, query: query, restoring: false)
+            == .init(window: scope.window, profile: record.profileID, record: record.id)
+            && view.resolve(event, in: scope, query: query, restoring: false) == nil
+    }
+
+    try send(Data(session.utf8))
+    try frame(1, restoring: false)
+    guard select(other, revision: 1) else { return false }
+    try frame(2, restoring: true)
+    try frame(3, restoring: false)
+    guard select(active, revision: 3), owner.revision == startingRevision else { return false }
+    return try Data(contentsOf: file) == original
+}
+
+exit((try? exchange()) == true ? 0 : 1)
