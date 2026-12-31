@@ -15,6 +15,7 @@ REVISIONS = {
     "22": "7fc24b92ad237326e1a0b33d902c48df57fe4ee2",
     "25": "75139a99879b82c9dc2425cd019a1764b37e2025",
     "30": "d84dfb3d28c3e7cc82c2e0981520506b98865706",
+    "38": "a05d7fe4ac248bbb7b75df258b34cb55c494c232",
 }
 PRODUCT = ("platforms/windows/WinUI", "platforms/desktop/icons", "platforms/desktop/prototype", "assets/icons")
 SDK = ("EIDOS_LLVM_BIN", "EIDOS_MSVC_ROOT", "EIDOS_WINUI_PROVIDERS")
@@ -65,7 +66,7 @@ def verify_palette(args):
     # A failed or empty symbol listing must not qualify as a legacy archive.
     if factories != 1:
         raise SystemExit("Expected one presented Find factory")
-    expected = 1 if args.eidos in ("25", "30") else 0
+    expected = 1 if args.eidos in ("25", "30", "38") else 0
     if markers != expected:
         raise SystemExit(f"Windows palette ABI does not match Eidos #{args.eidos}")
 
