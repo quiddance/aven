@@ -22,6 +22,15 @@ def environment(fields):
 
 
 def cases(setup):
+    if setup == "popup":
+        yield "light", "seed", 360
+        yield "dark", "retain", 360
+        yield "light", "retain", 360
+        return
+    if setup == "popup-query":
+        yield "light", "empty", 360
+        yield "dark", "seed", 360
+        return
     if setup == "retained":
         yield "light", "seed", 360
         for theme in ("dark", "light"):
@@ -65,7 +74,7 @@ def frame(context, theme, state, width, setup):
         selection="none",
         clock="layout-2x-commit-100ms",
     )
-    if setup == "retained":
+    if setup in ("retained", "popup", "popup-query"):
         metadata["input"] = {"retain": "change-theme", "wait": "none"}.get(state, "snapshot")
         metadata["clock"] = "dispatch-10ms-layout-2x-commit-100ms"
     return metadata
@@ -116,7 +125,9 @@ if __name__ == "__main__":
         parser.add_argument("stream", type=Path)
         parser.add_argument("output", type=Path)
         parser.add_argument(
-            "--setup", choices=["fresh", "mounted", "initial", "retained", "absent", "private"], required=True
+            "--setup",
+            choices=["fresh", "mounted", "initial", "retained", "absent", "private", "popup", "popup-query"],
+            required=True,
         )
         if role != "plan":
             for key in ("revision", "build", "run"):
