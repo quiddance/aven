@@ -10,6 +10,24 @@ struct DesktopLibraryArchive {
         let isPrivate: Bool
         /// Fresh for each Library presentation or search replacement.
         let presentation: UUID
+
+        func selectedSpace(in workspace: Workspace) -> AvenSpace? {
+            guard !isPrivate, workspace.selectedSpaceID == self.space,
+                let index = workspace.spaceIndex(self.space)
+            else { return nil }
+            let space = workspace.spaces[index]
+            guard space.protection == nil, workspace.canUseProfile(space.profileID, inSpace: space.id),
+                workspace.canUseProfile(profile, inSpace: space.id)
+            else { return nil }
+            if let tab = space.selectedTabID {
+                guard workspace.tabLocation(tab)?.space == index, workspace.profile(forTab: tab) == profile else {
+                    return nil
+                }
+            } else if space.profileID != profile {
+                return nil
+            }
+            return space
+        }
     }
 
     struct Row: Equatable {
@@ -35,20 +53,7 @@ struct DesktopLibraryArchive {
     init?(
         workspace: Workspace, scope: Scope, query: String, revision: UInt64, accessRevision: UInt64
     ) {
-        guard !scope.isPrivate, workspace.selectedSpaceID == scope.space,
-            let index = workspace.spaceIndex(scope.space)
-        else { return nil }
-        let space = workspace.spaces[index]
-        guard space.protection == nil, workspace.canUseProfile(space.profileID, inSpace: space.id),
-            workspace.canUseProfile(scope.profile, inSpace: space.id)
-        else { return nil }
-        if let tab = space.selectedTabID {
-            guard workspace.tabLocation(tab)?.space == index, workspace.profile(forTab: tab) == scope.profile else {
-                return nil
-            }
-        } else if space.profileID != scope.profile {
-            return nil
-        }
+        guard let space = scope.selectedSpace(in: workspace) else { return nil }
 
         // A restore resolves by record ID across the workspace. Never disambiguate it by search or profile.
         let archive = workspace.archivedTabs ?? []
