@@ -14,6 +14,7 @@ aven-combined-probe = { path = "../eidos-find-probe/combined" }
 aven-settings-view = { path = "../../platforms/desktop/settings-view" }
 aven-desktop-view = { path = "../../platforms/desktop/desktop-view" }
 aven-toolbar-view = { path = "../../platforms/desktop/toolbar-view" }
+aven-permission-view = { path = "../../platforms/desktop/permission-view" }
 aven-desktop-identity = { path = "../../platforms/desktop/identity" }
 eidos = { path = "../../../eidos/crates/eidos" }
 
