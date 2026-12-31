@@ -9,6 +9,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
+name = "aven-address-view"
+version = "0.0.0"
+dependencies = [
+ "aven-desktop-identity",
+ "eidos",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aven-combined-probe"
 version = "0.0.0"
 dependencies = [
@@ -84,6 +94,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aven-nav-view"
+version = "0.0.0"
+dependencies = [
+ "aven-desktop-identity",
+ "eidos",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aven-settings-probe"
 version = "0.0.0"
 dependencies = [
@@ -91,6 +111,7 @@ dependencies = [
  "aven-desktop-identity",
  "aven-desktop-view",
  "aven-settings-view",
+ "aven-toolbar-view",
  "eidos",
  "serde_json",
 ]
@@ -120,6 +141,18 @@ version = "0.0.0"
 dependencies = [
  "aven-sidebar-ui",
  "eidos",
+]
+
+[[package]]
+name = "aven-toolbar-view"
+version = "0.0.0"
+dependencies = [
+ "aven-address-view",
+ "aven-desktop-identity",
+ "aven-nav-view",
+ "eidos",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -75,3 +75,59 @@ pub unsafe extern "C" fn aven_desktop_probe_create(window: Bytes) -> *mut Ui {
         ui
     })
 }
+
+/// Standalone toolbar for synthetic frames. Send an empty snapshot to revoke both slots.
+/// Drop the host on rejection. A rejected snapshot does not guarantee a native flush.
+///
+/// # Safety
+/// Supply a readable UUID for this call and transfer or destroy the returned non-null
+/// handle exactly once on its creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_toolbar_probe_create(window: Bytes, platform: u32) -> *mut Ui {
+    use aven_toolbar_view::{Host, ToolbarView};
+    use eidos::style;
+
+    let host = match platform {
+        1 => Host::Mac,
+        2 => Host::Windows,
+        _ => return std::ptr::null_mut(),
+    };
+    let Some(id) = (unsafe { identity(window) }) else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Toolbar", "space.aven.toolbarprobe", 600., 100.);
+        let intents = ui.host_intents();
+        let view = ToolbarView::mount(
+            &mut ui,
+            host,
+            id.as_str(),
+            move |bytes| {
+                intents.send(bytes);
+            },
+            |ui, slots| {
+                match host {
+                    Host::Mac => ui.column(style! {}, |ui| {
+                        ui.row(style! {}, |ui| slots.navigation(ui));
+                        slots.address(ui);
+                    }),
+                    Host::Windows => ui.row(style! {}, |ui| {
+                        slots.navigation(ui);
+                        slots.address(ui);
+                    }),
+                };
+            },
+        )
+        .expect("validated toolbar identity and slots");
+        let view = RefCell::new(view);
+        ui.on_snapshot(move |bytes| {
+            let frame = (!bytes.is_empty()).then_some(bytes);
+            if view.borrow_mut().apply(frame) || frame.is_none() {
+                Ok(())
+            } else {
+                Err("Invalid toolbar frame".into())
+            }
+        });
+        ui
+    })
+}
