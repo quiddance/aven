@@ -149,7 +149,16 @@ impl aven_desktop_view::CommandOwner for EditorProbe {
         source: aven_desktop_view::CommandSource<'_>,
         event: aven_command_view::EditorEvent,
     ) {
-        if let aven_command_view::EditorInput::Edit(_) = event.input {
+        if let aven_command_view::EditorInput::Edit(text) = event.input {
+            // The guest and this disposable owner share the same synthetic inputs.
+            // Report a mismatch without copying the received draft into a host event.
+            if !matches!(
+                (event.generation, text.as_str()),
+                (1, "local") | (2, "local2")
+            ) {
+                self.0.send("unexpected-edit".to_owned());
+                return;
+            }
             let payload = format!(
                 "1|{}|{}|{}|{}|edit",
                 source.scope.session, source.opening, event.revision, event.generation

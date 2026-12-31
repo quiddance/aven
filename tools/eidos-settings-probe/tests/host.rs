@@ -1800,7 +1800,7 @@ fn page_editor_emits_only_scoped_edit_markers_and_current_dismissal() {
             assert!(probe_step(&mut root, &serde_json::to_vec(&frame).unwrap()));
             let id = root.node("Command query").unwrap();
             assert_eq!(*field.get_or_insert(id), id);
-            let draft = format!("synthetic draft {index}");
+            let draft = ["local", "local2"][index];
             let events = search_event(&mut root, id, 1, draft.as_bytes());
             assert_eq!(events.len(), 1);
             assert_eq!(
