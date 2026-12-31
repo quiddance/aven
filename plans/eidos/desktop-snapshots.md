@@ -544,3 +544,65 @@ set were isolated pixels on row 11. The mounted setup still differs
 from main in query text color. These ordinary-contrast runs and synthetic
 Rust color checks leave real high-contrast drawing, system notifications,
 assistive input, motion and browser journeys unverified.
+
+### Shared Find component · Windows · 31 December 2026
+
+QUI-548 compared Aven main `8c70288d5fbf1fefc63fb77cd334813762c9291e`
+against draft `116b689f75375328ef42614f0b1a1e473319f7c8` with Eidos
+`75139a99879b82c9dc2425cd019a1764b37e2025`. The host-built ARM64
+collector had SHA-256 `df9ae85554f4c19d724114073114669ee4890be93d9571147a7b59136ad55b4b`.
+The isolated guest used the same environment as the prior SDR run.
+SDR was not independently remeasured. The private result receipt had
+SHA-256 `c2b74011b38af1d01762c57dc39b701622a8a62fbd973072b7766b57e098c72e`.
+Each cell below counts changed frames / pixels. Zero means no change.
+
+| Group | Exact across four comparisons | First pair | Repeat pair | Main repeat | Draft repeat |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Initial | 8/8 | 0 | 0 | 0 | 0 |
+| Retained | 6/7 | 1/1 | 0 | 1/1 | 0 |
+| Private palette | 15/16 | 1/1 | 1/1 | 0 | 0 |
+| Fresh | 22/24 | 2/2 | 1/1 | 0 | 1/1 |
+| Mounted | 10/24 | 14/2368 | 14/2368 | 4/4 | 0 |
+
+Only the initial group passed as a whole. The mounted query color
+difference persists. Three transport failures were recorded. In the
+eight zero-result cases a separate watchdog stopped the repeat of main.
+Both available candidate runs differed from the first reference by one
+pixel in each 250 DIP theme at (89, 11). Exclude that incomplete group
+from the 61/79 result. Against prior candidate `a73e4c3a`, two pixels
+changed over 174 candidate frames, both on row 11. Keep these failures
+and partial runs. No baseline was promoted and no browser E2E was run.
+
+Following consultation with Eidos, the next diagnostic reads the WinUI
+editor's actual theme and foreground after bitmap capture. Record them
+separately from the rendered pixels to distinguish palette delivery
+from delayed native drawing. This synthetic switch cannot establish
+live OS notification delivery.
+
+#### Mounted brush diagnostic
+
+A second run on 31 December 2026 kept the same main, Eidos, environment
+and required plans. Aven `8cbc44510905425d36d25d96e715e9d22bdd7a17`
+added [post-capture brush logging](../../tools/eidos-find-probe/visual/windows/Capture.cpp).
+The new executable SHA-256 was
+`146ea1a1db1b6aa02b38170376fb8d931170a475e7dffb6767fa603ad3dce810`.
+One mounted main repeat transport failed without a stream. After verifying
+the guest process and slot were absent, that transport was retried.
+All eight streams passed control checks and their temporary copies retired.
+
+All 16 light and dark observations of the short 360 DIP case reported
+the requested editor theme. The opaque foreground was #1a202b in light
+and #f5f7fa in dark. At (49, 24) both mounted main captures showed black
+in light and #1a202b in dark. The draft and all fresh captures matched the
+current brush. The mounted reference can therefore display older ink even
+when its native brush reports the new value. The exact cause and behavior
+of a visible browser during a real system change remain unknown.
+
+- Fresh passed all four comparisons at 24/24. Summary SHA-256
+  `ad36db9c53594fcdd50f50487978204d233952d8b9ed5f662e0fcbf5a0b45977`.
+- Mounted matched 8/24. The first pair differed in 16 frames and 2,368
+  pixels. The repeat differed in 14 frames and 2,369 pixels. Five main
+  frames varied by one pixel each. Draft captures repeated exactly. Summary
+  SHA-256 `ecdd585508167ec391262c47cd232c0d35a0b50eeb424253cbb52b87c96152ea`.
+
+Keep the discrepancy open. No rendering change, masking or promotion.
