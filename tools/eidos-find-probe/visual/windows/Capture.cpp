@@ -261,13 +261,19 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
     return mode == L"--initial-main" || mode == L"--initial-candidate";
   }
 
+  bool Absent() const {
+    return mode == L"--absent-main" || mode == L"--absent-candidate";
+  }
+
   bool Fresh() const {
-    return Initial() || mode == L"--fresh-main" || mode == L"--fresh-candidate";
+    return Initial() || Absent() || mode == L"--fresh-main" ||
+           mode == L"--fresh-candidate";
   }
 
   void CreateSurface() {
     if (mode == L"--main" || mode == L"--fresh-main" ||
-        mode == L"--initial-main" || mode == L"--retained-main") {
+        mode == L"--initial-main" || mode == L"--retained-main" ||
+        mode == L"--absent-main") {
       bar = std::make_unique<Bar>(
           style, [](const wchar_t*, bool, bool) {}, [] {});
       auto popup = (*bar).*PopupMember(PopupTag{});
@@ -389,7 +395,8 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
         constexpr int kRegularWidths[] = {360, 240, 249, 250};
         constexpr int kInitialWidths[] = {250, 249, 240, 360};
         std::span<const int> widths =
-            Initial() ? kInitialWidths : kRegularWidths;
+            (Initial() || Absent()) ? kInitialWidths : kRegularWidths;
+        static constexpr std::string_view kAbsent[] = {"no-match"};
         static constexpr std::string_view kStandard[] = {"short", "long",
                                                          "empty"};
         static constexpr std::string_view kSeed[] = {"seed"};
@@ -399,6 +406,8 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
         static constexpr std::span<const std::string_view> kJourney[] = {
             kSeed, kDark, kReturn};
         std::span<const std::string_view> states = kStandard;
+        if (Absent())
+          states = kAbsent;
         if (retained) {
           widths = widths.first(1);
           states = kJourney[pass];
@@ -410,6 +419,10 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
           if (Initial() && !empty)
             continue;
           const bool large = state == "long";
+          const bool absent = state == "no-match";
+          const winrt::hstring query(empty    ? L""
+                                     : absent ? L"absent"
+                                              : L"alpha");
           for (int width : widths) {
             phase = "layout";
             if (!hold)
@@ -422,7 +435,6 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
                       "query changed during theme switch");
             } else if (bar) {
               bar->Layout(0, width + 24, 720);
-              const winrt::hstring query(empty ? L"" : L"alpha");
               if (editor.Text() != query) {
                 // PageFindBar resets the count on TextChanged. Observe on the
                 // UI thread without retaining the editor or coroutine frame.
@@ -442,6 +454,9 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
               if (empty)
                 payload +=
                     R"("count":"","replace_query":"","previous":false,"next":false,"close":true})";
+              else if (absent)
+                payload +=
+                    R"("count":"0 of 0","replace_query":"absent","previous":true,"next":true,"close":true})";
               else if (large)
                 payload +=
                     R"("count":"123456789 of 987654321","replace_query":"alpha","previous":true,"next":true,"close":true})";
@@ -462,10 +477,11 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
             if (changed) {
               observer.revoke();
               Require(*changed, "native TextChanged timeout");
-              Require(editor.Text() == (empty ? L"" : L"alpha"),
-                      "native query after TextChanged");
+              Require(editor.Text() == query, "native query after TextChanged");
             }
-            if (bar && !hold)
+            if (bar && absent)
+              bar->UpdateCount(0, 0);
+            else if (bar && !hold)
               bar->UpdateCount(large ? 987654321 : 2, large ? 123456789 : 1);
             for (int i = 0; i < 2; ++i) {
               surface.UpdateLayout();
@@ -486,11 +502,11 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
                       "native surface");
               Require(editor.IsLoaded() &&
                           editor.FocusState() == xaml::FocusState::Unfocused &&
-                          !editor.SelectionLength() &&
-                          editor.Text() == (empty ? L"" : L"alpha"),
+                          !editor.SelectionLength() && editor.Text() == query,
                       "editor state");
-              if (retained) {
+              if (retained || absent)
                 Require(editor.ActualTheme() == theme, "editor theme");
+              if (retained) {
                 Require(*events == expectedEvents,
                         "unexpected TextChanged count");
                 if (host)
@@ -501,9 +517,14 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
                                                    : xaml::Visibility::Visible),
                       "count visibility");
               VerifyControls(empty);
+              if (absent)
+                Require(label.IsLoaded() && label.ActualWidth() > 0 &&
+                            label.ActualHeight() > 0,
+                        "no-match count bounds");
               if (!empty) {
-                Require(label.Text() ==
-                            (large ? L"123456789 of 987654321" : L"1 of 2"),
+                Require(label.Text() == (absent  ? L"0 of 0"
+                                         : large ? L"123456789 of 987654321"
+                                                 : L"1 of 2"),
                         "count text");
                 Require(label.IsTextTrimmed() == large, "count trimming");
               }
@@ -573,7 +594,8 @@ int wmain(int argc, wchar_t** argv) {
               mode == L"--candidate" || mode == L"--fresh-main" ||
               mode == L"--fresh-candidate" || mode == L"--initial-main" ||
               mode == L"--initial-candidate" || mode == L"--retained-main" ||
-              mode == L"--retained-candidate",
+              mode == L"--retained-candidate" || mode == L"--absent-main" ||
+              mode == L"--absent-candidate",
           "invalid mode");
   OwnedFixtureWatchdog watchdog;
   try {

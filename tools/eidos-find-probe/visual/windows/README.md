@@ -71,7 +71,7 @@ Declare the required sets **before** collecting pixels. Include the
 initial-empty comparison for first presentation.
 
 ```sh
-for setup in initial fresh mounted retained; do
+for setup in initial fresh mounted retained absent; do
   python3 -B "$PACK" plan environment.bin "$setup.json" --setup "$setup"
 done
 ```
@@ -84,6 +84,7 @@ a different file for each invocation. Keep the setups separate.
 | fresh | `--fresh-main` | `--fresh-candidate` | Create the controls for each theme, then apply colors before mounting. |
 | mounted | `--main` | `--candidate` | Mount first, then apply light and dark colors to the same controls. |
 | initial | `--initial-main` | `--initial-candidate` | As in fresh, with the query empty from the start. |
+| absent | `--absent-main` | `--absent-candidate` | As in fresh, with a nonempty query and zero matches. |
 | retained | `--retained-main` | `--retained-candidate` | Apply light before mounting, then switch to dark and back to light on the same editor. |
 
 ### Which order to test
@@ -138,7 +139,7 @@ trimming separately before and after rendering. A late reset could explain
 the earlier #19 failure, but that run did not identify the failed predicate.
 The cause remains unconfirmed.
 
-For each setup, set prefix to `fresh`, `mounted`, `initial` or `retained` and use the following file names.
+For each setup, set prefix to `fresh`, `mounted`, `initial`, `absent` or `retained` and use the following file names.
 
 ```sh
 set -e
@@ -187,7 +188,7 @@ private windows, screen reader and keyboard checks remain separate.
 ## Control checks across all setups
 
 For each side the collector checks the same controls before and after
-rendering all 63 panels (24 fresh, 24 mounted, 8 initial and 7 retained).
+rendering all 71 panels (24 fresh, 24 mounted, 8 initial, 8 absent and 7 retained).
 The editor must be visible, enabled and named “Find in page”. Find Previous
 and Find Next must be enabled exactly when the query is nonempty. Close
 Find must remain enabled. All three buttons must be loaded, visible and
@@ -228,6 +229,24 @@ selection and event count before and after rendering. The paired comparison
 checks all pixels, including the query. This synthetic sequence keeps the
 query intact for the full round trip. Earlier scratch captures that also
 cleared the dark query cannot qualify it.
+
+## Nonempty query with zero matches
+
+Use `--setup absent` for a separate eight-frame group starting at
+`absent-light-no-match-250`. Apply each palette before mounting fresh
+controls. Sample 250, 249, 240 and 360 DIP in light, then dark. Supply
+the synthetic query `absent` and a zero result without dispatching input.
+Before and after each bitmap, require the editor's expected theme and text
+and a loaded, visible, untrimmed `0 of 0` with positive layout dimensions.
+All three buttons must be enabled. [PageFindBar](../../../../platforms/windows/WinUI/PageFindBar.h#L199-L205)
+enables navigation whenever the query has text, even with no matches.
+
+This group follows the [Mac no-match fixture](../macos/FindCapture.swift#L178)
+and native Windows availability rule at Aven `c2f71aad`, reviewed on
+31 December 2026 for QUI-548.
+The [synthetic packager tests](../../../tests/test_find_absent_capture.py)
+check both sides and reject an empty-query stream. Neither the packager
+nor the hidden collector exercises Chromium search.
 
 ## Initial empty query
 
