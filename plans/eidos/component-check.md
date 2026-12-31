@@ -157,3 +157,10 @@ guard and #43 backend. Those guest results predate the editor lifetime
 fix. The focused regression tests reproduced the retained owner and a
 canonically equivalent draft replacement that blocked Return. Both passed
 after the fixes. No production routing, SDK or E2E changes.
+
+## Mac Settings heading delivery · QUI-618
+
+The [layout owner](settings-reveal.md) passed 18 scoped tests. With this
+slice the Eidos #43 integration ran 244 Swift tests in 39 suites, 25 Rust
+configurations, Windows ARM64 checks, all four exchanges and ten runner
+tests. The native scrolling exercise is tracked separately in QUI-620.
