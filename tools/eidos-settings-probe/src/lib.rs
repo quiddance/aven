@@ -683,45 +683,91 @@ pub unsafe extern "C" fn aven_command_probe_create(session: Bytes, platform: u32
 pub unsafe extern "C" fn aven_switcher_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
     use aven_settings_view::switcher::Switcher;
     // SAFETY: the caller lends both buffers through this synchronous call.
-    let (Some(window), Some(session)) = (unsafe { identity(window) }, unsafe { identity(session) })
-    else {
+    let Some((window, session)) = (unsafe { chooser_scope(window, session) }) else {
         return std::ptr::null_mut();
     };
-    if window.as_str() != "AAAAAAAA-BBBB-CCCC-DDDD-000000000001"
-        || session.as_str() != "AAAAAAAA-BBBB-CCCC-DDDD-000000000002"
-    {
-        return std::ptr::null_mut();
-    }
     eidos::create_app(|| {
         let mut ui = Ui::new("Settings", "space.aven.switcherprobe", 480., 300.);
         let intents = ui.host_intents();
-        let view = Switcher::mount(&mut ui, window.as_str(), session.as_str(), move |event| {
+        let mut view = Switcher::mount(&mut ui, window.as_str(), session.as_str(), move |event| {
             intents.send(event);
         })
         .expect("validated switcher identities");
-        let view = RefCell::new(view);
-        let next = Cell::new(1u64);
-        ui.on_snapshot(move |data| {
-            let mut view = view.borrow_mut();
-            let revision = next.replace(u64::MAX);
-            if revision == 5 && data.is_empty() {
-                view.apply(revision, None);
-                return Ok(());
-            }
-            if revision > 4 || data != [b'0' + revision as u8] {
-                view.apply(u64::MAX, None);
-                return Err("Unexpected switcher frame".into());
-            }
-            let frame = include_str!("../tests/fixtures/switcher-v1.jsonl")
-                .lines()
-                .nth(revision as usize - 1)
-                .map(str::as_bytes);
-            if !view.apply(revision, frame) {
-                return Err("Switcher refused fixture".into());
-            }
-            next.set(revision + 1);
-            Ok(())
-        });
+        chooser_sequence(
+            &mut ui,
+            include_str!("../tests/fixtures/switcher-v1.jsonl"),
+            move |revision, bytes| view.apply(revision, bytes),
+        );
         ui
     })
+}
+
+/// Synthetic Recent Tabs list with duplicate titles, a changed selection and a shorter list.
+///
+/// # Safety
+/// Both identity buffers must be readable until return. Transfer or destroy a non-null
+/// UI once, on the thread that created it.
+#[no_mangle]
+pub unsafe extern "C" fn aven_recent_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
+    use aven_desktop_view::switcher::RecentTabs;
+    // SAFETY: the caller lends both buffers through this synchronous call.
+    let Some((window, session)) = (unsafe { chooser_scope(window, session) }) else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Recent Tabs", "space.aven.recentprobe", 480., 300.);
+        let intents = ui.host_intents();
+        let mut view =
+            RecentTabs::mount(&mut ui, window.as_str(), session.as_str(), move |event| {
+                intents.send(event);
+            })
+            .expect("validated Recent Tabs identities");
+        chooser_sequence(
+            &mut ui,
+            include_str!("../tests/fixtures/recent-v1.jsonl"),
+            move |revision, bytes| view.apply(revision, bytes),
+        );
+        ui
+    })
+}
+
+unsafe fn chooser_scope(window: Bytes, session: Bytes) -> Option<(Id, Id)> {
+    // SAFETY: both callers lend valid buffers for this call.
+    let (window, session) = unsafe { (identity(window)?, identity(session)?) };
+    (window.as_str() == "AAAAAAAA-BBBB-CCCC-DDDD-000000000001"
+        && session.as_str() == "AAAAAAAA-BBBB-CCCC-DDDD-000000000002")
+        .then_some((window, session))
+}
+
+// Accept one byte per step, then a single empty teardown. Any error retires the mount.
+fn chooser_sequence(
+    ui: &mut Ui,
+    fixtures: &'static str,
+    apply: impl FnMut(u64, Option<&[u8]>) -> bool + 'static,
+) {
+    let apply = RefCell::new(apply);
+    let count = fixtures.lines().count() as u64;
+    assert!((1..=9).contains(&count));
+    let next = Cell::new(1u64);
+    ui.on_snapshot(move |data| {
+        let mut apply = apply.borrow_mut();
+        let revision = next.replace(u64::MAX);
+        if revision == count + 1 && data.is_empty() {
+            apply(revision, None);
+            return Ok(());
+        }
+        if revision > count || data != [b'0' + revision as u8] {
+            apply(u64::MAX, None);
+            return Err("Unexpected switcher frame".into());
+        }
+        let frame = fixtures
+            .lines()
+            .nth(revision as usize - 1)
+            .map(str::as_bytes);
+        if !apply(revision, frame) {
+            return Err("Switcher refused fixture".into());
+        }
+        next.set(revision + 1);
+        Ok(())
+    });
 }
