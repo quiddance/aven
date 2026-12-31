@@ -121,13 +121,14 @@ impl GeneralPane {
         default_browser: Option<&[u8]>,
     ) -> bool {
         batch(|| {
+            let first = self.startup.apply(revision, Some(startup));
             let complete = match (&mut self.default_browser, default_browser) {
                 (Some(view), Some(data)) => view.apply(revision, Some(data)),
                 (None, None) => true,
                 _ => false,
             };
-            if complete
-                && self.startup.apply(revision, Some(startup))
+            if first
+                && complete
                 && self.sidebar.apply(revision, Some(sidebar))
                 && self.switcher.apply(revision, Some(switcher))
             {

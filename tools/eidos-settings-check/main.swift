@@ -49,9 +49,11 @@ private func reveal(
     let pane =
         owner.map { General(navigation: navigation, owner: $0) }
         ?? General(navigation: navigation, macSource: source)
-    for id in [pane.startupSession, pane.sidebarSession, pane.switcherSession] {
+    for id in [pane.startupSession, pane.sidebarSession, pane.switcherSession, pane.defaultBrowserSession] {
         try send(Data(id.uuidString.utf8))
     }
+    // Keep the reported HTTP-only association even after opening the chooser.
+    let browser: General.DefaultBrowser = owner == nil ? .macOS : .windows(canOpen: true, status: .http)
 
     func facts() -> General.Facts {
         if owner != nil { return .windows(canRestore: true, canWarn: true, canPosition: false, canFullURL: true) }
@@ -63,26 +65,32 @@ private func reveal(
     func publish(_ revision: UInt64) throws -> Bool {
         guard
             let frame = pane.present(
-                from: navigation.snapshot.scope, current: host, admitted: true, facts: facts()),
+                from: navigation.snapshot.scope, current: host, admitted: true, facts: facts(), defaultBrowser: browser),
             frame.revision == revision
         else { return false }
         try send(frame.startup)
         try send(frame.sidebar)
         try send(frame.switcher)
+        try send(frame.defaultBrowser)
         return true
     }
-    guard try publish(1), let first = readLine(), let second = readLine(), let third = readLine(),
-        first == "Startup", second == (owner == nil ? "Sidebar and address bar" : "Address bar"),
-        third == "Tab switcher"
+    func resolve(_ action: Data) throws -> General.Effect? {
+        try pane.resolve(action, current: host, admitted: true, facts: facts(), defaultBrowser: browser)
+    }
+    guard try publish(1) else { return false }
+    let titles = (0..<4).compactMap { _ in readLine() }
+    guard
+        titles == [
+            "Startup", "Default browser", owner == nil ? "Sidebar and address bar" : "Address bar", "Tab switcher",
+        ]
     else { return false }
-    let titles = [first, second, third]
     var hits: [Int] = []
-    guard complete(titles, { hits.append($0) }), !complete(titles, { hits.append($0) }), hits == [2] else {
+    guard complete(titles, { hits.append($0) }), !complete(titles, { hits.append($0) }), hits == [3] else {
         return false
     }
     try send(Data(String(hits[0]).utf8))
     guard let edit = event(navigation.snapshot.scope.window, pane.switcherSession, 1, "layout|gallery"),
-        let effect = try pane.resolve(edit, current: host, admitted: true, facts: facts()), pane.activeRevision == nil
+        let effect = try resolve(edit), pane.activeRevision == nil
     else { return false }
     expected.tabSwitcher.layout = .gallery
     switch (owner, effect) {
@@ -96,14 +104,23 @@ private func reveal(
         guard live.snapshot?.preferences == expected, saved.preferences == expected else { return false }
     default: return false
     }
-    guard try publish(2), try pane.resolve(edit, current: host, admitted: true, facts: facts()) == nil,
+    guard try publish(2), try resolve(edit) == nil,
         pane.activeRevision == 2, readLine() == "refreshed"
     else { return false }
-    guard pane.present(from: navigation.snapshot.scope, current: host, admitted: false, facts: facts()) == nil,
+    guard
+        pane.present(
+            from: navigation.snapshot.scope, current: host, admitted: false, facts: facts(), defaultBrowser: browser)
+            == nil,
         pane.revision == 3
     else { return false }
     try send(Data())
-    guard try publish(4), readLine() == "restored" else { return false }
+    guard try publish(4), readLine() == "restored",
+        let request = event(navigation.snapshot.scope.window, pane.defaultBrowserSession, 4, "default|open"),
+        try resolve(request) == (owner == nil ? .macMakeDefault : .windowsOpenDefaultApps),
+        pane.activeRevision == nil, try resolve(request) == nil,
+        try publish(5), try resolve(request) == nil, pane.activeRevision == 5,
+        readLine() == "unchanged"
+    else { return false }
     pane.retire()
     return true
 }
@@ -185,27 +202,28 @@ private func windows() throws -> Bool {
         navigation.perform(.select(.links), from: navigation.snapshot.scope, current: host, admitted: true)
     else { return false }
     let scope = navigation.snapshot.scope
+    let features: Set<DesktopSettingsSearch.Feature> = [.general, .defaultApps, .fullURL, .tabSwitcher]
     try send(transfer.refresh("tab switcher", from: scope, current: host, features: [], admitted: true))
     try send(
         transfer.refresh(
-            "tab switcher", from: scope, current: host, features: [.general, .fullURL, .tabSwitcher], admitted: true))
+            "tab switcher", from: scope, current: host, features: features, admitted: true))
     guard let pick = event(window, transfer.session, 6, "pick:0"),
         let selection = transfer.perform(
-            pick, current: host, features: [.general, .fullURL, .tabSwitcher], admitted: true),
+            pick, current: host, features: features, admitted: true),
         case .revealAfterLayout(let target) = selection.last, target.title == "Tab switcher"
     else { return false }
     guard navigation.snapshot.pane == .section(.general),
-        transfer.canReveal(target, current: host, features: [.general, .fullURL, .tabSwitcher], admitted: true),
+        transfer.canReveal(target, current: host, features: features, admitted: true),
         !transfer.canReveal(target, current: host, features: [], admitted: true)
     else { return false }
     try send(
         transfer.refresh(
-            "", from: navigation.snapshot.scope, current: host, features: [.general, .fullURL, .tabSwitcher],
+            "", from: navigation.snapshot.scope, current: host, features: features,
             admitted: true))
     return try reveal(navigation, host) { titles, deliver in
         transfer.completeLayout(
             target, pane: navigation.snapshot.pane, laidOutStaticTitles: titles,
-            current: host, features: [.general, .fullURL, .tabSwitcher], admitted: true, deliver: deliver)
+            current: host, features: features, admitted: true, deliver: deliver)
     }
 }
 

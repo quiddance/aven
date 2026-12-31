@@ -298,7 +298,7 @@ def check_startup(swift, cargo):
 
 def check_settings(swift, cargo):
     exchange(*build_peers(swift, cargo, "settings", "search_exchange"))
-    print("Settings: both owners verified search, Back, General reveal, Gallery edit and replay", flush=True)
+    print("Settings: both owners verified search, Back, General reveal, Gallery, Make Default and replay", flush=True)
 
 
 def check_toolbar(swift, cargo):

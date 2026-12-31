@@ -23,17 +23,47 @@ fn emit(event: &[u8]) {
     out.flush().unwrap();
 }
 
+fn click(ui: &mut Ui, id: u32) -> bool {
+    // SAFETY: The synthetic root and empty payload outlive synchronous dispatch.
+    unsafe { eidos_ui_event(ui, id, 0, Bytes::default(), 0) == 1 }
+}
+
+fn default_button(ui: &Ui, windows: bool) -> u32 {
+    let nodes = ui.inspect();
+    assert_eq!(
+        nodes
+            .iter()
+            .any(|n| n.text == "Aven opens HTTP links. Choose Aven for HTTPS in Windows Settings."),
+        windows
+    );
+    assert!(!nodes
+        .iter()
+        .any(|n| n.text == "Aven is your default browser for HTTP and HTTPS links."));
+    nodes
+        .iter()
+        .find(|n| n.label == "Make Aven the default browser")
+        .unwrap()
+        .id
+}
+
 // Synthetic layout callback. Search and preference groups have independent leases.
-fn general_pane(window: &str) {
+fn general_pane(window: &str, windows: bool) {
     let mut ui = Ui::new("General", "space.aven.component", 480., 240.);
     let id = || Id::try_from(line()).unwrap();
-    let sessions = Sessions::new(id(), id(), id()).unwrap();
+    let sessions = Sessions::new(id(), id(), id())
+        .unwrap()
+        .with_default_browser(id())
+        .unwrap();
     let window = Id::try_from(window.to_owned()).unwrap();
     let mut pane = GeneralPane::mount(&mut ui, &window, sessions, |_| {}, emit);
     ui.on_snapshot(|_| Ok(()));
     let snapshot = |pane: &mut GeneralPane, revision| {
         let frames = [line(), line(), line()];
-        assert!(pane.apply(revision, frames.each_ref().map(|s| s.as_bytes())));
+        assert!(pane.apply_with_default_browser(
+            revision,
+            frames.each_ref().map(|s| s.as_bytes()),
+            line().as_bytes()
+        ));
     };
     snapshot(&mut pane, 1);
     let ids = menus::menus(&mut ui, [0, 1, 1]);
@@ -43,11 +73,15 @@ fn general_pane(window: &str) {
         .filter(|n| {
             matches!(
                 n.text.as_str(),
-                "Startup" | "Sidebar and address bar" | "Address bar" | "Tab switcher"
+                "Startup"
+                    | "Default browser"
+                    | "Sidebar and address bar"
+                    | "Address bar"
+                    | "Tab switcher"
             )
         })
         .collect();
-    assert_eq!(headings.len(), 3);
+    assert_eq!(headings.len(), 4);
     assert!(reveal::requests(&mut ui).is_empty());
     for heading in &headings {
         emit(heading.text.as_bytes());
@@ -55,10 +89,15 @@ fn general_pane(window: &str) {
     let index = line().parse::<usize>().unwrap();
     assert_eq!(headings[index].text, "Tab switcher");
     let heading = || {
-        [Heading::Startup, Heading::Sidebar, Heading::Switcher]
-            .into_iter()
-            .nth(index)
-            .unwrap()
+        [
+            Heading::Startup,
+            Heading::DefaultBrowser,
+            Heading::Sidebar,
+            Heading::Switcher,
+        ]
+        .into_iter()
+        .nth(index)
+        .unwrap()
     };
     assert!(pane.reveal(1, heading()));
     assert!(!pane.reveal(1, heading()));
@@ -84,6 +123,14 @@ fn general_pane(window: &str) {
     snapshot(&mut pane, 4);
     menus::menus(&mut ui, [1, 1, 1]);
     emit(b"restored");
+    let button = default_button(&ui, windows);
+    assert!(click(&mut ui, button));
+    assert!(!click(&mut ui, button));
+    snapshot(&mut pane, 5);
+    menus::menus(&mut ui, [1, 1, 1]);
+    assert_ne!(default_button(&ui, windows), button);
+    assert!(!click(&mut ui, button));
+    emit(b"unchanged");
 }
 
 fn mac() {
@@ -124,7 +171,7 @@ fn mac() {
     assert_eq!(group.rows(), ["Tab switcher  ·  General"]);
     assert!(general.choose(&group, Choice::Enter));
     assert!(!general.choose(&group, Choice::Pick(0)));
-    general_pane(&window);
+    general_pane(&window, false);
 }
 
 fn windows() {
@@ -151,20 +198,7 @@ fn windows() {
         .find(|n| n.label == "Back")
         .unwrap()
         .id;
-    // SAFETY: The synthetic root and empty payload outlive synchronous dispatch.
-    let accepted = unsafe {
-        eidos_ui_event(
-            &mut ui,
-            back,
-            0,
-            Bytes {
-                data: b"".as_ptr(),
-                len: 0,
-            },
-            0,
-        )
-    };
-    assert_eq!(accepted, 1);
+    assert!(click(&mut ui, back));
 
     assert!(view.apply(5, Some(line().as_bytes())));
     let unavailable = view.suggestions().unwrap();
@@ -177,7 +211,7 @@ fn windows() {
     assert!(!view.choose(&group, Choice::Enter));
     assert!(view.apply(7, Some(line().as_bytes())));
     assert!(view.suggestions().is_none());
-    general_pane(&window);
+    general_pane(&window, true);
 }
 
 fn main() {
