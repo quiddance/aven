@@ -192,7 +192,7 @@ final class DesktopGeneralSettings {
             guard
                 let payload = updates.payload(
                     for: current, window: scope.window, session: updatesSession, revision: revision),
-                let encoded = try? JSONEncoder().encode(payload)
+                let encoded = try? JSONEncoder().encode(payload), encoded.count <= 32 * 1024
             else {
                 retire()
                 return nil

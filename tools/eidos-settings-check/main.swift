@@ -52,7 +52,7 @@ private func reveal(
         ?? General(navigation: navigation, macSource: source)
     for id in [
         pane.startupSession, pane.sidebarSession, pane.switcherSession, pane.defaultBrowserSession,
-        pane.transparencySession,
+        pane.transparencySession, pane.updatesSession,
     ] {
         try send(Data(id.uuidString.utf8))
     }
@@ -69,11 +69,20 @@ private func reveal(
     func transparency() -> General.Transparency {
         owner == nil ? .macOS(enabled: expected.transparentWebContent) : .windows(readable: true)
     }
+    // Synthetic state only. Observe the requests without connecting an updater.
+    var automatic = true
+    var staged = false
+    func updates() -> DesktopUpdateSettings {
+        guard owner != nil else { return .macOS(automatic: automatic) }
+        return .windows(
+            readable: true, automatic: automatic, canAutomatic: true, updateReady: staged,
+            canCheck: !staged, canRestart: staged, status: staged ? "Ready" : "")
+    }
     func publish(_ revision: UInt64) throws -> Bool {
         guard
             let frame = pane.present(
                 from: navigation.snapshot.scope, current: host, admitted: true, facts: facts(), defaultBrowser: browser,
-                transparency: transparency()),
+                transparency: transparency(), updates: updates()),
             frame.revision == revision
         else { return false }
         try send(frame.startup)
@@ -81,19 +90,20 @@ private func reveal(
         try send(frame.switcher)
         try send(frame.defaultBrowser)
         try send(frame.transparency)
+        try send(frame.updates)
         return true
     }
     func resolve(_ action: Data) throws -> General.Effect? {
         try pane.resolve(
             action, current: host, admitted: true, facts: facts(), defaultBrowser: browser,
-            transparency: transparency())
+            transparency: transparency(), updates: updates())
     }
     guard try publish(1) else { return false }
-    let titles = (0..<5).compactMap { _ in readLine() }
+    let titles = (0..<6).compactMap { _ in readLine() }
     guard
         titles == [
             "Startup", "Default browser", owner == nil ? "Sidebar and address bar" : "Address bar", "Tab switcher",
-            "Web transparency",
+            "Web transparency", "Updates",
         ]
     else { return false }
     var hits: [Int] = []
@@ -156,6 +166,24 @@ private func reveal(
         navigation.perform(.back, from: navigation.snapshot.scope, current: host, admitted: true),
         navigation.snapshot.pane == .section(.general), try publish(7),
         try resolve(open) == nil, pane.activeRevision == 7, readLine() == "returned"
+    else { return false }
+    let session = pane.updatesSession
+    guard let off = event(window, session, 7, "automatic|0"),
+        try resolve(off) == .updates(.automatic(false)), try resolve(off) == nil
+    else { return false }
+    automatic = false
+    guard try publish(8), try resolve(off) == nil, pane.activeRevision == 8 else { return false }
+    if owner != nil {
+        guard let check = event(window, session, 8, "updates|check"),
+            try resolve(check) == .updates(.check), try resolve(check) == nil
+        else { return false }
+        staged = true
+        guard try publish(9), try resolve(check) == nil, pane.activeRevision == 9,
+            let restart = event(window, session, 9, "updates|restart"),
+            try resolve(restart) == .updates(.restart), try resolve(restart) == nil
+        else { return false }
+    }
+    guard readLine() == "updates verified", (owner?.snapshot?.preferences ?? workspace.preferences) == expected
     else { return false }
     pane.retire()
     return true
@@ -238,7 +266,7 @@ private func windows() throws -> Bool {
         navigation.perform(.select(.links), from: navigation.snapshot.scope, current: host, admitted: true)
     else { return false }
     let scope = navigation.snapshot.scope
-    let features: Set<DesktopSettingsSearch.Feature> = [.general, .defaultApps, .fullURL, .tabSwitcher]
+    let features: Set<DesktopSettingsSearch.Feature> = [.general, .defaultApps, .fullURL, .tabSwitcher, .updates]
     try send(transfer.refresh("tab switcher", from: scope, current: host, features: [], admitted: true))
     try send(
         transfer.refresh(

@@ -445,6 +445,14 @@ extension DesktopGeneralSettingsTests {
             XCTAssertNil(show(bad))
             XCTAssertNil(group.activeRevision)
         }
+        // One byte can require six bytes on the wire. Preserve the complete status.
+        let escaped = String(repeating: "\u{1}", count: 4096)
+        let maximum = try XCTUnwrap(show(input(escaped)))
+        let size = try XCTUnwrap(maximum.updates).count
+        XCTAssertGreaterThan(size, 4096)
+        XCTAssertLessThanOrEqual(size, 32 * 1024)
+        try verifyUpdates(
+            maximum, group, automatic: true, enabled: true, action: "check", canPerform: true, status: escaped)
         let waiting = input("ignored", readable: false, ready: true)
         try verifyUpdates(
             XCTUnwrap(show(waiting)), group, automatic: false, enabled: false, action: "check",

@@ -30,3 +30,14 @@ the raw status bytes and capabilities for competing groups.
 covers synthetic facts, fallbacks, revocation and replay. The owner only
 returns typed update requests. No live updater, preferences, restart,
 status announcements or native UI were exercised.
+
+On 31 December 2026 UTC the [paired Swift driver](../../tools/eidos-settings-check/main.swift)
+and [Rust peer](../../platforms/desktop/settings-view/examples/search_exchange.rs)
+exchanged all six static groups with Eidos #58. The Mac peer only
+offers the automatic switch. The Windows peer verified the separate
+Check for Updates and Restart to Update requests on two presentations.
+Replay of the previous action after the status changed had no effect.
+Both peers verified unrelated workspace preferences remained unchanged.
+The update payload alone allows up to 32 KiB of encoded JSON because
+one UTF-8 byte can require a six-byte escape. Swift tests cover a
+4,096-byte control string. Rust checks escaped text independently.

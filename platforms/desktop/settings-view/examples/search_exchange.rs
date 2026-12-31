@@ -1,6 +1,6 @@
 //! Synchronous synthetic Settings exchange with the Swift owner. No native windows.
 use aven_desktop_identity::Id;
-use aven_settings_view::general::{GeneralPane, Heading, Sessions};
+use aven_settings_view::general::{GeneralPane, Heading, OptionalGroups, Sessions};
 use aven_settings_view::header::{Choice, TransientSearch, WindowsHeader};
 use eidos::{eidos_ui_event, Bytes, Ui};
 #[path = "../tests/support/menus.rs"]
@@ -55,6 +55,8 @@ fn general_pane(window: &str, windows: bool) {
         .with_default_browser(id())
         .unwrap()
         .with_transparency(id())
+        .unwrap()
+        .with_updates(id())
         .unwrap();
     let window = Id::try_from(window.to_owned()).unwrap();
     let mut pane = GeneralPane::mount(&mut ui, &window, sessions, |_| {}, emit);
@@ -63,11 +65,15 @@ fn general_pane(window: &str, windows: bool) {
         let frames = [line(), line(), line()];
         let browser = line();
         let transparency = line();
-        assert!(pane.apply_with_transparency(
+        let updates = line();
+        assert!(pane.publish(
             revision,
             frames.each_ref().map(|s| s.as_bytes()),
-            Some(browser.as_bytes()),
-            transparency.as_bytes()
+            OptionalGroups {
+                default_browser: Some(browser.as_bytes()),
+                transparency: Some(transparency.as_bytes()),
+                updates: Some(updates.as_bytes()),
+            }
         ));
     };
     snapshot(&mut pane, 1);
@@ -84,10 +90,11 @@ fn general_pane(window: &str, windows: bool) {
                     | "Address bar"
                     | "Tab switcher"
                     | "Web transparency"
+                    | "Updates"
             )
         })
         .collect();
-    assert_eq!(headings.len(), 5);
+    assert_eq!(headings.len(), 6);
     assert!(reveal::requests(&mut ui).is_empty());
     for heading in &headings {
         emit(heading.text.as_bytes());
@@ -101,6 +108,7 @@ fn general_pane(window: &str, windows: bool) {
             Heading::Sidebar,
             Heading::Switcher,
             Heading::Transparency,
+            Heading::Updates,
         ]
         .into_iter()
         .nth(index)
@@ -170,6 +178,36 @@ fn general_pane(window: &str, windows: bool) {
     let target = reveal::target(&ui, "Web transparency");
     assert_eq!(reveal::requests(&mut ui), [target]);
     emit(b"returned");
+
+    let id = |ui: &Ui, label: &str| {
+        ui.inspect()
+            .into_iter()
+            .find(|n| n.label == label)
+            .map(|n| n.id)
+    };
+    let switch = id(&ui, "Download updates automatically").unwrap();
+    // SAFETY: synchronous input on the synthetic switch without text.
+    assert_eq!(
+        unsafe { eidos_ui_event(&mut ui, switch, 2, Bytes::default(), 0) },
+        1
+    );
+    snapshot(&mut pane, 8);
+    let check = id(&ui, "Check for updates");
+    let restart = "Restart to update Aven";
+    assert!(id(&ui, restart).is_none());
+    assert_eq!(check.is_some(), windows);
+    if let Some(button) = check {
+        assert!(click(&mut ui, button));
+        assert!(!click(&mut ui, button));
+        snapshot(&mut pane, 9);
+        assert!(!click(&mut ui, button));
+        assert!(id(&ui, "Check for updates").is_none());
+        assert!(ui.inspect().iter().any(|n| n.text == "Ready"));
+        let ready = id(&ui, restart).unwrap();
+        assert!(click(&mut ui, ready));
+        assert!(!click(&mut ui, ready));
+    }
+    emit(b"updates verified");
 }
 
 fn mac() {

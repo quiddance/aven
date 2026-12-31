@@ -13,7 +13,7 @@ import folio_build
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ROOT / ".local/desktop-components"
-EIDOS = "0c9a656db53e61fd8a120dc061ad51c0e4eb6713"
+EIDOS = "d3d5f3b38a009711ffdf2fec6dcfb950bcfa9108"
 WINDOWS = "aarch64-pc-windows-msvc"
 CRATES = (
     "platforms/desktop/identity",
@@ -303,7 +303,7 @@ def check_startup(swift, cargo):
 
 def check_settings(swift, cargo):
     exchange(*build_peers(swift, cargo, "settings", "search_exchange"))
-    print("Settings: verified search, Back, Gallery, Make Default, Web transparency and detail return", flush=True)
+    print("Settings: verified search, Back, Gallery, Make Default, Web transparency and update requests", flush=True)
 
 
 def check_toolbar(swift, cargo):
