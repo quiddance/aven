@@ -62,12 +62,17 @@ impl Root {
     }
 
     fn drain(&mut self) -> Vec<Vec<u8>> {
+        self.updates(|_| {})
+    }
+
+    fn updates(&mut self, mut observe: impl FnMut(&eidos::Command)) -> Vec<Vec<u8>> {
         let mut commands = Commands::default();
         let mut result = Vec::new();
         unsafe {
             assert_eq!(eidos_ui_updates(self.0, &mut commands), 1);
             for index in 0..commands.len {
                 let cmd = &*commands.data.add(index);
+                observe(cmd);
                 if cmd.op == 30 {
                     // EIDOS_HOST_INTENT
                     assert!(cmd.text.len > 0);
@@ -518,4 +523,156 @@ fn download_rejects_wrong_owner_platform_reordered_or_modified_frames() {
     let mut root = download_root(WINDOW, 2);
     assert!(download_snapshot(&mut root, win));
     assert!(!download_snapshot(&mut root, win));
+}
+
+const SEARCH: &str =
+    include_str!("../../../platforms/desktop/settings-view/tests/fixtures/search-v1.jsonl");
+
+fn search_root(window: &str, session: &str) -> Option<Root> {
+    // SAFETY: both buffers live through this call. Headless tests never render the font.
+    let ptr = unsafe {
+        aven_settings_probe::aven_search_probe_create(
+            bytes(window.as_bytes()),
+            bytes(session.as_bytes()),
+        )
+    };
+    if ptr.is_null() {
+        return None;
+    }
+    let mut root = Root(ptr);
+    assert!(root.drain().is_empty());
+    Some(root)
+}
+
+fn search_frame(root: &mut Root, frame: &str) -> Option<(u32, u64)> {
+    // SAFETY: the root owns the UI and the frame lives through this call.
+    assert_eq!(
+        unsafe { eidos_ui_snapshot(root.0, bytes(frame.as_bytes())) },
+        1
+    );
+    let mut popup = None;
+    let events = root.updates(|command| {
+        if command.op == 56 && command.checked == 1 {
+            assert!(command.text.len >= 8);
+            // SAFETY: copy the Eidos list revision while the batch is borrowed.
+            let prefix = unsafe { std::slice::from_raw_parts(command.text.data, 8) };
+            popup = Some((command.id, u64::from_le_bytes(prefix.try_into().unwrap())));
+        }
+    });
+    assert!(events.is_empty());
+    popup
+}
+
+fn search_event(root: &mut Root, field: u32, kind: u32, payload: &[u8]) -> Vec<Vec<u8>> {
+    // SAFETY: all inputs live through the synchronous event.
+    assert_eq!(
+        unsafe { eidos_ui_event(root.0, field, kind, bytes(payload), 0) },
+        1
+    );
+    root.drain()
+}
+
+#[cfg(target_os = "windows")]
+fn packet(revision: u64, index: u32) -> Vec<u8> {
+    let mut payload = revision.to_le_bytes().to_vec();
+    payload.extend(index.to_le_bytes());
+    payload
+}
+
+#[test]
+fn search_suggestions_route_only_current_submissions_and_back() {
+    let mut root = search_root(WINDOW, PEER).unwrap();
+    let mut frames = SEARCH.lines();
+    let field = root.node("Find a setting").unwrap();
+    let first = search_frame(&mut root, frames.next().unwrap());
+    let action = |suffix: &str| format!("1|{WINDOW}|{PEER}|{suffix}").into_bytes();
+    // Eidos registers the native suggestion event binding only on Windows.
+    #[cfg(target_os = "windows")]
+    let chosen = {
+        let (id, revision) = first.unwrap();
+        assert_eq!(id, field);
+        let chosen = packet(revision, 1);
+        assert_eq!(search_event(&mut root, field, 10, &chosen), [b"visible:1"]);
+        assert!(search_event(&mut root, field, 8, &chosen).is_empty());
+        assert_eq!(
+            search_event(&mut root, field, 9, &chosen),
+            [action("1|pick:1")]
+        );
+        assert!(search_event(&mut root, field, 9, &chosen).is_empty());
+        chosen
+    };
+    #[cfg(not(target_os = "windows"))]
+    {
+        assert!(first.is_none());
+        assert_eq!(search_event(&mut root, field, 3, b""), [action("1|enter")]);
+    }
+    assert!(search_frame(&mut root, frames.next().unwrap()).is_none());
+    let back = root.node("Back").unwrap();
+    assert_eq!(root.click(back), [action("2|back")]);
+    let popup = search_frame(&mut root, frames.next().unwrap());
+    assert_eq!(
+        popup.map(|(id, _)| id),
+        cfg!(target_os = "windows").then_some(field)
+    );
+    assert_eq!(root.node("Find a setting"), Some(field));
+    assert!(root.click(back).is_empty());
+    assert!(search_event(&mut root, field, 3, b"").is_empty());
+    let popup = search_frame(&mut root, frames.next().unwrap());
+    assert_eq!(
+        popup.map(|(id, _)| id),
+        cfg!(target_os = "windows").then_some(field)
+    );
+    assert_eq!(root.node("Find a setting"), Some(field));
+    #[cfg(target_os = "windows")]
+    assert!(search_event(&mut root, field, 9, &chosen).is_empty());
+    assert_eq!(search_event(&mut root, field, 3, b""), [action("4|enter")]);
+    assert!(search_frame(&mut root, frames.next().unwrap()).is_none());
+    assert!(frames.next().is_none());
+    let last = root.node("Back").unwrap();
+    assert!(search_frame(&mut root, "").is_none());
+    assert!(root.node("Back").is_none());
+    assert!(root.click(last).is_empty());
+}
+
+#[test]
+fn search_edit_revokes_results_without_forwarding_text() {
+    let mut root = search_root(WINDOW, PEER).unwrap();
+    search_frame(&mut root, SEARCH.lines().next().unwrap());
+    let field = root.node("Find a setting").unwrap();
+    assert_eq!(search_event(&mut root, field, 1, b"synthetic"), [b"edit"]);
+    assert!(search_event(&mut root, field, 3, b"").is_empty());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn search_dismissal_revokes_results() {
+    let mut root = search_root(WINDOW, PEER).unwrap();
+    let (field, revision) = search_frame(&mut root, SEARCH.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        search_event(&mut root, field, 10, &packet(revision, 0)),
+        [b"hidden:1"]
+    );
+    assert!(search_event(&mut root, field, 9, &packet(revision, 0)).is_empty());
+    assert!(search_event(&mut root, field, 3, b"").is_empty());
+}
+
+#[test]
+fn search_rejects_wrong_owner_session_or_sequence() {
+    assert!(search_root("", PEER).is_none());
+    assert!(search_root(WINDOW, "").is_none());
+    let first = SEARCH.lines().next().unwrap();
+    for (window, session, frame) in [
+        (SESSION, PEER, first),
+        (WINDOW, SESSION, first),
+        (WINDOW, PEER, SEARCH.lines().nth(1).unwrap()),
+        (WINDOW, PEER, ""),
+        (WINDOW, PEER, "{}"),
+    ] {
+        let root = search_root(window, session).unwrap();
+        // SAFETY: the frame lives through this call and the rejected root is dropped.
+        assert_eq!(
+            unsafe { eidos_ui_snapshot(root.0, bytes(frame.as_bytes())) },
+            0
+        );
+    }
 }

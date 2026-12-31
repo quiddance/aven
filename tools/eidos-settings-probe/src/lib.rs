@@ -244,3 +244,62 @@ pub unsafe extern "C" fn aven_download_probe_create(window: Bytes, platform: u32
         ui
     })
 }
+
+/// Fixed Windows Settings search sequence, then an empty clear. Drop the root on rejection.
+/// Only a constant marker crosses the host-intent boundary for editor changes.
+///
+/// # Safety
+/// Supply two readable UUIDs for this call. Check the packaged arrow.left glyph before
+/// mounting. Transfer or destroy a non-null result once on its creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_search_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
+    use aven_settings_view::header::WindowsHeader;
+
+    let (Some(window), Some(session)) = (unsafe { identity(window) }, unsafe { identity(session) })
+    else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Settings Search", "space.aven.searchprobe", 640., 360.);
+        let actions = ui.host_intents();
+        let edits = ui.host_intents();
+        let visibility = ui.host_intents();
+        let header = WindowsHeader::mount_with_search(
+            &mut ui,
+            window.as_str(),
+            session.as_str(),
+            |key| key == "arrow.left",
+            move |bytes| {
+                actions.send(bytes);
+            },
+            move |_| {
+                edits.send(b"edit");
+            },
+            move |revision, open| {
+                let state = if open { "visible" } else { "hidden" };
+                visibility.send(format!("{state}:{revision}"));
+            },
+        )
+        .expect("validated search identities and host icon contract");
+        let header = RefCell::new(header);
+        let frames =
+            include_str!("../../../platforms/desktop/settings-view/tests/fixtures/search-v1.jsonl");
+        let sequence = RefCell::new(Some(frames.lines().chain([""]).enumerate()));
+        ui.on_snapshot(move |bytes| {
+            let mut header = header.borrow_mut();
+            if let Some((index, expected)) = sequence.borrow_mut().as_mut().and_then(Iterator::next)
+            {
+                if bytes == expected.as_bytes() {
+                    let frame = (!bytes.is_empty()).then_some(bytes);
+                    if header.apply(index as u64 + 1, frame) || frame.is_none() {
+                        return Ok(());
+                    }
+                }
+            }
+            sequence.take();
+            header.apply(u64::MAX, None);
+            Err("Invalid Settings search fixture sequence".into())
+        });
+        ui
+    })
+}
