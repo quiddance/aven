@@ -225,11 +225,92 @@ final class DesktopCommandSubmissionTests: XCTestCase {
             let f = try fixture(protected: true)
             XCTAssertTrue(f.bar.enableNewDocument())
             let bytes = try f.event()
+            let dismiss = try dismissal(bytes)
             try f.owner.lockProtectedSpace(f.state.spaceID)
+            XCTAssertFalse(f.root.consumeDismissal(dismiss, state: f.state, bar: f.bar))
             f.reject(bytes)
             let request = try f.owner.beginSpaceAuthentication(in: nil, space: f.state.spaceID)
             try f.owner.finishSpaceAuthentication(in: nil, token: request.token, authenticated: true)
             f.reject(bytes)
+            XCTAssertFalse(f.root.consumeDismissal(dismiss, state: f.state, bar: f.bar))
         }
     #endif
+}
+
+extension DesktopCommandSubmissionTests {
+    private func dismissal(_ selection: Data, opening: UInt64 = 1, suffix: String = "", next: Bool = false) throws
+        -> Data
+    {
+        var event = try XCTUnwrap(JSONSerialization.jsonObject(with: selection) as? [String: Any])
+        let payload = try XCTUnwrap(event["payload"] as? String)
+        let row = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])
+        let session = try XCTUnwrap(row["session"] as? String)
+        let revision = try XCTUnwrap(row["revision"] as? NSNumber)
+        if next {
+            let rootRevision = try XCTUnwrap(event["revision"] as? NSNumber)
+            event["revision"] = rootRevision.uint64Value + 1
+        }
+        let number = revision.uint64Value + (next ? 1 : 0)
+        event["kind"] = "dismiss"
+        event["payload"] = "1|\(session)|\(opening)|\(number)\(suffix)"
+        return try JSONSerialization.data(withJSONObject: event, options: .sortedKeys)
+    }
+
+    func testDismissalRetiresOnlyTheDisplayedOpeningOnce() throws {
+        let f = try fixture()
+        XCTAssertTrue(f.bar.enableNewDocument())
+        let first = try dismissal(f.event())
+        let selection = try f.event()
+        let event = try dismissal(selection)
+        let other = try XCTUnwrap(DesktopCommandBar(workspace: f.owner, editCurrent: false))
+        XCTAssertFalse(f.root.consumeDismissal(event, state: f.state, bar: other))
+        XCTAssertNil(f.root.resolve(event, state: f.state))
+        for bad in [
+            first, selection, try dismissal(selection, opening: 2), try dismissal(selection, suffix: "|"),
+            event + Data([32]),
+        ] {
+            XCTAssertFalse(f.root.consumeDismissal(bad, state: f.state, bar: f.bar))
+        }
+        XCTAssertNotNil(f.root.resolve(selection, state: f.state))
+        XCTAssertTrue(f.root.consumeDismissal(event, state: f.state, bar: f.bar))
+        XCTAssertFalse(f.root.consumeDismissal(event, state: f.state, bar: f.bar))
+        f.reject(selection)
+        XCTAssertTrue(f.root.present(f.state, find: nil, bar: nil) { _ in true })
+        let reopened = try dismissal(f.event(), opening: 4)
+        XCTAssertFalse(f.root.consumeDismissal(event, state: f.state, bar: f.bar))
+        XCTAssertTrue(f.root.consumeDismissal(reopened, state: f.state, bar: f.bar))
+    }
+
+    func testDismissalRejectsChangedDraftAndSelection() throws {
+        let f = try fixture()
+        f.bar.setQuery("Docs")
+        let original = try dismissal(f.event())
+        f.bar.moveSelection(1)
+        XCTAssertFalse(f.root.consumeDismissal(original, state: f.state, bar: f.bar))
+        let moved = try dismissal(f.event())
+        f.bar.setQuery("different")
+        XCTAssertFalse(f.root.consumeDismissal(moved, state: f.state, bar: f.bar))
+    }
+
+    func testDismissalCannotInterruptSubmissionOrDelivery() throws {
+        let f = try fixture()
+        XCTAssertTrue(f.bar.enableNewDocument())
+        let selection = try f.event { $0.id.target == .newDocument }
+        let event = try dismissal(selection)
+        XCTAssertFalse(
+            f.root.submitCommand(
+                selection, state: f.state, bar: f.bar,
+                admit: { _ in
+                    XCTAssertFalse(f.root.consumeDismissal(event, state: f.state, bar: f.bar))
+                    return false
+                }
+            ) { _, _, _ in XCTFail() })
+        let refresh = try dismissal(selection, next: true)
+        XCTAssertTrue(
+            f.root.present(f.state, find: nil, bar: f.bar) { _ in
+                XCTAssertFalse(f.root.consumeDismissal(refresh, state: f.state, bar: f.bar))
+                return true
+            })
+        XCTAssertTrue(f.root.consumeDismissal(refresh, state: f.state, bar: f.bar))
+    }
 }
