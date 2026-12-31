@@ -150,3 +150,24 @@ the five-group factory from `b0db5006`, the matching core sources at
 | libaven_settings_probe.a | `b0575b82dcb9454541927e50fbd8a967b8779599830dfbf886bef595c29355af` |
 | MacSettingsCommand.swift | `1f76b906bcd9d3bd802ce8261de5455f5d45a24c1de707bb5269160d13cfb4b2` |
 | Signed executable | `7cb0006493ff6215d26dc6e1c3ad3d1c20b693cf38dec5463b6ed7a08ca8c20b` |
+
+## QUI-662 · 1 January 2027
+
+At Aven `4838b7a3` with Eidos `d3d5f3b3`, the combined archive passed
+42 host tests. The Mac consumer passed twice with fresh synthetic homes
+in one isolated macOS 26.6.2 session. Graphics, clipboard sharing and
+audio were off. The local command reached Updates, revealed the mounted
+switch and returned to Links. Reversing the edit restored the in-memory
+value. Old events were refused. The earlier filter, Escape, Web transparency
+and Back checks also passed. The guest copy was retired and the guest stopped.
+
+The six-group factory is a Mac fixture. Its 4096-byte line limit fits
+the Mac toggle. Windows status frames can require 32 KiB and need their
+own qualification. The Windows ARM64 archive was cross-built only.
+No operating system defaults, updater or live Settings route were invoked.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| MacSettingsCommand.swift | `d54116801cd7f92d75b63b91966d8a693a7d4eb45608e83c0afeb83326ac77a7` |
+| libaven_settings_probe.a | `dd6d986767c1ab7511127e0d23e0635a776e680587b2f8b77996f1c145e213b0` |
+| Signed executable | `761e6cba110e3ea12b96b1966ec7fd33d74744e46726540df7418aef7fec7af8` |
