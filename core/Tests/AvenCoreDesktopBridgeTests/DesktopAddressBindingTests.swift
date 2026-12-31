@@ -19,7 +19,9 @@ final class DesktopAddressBindingTests: XCTestCase {
             let tab = AvenTab(url: try XCTUnwrap(URL(string: address)))
             workspace.spaces[0].tabs = [tab]
             workspace.spaces[0].selectedTabID = tab.id
-            page = Address.Page(tab: tab.id, profile: workspace.spaces[0].profileID, visible: tab.url, document: UUID())
+            page = Address.Page(
+                tab: tab.id, profile: workspace.spaces[0].profileID, workspaceURL: tab.url, visible: tab.url,
+                document: UUID())
         }
         try JSONEncoder().encode(workspace).write(to: path)
         let owner = try DesktopWorkspace(path: path.path)
@@ -97,7 +99,8 @@ final class DesktopAddressBindingTests: XCTestCase {
         let snapshot = try XCTUnwrap(window.snapshot)
         let tab = try XCTUnwrap(snapshot.spaces[0].tabs.first)
         let page = Address.Page(
-            tab: tab.id, profile: snapshot.spaces[0].profileID, visible: tab.url, document: UUID(),
+            tab: tab.id, profile: snapshot.spaces[0].profileID, workspaceURL: tab.url, visible: tab.url,
+            document: UUID(),
             committed: .init(id: UUID(), url: tab.url, security: .dangerous))
         var live = Address.Selection(window: window.generation, isPrivate: true, epoch: UUID(), page: page)
         let binding = Address(privateWindow: window) { live }
@@ -109,15 +112,65 @@ final class DesktopAddressBindingTests: XCTestCase {
         let next = try XCTUnwrap(binding.present())
         XCTAssertEqual(next.label, "https://private.test/path")
         XCTAssertEqual(binding.resolve(event(next)), .openCommandBar(edit: true, split: false))
+        live.page?.committed = nil
+        live.page?.visible = try XCTUnwrap(URL(string: "https://pending.test/path"))
+        live.page?.document = UUID()
+        let pending = try XCTUnwrap(binding.present())
+        XCTAssertEqual(pending.label, "https://pending.test/path")
+        XCTAssertEqual(pending.hint, "")
+        live.page?.document = UUID()
+        XCTAssertNil(binding.resolve(event(pending)))
         live.isPrivate = false
         XCTAssertNil(binding.present())
         withExtendedLifetime(owner) {}
     }
 
+    func testLocalAndInternalAddressEligibility() throws {
+        for address in [
+            "file:///C:/example.html", "view-source:https://example.test/path", "view-source:http://example.test/",
+            "view-source:file:///tmp/a", "chrome-untrusted://example.test/path", "devtools://devtools/path",
+        ] {
+            let url = try XCTUnwrap(URL(string: address))
+            let page = Address.Page(tab: UUID(), profile: UUID(), workspaceURL: url, visible: url, document: UUID())
+            XCTAssertEqual(Address.content(page, full: true)?.label, address)
+        }
+    }
+
+    func testSelectedFolioOffersEditingWithoutAWebPage() throws {
+        let (owner, initial) = try fixture("https://ordinary.test/")
+        var live = initial
+        var folio = AvenTab(url: try XCTUnwrap(URL(string: "about:blank")))
+        folio.folioID = UUID()
+        try owner.mutate {
+            $0.spaces[0].tabs.append(folio)
+            $0.spaces[0].selectedTabID = folio.id
+        }
+        let binding = Address(owner: owner, window: live.window) { live }
+        live.page?.tab = folio.id
+        live.page?.workspaceURL = folio.url
+        live.page?.visible = folio.url
+        XCTAssertNil(binding.present())
+        live.page = nil
+        let frame = try XCTUnwrap(binding.present())
+        XCTAssertEqual(frame.label, "Search or Enter URL…")
+        XCTAssertTrue(frame.hint.isEmpty)
+        XCTAssertEqual(binding.resolve(event(frame)), .openCommandBar(edit: true, split: false))
+        let old = try XCTUnwrap(binding.present())
+        try owner.mutate { $0.spaces[0].selectedTabID = initial.page?.tab }
+        XCTAssertNil(binding.resolve(event(old)))
+        XCTAssertNil(binding.present())
+        live = initial
+        XCTAssertEqual(binding.present()?.label, "ordinary.test")
+    }
+
     func testCredentialsAndRawSchemesAreNeverPresented() throws {
-        for url in ["https://name:secret@example.test/path", "data:text/plain,hidden", "javascript:alert(1)"] {
+        for url in [
+            "https://name:secret@example.test/path", "data:text/plain,hidden", "javascript:alert(1)",
+            "view-source:https://name:secret@example.test/", "view-source:file://remote/path",
+        ] {
             let page = Address.Page(
-                tab: UUID(), profile: UUID(), visible: try XCTUnwrap(URL(string: url)), document: UUID())
+                tab: UUID(), profile: UUID(), workspaceURL: try XCTUnwrap(URL(string: url)),
+                visible: try XCTUnwrap(URL(string: url)), document: UUID())
             XCTAssertNil(Address.content(page, full: true))
             XCTAssertNil(Address.content(page, full: false))
         }
