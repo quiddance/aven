@@ -15,6 +15,7 @@ fn frame<'a>(window: &str, data: &'a str) -> Snapshot<'a> {
         space: SPACE,
         sidebar_token: TOKEN,
         sidebar: data.as_bytes(),
+        commands: None,
         find: Some((
             FindScope {
                 window: window.into(),
@@ -205,4 +206,147 @@ fn deferred_mount_fails_closed_and_old_edits_cannot_cross_revocation() {
         .inspect()
         .iter()
         .all(|n| n.text.is_empty() && n.label.is_empty()));
+}
+
+const SESSION: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000081";
+
+fn opened(session: &str) -> Snapshot<'static> {
+    let mut snapshot = frame(WINDOW, DATA);
+    snapshot.commands = Some(aven_desktop_view::CommandScope {
+        window: WINDOW.into(),
+        space: SPACE.into(),
+        session: session.into(),
+    });
+    snapshot
+}
+
+fn commands(session: &str, revision: u64) -> Vec<u8> {
+    let mut frames: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../command-ui/tests/fixtures/command-v1.json"
+    ))
+    .unwrap();
+    frames[0]["session"] = session.into();
+    frames[0]["revision"] = revision.into();
+    serde_json::to_vec(&frames[0]).unwrap()
+}
+
+#[test]
+fn simultaneous_actions_and_independent_refreshes_retain_their_owners() {
+    let (mut ui, mut view, events) = mount(WINDOW);
+    assert!(view.apply(WINDOW, 1, Some(opened(SESSION))));
+    let route = view.command_route().unwrap();
+    assert!(view.apply_commands(&route, 1, Some(&commands(SESSION, 1))));
+    let query = node(&ui, "Find in page").id;
+    let tab = node(&ui, "Regular").id;
+    let row = node(&ui, "New Document").id;
+    let site = node(&ui, "東京, https://example.test/news, Frequent site").id;
+    assert_eq!(event(&mut ui, query, 1, "日本語"), 1);
+    for id in [tab, row, site] {
+        assert_eq!(event(&mut ui, id, 0, ""), 1);
+    }
+    let received = events.borrow();
+    let [Intent::Find(_, FindIntent::Edit(_)), Intent::Sidebar(_), Intent::Command(result), Intent::Command(frequent)] =
+        &received[..]
+    else {
+        panic!("expected all three components")
+    };
+    assert_eq!(result.scope().window, WINDOW);
+    assert_eq!(result.scope().space, SPACE);
+    assert_eq!(result.intent().session.as_ref(), SESSION);
+    assert!(matches!(
+        result.intent().action,
+        aven_command_view::Action::Result(_)
+    ));
+    assert!(matches!(
+        frequent.intent().action,
+        aven_command_view::Action::Frequent(_)
+    ));
+    let mut update = opened(SESSION);
+    update.find.as_mut().unwrap().1.count = "2 of 2".into();
+    update.sidebar_token = SECOND;
+    assert!(view.apply(WINDOW, 2, Some(update)));
+    assert!(view.is_current_command(result) && view.is_current_command(frequent));
+    assert!(view.apply_commands(&route, 2, Some(&commands(SESSION, 2))));
+    assert!(!view.is_current_command(result) && !view.is_current_command(frequent));
+    assert_eq!(node(&ui, "New Document").id, row);
+    assert!(!view.apply_commands(&route, 1, Some(&commands(SESSION, 1))));
+    assert!(ui.inspect().iter().all(|n| n.label != "New Document"));
+    assert_eq!(node(&ui, "Find in page").id, query);
+    assert_eq!(node(&ui, "Find in page").text, "日本語");
+    assert_eq!(node(&ui, "Regular").id, tab);
+}
+
+#[test]
+fn close_reopen_replacement_and_window_loss_retire_command_routes() {
+    let (mut ui, mut view, events) = mount(WINDOW);
+    assert!(view.apply(WINDOW, 1, Some(opened(SESSION))));
+    let old = view.command_route().unwrap();
+    let bytes = commands(SESSION, 1);
+    assert!(view.apply_commands(&old, 1, Some(&bytes)));
+    let row = node(&ui, "New Document").id;
+    assert_eq!(event(&mut ui, row, 0, ""), 1);
+    let Some(Intent::Command(click)) = events.borrow_mut().pop() else {
+        panic!("missing click")
+    };
+    assert!(view.is_current_command(&click));
+    assert!(view.apply(WINDOW, 2, Some(frame(WINDOW, DATA))));
+    assert!(view.command_route().is_none());
+    assert!(!view.is_current_command(&click));
+    assert!(view.apply(WINDOW, 3, Some(opened(SESSION))));
+    let next = view.command_route().unwrap();
+    assert!(next != old);
+    assert!(view.apply_commands(&next, 1, Some(&bytes)));
+    assert!(!view.is_current_command(&click));
+    assert!(!view.apply_commands(&old, 2, None));
+    assert_ne!(node(&ui, "New Document").id, row);
+    assert_eq!(event(&mut ui, row, 0, ""), 0);
+    assert!(view.apply(WINDOW, 4, Some(opened(SECOND))));
+    assert!(!view.apply_commands(&next, 2, Some(&commands(SESSION, 2))));
+    let last = view.command_route().unwrap();
+    assert!(view.apply_commands(&last, 1, Some(&commands(SECOND, 1))));
+    let current = node(&ui, "New Document").id;
+    eidos::batch(|| {
+        assert!(view.apply(WINDOW, 5, None));
+        let _ = event(&mut ui, current, 0, "");
+        assert!(!view.apply_commands(&last, 2, Some(&commands(SECOND, 2))));
+    });
+    assert!(events.borrow().is_empty());
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label.is_empty() && n.text.is_empty()));
+}
+
+#[test]
+fn foreign_or_deferred_mount_cannot_redeliver_a_command() {
+    let (mut ui, mut view, events) = mount(WINDOW);
+    assert!(view.apply(WINDOW, 1, Some(opened(SESSION))));
+    let route = view.command_route().unwrap();
+    let (mut other_ui, mut other, _) = mount(WINDOW);
+    assert!(other.apply(WINDOW, 1, Some(opened(SESSION))));
+    let bytes = commands(SESSION, 1);
+    assert!(!other.apply_commands(&route, 1, Some(&bytes)));
+    assert!(other_ui.inspect().iter().all(|n| n.label != "New Document"));
+    assert!(view.apply_commands(&route, 1, Some(&bytes)));
+    let old = node(&ui, "New Document").id;
+    eidos::batch(|| {
+        assert!(view.apply_commands(&route, 2, Some(&commands(SESSION, 2))));
+        let _ = event(&mut ui, old, 0, "");
+        assert!(!view.apply(WINDOW, 2, Some(opened(SECOND))));
+        let _ = event(&mut ui, old, 0, "");
+    });
+    assert!(view.command_route().is_none());
+    assert!(events.borrow().is_empty());
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label.is_empty() && n.text.is_empty()));
+    let mut bad = opened(SESSION);
+    bad.commands.as_mut().unwrap().space = SECOND.into();
+    assert!(!view.apply(WINDOW, 3, Some(bad)));
+    let other_route = other.command_route().unwrap();
+    assert!(other.apply_commands(&other_route, 1, Some(&bytes)));
+    let active = node(&other_ui, "New Document").id;
+    drop(other);
+    assert_eq!(event(&mut other_ui, active, 0, ""), 0);
 }

@@ -1,6 +1,10 @@
 //! Provisional composition for one regular window. The caller owns the Eidos root and page.
+mod commands;
+
 use aven_find_ui::{Appearance, FindIntent, FindSnapshot, FindView};
 use aven_sidebar_view::{Intent as SidebarIntent, SidebarView};
+use commands::CommandSlot;
+pub use commands::{CommandEvent, CommandRoute, CommandScope};
 use eidos::{signal, style, Signal, Ui};
 use std::{cell::RefCell, rc::Rc};
 
@@ -15,6 +19,7 @@ pub struct FindScope {
 pub enum Intent {
     Sidebar(SidebarIntent),
     Find(FindScope, FindIntent),
+    Command(CommandEvent),
 }
 
 pub struct Snapshot<'a> {
@@ -23,6 +28,8 @@ pub struct Snapshot<'a> {
     pub sidebar: &'a [u8],
     /// None retires the editor. A replacement document always gets a fresh identity.
     pub find: Option<(FindScope, FindSnapshot)>,
+    /// Declare the open command bar. Its result frames arrive independently.
+    pub commands: Option<CommandScope>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -35,6 +42,7 @@ pub struct DesktopView {
     window: String,
     latest: Option<u64>,
     sidebar: SidebarView,
+    commands: CommandSlot,
     editor: Signal<Option<Editor>>,
     mounted: Rc<RefCell<Option<FindView>>>,
 }
@@ -50,12 +58,17 @@ impl DesktopView {
         let mounted = Rc::new(RefCell::new(None));
         let handle = mounted.clone();
         let mut sidebar = None;
+        let mut commands = None;
+        let results = emit.clone();
         ui.row(style! {}, |ui| {
             ui.column(style! {}, |ui| {
                 sidebar = Some(SidebarView::mount(ui, move |intent| {
                     clicks(Intent::Sidebar(intent));
                 }));
             });
+            commands = Some(CommandSlot::mount(ui, move |event| {
+                results(Intent::Command(event));
+            }));
             ui.for_each_keyed(
                 move || rows.get().into_iter().collect(),
                 |item| item.generation,
@@ -74,6 +87,7 @@ impl DesktopView {
         Self {
             window,
             latest: None,
+            commands: commands.expect("Eidos builds static containers synchronously"),
             sidebar: sidebar.expect("Eidos builds static containers synchronously"),
             editor,
             mounted,
@@ -81,7 +95,7 @@ impl DesktopView {
     }
 
     /// The owner assigns strictly increasing revisions before delivery, including revocations.
-    /// Enter on the UI thread outside a reactive batch. A rejected current frame clears both views.
+    /// Enter on the UI thread outside a reactive batch. A rejected current frame clears all views.
     pub fn apply(&mut self, window: &str, revision: u64, snapshot: Option<Snapshot<'_>>) -> bool {
         if window != self.window || self.latest.is_some_and(|last| revision <= last) {
             return false;
@@ -96,11 +110,32 @@ impl DesktopView {
             snapshot.space,
             Some((snapshot.sidebar_token, snapshot.sidebar)),
         ) && self.update_editor(revision, snapshot.space, snapshot.find)
+            && self
+                .commands
+                .bind(window, snapshot.space, revision, snapshot.commands)
         {
             return true;
         }
         self.clear();
         false
+    }
+
+    /// Capture once at opening. Never retag an earlier delivery with a later route.
+    pub fn command_route(&self) -> Option<CommandRoute> {
+        self.commands.route()
+    }
+
+    pub fn apply_commands(
+        &mut self,
+        route: &CommandRoute,
+        revision: u64,
+        bytes: Option<&[u8]>,
+    ) -> bool {
+        self.commands.apply(route, revision, bytes)
+    }
+
+    pub fn is_current_command(&self, event: &CommandEvent) -> bool {
+        self.commands.is_current(event)
     }
 
     fn update_editor(
@@ -135,6 +170,7 @@ impl DesktopView {
     }
 
     fn clear(&self) {
+        self.commands.close();
         self.retire_editor();
         self.sidebar.apply(&self.window, "", None);
     }
