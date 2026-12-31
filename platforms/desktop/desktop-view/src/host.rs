@@ -55,7 +55,7 @@ struct Commands<'a> {
 }
 
 // Derived struct deserializers also accept positional arrays. Require named objects here.
-fn object<'a, T: Deserialize<'a>>(data: &'a [u8]) -> Option<T> {
+pub(super) fn object<'a, T: Deserialize<'a>>(data: &'a [u8]) -> Option<T> {
     if !data.trim_ascii_start().starts_with(b"{") {
         return None;
     }
