@@ -38,3 +38,19 @@ was retired and the owned guest stopped.
 | DesktopProbe.h | `a7ef4be3bb575affef2752c442a26aa7c1af91e8ef1baba9d96b8ebd6f1b200d` |
 | libaven_settings_probe.a | `c4acbd84b19ffd0d98a95452a7964039aee68043b0c5c28abfe982834e3b4617` |
 | Signed DesktopHost | `e227e4a5520674a363a0dd8716088ef9977d7e5d8629395f7456caff75acb3c7` |
+
+## Recheck with the page replacement guard
+
+At Aven `3cd14fedaba12afa9ad9810e4038eae2cda35345`, the same AppKit
+source, Eidos #53 and three unchanged fixtures passed again on macOS
+26.6.2. Both modes ran twice in alternating order with fresh homes in
+a separate hidden guest session with audio and clipboard disabled.
+The guest copy was retired and the owned guest stopped. These fixtures
+retain page lifetime one. They verify the existing refresh and clear
+journeys with the new guard linked. Page replacement itself is covered
+separately by the desktop-view host tests.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| libaven_settings_probe.a | `9e573cd8af46a088dab6985000aee746d542499a5e7c14731701c9e1afe13647` |
+| Signed DesktopHost | `33eaf435820c8a8b881d960a8532e77e8eb9962c13fd8a6971487df35fd3248a` |
