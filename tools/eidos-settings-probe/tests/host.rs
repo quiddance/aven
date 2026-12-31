@@ -1650,6 +1650,116 @@ fn command_overlay_factory_requires_a_window_and_supported_platform() {
     }
 }
 
+const UPDATES_SESSION: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000007";
+
+fn updates_root(session: &str) -> Option<Root> {
+    // SAFETY: the input slices live through construction. Root owns the successful result.
+    let ptr = unsafe {
+        aven_settings_probe::aven_general_updates_create(
+            bytes(WINDOW.as_bytes()),
+            bytes(SESSION.as_bytes()),
+            bytes(DEFAULT_SESSION.as_bytes()),
+            bytes(PEER.as_bytes()),
+            bytes(SWITCHER_SESSION.as_bytes()),
+            bytes(TRANSPARENCY_SESSION.as_bytes()),
+            bytes(session.as_bytes()),
+        )
+    };
+    (!ptr.is_null()).then(|| Root(ptr))
+}
+
+fn updates_frames(revision: u64, automatic: bool) -> Vec<u8> {
+    let mut data = transparency_frames(revision);
+    data.push(b'\n');
+    data.extend(
+        json!({"version":1,"window":WINDOW,"session":UPDATES_SESSION,"revision":revision,
+        "automatic":automatic,"canAutomatic":true,"action":"none","canPerform":false,"status":""})
+        .to_string()
+        .bytes(),
+    );
+    data
+}
+
+#[test]
+fn general_updates_reveals_without_focus_and_retires_old_switches() {
+    let mut root = updates_root(UPDATES_SESSION).unwrap();
+    assert!(probe_step(&mut root, &updates_frames(1, true)));
+    // SAFETY: inspect owned values on the creating thread.
+    let nodes = unsafe { (*root.0).inspect() };
+    assert!(nodes.iter().any(|n| n.text == "Web transparency"));
+    let heading = nodes.iter().find(|n| n.text == "Updates").unwrap().id;
+    let scroll = nodes.iter().find(|n| n.kind == 6).unwrap().id;
+    let request = reveal_request(1, 5);
+    // SAFETY: synchronous dispatch only borrows the request during this call.
+    assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(&request)) }, 1);
+    let mut targets = Vec::new();
+    assert!(root
+        .updates(|cmd| {
+            assert_ne!(cmd.op, 13);
+            if cmd.op == 64 {
+                targets.push((cmd.id, cmd.index));
+            }
+        })
+        .is_empty());
+    assert_eq!(targets, [(heading, scroll)]);
+    let label = "Download updates automatically";
+    for (revision, value) in [(1, 0), (2, 1)] {
+        let id = root.node(label).unwrap();
+        // SAFETY: dispatch a synthetic toggle to the live root.
+        unsafe { eidos_ui_event(root.0, id, 2, bytes(&[]), value) };
+        assert_eq!(
+            root.drain(),
+            [format!("1|{WINDOW}|{UPDATES_SESSION}|{revision}|automatic|{value}").into_bytes()]
+        );
+        assert!(probe_step(
+            &mut root,
+            &updates_frames(revision + 1, value == 1)
+        ));
+        // SAFETY: replay the retired node identifier on the same live root.
+        unsafe { eidos_ui_event(root.0, id, 2, bytes(&[]), value) };
+        assert!(root.drain().is_empty());
+    }
+    assert!(probe_step(&mut root, b""));
+    assert!(root.node(label).is_none());
+    assert!(!probe_step(&mut root, &updates_frames(4, true)));
+}
+
+#[test]
+fn general_updates_requires_six_distinct_sessions_and_complete_fresh_frames() {
+    for session in [
+        SESSION,
+        DEFAULT_SESSION,
+        PEER,
+        SWITCHER_SESSION,
+        TRANSPARENCY_SESSION,
+        "bad",
+    ] {
+        assert!(updates_root(session).is_none());
+    }
+    let mut old = transparency_root(TRANSPARENCY_SESSION).unwrap();
+    assert!(!probe_step(&mut old, &updates_frames(1, true)));
+    let mut extra = updates_frames(2, true);
+    extra.extend(b"\n{}");
+    let mut partial = updates_frames(2, true);
+    partial.pop();
+    for invalid in [
+        extra,
+        partial,
+        transparency_frames(2),
+        updates_frames(1, false),
+        reveal_request(2, 5),
+        reveal_request(1, 6),
+        reveal_request(1, 5),
+    ] {
+        let mut root = updates_root(UPDATES_SESSION).unwrap();
+        assert!(probe_step(&mut root, &updates_frames(1, true)));
+        assert!(probe_step(&mut root, &reveal_request(1, 5)));
+        assert!(!probe_step(&mut root, &invalid));
+        assert!(root.node("Download updates automatically").is_none());
+        assert!(root.node("View").is_none());
+    }
+}
+
 const TRANSPARENCY_SESSION: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000006";
 
 fn transparency_root(session: &str) -> Option<Root> {
@@ -1761,4 +1871,74 @@ fn general_transparency_requires_five_distinct_sessions_and_exact_frames() {
     assert!(probe_step(&mut root, &transparency_frames(1)));
     assert!(probe_step(&mut root, &reveal_request(1, 4)));
     assert!(!probe_step(&mut root, &reveal_request(1, 4)));
+}
+
+#[test]
+fn page_editor_emits_only_scoped_edit_markers_and_current_dismissal() {
+    use aven_settings_probe::aven_command_editor_probe_create;
+    const OWNER: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000000";
+    const OPEN: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000081";
+    let frames =
+        include_str!("../../../platforms/desktop/desktop-view/tests/fixtures/window-v1.jsonl");
+    let create = |owner: &str, platform| {
+        // SAFETY: the input lives through creation and Root owns each valid result.
+        let ptr = unsafe { aven_command_editor_probe_create(bytes(owner.as_bytes()), platform) };
+        if ptr.is_null() {
+            None
+        } else {
+            Some(Root(ptr))
+        }
+    };
+    assert!(create("bad", 1).is_none());
+    assert!(create(OWNER, 3).is_none());
+    for platform in [1, 2] {
+        let mut root = create(OWNER, platform).unwrap();
+        let mut field = None;
+        let expected = |kind: &str, revision: usize, payload: String| {
+            json!({
+                "version":1,"window":OWNER,"space":WINDOW,"kind":kind,"revision":revision,"payload":payload
+            })
+        };
+        for (index, (line, toolbar)) in frames.lines().zip(TOOLBAR.lines()).take(2).enumerate() {
+            let revision = index + 1;
+            let mut frame: Value = serde_json::from_str(line).unwrap();
+            let mut bar: Value = serde_json::from_str(&toolbar.replace(WINDOW, OWNER)).unwrap();
+            bar["page"] = json!(1);
+            frame["content"]["toolbar"] = bar;
+            frame["content"]["find"] = Value::Null;
+            frame["content"]["commands"]["generation"] = json!(index);
+            assert!(probe_step(&mut root, &serde_json::to_vec(&frame).unwrap()));
+            let id = root.node("Command query").unwrap();
+            assert_eq!(*field.get_or_insert(id), id);
+            let draft = ["local", "local2"][index];
+            let events = search_event(&mut root, id, 1, draft.as_bytes());
+            assert_eq!(events.len(), 1);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&events[0]).unwrap(),
+                expected(
+                    "editor",
+                    revision,
+                    format!("1|{OPEN}|1|{revision}|{revision}|edit")
+                )
+            );
+        }
+        // SAFETY: the root owns this UI on the test thread.
+        let shield = unsafe { (*root.0).inspect() }
+            .into_iter()
+            .find(|node| node.kind == 22)
+            .unwrap()
+            .id;
+        let messages = root.click(shield);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&messages[0]).unwrap(),
+            expected("dismiss", 2, format!("2|{OPEN}|1|2|2"))
+        );
+        assert!(root.click(shield).is_empty());
+        assert!(root.node("Command query").is_none());
+        assert!(probe_step(
+            &mut root,
+            frames.lines().nth(2).unwrap().as_bytes()
+        ));
+    }
 }

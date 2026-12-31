@@ -21,6 +21,15 @@ EidosUi* aven_general_transparency_create(EidosBytes window,
                                           EidosBytes sidebar,
                                           EidosBytes switcher,
                                           EidosBytes transparency);
+// Six distinct sessions. Append LF Updates JSON after Web transparency.
+// Opcode 2 additionally accepts heading byte 5 for Updates.
+EidosUi* aven_general_updates_create(EidosBytes window,
+                                     EidosBytes startup,
+                                     EidosBytes default_browser,
+                                     EidosBytes sidebar,
+                                     EidosBytes switcher,
+                                     EidosBytes transparency,
+                                     EidosBytes updates);
 #ifdef __cplusplus
 }
 #endif

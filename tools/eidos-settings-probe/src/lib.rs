@@ -106,7 +106,7 @@ pub unsafe extern "C" fn aven_desktop_toolbar_probe_create(window: Bytes) -> *mu
 #[no_mangle]
 pub unsafe extern "C" fn aven_page_slot_probe_create(window: Bytes, platform: u8) -> *mut Ui {
     // SAFETY: the caller lends the UUID buffer through this call.
-    unsafe { page_probe(window, platform, false) }
+    unsafe { page_probe(window, platform, PageMode::Page) }
 }
 
 /// Page-slot probe with a dismissible command backdrop.
@@ -117,10 +117,72 @@ pub unsafe extern "C" fn aven_page_slot_probe_create(window: Bytes, platform: u8
 #[no_mangle]
 pub unsafe extern "C" fn aven_command_overlay_probe_create(window: Bytes, platform: u8) -> *mut Ui {
     // SAFETY: the caller lends the UUID buffer through this call.
-    unsafe { page_probe(window, platform, true) }
+    unsafe { page_probe(window, platform, PageMode::Overlay) }
 }
 
-unsafe fn page_probe(window: Bytes, platform: u8, overlay: bool) -> *mut Ui {
+/// Synthetic editor on the page-slot root. Emits edit markers without draft text.
+///
+/// # Safety
+/// Supply a readable UUID buffer through construction. Transfer or destroy the
+/// returned non-null root exactly once on the creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_command_editor_probe_create(window: Bytes, platform: u8) -> *mut Ui {
+    // SAFETY: the caller lends the UUID buffer through this call.
+    unsafe { page_probe(window, platform, PageMode::Editor) }
+}
+
+enum PageMode {
+    Page,
+    Overlay,
+    Editor,
+}
+
+struct EditorProbe(eidos::HostIntents);
+
+impl aven_desktop_view::CommandOwner for EditorProbe {
+    fn seed(&self, _: &aven_desktop_view::CommandScope, _: u64) -> Option<(String, String)> {
+        Some(("Command query".into(), "initial".into()))
+    }
+
+    fn event(
+        &self,
+        source: aven_desktop_view::CommandSource<'_>,
+        event: aven_command_view::EditorEvent,
+    ) {
+        if let aven_command_view::EditorInput::Edit(text) = event.input {
+            // The guest and this disposable owner share the same synthetic inputs.
+            // Report a mismatch without copying the received draft into a host event.
+            if !matches!(
+                (event.generation, text.as_str()),
+                (1, "local") | (2, "local2")
+            ) {
+                self.0.send("unexpected-edit");
+                return;
+            }
+            let payload = format!(
+                "1|{}|{}|{}|{}|edit",
+                source.scope.session, source.opening, event.revision, event.generation
+            );
+            self.0.send(
+                serde_json::json!({
+                    "version":1, "kind":"editor", "window":source.scope.window,
+                    "space":source.scope.space, "revision":source.root_revision, "payload":payload
+                })
+                .to_string(),
+            );
+        }
+    }
+
+    fn tab(
+        &self,
+        _: aven_desktop_view::CommandSource<'_>,
+        _: aven_command_view::TabRequest,
+    ) -> bool {
+        false
+    }
+}
+
+unsafe fn page_probe(window: Bytes, platform: u8, mode: PageMode) -> *mut Ui {
     use aven_toolbar_view::Host;
     let host = match platform {
         1 => Host::Mac,
@@ -133,12 +195,18 @@ unsafe fn page_probe(window: Bytes, platform: u8, overlay: bool) -> *mut Ui {
     };
     eidos::create_app(|| {
         let mut ui = Ui::new("Desktop", "space.aven.pageprobe", 1200., 800.);
-        let mount = if overlay {
-            aven_desktop_view::mount_window_with_command_overlay
-        } else {
-            aven_desktop_view::mount_window_with_page
-        };
-        mount(&mut ui, id.as_str().to_owned(), host).expect("validated desktop identity");
+        let window = id.as_str().to_owned();
+        match mode {
+            PageMode::Page => aven_desktop_view::mount_window_with_page(&mut ui, window, host),
+            PageMode::Overlay => {
+                aven_desktop_view::mount_window_with_command_overlay(&mut ui, window, host)
+            }
+            PageMode::Editor => {
+                let owner = EditorProbe(ui.host_intents());
+                aven_desktop_view::mount_window_with_command_editor(&mut ui, window, host, owner)
+            }
+        }
+        .expect("validated desktop identity");
         ui
     })
 }
@@ -1012,7 +1080,16 @@ pub unsafe extern "C" fn aven_general_pane_create(
     switcher: Bytes,
 ) -> *mut Ui {
     // SAFETY: all identity buffers live through construction.
-    unsafe { general_probe(window, startup, default_browser, sidebar, switcher, None) }
+    unsafe {
+        general_probe(
+            window,
+            startup,
+            default_browser,
+            sidebar,
+            switcher,
+            [None, None],
+        )
+    }
 }
 
 /// Synthetic General pane including the Web transparency group.
@@ -1040,7 +1117,38 @@ pub unsafe extern "C" fn aven_general_transparency_create(
             default_browser,
             sidebar,
             switcher,
-            Some(session),
+            [Some(session), None],
+        )
+    }
+}
+
+/// Synthetic six-group General pane. Never connect this probe to an updater.
+///
+/// # Safety
+/// Keep all seven UUID buffers readable until return. Transfer or destroy
+/// a non-null result exactly once on its creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_general_updates_create(
+    window: Bytes,
+    startup: Bytes,
+    default_browser: Bytes,
+    sidebar: Bytes,
+    switcher: Bytes,
+    transparency: Bytes,
+    updates: Bytes,
+) -> *mut Ui {
+    // SAFETY: all identity buffers live through construction.
+    unsafe {
+        let (Some(sites), Some(updates)) = (identity(transparency), identity(updates)) else {
+            return std::ptr::null_mut();
+        };
+        general_probe(
+            window,
+            startup,
+            default_browser,
+            sidebar,
+            switcher,
+            [Some(sites), Some(updates)],
         )
     }
 }
@@ -1051,7 +1159,7 @@ unsafe fn general_probe(
     default_browser: Bytes,
     sidebar: Bytes,
     switcher: Bytes,
-    transparency: Option<Id>,
+    [transparency, updates]: [Option<Id>; 2],
 ) -> *mut Ui {
     use aven_settings_view::general::{GeneralPane, Sessions};
     use eidos::{signal, style};
@@ -1067,11 +1175,15 @@ unsafe fn general_probe(
     }) else {
         return std::ptr::null_mut();
     };
-    let with_transparency = transparency.is_some();
+    let count = 4 + usize::from(transparency.is_some()) + usize::from(updates.is_some());
     let Some(sessions) = Sessions::new(startup, sidebar, switcher)
         .and_then(|s| s.with_default_browser(default_browser))
         .and_then(|sessions| match transparency {
             Some(id) => sessions.with_transparency(id),
+            None => Some(sessions),
+        })
+        .and_then(|sessions| match updates {
+            Some(id) => sessions.with_updates(id),
             None => Some(sessions),
         })
     else {
@@ -1100,7 +1212,7 @@ unsafe fn general_probe(
         ui.on_snapshot(move |data| {
             let mut slot = active.borrow_mut();
             let pane = slot.as_mut().ok_or("Retired General pane")?;
-            if !data.is_empty() && general_step(pane, data, with_transparency) {
+            if !data.is_empty() && general_step(pane, data, count) {
                 mounted.set(true);
                 return Ok(());
             }
@@ -1119,45 +1231,48 @@ unsafe fn general_probe(
 fn general_step(
     pane: &mut aven_settings_view::general::GeneralPane,
     data: &[u8],
-    with_transparency: bool,
+    count: usize,
 ) -> bool {
-    use aven_settings_view::general::Heading;
+    use aven_settings_view::general::{Heading, OptionalGroups};
     let Some((header, payload)) = data.split_first_chunk::<9>() else {
         return false;
     };
     let revision = u64::from_le_bytes(header[1..].try_into().expect("eight revision bytes"));
     match (header[0], payload) {
-        (1, frames) if frames.len() <= 5 * 4096 + 4 && !frames.contains(&b'\r') => {
+        (1, frames) if frames.len() < count * 4097 && !frames.contains(&b'\r') => {
             let mut lines = frames.split(|&b| b == b'\n');
-            let [Some(startup), Some(default_browser), Some(sidebar), Some(switcher), transparency, None] =
-                std::array::from_fn(|_| lines.next())
+            let mut groups = [None; 6];
+            for group in &mut groups[..count] {
+                let Some(line) = lines.next() else {
+                    return false;
+                };
+                if line.len() > 4096 || !line.starts_with(b"{") || !line.ends_with(b"}") {
+                    return false;
+                }
+                *group = Some(line);
+            }
+            let [Some(startup), default_browser, Some(sidebar), Some(switcher), transparency, updates] =
+                groups
             else {
                 return false;
             };
-            let groups = [startup, sidebar, switcher];
-            if with_transparency != transparency.is_some()
-                || groups
-                    .into_iter()
-                    .chain([default_browser])
-                    .chain(transparency)
-                    .any(|line| {
-                        line.len() > 4096 || !line.starts_with(b"{") || !line.ends_with(b"}")
-                    })
-            {
-                return false;
-            }
-            match transparency {
-                Some(frame) => {
-                    pane.apply_with_transparency(revision, groups, Some(default_browser), frame)
-                }
-                None => pane.apply_with_default_browser(revision, groups, default_browser),
-            }
+            lines.next().is_none()
+                && pane.publish(
+                    revision,
+                    [startup, sidebar, switcher],
+                    OptionalGroups {
+                        default_browser,
+                        transparency,
+                        updates,
+                    },
+                )
         }
         (2, [0]) => pane.reveal(revision, Heading::Startup),
         (2, [1]) => pane.reveal(revision, Heading::DefaultBrowser),
         (2, [2]) => pane.reveal(revision, Heading::Sidebar),
         (2, [3]) => pane.reveal(revision, Heading::Switcher),
-        (2, [4]) if with_transparency => pane.reveal(revision, Heading::Transparency),
+        (2, [4]) if count >= 5 => pane.reveal(revision, Heading::Transparency),
+        (2, [5]) if count == 6 => pane.reveal(revision, Heading::Updates),
         _ => false,
     }
 }

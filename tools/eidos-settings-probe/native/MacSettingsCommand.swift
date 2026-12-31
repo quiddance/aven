@@ -350,10 +350,13 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
         try await finish(third, action: "back")
         precondition(navigation.snapshot.selected == .general && heading.stringValue == "General")
         precondition(profiles.superview == nil)
-        try await generalJourney()
+        try await generalJourney("Tab switcher")
         generation += 1
         try await transparencyJourney()
         print("PASS Web transparency reveal, toggle, detail, return and stale events")
+        generation += 1
+        try await generalJourney("Updates")
+        print("PASS Updates reveal, reversible automatic toggle, stale rejection and Back")
         active = false
         demand.retire()
         menu.update()
@@ -378,19 +381,26 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
 }
 
 extension MacSettingsCommand {
-    private func generalJourney() async throws {
+    private func generalJourney(_ title: String) async throws {
         requireKey()
         precondition(
             navigation.perform(.select(.links), from: navigation.snapshot.scope, current: platform, admitted: active))
         heading.stringValue = navigation.snapshot.selected.rawValue
         let field = try await invoke()
-        try await edit(field, text: "tab switcher", revision: 1)
-        let table = try await expect(["Tab switcher  ·  General"])
+        try await edit(field, text: title.lowercased(), revision: 1)
+        let table = try await expect([title + "  ·  General"])
         key(125, "\u{F701}", in: field)
         precondition(table.selectedRow == 0)
         key(36, "\r", in: field)
         try await finish(field, action: "pick:0")
         guard let general else { fatalError("Missing General pane") }
+        if title == "Updates" {
+            let before = workspace.preferences
+            let original = automatic
+            try await changeAutomatic(general, to: !original)
+            try await changeAutomatic(general, to: original)
+            precondition(workspace.preferences == before && transparent)
+        }
         let again = try await invoke()
         guard let host, let back = controls(host.root, NSButton.self).first, back.title == "Back", back.isEnabled
         else { fatalError("Missing Links return") }
@@ -427,7 +437,9 @@ extension MacSettingsCommand {
                     bytes(coordinator.switcherSession) { third in
                         bytes(coordinator.defaultBrowserSession) { browser in
                             bytes(coordinator.transparencySession) { sites in
-                                aven_general_transparency_create(window, first, browser, second, third, sites)
+                                bytes(coordinator.updatesSession) { updates in
+                                    aven_general_updates_create(window, first, browser, second, third, sites, updates)
+                                }
                             }
                         }
                     }
@@ -463,14 +475,19 @@ extension MacSettingsCommand {
         (workspace.preferences ?? BrowserPreferences()).transparentWebContent
     }
 
+    private var automatic: Bool {
+        (workspace.preferences ?? BrowserPreferences()).automaticAppUpdates
+    }
+
     private func refresh(_ general: EidosHost) {
         requireKey()
         let c = context()
         guard
             let frame = coordinator.present(
                 from: c.scope, current: platform, admitted: c.admitted, facts: facts, defaultBrowser: .macOS,
-                transparency: .macOS(enabled: transparent)),
-            let browser = frame.defaultBrowser, let sites = frame.transparency, frame.revision == generation
+                transparency: .macOS(enabled: transparent), updates: .macOS(automatic: automatic)),
+            let browser = frame.defaultBrowser, let sites = frame.transparency, let updates = frame.updates,
+            frame.revision == generation
         else { fatalError("Unmatched group revisions") }
         var data = packet(1)
         data.append(frame.startup)
@@ -482,14 +499,16 @@ extension MacSettingsCommand {
         data.append(frame.switcher)
         data.append(10)
         data.append(sites)
+        data.append(10)
+        data.append(updates)
         precondition(general.updateSnapshot(data))
         pane.layoutSubtreeIfNeeded()
         let menus = controls(general.root, NSPopUpButton.self)
         let toggles = controls(general.root, NSSwitch.self)
         precondition(defaultButtons(general).count == 1 && defaultButtons(general)[0].isEnabled)
-        precondition(menus.count == 4 && toggles.count == 4)
+        precondition(menus.count == 4 && toggles.count == 5)
         precondition(menus.map(\.indexOfSelectedItem) == [0, generation == 1 ? 0 : 1, 1, 1])
-        precondition(toggles.map(\.state) == [.on, .on, .off, transparent ? .on : .off])
+        precondition(toggles.map(\.state) == [.on, .on, .off, transparent ? .on : .off, automatic ? .on : .off])
         precondition(menus.allSatisfy(\.isEnabled) && toggles.allSatisfy(\.isEnabled))
     }
 
@@ -498,13 +517,17 @@ extension MacSettingsCommand {
         refresh(general)
         guard let scroll = controls(general.root, NSScrollView.self).first, let document = scroll.documentView
         else { fatalError("Missing General scroll") }
-        let titles = ["Startup", "Default browser", "Sidebar and address bar", "Tab switcher", "Web transparency"]
+        let titles = [
+            "Startup", "Default browser", "Sidebar and address bar", "Tab switcher", "Web transparency", "Updates",
+        ]
         let labels = controls(document, NSTextField.self).filter {
             titles.contains($0.stringValue) && !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty
                 && $0.window === window
         }
         precondition(labels.map(\.stringValue) == titles)
-        let indexToReveal = target.title == "Web transparency" ? 4 : 3
+        guard let indexToReveal = titles.firstIndex(of: target.title), indexToReveal >= 3 else {
+            fatalError("Unexpected General heading")
+        }
         let anchor = labels[indexToReveal]
         let rect = anchor.convert(anchor.bounds, to: document)
         precondition(rect.minY > document.visibleRect.maxY && window.firstResponder === pane)
@@ -525,7 +548,7 @@ extension MacSettingsCommand {
         requireKey()
         precondition(document.visibleRect.contains(rect) && anchor.visibleRect.contains(anchor.bounds))
         precondition(window.firstResponder === pane && changes.isEmpty)
-        if indexToReveal == 4 { return }
+        if indexToReveal != 3 { return }
         try await changeLayout(general)
         try await verifyDefaultRequest(general)
     }
@@ -550,19 +573,15 @@ extension MacSettingsCommand {
         let event = Data("1|\(owner.uuidString)|\(coordinator.switcherSession.uuidString)|1|layout|gallery".utf8)
         precondition(changes == [event] && !menu.isEnabled)
         let bytes = changes.removeFirst()
-        func resolve() throws -> DesktopGeneralSettings.Effect? {
-            try coordinator.resolve(
-                bytes, current: platform, admitted: context().admitted, facts: facts, defaultBrowser: .macOS,
-                transparency: .macOS(enabled: transparent))
-        }
         var expected = workspace.preferences?.tabSwitcher ?? TabSwitcherPreferences()
         expected.layout = .gallery
-        guard case .macSwitcher(let next) = try resolve(), next == expected, try resolve() == nil,
+        guard case .macSwitcher(let next) = try resolveGeneral(bytes), next == expected,
+            try resolveGeneral(bytes) == nil,
             workspace.updateBrowserPreferences({ $0.tabSwitcher = next }) != nil
         else { fatalError("Invalid switcher change") }
         generation += 1
         refresh(general)
-        let replay = try resolve()
+        let replay = try resolveGeneral(bytes)
         precondition(menu.window == nil && replay == nil)
         choose()
         precondition(changes.isEmpty && workspace.preferences?.tabSwitcher == expected)
@@ -590,18 +609,13 @@ extension MacSettingsCommand {
         let event = Data("1|\(owner.uuidString)|\(session.uuidString)|2|default|open".utf8)
         precondition(changes == [event] && !button.isEnabled)
         let bytes = changes.removeFirst()
-        func resolve() throws -> DesktopGeneralSettings.Effect? {
-            try coordinator.resolve(
-                bytes, current: platform, admitted: context().admitted, facts: facts, defaultBrowser: .macOS,
-                transparency: .macOS(enabled: transparent))
-        }
         // Stop at the typed intent. Never request a change from the operating system.
-        guard try resolve() == .macMakeDefault, try resolve() == nil else {
+        guard try resolveGeneral(bytes) == .macMakeDefault, try resolveGeneral(bytes) == nil else {
             fatalError("Unexpected Default browser request")
         }
         generation += 1
         refresh(general)
-        let replay = try resolve()
+        let replay = try resolveGeneral(bytes)
         precondition(replay == nil && button.window == nil)
         precondition(NSApp.sendAction(selector, to: target, from: button))
         precondition(changes.isEmpty && workspace.preferences == before && window.firstResponder === pane)
@@ -627,20 +641,44 @@ extension MacSettingsCommand {
         retireGeneral(general)
     }
 
-    private func resolveSites(_ bytes: Data) throws -> DesktopGeneralSettings.Effect? {
+    private func resolveGeneral(_ bytes: Data) throws -> DesktopGeneralSettings.Effect? {
         requireKey()
         return try coordinator.resolve(
             bytes, current: platform, admitted: context().admitted, facts: facts, defaultBrowser: .macOS,
-            transparency: .macOS(enabled: transparent))
+            transparency: .macOS(enabled: transparent), updates: .macOS(automatic: automatic))
     }
 
-    private func receiveSites(_ suffix: String) async throws -> Data {
+    private func receiveChange(_ session: UUID, _ suffix: String) async throws -> Data {
         try await wait { !self.changes.isEmpty }
         requireKey()
-        let session = coordinator.transparencySession
         let expected = Data("1|\(owner.uuidString)|\(session.uuidString)|\(generation)|\(suffix)".utf8)
         precondition(changes == [expected])
         return changes.removeFirst()
+    }
+
+    private func changeAutomatic(_ general: EidosHost, to next: Bool) async throws {
+        requireKey()
+        let switches = controls(general.root, NSSwitch.self)
+        guard next != automatic,
+            let toggle = switches.first(where: { $0.accessibilityLabel() == "Download updates automatically" }),
+            toggle.isEnabled, toggle.window === window, !toggle.isHiddenOrHasHiddenAncestor,
+            toggle.state == (automatic ? .on : .off), let target = toggle.target, let selector = toggle.action
+        else { fatalError("Missing automatic update switch") }
+        toggle.scrollToVisible(toggle.bounds)
+        precondition(!toggle.bounds.isEmpty && toggle.visibleRect.contains(toggle.bounds))
+        toggle.state = next ? .on : .off
+        precondition(NSApp.sendAction(selector, to: target, from: toggle))
+        let event = try await receiveChange(coordinator.updatesSession, next ? "automatic|1" : "automatic|0")
+        guard !toggle.isEnabled, try resolveGeneral(event) == .updates(.automatic(next)),
+            try resolveGeneral(event) == nil,
+            workspace.updateBrowserPreferences({ $0.automaticAppUpdates = next }) != nil
+        else { fatalError("Unexpected automatic update change") }
+        generation += 1
+        refresh(general)
+        let stale = try resolveGeneral(event)
+        precondition(stale == nil && coordinator.activeRevision == generation && toggle.window == nil)
+        precondition(NSApp.sendAction(selector, to: target, from: toggle))
+        precondition(changes.isEmpty && automatic == next && window.firstResponder === pane)
     }
 
     private func changeTransparency(_ general: EidosHost) async throws {
@@ -654,13 +692,13 @@ extension MacSettingsCommand {
         precondition(!toggle.bounds.isEmpty && toggle.visibleRect.contains(toggle.bounds))
         toggle.state = .on
         precondition(NSApp.sendAction(selector, to: target, from: toggle))
-        let event = try await receiveSites("transparency|1")
-        guard !toggle.isEnabled, try resolveSites(event) == .macTransparency(true), try resolveSites(event) == nil,
+        let event = try await receiveChange(coordinator.transparencySession, "transparency|1")
+        guard !toggle.isEnabled, try resolveGeneral(event) == .macTransparency(true), try resolveGeneral(event) == nil,
             workspace.updateBrowserPreferences({ $0.transparentWebContent = true }) != nil
         else { fatalError("Unexpected transparency toggle") }
         generation += 1
         refresh(general)
-        let stale = try resolveSites(event)
+        let stale = try resolveGeneral(event)
         precondition(stale == nil && coordinator.activeRevision == generation && toggle.window == nil)
         precondition(NSApp.sendAction(selector, to: target, from: toggle))
         precondition(changes.isEmpty && transparent)
@@ -676,9 +714,9 @@ extension MacSettingsCommand {
         precondition(!button.bounds.isEmpty && button.visibleRect.contains(button.bounds))
         let before = workspace.preferences
         button.performClick(nil)
-        let event = try await receiveSites("sites|open")
-        guard !button.isEnabled, try resolveSites(event) == .siteTransparencyOpened,
-            try resolveSites(event) == nil, navigation.snapshot.pane == .siteTransparency,
+        let event = try await receiveChange(coordinator.transparencySession, "sites|open")
+        guard !button.isEnabled, try resolveGeneral(event) == .siteTransparencyOpened,
+            try resolveGeneral(event) == nil, navigation.snapshot.pane == .siteTransparency,
             navigation.backTarget == .siteTransparencyLauncher
         else { fatalError("Unexpected detail route") }
         requireKey()
@@ -687,7 +725,7 @@ extension MacSettingsCommand {
         precondition(navigation.snapshot.pane == .section(.general))
         generation += 1
         refresh(general)
-        let stale = try resolveSites(event)
+        let stale = try resolveGeneral(event)
         precondition(stale == nil && coordinator.activeRevision == generation && button.window == nil)
         precondition(changes.isEmpty && workspace.preferences == before && window.firstResponder === pane)
         precondition(filter.stringValue == "local fixture")
