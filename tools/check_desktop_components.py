@@ -17,6 +17,7 @@ EIDOS = "d4b3c21d070b9e9a6bf92a944929949055fbaf92"
 WINDOWS = "aarch64-pc-windows-msvc"
 CRATES = (
     "platforms/desktop/identity",
+    "platforms/desktop/about-view",
     "platforms/desktop/address-view",
     "platforms/desktop/sidebar-ui",
     "platforms/desktop/sidebar-view",

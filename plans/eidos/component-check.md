@@ -14,7 +14,7 @@ The default reuses `.local/desktop-components/swift` and `.local/desktop-compone
 
 An anchored Swift filter runs only the listed AvenCore and desktop bridge XCTest classes. SwiftPM can compile other targets without running their suites. The command fails on a missing passing class, skipped case, unexpected class, incomplete XCTest run or process failure. Review non-window safety before expanding the list.
 
-Cargo tests 16 desktop crates and the Find, combined and named host probes with locked offline dependencies. Crates declaring a features table also run with all features. Each configuration requires successful tests and checks its test targets for Windows ARM64. An empty integration harness fails. Unit harnesses may be empty when integration tests provide the coverage. Require exit zero and `PASS desktop component checks`. This local check does not activate native apps, run E2Es or VMs, execute the Windows builds, or establish visual parity.
+Cargo tests 17 desktop crates and the Find, combined and named host probes with locked offline dependencies. Crates declaring a features table also run with all features. Each configuration requires successful tests and checks its test targets for Windows ARM64. An empty integration harness fails. Unit harnesses may be empty when integration tests provide the coverage. Require exit zero and `PASS desktop component checks`. This local check does not activate native apps, run E2Es or VMs, execute the Windows builds, or establish visual parity.
 
 The [Swift toolbar peer](../../tools/eidos-toolbar-check/main.swift) and
 [Rust example](../../platforms/desktop/toolbar-view/examples/round_trip.rs)
