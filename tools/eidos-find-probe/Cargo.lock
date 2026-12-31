@@ -13,6 +13,7 @@ name = "aven-find-probe"
 version = "0.0.0"
 dependencies = [
  "aven-find-ui",
+ "aven-find-wire",
  "eidos",
  "serde",
  "serde_json",
@@ -23,6 +24,15 @@ name = "aven-find-ui"
 version = "0.0.0"
 dependencies = [
  "eidos",
+]
+
+[[package]]
+name = "aven-find-wire"
+version = "0.0.0"
+dependencies = [
+ "aven-find-ui",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
