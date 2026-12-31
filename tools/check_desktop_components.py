@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Run only the reviewed, non-window desktop component suites on a Mac."""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import ci_swift
+import folio_build
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRATCH = ROOT / ".local/desktop-components"
+EIDOS = "511fc14368bb1be5459189e08f09a102ff529f39"
+WINDOWS = "aarch64-pc-windows-msvc"
+CRATES = (
+    "platforms/desktop/identity",
+    "platforms/desktop/sidebar-ui",
+    "platforms/desktop/sidebar-view",
+    "platforms/desktop/command-ui",
+    "platforms/desktop/command-view",
+    "platforms/desktop/find-ui",
+    "platforms/desktop/find-wire",
+    "platforms/desktop/library-view",
+    "platforms/desktop/settings-view",
+    "platforms/desktop/desktop-view",
+    "tools/eidos-find-probe",
+    "tools/eidos-find-probe/combined",
+    "tools/eidos-settings-probe",
+)
+SWIFT = (
+    "AvenCoreTests.ArchivedCommandTests",
+    "AvenCoreTests.FindSessionTests",
+    "AvenCoreTests.SettingsCapabilityTests",
+    "AvenCoreTests.SidebarSnapshotTests",
+    "AvenCoreDesktopBridgeTests.ArchiveRecoveryTests",
+    "AvenCoreDesktopBridgeTests.CommandDecorationTests",
+    "AvenCoreDesktopBridgeTests.CommandSplitReturnTests",
+    "AvenCoreDesktopBridgeTests.DesktopAutoArchiveTests",
+    "AvenCoreDesktopBridgeTests.DesktopCommandCatalogTests",
+    "AvenCoreDesktopBridgeTests.DesktopCommandRankingTests",
+    "AvenCoreDesktopBridgeTests.DesktopCommandRowsTests",
+    "AvenCoreDesktopBridgeTests.DesktopCommandTransferTests",
+    "AvenCoreDesktopBridgeTests.DesktopFindIntentsTests",
+    "AvenCoreDesktopBridgeTests.DesktopLibraryArchiveTests",
+    "AvenCoreDesktopBridgeTests.DesktopLibraryResultsTests",
+    "AvenCoreDesktopBridgeTests.DesktopRootFrameTests",
+    "AvenCoreDesktopBridgeTests.DesktopScopedSidebarTests",
+    "AvenCoreDesktopBridgeTests.DesktopSettingsNavigationTests",
+    "AvenCoreDesktopBridgeTests.DesktopSettingsSearchTests",
+    "AvenCoreDesktopBridgeTests.DesktopSettingsTransferTests",
+    "AvenCoreDesktopBridgeTests.DesktopSidebarIntentTests",
+    "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
+    "AvenCoreDesktopBridgeTests.DesktopSidebarTransferTests",
+)
+FILTER = "^(" + "|".join(map(re.escape, SWIFT)) + ")/test"
+RUST_RESULT = re.compile(r"^test result: ok\. (\d+) passed; 0 failed;", re.MULTILINE)
+
+
+def verify_inputs(swift=SCRATCH / "swift", cargo=SCRATCH / "cargo"):
+    if "AVEN_FOLIO_SDK" in os.environ:
+        raise ValueError("Unset AVEN_FOLIO_SDK so SwiftPM uses the checked Custos sibling")
+    for name, pin in (("eidos", EIDOS), ("custos", folio_build.pins()["custos"])):
+        folio_build.verify((ROOT.parent / name).resolve(strict=True), pin)
+    if not (ROOT.parent / "custos/target/release/libcustos.a").is_file():
+        raise ValueError("Missing pinned Custos target/release/libcustos.a")
+    for directory in (swift, cargo):
+        if directory.resolve() != directory:
+            raise ValueError("Expected a local desktop component scratch directory")
+    for crate in CRATES:
+        for file in ("Cargo.toml", "Cargo.lock"):
+            if not (ROOT / crate / file).is_file():
+                raise ValueError(f"Missing {crate}/{file}")
+
+
+def swift_count(output):
+    classes = set()
+    passed = 0
+    for line in output.splitlines():
+        if match := ci_swift.CASE.search(line):
+            name, status = match.groups()
+            suite = name.split()[0]
+            if suite not in SWIFT or status == "failed":
+                raise ValueError(f"Unexpected XCTest result in {suite}")
+            if status == "passed":
+                classes.add(suite)
+                passed += 1
+    if missing := set(SWIFT) - classes:
+        raise ValueError("Missing passing XCTest cases in " + ", ".join(sorted(missing)))
+    if "Test Suite 'Selected tests' passed" not in output:
+        raise ValueError("Missing XCTest completion")
+    return passed
+
+
+def rust_count(output):
+    # Unit harnesses may contain no cases when the crate uses only integration tests.
+    for target in re.split(r"(?m)^\s*Running tests/", output)[1:]:
+        result = RUST_RESULT.search(target)
+        if not result or int(result[1]) == 0:
+            raise ValueError("Missing successful Rust integration cases")
+    count = sum(map(int, RUST_RESULT.findall(output)))
+    if not count or "test result: FAILED" in output:
+        raise ValueError("Missing successful Rust component tests")
+    return count
+
+
+def run(*args):
+    print("+", *args, flush=True)
+    result = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if result.returncode:
+        print(result.stdout, file=sys.stderr)
+        result.check_returncode()
+    return result.stdout
+
+
+def check_swift(scratch=SCRATCH / "swift"):
+    output = run(
+        "xcrun",
+        "swift",
+        "test",
+        "--scratch-path",
+        scratch,
+        "-j",
+        "4",
+        "--disable-automatic-resolution",
+        "--filter",
+        FILTER,
+    )
+    print(f"Swift: {swift_count(output)} passed across {len(SWIFT)} suites", flush=True)
+
+
+def check_rust(crate, scratch=SCRATCH / "cargo"):
+    manifest = ROOT / crate / "Cargo.toml"
+    features = "[features]" in manifest.read_text().splitlines()
+    for flags in [(), ("--all-features",)] if features else [()]:
+        args = (
+            "--color",
+            "never",
+            "--manifest-path",
+            manifest,
+            "--target-dir",
+            scratch,
+            "--locked",
+            "--offline",
+            "--tests",
+            *flags,
+        )
+        output = run("cargo", "test", *args)
+        print(f"{crate}: {rust_count(output)} passed", flush=True)
+        run("cargo", "check", *args, "--target", WINDOWS)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--integration-scratch", action="store_true", help="Reuse .local/swift-build and .local/rust")
+    if parser.parse_args().integration_scratch:
+        swift, cargo = ROOT / ".local/swift-build", ROOT / ".local/rust"
+    else:
+        swift, cargo = SCRATCH / "swift", SCRATCH / "cargo"
+    try:
+        verify_inputs(swift, cargo)
+        check_swift(swift)
+        for crate in CRATES:
+            check_rust(crate, cargo)
+        verify_inputs(swift, cargo)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"Desktop component check failed: {error}") from error
+    print("PASS desktop component checks")
+
+
+if __name__ == "__main__":
+    main()
