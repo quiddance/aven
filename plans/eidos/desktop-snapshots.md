@@ -693,3 +693,16 @@ still differed from main. [Windows](windows-find-combined.md) matched
 23/24 fresh and 8/24 mounted states across both runs. Both comparisons
 used the original required plans. Keep the opt-in disabled by default
 and retain every failure.
+
+## Native search SDK · QUI-607
+
+On 31 December 2026 the guests compared Eidos #39 with main `f7c1719f`
+using the same Find plans. All six strict comparisons failed. No baseline
+or threshold changed.
+
+- [Mac](mac-find-search-sdk.md) matched 0/40 states with each renderer.
+  All 320 raw images matched the corresponding #38 captures. The opt-in
+  count renderer still reduces changed pixels from 20,995 to 17,895.
+- [Windows](windows-find-search-sdk.md) matched 21/24 fresh and 9/24
+  mounted states. All 96 candidate images matched the corresponding #38
+  captures. The reference varied. Mounted query color remains unresolved.
