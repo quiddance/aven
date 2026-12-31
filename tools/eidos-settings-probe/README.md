@@ -1,12 +1,40 @@
-# Named desktop host checks · QUI-573, QUI-575, QUI-579 and QUI-583
+# Named desktop host checks · QUI-573, QUI-575, QUI-579, QUI-583 and QUI-586
 
 This standalone test links [Settings controls](../../plans/eidos/settings-view.md) with the existing [combined probe](../eidos-find-probe/combined/README.md). Folio owns the only default factory. Both Lorica factories and the Find factories remain in the same Rust archive. There is no shipping build change. Never link this test archive alongside a production Eidos runtime.
 
 Use the same archive for the [regular window](Desktop.md) and
 [toolbar](native/Toolbar.md) hosts. The [WinUI toolbar probe](native/windows/toolbar.md)
 uses the same six synthetic frames as AppKit. Build the Rust archive and
-native backends from Eidos #29 together. Earlier results tied to #26 or #27 apply
+native backends from Eidos #30 together. Earlier results, including #29, apply
 only to the recorded binaries.
+
+## Download protocol
+
+Use the [download factory](native/DownloadProbe.h) with the synthetic
+window UUID supplied separately. The Apple build accepts platform 1 for
+Mac. Use platform 2 for Windows. Check the Mac play.fill and pause.fill
+templates or the packaged Windows font with those glyphs and xmark
+before mounting. Treat a null result as setup failure. Transfer ownership
+to one host on the creating thread and destroy the UI exactly once.
+
+Send one UTF-8 [fixture line](../../platforms/desktop/download-view/tests/fixtures/download-v1.jsonl)
+without its terminator, then zero bytes to clear. These snapshots use
+revisions 1 and 2 in lifetime 1. Discard the host on any rejection.
+Create a new UI for each action because the first choice consumes the
+frame. Match the full ASCII reply `1|WINDOW|TOKEN|ROW|ACTION`, even
+when delivery follows clear. Never perform that action.
+
+- Windows uses line 1. The measured row is at 25%. The paused transfer
+  has unknown size and a stationary decorative segment. Check that only
+  the measured value is exposed as progress.
+- Mac uses line 2. The factory simulates hover on the interrupted row.
+  The current label says Pause Download even though the action is
+  `resume`. Keep the discrepancy visible in the results.
+
+Based on Aven `d16efae1`, the [row contract](../../plans/eidos/download-view.md)
+and [Eidos #30](https://github.com/quiddance/eidos/tree/d84dfb3d28c3e7cc82c2e0981520506b98865706)
+on 31 December 2026. These synthetic inputs cannot establish physical hover,
+animation, focus, assistive announcements or behavior during a live transfer.
 
 ## Permission protocol
 
@@ -42,7 +70,7 @@ Each delivery is a positive, strictly increasing little-endian UInt64 revision f
 
 ## Build on the Mac host
 
-Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `6c0430434494c4ecaf0d569187dc5382a9f8a38e`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `414f42cc`. Use an isolated candidate slot.
+Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `d84dfb3d28c3e7cc82c2e0981520506b98865706`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `414f42cc`. Use an isolated candidate slot.
 
 ```zsh
 (
@@ -66,7 +94,7 @@ Check native definitions with Xcode LLVM. Expect one strong text definition of e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 for lib in .local/settings-target/aarch64-apple-darwin/debug/libaven_settings_probe.a .local/settings-target/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
   xcrun llvm-nm --no-llvm-bc --defined-only --extern-only "$lib" |
-    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
+    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
 done
 ```
 
