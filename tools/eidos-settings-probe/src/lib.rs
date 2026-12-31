@@ -673,3 +673,55 @@ pub unsafe extern "C" fn aven_command_probe_create(session: Bytes, platform: u32
         ui
     })
 }
+
+/// Fixed tab switcher Settings sequence for synthetic native controls.
+///
+/// # Safety
+/// Both identity buffers must be readable until return. Transfer or destroy a non-null
+/// UI once, on the thread that created it.
+#[no_mangle]
+pub unsafe extern "C" fn aven_switcher_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
+    use aven_settings_view::switcher::Switcher;
+    // SAFETY: the caller lends both buffers through this synchronous call.
+    let (Some(window), Some(session)) = (unsafe { identity(window) }, unsafe { identity(session) })
+    else {
+        return std::ptr::null_mut();
+    };
+    if window.as_str() != "AAAAAAAA-BBBB-CCCC-DDDD-000000000001"
+        || session.as_str() != "AAAAAAAA-BBBB-CCCC-DDDD-000000000002"
+    {
+        return std::ptr::null_mut();
+    }
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Settings", "space.aven.switcherprobe", 480., 300.);
+        let intents = ui.host_intents();
+        let view = Switcher::mount(&mut ui, window.as_str(), session.as_str(), move |event| {
+            intents.send(event);
+        })
+        .expect("validated switcher identities");
+        let view = RefCell::new(view);
+        let next = Cell::new(1u64);
+        ui.on_snapshot(move |data| {
+            let mut view = view.borrow_mut();
+            let revision = next.replace(u64::MAX);
+            if revision == 5 && data.is_empty() {
+                view.apply(revision, None);
+                return Ok(());
+            }
+            if revision > 4 || data != [b'0' + revision as u8] {
+                view.apply(u64::MAX, None);
+                return Err("Unexpected switcher frame".into());
+            }
+            let frame = include_str!("../tests/fixtures/switcher-v1.jsonl")
+                .lines()
+                .nth(revision as usize - 1)
+                .map(str::as_bytes);
+            if !view.apply(revision, frame) {
+                return Err("Switcher refused fixture".into());
+            }
+            next.set(revision + 1);
+            Ok(())
+        });
+        ui
+    })
+}

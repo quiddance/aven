@@ -1173,3 +1173,38 @@ fn command_rejects_wrong_owners_replays_and_repeat_submit() {
         assert!(root.drain().is_empty());
     }
 }
+
+fn switcher_root(window: &str, session: &str) -> Option<Root> {
+    // SAFETY: both identities outlive this call and Root owns a non-null result.
+    let ui = unsafe {
+        aven_settings_probe::aven_switcher_probe_create(
+            bytes(window.as_bytes()),
+            bytes(session.as_bytes()),
+        )
+    };
+    (!ui.is_null()).then(|| Root(ui))
+}
+
+#[test]
+fn switcher_requires_ordered_frames_and_retires_stale_controls() {
+    assert!(switcher_root(SESSION, WINDOW).is_none());
+    assert!(switcher_root(WINDOW, PEER).is_none());
+    let mut root = switcher_root(WINDOW, SESSION).unwrap();
+    let mut old = None;
+    for step in b"1234" {
+        assert!(probe_step(&mut root, &[*step]));
+        let title = root.node("Number of tabs").unwrap();
+        assert_ne!(old, Some(title));
+        old = Some(title);
+    }
+    assert!(probe_step(&mut root, b""));
+    assert!(root.node("Number of tabs").is_none());
+    assert!(!probe_step(&mut root, b"1"));
+    for bad in [b"".as_slice(), b"1", b"3", b"2\0"] {
+        let mut root = switcher_root(WINDOW, SESSION).unwrap();
+        assert!(probe_step(&mut root, b"1"));
+        assert!(!probe_step(&mut root, bad));
+        assert!(root.node("Number of tabs").is_none());
+        assert!(!probe_step(&mut root, b"2"));
+    }
+}
