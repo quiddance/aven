@@ -56,12 +56,37 @@ final class DesktopFindIntents<Page: Equatable> {
 
     /// Only after a complete snapshot seeded with session.query has succeeded.
     func bind(_ source: Root, generation: UInt64, revision: UInt64, on page: Page) -> [Effect]? {
-        guard root == nil, generation > self.generation, revision > 0 else { return nil }
+        bind(
+            source, generation: generation, revision: revision, on: page,
+            opening: .find(forward: true, next: false, focus: true), admitted: true, composing: false
+        )
+    }
+
+    /// A newly mounted field cannot continue a search from an earlier presentation.
+    func bind(
+        _ source: Root, generation: UInt64, revision: UInt64, on page: Page,
+        opening command: BrowserCommandIntent, admitted: Bool, composing: Bool
+    ) -> [Effect]? {
+        guard root == nil, generation > self.generation, revision > 0, admitted, !composing,
+            case .find(let forward, false, let focus) = command, !focus || forward
+        else { return nil }
         root = source
         self.generation = generation
         self.revision = revision
         canNavigate = true
-        return session.present(on: page, forward: true, next: false, focus: true)
+        return session.present(on: page, forward: forward, next: false, focus: focus)
+    }
+
+    /// After draining field edits, recheck the command's captured scope and current eligibility.
+    func perform(
+        _ command: BrowserCommandIntent, from source: Root, generation: UInt64, revision: UInt64,
+        on page: Page, admitted: Bool, composing: Bool
+    ) -> [Effect]? {
+        guard owns(source, generation: generation, on: page), revision == self.revision,
+            canNavigate, admitted, !composing,
+            case .find(let forward, let next, let focus) = command, next != focus, !focus || forward
+        else { return nil }
+        return session.present(on: page, forward: forward, next: next, focus: focus)
     }
 
     /// An authoritative snapshot replaces the query only after the view accepts its newer revision.
