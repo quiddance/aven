@@ -83,13 +83,10 @@ struct DesktopLibraryArchive {
                 eligible.contains(record.profileID) && !protectedSpaces.contains(record.spaceID)
                     && (record.tab.profileID == nil || record.tab.profileID == record.profileID)
             }
-            guard Set(candidates.map(\.id)).count == candidates.count,
-                Set(candidates.map(\.tab.id)).count == candidates.count
-            else { return nil }
         }
         var scoped = workspace
         var enabled = [UUID: Target]()
-        scoped.archivedTabs = candidates.filter { item in
+        let records = candidates.filter { item in
             guard !item.tab.pinned, item.tab.folioID == nil else { return false }
             let status = workspace.archiveRestoreStatus(item)
             guard status != .invalid, item.tab.url.user == nil, item.tab.url.password == nil,
@@ -99,6 +96,12 @@ struct DesktopLibraryArchive {
             if status == .ok { enabled[item.id] = Target(profile: item.profileID, tab: item.tab.id) }
             return true
         }
+        if scope.profiles == .allEligible {
+            guard Set(records.map(\.id)).count == records.count,
+                Set(records.map(\.tab.id)).count == records.count
+            else { return nil }
+        }
+        scoped.archivedTabs = records
         rows = scoped.archiveMatches(query).map { item in
             Row(
                 id: item.id, title: item.tab.displayTitle, host: item.tab.url.host ?? "", closedAt: item.closedAt,
