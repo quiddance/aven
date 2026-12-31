@@ -86,8 +86,9 @@ On 31 December 2026 the [Swift peer](../../tools/eidos-settings-check/main.swift
 and [Rust peer](../../platforms/desktop/settings-view/examples/search_exchange.rs)
 used the integrated Aven owners at `dd61c724` and Eidos #38. Each peer uses
 only synthetic inputs. Swift sends fresh identities and v1 frames for a
-blank field, no matches and Privacy. Rust returns a Mac row selection
-and a Windows bare Return. The Mac check reopens search under a new session,
+blank field, no matches and Privacy. Swift checks the exact action bytes for the second Mac result
+(Space VPN) and a Windows bare Return. Reopening invalidates the pending
+Mac heading reveal. The Mac check reopens search under a new session,
 rejects the previous controls and returns to General. The Windows check
 activates the existing Back control. Swift checks both destinations and
 rejects repeated events. No native windows open in this check.

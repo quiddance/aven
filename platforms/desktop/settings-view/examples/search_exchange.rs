@@ -32,7 +32,8 @@ fn mac() {
     assert!(view.apply(3, Some(line().as_bytes())));
     let choices = view.suggestions().unwrap();
     assert_eq!(choices.rows()[0], "Privacy");
-    assert!(view.choose(&choices, Choice::Pick(0)));
+    assert_eq!(choices.rows()[1], "Space VPN  ·  Privacy");
+    assert!(view.choose(&choices, Choice::Pick(1)));
     assert!(!view.choose(&choices, Choice::Enter));
 
     let next = line();
