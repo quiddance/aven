@@ -2,7 +2,7 @@
 //! and recheck current admission before performing any action.
 mod version;
 use std::rc::Rc;
-pub use version::{CopyDelivery, VersionView};
+pub use version::VersionView;
 
 pub const COPYRIGHT: &str = "Copyright © 2026 Quiddance, LLC. All rights reserved.";
 pub const CHROMIUM_URL: &str = "https://www.chromium.org/";
