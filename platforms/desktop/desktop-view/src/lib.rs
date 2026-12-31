@@ -32,15 +32,23 @@ pub struct Snapshot<'a> {
     pub commands: Option<CommandScope>,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct Editor {
     generation: u64,
     scope: FindScope,
+    seed: Rc<RefCell<Option<FindSnapshot>>>,
+}
+
+impl PartialEq for Editor {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation
+    }
 }
 
 pub struct DesktopView {
     window: String,
     latest: Option<u64>,
+    _receiver: Rc<dyn Fn(Intent) -> bool>,
     sidebar: SidebarView,
     commands: CommandSlot,
     editor: Signal<Option<Editor>>,
@@ -50,7 +58,9 @@ pub struct DesktopView {
 impl DesktopView {
     /// Call once in the host's layout. Return false from emit for an undelivered edit.
     pub fn mount(ui: &mut Ui, window: String, emit: impl Fn(Intent) -> bool + 'static) -> Self {
-        let emit = Rc::new(emit);
+        let receiver = Rc::new(emit);
+        let weak = Rc::downgrade(&receiver);
+        let emit = Rc::new(move |intent| weak.upgrade().is_some_and(|send| send(intent)));
         let clicks = emit.clone();
         let editor = signal(None::<Editor>);
         let rows = editor.clone();
@@ -74,12 +84,17 @@ impl DesktopView {
                 |item| item.generation,
                 move |ui, item| {
                     let target = item.get();
+                    let seed = target
+                        .seed
+                        .take()
+                        .expect("one initial state per editor generation");
                     let current = active.clone();
                     let send = emit.clone();
                     let view = FindView::mount(ui, Appearance::Desktop, move |intent| {
                         current.with(|value| value.as_ref() == Some(&target))
                             && send(Intent::Find(target.scope.clone(), intent))
                     });
+                    view.apply(seed).expect("validated Find snapshot");
                     handle.replace(Some(view));
                 },
             );
@@ -87,6 +102,7 @@ impl DesktopView {
         Self {
             window,
             latest: None,
+            _receiver: receiver,
             commands: commands.expect("Eidos builds static containers synchronously"),
             sidebar: sidebar.expect("Eidos builds static containers synchronously"),
             editor,
@@ -95,7 +111,7 @@ impl DesktopView {
     }
 
     /// The owner assigns strictly increasing revisions before delivery, including revocations.
-    /// Enter on the UI thread outside a reactive batch. A rejected current frame clears all views.
+    /// Enter on the UI thread, including inside a snapshot batch. A rejected current frame clears all views.
     pub fn apply(&mut self, window: &str, revision: u64, snapshot: Option<Snapshot<'_>>) -> bool {
         if window != self.window || self.latest.is_some_and(|last| revision <= last) {
             return false;
@@ -172,17 +188,34 @@ impl DesktopView {
         if scope.window != self.window || scope.space != space || !state.shown {
             return false;
         }
-        if !self
-            .editor
-            .with(|item| item.as_ref().is_some_and(|e| e.scope == scope))
-        {
-            self.mounted.take();
-            self.editor.set(Some(Editor { generation, scope }));
+        if let Some(editor) = self.editor.get().filter(|editor| editor.scope == scope) {
+            if let Some(view) = self.mounted.borrow().as_ref() {
+                return view.apply(state).is_ok();
+            }
+            if state.validate().is_err() {
+                return false;
+            }
+            // Multiple deliveries can precede construction. Preserve an explicit initial draft.
+            let mut next = state;
+            if let Some(initial) = editor.seed.take() {
+                if next.replace_query.is_none() {
+                    next.replace_query = initial.replace_query;
+                    next.select_all |= initial.select_all;
+                }
+            }
+            editor.seed.replace(Some(next));
+            return true;
         }
-        self.mounted
-            .borrow()
-            .as_ref()
-            .is_some_and(|view| view.apply(state).is_ok())
+        if state.validate().is_err() {
+            return false;
+        }
+        self.mounted.take();
+        self.editor.set(Some(Editor {
+            generation,
+            scope,
+            seed: Rc::new(RefCell::new(Some(state))),
+        }));
+        true
     }
 
     fn retire_editor(&self) {

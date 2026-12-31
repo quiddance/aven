@@ -180,28 +180,29 @@ fn document_presentation_space_and_close_each_retire_the_field() {
 }
 
 #[test]
-fn deferred_mount_fails_closed_and_old_edits_cannot_cross_revocation() {
+fn deferred_mount_seeds_a_new_editor_without_reviving_old_edits() {
     let (mut ui, mut view, events) = mount(WINDOW);
     assert!(view.apply(WINDOW, 1, Some(frame(WINDOW, DATA))));
     let query = node(&ui, "Find in page").id;
     eidos::batch(|| {
         assert!(view.apply(WINDOW, 2, None));
         event(&mut ui, query, 1, "late");
-        assert!(!view.apply(WINDOW, 3, Some(frame(WINDOW, DATA))));
+        let mut initial = frame(WINDOW, DATA);
+        initial.find.as_mut().unwrap().1.replace_query = Some("seed".into());
+        assert!(view.apply(WINDOW, 3, Some(initial)));
+        assert!(view.apply(WINDOW, 4, Some(frame(WINDOW, DATA))));
     });
     assert!(events.borrow().is_empty());
-    assert!(ui
-        .inspect()
-        .iter()
-        .all(|n| n.text.is_empty() && n.label.is_empty()));
+    assert_ne!(node(&ui, "Find in page").id, query);
+    assert_eq!(node(&ui, "Find in page").text, "seed");
     let mut fresh = frame(WINDOW, DATA);
     fresh.find.as_mut().unwrap().1.replace_query = Some("new".into());
-    assert!(view.apply(WINDOW, 4, Some(fresh)));
+    assert!(view.apply(WINDOW, 5, Some(fresh)));
     assert!(!view.apply(WINDOW, 3, Some(frame(WINDOW, DATA))));
     assert_eq!(node(&ui, "Find in page").text, "new");
     let mut mixed = frame(WINDOW, DATA);
     mixed.find.as_mut().unwrap().0.space = SECOND.into();
-    assert!(!view.apply(WINDOW, 5, Some(mixed)));
+    assert!(!view.apply(WINDOW, 6, Some(mixed)));
     assert!(ui
         .inspect()
         .iter()
@@ -343,15 +344,14 @@ fn foreign_or_deferred_mount_cannot_redeliver_a_command() {
     eidos::batch(|| {
         assert!(view.apply_commands(&route, 2, Some(&commands(SESSION, 2))));
         let _ = event(&mut ui, old, 0, "");
-        assert!(!view.apply(WINDOW, 2, Some(opened(SECOND))));
+        assert!(view.apply(WINDOW, 2, Some(opened(SECOND))));
+        let next = view.command_route().unwrap();
+        assert!(view.apply_commands(&next, 1, Some(&commands(SECOND, 1))));
         let _ = event(&mut ui, old, 0, "");
     });
-    assert!(view.command_route().is_none());
+    assert!(view.command_route().unwrap() != route);
     assert!(events.borrow().is_empty());
-    assert!(ui
-        .inspect()
-        .iter()
-        .all(|n| n.label.is_empty() && n.text.is_empty()));
+    assert_ne!(node(&ui, "New Document").id, old);
     let mut bad = opened(SESSION);
     bad.commands.as_mut().unwrap().space = SECOND.into();
     assert!(!view.apply(WINDOW, 3, Some(bad)));
@@ -360,4 +360,110 @@ fn foreign_or_deferred_mount_cannot_redeliver_a_command() {
     let active = node(&other_ui, "New Document").id;
     drop(other);
     assert_eq!(event(&mut other_ui, active, 0, ""), 0);
+}
+
+#[test]
+fn host_snapshot_constructs_both_subtrees_before_return_and_releases_callbacks() {
+    let mut ui = Ui::new("Desktop", "space.aven.component", 900., 720.);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let output = events.clone();
+    let view = Rc::new(RefCell::new(DesktopView::mount(
+        &mut ui,
+        WINDOW.into(),
+        move |intent| {
+            output.borrow_mut().push(intent);
+            true
+        },
+    )));
+    let weak = Rc::downgrade(&view);
+    // The desktop frame is typed owner state. Only actual v1 command bytes cross the ABI.
+    let pending = Rc::new(RefCell::new(None::<(u64, Snapshot<'static>, u64)>));
+    let input = pending.clone();
+    ui.on_snapshot(move |bytes| {
+        let owner = weak.upgrade().ok_or("retired")?;
+        let mut desktop = owner.borrow_mut();
+        let (revision, frame, command_revision) = input.take().ok_or("missing frame")?;
+        if !desktop.apply(WINDOW, revision, Some(frame)) {
+            return Err("invalid frame".into());
+        }
+        let route = desktop.command_route().ok_or("missing opening")?;
+        if !desktop.apply_commands(&route, command_revision, Some(bytes)) {
+            return Err("invalid commands".into());
+        }
+        Ok(())
+    });
+    let deliver = |ui: &mut Ui, revision, frame: Snapshot<'static>, command_revision| {
+        let bytes = commands(&frame.commands.as_ref().unwrap().session, command_revision);
+        pending.replace(Some((revision, frame, command_revision)));
+        // SAFETY: the owned UI and synthetic input remain live during synchronous delivery.
+        unsafe {
+            eidos::eidos_ui_snapshot(
+                ui,
+                Bytes {
+                    data: bytes.as_ptr(),
+                    len: bytes.len(),
+                },
+            )
+        }
+    };
+    let mut initial = opened(SESSION);
+    initial.find.as_mut().unwrap().1.replace_query = Some("seed".into());
+    assert_eq!(deliver(&mut ui, 1, initial, 1), 1);
+    let field = node(&ui, "Find in page");
+    assert_eq!(field.text, "seed");
+    let row = node(&ui, "New Document").id;
+    let site = node(&ui, "東京, https://example.test/news, Frequent site").id;
+    let tab = node(&ui, "Regular").id;
+    assert_eq!(event(&mut ui, row, 0, ""), 1);
+    let Some(Intent::Command(click)) = events.borrow_mut().pop() else {
+        panic!("missing command")
+    };
+    assert!(view.borrow().is_current_command(&click));
+    let mut update = opened(SESSION);
+    update.find.as_mut().unwrap().1.count = "2 of 2".into();
+    assert_eq!(deliver(&mut ui, 2, update, 2), 1);
+    assert_eq!(node(&ui, "Find in page").id, field.id);
+    assert_eq!(node(&ui, "Find in page").text, "seed");
+    assert!(ui.inspect().iter().any(|n| n.text == "2 of 2"));
+    assert_eq!(node(&ui, "New Document").id, row);
+    assert!(!view.borrow().is_current_command(&click));
+    let mut replacement = opened(SECOND);
+    replacement.find.as_mut().unwrap().0.document = 2;
+    assert_eq!(deliver(&mut ui, 3, replacement, 1), 1);
+    let new_field = node(&ui, "Find in page");
+    assert_ne!(new_field.id, field.id);
+    assert_eq!(new_field.text, "");
+    let new_row = node(&ui, "New Document").id;
+    assert_ne!(new_row, row);
+    for id in [row, site] {
+        assert_eq!(event(&mut ui, id, 0, ""), 0);
+    }
+    assert_eq!(event(&mut ui, field.id, 1, "late"), 0);
+    drop(view);
+    assert_eq!(Rc::strong_count(&events), 1);
+    for id in [new_row, tab] {
+        assert_eq!(event(&mut ui, id, 0, ""), 0);
+    }
+    assert_eq!(event(&mut ui, new_field.id, 1, "late"), 0);
+    assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn invalid_seed_revokes_even_an_unconstructed_mount() {
+    let (ui, mut view, events) = mount(WINDOW);
+    eidos::batch(|| {
+        assert!(view.apply(WINDOW, 1, Some(opened(SESSION))));
+        let route = view.command_route().unwrap();
+        assert!(view.apply_commands(&route, 1, Some(&commands(SESSION, 1))));
+        let mut bad = opened(SESSION);
+        bad.find.as_mut().unwrap().1.outer_width = Some(f32::NAN);
+        assert!(!view.apply(WINDOW, 2, Some(bad)));
+        assert!(!view.apply_commands(&route, 2, Some(&commands(SESSION, 2))));
+        assert!(!view.apply(WINDOW, 3, Some(opened("invalid"))));
+    });
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label.is_empty() && n.text.is_empty()));
+    assert!(events.borrow().is_empty());
 }
