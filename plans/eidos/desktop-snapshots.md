@@ -257,3 +257,48 @@ cross-implementation difference. The Windows setups differ in whether the
 palette is applied before or after attachment. Verify them separately in
 a real popup. These runs cover static controls, without browser motion.
 No snapshot was promoted.
+
+## Find replay · 31 December 2026 · QUI-548
+
+The [Mac](../../tools/eidos-find-probe/visual/macos/README.md) and
+[Windows](../../tools/eidos-find-probe/visual/windows/README.md) standalone
+collectors compared synthetic panels with Aven main
+`b7301222265b934d67a709e79e81441bc461de66`. The candidate sources were
+`4282285499c799055669bfc8d14e5b28a0ce67e7` on Mac and
+`61485b955c27bac1ba158c7753a8ebc4377abbfe` on Windows.
+Both used the existing combined probe with the respective Eidos #20
+and #21 host configurations. No running browser or personal data was used.
+
+A private plan pinned by SHA-256
+`7e790d0d9e94bdb7480168db38a04cd64cf5b4ef53303b6ff9a5ad3d693194f6`
+covered 103 checkpoints and 412 frames in six groups. The suite exited 1.
+Each result below gives changed frames / changed pixels, with no tolerance.
+
+| Setup | Frames per run | First pair | Second pair | Main repeats | Candidate repeats |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mac fresh | 20 | 20 / 10678 | 20 / 10678 | 0 / 0 | 0 / 0 |
+| Mac retained | 20 | 20 / 22282 | 20 / 22282 | 0 / 0 | 0 / 0 |
+| Windows initial | 8 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| Windows fresh | 24 | 2 / 2 | 0 / 0 | 2 / 2 | 0 / 0 |
+| Windows mounted | 24 | 16 / 2368 | 15 / 2367 | 1 / 1 | 0 / 0 |
+| Windows retained | 7 | 0 / 0 | 1 / 1 | 1 / 1 | 0 / 0 |
+
+Mac fresh metadata and frame digests reproduced the previous four runs.
+The retained long count has a different input representation. At en-US
+the SwiftUI reference groups the digits of both integers. The candidate
+fixture sends ungrouped digits. At 276 points the reference count extends
+past the leading edge of the crop. Keep those four comparisons open.
+Other retained frames differ by at most two channel levels. The Next
+button checks passed twice. The reference SwiftUI accessibility check
+could not see any buttons. The strict cold check failed twice. Only
+light 276 long changed, by 23 pixels in the first two columns.
+
+On Windows the retained query survived both palette switches without
+another text change. The only repeat difference was on main after
+restoring the query, at (199, 11). Attaching before applying the first
+palette still shows the separate mounted discrepancy. A guest transport
+error before the initial group produced no evidence. The runner verified
+the stage was clear and captured the full group again.
+
+These results cover standalone synthetic states. Browser integration,
+input and motion checks remain open. No stable pin was created or changed.
