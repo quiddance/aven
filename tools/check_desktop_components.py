@@ -74,6 +74,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopSidebarIntentTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSettingsTests",
+    "AvenCoreDesktopBridgeTests.DesktopGeneralSettingsTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopSpaceResetTests",
     "AvenCoreDesktopBridgeTests.DesktopStartupSettingsTests",
@@ -297,7 +298,7 @@ def check_startup(swift, cargo):
 
 def check_settings(swift, cargo):
     exchange(*build_peers(swift, cargo, "settings", "search_exchange"))
-    print("Settings: Swift and Rust exchanged Mac and Windows search selections and Back", flush=True)
+    print("Settings: both owners verified search, Back, General reveal, Gallery edit and replay", flush=True)
 
 
 def check_toolbar(swift, cargo):

@@ -27,6 +27,7 @@ final class DesktopGeneralSettingsTests: XCTestCase {
         let sessions = [group.startupSession, group.sidebarSession, group.switcherSession]
         XCTAssertEqual(Set(sessions).count, 3)
         XCTAssertEqual(group.revision, revision)
+        XCTAssertEqual(group.activeRevision, revision)
         XCTAssertEqual(frame.revision, revision)
         for (data, session) in zip([frame.startup, frame.sidebar, frame.switcher], sessions) {
             let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -57,7 +58,9 @@ final class DesktopGeneralSettingsTests: XCTestCase {
             }
             XCTAssertNil(try send(UUID(), frame.revision, action.1))
             XCTAssertNil(try send(action.0, frame.revision - 1, action.1))
+            XCTAssertEqual(group.activeRevision, frame.revision)
             XCTAssertEqual(try send(action.0, frame.revision, action.1), action.2)
+            XCTAssertNil(group.activeRevision)
             for (id, suffix, _) in actions {
                 XCTAssertNil(try send(id, frame.revision, suffix))
             }
@@ -83,6 +86,7 @@ final class DesktopGeneralSettingsTests: XCTestCase {
                 try group.resolve(
                     event(group.sidebarSession, frame.revision, change.0),
                     current: mac, admitted: change.2, facts: change.1))
+            XCTAssertNil(group.activeRevision)
             XCTAssertNil(
                 try group.resolve(
                     event(group.startupSession, frame.revision, "restore|0"),
@@ -105,6 +109,7 @@ final class DesktopGeneralSettingsTests: XCTestCase {
         let file = directory.appendingPathComponent("workspace.json")
         try JSONEncoder().encode(Workspace()).write(to: file)
         let owner = try DesktopWorkspace(path: file.path)
+        defer { withExtendedLifetime(owner) {} }
         let navigation = Navigation(window: window, host: windows)
         let group = General(navigation: navigation, owner: owner)
         let scope = navigation.snapshot.scope

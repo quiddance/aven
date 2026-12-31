@@ -30,7 +30,11 @@ access and failed writes. Foreign or old prefixes leave the replacement
 intact. Apply typed startup, sidebar and Mac switcher effects immediately
 through the original owner. A Windows switcher success already committed
 through its existing transaction. Never write it again. Refresh all three
-groups after consumption.
+groups after consumption. Check `activeRevision` after dispatch. A nil
+result with the original revision still active means a foreign or old
+callback was ignored. Losing the active revision means refresh or clear
+even when the action was rejected or the write threw. Do not parse the
+wire prefix again in the host.
 
 ## Provenance
 
@@ -42,3 +46,20 @@ owners. [Synthetic tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopGen
 cover coordinated revision recovery, cross-group retirement, stale
 prefixes, malformed events, changed evidence and a disposable Windows
 workspace. This does not mount a native pane or alter any shipping route.
+
+## Integrated checks · 1 January 2027
+
+The [Settings exchange](../../tools/eidos-settings-check/main.swift)
+uses the [shared General pane](../../platforms/desktop/settings-view/src/general.rs)
+and the same coordinator on both paths. A search from Links must reveal
+Tab switcher once in the mounted groups. Mac exposes both sidebar controls.
+The synthetic Windows child exposes only the address switch. Selecting
+Gallery changes the model once and preserves other preferences. Windows
+also checks the stored workspace. A stale menu and stale event must leave
+revision 2 active. Loss of admission clears the groups at revision 3.
+Revision 4 restores them with Gallery selected.
+
+The [native Mac journey](../../tools/eidos-settings-probe/native/MacGeneralSearch.md)
+separately exercises the menu, focus, visible heading, Gallery change
+and return to Links. Headless checks use Eidos #51, native Mac checks
+use #53. Neither is a browser cutover or live Windows validation.

@@ -53,6 +53,8 @@ final class DesktopGeneralSettings {
     private var active: (window: UUID, facts: Facts)?
 
     var revision: UInt64 { startup.revision }
+    /// A rejected current action consumes the frame. A foreign callback leaves it active.
+    var activeRevision: UInt64? { active == nil ? nil : revision }
     var startupSession: UUID { startup.session }
     var sidebarSession: UUID { sidebar.session }
     var switcherSession: UUID { switcher.session }

@@ -1,8 +1,10 @@
 //! Synchronous synthetic Settings exchange with the Swift owner. No native windows.
+use aven_desktop_identity::Id;
+use aven_settings_view::general::{GeneralPane, Heading, Sessions};
 use aven_settings_view::header::{Choice, TransientSearch, WindowsHeader};
-use aven_settings_view::{startup::Startup, switcher::Switcher};
-use eidos::{eidos_ui_event, style, Bytes, Ui};
-use serde_json::json;
+use eidos::{eidos_ui_event, Bytes, Ui};
+#[path = "../tests/support/menus.rs"]
+mod menus;
 use std::io::{self, BufRead, Read, Write};
 #[path = "../tests/support/reveal.rs"]
 mod reveal;
@@ -24,41 +26,64 @@ fn emit(event: &[u8]) {
 // Synthetic layout callback. Search and preference groups have independent leases.
 fn general_pane(window: &str) {
     let mut ui = Ui::new("General", "space.aven.component", 480., 240.);
-    let first = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
-    let second = "AAAAAAAA-BBBB-CCCC-DDDD-000000000002";
-    let mut groups = None;
-    ui.scroll(style! {height:120}, |ui| {
-        groups = Some((
-            Startup::mount(ui, window, first, |_| panic!("unexpected edit")).unwrap(),
-            Switcher::mount(ui, window, second, |_| panic!("unexpected edit")).unwrap(),
-        ));
-    });
-    let (mut startup, mut switcher) = groups.unwrap();
+    let id = || Id::try_from(line()).unwrap();
+    let sessions = Sessions::new(id(), id(), id()).unwrap();
+    let window = Id::try_from(window.to_owned()).unwrap();
+    let mut pane = GeneralPane::mount(&mut ui, &window, sessions, |_| {}, emit);
     ui.on_snapshot(|_| Ok(()));
-    let start = json!({"version":1,"window":window,"session":first,"revision":1,
-        "restore":true,"warn":true,"canRestore":true,"canWarn":true});
-    let tabs = json!({"version":1,"window":window,"session":second,"revision":1,
-        "layout":"list","count":5,"scope":"allSpaces"});
-    assert!(startup.apply(1, Some(start.to_string().as_bytes())));
-    assert!(switcher.apply(1, Some(tabs.to_string().as_bytes())));
+    let snapshot = |pane: &mut GeneralPane, revision| {
+        let frames = [line(), line(), line()];
+        assert!(pane.apply(revision, frames.each_ref().map(|s| s.as_bytes())));
+    };
+    snapshot(&mut pane, 1);
+    let ids = menus::menus(&mut ui, [0, 1, 1]);
     let nodes = ui.inspect();
     let headings: Vec<_> = nodes
         .iter()
-        .filter(|n| matches!(n.text.as_str(), "Startup" | "Tab switcher"))
+        .filter(|n| {
+            matches!(
+                n.text.as_str(),
+                "Startup" | "Sidebar and address bar" | "Address bar" | "Tab switcher"
+            )
+        })
         .collect();
-    assert_eq!(headings.len(), 2);
+    assert_eq!(headings.len(), 3);
     assert!(reveal::requests(&mut ui).is_empty());
     for heading in &headings {
         emit(heading.text.as_bytes());
     }
     let index = line().parse::<usize>().unwrap();
     assert_eq!(headings[index].text, "Tab switcher");
-    assert!(switcher.reveal(1));
-    assert!(!switcher.reveal(1));
+    let heading = || {
+        [Heading::Startup, Heading::Sidebar, Heading::Switcher]
+            .into_iter()
+            .nth(index)
+            .unwrap()
+    };
+    assert!(pane.reveal(1, heading()));
+    assert!(!pane.reveal(1, heading()));
     let target = reveal::target(&ui, "Tab switcher");
     assert_eq!(target.0, headings[index].id);
     assert_eq!(reveal::requests(&mut ui), [target]);
     assert!(reveal::requests(&mut ui).is_empty());
+    assert!(menus::pick(&mut ui, ids[0], 1));
+    snapshot(&mut pane, 2);
+    let updated = menus::menus(&mut ui, [1, 1, 1]);
+    assert!(!menus::pick(&mut ui, ids[0], 0));
+    assert!(!pane.reveal(1, Heading::Switcher));
+    assert!(reveal::requests(&mut ui).is_empty());
+    emit(b"refreshed");
+    assert!(line().is_empty());
+    pane.clear(3);
+    assert!(!menus::pick(&mut ui, updated[0], 0));
+    assert!(!pane.reveal(2, Heading::Startup));
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label.is_empty() && n.text.is_empty()));
+    snapshot(&mut pane, 4);
+    menus::menus(&mut ui, [1, 1, 1]);
+    emit(b"restored");
 }
 
 fn mac() {
