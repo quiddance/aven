@@ -1649,3 +1649,116 @@ fn command_overlay_factory_requires_a_window_and_supported_platform() {
         }
     }
 }
+
+const TRANSPARENCY_SESSION: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000006";
+
+fn transparency_root(session: &str) -> Option<Root> {
+    // SAFETY: the input slices live through construction. Root owns the successful result.
+    let ptr = unsafe {
+        aven_settings_probe::aven_general_transparency_create(
+            bytes(WINDOW.as_bytes()),
+            bytes(SESSION.as_bytes()),
+            bytes(DEFAULT_SESSION.as_bytes()),
+            bytes(PEER.as_bytes()),
+            bytes(SWITCHER_SESSION.as_bytes()),
+            bytes(session.as_bytes()),
+        )
+    };
+    (!ptr.is_null()).then(|| Root(ptr))
+}
+
+fn transparency_frames(revision: u64) -> Vec<u8> {
+    let mut data = general_frames(revision);
+    data.push(b'\n');
+    data.extend(
+        json!({"version":1,"window":WINDOW,"session":TRANSPARENCY_SESSION,
+        "revision":revision,"enabled":false,"readable":true})
+        .to_string()
+        .bytes(),
+    );
+    data
+}
+
+#[test]
+fn general_transparency_reveals_and_forwards_scoped_actions_then_retires() {
+    let mut root = transparency_root(TRANSPARENCY_SESSION).unwrap();
+    assert!(probe_step(&mut root, &transparency_frames(1)));
+    // SAFETY: inspect owned values on the root's creating thread.
+    let nodes = unsafe { (*root.0).inspect() };
+    let title = |text: &str| nodes.iter().find(|n| n.text == text).unwrap().id;
+    let scroll = nodes.iter().find(|n| n.kind == 6).unwrap().id;
+    let request = reveal_request(1, 4);
+    // SAFETY: synchronous dispatch borrows this request only for the call.
+    assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(&request)) }, 1);
+    let mut targets = Vec::new();
+    assert!(root
+        .updates(|cmd| {
+            assert_ne!(cmd.op, 13);
+            if cmd.op == 64 {
+                targets.push((cmd.id, cmd.index));
+            }
+        })
+        .is_empty());
+    assert_eq!(targets, [(title("Web transparency"), scroll)]);
+    let open = title("Site Transparency");
+    assert_eq!(
+        root.click(open),
+        [format!("1|{WINDOW}|{TRANSPARENCY_SESSION}|1|sites|open").into_bytes()]
+    );
+    assert!(root.click(open).is_empty());
+    assert!(probe_step(&mut root, &transparency_frames(2)));
+    assert!(root.click(open).is_empty());
+    let toggle = root.node("Make supported websites transparent").unwrap();
+    // SAFETY: dispatch a synthetic switch event without text to the live root.
+    unsafe { eidos_ui_event(root.0, toggle, 2, bytes(&[]), 1) };
+    assert_eq!(
+        root.drain(),
+        [format!("1|{WINDOW}|{TRANSPARENCY_SESSION}|2|transparency|1").into_bytes()]
+    );
+    assert!(probe_step(&mut root, b""));
+    assert!(root.node("Make supported websites transparent").is_none());
+    assert!(root.node("Warn before quitting").is_none());
+    assert!(!probe_step(&mut root, &transparency_frames(3)));
+}
+
+#[test]
+fn general_transparency_requires_five_distinct_sessions_and_exact_frames() {
+    for session in [SESSION, DEFAULT_SESSION, PEER, SWITCHER_SESSION, "bad"] {
+        assert!(transparency_root(session).is_none());
+    }
+    let mut old = general_root(WINDOW, [SESSION, DEFAULT_SESSION, PEER, SWITCHER_SESSION]).unwrap();
+    assert!(!probe_step(&mut old, &transparency_frames(1)));
+    let mut extra = transparency_frames(2);
+    extra.extend(b"\n{}");
+    let mut stale = transparency_frames(1);
+    stale[1] = 2;
+    let mut partial = transparency_frames(2);
+    partial.pop();
+    let mut swapped = transparency_frames(2);
+    let mut lines = swapped[9..].split(|b| *b == b'\n').collect::<Vec<_>>();
+    lines.swap(3, 4);
+    let reordered = lines.join(&b'\n');
+    swapped.truncate(9);
+    swapped.extend(reordered);
+    for invalid in [
+        general_frames(2),
+        extra,
+        partial,
+        stale,
+        swapped,
+        transparency_frames(1),
+        reveal_request(1, 5),
+        reveal_request(2, 4),
+    ] {
+        let mut root = transparency_root(TRANSPARENCY_SESSION).unwrap();
+        assert!(probe_step(&mut root, &transparency_frames(1)));
+        assert!(!probe_step(&mut root, &invalid));
+        assert!(root.node("Make supported websites transparent").is_none());
+        assert!(root.node("View").is_none());
+        assert!(!probe_step(&mut root, &transparency_frames(3)));
+    }
+    let mut root = transparency_root(TRANSPARENCY_SESSION).unwrap();
+    assert!(probe_step(&mut root, &transparency_frames(1)));
+    assert!(probe_step(&mut root, &reveal_request(1, 4)));
+    assert!(!probe_step(&mut root, &reveal_request(1, 4)));
+}
