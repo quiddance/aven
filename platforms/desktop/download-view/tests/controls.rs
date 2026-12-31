@@ -249,3 +249,24 @@ fn mac_amount_becomes_unknown_then_disappears_on_completion() {
         .iter()
         .any(|n| n.id == progress || n.kind == 15));
 }
+
+#[test]
+fn long_progress_stream_still_rejects_stale_revisions_and_duplicate_tokens() {
+    let (mut ui, mut view, events) = mount(windows());
+    assert!(view.apply(1, 1, frame().as_bytes()));
+    let old = button(&ui, "Pause Example.txt");
+    let payload = |rev: u64| {
+        format!(
+            r#"{{"version":1,"window":"{WINDOW}","token":"AAAAAAAA-BBBB-CCCC-EEEE-{rev:012}","rows":[]}}"#
+        )
+    };
+    batch(|| {
+        for rev in 2..=36_001 {
+            assert!(view.apply(rev, 1, payload(rev).as_bytes()));
+        }
+    });
+    assert!(!view.apply(2, 1, payload(2).as_bytes()));
+    assert!(!view.apply(36_002, 1, payload(36_001).as_bytes()));
+    assert_eq!(click(&mut ui, old), 0);
+    assert!(events.borrow().is_empty());
+}

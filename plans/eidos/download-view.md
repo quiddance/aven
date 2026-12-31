@@ -27,7 +27,11 @@ so a queued click cannot act on a new token. The first choice disables all
 controls for that revision before handing the host the revision, lifetime and
 ASCII `1|WINDOW|TOKEN|ROW|ACTION` with action `pause`, `resume` or `cancel`.
 Swift must revalidate the current scope and record before acting. Drop the
-mount on teardown. Tokens remain reserved until drop.
+mount on teardown. Swift must never reuse a token. Rust retains only the latest token to
+detect consecutive reuse. Older frames are rejected by revision, and Swift
+checks the active token and stamp before returning any target. This bounds
+memory during frequent updates. The stream check submits 36,000 refreshes,
+equivalent to one hour at the Windows 100 ms update interval.
 
 ## Source and verification
 

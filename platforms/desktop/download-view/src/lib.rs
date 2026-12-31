@@ -5,7 +5,7 @@ use eidos::{
     signal, style, Align, ButtonVariant, Justify, Layout, Progress, ProgressOptions, Signal, Ui,
 };
 use frame::{Action, Frame, Row};
-use std::{collections::HashSet, rc::Rc};
+use std::rc::Rc;
 
 #[derive(Clone)]
 pub enum Host {
@@ -186,7 +186,9 @@ pub struct DownloadView {
     revision: u64,
     lifetime: u64,
     retired: u64,
-    seen: HashSet<Id>,
+    // The owner sends fresh tokens with monotonic revisions. Avoid retaining
+    // an entire history for a progress stream that can update every 100 ms.
+    latest: Option<Id>,
     controls: Controls,
     rows: Signal<Vec<Item>>,
 }
@@ -232,7 +234,7 @@ impl DownloadView {
             revision: 0,
             lifetime: 0,
             retired: 0,
-            seen: HashSet::new(),
+            latest: None,
             controls,
             rows,
         })
@@ -266,14 +268,14 @@ impl DownloadView {
         let frame = (fresh && lifetime > self.retired)
             .then(|| Frame::decode(bytes, &self.controls.host))
             .flatten()
-            .filter(|f| f.window == self.window && !self.seen.contains(&f.token));
+            .filter(|f| f.window == self.window && self.latest.as_ref() != Some(&f.token));
         let Some(frame) = frame else {
             self.rows.set(Vec::new());
             self.controls.hover.set(None);
             return clear;
         };
         let prefix = format!("1|{}|{}", self.window.as_str(), frame.token.as_str());
-        self.seen.insert(frame.token);
+        self.latest = Some(frame.token);
         let rows: Vec<_> = frame
             .rows
             .into_iter()
