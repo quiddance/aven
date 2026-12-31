@@ -1,7 +1,8 @@
-name: Native Intel rehearsal worker
+name: Native Mac rehearsal worker
 on:
   workflow_call:
     inputs:
+      target: {type: string, required: true}
       stage: {type: string, required: true}
       digest: {type: string, required: true}
       unsigned: {type: string}
@@ -37,14 +38,16 @@ jobs:
       github.workflow_ref == 'quiddance/aven/.github/workflows/intel-rehearsal.yml@refs/heads/main' &&
       github.repository == 'quiddance/aven' && github.ref == 'refs/heads/main' && github.ref_protected &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.actor_id == '767890' &&
+      (inputs.target == 'macos-intel' || inputs.target == 'macos-arm64') &&
       contains(fromJSON('["assemble","example","notarize","verify","upgrade"]'), inputs.stage)
     environment: ${{ inputs.stage == 'notarize' && 'macos-intel-signing' || 'desktop-engines' }}
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.target == 'macos-arm64' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 105
     outputs:
       handoff: ${{ steps.store.outputs.handoff }}
       receipt: ${{ steps.store.outputs.receipt }}
     env:
+      MAC_TARGET: ${{ inputs.target }}
       INTEL_STAGE: ${{ inputs.stage }}
       PREVIOUS_RUN: ${{ inputs.previous }}
       ENGINE_DIGEST: ${{ inputs.digest }}
@@ -105,12 +108,16 @@ jobs:
           rustup toolchain install 1.96.0 --profile minimal
           if [[ "$INTEL_STAGE" == assemble ]]; then
             command -v zstd || brew install zstd
-            for package in libtommath libtomcrypt stoken openconnect; do
-              if ! brew list --versions "$package" >/dev/null; then
-                brew install --formula --ignore-dependencies --force-bottle "$package"
-              fi
-              brew linkage --test "$package"
-            done
+            if [[ "$MAC_TARGET" == macos-arm64 ]]; then
+              brew list --versions openconnect || brew install --formula --force-bottle openconnect
+            else
+              for package in libtommath libtomcrypt stoken openconnect; do
+                if ! brew list --versions "$package" >/dev/null; then
+                  brew install --formula --ignore-dependencies --force-bottle "$package"
+                fi
+                brew linkage --test "$package"
+              done
+            fi
             test "$(pkg-config --modversion openconnect)" = 9.21
           fi
       - name: Run isolated native stage without signing credentials
