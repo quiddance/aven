@@ -81,10 +81,10 @@ verified executable SHA-256 as BUILD. The builder never runs the collector.
 ### Optional Windows system palette · QUI-547
 
 The default above stays on Eidos #22. For the palette probe, use a clean
-[Eidos #24](https://github.com/quiddance/eidos/pull/24) sibling at
-`2a465651e9462e3a902977f44a8207350c80838e` instead in every step,
+[Eidos #25](https://github.com/quiddance/eidos/pull/25) sibling at
+`75139a99879b82c9dc2425cd019a1764b37e2025` instead in every step,
 including the revision check. Append `,aven-find-probe/windows-palette`
-to the feature list before building the Rust archive. Pass `--eidos 24`
+to the feature list before building the Rust archive. Pass `--eidos 25`
 to the builder. Rebuild the archive and native host together. The new
 WinUI host supplies an extended environment snapshot.
 

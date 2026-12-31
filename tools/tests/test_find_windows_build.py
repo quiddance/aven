@@ -65,7 +65,7 @@ class WindowsBuildTests(unittest.TestCase):
         ):
             process = nm.return_value.__enter__.return_value
             process.wait.return_value = 0
-            for host, valid, mixed in [("22", factory, factory + marker), ("24", factory + marker, factory)]:
+            for host, valid, mixed in [("22", factory, factory + marker), ("25", factory + marker, factory)]:
                 self.args.eidos = host
                 process.stdout = [b"client.obj:\n", *valid.splitlines(keepends=True)]
                 build.verify_palette(self.args)
@@ -111,11 +111,11 @@ class WindowsBuildTests(unittest.TestCase):
         with patch.object(build, "git", side_effect=git), patch.object(build, "verify_palette") as verify_palette:
             build.verify(self.args)
             verify_palette.assert_called_once_with(self.args)
-            with patch.object(self.args, "eidos", "24"):
+            with patch.object(self.args, "eidos", "25"):
                 with self.assertRaises(SystemExit):
                     build.verify(self.args)
                 with patch.dict(
-                    answers, {(build.EIDOS, "rev-parse", "HEAD"): "2a465651e9462e3a902977f44a8207350c80838e"}
+                    answers, {(build.EIDOS, "rev-parse", "HEAD"): "75139a99879b82c9dc2425cd019a1764b37e2025"}
                 ):
                     build.verify(self.args)
             for key in [
