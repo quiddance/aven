@@ -396,3 +396,203 @@ fn toolbar_is_required_only_when_mounted_and_rejection_retires_all_targets() {
         assert!(send(&mut ui, &clear(3)));
     }
 }
+
+fn page_updates(ui: &mut Ui, id: u32) -> (Vec<u64>, Vec<bool>) {
+    let mut batch = Commands::default();
+    let mut keys = Vec::new();
+    let mut visibility = Vec::new();
+    // SAFETY: inspect command storage only during this synchronous UI borrow.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut batch), 1);
+        for index in 0..batch.len {
+            let cmd = &*batch.data.add(index);
+            if cmd.id != id {
+                continue;
+            }
+            match cmd.op {
+                0 | 8 => {
+                    let ext = cmd.native_extension;
+                    assert_eq!(ext.version, 1);
+                    assert_eq!(ext.name.len, b"space.aven.page".len());
+                    assert_eq!(
+                        std::slice::from_raw_parts(ext.name.data, ext.name.len),
+                        b"space.aven.page"
+                    );
+                    assert_eq!(ext.properties.len, 8);
+                    let bytes = std::slice::from_raw_parts(ext.properties.data, 8);
+                    keys.push(u64::from_le_bytes(bytes.try_into().unwrap()));
+                }
+                13 => panic!("unexpected page focus"),
+                36 => visibility.push(cmd.checked != 0),
+                _ => {}
+            }
+        }
+    }
+    (keys, visibility)
+}
+
+fn page_size(ui: &mut Ui, id: u32, width: f32, height: f32) -> (f32, f32) {
+    let mut frames = eidos::Frames::default();
+    // SAFETY: copy geometry before any subsequent mutation of this owned UI.
+    unsafe {
+        assert_eq!(
+            eidos::eidos_ui_layout(ui, width, height, None, std::ptr::null_mut(), &mut frames),
+            1
+        );
+        for index in 0..frames.len {
+            let f = &*frames.data.add(index);
+            if f.id == id {
+                return (f.width, f.height);
+            }
+        }
+    }
+    panic!("missing page geometry");
+}
+
+fn page_frame(n: u64, key: u64) -> Value {
+    let mut frame = combined(n);
+    frame["content"]["find"] = Value::Null;
+    frame["content"]["commands"] = Value::Null;
+    frame["content"]["toolbar"]["page"] = json!(key);
+    frame
+}
+
+#[test]
+fn page_slot_retains_identity_and_tracks_accepted_navigation_only() {
+    for host in [Host::Mac, Host::Windows] {
+        let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+        aven_desktop_view::mount_window_with_page(&mut ui, WINDOW.into(), host).unwrap();
+        let slot = |ui: &Ui| {
+            let nodes = ui.inspect();
+            let mut slots = nodes.iter().filter(|n| n.kind == 9);
+            let page = slots.next().unwrap();
+            assert_eq!(page.label, "");
+            assert!(slots.next().is_none());
+            page.id
+        };
+        let id = slot(&ui);
+        assert_eq!(page_updates(&mut ui, id), (vec![0], vec![false]));
+        assert!(send(&mut ui, &page_frame(1, 7)));
+        assert_eq!(page_updates(&mut ui, id), (vec![7], vec![true]));
+        let small = page_size(&mut ui, id, 720., 500.);
+        let large = page_size(&mut ui, id, 1200., 800.);
+        assert!(
+            small.0 > 0. && small.1 > 0. && large.0 > small.0 && large.1 > small.1,
+            "{small:?} {large:?}"
+        );
+        assert!(send(&mut ui, &page_frame(2, 7)));
+        assert_eq!(page_updates(&mut ui, id), (vec![], vec![]));
+        assert!(send(&mut ui, &page_frame(3, 0x0102030405060708)));
+        assert_eq!(
+            page_updates(&mut ui, id),
+            (vec![0x0102030405060708], vec![])
+        );
+        let mut address = page_frame(4, 0x0102030405060709);
+        address["content"]["toolbar"]["navigation"] = Value::Null;
+        assert!(send(&mut ui, &address));
+        assert_eq!(page_updates(&mut ui, id), (vec![0], vec![false]));
+        assert!(send(&mut ui, &page_frame(5, 0x010203040506070a)));
+        assert_eq!(
+            page_updates(&mut ui, id),
+            (vec![0x010203040506070a], vec![true])
+        );
+        assert_eq!(slot(&ui), id);
+        assert!(send(&mut ui, &clear(6)));
+        assert_eq!(page_updates(&mut ui, id), (vec![0], vec![false]));
+        assert_eq!(slot(&ui), id);
+    }
+}
+
+#[test]
+fn page_slot_rejects_input_and_revokes_only_on_current_or_unidentifiable_failure() {
+    for host in [Host::Mac, Host::Windows] {
+        for malformed in [false, true] {
+            let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+            aven_desktop_view::mount_window_with_page(&mut ui, WINDOW.into(), host).unwrap();
+            let id = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+            page_updates(&mut ui, id);
+            assert!(send(&mut ui, &combined(1)));
+            assert_eq!(page_updates(&mut ui, id), (vec![7], vec![true]));
+            // SAFETY: payload and UI remain live during synchronous dispatch.
+            unsafe {
+                assert_eq!(
+                    eidos::eidos_ui_extension_event(&mut ui, id, bytes("ignored")),
+                    0
+                );
+            }
+            assert!(drain(&mut ui).is_empty());
+            assert!(!send(&mut ui, &clear(1)));
+            let mut foreign = clear(2);
+            foreign["window"] = json!(OTHER);
+            assert!(!send(&mut ui, &foreign));
+            assert_eq!(page_updates(&mut ui, id), (vec![], vec![]));
+            if malformed {
+                assert!(!deliver(&mut ui, "{"));
+            } else {
+                // The toolbar accepts a new page, but the editor still belongs to the old one.
+                let mut next = combined(2);
+                next["content"]["toolbar"]["page"] = json!(8);
+                assert!(!send(&mut ui, &next));
+            }
+            assert_eq!(page_updates(&mut ui, id), (vec![0], vec![false]));
+            assert!(send(&mut ui, &clear(3)));
+            assert_eq!(page_updates(&mut ui, id), (vec![], vec![]));
+        }
+    }
+}
+
+#[test]
+fn explicit_focus_is_a_single_request_for_a_retained_visible_page() {
+    let request = |n, key, focus: Value| {
+        let mut frame = page_frame(n, key);
+        frame["content"]["focus_page"] = focus;
+        frame
+    };
+    for host in [Host::Mac, Host::Windows] {
+        let mut legacy = integrated(host);
+        assert!(send(&mut legacy, &page_frame(1, 7)));
+        assert!(!send(&mut legacy, &request(2, 7, json!(7))));
+        let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+        aven_desktop_view::mount_window_with_page(&mut ui, WINDOW.into(), host).unwrap();
+        let id = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+        page_updates(&mut ui, id);
+        assert!(send(&mut ui, &page_frame(1, 7)));
+        page_updates(&mut ui, id);
+        assert!(send(&mut ui, &request(2, 7, json!(7))));
+        let mut commands = Commands::default();
+        let mut targets = Vec::new();
+        // SAFETY: copy scalar command fields before making another call on this UI.
+        unsafe {
+            assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+            for index in 0..commands.len {
+                let cmd = &*commands.data.add(index);
+                if cmd.op == 13 {
+                    targets.push(cmd.id);
+                }
+            }
+        }
+        assert_eq!(targets, [id]);
+        assert!(send(&mut ui, &page_frame(3, 7)));
+        page_updates(&mut ui, id);
+        assert!(send(&mut ui, &clear(4)));
+        assert!(!send(&mut ui, &request(5, 7, json!(7))));
+        page_updates(&mut ui, id);
+        for bad in [
+            request(1, 7, json!(7)),
+            request(2, 8, json!(7)),
+            request(2, 8, json!(8)),
+            request(2, 7, json!(9)),
+            request(2, 7, json!(0)),
+            request(2, 7, Value::Null),
+        ] {
+            let mut root = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+            aven_desktop_view::mount_window_with_page(&mut root, WINDOW.into(), host).unwrap();
+            let slot = root.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+            if bad["revision"] != 1 {
+                assert!(send(&mut root, &page_frame(1, 7)));
+            }
+            assert!(!send(&mut root, &bad));
+            page_updates(&mut root, slot);
+        }
+    }
+}
