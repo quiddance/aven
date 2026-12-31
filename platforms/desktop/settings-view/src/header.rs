@@ -1,5 +1,6 @@
 //! Windows Settings header. The Swift owner supplies search results and Back availability.
 //! The native search adapter must retain the exact suggestions shown for each event.
+mod search;
 use aven_desktop_identity::Id;
 use eidos::{signal, style, Align, ButtonVariant, Justify, Signal, Ui};
 use serde::{Deserialize, Deserializer};
@@ -93,6 +94,7 @@ pub struct WindowsHeader {
     gate: Gate,
     buttons: Signal<Vec<(u64, bool)>>,
     suggestions: Option<Rc<Suggestions>>,
+    search: Option<search::Search>,
 }
 
 impl WindowsHeader {
@@ -158,11 +160,16 @@ impl WindowsHeader {
             gate,
             buttons,
             suggestions: None,
+            search: None,
         })
     }
 
     /// A missing or rejected frame revokes both paths, including inside a native batch.
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
+        eidos::batch(|| self.deliver(revision, bytes))
+    }
+
+    fn deliver(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
         self.gate.active.set(None);
         self.suggestions = None;
         let incoming = if revision > self.latest {
@@ -172,6 +179,9 @@ impl WindowsHeader {
             None
         };
         let Some(frame) = incoming else {
+            if let Some(search) = &self.search {
+                search.retire();
+            }
             self.buttons.set(Vec::new());
             return false;
         };
@@ -180,6 +190,9 @@ impl WindowsHeader {
                 rows: frame.rows,
                 empty: frame.empty,
             }));
+        }
+        if let Some(search) = &self.search {
+            search.present(revision, self.suggestions.as_deref());
         }
         self.gate.active.set(Some(revision));
         self.buttons.set(vec![(revision, frame.back)]);
@@ -215,6 +228,9 @@ impl WindowsHeader {
 
 impl Drop for WindowsHeader {
     fn drop(&mut self) {
+        if let Some(search) = &self.search {
+            search.retire();
+        }
         self.gate.active.set(None);
         self.buttons.set(Vec::new());
     }
