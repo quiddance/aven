@@ -31,7 +31,11 @@ pub fn row(ui: &mut Ui, outer_width: Signal<Option<f32>>) {
     let compact = compact(ui, outer_width);
     ui.style(move || {
         if !WINDOWS {
-            return style! {align: Align::Center, height: HEIGHT, max_width: 360, gap: 9, padding_x: 12};
+            let row = style! {align: Align::Center, height: HEIGHT, max_width: 360, gap: 9, padding_x: 12};
+            // Keep the trailing controls reachable when the fixed count overflows.
+            #[cfg(target_os = "macos")]
+            let row = eidos::Style { justify: Some(Justify::End), ..row };
+            return row;
         }
         let compact = compact();
         // Match PageFindBar's six columns. The empty count retains its track
@@ -418,6 +422,92 @@ mod tests {
             }
             assert_eq!(appearance(id(b"find.count")).mask & (1 << 24) != 0, WINDOWS);
             assert_eq!(appearance(id(b"find.query")).mask & (1 << 25) != 0, WINDOWS);
+            eidos_ui_destroy(root);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn trailing_controls_stay_in_place_as_the_count_grows_and_clears() {
+        // Exercise Eidos layout with deterministic intrinsic widths, independent of AppKit fonts.
+        unsafe extern "C" fn measure(
+            ctx: *mut std::ffi::c_void,
+            id: u32,
+            _: f32,
+            _: f32,
+        ) -> eidos::UiSize {
+            let (count, width) = *ctx.cast::<(u32, f32)>();
+            eidos::UiSize {
+                width: if id == count { width } else { 32. },
+                height: 16.,
+            }
+        }
+
+        let root = aven_find_presented_create();
+        assert!(!root.is_null());
+        // The root, measurement context and JSON live through each synchronous call.
+        // Read borrowed command and frame batches before mutating the root again.
+        unsafe {
+            let mut batch = Commands::default();
+            assert_eq!(eidos_ui_updates(root, &mut batch), 1);
+            let commands = std::slice::from_raw_parts(batch.data, batch.len);
+            let count = commands.iter().find(|c| c.op == 47).unwrap().id;
+            let nodes = (*root).inspect();
+            let buttons = ["Close Find", "Find Next", "Find Previous"]
+                .map(|name| nodes.iter().find(|n| n.label == name).unwrap().id);
+            let mut layout = std::collections::BTreeMap::new();
+            for width in [360., 276.] {
+                for (text, intrinsic) in [
+                    ("1 of 2", 36.),
+                    ("123,456,789 of 987,654,321", 180.),
+                    ("", 0.),
+                ] {
+                    let json =
+                        format!(r#"{{"count":"{text}","previous":true,"next":true,"close":true}}"#);
+                    assert_eq!(
+                        eidos_ui_snapshot(
+                            root,
+                            Bytes {
+                                data: json.as_ptr(),
+                                len: json.len()
+                            }
+                        ),
+                        1
+                    );
+                    let mut context: (u32, f32) = (count, intrinsic);
+                    let mut frames = eidos::Frames::default();
+                    for _ in 0..2 {
+                        assert_eq!(eidos_ui_updates(root, &mut batch), 1);
+                        assert_eq!(
+                            eidos::eidos_ui_layout(
+                                root,
+                                width,
+                                HEIGHT.into(),
+                                Some(measure),
+                                std::ptr::from_mut(&mut context).cast(),
+                                &mut frames
+                            ),
+                            1
+                        );
+                        if frames.len != 0 {
+                            break;
+                        }
+                    }
+                    assert!(frames.len > 0);
+                    // Layout returns only changed frames.
+                    for f in std::slice::from_raw_parts(frames.data, frames.len) {
+                        layout.insert(f.id, *f);
+                    }
+                    let frame = |id| layout[&id];
+                    if !text.is_empty() {
+                        assert_eq!(frame(count).width, intrinsic);
+                    }
+                    for (id, inset) in buttons.into_iter().zip([12., 45., 78.]) {
+                        let button = frame(id);
+                        assert_eq!(button.x + button.width, width - inset, "{width} {text}");
+                    }
+                }
+            }
             eidos_ui_destroy(root);
         }
     }

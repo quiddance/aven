@@ -394,3 +394,27 @@ visible field against fixed expectations of `1 of 2`, `0 of 0` and
 prefix the same text with `Match `. This checks the mounted cell directly.
 The separate SwiftUI accessibility check remains necessary. Older builds
 continue to receive preformatted strings.
+
+## Close with a grouped count · QUI-548
+
+In the same isolated guest, run the #22 mounted collector separately with
+`FindMounted --guest-close-check NEW-DIRECTORY`. It keeps one editor
+through initial, short and long counts at each width (360 and 276 points)
+and appearance (light and dark). After validating the grouped long count,
+it requires the entire Close button to be visible inside the panel. The
+[tracking check](PressCheck.swift) hit-tests the center of the measured
+button bounds and sends in-process AppKit mouse events. It requires a
+highlight and no action while held, then exactly one `find.close` on
+release. A five-second watchdog bounds each gesture. Keep the exit
+status and logs. The 12 setup frames lack a paired manifest. This check
+does not move the physical pointer or establish browser dismissal.
+
+The ordinary [Aven Find bar](../../../../platforms/macos/Sources/AvenUI/PageFindBar.swift)
+at main `b7301222` and the 31 December 2026 grouped replay at
+`426af005` establish the behavior for this experiment. When content
+overflows at 276 points, main keeps its trailing actions visible while
+the candidate loses Close. The Mac [row](../../src/presentation.rs)
+uses Eidos end alignment. The headless test uses injected measurements
+to check each action as the count grows and clears. The native check
+above separately verifies the actual target and release action.
+Keep the original panel crop and compare its leading edge too.

@@ -3,6 +3,14 @@ import AppKit
 /// Guest-only AppKit tracking check. cacheDisplay can omit the layer fill even when the cell highlights.
 @MainActor
 final class PressCheck {
+    enum Target: String {
+        case next = "find.next"
+        case close = "find.close"
+
+        var label: String { self == .close ? "Close Find" : "Find Next" }
+    }
+
+    private let target: Target
     private let window: NSWindow
     private let root: NSView
     private let panel: CGRect
@@ -11,7 +19,8 @@ final class PressCheck {
     private var actions = [String]()
     private var fill: Int { Int(((button.layer?.backgroundColor?.alpha ?? 0) * 255).rounded()) }
 
-    init(window: NSWindow, root: NSView, panel: CGRect, button: NSButton, enabled: Bool) {
+    init(window: NSWindow, root: NSView, panel: CGRect, button: NSButton, enabled: Bool, target: Target = .next) {
+        self.target = target
         self.window = window
         self.root = root
         self.panel = panel
@@ -25,13 +34,25 @@ final class PressCheck {
     }
 
     private func event(_ type: NSEvent.EventType, outside: Bool = false) throws -> NSEvent {
-        let center = CGPoint(x: panel.maxX - 57, y: panel.midY)
+        let center: CGPoint
+        if target == .close {
+            let rect = button.convert(button.bounds, to: root)
+            guard !button.isHiddenOrHasHiddenAncestor, button.visibleRect.contains(button.bounds),
+                panel.contains(rect)
+            else {
+                log("Close bounds \(rect) visible \(button.visibleRect) panel \(panel)")
+                throw Issue.image
+            }
+            center = CGPoint(x: rect.midX, y: rect.midY)
+        } else {
+            center = CGPoint(x: panel.maxX - 57, y: panel.midY)
+        }
         let point = outside ? CGPoint(x: panel.midX, y: panel.midY) : center
         let location = root.convert(point, to: nil)
         guard NSApp.isActive, NSApp.keyWindow === window, window.isKeyWindow, window.isVisible,
             window.contentView === root, button.window === window, button.isDescendant(of: root),
-            button.isEnabled == enabled, button.accessibilityIdentifier() == "find.next",
-            button.accessibilityLabel() == "Find Next", button.layer != nil,
+            button.isEnabled == enabled, button.accessibilityIdentifier() == target.rawValue,
+            button.accessibilityLabel() == target.label, button.layer != nil,
             root.visibleRect.contains(panel), panel.contains(point),
             button.bounds.contains(button.convert(point, from: root)) == !outside,
             let parent = root.superview, let hit = root.hitTest(root.convert(point, to: parent)),
@@ -56,7 +77,7 @@ final class PressCheck {
     private func track(_ gesture: Gesture) async throws {
         let before = actions
         let activate = enabled && gesture != .cancel
-        let expected = activate ? before + ["find.next"] : before
+        let expected = activate ? before + [target.rawValue] : before
         // Sample each position before dispatching the next drag or release into AppKit's tracking loop.
         let positions = gesture == .click ? [false] : gesture == .cancel ? [false, true] : [false, true, false]
         var index = 0
@@ -79,7 +100,7 @@ final class PressCheck {
                         release ? .leftMouseUp : .leftMouseDragged,
                         outside: release ? outside : positions[index])
                 else {
-                    log("Lost owned Find Next target during tracking")
+                    log("Lost owned \(target.label) target during tracking")
                     exit(1)
                 }
                 NSApp.postEvent(next, atStart: true)
@@ -91,8 +112,9 @@ final class PressCheck {
         RunLoop.main.add(timer, forMode: .eventTracking)
         RunLoop.main.add(timer, forMode: .common)
         // A blocked tracking loop cannot service a main-thread timeout.
+        let label = target.label
         let watchdog = DispatchWorkItem {
-            FileHandle.standardError.write(Data("Find Next tracking timed out\n".utf8))
+            FileHandle.standardError.write(Data("\(label) tracking timed out\n".utf8))
             exit(1)
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: watchdog)
@@ -117,6 +139,7 @@ final class PressCheck {
     func run() async throws {
         guard !button.isHighlighted, actions.isEmpty else { throw Issue.state }
         try await track(.click)
+        if target == .close { return }
         if enabled {
             try await track(.cancel)
             try await track(.returnInside)

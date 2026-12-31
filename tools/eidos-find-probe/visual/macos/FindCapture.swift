@@ -103,6 +103,12 @@ struct Visual {
                 return
             }
         #else
+            #if AVEN_FIND_STRUCTURED_COUNT
+                if args.count == 3, args[1] == "--guest-close-check" {
+                    start(app, destination: args[2], run: nil, retained: true)
+                    return
+                }
+            #endif
             if args.count == 3, args[1] == "--guest-button-check" {
                 start(app, destination: args[2], run: nil)
                 return
@@ -176,6 +182,17 @@ struct Visual {
                 _ = try await measure(cases, 360, false, dest, checkAX: true)
                 print("PASS reference Find accessibility checks")
             #else
+                if retained {
+                    guard let last = cases.firstIndex(where: { $0.name == "long" }) else { throw Issue.state }
+                    for dark in [false, true] {
+                        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                        for width: CGFloat in [360, 276] {
+                            _ = try await measure(Array(cases[...last]), width, dark, dest, checkClose: true)
+                        }
+                    }
+                    print("PASS mounted Find Close checks")
+                    return
+                }
                 for scene in cases where scene.name == "empty" || scene.name == "unfocused" {
                     _ = try await measure([scene], 360, false, dest, checkButton: true)
                 }
@@ -294,7 +311,8 @@ struct Visual {
     #endif
 
     static func measure(
-        _ scenes: [Scene], _ width: CGFloat, _ dark: Bool, _ dest: URL, checkButton: Bool = false, checkAX: Bool = false
+        _ scenes: [Scene], _ width: CGFloat, _ dark: Bool, _ dest: URL, checkButton: Bool = false,
+        checkAX: Bool = false, checkClose: Bool = false
     )
         async throws -> [[String: Any]]
     {
@@ -521,6 +539,15 @@ struct Visual {
                             images.first?.superview?.alphaValue ?? -1)
                         throw Issue.image
                     }
+                }
+                if checkClose && index == scenes.count - 1 {
+                    guard scene.name == "long", metadata["theme"] as? String == theme,
+                        let close = buttons.first(where: { $0.accessibilityIdentifier() == "find.close" })
+                    else { throw Issue.state }
+                    let check = PressCheck(
+                        window: window, root: root, panel: crop, button: close, enabled: true, target: .close)
+                    host.onIntent = { check.receive($0) }
+                    try await check.run()
                 }
                 if checkButton {
                     guard let next = buttons.first(where: { $0.accessibilityIdentifier() == "find.next" }) else {

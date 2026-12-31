@@ -306,3 +306,32 @@ the stage was clear and captured the full group again.
 
 These results cover standalone synthetic states. Browser integration,
 input and motion checks remain open. No stable pin was created or changed.
+
+## Grouped Find count replay · 31 December 2026 · QUI-548
+
+Aven `426af005b607092a25cdab2042472e4d146854cc` used
+[Eidos #22](https://github.com/quiddance/eidos/pull/22) at
+`7fc24b92ad237326e1a0b33d902c48df57fe4ee2` against the same main
+`b7301222265b934d67a709e79e81441bc461de66`. The Apple host inputs
+were identical to #20 and the Windows backend inputs identical to #21.
+Both combined archives enabled localized counts. The WinUI fixture still
+provided strings. The AppKit fixture sent integers for nonempty queries.
+
+The private six-group plan SHA-256 was
+`3e108ed9dff9c3e8fab22b9cb9b44e882ae94daaf1034c411422fe5df272439c`.
+The suite exited 1. The Mac fresh results reproduced the prior 10,678
+changed pixels per pair. Mac retained had 18,443 per pair. The Mac
+reference frames were identical to the prior run. Only the four long
+counts changed on the candidate. The visible count and cell accessibility
+label checks passed. Next passed twice. At 360 points the largest channel
+difference on long counts was two. At 276 points the candidate clipped
+Close while main kept the trailing actions visible. The SwiftUI reference
+accessibility and cold-versus-retained failures above remain open.
+
+Windows initial, fresh and retained passed both comparisons and repeats.
+Mounted differed on 15 frames / 2,367 pixels then 14 frames / 2,366 pixels.
+Main alone varied by one pixel. After a transport interruption the runner
+verified no residual process or staging directory and collected the missing
+fresh reference repeat. All six candidate groups repeated exactly.
+These runs establish neither stable baselines nor a shipping dependency
+change. Keep previous failures on record, including reference instability.
