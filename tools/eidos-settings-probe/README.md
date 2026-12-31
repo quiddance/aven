@@ -42,7 +42,7 @@ Each delivery is a positive, strictly increasing little-endian UInt64 revision f
 
 ## Build on the Mac host
 
-Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `6c0430434494c4ecaf0d569187dc5382a9f8a38e`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `80230623`. Use an isolated candidate slot.
+Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `6c0430434494c4ecaf0d569187dc5382a9f8a38e`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `414f42cc`. Use an isolated candidate slot.
 
 ```zsh
 (
