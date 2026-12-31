@@ -12,9 +12,17 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 name = "aven-find-probe"
 version = "0.0.0"
 dependencies = [
+ "aven-find-ui",
  "eidos",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "aven-find-ui"
+version = "0.0.0"
+dependencies = [
+ "eidos",
 ]
 
 [[package]]

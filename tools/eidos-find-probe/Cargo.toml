@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
+aven-find-ui = { path = "../../platforms/desktop/find-ui" }
 eidos = { path = "../../../eidos/crates/eidos" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -17,9 +18,9 @@ crate-type = ["staticlib", "rlib"]
 [features]
 default = ["default-factory"]
 default-factory = []
-apple-templates = []
-apple-submit-selection = ["apple-templates"]
-button-feedback = []
-windows-accelerator = []
-windows-palette = []
-localized-counts = ["eidos/integer-format"]
+apple-templates = ["aven-find-ui/apple-templates"]
+apple-submit-selection = ["apple-templates", "aven-find-ui/apple-submit-selection"]
+button-feedback = ["aven-find-ui/button-feedback"]
+windows-accelerator = ["aven-find-ui/windows-accelerator"]
+windows-palette = ["aven-find-ui/windows-palette"]
+localized-counts = ["aven-find-ui/localized-counts"]
