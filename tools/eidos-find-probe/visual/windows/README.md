@@ -184,6 +184,25 @@ High contrast and other scales are outside this fixture. The checked
 protocol covers synthetic static states only. Full journey, motion,
 private windows, screen reader and keyboard checks remain separate.
 
+## Control checks across all setups
+
+For each side the collector checks the same controls before and after
+rendering all 63 panels (24 fresh, 24 mounted, 8 initial and 7 retained).
+The editor must be visible, enabled and named “Find in page”. Find Previous
+and Find Next must be enabled exactly when the query is nonempty. Close
+Find must remain enabled. All three buttons must be loaded, visible and
+named. Their 24 × 24 DIP layout bounds must fit inside the panel and follow
+the editor and any visible count in Previous, Next, Close order without
+overlapping each other. The checks read WinUI properties without changing
+focus, dispatching actions or adding fields to the frame stream.
+They do not establish pointer hit testing, occlusion or screen reader output.
+
+The checks follow Aven `1892707e` [editor setup](../../../../platforms/windows/WinUI/PageFindBar.h#L44-L54),
+[button order](../../../../platforms/windows/WinUI/PageFindBar.h#L116-L128),
+[availability and sizing](../../../../platforms/windows/WinUI/PageFindBar.h#L199-L216)
+and [presented control readbacks](../../presentation/FindPresentation.cpp#L428-L446)
+reviewed on 31 December 2026 for QUI-548.
+
 ## Retained query
 
 Use `--setup retained` as its own [suite group](../../../../plans/eidos/desktop-snapshots.md#run-all-migration-groups-together)

@@ -3,6 +3,7 @@
 #include "host.h"
 #include "windows-fixture-watchdog.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -303,7 +304,20 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
     }
   }
 
-  void VerifyInitialButtons() {
+  void VerifyControls(bool empty) {
+    using AX = xaml::Automation::AutomationProperties;
+    Require(editor.Visibility() == xaml::Visibility::Visible &&
+                editor.IsEnabled() && AX::GetName(editor) == L"Find in page",
+            "query name or availability");
+    // The collapsed count reserves no text bounds. Always keep the buttons
+    // clear of the editor, even if its text runs past the available width.
+    auto edge = [&](const xaml::FrameworkElement& item) {
+      return item.TransformToVisual(surface).TransformPoint({0, 0}).X +
+             item.ActualWidth();
+    };
+    double right = edge(editor);
+    if (!empty)
+      right = (std::max)(right, edge(label));
     auto check = [&](uint32_t index, const wchar_t* id, const wchar_t* name,
                      bool enabled) {
       const auto button = bar ? surface.Child()
@@ -312,15 +326,22 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
                                     .GetAt(index)
                                     .as<controls::Button>()
                               : Control<controls::Button>(id);
-      Require(
-          button.IsLoaded() &&
-              button.Visibility() == xaml::Visibility::Visible &&
-              xaml::Automation::AutomationProperties::GetName(button) == name,
-          "initial button identity or visibility");
-      Require(button.IsEnabled() == enabled, "initial button availability");
+      Require(button.IsLoaded() &&
+                  button.Visibility() == xaml::Visibility::Visible &&
+                  AX::GetName(button) == name,
+              "button identity or visibility");
+      Require(button.IsEnabled() == enabled, "button availability");
+      const auto pt = button.TransformToVisual(surface).TransformPoint({0, 0});
+      Require(button.ActualWidth() == 24 && button.ActualHeight() == 24,
+              "button target size");
+      Require(pt.X >= 0 && pt.Y >= 0 && pt.X + 24 <= surface.ActualWidth() &&
+                  pt.Y + 24 <= surface.ActualHeight(),
+              "button outside panel");
+      Require(pt.X >= right, "button overlap or order");
+      right = pt.X + 24;
     };
-    check(3, L"find.previous", L"Find Previous", false);
-    check(4, L"find.next", L"Find Next", false);
+    check(3, L"find.previous", L"Find Previous", !empty);
+    check(4, L"find.next", L"Find Next", !empty);
     check(5, L"find.close", L"Close Find", true);
   }
 
@@ -479,8 +500,7 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
               Require(label.Visibility() == (empty ? xaml::Visibility::Collapsed
                                                    : xaml::Visibility::Visible),
                       "count visibility");
-              if (Initial())
-                VerifyInitialButtons();
+              VerifyControls(empty);
               if (!empty) {
                 Require(label.Text() ==
                             (large ? L"123456789 of 987654321" : L"1 of 2"),
