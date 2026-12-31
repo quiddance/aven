@@ -121,3 +121,20 @@ builds for the current journey.
 | AvenCoreDesktopBridge.swiftmodule | `0d6c03b316f3a44b0a78ed04a82ea0dd3d82c3a7bfa45af2f1d0bcf88b814115` |
 | libaven_settings_probe.a | `35ba8768cba03cd07740d2517c0a30a15329c0a210d9edbfc678eaf08314fdf6` |
 | Signed MacSettingsCommand | `859449469d7aea0becfb19ab332df9dfd461cc00048b719d52a8ceecdc81ac1a` |
+
+## QUI-656 · 1 January 2027
+
+Both launches passed the original and extended journeys on macOS 26.6.2
+in one isolated aven-test session with fresh homes, graphics, audio and
+clipboard disabled. The guest copy and transfer were retired and the guest
+stopped. The Swift source from `ed02af66` was linked at `16f3a968` with
+the five-group factory from `b0db5006`, the matching core sources at
+`9ab42b6c` and Eidos #57 `0c9a656db53e61fd8a120dc061ad51c0e4eb6713`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| GeneralPaneProbe.h | `7eb6dfe0e306d4f67fd5c0e529591ff6e505e825a6adbc098874f8c45e367cdf` |
+| AvenCoreDesktopBridge.swiftmodule | `6c544629863cb5bc301561e0cdf0b3c97c1cb69c1a1594d74aa98e0667513699` |
+| libaven_settings_probe.a | `b0575b82dcb9454541927e50fbd8a967b8779599830dfbf886bef595c29355af` |
+| MacSettingsCommand.swift | `1f76b906bcd9d3bd802ce8261de5455f5d45a24c1de707bb5269160d13cfb4b2` |
+| Signed executable | `7cb0006493ff6215d26dc6e1c3ad3d1c20b693cf38dec5463b6ed7a08ca8c20b` |
