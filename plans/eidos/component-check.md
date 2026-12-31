@@ -53,3 +53,10 @@ configurations passed, including 13 Settings tests and 14 named host
 tests. Windows ARM64 checks, both toolbar exchanges and nine runner tests
 passed. The [native Windows search runs](../../tools/eidos-settings-probe/native/windows/search.md)
 are separate. Keep the popup failure distinct from closed-list coverage.
+
+The About integration at `ab45638a` passed 200 Swift tests across
+34 suites and 25 Rust configurations on 31 December 2026. These include
+[six About tests](../../platforms/desktop/about-view/tests/model.rs).
+Windows ARM64 compilation, both toolbar exchanges and all nine runner
+checks passed. This run used Eidos #33. The About model exercises no
+clipboard, selectable text or native window.

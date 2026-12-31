@@ -85,3 +85,10 @@ changes only the WinUI host and C++ checks. Keep the original failed
 [guest run](../../tools/eidos-settings-probe/native/windows/search.md)
 on record. Checking row data, a closed field or the underlying Rust
 callbacks alone cannot verify popup behavior in an active window.
+
+The [separate visible guest run](../../tools/eidos-settings-probe/native/windows/search.md#separate-visible-guest-run--31-december-2026)
+on #33 confirmed first open, dismissal and replacement twice. The editor
+remained unfocused at the recorded checkpoints. This leaves native input,
+IME and hidden activation unverified. Window visibility and the host
+revision both changed between experiments, so the results do not isolate
+the earlier failure's cause.
