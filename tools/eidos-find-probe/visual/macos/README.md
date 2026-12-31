@@ -338,9 +338,9 @@ Each appearance and width gets one window and one editor. In order, the
 fixture mounts an empty query, sets `alpha` with 1 of 2, updates that
 query to 123456789 of 987654321, clears it and sets `absent` with 0 of 0.
 Previous and Next must be disabled at mount and after clearing, enabled
-for every nonempty query. Close stays enabled. The reference checks the
-SwiftUI accessibility labels and enabled states alongside the store and
-page. The candidate checks the mounted count and native buttons. Every
+for every nonempty query. Close stays enabled. The reference checks the store and page.
+It also requires the entire retained panel to match an independent fresh
+mount for every step, including the count-only update. The candidate checks the mounted count and native buttons. Every
 update must leave the same editor focused with the expected text before
 the collector sets the caret to zero for the existing static checkpoint.
 The manifest records the observed selection and focus. Programmatic
@@ -351,3 +351,10 @@ The 31 December 2026 fixture uses Aven `fb8e375e`, the count cases in
 in [FindReference.swift](../../geometry/FindReference.swift) and the
 [Mac Find behavior](../../../../docs/UI_BEHAVIOR.md). Implementation lives
 in [FindCapture.swift](FindCapture.swift) and [Frames.swift](Frames.swift).
+
+Run the separate reference accessibility check with
+`FindReference --guest-retained-ax NEW-DIRECTORY` in the same isolated
+guest. It requires all three SwiftUI button labels, enabled states and
+the spoken match count at 360 points in light appearance. The hidden
+guest exposed only the hosting group on 31 December 2026. This check
+remains blocked. Visual results cannot establish accessibility parity.

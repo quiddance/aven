@@ -77,7 +77,12 @@ struct Visual {
                 exit(1)
             }
         }
-        #if !REFERENCE
+        #if REFERENCE
+            if args.count == 3, args[1] == "--guest-retained-ax" {
+                start(app, destination: args[2], run: nil, retained: true)
+                return
+            }
+        #else
             if args.count == 3, args[1] == "--guest-button-check" {
                 start(app, destination: args[2], run: nil)
                 return
@@ -141,10 +146,15 @@ struct Visual {
             ]
         guard let run else {
             NSApp.appearance = NSAppearance(named: .aqua)
-            for scene in cases where scene.name == "empty" || scene.name == "unfocused" {
-                _ = try await measure([scene], 360, false, dest, checkButton: true)
-            }
-            print("PASS mounted Find Next button checks")
+            #if REFERENCE
+                _ = try await measure(cases, 360, false, dest, checkAX: true)
+                print("PASS reference Find accessibility checks")
+            #else
+                for scene in cases where scene.name == "empty" || scene.name == "unfocused" {
+                    _ = try await measure([scene], 360, false, dest, checkButton: true)
+                }
+                print("PASS mounted Find Next button checks")
+            #endif
             return
         }
         var manifest = [[String: Any]]()
@@ -152,7 +162,27 @@ struct Visual {
             NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             for width: CGFloat in [360, 276] {
                 for sequence in retained ? [cases] : cases.map({ [$0] }) {
-                    manifest += try await measure(sequence, width, dark, dest)
+                    let frames = try await measure(sequence, width, dark, dest)
+                    #if REFERENCE
+                        if retained {
+                            // The reference must reach the same rendered state on update and cold mount.
+                            let fresh = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                            try FileManager.default.createDirectory(at: fresh, withIntermediateDirectories: false)
+                            defer { try? FileManager.default.removeItem(at: fresh) }
+                            guard frames.count == sequence.count else { throw Issue.state }
+                            for (scene, frame) in zip(sequence, frames) {
+                                let single = try await measure([scene], width, dark, fresh)
+                                guard let digest = frame["sha256"] as? String,
+                                    single.first?["sha256"] as? String == digest
+                                else {
+                                    log("Retained and fresh reference differ at " + scene.name)
+                                    throw Issue.image
+                                }
+                            }
+                            log("PASS retained reference matches all five fresh panels")
+                        }
+                    #endif
+                    manifest += frames
                 }
             }
         }
@@ -164,64 +194,40 @@ struct Visual {
 
     #if REFERENCE
         static func validateReference(_ window: NSWindow, _ scene: Scene) throws {
-            guard let root = window.contentView else { throw Issue.state }
             var visited = Set<ObjectIdentifier>()
             var controls = [String: Bool]()
             var matches = [String]()
-            var diagnostics = [String]()
-            var valid = false
-            defer {
-                if !valid {
-                    log("Reference AX failure at " + scene.name)
-                    diagnostics.forEach { log($0) }
+            func inspect(_ node: AnyObject) throws {
+                guard visited.insert(ObjectIdentifier(node)).inserted, let ax = node as? NSAccessibilityProtocol else {
+                    return
+                }
+                let label = ax.accessibilityLabel() ?? ""
+                if ["Find Previous", "Find Next", "Close Find"].contains(label) {
+                    guard controls.updateValue(ax.isAccessibilityEnabled(), forKey: label) == nil else {
+                        throw Issue.state
+                    }
+                } else if label.hasPrefix("Match ") {
+                    matches.append(label)
+                }
+                for child in NSAccessibility.unignoredChildren(from: ax.accessibilityChildren() ?? []) {
+                    try inspect(child as AnyObject)
                 }
             }
-            func inspect(_ node: NSObject) throws {
-                guard visited.insert(ObjectIdentifier(node)).inserted else { return }
-                guard visited.count <= 128 else { throw Issue.state }
-                let ax = node as? NSAccessibilityProtocol
-                // Some virtual elements expose only AppKit's informal accessibility protocol.
-                func attribute(_ key: String) -> Any? {
-                    guard ax == nil else { return nil }
-                    return node.accessibilityAttributeValue(.init(rawValue: key))
-                }
-                let role = ax?.accessibilityRole()?.rawValue ?? attribute("AXRole") as? String ?? ""
-                let label = ax?.accessibilityLabel() ?? attribute("AXDescription") as? String ?? ""
-                let title = ax?.accessibilityTitle() ?? attribute("AXTitle") as? String ?? ""
-                let value = (ax?.accessibilityValue() ?? attribute("AXValue")) as? String ?? ""
-                if diagnostics.count < 32 {
-                    let fields = [String(describing: type(of: node)), role, label, title, value]
-                    diagnostics.append(fields.map { String($0.prefix(64)).debugDescription }.joined(separator: " "))
-                }
-                let name = label.isEmpty ? title : label
-                if ["Find Previous", "Find Next", "Close Find"].contains(name) {
-                    guard let enabled = ax?.isAccessibilityEnabled() ?? attribute("AXEnabled") as? Bool,
-                        controls.updateValue(enabled, forKey: name) == nil
-                    else { throw Issue.state }
-                } else if name.hasPrefix("Match ") {
-                    matches.append(name)
-                }
-                let children = ax?.accessibilityChildren() ?? attribute("AXChildren") as? [Any] ?? []
-                for child in NSAccessibility.unignoredChildren(from: children) {
-                    if let object = child as? NSObject { try inspect(object) }
-                }
-            }
-            // Start at the synthetic hosting view, excluding the window's title bar and controls.
+            guard let root = window.contentView else { throw Issue.state }
             try inspect(root)
-            if controls.isEmpty {
-                for child in NSAccessibility.unignoredChildren(from: [root]) {
-                    if let object = child as? NSObject { try inspect(object) }
-                }
-            }
             let enabled = !scene.text.isEmpty
             guard controls == ["Find Previous": enabled, "Find Next": enabled, "Close Find": true],
                 matches == (enabled ? ["Match " + scene.count] : [])
-            else { throw Issue.state }
-            valid = true
+            else {
+                print("reference controls", scene.name, controls, matches)
+                throw Issue.state
+            }
         }
     #endif
 
-    static func measure(_ scenes: [Scene], _ width: CGFloat, _ dark: Bool, _ dest: URL, checkButton: Bool = false)
+    static func measure(
+        _ scenes: [Scene], _ width: CGFloat, _ dark: Bool, _ dest: URL, checkButton: Bool = false, checkAX: Bool = false
+    )
         async throws -> [[String: Any]]
     {
         guard let scene = scenes.first else { throw Issue.state }
@@ -385,7 +391,7 @@ struct Visual {
                     }
                     guard !unexpected else { throw Issue.submission }
                 #else
-                    if retained { try validateReference(window, scene) }
+                    if checkAX { try validateReference(window, scene) }
                     guard store.findQuery == scene.text, store.selectedPage?.findActiveMatch == scene.current,
                         store.selectedPage?.findMatchCount == scene.total
                     else { throw Issue.state }
