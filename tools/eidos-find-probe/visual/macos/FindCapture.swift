@@ -44,6 +44,14 @@ import SwiftUI
         }
     #endif
 
+    #if AVEN_FIND_ORDER
+        private enum InkMode: String {
+            case ink
+            case iconFirst = "icon-first"
+            case fieldFirst = "field-first"
+        }
+    #endif
+
     // Ordinary-page chrome from PageFindBar, without split or reader controls.
     private struct MountedBar: View {
         let host: EidosHost
@@ -56,11 +64,30 @@ import SwiftUI
                 let separate: Bool
                 #if AVEN_FIND_COMPOSITION
                     let isolated: EidosIsolatedInput?
+                    #if AVEN_FIND_ORDER
+                        var inkMode: InkMode?
+                    #endif
                 #endif
                 @ViewBuilder private var surface: some View {
                     let embedded = Embedded(host: host).frame(width: panel.width)
                     if separate {
-                        #if AVEN_FIND_COMPOSITION
+                        #if AVEN_FIND_ORDER
+                            let iconID = "find.magnifier"
+                            switch inkMode {
+                            case .iconFirst:
+                                embedded
+                                    .overlay { EidosTemplateOverlay(probe: probe, partition: .only(iconID)) }
+                                    .overlay { isolated }
+                                    .overlay { EidosTemplateOverlay(probe: probe, partition: .excluding(iconID)) }
+                            case .fieldFirst:
+                                embedded
+                                    .overlay { isolated }
+                                    .overlay { EidosTemplateOverlay(probe: probe, partition: .only(iconID)) }
+                                    .overlay { EidosTemplateOverlay(probe: probe, partition: .excluding(iconID)) }
+                            case .ink, nil:
+                                embedded.overlay { isolated }.overlay { EidosTemplateOverlay(probe: probe) }
+                            }
+                        #elseif AVEN_FIND_COMPOSITION
                             embedded.overlay { isolated }.overlay { EidosTemplateOverlay(probe: probe) }
                         #else
                             embedded.overlay { EidosTemplateOverlay(probe: probe) }
@@ -447,11 +474,20 @@ struct Visual {
             }
             #if AVEN_FIND_HORIZONTAL_OVERFLOW
                 #if AVEN_FIND_COMPOSITION
-                    guard let mode = ProcessInfo.processInfo.environment["AVEN_TEMPLATE_MODE"],
-                        ["grouped", "separate", "tint", "field", "both"].contains(mode)
-                    else { throw Issue.state }
-                    let useTint = mode == "tint" || mode == "both"
-                    let separateField = mode == "field" || mode == "both"
+                    guard let mode = ProcessInfo.processInfo.environment["AVEN_TEMPLATE_MODE"] else {
+                        throw Issue.state
+                    }
+                    #if AVEN_FIND_ORDER
+                        let inkMode = InkMode(rawValue: mode)
+                        let controlInk = inkMode != nil
+                    #else
+                        let controlInk = false
+                    #endif
+                    guard controlInk || ["grouped", "separate", "tint", "field", "both"].contains(mode) else {
+                        throw Issue.state
+                    }
+                    let useTint = controlInk || mode == "tint" || mode == "both"
+                    let separateField = controlInk || mode == "field" || mode == "both"
                     guard !separateField || (!checkButton && !checkClose && !checkGap) else { throw Issue.state }
                     #if !AVEN_FIND_RETAINED_INPUT
                         guard !separateField || !retained else { throw Issue.state }
@@ -460,7 +496,13 @@ struct Visual {
                     host.lifecycle(0)
                     try update(scene, initial: true)
                     let probe = EidosTemplateProbe(host: host, tintOpacityFor: useTint ? "find.magnifier" : nil)
-                    #if AVEN_FIND_RETAINED_INPUT
+                    #if AVEN_FIND_ORDER
+                        let isolated =
+                            separateField
+                            ? EidosIsolatedInput(
+                                host: host, automationID: "find.query", tracksLayout: true,
+                                usesControlTextColor: controlInk) : nil
+                    #elseif AVEN_FIND_RETAINED_INPUT
                         let isolated =
                             separateField
                             ? EidosIsolatedInput(host: host, automationID: "find.query", tracksLayout: true) : nil
@@ -471,8 +513,14 @@ struct Visual {
                         log("Cannot prepare isolated field")
                         throw Issue.editor
                     }
-                    let bar = MountedBar(
-                        host: host, panel: panel, probe: probe, separate: mode != "grouped", isolated: isolated)
+                    #if AVEN_FIND_ORDER
+                        let bar = MountedBar(
+                            host: host, panel: panel, probe: probe, separate: mode != "grouped", isolated: isolated,
+                            inkMode: inkMode)
+                    #else
+                        let bar = MountedBar(
+                            host: host, panel: panel, probe: probe, separate: mode != "grouped", isolated: isolated)
+                    #endif
                 #elseif EIDOS_COMPOSITION_PROBE
                     guard let mode = ProcessInfo.processInfo.environment["AVEN_TEMPLATE_MODE"],
                         ["grouped", "separate"].contains(mode)
@@ -624,6 +672,15 @@ struct Visual {
                         #if AVEN_FIND_RETAINED_INPUT
                             let frame = query.convert(query.bounds, to: host.root)
                             if let isolated {
+                                #if AVEN_FIND_ORDER
+                                    guard isolated.usesControlTextColor == controlInk,
+                                        !scene.focused || editor.selectedTextAttributes[.foregroundColor] == nil,
+                                        !controlInk || !scene.focused || editor.textColor == .controlTextColor
+                                    else {
+                                        log("Unexpected isolated field ink or selection inheritance");
+                                        throw Issue.editor
+                                    }
+                                #endif
                                 guard frame == isolated.currentFrame,
                                     isolated.activeSelection == (scene.focused ? desired : nil)
                                 else {
@@ -745,6 +802,9 @@ struct Visual {
                     guard probe.templateCount == expected, probe.mountedCount == mounted, mirrors.count == mounted
                     else { throw Issue.image }
                     #if AVEN_FIND_COMPOSITION
+                        #if AVEN_FIND_ORDER
+                            guard probe.swiftUIPrimaryCount == 0 else { throw Issue.image }
+                        #endif
                         let tinted = useTint && visible.contains(symbol)
                         guard visible.contains(symbol) == !(width == 276 && scene.name == "long"),
                             probe.tintOpacityCount == (tinted ? 1 : 0)
