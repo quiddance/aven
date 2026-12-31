@@ -76,6 +76,28 @@ pub unsafe extern "C" fn aven_desktop_probe_create(window: Bytes) -> *mut Ui {
     })
 }
 
+/// AppKit synthetic desktop with the toolbar on the same root as the other groups.
+///
+/// # Safety
+/// Supply a readable UUID for this call. Transfer or destroy the returned non-null
+/// handle exactly once on its creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_desktop_toolbar_probe_create(window: Bytes) -> *mut Ui {
+    let Some(id) = (unsafe { identity(window) }) else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Desktop", "space.aven.desktopprobe", 1200., 800.);
+        aven_desktop_view::mount_window_with_toolbar(
+            &mut ui,
+            id.as_str().to_owned(),
+            aven_toolbar_view::Host::Mac,
+        )
+        .expect("validated desktop identity");
+        ui
+    })
+}
+
 /// Standalone toolbar for synthetic frames. Send an empty snapshot to revoke both slots.
 /// Drop the host on rejection. A rejected snapshot does not guarantee a native flush.
 ///
