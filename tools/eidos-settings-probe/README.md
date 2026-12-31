@@ -5,16 +5,22 @@ This standalone test links [Settings controls](../../plans/eidos/settings-view.m
 Use the same archive for the [regular window](Desktop.md) and
 [toolbar](native/Toolbar.md) hosts. The [WinUI toolbar probe](native/windows/toolbar.md)
 uses the same six synthetic frames as AppKit. Build the Rust archive and
-native backends from Eidos #31 together. Earlier results, including #30, apply
+native backends from Eidos #33 together. Earlier results, including #30, apply
 only to the recorded binaries.
 
 ## Windows Settings search protocol
 
 Use the [search factory](native/SearchProbe.h) with the independent
 window and session UUIDs from the [shared synthetic sequence](../../platforms/desktop/settings-view/tests/fixtures/search-v1.jsonl).
-Verify the packaged arrow.left glyph first. Supply all five lines in
+Verify the packaged arrow.left and magnifyingglass glyphs first. Supply all five lines in
 order, as UTF-8 without line terminators, then send zero bytes to clear.
 Keep the host on the creating thread and close it on rejection.
+
+The independent closed-list factory accepts only lines 2 and 5 and
+the zero-byte clear. It requires the list to stay closed for both
+updates. Run it separately from the full sequence. An unexpected
+activation stops the hidden host. See the [WinUI receipts](native/windows/search.md)
+before choosing the check.
 
 The search probe reports a committed edit as `edit` without its text.
 Popup changes use `visible:REV` or `hidden:REV`. The [header action](../../plans/eidos/settings-search-transfer.md)
@@ -84,7 +90,7 @@ Each delivery is a positive, strictly increasing little-endian UInt64 revision f
 
 ## Build on the Mac host
 
-Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `40f6ba2847623c399316f386f8cad51fa3e2679a`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `414f42cc`. Use an isolated candidate slot.
+Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `d4b3c21d070b9e9a6bf92a944929949055fbaf92`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `414f42cc`. Use an isolated candidate slot.
 
 ```zsh
 (
@@ -108,7 +114,7 @@ Check native definitions with Xcode LLVM. Expect one strong text definition of e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 for lib in .local/settings-target/aarch64-apple-darwin/debug/libaven_settings_probe.a .local/settings-target/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
   xcrun llvm-nm --no-llvm-bc --defined-only --extern-only "$lib" |
-    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_search_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
+    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_search_probe_create|aven_closed_search_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
 done
 ```
 

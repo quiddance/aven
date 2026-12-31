@@ -48,8 +48,8 @@ Reviewed 31 December 2026 against Aven `076d01d0`,
 [DesktopSettingsSearchTransfer](../../core/Sources/AvenCoreDesktopBridge/DesktopSettingsSearchTransfer.swift)
 and [Eidos #32](https://github.com/quiddance/eidos/blob/495a87d789169e2d8d34e43038f0e011ac06275d/docs/controls.md#winui-query-icon-and-popup-height).
 For comparison, Aven `4f118a5d` used [Eidos #31](https://github.com/quiddance/eidos/tree/40f6ba2847623c399316f386f8cad51fa3e2679a)
-with the system Find icon. Build this revision with #32 for both Rust and
-WinUI. The Windows field now uses the [regular Aven glyph](../../platforms/desktop/icons/aven_font_icons.h)
+with the system Find icon. Reproduce the original checks with #32. Use the current
+[component pin](component-check.md) for integration. The Windows field now uses the [regular Aven glyph](../../platforms/desktop/icons/aven_font_icons.h)
 U+F132 at 15 DIP and caps the suggestion list at 320 DIP. WinUI may
 shorten the list when space is limited. Native icon rendering, popup
 geometry, title and caption placement, Escape handling, composition,
@@ -72,13 +72,16 @@ cargo check --offline --locked --all-targets --target aarch64-pc-windows-msvc
 cargo build --offline --locked --target aarch64-pc-windows-msvc
 ```
 
-## Native ordering remains open
+## First popup after enabling search
 
 Source review of #32 identified a first-delivery risk. When an initially
 disabled editor receives enablement and open results in one batch,
 [the WinUI host](https://github.com/quiddance/eidos/blob/495a87d789169e2d8d34e43038f0e011ac06275d/backends/windows/main.cpp#L1039-L1062)
 synchronizes enabled state after applying the commands.
 [The popup](https://github.com/quiddance/eidos/blob/495a87d789169e2d8d34e43038f0e011ac06275d/backends/windows/suggestions.h#L146)
-can still see the disabled editor and remain closed. The framework owner
-is investigating. Keep the disabled initial state and test the transition
-with actual WinUI before treating popup delivery as verified.
+can still see the disabled editor and remain closed. [Eidos #33](https://github.com/quiddance/eidos/tree/d4b3c21d070b9e9a6bf92a944929949055fbaf92)
+applies suggestion lists after synchronizing native enablement. It
+changes only the WinUI host and C++ checks. Keep the original failed
+[guest run](../../tools/eidos-settings-probe/native/windows/search.md)
+on record. Checking row data, a closed field or the underlying Rust
+callbacks alone cannot verify popup behavior in an active window.

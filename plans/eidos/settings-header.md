@@ -1,10 +1,10 @@
 # QUI-589 · Inactive Windows Settings header
 
 [WindowsHeader](../../platforms/desktop/settings-view/src/header.rs)
-mounts only Back. It also exposes immutable results for a future native
-search adapter. The [Swift search owner](settings-search.md) retains
+offers a standalone Back slot and an opt-in [native suggestion
+binding](settings-suggestions.md) that includes the same slot. The [Swift search owner](settings-search.md) retains
 matching, admission, history, selection, capability checks and focus policy.
-There is no browser route or new editor.
+Neither path replaces the live Settings window.
 
 ## Delivery
 
