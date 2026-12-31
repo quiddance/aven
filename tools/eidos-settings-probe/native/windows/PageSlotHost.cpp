@@ -87,6 +87,11 @@ struct Probe : HiddenHost<Probe> {
   Button address{nullptr}, back{nullptr}, command{nullptr};
   controls::Grid page{nullptr};
   double width{}, height{};
+  struct Bounds {
+    double left, top, right, bottom;
+    bool operator==(const Bounds&) const = default;
+  };
+  Bounds resized{};
 
   void Mount() {
     EidosNativeRegistry registry;
@@ -145,7 +150,17 @@ struct Probe : HiddenHost<Probe> {
             "page not retired");
   }
 
-  void Geometry(uint64_t expected) {
+  Bounds Measure(const xaml::FrameworkElement& view) {
+    Require(view && view.IsLoaded() &&
+                view.Visibility() == xaml::Visibility::Visible &&
+                view.ActualWidth() > 0 && view.ActualHeight() > 0,
+            "missing visible layout target");
+    auto start = view.TransformToVisual(surface.root).TransformPoint({0, 0});
+    return {start.X, start.Y, start.X + view.ActualWidth(),
+            start.Y + view.ActualHeight()};
+  }
+
+  Bounds Geometry(uint64_t expected, bool find, bool commands) {
     surface.root.UpdateLayout();
     auto view = slot.wrapper;
     Require(view && view.IsLoaded() && !slot.disposed && slot.key == expected &&
@@ -162,6 +177,34 @@ struct Probe : HiddenHost<Probe> {
                 clip.Y == 0 && clip.Width == w && clip.Height == h &&
                 slot.child.ActualWidth() == w && slot.child.ActualHeight() == h,
             "page geometry");
+    const auto bounds = Measure(view);
+    auto overlay = [&](const xaml::FrameworkElement& control) {
+      auto rect = Measure(control);
+      Require(rect.left >= bounds.left && rect.top >= bounds.top &&
+                  rect.right <= bounds.right && rect.bottom <= bounds.bottom,
+              "overlay outside page bounds");
+    };
+    Require(Measure(Action(L"Back")).bottom <= bounds.top &&
+                Measure(Action(L"example.test")).bottom <= bounds.top &&
+                Measure(Action(L"Regular, Active")).right <= bounds.left,
+            "toolbar or sidebar overlaps page");
+    auto row = Action(L"New Document");
+    if (commands)
+      overlay(row);
+    else
+      Require(!row, "command row remained mounted");
+    xaml::DependencyObject field{nullptr};
+    Find(surface.root, L"find.query", field);
+    if (find) {
+      Require(field != nullptr, "Find field missing");
+      overlay(field.as<controls::TextBox>());
+      overlay(surface.Control<controls::TextBlock>(L"find.count"));
+      for (auto name : {L"Find Previous", L"Find Next", L"Close Find"})
+        overlay(Action(name));
+    } else {
+      Require(!field && !Action(L"Find Next"), "Find remained mounted");
+    }
+    return bounds;
   }
 
   void Exercise() {
@@ -172,7 +215,7 @@ struct Probe : HiddenHost<Probe> {
   }
 
   void First() {
-    Geometry(1);
+    Geometry(1, true, true);
     width = slot.wrapper.ActualWidth();
     height = slot.wrapper.ActualHeight();
     page = slot.child;
@@ -199,7 +242,7 @@ struct Probe : HiddenHost<Probe> {
   }
 
   void Resized() {
-    Geometry(1);
+    resized = Geometry(1, true, true);
     Require(slot.child == page && slot.wrapper.ActualWidth() > width &&
                 slot.wrapper.ActualHeight() > height,
             "page did not resize in place");
@@ -224,12 +267,22 @@ struct Probe : HiddenHost<Probe> {
   }
 
   void Replaced() {
-    Geometry(2);
+    Require(Geometry(2, true, false) == resized,
+            "closing commands moved the page");
     auto next = surface.Control<controls::TextBox>(L"find.query");
     Require(page != slot.child && !page.Parent() && next != editor &&
                 next.Text() == L"second",
             "page or editor incorrectly retained");
+    page = slot.child;
     surface.Snapshot(frame4);
+    Later(&Probe::PageOnly);
+  }
+
+  void PageOnly() {
+    phase = "page without overlays";
+    Require(Geometry(2, false, false) == resized && page == slot.child,
+            "hiding Find moved or replaced the page");
+    surface.Snapshot(frame5);
     Later(&Probe::Clear);
   }
 

@@ -1,4 +1,4 @@
-# Synthetic WinUI page slot · QUI-650
+# Synthetic WinUI page slot · QUI-650 and QUI-651
 
 [PageSlotHost.cpp](PageSlotHost.cpp) registers the [page extension](../../../../plans/eidos/page-slot.md)
 in a single hidden desktop host. A retained Grid clips a synthetic child
@@ -22,11 +22,22 @@ The probe starts with a hidden empty wrapper and checks these transitions.
 | --- | --- | --- |
 | 1 | 1 | 1200 × 800 root, initial Find query, address and sidebar actions |
 | 2 | 1 | 1300 × 850 root, larger clipped child, retained controls, Back, command and Find Next events |
-| 3 | 2 | New child and new Find document, generation and query |
-| 4 | Hidden | Address only, no navigation, commands or Find |
-| 5 | Hidden | Explicit null content, then one disposal |
+| 3 | 2 | Commands close, new child and new Find document, generation and query |
+| 4 | 2 | Find closes, retained child with neither overlay |
+| 5 | Hidden | Address only, no navigation, commands or Find |
+| 6 | Hidden | Explicit null content, then one disposal |
 
-## Build evidence
+Frames 2 through 4 hold the root size fixed. The probe checks exact
+page bounds across the command closure and simultaneous page replacement,
+then isolates Find dismissal on the same page. It checks that the command
+button, Find editor, count and three Find buttons fit inside the page
+whenever present. Back and the address stay above it and the active
+sidebar action stays to its left.
+
+## QUI-650 build evidence
+
+The following two builds used the earlier five-frame generator without
+the page-only step. Use the listed Aven revisions to reproduce those inputs.
 
 On 31 December 2026 UTC the Mac host compiled and linked a Windows
 ARM64 console executable using Aven `3eefb37d`, its
@@ -73,3 +84,24 @@ on Mac at the same Aven and Eidos revisions using the platform 2 factory
 in Rust archive `7abf15fbca47cb597b398474d13a82dc5f924ce74063726a1fd805d44c29c708`.
 All five frames were accepted headlessly with keys 1, 1, 2, 0 and 0,
 zero focus requests and zero intents. This checks the shared receiver only.
+
+## QUI-651 overlay cross-build
+
+On 31 December 2026 UTC the Mac cross-compiled the six-frame host at
+Aven `09c37f7a` with the overlay factory at `3498607d`. It reused the
+verified Eidos #55 backend object above read-only. The output headers
+identified a Windows ARM64 console executable.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Settings archive | `520fa2f265c63a0d4236f19c35ff99cd7981f8f2b640ca6cb0b47f08a07e24ba` |
+| PageFrames.h | `7509741efb79e4853ff7b8cb3f7ddf8d0590da095f737451ae8dce948893891c` |
+| PageSlotHost.exe | `249ff099653607879459fe57a1e5e83b0e4aa0d6f36fc1789b48862b13d0cfc1` |
+
+The integration driver separately replayed this exact header on Mac
+against `635ea8c3` with platform 2. All six frames were accepted with
+keys 1, 1, 2, 2, 0 and 0, zero focus requests and zero intents.
+This covers the shared receiver. No guest or executable was launched.
+WinUI layout, event delivery, clipping and disposal remain unverified.
+Even a successful synthetic run would leave real HWND occlusion,
+hit testing, focus and accessibility open.

@@ -19,7 +19,7 @@ def emit(desktop, out):
     owner = json.loads(initial)["window"]
     values = {}
     for revision, (base, page, index) in enumerate(
-        [(initial, 1, 0), (refresh, 1, 1), (initial, 2, 2), (initial, 3, 5)], 1
+        [(initial, 1, 0), (refresh, 1, 1), (initial, 2, 2), (initial, 2, 4), (initial, 3, 5)], 1
     ):
         frame = json.loads(base)
         frame["revision"] = revision
@@ -50,9 +50,10 @@ def emit(desktop, out):
                 content["find"]["state"].update(generation=2, replace_query="second")
             else:
                 del content["find"]
+            if revision == 5:
                 content["sidebar"]["rows"] = [{"divider": {}}, {"newTab": {}}]
         values[f"frame{revision}"] = compact(frame)
-    values["clearPage"] = compact(dict(json.loads(clear), revision=5))
+    values["clearPage"] = compact(dict(json.loads(clear), revision=6))
     with (out / "PageFrames.h").open("x", encoding="ascii") as header:
         for name, text in values.items():
             literal = "".join(f"\\{byte:03o}" for byte in text.encode())
