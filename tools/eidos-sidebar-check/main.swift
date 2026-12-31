@@ -1,0 +1,75 @@
+import AvenCore
+import Foundation
+
+@testable import AvenCoreDesktopBridge
+
+private func send(_ line: Data) throws {
+    var bytes = line
+    bytes.append(10)
+    try FileHandle.standardOutput.write(contentsOf: bytes)
+}
+
+private func exchange() throws -> Bool {
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? files.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.json")
+    guard let url = URL(string: "https://example.test/") else { return false }
+    var folder = AvenFolder(name: "Notes")
+    folder.collapsed = true
+    var pin = AvenTab(url: url, title: "Loaded", pinned: true)
+    pin.folderID = folder.id
+    let regular = AvenTab(url: url, title: "Regular")
+    let left = AvenTab(url: url, title: "Left")
+    let right = AvenTab(url: url, title: "Right")
+    var workspace = Workspace()
+    var space = AvenSpace(name: "Example", profileID: workspace.profiles[0].id)
+    space.folders = [folder]
+    space.tabs = [pin, regular, left, right]
+    space.splits = [AvenSplit(tabIDs: [left.id, right.id], layout: .sideBySide, anchor: left.id)]
+    space.selectedTabID = right.id
+    let other = AvenSpace(name: "Other", profileID: space.profileID)
+    workspace.spaces = [space, other]
+    workspace.selectedSpaceID = space.id
+    try JSONEncoder().encode(workspace).write(to: path, options: .withoutOverwriting)
+    let owner = try DesktopWorkspace(path: path.path)
+    let before = try Data(contentsOf: path)
+    let revision = owner.revision
+    let binding = DesktopSidebarBinding(owner: owner, window: owner.primaryWindowID)
+    var state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: space.id, loadedTabIDs: [pin.id])
+    try send(Data(state.windowID.uuidString.utf8))
+    try send(Data(space.id.uuidString.utf8))
+    guard let first = binding.present(state) else { return false }
+    try send(Data(first.token.uuidString.utf8))
+    try send(first.bytes)
+    let expected: [DesktopSidebarBinding.Target] = [
+        .workspace(.selectTab, regular.id), .workspace(.selectTab, left.id),
+        .workspace(.toggleFolder, folder.id), .command(.newTab), .workspace(.selectTab, pin.id),
+    ]
+    var events = [Data]()
+    for target in expected {
+        guard let reply = readLine() else { return false }
+        let event = Data(reply.utf8)
+        guard binding.resolve(event, state: state) == target else { return false }
+        events.append(event)
+    }
+    state.loadedTabIDs.removeAll()
+    guard events.allSatisfy({ binding.resolve($0, state: state) == nil }),
+        let next = binding.present(state), next.token != first.token,
+        events.allSatisfy({ binding.resolve($0, state: state) == nil })
+    else { return false }
+    try send(Data(next.token.uuidString.utf8))
+    try send(next.bytes)
+    guard let reply = readLine() else { return false }
+    let fresh = Data(reply.utf8)
+    let denied = DesktopSidebarState(windowID: state.windowID, spaceID: other.id)
+    guard binding.resolve(fresh, state: state) == .command(.newTab),
+        binding.present(denied) == nil, binding.resolve(fresh, state: state) == nil
+    else { return false }
+    try send(Data())
+    guard readLine() == "cleared", readLine() == nil, owner.revision == revision else { return false }
+    return try Data(contentsOf: path) == before
+}
+
+exit((try? exchange()) == true ? 0 : 1)
