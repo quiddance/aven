@@ -1,0 +1,184 @@
+use super::*;
+use aven_command_view::{EditorEvent, EditorInput, TabRequest};
+use aven_desktop_view::{
+    mount_window_with_command_editor, CommandOwner, CommandScope, CommandSource,
+};
+use std::{cell::RefCell, rc::Rc};
+
+const LABEL: &str = "Command query";
+type Record = (&'static str, u64, u64, u64, u64);
+
+#[derive(Clone, Default)]
+struct Owner(Rc<RefCell<Vec<Record>>>);
+
+impl Owner {
+    fn record(
+        &self,
+        source: CommandSource<'_>,
+        kind: &'static str,
+        revision: u64,
+        generation: u64,
+    ) {
+        assert_eq!(source.scope.window, WINDOW);
+        assert_eq!(source.scope.space, SPACE);
+        assert_eq!(source.scope.session, OPEN);
+        self.0.borrow_mut().push((
+            kind,
+            source.opening,
+            source.root_revision,
+            revision,
+            generation,
+        ));
+    }
+}
+
+impl CommandOwner for Owner {
+    fn seed(&self, scope: &CommandScope, opening: u64) -> Option<(String, String)> {
+        assert_eq!(scope.session, OPEN);
+        self.0.borrow_mut().push(("seed", opening, opening, 0, 0));
+        Some((LABEL.into(), "initial".into()))
+    }
+    fn event(&self, source: CommandSource<'_>, e: EditorEvent) {
+        assert_eq!(&*e.session, OPEN);
+        let kind = match e.input {
+            EditorInput::Edit(text) => {
+                assert_eq!(text, "local");
+                "edit"
+            }
+            EditorInput::Submit(_) => "submit",
+            EditorInput::Select(_) => "select",
+        };
+        self.record(source, kind, e.revision, e.generation);
+    }
+    fn tab(&self, source: CommandSource<'_>, e: TabRequest) -> bool {
+        self.record(source, "tab", e.revision, e.generation);
+        true
+    }
+}
+
+fn setup(host: Host) -> (Ui, Owner) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    let owner = Owner::default();
+    mount_window_with_command_editor(&mut ui, WINDOW.into(), host, owner.clone()).unwrap();
+    (ui, owner)
+}
+
+fn result(n: u64, opening: u64, generation: u64) -> Value {
+    let mut frame = combined(n);
+    let commands = &mut frame["content"]["commands"];
+    commands["opening"] = json!(opening);
+    commands["generation"] = json!(generation);
+    frame
+}
+
+fn focus_count(ui: &mut Ui, id: u32) -> usize {
+    let mut batch = Commands::default();
+    let mut count = 0;
+    // SAFETY: inspect scalar fields before further calls on this synthetic UI.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut batch), 1);
+        for i in 0..batch.len {
+            let cmd = &*batch.data.add(i);
+            assert_ne!(cmd.op, 30);
+            if cmd.op == 13 && cmd.id == id {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn editor_retains_focus_target_and_routes_local_input() {
+    for host in [Host::Mac, Host::Windows] {
+        let (mut ui, owner) = setup(host);
+        assert!(send(&mut ui, &result(1, 1, 0)));
+        let id = node(&ui, LABEL).id;
+        let find = node(&ui, "Find in page").id;
+        let row = node(&ui, "New Document").id;
+        assert_eq!(node(&ui, LABEL).text, "initial");
+        assert_eq!(focus_count(&mut ui, id), 1);
+        event(&mut ui, id, 1, "local");
+        assert!(!send(&mut ui, &result(2, 1, 0)));
+        event(&mut ui, row, 0, "");
+        event(&mut ui, id, 3, "");
+        assert!(send(&mut ui, &result(3, 1, 1)));
+        assert_eq!(node(&ui, LABEL).id, id);
+        assert_eq!(node(&ui, LABEL).text, "local");
+        assert_eq!(node(&ui, "Find in page").id, find);
+        assert_eq!(focus_count(&mut ui, id), 0);
+        event(&mut ui, id, 3, "");
+        event(&mut ui, id, 3, "");
+        assert!(send(&mut ui, &result(4, 1, 1)));
+        let mut handled = 0;
+        // SAFETY: root and output live for this synchronous call.
+        assert_eq!(
+            unsafe { eidos::eidos_ui_plain_tab(&mut ui, id, &mut handled) },
+            1
+        );
+        assert_eq!(handled, 1);
+        assert!(send(&mut ui, &result(5, 1, 1)));
+        let row = node(&ui, "New Document").id;
+        event(&mut ui, row, 0, "");
+        assert_eq!(focus_count(&mut ui, id), 0);
+        assert_eq!(
+            owner.0.take(),
+            [
+                ("seed", 1, 1, 0, 0),
+                ("edit", 1, 1, 1, 1),
+                ("submit", 1, 3, 3, 1),
+                ("tab", 1, 4, 4, 1),
+                ("select", 1, 5, 5, 1)
+            ]
+        );
+    }
+}
+
+#[test]
+fn dismissal_freezes_opening_and_regrant_rejects_old_results() {
+    for host in [Host::Mac, Host::Windows] {
+        let (mut ui, owner) = setup(host);
+        assert!(send(&mut ui, &result(1, 1, 0)));
+        let id = node(&ui, LABEL).id;
+        let shield = ui.inspect().into_iter().find(|n| n.kind == 22).unwrap().id;
+        event(&mut ui, id, 1, "local");
+        event(&mut ui, shield, 0, "");
+        event(&mut ui, shield, 0, "");
+        let messages = drain(&mut ui);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["kind"], "dismiss");
+        assert_eq!(messages[0]["payload"], format!("2|{OPEN}|1|1|1"));
+        assert!(!send(&mut ui, &result(2, 1, 1)));
+        assert!(ui.inspect().iter().all(|n| n.label != LABEL));
+        let mut closed = combined(3);
+        closed["content"]["commands"] = Value::Null;
+        assert!(send(&mut ui, &closed));
+        assert!(send(&mut ui, &result(4, 4, 0)));
+        let fresh = node(&ui, LABEL).id;
+        assert_ne!(id, fresh);
+        assert!(!send(&mut ui, &result(5, 1, 1)));
+        assert_eq!(node(&ui, LABEL).id, fresh);
+        event(&mut ui, id, 1, "late");
+        event(&mut ui, shield, 0, "");
+        assert!(drain(&mut ui).is_empty());
+        assert_eq!(
+            owner.0.take(),
+            [
+                ("seed", 1, 1, 0, 0),
+                ("edit", 1, 1, 1, 1),
+                ("seed", 4, 4, 0, 0)
+            ]
+        );
+    }
+}
+
+#[test]
+fn generations_are_required_only_by_editor_hosts() {
+    let (mut ui, owner) = setup(Host::Windows);
+    assert!(!send(&mut ui, &combined(1)));
+    assert!(owner.0.take().is_empty());
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    aven_desktop_view::mount_window_with_command_overlay(&mut ui, WINDOW.into(), Host::Mac)
+        .unwrap();
+    assert!(!send(&mut ui, &result(1, 1, 0)));
+}

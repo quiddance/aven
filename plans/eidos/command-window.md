@@ -1,0 +1,9 @@
+# QUI-660 · Opt-in command editor in a desktop window
+
+Reviewed 31 December 2026 UTC at Aven `69bed463` using the [editor](command-editor.md), [field keys](command-field-keys.md), [backdrop](command-shield.md) and Eidos `d3d5f3b3`. This is a composition of existing Aven behavior. The native browser routes remain unchanged.
+
+[The new mount](../../platforms/desktop/desktop-view/src/host.rs) requires the page, toolbar and shield. Each opening prepares one [keyed editor](../../platforms/desktop/command-view/src/editor.rs) with its own results. The synchronous owner supplies label and initial draft for the source scope and opening. Do not log, serialize or enqueue drafts. Events and Tab admission carry window, Space, session, root revision, opening, command revision and edit generation. Owners must validate actual focus, draft, scope and destination before effects. Tab may decline to keep native traversal. Recheck state before refreshing after a consumed event. A new editor identity requires a new session.
+
+Only this mount requires an unsigned `commands.generation` in every command frame. Start at zero and echo the generation captured when requesting results. Older generations or revisions within the current opening are rejected without changing the root. A matching refresh retains the field. The dismiss payload is `2|SESSION|OPENING|REVISION|GENERATION` with the last displayed revision and current committed generation even during a query. Remove the opening after dismissal. To retry, open a new one. Earlier mounts retain v1 and reject the extra field.
+
+[Synthetic host tests](../../platforms/desktop/desktop-view/tests/support/editor.rs) cover both placements, focus requests, edits, Tab, Return, rows, stale replies, dismissal and regrant. Native keyboard, IME, focus restoration, hit testing, accessibility and visual parity remain unverified.

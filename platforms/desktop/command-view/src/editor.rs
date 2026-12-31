@@ -44,6 +44,8 @@ struct Opening {
     visible: Signal<bool>,
     revision: Cell<Option<u64>>,
     retired: Cell<bool>,
+    label: String,
+    attached: Cell<bool>,
     seed: RefCell<String>,
     generation: Cell<u64>,
     emit: Rc<dyn Fn(EditorEvent)>,
@@ -123,7 +125,9 @@ impl CommandEditor {
         initial: String,
         emit: impl Fn(EditorEvent) + 'static,
     ) -> Option<Self> {
-        Self::build(ui, session, label, initial, emit, None)
+        let editor = Self::prepare(session, label, initial, emit, None)?;
+        editor.attach(ui);
+        Some(editor)
     }
 
     /// The owner must decline when native completion or another command owns Tab.
@@ -136,8 +140,21 @@ impl CommandEditor {
         emit: impl Fn(EditorEvent) + 'static,
         admit: impl Fn(TabRequest) -> bool + 'static,
     ) -> Option<Self> {
-        Self::build(
-            ui,
+        let editor = Self::prepare_with_keys(session, label, initial, platform, emit, admit)?;
+        editor.attach(ui);
+        Some(editor)
+    }
+
+    /// Prepare before the host publishes the keyed opening. Attach exactly once.
+    pub fn prepare_with_keys(
+        session: &str,
+        label: &str,
+        initial: String,
+        platform: EditorPlatform,
+        emit: impl Fn(EditorEvent) + 'static,
+        admit: impl Fn(TabRequest) -> bool + 'static,
+    ) -> Option<Self> {
+        Self::prepare(
             session,
             label,
             initial,
@@ -149,8 +166,7 @@ impl CommandEditor {
         )
     }
 
-    fn build(
-        ui: &mut Ui,
+    fn prepare(
         session: &str,
         label: &str,
         initial: String,
@@ -166,13 +182,27 @@ impl CommandEditor {
             visible: signal(false),
             revision: Cell::new(None),
             retired: Cell::new(false),
+            label: label.to_owned(),
+            attached: Cell::new(false),
             seed: RefCell::new(initial),
             generation: Cell::new(0),
             emit: Rc::new(emit),
         });
+        Some(Self(state))
+    }
+
+    pub fn generation(&self) -> Option<u64> {
+        (!self.0.retired.get()).then(|| self.0.generation.get())
+    }
+
+    pub fn attach(&self, ui: &mut Ui) {
+        let state = &self.0;
+        if state.retired.get() || state.attached.replace(true) {
+            return;
+        }
         let visible = state.visible.clone();
-        let mount = Rc::downgrade(&state);
-        let label = label.to_owned();
+        let mount = Rc::downgrade(state);
+        let label = state.label.clone();
 
         ui.show_when(
             move || visible.get(),
@@ -208,7 +238,6 @@ impl CommandEditor {
                 field.request_focus();
             },
         );
-        Some(Self(state))
     }
 
     /// Generation zero identifies the initial query. Only apply results for the
