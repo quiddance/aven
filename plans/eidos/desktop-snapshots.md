@@ -496,3 +496,51 @@ varied between runs on the three narrow dark widths in both directions.
 The candidate repeated exactly. Both sides had differences from their
 own standard captures. Rasterization variability is plausible. The
 experiment does not isolate a cause or establish visual parity.
+
+### Opt-in system colors · QUI-547 and QUI-548
+
+On 31 December 2026 the 127-checkpoint replay paired both clients with
+main `b7301222265b934d67a709e79e81441bc461de66`. The plan SHA-256 was
+`bfd1940b79f329a044bb83d52bcedc76640b309fbc656a1aa5c4e5073233e8aa`.
+This plan covers synthetic static panels only. All 508 PNG previews
+and 508 masks agreed with their source data. The suite exited 1.
+No baseline was promoted.
+
+Mac `ed215d0e` used Eidos #23 with the Windows palette feature off.
+The source used to build those panels is unchanged in `a73e4c3a`.
+All 160 raw images matched the corresponding Mac images at `b021abe4`.
+The same 40 frames still differed from main by up to two channel levels.
+
+Windows `ed215d0e` with Eidos #24 produced “Element not found” before
+the first sample in both the ordinary empty and private-palette candidates.
+Environment and private reference collection worked. The two failed runs
+retired their guest copies. After consultation, [Eidos #25](https://github.com/quiddance/eidos/pull/25)
+handled unavailable notifications separately during registration.
+Palette reads remain mandatory. The tests do not identify the unavailable
+listener. If registration fails, an update can wait for another refresh.
+
+Windows `a73e4c3a` used Eidos `75139a99879b82c9dc2425cd019a1764b37e2025`
+and the [opt-in feature](../../tools/eidos-find-probe/visual/windows/README.md#optional-windows-system-palette--qui-547).
+The Mac host built the ARM64 collector with SHA-256
+`eebc558afca494cbab089c7633493da9cd901645196764dd9ef00c5334ca697d`.
+Both startup cases succeeded. All 24 runs passed the control checks and
+retired the temporary files. Each cell below shows changed frames / pixels.
+
+| Windows group | First pair | Repeat pair | Main stability | Candidate stability |
+| --- | --- | --- | --- | --- |
+| Initial, 8 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| Retained, 7 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| Fresh, 24 | 3 / 3 | 1 / 1 | 2 / 2 | 0 / 0 |
+| Mounted, 24 | 15 / 2,367 | 15 / 2,367 | 0 / 0 | 0 / 0 |
+| Zero results, 8 | 2 / 2 | 2 / 2 | 0 / 0 | 0 / 0 |
+| Private palette, 16 | 1 / 1 | 2 / 2 | 0 / 0 | 1 / 1 |
+
+Across all four comparisons 65 of 87 Windows states matched exactly.
+The private group uses a synthetic dark panel. It checks popup and
+query brush values before and after rendering. It never creates a private
+session. Its candidate repeat varied at (199, 11) with zero results at
+360 DIP. All Windows candidate changes against the previous #22 capture
+set were isolated pixels on row 11. The mounted setup still differs
+from main in query text color. These ordinary-contrast runs and synthetic
+Rust color checks leave real high-contrast drawing, system notifications,
+assistive input, motion and browser journeys unverified.
