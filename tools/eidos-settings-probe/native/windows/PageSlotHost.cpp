@@ -8,6 +8,7 @@
 
 namespace {
 using Button = controls::Button;
+bool modal{};
 
 void Locate(const xaml::DependencyObject& node,
             const wchar_t* name,
@@ -42,6 +43,9 @@ struct Slot {
       slot.key = next;
       if (next) {
         slot.child = controls::Grid();
+        // Give the transparent page a XAML hit target.
+        slot.child.Background(
+            xaml::Media::SolidColorBrush(winrt::Windows::UI::Color{}));
         slot.wrapper.Children().Append(slot.child);
       }
     }
@@ -92,14 +96,17 @@ struct Probe : HiddenHost<Probe> {
     bool operator==(const Bounds&) const = default;
   };
   Bounds resized{};
+  controls::Canvas shield{nullptr};
 
   void Mount() {
     EidosNativeRegistry registry;
     Require(registry.add("space.aven.page", 1, Slot::Create, &slot),
             "page registration");
     constexpr std::string_view id(firstOwner);
-    auto* app = aven_page_slot_probe_create(
-        {reinterpret_cast<const uint8_t*>(id.data()), id.size()}, 2);
+    auto factory =
+        modal ? aven_command_overlay_probe_create : aven_page_slot_probe_create;
+    auto* app =
+        factory({reinterpret_cast<const uint8_t*>(id.data()), id.size()}, 2);
     Require(app != nullptr, "missing page factory");
     surface.host = eidos_windows_host_create(nullptr, app, &registry);
     Check(surface.host != nullptr);
@@ -160,6 +167,50 @@ struct Probe : HiddenHost<Probe> {
             start.Y + view.ActualHeight()};
   }
 
+  xaml::UIElement Hit(double x, double y) {
+    auto point = surface.root.TransformToVisual(nullptr).TransformPoint(
+        {static_cast<float>(x), static_cast<float>(y)});
+    auto hits = xaml::Media::VisualTreeHelper::FindElementsInHostCoordinates(
+        point, surface.root, false);
+    auto first = hits.First();
+    Require(first.HasCurrent(), "no hit in attached XAML tree");
+    return first.Current();
+  }
+
+  void ExpectHit(const xaml::FrameworkElement& view) {
+    const auto bounds = Measure(view);
+    xaml::DependencyObject hit =
+        Hit((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2);
+    while (hit && hit != view)
+      hit = xaml::Media::VisualTreeHelper::GetParent(hit);
+    Require(hit != nullptr, "covered overlay control");
+  }
+
+  void CheckLayer(const Bounds& bounds,
+                  const Button& row,
+                  const controls::TextBox& field) {
+    const auto query = Measure(field);
+    Require(field.ActualWidth() >= 100, "collapsed Find editor");
+    const auto y = (query.top + query.bottom) / 2;
+    Require(bounds.left + 1 < query.left, "missing exposed strip");
+    auto exposed = Hit(bounds.left + 1, y);
+    if (row)
+      ExpectHit(row);
+    if (!modal || !row) {
+      Require(exposed == slot.child && (!shield || !shield.IsLoaded()),
+              "page blocked outside Find");
+      ExpectHit(field);
+      return;
+    }
+    auto active = exposed.try_as<controls::Canvas>();
+    Require(active && (!shield || shield == active) && !active.IsTabStop() &&
+                !active.AllowFocusOnInteraction() &&
+                Measure(active) == bounds &&
+                Hit((query.left + query.right) / 2, y) == active,
+            "missing or misplaced command shield");
+    shield = active;
+  }
+
   Bounds Geometry(uint64_t expected, bool find, bool commands) {
     surface.root.UpdateLayout();
     auto view = slot.wrapper;
@@ -197,7 +248,9 @@ struct Probe : HiddenHost<Probe> {
     Find(surface.root, L"find.query", field);
     if (find) {
       Require(field != nullptr, "Find field missing");
-      overlay(field.as<controls::TextBox>());
+      auto query = field.as<controls::TextBox>();
+      overlay(query);
+      CheckLayer(bounds, row, query);
       overlay(surface.Control<controls::TextBlock>(L"find.count"));
       for (auto name : {L"Find Previous", L"Find Next", L"Close Find"})
         overlay(Action(name));
@@ -255,7 +308,8 @@ struct Probe : HiddenHost<Probe> {
             "controls replaced during refresh");
     Invoke(back, action2);
     Invoke(command, refreshedCommand);
-    Invoke(Action(L"Find Next"), refreshedNext);
+    if (!modal)
+      Invoke(Action(L"Find Next"), refreshedNext);
     Later(&Probe::Replace);
   }
 
@@ -309,9 +363,14 @@ struct Probe : HiddenHost<Probe> {
 };
 }  // namespace
 
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
+  modal = argc == 2 && std::wstring_view(argv[1]) == L"--overlay";
+  if (argc != 1 && !modal)
+    return 2;
   RunHidden<Probe>();
-  std::fputs("PASS: WinUI synthetic page, controls, replacement and clear\n",
-             stderr);
+  std::fputs(
+      modal ? "PASS: WinUI synthetic page, command shield and clear\n"
+            : "PASS: WinUI synthetic page, controls, replacement and clear\n",
+      stderr);
   return 0;
 }
