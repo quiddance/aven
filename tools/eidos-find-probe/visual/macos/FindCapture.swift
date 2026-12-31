@@ -489,7 +489,12 @@ struct Visual {
                         throw Issue.state
                     }
                     #if AVEN_FIND_ORDER
-                        let inkMode = InkMode(rawValue: mode)
+                        #if AVEN_FIND_INITIAL_FOCUS
+                            let waitForFocus = mode == "stack-field-focus"
+                            let inkMode = waitForFocus ? InkMode.stackField : InkMode(rawValue: mode)
+                        #else
+                            let inkMode = InkMode(rawValue: mode)
+                        #endif
                         let controlInk = inkMode != nil
                     #else
                         let controlInk = false
@@ -507,7 +512,17 @@ struct Visual {
                     host.lifecycle(0)
                     try update(scene, initial: true)
                     let probe = EidosTemplateProbe(host: host, tintOpacityFor: useTint ? "find.magnifier" : nil)
-                    #if AVEN_FIND_ORDER
+                    #if AVEN_FIND_INITIAL_FOCUS
+                        let isolated =
+                            separateField
+                            ? EidosIsolatedInput(
+                                host: host, automationID: "find.query", tracksLayout: true,
+                                usesControlTextColor: controlInk, waitForInitialFocus: waitForFocus) : nil
+                        func traceFocus(_ phase: String) {
+                            if waitForFocus, let isolated { log("focus " + phase + " " + isolated.focusDiagnostics) }
+                        }
+                        traceFocus("prepared")
+                    #elseif AVEN_FIND_ORDER
                         let isolated =
                             separateField
                             ? EidosIsolatedInput(
@@ -559,6 +574,9 @@ struct Visual {
         window.isReleasedWhenClosed = false
         window.appearance = appearance
         window.contentView = root
+        #if AVEN_FIND_INITIAL_FOCUS
+            traceFocus("attached")
+        #endif
         defer { window.close() }
         #if EIDOS_COMPOSITION_PROBE
             defer { probe.close() }
@@ -571,9 +589,17 @@ struct Visual {
         NSApp.activate(ignoringOtherApps: true)
         let deadline = ContinuousClock.now + .seconds(5)
         while !window.isKeyWindow || !NSApp.isActive {
-            if ContinuousClock.now >= deadline { throw Issue.activation }
+            if ContinuousClock.now >= deadline {
+                #if AVEN_FIND_INITIAL_FOCUS
+                    traceFocus("activation-timeout")
+                #endif
+                throw Issue.activation
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
+        #if AVEN_FIND_INITIAL_FOCUS
+            traceFocus("activated")
+        #endif
         #if !REFERENCE
             #if !AVEN_FIND_COMPOSITION
                 try update(scene, initial: true)
@@ -613,7 +639,12 @@ struct Visual {
             try await Task.sleep(for: .milliseconds(120))
         }
         while (window.firstResponder as? NSTextView)?.string != scene.text {
-            if ContinuousClock.now >= deadline { log("Initial editor timeout"); throw Issue.editor }
+            if ContinuousClock.now >= deadline {
+                #if AVEN_FIND_INITIAL_FOCUS
+                    traceFocus("editor-timeout")
+                #endif
+                log("Initial editor timeout"); throw Issue.editor
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
         // Both products finish their initial focus transaction before the single scene setup.
@@ -626,6 +657,9 @@ struct Visual {
             guard query.currentEditor() === editor, initial == full else {
                 log("Initial selection mismatch"); throw Issue.editor
             }
+        #endif
+        #if AVEN_FIND_INITIAL_FOCUS
+            traceFocus("accepted")
         #endif
         var rows = [[String: Any]]()
         for (index, scene) in scenes.enumerated() {
