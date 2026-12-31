@@ -19,6 +19,25 @@ pub struct EditorEvent {
     pub input: EditorInput,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EditorPlatform {
+    Mac,
+    Windows,
+}
+
+/// A synchronous plain Tab request. The owner supplies external focus, completion
+/// and scope checks. No editor text is included.
+pub struct TabRequest {
+    pub session: Rc<str>,
+    pub revision: u64,
+    pub generation: u64,
+}
+
+struct Keys {
+    platform: EditorPlatform,
+    admit: Rc<dyn Fn(TabRequest) -> bool>,
+}
+
 struct Opening {
     view: RefCell<CommandView>,
     visible: Signal<bool>,
@@ -57,6 +76,32 @@ impl Opening {
         });
     }
 
+    fn tab(&self, admit: &dyn Fn(TabRequest) -> bool) -> bool {
+        let Some(revision) = self.revision.get() else {
+            return false;
+        };
+        let generation = self.generation.get();
+        let current = || {
+            self.view.borrow().current.get() == Some(revision)
+                && self.generation.get() == generation
+        };
+        if !current() {
+            return false;
+        }
+        let session = self.view.borrow().session.clone();
+        // Admission may synchronously replace or retire this presentation.
+        if !admit(TabRequest {
+            session,
+            revision,
+            generation,
+        }) || !current()
+        {
+            return false;
+        }
+        self.view.borrow().clear();
+        true
+    }
+
     fn close(&self) {
         self.retired.set(true);
         self.seed.take();
@@ -76,6 +121,40 @@ impl CommandEditor {
         label: &str,
         initial: String,
         emit: impl Fn(EditorEvent) + 'static,
+    ) -> Option<Self> {
+        Self::build(ui, session, label, initial, emit, None)
+    }
+
+    /// The owner must decline when native completion or another command owns Tab.
+    pub fn mount_with_keys(
+        ui: &mut Ui,
+        session: &str,
+        label: &str,
+        initial: String,
+        platform: EditorPlatform,
+        emit: impl Fn(EditorEvent) + 'static,
+        admit: impl Fn(TabRequest) -> bool + 'static,
+    ) -> Option<Self> {
+        Self::build(
+            ui,
+            session,
+            label,
+            initial,
+            emit,
+            Some(Keys {
+                platform,
+                admit: Rc::new(admit),
+            }),
+        )
+    }
+
+    fn build(
+        ui: &mut Ui,
+        session: &str,
+        label: &str,
+        initial: String,
+        emit: impl Fn(EditorEvent) + 'static,
+        keys: Option<Keys>,
     ) -> Option<Self> {
         if label.trim().is_empty() || label.contains('\0') || initial.contains('\0') {
             return None;
@@ -105,9 +184,20 @@ impl CommandEditor {
                 let edits = mount.clone();
                 field.on_committed_edit(move |text| edits.send(EditorInput::Edit(text)));
                 let submissions = mount.clone();
-                field.on_submit_with_modifiers(move |mods| {
-                    submissions.send(EditorInput::Submit(mods))
-                });
+                let submit = move |mods| submissions.send(EditorInput::Submit(mods));
+                if let Some(keys) = &keys {
+                    let tabs = mount.clone();
+                    let admit = keys.admit.clone();
+                    field.on_plain_tab(move || tabs.tab(admit.as_ref()));
+                }
+                if keys
+                    .as_ref()
+                    .is_some_and(|keys| keys.platform == EditorPlatform::Windows)
+                {
+                    field.on_submit_once_with_modifiers(submit);
+                } else {
+                    field.on_submit_with_modifiers(submit);
+                }
                 let selection = mount.clone();
                 mount.view.borrow().attach(ui, move |intent| {
                     selection.send(EditorInput::Select(intent.action))

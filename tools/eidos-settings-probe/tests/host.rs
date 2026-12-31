@@ -1033,7 +1033,7 @@ fn archive_root(session: &str, platform: u32) -> Option<Root> {
     (!ui.is_null()).then(|| Root(ui))
 }
 
-fn archive_step(root: &mut Root, frame: &[u8]) -> bool {
+fn probe_step(root: &mut Root, frame: &[u8]) -> bool {
     // SAFETY: this UI is used on its creator thread with a live buffer.
     let accepted = unsafe { eidos_ui_snapshot(root.0, bytes(frame)) };
     assert!(root.drain().is_empty());
@@ -1057,7 +1057,7 @@ fn archive_activation_is_scoped_once_then_pending_empty_and_clear() {
     for (platform, empty) in [(1, "No Archived Tabs"), (2, "No Matches")] {
         let mut root = archive_root(WINDOW, platform).unwrap();
         assert!(root.drain().is_empty());
-        assert!(archive_step(&mut root, b"1"));
+        assert!(probe_step(&mut root, b"1"));
         let selected = root.node("Restore 東京, archive.invalid · recent").unwrap();
         let other = root
             .node("Restore Archived Tab, archive.invalid · earlier")
@@ -1071,15 +1071,15 @@ fn archive_activation_is_scoped_once_then_pending_empty_and_clear() {
             [fixture["intent"].as_str().unwrap().as_bytes()]
         );
         assert!(root.click(other).is_empty());
-        assert!(archive_step(&mut root, b"2"));
+        assert!(probe_step(&mut root, b"2"));
         assert!(root.click(other).is_empty());
-        assert!(archive_step(&mut root, b"3"));
+        assert!(probe_step(&mut root, b"3"));
         // SAFETY: root owns this UI until the end of the loop.
         let nodes = unsafe { (*root.0).inspect() };
         assert!(nodes.iter().any(|n| n.text == empty));
         assert!(!nodes.iter().any(|n| n.id == other || n.id == selected));
-        assert!(archive_step(&mut root, b""));
-        assert!(!archive_step(&mut root, b"1"));
+        assert!(probe_step(&mut root, b""));
+        assert!(!probe_step(&mut root, b"1"));
     }
 }
 
@@ -1090,10 +1090,76 @@ fn archive_rejects_invalid_owners_and_retires_on_bad_delivery() {
     assert!(archive_root(WINDOW, 0).is_none());
     for bad in [b"".as_slice(), b"1", b"3", b"2\0"] {
         let mut root = archive_root(WINDOW, 1).unwrap();
-        assert!(archive_step(&mut root, b"1"));
+        assert!(probe_step(&mut root, b"1"));
         let old = root.node("Restore 東京, archive.invalid · recent").unwrap();
-        assert!(!archive_step(&mut root, bad));
+        assert!(!probe_step(&mut root, bad));
         assert!(root.click(old).is_empty());
-        assert!(!archive_step(&mut root, b"2"));
+        assert!(!probe_step(&mut root, b"2"));
+    }
+}
+
+fn command_root(session: &str, platform: u32) -> Option<Root> {
+    // SAFETY: session lives for this call and Root owns the new UI.
+    let ui = unsafe {
+        aven_settings_probe::aven_command_probe_create(bytes(session.as_bytes()), platform)
+    };
+    (!ui.is_null()).then(|| Root(ui))
+}
+
+fn plain_tab(root: &mut Root, field: u32) -> bool {
+    let mut handled = 0;
+    // SAFETY: the test owns both UI and response for this synchronous call.
+    assert_eq!(
+        unsafe { eidos::eidos_ui_plain_tab(root.0, field, &mut handled) },
+        1
+    );
+    handled == 1
+}
+
+#[test]
+fn command_tab_requires_a_current_committed_frame() {
+    for platform in [1, 2] {
+        let mut root = command_root(WINDOW, platform).unwrap();
+        assert!(probe_step(&mut root, b"1"));
+        let field = root.node("Search or Enter URL").unwrap();
+        let old = root.node("New Document").unwrap();
+        assert!(!plain_tab(&mut root, field));
+        assert_eq!(root.drain(), [b"pass:1:0"]);
+        // SAFETY: UI and buffers live through each synthetic event.
+        unsafe { eidos_ui_event(root.0, field, 1, bytes("に".as_bytes()), 1) };
+        assert!(!plain_tab(&mut root, field));
+        assert!(root.drain().is_empty());
+        unsafe { eidos_ui_event(root.0, field, 1, bytes("日本".as_bytes()), 2) };
+        assert_eq!(root.drain(), [b"edit:1:1"]);
+        assert!(!plain_tab(&mut root, field));
+        assert!(root.click(old).is_empty());
+        assert!(probe_step(&mut root, b"2T"));
+        let current = root.node("Docs, Search provider").unwrap();
+        assert!(root.click(old).is_empty());
+        assert!(plain_tab(&mut root, field));
+        assert_eq!(root.drain(), [b"tab:2:1"]);
+        assert!(!plain_tab(&mut root, field));
+        assert!(root.click(current).is_empty());
+        assert!(probe_step(&mut root, b""));
+        assert!(!probe_step(&mut root, b"1"));
+    }
+}
+
+#[test]
+fn command_rejects_wrong_owners_replays_and_repeat_submit() {
+    assert!(command_root(SESSION, 1).is_none());
+    assert!(command_root(WINDOW, 0).is_none());
+    for platform in [1, 2] {
+        let mut root = command_root(WINDOW, platform).unwrap();
+        assert!(probe_step(&mut root, b"1T"));
+        let field = root.node("Search or Enter URL").unwrap();
+        // SAFETY: root owns the UI through both events.
+        for _ in 0..2 {
+            unsafe { eidos_ui_event(root.0, field, 3, bytes(&[]), 1) };
+        }
+        assert_eq!(root.drain(), [b"submit:1:0:1000"]);
+        assert!(!probe_step(&mut root, b"1T"));
+        assert!(!plain_tab(&mut root, field));
+        assert!(root.drain().is_empty());
     }
 }
