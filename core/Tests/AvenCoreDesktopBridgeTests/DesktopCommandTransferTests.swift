@@ -6,8 +6,10 @@ import XCTest
 
 final class DesktopCommandTransferTests: XCTestCase {
     private func fixture() throws -> (DesktopWorkspace, DesktopCommandBar) {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        addTeardownBlock { try FileManager.default.removeItem(at: path) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("workspace.json")
         var model = Workspace()
         let tab = AvenTab(url: try XCTUnwrap(URL(string: "https://current.test/")))
         model.spaces[0].tabs = [tab]

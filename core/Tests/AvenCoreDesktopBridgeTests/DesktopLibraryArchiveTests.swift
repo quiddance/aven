@@ -33,9 +33,11 @@ final class DesktopLibraryArchiveTests: XCTestCase {
     func testLiveChildRejectsInvisibleEditsAndRetirement() throws {
         let item = try record("Example")
         state.archivedTabs = [item]
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("workspace.json")
         try JSONEncoder().encode(state).write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
         let owner = try DesktopWorkspace(path: file.path)
         let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
         let scope = Archive.Scope(
@@ -74,7 +76,7 @@ final class DesktopLibraryArchiveTests: XCTestCase {
         state.archivedTabs = [a, b]
         XCTAssertEqual(project()?.rows.map(\.id), [b.id, a.id])
         XCTAssertEqual(project("PaTh")?.rows.map(\.id), [b.id, a.id])
-        XCTAssertEqual(project("fIRst")?.rows.map(\.id), [a.id])
+        XCTAssertEqual(project("fiRSt")?.rows.map(\.id), [a.id])
         XCTAssertEqual(project("missing")?.rows, [])
         let displayed = try XCTUnwrap(project())
         let first = try XCTUnwrap(displayed.rows.first)

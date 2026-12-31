@@ -6,8 +6,10 @@ import XCTest
 
 final class DesktopCommandRowsTests: XCTestCase {
     private func fixture() throws -> (DesktopWorkspace, AvenSpace) {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        addTeardownBlock { try FileManager.default.removeItem(at: path) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("workspace.json")
         var workspace = Workspace()
         let first = AvenTab(url: try XCTUnwrap(URL(string: "https://first.test/")))
         let second = AvenTab(url: try XCTUnwrap(URL(string: "https://second.test/")))
