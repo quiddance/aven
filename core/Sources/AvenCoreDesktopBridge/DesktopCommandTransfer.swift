@@ -5,6 +5,10 @@ struct DesktopCommandHandles {
     private var active: [DesktopCommandRows.Row.ID: UInt64] = [:]
     private var last: UInt64 = 0
 
+    func handle(for id: DesktopCommandRows.Row.ID) -> UInt64? {
+        active[id]
+    }
+
     mutating func replace(_ rows: DesktopCommandRows?) -> [UInt64]? {
         let previous = active
         active.removeAll()
@@ -55,7 +59,8 @@ final class DesktopCommandTransfer {
 
     let session = UUID()
     private(set) var revision: UInt64 = 0
-    private let bar: DesktopCommandBar
+    private var bar: DesktopCommandBar?
+    private var current: (stamp: DesktopCommandBar.ProjectionStamp, rows: DesktopCommandRows)?
     private let includeFrequent: Bool
     private var handles = DesktopCommandHandles()
 
@@ -64,15 +69,63 @@ final class DesktopCommandTransfer {
         self.includeFrequent = includeFrequent
     }
 
+    func retire() {
+        current = nil
+        handles = DesktopCommandHandles()
+        bar = nil
+    }
+
     func refresh() -> Data? {
-        guard revision < UInt64.max else { return nil }
+        current = nil
+        guard let bar, revision < UInt64.max else { return nil }
         revision += 1
         let rows = bar.projectedRows(includeFrequent: includeFrequent)
-        guard let values = handles.replace(rows), let rows else { return nil }
+        guard let values = handles.replace(rows), let rows, let stamp = bar.projectionStamp else { return nil }
         let payload = Payload(
             session: session, revision: revision,
             list: zip(rows.list, values).map(Payload.Row.init),
             frequent: zip(rows.frequent, values.dropFirst(rows.list.count)).map(Payload.Row.init))
-        return try? JSONEncoder().encode(payload)
+        guard let bytes = try? JSONEncoder().encode(payload) else { return nil }
+        current = (stamp, rows)
+        return bytes
+    }
+
+    private struct Selection: Codable {
+        enum Kind: String, Codable { case result, frequent }
+        let handle: UInt64
+        let kind: Kind
+        let revision: UInt64
+        let session: UUID
+        let version: UInt8
+
+        static func decode(_ bytes: Data) -> Self? {
+            guard bytes.count <= 160, let event = try? JSONDecoder().decode(Self.self, from: bytes),
+                event.version == 1, event.handle > 0
+            else { return nil }
+            // Require the canonical wire representation, including exact keys and integer spelling.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            guard (try? encoder.encode(event)) == bytes else { return nil }
+            return event
+        }
+    }
+
+    /// Returns a current typed target only. No selection, submission or navigation is performed.
+    func resolve(_ bytes: Data) -> DesktopCommandRows.Target? {
+        guard let bar, let current, let event = Selection.decode(bytes),
+            event.session == session, event.revision == revision
+        else { return nil }
+        let group = event.kind == .result ? current.rows.list : current.rows.frequent
+        guard let row = group.first(where: { handles.handle(for: $0.id) == event.handle }), row.enabled else {
+            return nil
+        }
+        guard bar.projectionStamp == current.stamp,
+            bar.projectedRows(includeFrequent: includeFrequent) == current.rows,
+            bar.projectionStamp == current.stamp
+        else {
+            self.current = nil
+            return nil
+        }
+        return row.id.target
     }
 }

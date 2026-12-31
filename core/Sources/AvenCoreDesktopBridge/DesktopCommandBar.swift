@@ -47,13 +47,13 @@ public typealias CommandBarDecorationVisitor =
     ) -> Void
 
 /// Presentation only. IDs are local to one session and lookup, never submission credentials.
-struct DesktopCommandRows: Sendable {
+struct DesktopCommandRows: Equatable, Sendable {
     enum Target: Hashable, Sendable {
         case provider(UUID), navigation, openTab(UUID), closedTab(UUID), history(URL), suggestion(String)
         case action(CommandAction.Target), browse, newDocument, frequent(URL), folio(UUID, generation: UUID?)
     }
 
-    struct Row: Identifiable, Sendable {
+    struct Row: Identifiable, Equatable, Sendable {
         struct ID: Hashable, Sendable {
             fileprivate let scope: UUID
             let target: Target
@@ -172,7 +172,7 @@ final class DesktopCommandBar {
     private var historyContextRevision: UInt64?
     private var pendingHistory: (token: UUID, request: CommandBarSession.HistoryRequest)?
 
-    private struct NativeSearch: Equatable {
+    fileprivate struct NativeSearch: Equatable {
         let query: String
         let revision: UInt64
         let state: Int32
@@ -555,6 +555,23 @@ final class DesktopCommandBar {
         case .application, nil:
             return CommandRow(kind: .navigation, title: query, action: "Cannot Open Address", enabled: false)
         }
+    }
+
+    /// A navigation row can keep the same visible text while the native search URL changes.
+    struct ProjectionStamp: Equatable {
+        fileprivate let rows: UInt64
+        fileprivate let workspace: UInt64?
+        fileprivate let access: UInt64?
+        fileprivate let search: NativeSearch?
+    }
+
+    var projectionStamp: ProjectionStamp? {
+        guard !visiting, let revisions, revisions.context == initialContextRevision,
+            shownRevision == revisions.rows, shownLookup == lookup
+        else { return nil }
+        return ProjectionStamp(
+            rows: revisions.rows, workspace: workspace?.revision, access: workspace?.protectedAccessRevision,
+            search: nativeSearch)
     }
 
     func projectedRows(includeFrequent: Bool = false) -> DesktopCommandRows? {

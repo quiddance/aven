@@ -11,6 +11,7 @@ aven-command-view = { path = "../command-view" }
 aven-find-ui = { path = "../find-ui" }
 aven-sidebar-view = { path = "../sidebar-view" }
 eidos = { path = "../../../../eidos/crates/eidos" }
+serde_json = "1"
 
 [features]
 apple-templates = ["aven-find-ui/apple-templates"]
@@ -19,6 +20,3 @@ button-feedback = ["aven-find-ui/button-feedback"]
 windows-accelerator = ["aven-find-ui/windows-accelerator"]
 windows-palette = ["aven-find-ui/windows-palette"]
 localized-counts = ["aven-find-ui/localized-counts"]
-
-[dev-dependencies]
-serde_json = "1"

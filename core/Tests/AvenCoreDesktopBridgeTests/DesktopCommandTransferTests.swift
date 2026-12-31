@@ -74,4 +74,104 @@ final class DesktopCommandTransferTests: XCTestCase {
         XCTAssertEqual(first.id.target, duplicate.id.target)
         XCTAssertNil(handles.replace(.init(list: [first, duplicate], frequent: [])))
     }
+
+    private func selection(_ transfer: DesktopCommandTransfer, handle: UInt64 = 1, kind: String = "result") -> Data {
+        Data(
+            """
+            {"handle":\(handle),"kind":"\(kind)","revision":\(transfer.revision),"session":"\(transfer.session.uuidString)","version":1}
+            """.utf8)
+    }
+
+    func testSharedSelectionFixtureResolvesOriginalTargetsAndRetires() throws {
+        let (owner, bar) = try fixture()
+        defer { withExtendedLifetime(owner) {} }
+        let transfer = DesktopCommandTransfer(bar: bar, includeFrequent: true)
+        XCTAssertNotNil(transfer.refresh())
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let path = repo.appendingPathComponent(
+            "platforms/desktop/desktop-view/tests/fixtures/command-selection-v1.jsonl")
+        let events = try String(contentsOf: path, encoding: .utf8)
+            .replacingOccurrences(of: "AAAAAAAA-BBBB-CCCC-DDDD-000000000081", with: transfer.session.uuidString)
+            .split(whereSeparator: \.isNewline).map { Data($0.utf8) }
+        guard events.count == 2 else { return XCTFail("Expected result and frequent selection fixtures") }
+        XCTAssertEqual(transfer.resolve(events[0]), .newDocument)
+        let original = try XCTUnwrap(URL(string: "https://example.test/news?secret=hidden#private"))
+        XCTAssertEqual(transfer.resolve(events[1]), .frequent(original))
+        XCTAssertNil(transfer.resolve(selection(transfer, handle: 2)))
+        XCTAssertNil(transfer.resolve(selection(transfer, kind: "frequent")))
+        XCTAssertNotNil(transfer.refresh())
+        XCTAssertNil(transfer.resolve(events[0]))
+        XCTAssertNil(transfer.resolve(events[1]))
+        let latest = selection(transfer)
+        XCTAssertEqual(transfer.resolve(latest), .newDocument)
+        transfer.retire()
+        XCTAssertNil(transfer.resolve(latest))
+        XCTAssertNil(transfer.refresh())
+    }
+
+    func testMalformedDisabledAndForeignSelectionsFailClosed() throws {
+        let (owner, bar) = try fixture()
+        defer { withExtendedLifetime(owner) {} }
+        let transfer = DesktopCommandTransfer(bar: bar, includeFrequent: true)
+        XCTAssertNotNil(transfer.refresh())
+        let valid = String(decoding: selection(transfer), as: UTF8.self)
+        for (key, invalid) in [
+            ("1}", "2}"), ("1}", "1,}"), ("1}", "1,\"url\":1}"), ("1}", "1,\"version\":1}"),
+            ("1}", "1.0}"), ("1}", "1e0}"), ("1}", "true}"), ("result", "site"),
+            (transfer.session.uuidString, UUID().uuidString), ("\"handle\":1", "\"handle\":-1"),
+            ("\"handle\":1", "\"handle\":18446744073709551616"), ("{", "{ "),
+        ] {
+            XCTAssertNil(transfer.resolve(Data(valid.replacingOccurrences(of: key, with: invalid).utf8)))
+        }
+        XCTAssertNil(transfer.resolve(Data([0xff])))
+        XCTAssertNil(transfer.resolve(Data(repeating: 0, count: 161)))
+        XCTAssertNil(transfer.resolve(selection(transfer, handle: 0)))
+        XCTAssertNil(transfer.resolve(selection(transfer, handle: 99)))
+        XCTAssertEqual(transfer.resolve(selection(transfer)), .newDocument)
+        bar.setQuery("unsupported:example")
+        XCTAssertNil(transfer.resolve(selection(transfer)))
+        XCTAssertNotNil(transfer.refresh())
+        XCTAssertNil(transfer.resolve(selection(transfer, handle: 3)))
+    }
+
+    func testNewSelectionAndSpaceRetirementRejectDisplayedHandles() throws {
+        let (owner, bar) = try fixture()
+        XCTAssertTrue(bar.configureCatalog(.all))
+        bar.setQuery(">library")
+        let transfer = DesktopCommandTransfer(bar: bar, includeFrequent: false)
+        XCTAssertNotNil(transfer.refresh())
+        XCTAssertEqual(transfer.resolve(selection(transfer)), .action(.command(.downloads)))
+        bar.moveSelection(1)
+        XCTAssertNil(transfer.resolve(selection(transfer)))
+        bar.moveSelection(-1)
+        XCTAssertNil(transfer.resolve(selection(transfer)))
+        XCTAssertNotNil(transfer.refresh())
+        XCTAssertEqual(transfer.resolve(selection(transfer)), .action(.command(.downloads)))
+        try owner.mutate { $0.selectedSpaceID = $0.spaces[1].id }
+        XCTAssertNil(transfer.resolve(selection(transfer)))
+        XCTAssertNil(transfer.refresh())
+    }
+
+    func testUnchangedVisibleSearchWithNewNativeDestinationIsStale() throws {
+        let (owner, bar) = try fixture()
+        defer { withExtendedLifetime(owner) {} }
+        bar.setQuery("coffee")
+        let request = try XCTUnwrap(bar.beginHistory())
+        let transfer = DesktopCommandTransfer(bar: bar, includeFrequent: false)
+        func search(_ path: String) throws {
+            let url = try XCTUnwrap(URL(string: "https://search.test/\(path)"))
+            XCTAssertTrue(
+                bar.setNativeSearch(
+                    profile: request.profile, query: "coffee", state: 1,
+                    suggestions: false, epoch: 1, urls: ["coffee": url]))
+        }
+        try search("first")
+        XCTAssertNotNil(transfer.refresh())
+        let before = try XCTUnwrap(bar.projectedRows())
+        XCTAssertEqual(transfer.resolve(selection(transfer)), .navigation)
+        try search("second")
+        XCTAssertEqual(before, bar.projectedRows())
+        XCTAssertNil(transfer.resolve(selection(transfer)))
+    }
 }
