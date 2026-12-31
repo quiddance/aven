@@ -67,6 +67,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aven-download-view"
+version = "0.0.0"
+dependencies = [
+ "aven-desktop-identity",
+ "eidos",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aven-find-probe"
 version = "0.0.0"
 dependencies = [
@@ -120,6 +130,7 @@ dependencies = [
  "aven-combined-probe",
  "aven-desktop-identity",
  "aven-desktop-view",
+ "aven-download-view",
  "aven-permission-view",
  "aven-settings-view",
  "aven-toolbar-view",

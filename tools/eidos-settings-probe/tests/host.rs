@@ -442,3 +442,80 @@ fn permission_factory_rejects_invalid_owner_platform_or_sequence() {
         }
     }
 }
+
+const DOWNLOADS: &str =
+    include_str!("../../../platforms/desktop/download-view/tests/fixtures/download-v1.jsonl");
+
+fn download_root(window: &str, platform: u32) -> Root {
+    // SAFETY: the UUID lives through this call. The owned synthetic root never renders native icons.
+    let ptr = unsafe {
+        aven_settings_probe::aven_download_probe_create(bytes(window.as_bytes()), platform)
+    };
+    assert!(!ptr.is_null());
+    let mut root = Root(ptr);
+    assert!(root.drain().is_empty());
+    root
+}
+
+fn download_snapshot(root: &mut Root, line: &str) -> bool {
+    // SAFETY: the owned root and borrowed snapshot live through this synchronous call.
+    unsafe { eidos_ui_snapshot(root.0, bytes(line.as_bytes())) == 1 }
+}
+
+#[test]
+fn download_actions_are_scoped_single_use_and_cleared() {
+    assert_eq!(DOWNLOADS.lines().count(), 2);
+    for (platform, index, label, row, verb) in [
+        (2, 0, "Pause Example.txt", 21, "pause"),
+        (2, 0, "Cancel Example.txt", 21, "cancel"),
+        (2, 0, "Resume Résumé.pdf", 22, "resume"),
+        #[cfg(target_vendor = "apple")]
+        (1, 1, "Pause Download", 31, "resume"),
+    ] {
+        let mut root = download_root(WINDOW, platform);
+        assert!(download_snapshot(
+            &mut root,
+            DOWNLOADS.lines().nth(index).unwrap()
+        ));
+        assert!(root.drain().is_empty());
+        let id = root.node(label).unwrap();
+        let expected = format!(
+            "1|{WINDOW}|AAAAAAAA-BBBB-CCCC-DDDD-{:012}|AAAAAAAA-BBBB-CCCC-DDDD-{row:012}|{verb}",
+            11 + index
+        );
+        assert_eq!(root.click(id), [expected.into_bytes()]);
+        assert!(root.click(id).is_empty());
+        assert!(download_snapshot(&mut root, ""));
+        assert!(root.drain().is_empty());
+        assert!(root.node(label).is_none());
+        assert!(root.click(id).is_empty());
+        assert!(!download_snapshot(&mut root, ""));
+    }
+}
+
+#[test]
+fn download_rejects_wrong_owner_platform_reordered_or_modified_frames() {
+    for (window, platform) in [(WINDOW, 0), (WINDOW, 3), ("bad", 2)] {
+        // SAFETY: static inputs. Invalid calls must return null.
+        assert!(unsafe {
+            aven_settings_probe::aven_download_probe_create(bytes(window.as_bytes()), platform)
+        }
+        .is_null());
+    }
+    let win = DOWNLOADS.lines().next().unwrap();
+    let mac = DOWNLOADS.lines().nth(1).unwrap();
+    for (window, platform, line) in [
+        (PEER, 2, win),
+        (WINDOW, 2, mac),
+        (WINDOW, 2, ""),
+        (WINDOW, 2, &win.replace("0.25", "0.4")),
+        #[cfg(target_vendor = "apple")]
+        (WINDOW, 1, win),
+    ] {
+        let mut root = download_root(window, platform);
+        assert!(!download_snapshot(&mut root, line));
+    }
+    let mut root = download_root(WINDOW, 2);
+    assert!(download_snapshot(&mut root, win));
+    assert!(!download_snapshot(&mut root, win));
+}
