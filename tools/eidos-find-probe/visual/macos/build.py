@@ -23,6 +23,7 @@ EIDOS = {
     "38": "a05d7fe4ac248bbb7b75df258b34cb55c494c232",
     "39": "8c2ce745cb25b685e86217a3e2dfe5d936819929",
     "40": "a05b906196130580cda02382a66ad4b467626508",
+    "42": "b0e549f39335dc87349f3d82fa170fb2559cf5ce",
 }
 
 
@@ -135,6 +136,7 @@ def link(args):
         SOURCE / "PressCheck.swift",
         SOURCE / "GapCheck.swift",
         *(["-D", "EIDOS_COMPOSITION_PROBE"] if args.template_probe else []),
+        *(["-D", "AVEN_FIND_COMPOSITION"] if args.template_probe and args.eidos == "42" else []),
         "-D",
         "AVEN_FIND_APPLE_TEMPLATES",
         "-I",
@@ -174,10 +176,14 @@ def link(args):
                     debug / "Modules",
                     *(
                         ["-D", "AVEN_FIND_STRUCTURED_COUNT"]
-                        if args.eidos in {"22", "23", "30", "38", "39", "40"}
+                        if args.eidos in {"22", "23", "30", "38", "39", "40", "42"}
                         else []
                     ),
-                    *(["-D", "AVEN_FIND_HORIZONTAL_OVERFLOW"] if args.eidos in {"23", "30", "38", "39", "40"} else []),
+                    *(
+                        ["-D", "AVEN_FIND_HORIZONTAL_OVERFLOW"]
+                        if args.eidos in {"23", "30", "38", "39", "40", "42"}
+                        else []
+                    ),
                     *maps,
                     "-module-cache-path",
                     OUT / "cache",
@@ -205,10 +211,10 @@ def main():
     parser.add_argument("--reference-root", type=Path, help="Clean main checkout used for the Swift reference build")
     parser.add_argument("--eidos", choices=EIDOS, default="16", help="Backend generation (historical default: 16)")
     parser.add_argument("--module-sha256", help="Reviewed EidosHost.swiftmodule digest for #17 and later")
-    parser.add_argument("--template-probe", action="store_true", help="Use a probe-enabled #40 host")
+    parser.add_argument("--template-probe", action="store_true", help="Use a probe-enabled #40 or #42 host")
     args = parser.parse_args()
-    if args.template_probe and args.eidos != "40":
-        parser.error("--template-probe requires --eidos 40")
+    if args.template_probe and args.eidos not in {"40", "42"}:
+        parser.error("--template-probe requires --eidos 40 or 42")
     OUT.mkdir(exist_ok=True, parents=True)
     shared = Path(git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     with ExitStack() as stack:

@@ -21,7 +21,9 @@ import SwiftUI
                 self.host = host
                 super.init(frame: .zero)
                 addSubview(host.root)
-                host.lifecycle(0)
+                #if !AVEN_FIND_COMPOSITION
+                    host.lifecycle(0)
+                #endif
             }
 
             required init?(coder: NSCoder) { nil }
@@ -52,10 +54,17 @@ import SwiftUI
             #if EIDOS_COMPOSITION_PROBE
                 let probe: EidosTemplateProbe
                 let separate: Bool
+                #if AVEN_FIND_COMPOSITION
+                    let isolated: EidosIsolatedInput?
+                #endif
                 @ViewBuilder private var surface: some View {
                     let embedded = Embedded(host: host).frame(width: panel.width)
                     if separate {
-                        embedded.overlay { EidosTemplateOverlay(probe: probe) }
+                        #if AVEN_FIND_COMPOSITION
+                            embedded.overlay { isolated }.overlay { EidosTemplateOverlay(probe: probe) }
+                        #else
+                            embedded.overlay { EidosTemplateOverlay(probe: probe) }
+                        #endif
                     } else {
                         embedded
                     }
@@ -399,50 +408,8 @@ struct Visual {
             host.onIntent = { _ in unexpected = true }
             #if AVEN_FIND_HORIZONTAL_OVERFLOW
                 let panel = PanelSize(width: width)
-                #if EIDOS_COMPOSITION_PROBE
-                    guard let mode = ProcessInfo.processInfo.environment["AVEN_TEMPLATE_MODE"],
-                        ["grouped", "separate"].contains(mode)
-                    else { throw Issue.state }
-                    let probe = EidosTemplateProbe(host: host)
-                    let bar = MountedBar(host: host, panel: panel, probe: probe, separate: mode == "separate")
-                #else
-                    let bar = MountedBar(host: host, panel: panel)
-                #endif
                 var measuredLeft: CGFloat = 0
-            #else
-                let bar = MountedBar(host: host)
             #endif
-            let outer = CGSize(width: width + 2 * MountedBar.edgeInset, height: 100)
-            let content = (dark ? Color.white : Color.black).frame(width: outer.width, height: outer.height)
-                .overlay(alignment: .topTrailing) { bar }
-                .environment(\.colorScheme, dark ? .dark : .light)
-            let root = NSHostingView(rootView: content)
-            let top = MountedBar.edgeInset
-            let crop = CGRect(
-                x: MountedBar.edgeInset, y: root.isFlipped ? top : outer.height - top - MountedBar.height, width: width,
-                height: MountedBar.height)
-        #endif
-        let window = NSWindow(
-            contentRect: CGRect(origin: .zero, size: outer), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.appearance = appearance
-        window.contentView = root
-        defer { window.close() }
-        #if EIDOS_COMPOSITION_PROBE
-            defer { probe.close() }
-        #endif
-        #if !REFERENCE
-            root.layoutSubtreeIfNeeded()
-        #endif
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !window.isKeyWindow || !NSApp.isActive {
-            if ContinuousClock.now >= deadline { throw Issue.activation }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #if !REFERENCE
             func update(_ scene: Scene, initial: Bool) throws {
                 var state: [String: Any] = [
                     "replace_query": scene.text, "previous": !scene.text.isEmpty,
@@ -478,7 +445,68 @@ struct Visual {
                     log("Find \(scene.name) proposed=\(width) extra=\(measuredLeft) fitted=\(expanded)")
                 #endif
             }
-            try update(scene, initial: true)
+            #if AVEN_FIND_HORIZONTAL_OVERFLOW
+                #if AVEN_FIND_COMPOSITION
+                    guard let mode = ProcessInfo.processInfo.environment["AVEN_TEMPLATE_MODE"],
+                        ["grouped", "separate", "tint", "field", "both"].contains(mode)
+                    else { throw Issue.state }
+                    let useTint = mode == "tint" || mode == "both"
+                    let separateField = mode == "field" || mode == "both"
+                    guard !separateField || (!retained && !checkButton && !checkGap) else { throw Issue.state }
+                    // Prepare every comparison cell at the final size before attachment.
+                    host.lifecycle(0)
+                    try update(scene, initial: true)
+                    let probe = EidosTemplateProbe(host: host, tintOpacityFor: useTint ? "find.magnifier" : nil)
+                    let isolated = separateField ? EidosIsolatedInput(host: host, automationID: "find.query") : nil
+                    guard !separateField || isolated != nil else { throw Issue.editor }
+                    let bar = MountedBar(
+                        host: host, panel: panel, probe: probe, separate: mode != "grouped", isolated: isolated)
+                #elseif EIDOS_COMPOSITION_PROBE
+                    guard let mode = ProcessInfo.processInfo.environment["AVEN_TEMPLATE_MODE"],
+                        ["grouped", "separate"].contains(mode)
+                    else { throw Issue.state }
+                    let probe = EidosTemplateProbe(host: host)
+                    let bar = MountedBar(host: host, panel: panel, probe: probe, separate: mode == "separate")
+                #else
+                    let bar = MountedBar(host: host, panel: panel)
+                #endif
+            #else
+                let bar = MountedBar(host: host)
+            #endif
+            let outer = CGSize(width: width + 2 * MountedBar.edgeInset, height: 100)
+            let content = (dark ? Color.white : Color.black).frame(width: outer.width, height: outer.height)
+                .overlay(alignment: .topTrailing) { bar }
+                .environment(\.colorScheme, dark ? .dark : .light)
+            let root = NSHostingView(rootView: content)
+            let top = MountedBar.edgeInset
+            let crop = CGRect(
+                x: MountedBar.edgeInset, y: root.isFlipped ? top : outer.height - top - MountedBar.height, width: width,
+                height: MountedBar.height)
+        #endif
+        let window = NSWindow(
+            contentRect: CGRect(origin: .zero, size: outer), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = appearance
+        window.contentView = root
+        defer { window.close() }
+        #if EIDOS_COMPOSITION_PROBE
+            defer { probe.close() }
+        #endif
+        #if !REFERENCE
+            root.layoutSubtreeIfNeeded()
+        #endif
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !window.isKeyWindow || !NSApp.isActive {
+            if ContinuousClock.now >= deadline { throw Issue.activation }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #if !REFERENCE
+            #if !AVEN_FIND_COMPOSITION
+                try update(scene, initial: true)
+            #endif
         #endif
         let full = NSRange(location: 0, length: scene.text.utf16.count)
         #if !REFERENCE
@@ -489,7 +517,11 @@ struct Visual {
                 }
                 return nil
             }
-            guard let query = field(host.root, "find.query") else { throw Issue.editor }
+            #if AVEN_FIND_COMPOSITION
+                guard let query = field(root, "find.query") else { throw Issue.editor }
+            #else
+                guard let query = field(host.root, "find.query") else { throw Issue.editor }
+            #endif
         #endif
         func settle() async throws {
             for _ in 0..<3 {
@@ -547,6 +579,11 @@ struct Visual {
                     guard !(window.firstResponder is NSTextView) else { throw Issue.focus }
                 }
                 #if !REFERENCE
+                    #if AVEN_FIND_COMPOSITION
+                        guard isolated?.isAligned != false, query.window === window,
+                            query.isDescendant(of: host.root) != separateField
+                        else { throw Issue.editor }
+                    #endif
                     let actualCrop = host.root.convert(host.root.bounds, to: root)
                     #if AVEN_FIND_HORIZONTAL_OVERFLOW
                         let expected = CGRect(
@@ -647,7 +684,7 @@ struct Visual {
                     let expected = visible.count
                     guard expected >= buttons.count, originals.dropFirst().allSatisfy({ visible.contains($0) })
                     else { throw Issue.image }
-                    let mounted = mode == "separate" ? expected : 0
+                    let mounted = mode == "grouped" ? 0 : expected
                     let mirrors = descendants(root).compactMap { $0 as? NSImageView }.filter {
                         !$0.isDescendant(of: host.root) && !$0.isHiddenOrHasHiddenAncestor
                             && $0.image?.isTemplate == true
@@ -657,13 +694,37 @@ struct Visual {
                     )
                     guard probe.templateCount == expected, probe.mountedCount == mounted, mirrors.count == mounted
                     else { throw Issue.image }
-                    for original in visible where mode == "separate" {
+                    #if AVEN_FIND_COMPOSITION
+                        let tinted = useTint && visible.contains(symbol)
+                        guard visible.contains(symbol) == !(width == 276 && scene.name == "long"),
+                            probe.tintOpacityCount == (tinted ? 1 : 0)
+                        else { throw Issue.image }
+                        log("composition tint=\(probe.tintOpacityCount) field=\(isolated?.isAligned == true)")
+                    #endif
+                    for original in visible where mode != "grouped" {
                         guard let mirror = mirrors.first(where: { $0.image === original.image }),
                             mirror.window === window, !mirror.isAccessibilityElement(), !mirror.acceptsFirstResponder,
                             mirror.hitTest(.zero) == nil,
                             original.convert(original.bounds, to: root) == mirror.convert(mirror.bounds, to: root),
-                            original.contentTintColor == mirror.contentTintColor, original.isEnabled == mirror.isEnabled
+                            original.isEnabled == mirror.isEnabled
                         else { throw Issue.image }
+                        #if AVEN_FIND_COMPOSITION
+                            if tinted && original === symbol {
+                                guard let source = original.contentTintColor, let tint = mirror.contentTintColor,
+                                    mirror.alphaValue == 1
+                                else { throw Issue.image }
+                                var matches = false
+                                original.effectiveAppearance.performAsCurrentDrawingAppearance {
+                                    matches =
+                                        tint.usingColorSpace(.sRGB)
+                                        == source.withAlphaComponent(source.alphaComponent * original.alphaValue)
+                                        .usingColorSpace(.sRGB)
+                                }
+                                guard matches else { throw Issue.image }
+                                continue
+                            }
+                        #endif
+                        guard original.contentTintColor == mirror.contentTintColor else { throw Issue.image }
                     }
                 #endif
                 if checkGap {
