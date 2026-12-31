@@ -13,6 +13,7 @@ aven-sidebar-ui = { path = "../sidebar-ui" }
 aven-command-view = { path = "../command-view" }
 aven-find-ui = { path = "../find-ui" }
 aven-sidebar-view = { path = "../sidebar-view" }
+aven-toolbar-view = { path = "../toolbar-view" }
 eidos = { path = "../../../../eidos/crates/eidos" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

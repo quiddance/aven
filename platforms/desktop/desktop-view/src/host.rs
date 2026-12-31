@@ -3,7 +3,8 @@ use crate::{CommandScope, DesktopView, FindScope, Intent, Snapshot};
 use aven_command_ui::CommandRows;
 use aven_find_wire::Delivery;
 use aven_sidebar_ui::{Id, Sidebar};
-use eidos::{HostIntents, Ui};
+use aven_toolbar_view::{Host, ToolbarView};
+use eidos::{style, HostIntents, Ui};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use std::{
@@ -34,6 +35,8 @@ struct Content<'a> {
     find: Option<&'a RawValue>,
     #[serde(borrow)]
     commands: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    toolbar: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -62,7 +65,13 @@ pub(super) fn object<'a, T: Deserialize<'a>>(data: &'a [u8]) -> Option<T> {
     serde_json::from_slice(data).ok()
 }
 
+// Distinguish an absent toolbar from an unsolicited explicit null.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValue>, D::Error> {
+    <&RawValue>::deserialize(d).map(Some)
+}
+
 struct Window {
+    toolbar: Option<ToolbarView>,
     view: DesktopView,
     space: Option<String>,
     find: Delivery,
@@ -73,9 +82,47 @@ struct Window {
 /// The window ID must come from the owner, independently of the first frame.
 /// Install once on a fresh UI. On rejection, send a newer clear or retire the host.
 pub fn mount_window(ui: &mut Ui, window: String) -> Result<(), String> {
+    mount(ui, window, None)
+}
+
+/// Mount a regular window requiring a complete toolbar with every non-null frame.
+pub fn mount_window_with_toolbar(ui: &mut Ui, window: String, host: Host) -> Result<(), String> {
+    mount(ui, window, Some(host))
+}
+
+fn mount(ui: &mut Ui, window: String, placement: Option<Host>) -> Result<(), String> {
     let id = Id::try_from(window)?;
     let intents = ui.host_intents();
     let host = Rc::new_cyclic(|weak: &Weak<RefCell<Window>>| {
+        let toolbar = placement.and_then(|host| {
+            let owner = weak.clone();
+            let output = ui.host_intents();
+            ToolbarView::mount(
+                ui,
+                host,
+                id.as_str(),
+                move |bytes| {
+                    let Some(root) = owner.upgrade() else { return };
+                    if let (Ok(state), Ok(payload)) =
+                        (root.try_borrow(), std::str::from_utf8(bytes))
+                    {
+                        state.send(&output, "toolbar", payload);
+                    };
+                },
+                |ui, slots| {
+                    match host {
+                        Host::Mac => ui.column(style! {}, |ui| {
+                            ui.row(style! {}, |ui| slots.navigation(ui));
+                            slots.address(ui);
+                        }),
+                        Host::Windows => ui.row(style! {}, |ui| {
+                            slots.navigation(ui);
+                            slots.address(ui);
+                        }),
+                    };
+                },
+            )
+        });
         let owner = weak.clone();
         let view = DesktopView::mount(ui, id.as_str().into(), move |intent| {
             owner.upgrade().is_some_and(|host| {
@@ -84,6 +131,7 @@ pub fn mount_window(ui: &mut Ui, window: String) -> Result<(), String> {
             })
         });
         RefCell::new(Window {
+            toolbar,
             view,
             space: None,
             find: Delivery::default(),
@@ -91,29 +139,62 @@ pub fn mount_window(ui: &mut Ui, window: String) -> Result<(), String> {
             command_revision: None,
         })
     });
+    if placement.is_some() && host.borrow().toolbar.is_none() {
+        return Err("Invalid toolbar mount".into());
+    }
     ui.on_snapshot(move |bytes| {
-        let frame = object(bytes).ok_or("Invalid desktop frame")?;
-        host.borrow_mut()
-            .receive(frame)
-            .ok_or_else(|| "Rejected desktop frame".into())
+        let mut state = host.borrow_mut();
+        let Some(frame) = object::<Frame>(bytes) else {
+            if state.toolbar.is_some() {
+                state.clear();
+            }
+            return Err("Invalid desktop frame".into());
+        };
+        let revision = frame.revision.get();
+        if frame.window.as_str() != state.view.window
+            || state.view.latest.is_some_and(|r| revision <= r)
+        {
+            return Err("Rejected desktop frame".into());
+        }
+        if state.receive(frame).is_some() {
+            return Ok(());
+        }
+        if state.toolbar.is_some() {
+            state.view.latest = Some(revision);
+            state.clear();
+        }
+        Err("Rejected desktop frame".into())
     });
     Ok(())
 }
 
 impl Window {
-    fn emit(&self, intents: &HostIntents, intent: Intent) -> bool {
+    fn clear(&mut self) {
+        if let Some(toolbar) = &mut self.toolbar {
+            toolbar.apply(None);
+        }
+        self.view.clear();
+        self.space = None;
+        self.find_scope = None;
+        self.command_revision = None;
+    }
+
+    fn send(&self, intents: &HostIntents, kind: &str, payload: &str) -> bool {
         let (Some(space), Some(revision)) = (&self.space, self.view.latest) else {
             return false;
         };
-        let send = |kind: &str, payload: String| {
-            intents.send(
-                json!({
-                    "version":1, "window": self.view.window, "space":space,
-                    "revision":revision, "kind":kind, "payload":payload
-                })
-                .to_string(),
-            )
-        };
+
+        intents.send(
+            json!({
+                "version":1, "window": self.view.window, "space":space,
+                "revision":revision, "kind":kind, "payload":payload
+            })
+            .to_string(),
+        )
+    }
+
+    fn emit(&self, intents: &HostIntents, intent: Intent) -> bool {
+        let send = |kind: &str, payload: String| self.send(intents, kind, &payload);
         match intent {
             Intent::Sidebar(action) => {
                 String::from_utf8(action.wire()).is_ok_and(|s| send("sidebar", s))
@@ -135,17 +216,12 @@ impl Window {
     fn receive(&mut self, frame: Frame<'_>) -> Option<()> {
         let window = frame.window.as_str();
         let revision = frame.revision.get();
-        if frame.version != 1
-            || window != self.view.window
-            || self.view.latest.is_some_and(|r| revision <= r)
-        {
+        if frame.version != 1 {
             return None;
         }
         if frame.content.get() == "null" {
-            self.view.apply(window, revision, None);
-            self.space = None;
-            self.find_scope = None;
-            self.command_revision = None;
+            self.view.latest = Some(revision);
+            self.clear();
             return Some(());
         };
         let content: Content = object(frame.content.get().as_bytes())?;
@@ -211,6 +287,15 @@ impl Window {
         } else {
             None
         };
+        match (&mut self.toolbar, content.toolbar) {
+            (Some(toolbar), Some(raw)) => {
+                if !toolbar.apply(Some(raw.get().as_bytes())) {
+                    return None;
+                }
+            }
+            (None, None) => {}
+            _ => return None,
+        }
         let scope = find.as_ref().map(|(scope, _)| scope.clone());
         let snapshot = Snapshot {
             space,

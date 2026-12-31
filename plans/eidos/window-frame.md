@@ -32,3 +32,36 @@ Reviewed 31 December 2026 against Aven `e12f6107`, the component contracts above
 ## Native probes · QUI-575
 
 On 31 December 2026, isolated [AppKit](../../tools/eidos-settings-probe/Desktop.md) and [WinUI](../../tools/eidos-settings-probe/native/windows/desktop.md) hosts passed twice each with the same synthetic frames and all six event fixtures. The initial Windows probe used five distinct event fixtures. The revised Windows probe at `7fa41267` added the refreshed tab and checked all six in order, including the stale Find Next action after revocation. Two independent roots exercised control retention, updates, stale input rejection and retirement. The [Swift owner checks](window-owner.md#evidence) consume those fixtures separately. Neither native host connected a live workspace or Chromium page. Keep the browser route inactive pending QUI-536 and the existing acceptance checks.
+
+## QUI-649 · Regular window with toolbar
+
+The inactive [window receiver](../../platforms/desktop/desktop-view/src/host.rs)
+offers `mount_window_with_toolbar` for a regular window. It places navigation
+above the address on Mac and beside it in one top row on Windows. Both share
+the existing Eidos root with sidebar, command results and Find. Placement
+is provisional. Shipping mounts and native chrome remain unchanged.
+
+The opt-in mount requires a raw [toolbar v1 object](toolbar-view.md) at
+`content.toolbar` on every non-null [desktop frame](desktop-view.md).
+The original mount rejects that field, including explicit null. The toolbar
+validates its own window, tokens, revision and page independently of the
+outer revision. A toolbar action uses the same desktop event envelope with
+kind `toolbar` and the original ASCII action as its payload. The owner still
+validates access, selection and targets.
+
+Decoded foreign, older and duplicate outer frames leave the root alone.
+Explicit null content retires every group. Invalid current content also
+retires every group on the opt-in mount and consumes its outer revision.
+An undecodable envelope clears that mount without inventing a revision.
+Failed snapshots do not flush native controls. Stop input and discard pending events, then confirm a newer clear or retire the host on rejection. Reopen with fresh
+identities and continue advancing revisions.
+
+Source review on 31 December 2026 UTC used the Aven contracts above,
+the existing toolbar and desktop components at Aven `1b751c71` and
+Eidos `48b8fda`. The [synthetic host tests](../../platforms/desktop/desktop-view/tests/host.rs)
+exercise both placements, unchanged action bytes, retained Find text and
+command rows, revocation, duplicate keys, stale updates and wrong windows.
+Offline locked desktop tests passed with default features and all features.
+Scoped rustfmt and Clippy with warnings denied passed. The disposable
+Cargo target occupied 179 MiB after verification. Native input, visuals,
+accessibility and end-to-end routes remain unverified in this slice.

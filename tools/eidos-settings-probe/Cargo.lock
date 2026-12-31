@@ -68,6 +68,7 @@ dependencies = [
  "aven-find-wire",
  "aven-sidebar-ui",
  "aven-sidebar-view",
+ "aven-toolbar-view",
  "eidos",
  "serde",
  "serde_json",
