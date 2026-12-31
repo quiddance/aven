@@ -46,9 +46,12 @@ pub(super) fn mount(
             style! {justify_self:Align::Center,align_self:Align::Center,min_width:0,min_height:0},
             commands,
         );
-        ui.column(
-            style! {justify_self:Align::End,align_self:Align::Start,min_width:0,min_height:0},
-            find,
+        // Give the editor spare width even when its intrinsic text is empty.
+        ui.row(
+            style! {justify_self:Align::Stretch,align_self:Align::Start,min_width:0,min_height:0,justify:eidos::Justify::End},
+            |ui| {
+                ui.column(style! {width:360,shrink:1,min_width:0}, find);
+            },
         );
     });
     page.expect("synchronous page stack")
