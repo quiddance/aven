@@ -1,0 +1,62 @@
+# QUI-582 · Site permission panel
+
+[PermissionView](../../platforms/desktop/permission-view/src/lib.rs) mounts a
+synthetic prompt in a single window. No application, permission service,
+profile, engine or OS permission API is connected.
+
+## Presentation and lifetime
+
+Only the trusted [Swift owner](permission-owner.md) supplies a visible
+presentation. Supply the window UUID at mount. Apply a complete v1 UTF-8
+JSON object up to 1 MiB with canonical uppercase window and fresh token
+UUIDs, origin, optional embedding line, message, allow and block titles,
+optional once title and a boolean `canDecide`. See the exact
+[fixtures](../../platforms/desktop/permission-view/tests/fixtures/permission-v1.jsonl).
+Omit absent keys. Text must be nonblank without control characters.
+Swift owns origin formatting, message wording, timing and availability.
+Never feed page-supplied JSON to this view or log frames.
+
+Each delivery carries a strictly increasing positive revision and a positive
+opening number out of band. Increase the opening on replacement or reopening.
+A malformed or stale update removes all controls. Retry with a new revision.
+A zero-length delivery ends that opening. A new revision replaces the nodes
+because a native click only identifies a node. This prevents an old click
+from reaching a refreshed decision. The view remembers used tokens until drop.
+
+An enabled choice retires the entire opening before synchronous delivery of
+the revision, opening and ASCII `1|WINDOW|TOKEN|ACTION`. Actions are `allow`,
+`allow-once` and `block`. Even failed delivery requires a new opening.
+Only Swift can revalidate a choice against the live request and close.
+Dismissal, quiet admission, showing the panel, focus and teardown remain
+host responsibilities. Clear the view on dismissal and drop it on teardown.
+
+## Implementation evidence and limits
+
+Reviewed Aven at `20f9fbc4` on 31 December 2026. The
+[Mac panel](../../platforms/macos/Sources/AvenUI/PermissionBubble.swift)
+places Block, optional Allow This Time and Allow in a trailing row.
+[WinUI](../../platforms/windows/WinUI/PageActions.h) stacks stretched buttons
+in reverse order. Both follow the origin, optional embedding line and
+request. The component uses standard text and buttons from
+[Eidos #28](https://github.com/quiddance/eidos/tree/c954a3d9e42320a76c0551c5f0ff247e54b24881/crates/eidos).
+The Mac origin uses semibold text. The native accessibility header trait
+has no identified public equivalent in this pin. Native wrapping, geometry,
+button emphasis, colors, keyboard focus through replacement, motion and
+assistive behavior still need qualification before activation.
+
+[Five headless tests](../../platforms/desktop/permission-view/tests/controls.rs)
+use the shared synthetic fixtures from `f595d3c8` to check text and hierarchy,
+both button orders, disabled actions, scoped replies, stale nodes during
+updates, teardown, malformed data, replay and independent windows.
+Run from the crate directory with the pinned Eidos checkout beside Aven.
+
+```sh
+cargo fmt --check
+cargo test --offline --locked
+cargo clippy --offline --locked --all-targets -- -D warnings
+cargo check --offline --locked --all-targets --target aarch64-pc-windows-msvc
+cargo build --offline --locked --target aarch64-pc-windows-msvc
+```
+
+These checks passed on the Mac host. The Windows check compiled the library
+and checked test sources. Neither native prompt was launched.
