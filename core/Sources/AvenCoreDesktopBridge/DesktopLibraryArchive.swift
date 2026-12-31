@@ -86,15 +86,17 @@ struct DesktopLibraryArchive {
         }
         var scoped = workspace
         var enabled = [UUID: Target]()
-        let records = candidates.filter { item in
-            guard !item.tab.pinned, item.tab.folioID == nil else { return false }
-            let status = workspace.archiveRestoreStatus(item)
-            guard status != .invalid, item.tab.url.user == nil, item.tab.url.password == nil,
-                !item.tab.url.isFileURL, item.tab.url.scheme?.lowercased() != "view-source",
-                NavigationInput.isAllowed(item.tab.url)
-            else { return false }
-            if status == .ok { enabled[item.id] = Target(profile: item.profileID, tab: item.tab.id) }
-            return true
+        let records = workspace.withArchiveRestoreStatus { statusFor in
+            candidates.filter { item in
+                guard !item.tab.pinned, item.tab.folioID == nil else { return false }
+                let status = statusFor(item)
+                guard status != .invalid, item.tab.url.user == nil, item.tab.url.password == nil,
+                    !item.tab.url.isFileURL, item.tab.url.scheme?.lowercased() != "view-source",
+                    NavigationInput.isAllowed(item.tab.url)
+                else { return false }
+                if status == .ok { enabled[item.id] = Target(profile: item.profileID, tab: item.tab.id) }
+                return true
+            }
         }
         if scope.profiles == .allEligible {
             guard Set(records.map(\.id)).count == records.count,

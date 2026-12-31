@@ -31,14 +31,13 @@ final class DesktopLibraryArchiveTests: XCTestCase {
     }
 
     func testFilteredArchiveProjectionSample() throws {
-        guard ProcessInfo.processInfo.environment["AVEN_ARCHIVE_SAMPLE"] == "1" else {
-            throw XCTSkip("Set AVEN_ARCHIVE_SAMPLE=1 for the synthetic projection sample")
-        }
+        let sample = ProcessInfo.processInfo.environment["AVEN_ARCHIVE_SAMPLE"] == "1"
+        let size = sample ? 2000 : 20
         let url = try XCTUnwrap(URL(string: "https://archive.invalid/path"))
-        let live = (0..<2000).map { AvenTab(url: url, title: "Live \($0)") }
+        let live = (0..<size).map { AvenTab(url: url, title: "Live \($0)") }
         state.spaces[0].tabs = live
         state.spaces[0].selectedTabID = live[0].id
-        state.archivedTabs = try (0..<2000).map { try record($0.isMultiple(of: 100) ? "Needle" : "Other") }
+        state.archivedTabs = try (0..<size).map { try record($0.isMultiple(of: 100) ? "Needle" : "Other") }
         for mode in [Archive.Profiles.selected, .allEligible] {
             let scope = Archive.Scope(
                 window: window, space: space, profile: profile, isPrivate: false,
@@ -46,7 +45,8 @@ final class DesktopLibraryArchiveTests: XCTestCase {
             func count() -> Int? {
                 Archive(workspace: state, scope: scope, query: "needle", revision: 1, accessRevision: 0)?.rows.count
             }
-            XCTAssertEqual(count(), 20)
+            XCTAssertEqual(count(), sample ? 20 : 1)
+            guard sample else { continue }
             for _ in 0..<5 {
                 let start = DispatchTime.now().uptimeNanoseconds
                 let matches = count()
@@ -55,6 +55,48 @@ final class DesktopLibraryArchiveTests: XCTestCase {
                 print("Archive projection \(mode) 2000 live 2000 archived 20 matches \(elapsed) ns")
             }
         }
+    }
+
+    func testIndexedStatusMatchesSingleRecordChecksAcrossSnapshots() throws {
+        let available = try record("Available")
+        let live = try record("Live")
+        let hidden = try record("Hidden collision")
+        let unsupported = try record("Internal", "chrome://settings")
+        var mismatch = try record("Wrong profile")
+        mismatch.tab.profileID = UUID()
+        let records = [available, live, hidden, unsupported, mismatch]
+        func statuses(_ snapshot: Workspace) -> [WorkspaceStatus] {
+            let indexed = snapshot.withArchiveRestoreStatus { lookup in records.map(lookup) }
+            XCTAssertEqual(indexed, records.map { snapshot.archiveRestoreStatus($0) })
+            return indexed
+        }
+        XCTAssertEqual(statuses(state), [.ok, .ok, .ok, .unsupported, .invalid])
+        let secret = AvenProfile(name: "Hidden")
+        state.profiles.append(secret)
+        var locked = AvenSpace(name: "Locked", profileID: secret.id)
+        locked.protection = .init(method: .password)
+        locked.tabs = [hidden.tab]
+        var other = AvenSpace(name: "Other", profileID: profile)
+        other.tabs = [available.tab, live.tab, live.tab]
+        state.spaces += [other, locked]
+        let privateRecord = ArchivedTab(tab: try record("Private").tab, spaceID: locked.id, profileID: secret.id)
+        state.archivedTabs = records + [privateRecord]
+        XCTAssertEqual(statuses(state), [.invalid, .invalid, .invalid, .unsupported, .invalid])
+        XCTAssertEqual(
+            statuses(state.hidingLockedSpaces([locked.id])), [.invalid, .invalid, .ok, .unsupported, .invalid])
+        XCTAssertEqual(project()?.rows.map(\.id), [unsupported.id])
+        let scope = Archive.Scope(
+            window: window, space: space, profile: profile, isPrivate: false,
+            presentation: presentation, profiles: .allEligible)
+        let shown = try XCTUnwrap(Archive(workspace: state, scope: scope, query: "", revision: 1, accessRevision: 0))
+        XCTAssertEqual(shown.rows.map(\.id), [unsupported.id, hidden.id])
+        XCTAssertNil(shown.validate(hidden.id, against: shown, rawWorkspace: state))
+        XCTAssertThrowsError(try state.restoreDesktopArchive(hidden.id, in: hidden.profileID)) {
+            XCTAssertEqual($0 as? WorkspaceStatus, .invalid)
+        }
+        state.spaces.removeLast(2)
+        XCTAssertEqual(statuses(state), [.ok, .ok, .ok, .unsupported, .invalid])
+        XCTAssertEqual(project()?.rows.map(\.id), [unsupported.id, hidden.id, live.id, available.id])
     }
 
     func testLiveChildRejectsInvisibleEditsAndRetirement() throws {
