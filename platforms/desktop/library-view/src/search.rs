@@ -1,9 +1,8 @@
 //! Inactive Archive search. The owner supplies scoped results and all matching.
-use super::{ArchiveView, RestoreIntent};
+use super::{ArchiveView, Id, RestoreIntent};
 use eidos::{batch, signal, style, Signal, Ui};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
     rc::Rc,
 };
 
@@ -23,7 +22,8 @@ struct Search {
     shown: Signal<bool>,
     generation: Cell<Option<u64>>,
     results: Signal<Option<Results>>,
-    edit: Box<dyn Fn(u64, String, bool)>,
+    admitting: Cell<bool>,
+    edit: Box<dyn Fn(u64, String, bool) -> bool>,
     restore: Box<dyn Fn(u64, RestoreIntent)>,
 }
 
@@ -42,35 +42,57 @@ impl Search {
         self.shown.set(false);
     }
 
-    fn changed(&self, text: String, clear: bool) {
+    fn admit(&self, text: String, clear: bool) -> bool {
         let Some(current) = self.generation.get() else {
-            return;
+            return false;
         };
-        let Some(next) = current.checked_add(1) else {
-            return self.retire();
-        };
-        self.generation.set(Some(next));
+        if self.admitting.replace(true) || current == u64::MAX {
+            self.retire();
+            return false;
+        }
+        let next = current + 1;
         self.revoke();
-        (self.edit)(next, text, clear);
+        let accepted = (self.edit)(next, text, clear);
+        self.admitting.set(false);
+        // A synchronous refusal, nested edit or owner dismissal wins over acceptance.
+        if !accepted || self.generation.get() != Some(current) {
+            self.retire();
+            return false;
+        }
+        self.generation.set(Some(next));
+        true
     }
 }
 
 /// One presentation. Edits and restores are synchronous local callbacks only.
 pub struct ArchiveSearch {
     state: Rc<Search>,
-    sessions: HashSet<String>,
+    opening: Id,
+    last_session: Option<String>,
+}
+
+/// Owner-issued context for a v1 result body. Bind the opening independently at mount.
+pub struct SearchFrame<'a> {
+    pub opening: &'a str,
+    pub generation: u64,
+    pub session: &'a str,
+    pub revision: u64,
+    pub body: Option<&'a [u8]>,
 }
 
 impl ArchiveSearch {
-    /// The edit callback receives the new generation, committed text and whether
-    /// Clear Search was pressed. Never queue, serialize or log query text.
+    /// Admit committed edits after native input, but explicit Clear Search before
+    /// mutating the field. Return false to retire. Refresh after native flush.
+    /// Never queue, serialize or log query text.
     pub fn mount(
         ui: &mut Ui,
+        opening: &str,
         label: &str,
         focus: bool,
-        edit: impl Fn(u64, String, bool) + 'static,
+        edit: impl Fn(u64, String, bool) -> bool + 'static,
         restore: impl Fn(u64, RestoreIntent) + 'static,
     ) -> Option<Self> {
+        let opening = Id::try_from(opening.to_owned()).ok()?;
         if label.trim().is_empty() || label.contains('\0') {
             return None;
         }
@@ -78,6 +100,7 @@ impl ArchiveSearch {
             shown: signal(false),
             generation: Cell::new(Some(0)),
             results: signal(None),
+            admitting: Cell::new(false),
             edit: Box::new(edit),
             restore: Box::new(restore),
         });
@@ -95,7 +118,9 @@ impl ArchiveSearch {
                     let field = ui.input(label.clone(), query.clone());
                     field.style(|| style! {grow:1, min_width:0, secondary_placeholder:true});
                     let edits = search.clone();
-                    field.on_committed_edit(move |text| edits.changed(text, false));
+                    field.on_committed_edit(move |text| {
+                        edits.admit(text, false);
+                    });
                     if focus {
                         field.request_focus();
                     }
@@ -112,11 +137,12 @@ impl ArchiveSearch {
                                 {
                                     return;
                                 }
-                                batch(|| {
-                                    query.set(String::new());
-                                    field.request_focus();
-                                    clear.changed(String::new(), true);
-                                });
+                                if clear.admit(String::new(), true) {
+                                    batch(|| {
+                                        query.set(String::new());
+                                        field.request_focus();
+                                    });
+                                }
                             });
                         },
                     );
@@ -147,24 +173,37 @@ impl ArchiveSearch {
         );
         Some(Self {
             state,
-            sessions: HashSet::new(),
+            opening,
+            last_session: None,
         })
     }
 
-    /// Absence is unconditional denial. Delay from an older generation or a
+    /// Absence denies the matching opening. Delay from an older generation or a
     /// previously applied revision cannot evict current results.
     pub fn apply(
         &mut self,
-        generation: u64,
-        session: &str,
-        revision: u64,
-        bytes: Option<&[u8]>,
+        SearchFrame {
+            opening,
+            generation,
+            session,
+            revision,
+            body: bytes,
+        }: SearchFrame<'_>,
         empty: &str,
         age: impl Fn(f64) -> String,
     ) -> bool {
+        if opening != self.opening.as_str() {
+            return false;
+        }
         let Some(current) = self.state.generation.get() else {
             return false;
         };
+        if self.state.admitting.get() {
+            if bytes.is_none() {
+                self.state.retire();
+            }
+            return false;
+        }
         if bytes.is_some() && generation < current {
             return false;
         }
@@ -188,7 +227,7 @@ impl ArchiveSearch {
                     return view.session.as_str() == session
                         && view.apply(revision, Some(data), empty, age);
                 }
-                if revision != 1 || !self.sessions.insert(session.to_owned()) {
+                if revision != 1 || self.last_session.as_deref() == Some(session) {
                     return false;
                 }
                 let Some(mut view) = ArchiveView::prepare(session) else {
@@ -197,6 +236,7 @@ impl ArchiveSearch {
                 if !view.apply(revision, Some(data), empty, age) {
                     return false;
                 }
+                self.last_session = Some(session.to_owned());
                 self.state.results.set(Some(Results {
                     generation,
                     view: Rc::new(RefCell::new(view)),
