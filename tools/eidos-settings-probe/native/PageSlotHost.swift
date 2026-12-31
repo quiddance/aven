@@ -270,6 +270,8 @@ private final class PageSlotHost {
         }
         let query = overlay(field, page: rect, root: host.root)
         verifyWidth(query)
+        precondition(
+            hit(CGPoint(x: rect.minX + 16, y: query.midY), in: host.root) === child, "Find intercepted top page")
         let arrow = overlay(next, page: rect, root: host.root)
         precondition(query.minX > rect.midX && query.maxY < rect.midY && arrow.minX >= query.maxX)
         if key == 1 {
@@ -350,6 +352,7 @@ private final class PageSlotHost {
         precondition(retained === child && bare == page && result.window == nil)
         let restored = overlay(field, page: page, root: root)
         verifyWidth(restored)
+        clickPage(child, at: CGPoint(x: page.minX + 16, y: restored.midY), in: root)
         precondition(restored.contains(query))
         clickPage(child, at: exposed, in: root)
         precondition(window.makeFirstResponder(field) && field.currentEditor() === window.firstResponder)
