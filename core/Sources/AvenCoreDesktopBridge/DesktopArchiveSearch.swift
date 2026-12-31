@@ -11,7 +11,7 @@ final class DesktopArchiveSearch {
         let clear: Bool
     }
 
-    /// Independently read after the native change, including after Clear Search.
+    /// Read before explicit Clear Search and after native typing or deletion.
     struct Live {
         var scope: Scope
         var editor: UUID
@@ -23,6 +23,7 @@ final class DesktopArchiveSearch {
     }
 
     struct Frame {
+        let opening: UUID
         let generation: UInt64
         let session: UUID
         let revision: UInt64
@@ -63,12 +64,20 @@ final class DesktopArchiveSearch {
         return allowed
     }
 
+    private func accepts(_ action: Action, live: Live) -> Bool {
+        if action.clear {
+            // The button callback runs before Eidos applies the empty value.
+            return action.text.isEmpty && !query.isEmpty && current(live)
+        }
+        return matches(live) && live.focused && live.generation == action.generation
+            && live.text.utf8.elementsEqual(action.text.utf8)
+    }
+
     func commit(_ action: Action, live: Live) -> Bool {
         guard action.generation > generation else { return false }
-        guard let owner, matches(live), !live.restoring, action.editor == editor, !action.text.utf8.contains(0),
+        guard let owner, !live.restoring, action.editor == editor, !action.text.utf8.contains(0),
             generation < UInt64.max, action.generation == generation + 1,
-            live.generation == action.generation, live.text.utf8.elementsEqual(action.text.utf8),
-            action.clear ? !query.isEmpty && action.text.isEmpty : live.focused, eligible(owner)
+            accepts(action, live: live), eligible(owner)
         else {
             retire()
             return false
@@ -93,7 +102,9 @@ final class DesktopArchiveSearch {
             body = nil
         }
         if body == nil { retire() }
-        return Frame(generation: generation, session: results.session, revision: results.revision, body: body)
+        return Frame(
+            opening: opening.presentation, generation: generation, session: results.session, revision: results.revision,
+            body: body)
     }
 
     func resolve(_ bytes: Data, generation: UInt64, live: Live) -> DesktopLibraryArchive.Restore? {
