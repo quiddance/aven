@@ -26,7 +26,7 @@ As of 31 December 2026 these slices run without the browser switch. The [activat
 | Command bar · QUI-516 | [Selection and results](command-rows.md), [transfer](command-transfer.md) and [controls](command-view.md) and [selection validation](command-selection.md) | Bind submission. Check native editing, focus, replies, disabled results, private sessions and dismissal. |
 | Library · QUI-523 | [Selected-profile archive](library-archive.md) and [result controls](library-results.md) | Preserve all-profile search and qualify restore, privacy, dismissal and accessibility. |
 | Settings · QUI-525 | [Navigation and availability](settings-navigation.md), [Eidos controls](settings-view.md), [search and Back](settings-search.md) and [native probe](../../tools/eidos-settings-probe/README.md) | Bind pane content, history and search in both clients. Verify keyboard operation, focus, motion and platform capabilities. |
-| Regular window · QUI-536 | [One Eidos root for sidebar, Find and command results](desktop-view.md) and [frame delivery](window-frame.md) | Mount both clients, host Chromium, retain platform chrome and qualify multiple real windows. QUI-510 is still open. |
+| Regular window · QUI-536 | [One Eidos root for sidebar, Find and command results](desktop-view.md), [frame delivery](window-frame.md) and the [Swift owner](window-owner.md) have shared fixtures for the AppKit and WinUI probes (QUI-575) | Connect both clients, host Chromium, retain platform chrome and qualify multiple real windows. QUI-510 is still open. |
 
 ## How to use this register
 

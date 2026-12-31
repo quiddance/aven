@@ -18,10 +18,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "aven-command-ui"
+version = "0.0.0"
+dependencies = [
+ "aven-desktop-identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aven-command-view"
+version = "0.0.0"
+dependencies = [
+ "aven-command-ui",
+ "eidos",
+]
+
+[[package]]
 name = "aven-desktop-identity"
 version = "0.0.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "aven-desktop-view"
+version = "0.0.0"
+dependencies = [
+ "aven-command-ui",
+ "aven-command-view",
+ "aven-find-ui",
+ "aven-find-wire",
+ "aven-sidebar-ui",
+ "aven-sidebar-view",
+ "eidos",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -57,6 +89,7 @@ version = "0.0.0"
 dependencies = [
  "aven-combined-probe",
  "aven-desktop-identity",
+ "aven-desktop-view",
  "aven-settings-view",
  "eidos",
  "serde_json",
@@ -70,6 +103,23 @@ dependencies = [
  "eidos",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "aven-sidebar-ui"
+version = "0.0.0"
+dependencies = [
+ "aven-desktop-identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aven-sidebar-view"
+version = "0.0.0"
+dependencies = [
+ "aven-sidebar-ui",
+ "eidos",
 ]
 
 [[package]]

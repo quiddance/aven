@@ -76,6 +76,10 @@ final class DesktopFindIntents<Page: Equatable> {
         return session.submit(text, from: field)
     }
 
+    func owns(_ source: Root, generation: UInt64, on page: Page) -> Bool {
+        source === root && self.generation == generation && session.presentation?.page == page
+    }
+
     func ingest(_ data: Data, from source: Root, on page: Page) -> Delivery {
         guard source === root, let field = session.presentation, field.page == page,
             let wire = Wire.decode(data), wire.generation == generation

@@ -1,6 +1,6 @@
 # Inactive window transport · QUI-574
 
-[The Rust adapter](../../platforms/desktop/desktop-view/src/host.rs) mounts [desktop composition](desktop-view.md) in a fresh Eidos root. Call `mount_window` once with the regular window UUID obtained from the owner. Keep that root on its owner thread. No native factory, browser route, credential, durable state or new C entry point is introduced.
+[The Rust adapter](../../platforms/desktop/desktop-view/src/host.rs) mounts [desktop composition](desktop-view.md) in a fresh Eidos root. Call `mount_window` once with the regular window UUID obtained from the owner. Keep that root on its owner thread. The [Swift owner](window-owner.md) supplies frames and validates returned actions. The named factory is confined to the synthetic probe. No browser route, credential or durable state is introduced.
 
 ## Version 1 input
 
@@ -27,4 +27,8 @@ Each Eidos host intent carries a JSON object containing `version`, `window`, `sp
 
 ## Evidence
 
-Reviewed 31 December 2026 against Aven `e12f6107`, the component contracts above, [Eidos #26 snapshot and intent delivery](https://github.com/quiddance/eidos/blob/511fc14368bb1be5459189e08f09a102ff529f39/crates/eidos/src/embedding.rs) and the owner’s failed-snapshot flush requirement. The [desktop-view checks](desktop-view.md#evidence-and-limits) include byte-only ABI delivery to two synthetic roots, output envelopes, retained edits, duplicate and stale rejection, replacement and revocation. The separate Find and combined probes retain the [older pin](find-component.md#shared-transport). Windows ARM64 compilation does not qualify native application behavior. Actual host recovery, focus, accessibility, visual results and browser execution remain unverified.
+Reviewed 31 December 2026 against Aven `e12f6107`, the component contracts above, [Eidos #26 snapshot and intent delivery](https://github.com/quiddance/eidos/blob/511fc14368bb1be5459189e08f09a102ff529f39/crates/eidos/src/embedding.rs) and the owner’s failed-snapshot flush requirement. The [desktop-view checks](desktop-view.md#evidence-and-limits) include byte-only ABI delivery to two synthetic roots, output envelopes, retained edits, duplicate and stale rejection, replacement and revocation. The separate Find and combined probes retain the [older pin](find-component.md#shared-transport). Windows ARM64 compilation does not qualify native application behavior. Host recovery, focus, accessibility, visual parity and browser execution remain unverified.
+
+## Native probes · QUI-575
+
+On 31 December 2026, isolated [AppKit](../../tools/eidos-settings-probe/Desktop.md) and [WinUI](../../tools/eidos-settings-probe/native/windows/desktop.md) hosts each passed twice with the same synthetic frames and six returned actions. Two independent roots exercised control retention, updates, stale input rejection and retirement. The [Swift owner checks](window-owner.md#evidence) consume those fixtures separately. Neither native host connected a live workspace or Chromium page. Keep the browser route inactive pending QUI-536 and the existing acceptance checks.

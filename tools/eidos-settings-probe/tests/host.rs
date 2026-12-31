@@ -155,3 +155,48 @@ fn identifiers_are_external_and_invalid_deliveries_cannot_rebind() {
     assert!(root.apply(5, None));
     assert!(root.node("Privacy").is_none());
 }
+
+#[test]
+fn named_desktop_factory_matches_swift_fixture_bytes() {
+    use aven_settings_probe::aven_desktop_probe_create;
+    let window = b"AAAAAAAA-BBBB-CCCC-DDDD-000000000000";
+    // SAFETY: buffers live through creation and Root owns the successful result on this thread.
+    let ptr = unsafe {
+        assert!(aven_desktop_probe_create(bytes(b"bad")).is_null());
+        aven_desktop_probe_create(bytes(window))
+    };
+    assert!(!ptr.is_null());
+    let mut root = Root(ptr);
+    assert!(root.drain().is_empty());
+    let frames =
+        include_str!("../../../platforms/desktop/desktop-view/tests/fixtures/window-v1.jsonl");
+    let events = include_str!(
+        "../../../platforms/desktop/desktop-view/tests/fixtures/window-events-v1.jsonl"
+    );
+    let mut expected = events.lines();
+    let mut ids = None;
+    assert_eq!(frames.lines().count(), 3);
+    for (i, frame) in frames.lines().enumerate() {
+        // SAFETY: the fixture is static and the root remains live until the loop ends.
+        assert_eq!(
+            unsafe { eidos_ui_snapshot(root.0, bytes(frame.as_bytes())) },
+            1
+        );
+        assert!(root.drain().is_empty());
+        let controls =
+            ["Regular, Active", "New Document", "Find Next"].map(|label| root.node(label));
+        if i == 2 {
+            assert_eq!(controls, [None; 3]);
+        } else {
+            let current = controls.map(Option::unwrap);
+            assert_eq!(*ids.get_or_insert(current), current);
+            for id in current {
+                assert_eq!(root.click(id), [expected.next().unwrap().as_bytes()]);
+            }
+        }
+    }
+    assert!(expected.next().is_none());
+    for id in ids.unwrap() {
+        assert!(root.click(id).is_empty());
+    }
+}
