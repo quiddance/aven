@@ -30,6 +30,7 @@ private func reveal(
     var workspace = Workspace()
     var expected = BrowserPreferences()
     expected.grain = 0.375
+    expected.transparentWebContent = false
     workspace.preferences = expected
     var owner: DesktopWorkspace?
     var created = false
@@ -49,7 +50,10 @@ private func reveal(
     let pane =
         owner.map { General(navigation: navigation, owner: $0) }
         ?? General(navigation: navigation, macSource: source)
-    for id in [pane.startupSession, pane.sidebarSession, pane.switcherSession, pane.defaultBrowserSession] {
+    for id in [
+        pane.startupSession, pane.sidebarSession, pane.switcherSession, pane.defaultBrowserSession,
+        pane.transparencySession,
+    ] {
         try send(Data(id.uuidString.utf8))
     }
     // Keep the reported HTTP-only association even after opening the chooser.
@@ -62,26 +66,34 @@ private func reveal(
             restore: expected.restoreSession, warn: true, position: .left, fullURL: expected.showFullURL,
             switcher: workspace.preferences?.tabSwitcher ?? .init())
     }
+    func transparency() -> General.Transparency {
+        owner == nil ? .macOS(enabled: expected.transparentWebContent) : .windows(readable: true)
+    }
     func publish(_ revision: UInt64) throws -> Bool {
         guard
             let frame = pane.present(
-                from: navigation.snapshot.scope, current: host, admitted: true, facts: facts(), defaultBrowser: browser),
+                from: navigation.snapshot.scope, current: host, admitted: true, facts: facts(), defaultBrowser: browser,
+                transparency: transparency()),
             frame.revision == revision
         else { return false }
         try send(frame.startup)
         try send(frame.sidebar)
         try send(frame.switcher)
         try send(frame.defaultBrowser)
+        try send(frame.transparency)
         return true
     }
     func resolve(_ action: Data) throws -> General.Effect? {
-        try pane.resolve(action, current: host, admitted: true, facts: facts(), defaultBrowser: browser)
+        try pane.resolve(
+            action, current: host, admitted: true, facts: facts(), defaultBrowser: browser,
+            transparency: transparency())
     }
     guard try publish(1) else { return false }
-    let titles = (0..<4).compactMap { _ in readLine() }
+    let titles = (0..<5).compactMap { _ in readLine() }
     guard
         titles == [
             "Startup", "Default browser", owner == nil ? "Sidebar and address bar" : "Address bar", "Tab switcher",
+            "Web transparency",
         ]
     else { return false }
     var hits: [Int] = []
@@ -120,6 +132,30 @@ private func reveal(
         pane.activeRevision == nil, try resolve(request) == nil,
         try publish(5), try resolve(request) == nil, pane.activeRevision == 5,
         readLine() == "unchanged"
+    else { return false }
+    let window = navigation.snapshot.scope.window
+    guard let toggle = event(window, pane.transparencySession, 5, "transparency|1"),
+        let change = try resolve(toggle), try resolve(toggle) == nil
+    else { return false }
+    expected.transparentWebContent = true
+    switch (owner, change) {
+    case (nil, .macTransparency(true)):
+        guard workspace.updateBrowserPreferences({ $0.transparentWebContent = true }) != nil,
+            workspace.preferences == expected
+        else { return false }
+        sourceRevision += 1
+    case (.some(let live), .windowsTransparencyApplied):
+        let saved = try WorkspaceSnapshot.decode(Data(contentsOf: path)).workspace
+        guard live.snapshot?.preferences == expected, saved.preferences == expected else { return false }
+    default: return false
+    }
+    guard try publish(6), try resolve(toggle) == nil, pane.activeRevision == 6,
+        let open = event(window, pane.transparencySession, 6, "sites|open"),
+        try resolve(open) == .siteTransparencyOpened, try resolve(open) == nil,
+        navigation.snapshot.pane == .siteTransparency, navigation.backTarget == .siteTransparencyLauncher,
+        navigation.perform(.back, from: navigation.snapshot.scope, current: host, admitted: true),
+        navigation.snapshot.pane == .section(.general), try publish(7),
+        try resolve(open) == nil, pane.activeRevision == 7, readLine() == "returned"
     else { return false }
     pane.retire()
     return true
