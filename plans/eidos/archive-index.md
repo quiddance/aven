@@ -35,3 +35,18 @@ one match without timing. Run DesktopLibraryArchiveTests and
 DesktopLibraryScopeTests for single-record equivalence, protected profiles,
 duplicate IDs, hidden collisions and fresh validation. This measures only
 synchronous projection, excluding encoding, rendering and native input.
+
+### Measured 1 January 2027
+
+The same macOS host and Swift debug scratch slot ran the opt-in sample
+at `6b7b9b41` (baseline test `a121757e`) and `66b20d7c` (index `c380a0c9`).
+All measured projections returned 20 matches.
+
+| Scope | Median before | Median after |
+| --- | ---: | ---: |
+| Selected profile | 1,009.301 ms | 9.840 ms |
+| All eligible profiles | 997.510 ms | 10.696 ms |
+
+This fixture has a single profile and no ID collisions. Separate tests
+exercise masking and collisions. It does not measure their cost or
+predict time to display results in the browser.
