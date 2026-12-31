@@ -59,23 +59,29 @@ final class DesktopCommandTransfer {
 
     let session = UUID()
     private(set) var revision: UInt64 = 0
+    let editorID: UUID?
+    private(set) var editGeneration: UInt64 = 0
+    private var pendingEdit: UUID?
     private var bar: DesktopCommandBar?
     private var current: (stamp: DesktopCommandBar.ProjectionStamp, rows: DesktopCommandRows)?
     private let includeFrequent: Bool
     private var handles = DesktopCommandHandles()
 
-    init(bar: DesktopCommandBar, includeFrequent: Bool) {
+    init(bar: DesktopCommandBar, includeFrequent: Bool, editorID: UUID? = nil) {
+        self.editorID = editorID
         self.bar = bar
         self.includeFrequent = includeFrequent
     }
 
     func retire() {
+        pendingEdit = nil
         current = nil
         handles = DesktopCommandHandles()
         bar = nil
     }
 
     func refresh() -> Data? {
+        pendingEdit = nil
         current = nil
         guard let bar, revision < UInt64.max else { return nil }
         revision += 1
@@ -139,9 +145,31 @@ final class DesktopCommandTransfer {
 
     /// Backdrop events must still refer to the exact displayed lookup and selection.
     func consumeDismissal(_ payload: String, opening: UInt64) -> Bool {
-        let expected = "1|\(session.uuidString)|\(opening)|\(revision)"
-        guard payload.utf8.elementsEqual(expected.utf8), validatedRows() != nil else { return false }
+        let scope = "\(session.uuidString)|\(opening)|\(revision)"
+        let expected = editorID == nil ? "1|\(scope)" : "2|\(scope)|\(editGeneration)"
+        guard payload.utf8.elementsEqual(expected.utf8) else { return false }
+        if let pendingEdit {
+            // During typing the rows are retired, but the opening remains dismissible.
+            guard bar?.hasCommittedEdit(pendingEdit) == true else { return false }
+        } else {
+            guard validatedRows() != nil else { return false }
+        }
         retire()
+        return true
+    }
+
+    func acceptsEdit(editor: UUID, generation: UInt64) -> Bool {
+        editorID == editor && editGeneration < .max && generation == editGeneration + 1
+    }
+
+    func commitEdit(editor: UUID, generation: UInt64, draft: String) -> Bool {
+        guard acceptsEdit(editor: editor, generation: generation), let bar,
+            let marker = bar.commitEditorQuery(draft)
+        else { return false }
+        // Several edits may share a result revision. Even identical bytes retire its actions.
+        pendingEdit = marker
+        editGeneration = generation
+        current = nil
         return true
     }
 
@@ -155,7 +183,8 @@ final class DesktopCommandTransfer {
 
     func keyboardTarget(_ event: DesktopCommandKeyboard, draft: String) -> DesktopCommandRows.Target? {
         let providerOnly = event.key == .tab
-        guard event.session == session, event.revision == revision, let bar, let rows = validatedRows()
+        guard event.session == session, event.revision == revision,
+            editorID == nil || event.generation == editGeneration, let bar, let rows = validatedRows()
         else { return nil }
         return bar.keyboardTarget(in: rows, draft: draft, providerOnly: providerOnly)
     }

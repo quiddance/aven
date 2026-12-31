@@ -257,7 +257,30 @@ final class DesktopCommandBar {
         replaceQuery(query)
     }
 
+    // An opaque marker links pending edits to this exact lookup without keeping a second draft.
+    private var committedEdit: UUID?
+
+    private var acceptsEditorInput: Bool {
+        guard !visiting, !isPrivate, !addingSplit, let workspace, !workspace.visiting,
+            revisions?.context == initialContextRevision, workspace.spaceIsAccessible(spaceID),
+            workspace.profileIsAccessible(profileID), current() != nil
+        else { return false }
+        return true
+    }
+
+    func commitEditorQuery(_ query: String) -> UUID? {
+        guard acceptsEditorInput, !query.utf8.contains(0) else { return nil }
+        setEditorQuery(query)
+        committedEdit = UUID()
+        return committedEdit
+    }
+
+    func hasCommittedEdit(_ marker: UUID) -> Bool {
+        marker == committedEdit && acceptsEditorInput
+    }
+
     private func replaceQuery(_ query: String) {
+        committedEdit = nil
         workflow.query = query
         projectionScope = nil
         shownLookup = nil
@@ -273,6 +296,7 @@ final class DesktopCommandBar {
     func clearProvider() {
         guard !visiting else { return }
         projectionScope = nil
+        committedEdit = nil
         workflow.clearProvider()
         clearHistory()
         shownRevision = nil
@@ -446,6 +470,7 @@ final class DesktopCommandBar {
     func moveSelection(_ offset: Int) {
         guard !visiting, let revisions, shownRevision == revisions.rows else { return }
         let count = shownResults.count + (shownNewDocument ? 1 : 0)
+        committedEdit = nil
         // Deleting an offered suffix can restore the exact lookup draft.
         // Reset explicit selection without restarting its pending requests.
         if offset == Int(Int32.min) {
@@ -1047,7 +1072,10 @@ final class DesktopCommandBar {
         ).enabled
         var resolved = workflow
         let submission = resolved.submit(item, canNavigate: canNavigate, addingSplit: asSplit)
-        if !preview { workflow = resolved }
+        if !preview {
+            committedEdit = nil
+            workflow = resolved
+        }
         switch submission {
         case .none:
             if case .provider(let provider) = item {

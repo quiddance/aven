@@ -125,7 +125,7 @@ final class DesktopWindowTransfer {
 
     func present(
         _ state: DesktopSidebarState, find: Find?, bar: DesktopCommandBar?,
-        focusPage: PageFocus? = nil, send: (Data) -> Bool
+        focusPage: PageFocus? = nil, commandEditor: UUID? = nil, send: (Data) -> Bool
     ) -> Bool {
         guard start() else { return false }
         var accepted = false
@@ -161,17 +161,21 @@ final class DesktopWindowTransfer {
             bytes.append(Data(#","find":"#.utf8))
             bytes.append(encoded)
         }
-        if commands?.bar !== bar {
+        guard commandEditor == nil || bar != nil else { return false }
+        if commands?.bar !== bar || commands?.transfer.editorID != commandEditor {
             commands?.transfer.retire()
-            commands = bar.map { ($0, DesktopCommandTransfer(bar: $0, includeFrequent: true), revision) }
+            commands = bar.map {
+                ($0, DesktopCommandTransfer(bar: $0, includeFrequent: true, editorID: commandEditor), revision)
+            }
         }
         if let commands {
             guard commands.bar.belongs(to: owner, window: window, space: state.spaceID),
                 let rows = commands.transfer.refresh()
             else { return false }
             let session = commands.transfer.session.uuidString
+            let edit = commandEditor == nil ? "" : #","generation":\#(commands.transfer.editGeneration)"#
             let prefix =
-                #","commands":{"session":"\#(session)","revision":\#(commands.transfer.revision),"opening":\#(commands.opening),"state":"#
+                #","commands":{"session":"\#(session)","revision":\#(commands.transfer.revision),"opening":\#(commands.opening)\#(edit),"state":"#
             bytes.append(Data(prefix.utf8))
             bytes.append(rows)
             bytes.append(Data("}".utf8))
@@ -246,6 +250,33 @@ final class DesktopWindowTransfer {
         else { return false }
         deliver(target, kind, value)
         return true
+    }
+
+    /// Local event metadata only. Supply the original committed bytes synchronously.
+    struct CommandEdit {
+        let root: FindOwner.Root
+        let window, space, session, editorID: UUID
+        let rootRevision, revision, generation: UInt64
+    }
+
+    func commitEdit(
+        _ event: CommandEdit, draft: String, state: DesktopSidebarState, bar: DesktopCommandBar,
+        editor: () -> (UUID, DesktopCommandKeyboard.Editor)?
+    ) -> Bool {
+        func matches(_ transfer: DesktopCommandTransfer) -> Bool {
+            !sending && owner?.visiting == false && event.root === root && event.window == window
+                && event.space == state.spaceID && currentSpace == state.spaceID && event.rootRevision == revision
+                && commands?.bar === bar && commands?.transfer === transfer && event.session == transfer.session
+                && event.revision == transfer.revision && sidebar.isCurrent(state)
+                && transfer.acceptsEdit(editor: event.editorID, generation: event.generation)
+        }
+        guard !submitting, let transfer = commands?.transfer, matches(transfer) else { return false }
+        submitting = true
+        defer { submitting = false }
+        guard let (id, live) = editor(), id == event.editorID, live.generation == event.generation,
+            live.focused, !live.composing, live.draft.utf8.elementsEqual(draft.utf8), matches(transfer)
+        else { return false }
+        return transfer.commitEdit(editor: id, generation: event.generation, draft: draft)
     }
 
     /// The host returns nil for an ineligible native event (including suppressed repeat).
