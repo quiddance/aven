@@ -22,6 +22,38 @@ final class DesktopSettingsSearchTests: XCTestCase {
         search.perform(action, from: owner.snapshot.scope, current: host, features: features, admitted: admitted)
     }
 
+    func testTabSwitcherRequiresItsOwnWindowsCapabilityThroughoutNavigation() throws {
+        XCTAssertNotNil(perform(.visit(.links)))
+        features = [.general, .defaultApps, .updates]
+        let disabled = try suggestions("tab switcher")
+        XCTAssertTrue(disabled.rows.isEmpty)
+        XCTAssertNil(perform(.submit(disabled, index: nil)))
+        features.insert(.tabSwitcher)
+        XCTAssertEqual(
+            try suggestions("general").rows.compactMap(\.heading),
+            ["Startup", "Default browser", "Sidebar and address bar", "Tab switcher", "Web transparency", "Updates"])
+        XCTAssertTrue(try suggestions("gallery").rows.isEmpty)
+        let stale = try suggestions("switcher GENERAL tab")
+        XCTAssertEqual(stale.rows.map(\.label), ["Tab switcher  ·  General"])
+        features.remove(.tabSwitcher)
+        XCTAssertNil(perform(.submit(stale, index: 0)))
+        XCTAssertEqual(owner.snapshot.selected, .links)
+
+        features.insert(.tabSwitcher)
+        let choice = try suggestions("tab switcher")
+        let effects = try XCTUnwrap(perform(.submit(choice, index: nil)))
+        guard case .revealAfterLayout(let heading) = effects.last else { return XCTFail("Missing switcher heading") }
+        XCTAssertEqual(heading.section, .general)
+        XCTAssertEqual(heading.title, "Tab switcher")
+        XCTAssertTrue(search.canReveal(heading, current: host, features: features, admitted: true))
+        XCTAssertFalse(search.canReveal(heading, current: host, features: features, admitted: false))
+        features.remove(.tabSwitcher)
+        XCTAssertFalse(search.canReveal(heading, current: host, features: features, admitted: true))
+        XCTAssertTrue(owner.refresh(window: owner.snapshot.scope.window, host: host))
+        features.insert(.tabSwitcher)
+        XCTAssertFalse(search.canReveal(heading, current: host, features: features, admitted: true))
+    }
+
     func testStaticMatchesTokenOrderLabelsAndPrefixes() throws {
         XCTAssertNil(
             search.suggest(" \t ", from: owner.snapshot.scope, current: host, features: features, admitted: true))

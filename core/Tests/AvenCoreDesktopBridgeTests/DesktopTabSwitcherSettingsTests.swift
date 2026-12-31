@@ -23,6 +23,32 @@ final class DesktopTabSwitcherSettingsTests: XCTestCase {
         Data("1|\(window.uuidString)|\(group.session.uuidString)|\(group.revision)|\(change)".utf8)
     }
 
+    func testWindowsSearchBackRejectsPendingSwitcherChange() throws {
+        let (owner, navigation, group) = try fixture()
+        let search = DesktopSettingsSearch(navigation)
+        let features: Set<DesktopSettingsSearch.Feature> = [.tabSwitcher]
+        XCTAssertTrue(
+            navigation.perform(.select(.links), from: navigation.snapshot.scope, current: host, admitted: true))
+        let origin = navigation.snapshot.scope
+        let results = try XCTUnwrap(
+            search.suggest("Tab switcher", from: origin, current: host, features: features, admitted: true))
+        let effects = try XCTUnwrap(
+            search.perform(.submit(results, index: 0), from: origin, current: host, features: features, admitted: true))
+        guard case .revealAfterLayout(let heading) = effects.last else { return XCTFail("Missing switcher heading") }
+        let scope = navigation.snapshot.scope
+        XCTAssertNotNil(group.present(from: scope, current: host, admitted: true))
+        let pending = event(group, scope.window, "count|7")
+        let revision = owner.revision
+        let preferences = owner.snapshot?.preferences
+        XCTAssertTrue(search.canReveal(heading, current: host, features: features, admitted: true))
+        XCTAssertNotNil(search.perform(.back, from: scope, current: host, features: features, admitted: true))
+        XCTAssertEqual(navigation.snapshot.pane, .section(.links))
+        XCTAssertFalse(search.canReveal(heading, current: host, features: features, admitted: true))
+        XCTAssertFalse(try group.apply(pending, current: host, admitted: true))
+        XCTAssertEqual(owner.revision, revision)
+        XCTAssertEqual(owner.snapshot?.preferences, preferences)
+    }
+
     func testOnlyTheCurrentGeneralPresentationCanWriteOnce() throws {
         let (owner, navigation, group) = try fixture()
         let scope = navigation.snapshot.scope

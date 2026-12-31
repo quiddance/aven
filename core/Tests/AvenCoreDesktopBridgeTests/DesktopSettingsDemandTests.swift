@@ -35,6 +35,33 @@ final class DesktopSettingsDemandTests: XCTestCase {
         try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(data)) as? [String: Any])
     }
 
+    func testTabSwitcherRevealsOnlyItsHeadingAndBackRetiresMacPreferenceChange() throws {
+        XCTAssertTrue(
+            navigation.perform(.select(.links), from: navigation.snapshot.scope, current: host, admitted: true))
+        XCTAssertNotNil(demand.open(.shortcut, in: context()))
+        XCTAssertEqual(try frame(edit("switcher"))["rows"] as? [String], ["Tab switcher  ·  General"])
+        let effects = try XCTUnwrap(demand.perform(event("pick:0"), in: context()))
+        guard case .revealAfterLayout(let heading) = effects.last else { return XCTFail("Missing switcher heading") }
+        XCTAssertTrue(demand.canReveal(heading, in: context()))
+        let source = UUID()
+        let group = DesktopTabSwitcherSettings(navigation: navigation, macSource: source)
+        let live = DesktopTabSwitcherSettings.MacSnapshot(
+            scope: navigation.snapshot.scope, source: source, revision: 1, value: .init())
+        XCTAssertNotNil(group.present(from: live.scope, current: host, admitted: true, mac: live))
+        let pending = Data("1|\(window.uuidString)|\(group.session.uuidString)|\(group.revision)|count|7".utf8)
+        var revealed: [Int] = []
+        XCTAssertTrue(
+            demand.completeLayout(
+                heading, pane: navigation.snapshot.pane, laidOutStaticTitles: ["Startup", "Tab switcher"], in: context()
+            ) { revealed.append($0) })
+        XCTAssertEqual(revealed, [1])
+        XCTAssertFalse(demand.canReveal(heading, in: context()))
+        XCTAssertEqual(try frame(demand.open(.menu, in: context()))["back"] as? Bool, true)
+        XCTAssertNotNil(demand.perform(try event("back"), in: context()))
+        XCTAssertEqual(navigation.snapshot.pane, .section(.links))
+        XCTAssertNil(group.resolveMac(pending, current: host, admitted: true, mac: live))
+    }
+
     func testOnlyExplicitSettingsInvocationCanOpen() throws {
         for focus: Demand.Focus in [
             .localEditor, .composing, .recordingShortcut, .modal, .outsideSettings, .transientSearch,

@@ -5,7 +5,11 @@ import Foundation
 final class DesktopSettingsSearch {
     typealias Navigation = DesktopSettingsNavigation
 
+    private static let tabSwitcherTitle = "Tab switcher"
+
     enum Feature: Hashable {
+        // Windows only when General can present the switcher controls.
+        case tabSwitcher
         case general, defaultApps, updates, integrations, blocking, search, providers, downloads, profilePages
         case autofill, shiftClick, glanceOpen, hover, traffic, websites, debugging, chromiumSettings
         case workspaceExport, browserImport
@@ -126,7 +130,7 @@ final class DesktopSettingsSearch {
 
     private static func macHeadings(_ features: Set<Feature>, add: (SettingsSection, String) -> Void) {
         for title in [
-            "Startup", "Default browser", "Sidebar and address bar", "Tab switcher", "Web transparency", "Updates",
+            "Startup", "Default browser", "Sidebar and address bar", tabSwitcherTitle, "Web transparency", "Updates",
         ] { add(.general, title) }
 
         add(.privacy, "Space VPN")
@@ -168,6 +172,7 @@ final class DesktopSettingsSearch {
         if features.contains(.general) { add(.general, "Startup", "restore windows warn before quitting") }
         if features.contains(.defaultApps) { add(.general, "Default browser", "make default web links") }
         add(.general, "Sidebar and address bar", "position full URL")
+        if features.contains(.tabSwitcher) { add(.general, tabSwitcherTitle, "") }
         if current.supportsDetail { add(.general, "Web transparency", "site transparent styles css") }
         if features.contains(.updates) { add(.general, "Updates", "automatic download") }
         if features.contains(.integrations) { add(.privacy, "Space VPN", "connections server gateway protocol") }
