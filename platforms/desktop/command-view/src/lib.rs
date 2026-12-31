@@ -1,5 +1,7 @@
-//! Result controls for a single command bar opening. The owner retains the native text field.
+//! Command results for one opening. Hosts may opt into the shared editor.
+mod editor;
 use aven_command_ui::{CommandRows, Handle, Row};
+pub use editor::{CommandEditor, EditorEvent, EditorInput};
 use eidos::{batch, signal, style, Layout, Signal, Ui};
 use std::{cell::Cell, rc::Rc};
 
