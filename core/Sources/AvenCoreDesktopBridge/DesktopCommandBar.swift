@@ -248,6 +248,16 @@ final class DesktopCommandBar {
 
     func setQuery(_ query: String) {
         guard !visiting, query != workflow.query else { return }
+        replaceQuery(query)
+    }
+
+    /// A committed editor replacement can preserve canonical equality but change the submitted bytes.
+    func setEditorQuery(_ query: String) {
+        guard !visiting, !query.utf8.elementsEqual(workflow.query.utf8) else { return }
+        replaceQuery(query)
+    }
+
+    private func replaceQuery(_ query: String) {
         workflow.query = query
         projectionScope = nil
         shownLookup = nil

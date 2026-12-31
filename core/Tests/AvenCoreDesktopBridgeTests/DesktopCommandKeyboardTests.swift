@@ -75,9 +75,27 @@ final class DesktopCommandKeyboardTests: XCTestCase {
             generation: generation, draft: draft, focused: focused, composing: composing, completionPending: completion)
     }
 
+    func testCanonicalReplacementRequiresCurrentDraftBytes() throws {
+        let f = try fixture()
+        let previous = "caf\u{e9}"
+        let current = "cafe\u{301}"
+        f.bar.setEditorQuery(previous)
+        let stale = try f.show()
+        f.bar.setEditorQuery(current)
+        f.reject(stale, previous)
+        let fresh = try f.show()
+        f.reject(fresh, previous)
+        XCTAssertTrue(
+            f.root.submitKeyboard(
+                fresh, state: f.state, bar: f.bar, editor: { self.editor(current) },
+                admit: { $0 == .navigation }
+            ) { _, kind, _ in XCTAssertEqual(kind, .navigate) })
+        f.reject(fresh, current)
+    }
+
     func testDefaultReturnAndMovedSelectionUseDistinctCurrentTargets() throws {
         let f = try fixture()
-        f.bar.setQuery("Docs")
+        f.bar.setEditorQuery("Docs")
         let first = try f.show()
         XCTAssertTrue(
             f.root.submitKeyboard(
@@ -109,7 +127,7 @@ final class DesktopCommandKeyboardTests: XCTestCase {
 
     func testProviderTabRequiresFreshEditorAndCurrentAdmission() throws {
         let f = try fixture()
-        f.bar.setQuery("Docs")
+        f.bar.setEditorQuery("Docs")
         let event = try f.show(.tab)
         for facts: Event.Editor? in [
             nil, editor(generation: 0), editor(focused: false),
@@ -149,7 +167,7 @@ final class DesktopCommandKeyboardTests: XCTestCase {
 
     func testModifiersDisabledAndUnsupportedRoutes() throws {
         let f = try fixture()
-        f.bar.setQuery("Docs")
+        f.bar.setEditorQuery("Docs")
         f.reject(try f.show(.tab, shift: true), "Docs")
         f.reject(try f.show(alt: true), "Docs")
         XCTAssertTrue(
@@ -157,12 +175,12 @@ final class DesktopCommandKeyboardTests: XCTestCase {
                 try f.show(alt: true, shift: true), state: f.state, bar: f.bar,
                 editor: { self.editor() }, admit: { $0 == .navigation }
             ) { _, kind, _ in XCTAssertEqual(kind, .navigate) })
-        f.bar.setQuery("unsupported:example")
+        f.bar.setEditorQuery("unsupported:example")
         f.reject(try f.show(), "unsupported:example")
-        f.bar.setQuery("https://current.test/")
+        f.bar.setEditorQuery("https://current.test/")
         f.reject(try f.show(.tab), "https://current.test/")
         let split = try fixture(split: true)
-        split.bar.setQuery("Docs")
+        split.bar.setEditorQuery("Docs")
         split.reject(try split.show(), "Docs")
         split.reject(try split.show(.tab), "Docs")
         XCTAssertFalse(f.bar.supportsSubmission(of: .folio(UUID(), generation: UUID())))
@@ -176,10 +194,10 @@ final class DesktopCommandKeyboardTests: XCTestCase {
 
     func testSameDraftReplacedDuringAdmissionAndStaleOwner() throws {
         let f = try fixture()
-        f.bar.setQuery("Docs")
+        f.bar.setEditorQuery("Docs")
         let old = try f.show(.tab)
         let replacement = try XCTUnwrap(DesktopCommandBar(workspace: f.owner, editCurrent: false))
-        replacement.setQuery("Docs")
+        replacement.setEditorQuery("Docs")
         f.reject(old, "Docs", other: replacement)
         XCTAssertFalse(
             f.root.submitKeyboard(
@@ -199,7 +217,7 @@ final class DesktopCommandKeyboardTests: XCTestCase {
 
     func testReopeningSameBarRejectsOldSessionAndInnerRevision() throws {
         let f = try fixture()
-        f.bar.setQuery("Docs")
+        f.bar.setEditorQuery("Docs")
         let previous = try f.show()
         XCTAssertTrue(f.root.clear { _ in true })
         f.reject(previous, "Docs")

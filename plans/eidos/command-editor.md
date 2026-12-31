@@ -40,7 +40,7 @@ stale row and generation rejection, modifiers, single delivery and teardown.
 They do not establish native focus, composition, selection, accessibility
 or visual parity.
 
-From platforms/desktop/command-view with Eidos #39 adjacent to Aven run
+From platforms/desktop/command-view with the [component SDK](component-check.md) adjacent to Aven run
 
 ```sh
 cargo fmt --check
