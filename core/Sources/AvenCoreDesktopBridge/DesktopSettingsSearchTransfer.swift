@@ -1,6 +1,7 @@
 import Foundation
 
-/// One Windows Settings opening. The native editor owns composition, highlighting and popup lifetime.
+/// One Windows Settings opening or explicitly requested transient Mac search.
+/// The native editor owns composition, highlighting and popup lifetime.
 final class DesktopSettingsSearchTransfer {
     typealias Navigation = DesktopSettingsNavigation
     typealias Search = DesktopSettingsSearch
@@ -26,8 +27,22 @@ final class DesktopSettingsSearchTransfer {
     private let navigation: Navigation
     private let search: Search
     private var active: Binding?
+    private let demand: Bool
+    private let origin: Navigation.Origin?
+    private(set) var returned = false
+
+    private var canGoBack: Bool { demand ? origin != nil : navigation.backTarget != nil }
 
     init(_ navigation: Navigation) {
+        demand = false
+        origin = nil
+        self.navigation = navigation
+        search = Search(navigation)
+    }
+
+    init(demand navigation: Navigation, origin: Navigation.Origin?) {
+        demand = true
+        self.origin = origin
         self.navigation = navigation
         search = Search(navigation)
     }
@@ -40,12 +55,14 @@ final class DesktopSettingsSearchTransfer {
         retire()
         guard revision < UInt64.max else { return nil }
         revision += 1
-        guard case .windows = current, navigation.accepts(scope, current: current, admitted: admitted) else {
-            return nil
+        switch (demand, current) {
+        case (false, .windows), (true, .macOS(_, _, true, _)): break
+        default: return nil
         }
+        guard navigation.accepts(scope, current: current, admitted: admitted) else { return nil }
         let results = search.suggest(text, from: scope, current: current, features: features, admitted: admitted)
         let payload = Payload(
-            window: scope.window, session: session, revision: revision, back: navigation.backTarget != nil,
+            window: scope.window, session: session, revision: revision, back: canGoBack,
             rows: results?.rows.map(\.label) ?? [], empty: results?.emptyLabel)
         guard let data = try? JSONEncoder().encode(payload) else {
             retire()
@@ -84,16 +101,32 @@ final class DesktopSettingsSearchTransfer {
         return effects
     }
 
+    private func prefix(for scope: Navigation.Scope) -> String {
+        "1|\(scope.window.uuidString)|\(session.uuidString)|\(revision)|"
+    }
+
+    func owns(_ bytes: Data) -> Bool {
+        guard let active else { return false }
+        return bytes.starts(with: prefix(for: active.scope).utf8)
+    }
+
     func perform(
         _ bytes: Data, current: Navigation.Host, features: Set<Search.Feature>, admitted: Bool
     ) -> [Search.Effect]? {
         guard let active = binding(current: current, features: features, admitted: admitted) else { return nil }
-        let prefix = "1|\(active.scope.window.uuidString)|\(session.uuidString)|\(revision)|"
+        let prefix = prefix(for: active.scope)
         func matches(_ suffix: String) -> Bool {
             bytes.elementsEqual((prefix + suffix).utf8)
         }
         let action: Search.Action
-        if matches("back"), navigation.backTarget != nil {
+        if matches("back"), canGoBack {
+            if let origin {
+                defer { retire() }
+                guard navigation.restore(origin, from: active.scope, current: current, admitted: admitted)
+                else { return nil }
+                returned = true
+                return [.clearSearch, .focusSection(navigation.snapshot.selected), .scrollToTop]
+            }
             action = .back
         } else if let results = active.results, !results.rows.isEmpty {
             if matches("enter") {
