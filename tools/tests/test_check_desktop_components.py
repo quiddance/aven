@@ -130,6 +130,15 @@ class DesktopComponentTests(unittest.TestCase):
         build.assert_called_once_with(Path("swift"), Path("cargo"), "desktop", "find_exchange")
         exchange.assert_called_once_with("owner", "root")
 
+    def test_sidebar_pairs_scoped_owner_and_retained_controls(self):
+        with (
+            patch.object(checks, "build_peers", return_value=("owner", "view")) as build,
+            patch.object(checks, "exchange") as exchange,
+        ):
+            checks.check_sidebar(Path("swift"), Path("cargo"))
+        build.assert_called_once_with(Path("swift"), Path("cargo"), "sidebar", "sidebar_exchange")
+        exchange.assert_called_once_with("owner", "view")
+
     def test_switcher_exercises_both_owners_with_one_view(self):
         with (
             patch.object(checks, "build_peers", return_value=("owner", "view")) as build,

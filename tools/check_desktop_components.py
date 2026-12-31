@@ -268,6 +268,11 @@ def check_library(swift, cargo):
     print("Library: Swift and Rust resolved two records across profiles without restoring either", flush=True)
 
 
+def check_sidebar(swift, cargo):
+    exchange(*build_peers(swift, cargo, "sidebar", "sidebar_exchange"))
+    print("Sidebar: Swift resolved scoped Rust clicks and rejected stale events after refresh and denial", flush=True)
+
+
 def check_switcher(swift, cargo):
     pair = build_peers(swift, cargo, "settings", "switcher_exchange", owner_name="switcher")
     exchange(*pair)
@@ -320,6 +325,7 @@ def main():
         check_library(swift, cargo)
         check_command(swift, cargo)
         check_find(swift, cargo)
+        check_sidebar(swift, cargo)
         check_switcher(swift, cargo)
         check_recent(swift, cargo)
         check_startup(swift, cargo)
