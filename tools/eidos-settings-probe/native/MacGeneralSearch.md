@@ -55,3 +55,23 @@ original PASS line is unchanged.
 | GeneralPaneProbe.h | `5b0dbeac2d4ae90c19584018f75f38b5cac7b13f68075aad6b89187eef91154b` |
 | libaven_settings_probe.a | `e9dc7489f513878dec951cbe2c92297cd4275ad144cf5660009e5ab41940d61d` |
 | Signed MacSettingsCommand | `8c51c7ac69b6174d1cbc12fded3c134d11cacd0098974be19fc0909d535fe7d9` |
+
+### Coordinator recheck · 1 January 2027
+
+The first receipts above cover direct group owners. The updated host
+uses DesktopGeneralSettings from `762e8336` in `5f6a351a` for the three
+sessions, one observation per presentation or resolution, and retirement.
+Only a validated macSwitcher effect reaches the in-memory workspace.
+The Rust factory at `a1412efc` handles explicit clear. The same journey,
+including immediate and post-refresh replay rejection, Back and the empty
+snapshot removing all menus and switches, passed twice on macOS 26.6.2.
+Both launches used fresh homes in one hidden, muted, clipboard-disabled
+aven-test session. The guest copy was removed and the owned guest stopped.
+The Eidos pin, header, original command checks and limitations are unchanged.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| MacSettingsCommand.swift | `902ce79a81e477032c173a80c3d1a2fdfc24d5495d98d00031245d8bbbf6d41e` |
+| AvenCoreDesktopBridge.swiftmodule | `4f6fbb3c4ca2d31ea8a3c4837ca5bae533261bbf5c90dcd0a9d251c75182d34a` |
+| libaven_settings_probe.a | `0a614c8a82b2a6a6aaab5b6d25b9ebd17036ececefdd991c8a563144e2803f11` |
+| Signed MacSettingsCommand | `19b19ecadd90577372c2ac23a99a9fb04130f8a17a1c0a3f4d44069d63e28b6d` |
