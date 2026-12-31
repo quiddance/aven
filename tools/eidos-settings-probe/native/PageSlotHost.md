@@ -167,7 +167,7 @@ qualify narrow windows, long counts or physical keyboard input.
 
 ### First AppKit run · 1 January 2027
 
-At `9cd91fa8` on `5fb07e88`, Eidos #56
+At `9cd91fa8` on `5fb07e88`, Eidos #57
 `0c9a656db53e61fd8a120dc061ad51c0e4eb6713`, the first standard mount
 on macOS 26.6.2 failed. The query measured 171 points wide. The page
 occupied (121, 56, 1079, 744), but AppKit hit testing 16 points inside
@@ -181,3 +181,25 @@ was retired and the guest stopped.
 | libaven_settings_probe.a | `3186ede9a3f187c4dff2729f390b0b1d0a3b7ee4450a00d62ab08025d90c2116` |
 | PageSlotHost.swift | `4544d5932fd3c43d0d34b63bc0ac3a88fd2bea6d0253876c1646d0783f32272e` |
 | Signed executable | `81697261ff7bc91698dd0cbcc032af8e0e269a2fd08db4417a5920f63e5ad112` |
+
+### Corrected grid · 1 January 2027
+
+With the Aven archive from `2367585a`, the same Eidos #57 pin, header,
+fixtures and unchanged `9cd91fa8` Swift source, both launches passed all
+three scenarios on macOS 26.6.2. The standard mount reached the page at
+the previously intercepted point (137, 76) before and after resizing.
+The query measured 171 × 16 at (877, 68) initially and (977, 68) after
+resize. All 14 width readings across both launches were 171 points.
+Page bounds, focus handoff, queued cancellation and retirement passed.
+
+The modal command row remained a hit target. The shared backdrop blocked
+both the page and Find and delivered one dismissal per opening. Neither
+underlying target activated. After closing, a local click beside Find
+reached the page, and the retained field accepted focus. Both launches
+used fresh homes in the same hidden session. The guest copy and transfer
+were retired and the guest stopped.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| libaven_settings_probe.a | `8999df182891af6a7c0d3660c0eda245af5bdf87e92839356a39a876397f2be0` |
+| Signed executable | `db33678af0666f80f6244327fa9bda6f60619fb8355b446dc2691056df0afffc` |
