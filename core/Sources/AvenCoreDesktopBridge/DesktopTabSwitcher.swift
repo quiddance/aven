@@ -56,6 +56,7 @@ final class DesktopTabSwitcher {
         }
     }
 
+    let windowID: UUID
     private let read: () -> Source?
     private let platform: Platform
     private let space: UUID
@@ -72,7 +73,8 @@ final class DesktopTabSwitcher {
         ownership: ((UUID) -> Ownership?)? = nil,
         previous: UUID?, loaded: Set<UUID>, backward: Bool
     ) {
-        self.init(platform: platform, previous: previous, loaded: loaded, backward: backward) { [weak owner] in
+        self.init(windowID: windowID, platform: platform, previous: previous, loaded: loaded, backward: backward) {
+            [weak owner] in
             guard let owner, !owner.visiting else { return nil }
             let projection = platform == .macOS ? ownership?(windowID) : nil
             guard platform != .macOS || projection != nil else { return nil }
@@ -89,16 +91,18 @@ final class DesktopTabSwitcher {
     }
 
     convenience init?(
-        privateWindow: DesktopPrivateWindow, generation: UUID, platform: Platform,
+        privateWindow: DesktopPrivateWindow, generation: UUID, windowID: UUID, platform: Platform,
         previous: UUID?, loaded: Set<UUID>, backward: Bool
     ) {
-        self.init(platform: platform, previous: previous, loaded: loaded, backward: backward) { [weak privateWindow] in
+        self.init(windowID: windowID, platform: platform, previous: previous, loaded: loaded, backward: backward) {
+            [weak privateWindow] in
             privateWindow?.switcherSource(generation: generation)
         }
     }
 
     private init?(
-        platform: Platform, previous: UUID?, loaded: Set<UUID>, backward: Bool, read: @escaping () -> Source?
+        windowID: UUID, platform: Platform, previous: UUID?, loaded: Set<UUID>, backward: Bool,
+        read: @escaping () -> Source?
     ) {
         guard let source = read(), let index = source.workspace.spaceIndex(source.workspace.selectedSpaceID)
         else { return nil }
@@ -111,6 +115,7 @@ final class DesktopTabSwitcher {
             openTabIDs: loaded.union(folios))
         guard !ring.ids.isEmpty else { return nil }
         if backward || selected != nil { ring.step(backward: backward) }
+        self.windowID = windowID
         self.read = read
         self.platform = platform
         space = current.id
@@ -142,13 +147,26 @@ final class DesktopTabSwitcher {
         choices = nil
     }
 
+    /// Only the current hold can lend its authorized labels to the list.
+    func list(_ from: Choices) -> [DesktopTabSwitcherTransfer.Row]? {
+        guard from.preferences.layout == .list, let visible = validate(from, strict: true),
+            let rows = DesktopTabSwitcherTransfer.rows(from, in: visible)
+        else { return nil }
+        choices = from
+        return rows
+    }
+
     /// Consume before returning an immediate native selection target.
-    func finish(_ from: Choices, selecting id: UUID? = nil, admitted: Bool) -> UUID? {
-        guard let visible = validate(from), admitted else { return nil }
+    func finish(
+        _ from: Choices, selecting id: UUID? = nil, admitted: Bool,
+        matching rows: [DesktopTabSwitcherTransfer.Row]? = nil
+    ) -> UUID? {
+        guard let visible = validate(from, strict: rows != nil), admitted else { return nil }
+        if let rows, DesktopTabSwitcherTransfer.rows(from, in: visible) != rows { return nil }
         return ring.choice(id, in: visible)
     }
 
-    private func validate(_ from: Choices, closing id: UUID? = nil) -> Workspace? {
+    private func validate(_ from: Choices, closing id: UUID? = nil, strict: Bool = false) -> Workspace? {
         guard from === choices else { return nil }
         choices = nil
         guard let source = read(), !cancelled, source.access == access, source.preferences == from.preferences,
@@ -157,7 +175,8 @@ final class DesktopTabSwitcher {
         else { return nil }
         let current = source.workspace.spaces[index].selectedTabID
         if current != selection {
-            guard let selected = selection, selected == id || source.workspace.tabLocation(selected) == nil else {
+            guard !strict, let selected = selection, selected == id || source.workspace.tabLocation(selected) == nil
+            else {
                 return nil
             }
             selection = current
