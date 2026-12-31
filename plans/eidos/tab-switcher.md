@@ -12,6 +12,15 @@ windows use their own selected Space and tab in the protected presentation.
 Private windows read only the parent's switcher preferences and access stamp
 after checking profile access. All private choices come from the private session.
 
+For Mac regular windows supply a synchronous, read-only `ownership` lookup
+keyed by window ID. As in macOS AvenKit RegularWindows.presentation, pass
+the detached window's live windowTabIDs as `.detached`, or the union of
+other windows' detached IDs as `.regular(elsewhere:)`. Return nil if the
+window or its membership cannot be verified. The owner requires this
+projection before ranking and again on refresh and finish. Neither loaded
+pages nor saved restoration state establishes ownership. Avoid retaining
+the window from the lookup.
+
 - Present the current `choices` IDs, index and preferences. Keep the object
   itself as the event's identity. Resolve labels and previews separately from
   the same accessible window. Never transfer or cache a raw workspace.

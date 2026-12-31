@@ -5,6 +5,24 @@ import Foundation
 final class DesktopTabSwitcher {
     enum Platform { case macOS, windows }
 
+    /// Live window ownership from the Mac host, independent of saved window state.
+    enum Ownership {
+        case regular(elsewhere: Set<UUID>)
+        case detached(Set<UUID>)
+
+        fileprivate func project(_ workspace: inout Workspace) {
+            for index in workspace.spaces.indices {
+                switch self {
+                case .regular(let elsewhere):
+                    workspace.spaces[index].tabs.removeAll { elsewhere.contains($0.id) }
+                case .detached(let owned):
+                    workspace.spaces[index].tabs.removeAll { !owned.contains($0.id) }
+                    workspace.spaces[index].folders = []
+                }
+            }
+        }
+    }
+
     struct Source {
         let workspace: Workspace
         let preferences: TabSwitcherPreferences
@@ -44,21 +62,26 @@ final class DesktopTabSwitcher {
     private let profile: UUID
     private let access: UInt64
     private let routes: [UUID: Route]
+    private var cancelled = false
     private var selection: UUID?
     private var ring: RecentTabs
     private(set) var choices: Choices?
 
     convenience init?(
         owner: DesktopWorkspace, windowID: UUID, platform: Platform,
+        ownership: ((UUID) -> Ownership?)? = nil,
         previous: UUID?, loaded: Set<UUID>, backward: Bool
     ) {
         self.init(platform: platform, previous: previous, loaded: loaded, backward: backward) { [weak owner] in
             guard let owner, !owner.visiting else { return nil }
+            let projection = platform == .macOS ? ownership?(windowID) : nil
+            guard platform != .macOS || projection != nil else { return nil }
             let child = windowID == owner.primaryWindowID ? nil : windowID
             if let child, owner.commandRevisions(in: child)?.window?.owner !== owner { return nil }
-            guard let workspace = owner.commandSnapshot(in: child),
+            guard var workspace = owner.commandSnapshot(in: child),
                 owner.spaceIsAccessible(workspace.selectedSpaceID)
             else { return nil }
+            projection?.project(&workspace)
             return Source(
                 workspace: workspace, preferences: (workspace.preferences ?? BrowserPreferences()).tabSwitcher,
                 access: owner.protectedAccessRevision)
@@ -114,7 +137,10 @@ final class DesktopTabSwitcher {
         return choices
     }
 
-    func cancel() { choices = nil }
+    func cancel() {
+        cancelled = true
+        choices = nil
+    }
 
     /// Consume before returning an immediate native selection target.
     func finish(_ from: Choices, selecting id: UUID? = nil, admitted: Bool) -> UUID? {
@@ -124,8 +150,8 @@ final class DesktopTabSwitcher {
 
     private func validate(_ from: Choices, closing id: UUID? = nil) -> Workspace? {
         guard from === choices else { return nil }
-        cancel()
-        guard let source = read(), source.access == access, source.preferences == from.preferences,
+        choices = nil
+        guard let source = read(), !cancelled, source.access == access, source.preferences == from.preferences,
             source.workspace.selectedSpaceID == space, let index = source.workspace.spaceIndex(space),
             source.workspace.spaces[index].profileID == profile
         else { return nil }

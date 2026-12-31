@@ -36,7 +36,7 @@ final class DesktopTabSwitcherTests: XCTestCase {
         try XCTUnwrap(
             Switcher(
                 owner: owner, windowID: window ?? owner.primaryWindowID, platform: platform,
-                previous: previous, loaded: [], backward: backward))
+                ownership: { _ in .regular(elsewhere: []) }, previous: previous, loaded: [], backward: backward))
     }
 
     func testBoundedHoldWrapsAndConsumesOnlyCurrentChoice() throws {
@@ -207,5 +207,55 @@ extension DesktopTabSwitcherTests {
         let pruned = try XCTUnwrap(hold.refresh(first, removingClosed: ids[1]))
         XCTAssertEqual(pruned.ids, first.ids.filter { $0 != ids[1] })
         XCTAssertNil(hold.finish(pruned, selecting: ids[1], admitted: true))
+    }
+}
+
+extension DesktopTabSwitcherTests {
+    func testCancellationDuringOwnershipReadCannotReviveChoices() throws {
+        let (owner, _) = try fixture()
+        weak var active: Switcher?
+        let hold = try XCTUnwrap(
+            Switcher(
+                owner: owner, windowID: owner.primaryWindowID, platform: .macOS,
+                ownership: { _ in
+                    active?.cancel()
+                    return .regular(elsewhere: [])
+                }, previous: nil, loaded: [], backward: false))
+        active = hold
+        let frame = try XCTUnwrap(hold.choices)
+        XCTAssertNil(hold.refresh(frame))
+        XCTAssertNil(hold.choices)
+    }
+
+    func testLiveMacOwnershipFiltersBeforeRankingAndAgainBeforeCommit() throws {
+        let (owner, ids) = try fixture()
+        let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+        try owner.selectRegularWindow(id: child.id, action: Action.selectTab.rawValue, target: ids[2].uuidString)
+        var detached: Set<UUID> = [ids[2], ids[3]]
+        func start(_ window: UUID, previous: UUID) throws -> Switcher {
+            try XCTUnwrap(
+                Switcher(
+                    owner: owner, windowID: window, platform: .macOS,
+                    ownership: { id in
+                        if id == child.id { return .detached(detached) }
+                        return id == owner.primaryWindowID ? .regular(elsewhere: detached) : nil
+                    }, previous: previous, loaded: Set(ids), backward: false))
+        }
+        XCTAssertNil(
+            Switcher(
+                owner: owner, windowID: child.id, platform: .macOS,
+                previous: ids[0], loaded: [], backward: false))
+        let primary = try start(owner.primaryWindowID, previous: ids[2])
+        let main = try XCTUnwrap(primary.choices)
+        XCTAssertEqual(main.ids, [ids[0], ids[1], ids[4]])
+        let other = try start(child.id, previous: ids[0])
+        let rows = try XCTUnwrap(other.choices)
+        XCTAssertEqual(rows.ids, [ids[2], ids[3]])
+        let click = try start(child.id, previous: ids[0])
+        let before = try XCTUnwrap(click.choices)
+        detached = [ids[2], ids[1]]
+        XCTAssertNil(primary.finish(main, selecting: ids[1], admitted: true))
+        XCTAssertNil(click.finish(before, admitted: true))
+        XCTAssertEqual(other.refresh(rows)?.ids, [ids[2]])
     }
 }
