@@ -1250,3 +1250,46 @@ fn recent_list_selects_once_per_revision_and_retires_old_rows() {
     assert!(root.node("Last, More, 1 of 1").is_none());
     assert!(!probe_step(&mut root, b"1"));
 }
+
+#[test]
+fn startup_publishes_committed_changes_only_from_current_enabled_switches() {
+    // SAFETY: both buffers remain valid through construction. Root owns the returned UI.
+    let ui = unsafe {
+        aven_settings_probe::aven_startup_probe_create(
+            bytes(WINDOW.as_bytes()),
+            bytes(SESSION.as_bytes()),
+        )
+    };
+    assert!(!ui.is_null());
+    let mut root = Root(ui);
+    let restore = "Restore browsing windows when Aven opens";
+    let warning = "Warn before quitting";
+    let toggle = |root: &mut Root, id, value| {
+        // SAFETY: the root owns this UI. A native switch edit borrows no text.
+        unsafe { eidos_ui_event(root.0, id, 2, bytes(&[]), value) };
+        root.drain()
+    };
+    assert!(probe_step(&mut root, b"1"));
+    let old = root.node(restore).unwrap();
+    let other = root.node(warning).unwrap();
+    assert_eq!(
+        toggle(&mut root, old, 0),
+        [format!("1|{WINDOW}|{SESSION}|1|restore|0").into_bytes()]
+    );
+    assert!(toggle(&mut root, other, 0).is_empty());
+    assert!(probe_step(&mut root, b"2"));
+    assert!(toggle(&mut root, old, 1).is_empty());
+    let current = root.node(warning).unwrap();
+    assert_eq!(
+        toggle(&mut root, current, 0),
+        [format!("1|{WINDOW}|{SESSION}|2|warn|0").into_bytes()]
+    );
+    for (step, label, value) in [(b"3", restore, 1), (b"4", warning, 0)] {
+        assert!(probe_step(&mut root, step));
+        let disabled = root.node(label).unwrap();
+        assert!(toggle(&mut root, disabled, value).is_empty());
+    }
+    assert!(probe_step(&mut root, b""));
+    assert!(root.node(restore).is_none() && root.node(warning).is_none());
+    assert!(!probe_step(&mut root, b"1"));
+}
