@@ -1,5 +1,6 @@
-//! Inactive navigation only. The Settings owner supplies rows, admission and detail Back.
+//! Inactive Settings views. The owner supplies presentation state and admission.
 pub mod header;
+pub mod switcher;
 use aven_desktop_identity::Id;
 use eidos::{signal, Signal, Ui};
 use serde::Deserialize;
