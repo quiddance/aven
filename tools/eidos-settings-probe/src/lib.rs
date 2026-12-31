@@ -731,6 +731,34 @@ pub unsafe extern "C" fn aven_recent_probe_create(window: Bytes, session: Bytes)
     })
 }
 
+/// Synthetic Startup settings with independent availability for both switches.
+///
+/// # Safety
+/// Both identity buffers must be readable until return. Transfer or destroy a non-null
+/// UI once, on the thread that created it.
+#[no_mangle]
+pub unsafe extern "C" fn aven_startup_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
+    use aven_settings_view::startup::Startup;
+    // SAFETY: the caller lends both buffers through this synchronous call.
+    let Some((window, session)) = (unsafe { chooser_scope(window, session) }) else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Startup", "space.aven.startupprobe", 480., 300.);
+        let intents = ui.host_intents();
+        let mut view = Startup::mount(&mut ui, window.as_str(), session.as_str(), move |event| {
+            intents.send(event);
+        })
+        .expect("validated Startup identities");
+        chooser_sequence(
+            &mut ui,
+            include_str!("../tests/fixtures/startup-v1.jsonl"),
+            move |revision, bytes| view.apply(revision, bytes),
+        );
+        ui
+    })
+}
+
 unsafe fn chooser_scope(window: Bytes, session: Bytes) -> Option<(Id, Id)> {
     // SAFETY: both callers lend valid buffers for this call.
     let (window, session) = unsafe { (identity(window)?, identity(session)?) };
