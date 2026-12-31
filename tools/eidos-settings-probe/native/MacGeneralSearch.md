@@ -13,13 +13,13 @@ product with testing enabled, including its AvenCore objects.
    menu item, edit the native field and require one Tab switcher suggestion
    in General. Down and Return must select row zero. Close the transient
    editor, keep the local filter untouched and restore pane focus.
-2. Mount the 480 × 300 Eidos General scroll with four independent Swift
-   sessions for Startup, Default browser, Sidebar and address bar, and
-   Tab switcher. Send
-   opcode 1, the common little-endian UInt64 revision and the four actual
+2. Mount the 480 × 300 Eidos General scroll with five independent Swift
+   sessions for Startup, Default browser, Sidebar and address bar,
+   Tab switcher and Web transparency. Send
+   opcode 1, the common little-endian UInt64 revision and the five actual
    JSON frames separated by LF with no trailing separator. The synthetic
    store is an in-memory Workspace. The Mac quit-warning input is fixed on.
-3. Check the four laid-out headings in order. The test-only 500-point spacer
+3. Check the five laid-out headings in order. The test-only 500-point spacer
    places Tab switcher below the initial viewport. Pass the mounted titles
    through the demand owner's completeLayout. Deliver opcode 2 with the same
    revision and the authorized index 3 once. Reject a second completion.
@@ -39,7 +39,22 @@ product with testing enabled, including its AvenCore objects.
    preferences, pane focus and a newly enabled button. This host never
    queries or changes the system default browser.
 6. Reopen search and use the native Back button to return to Links. Retire
-   all four owners and remove the empty pane. No additional intent is valid.
+   the presentation and remove the empty pane. No extra intent is valid.
+7. From Links, invoke Search Settings… again. Select Web transparency
+   with Down and Return. Send the five revision-four frames through
+   `aven_general_transparency_create`. Check a one-shot reveal of heading
+   index 4, including the entire heading in the viewport.
+8. Send the native switch action for Make supported websites transparent.
+   Resolve the exact `transparency|1` event, update only the in-memory
+   preference and refresh all five groups. Check replay and the retired
+   target against revision five. Activate Site Transparency, resolve
+   `sites|open` once and check the nested destination and Back target.
+   Return via the navigation owner and reject the obsolete event at
+   revision six. Preserve Gallery, the local filter and pane focus.
+
+QUI-656 uses the General coordinator and search capabilities from
+Aven `9586b4a4`. The detail and return check covers navigation state.
+It does not display a site list, access site data or apply page styles.
 
 ## Provenance and limits
 

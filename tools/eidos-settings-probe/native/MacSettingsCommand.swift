@@ -265,6 +265,7 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
         var requested: DesktopSettingsSearch.Heading?
         if let action {
             let bytes = try await receive("1|\(owner.uuidString)|\(session.uuidString)|\(revision)|\(action)")
+            requireKey()
             guard let effects = demand.perform(bytes, in: context()) else { fatalError("Rejected choice") }
             precondition(effects.contains(.focusSection(navigation.snapshot.selected)))
             heading.stringValue = navigation.snapshot.selected.rawValue
@@ -350,6 +351,9 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
         precondition(navigation.snapshot.selected == .general && heading.stringValue == "General")
         precondition(profiles.superview == nil)
         try await generalJourney()
+        generation += 1
+        try await transparencyJourney()
+        print("PASS Web transparency reveal, toggle, detail, return and stale events")
         active = false
         demand.retire()
         menu.update()
@@ -394,6 +398,11 @@ extension MacSettingsCommand {
         back.performClick(nil)
         try await finish(again, action: "back")
         precondition(navigation.snapshot.selected == .links && heading.stringValue == "Links")
+        retireGeneral(general)
+    }
+
+    private func retireGeneral(_ general: EidosHost) {
+        requireKey()
         coordinator.retire()
         precondition(general.updateSnapshot(Data()))
         precondition(
@@ -417,7 +426,9 @@ extension MacSettingsCommand {
                 bytes(coordinator.sidebarSession) { second in
                     bytes(coordinator.switcherSession) { third in
                         bytes(coordinator.defaultBrowserSession) { browser in
-                            aven_general_pane_create(window, first, browser, second, third)
+                            bytes(coordinator.transparencySession) { sites in
+                                aven_general_transparency_create(window, first, browser, second, third, sites)
+                            }
                         }
                     }
                 }
@@ -448,13 +459,18 @@ extension MacSettingsCommand {
             fullURL: prefs.showFullURL, switcher: prefs.tabSwitcher)
     }
 
+    private var transparent: Bool {
+        (workspace.preferences ?? BrowserPreferences()).transparentWebContent
+    }
+
     private func refresh(_ general: EidosHost) {
         requireKey()
         let c = context()
         guard
             let frame = coordinator.present(
-                from: c.scope, current: platform, admitted: c.admitted, facts: facts, defaultBrowser: .macOS),
-            let browser = frame.defaultBrowser, frame.revision == generation
+                from: c.scope, current: platform, admitted: c.admitted, facts: facts, defaultBrowser: .macOS,
+                transparency: .macOS(enabled: transparent)),
+            let browser = frame.defaultBrowser, let sites = frame.transparency, frame.revision == generation
         else { fatalError("Unmatched group revisions") }
         var data = packet(1)
         data.append(frame.startup)
@@ -464,14 +480,16 @@ extension MacSettingsCommand {
         data.append(frame.sidebar)
         data.append(10)
         data.append(frame.switcher)
+        data.append(10)
+        data.append(sites)
         precondition(general.updateSnapshot(data))
         pane.layoutSubtreeIfNeeded()
         let menus = controls(general.root, NSPopUpButton.self)
         let toggles = controls(general.root, NSSwitch.self)
         precondition(defaultButtons(general).count == 1 && defaultButtons(general)[0].isEnabled)
-        precondition(menus.count == 4 && toggles.count == 3)
+        precondition(menus.count == 4 && toggles.count == 4)
         precondition(menus.map(\.indexOfSelectedItem) == [0, generation == 1 ? 0 : 1, 1, 1])
-        precondition(toggles.map(\.state) == [.on, .on, .off])
+        precondition(toggles.map(\.state) == [.on, .on, .off, transparent ? .on : .off])
         precondition(menus.allSatisfy(\.isEnabled) && toggles.allSatisfy(\.isEnabled))
     }
 
@@ -480,13 +498,14 @@ extension MacSettingsCommand {
         refresh(general)
         guard let scroll = controls(general.root, NSScrollView.self).first, let document = scroll.documentView
         else { fatalError("Missing General scroll") }
-        let titles = ["Startup", "Default browser", "Sidebar and address bar", "Tab switcher"]
+        let titles = ["Startup", "Default browser", "Sidebar and address bar", "Tab switcher", "Web transparency"]
         let labels = controls(document, NSTextField.self).filter {
             titles.contains($0.stringValue) && !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty
                 && $0.window === window
         }
         precondition(labels.map(\.stringValue) == titles)
-        let anchor = labels[3]
+        let indexToReveal = target.title == "Web transparency" ? 4 : 3
+        let anchor = labels[indexToReveal]
         let rect = anchor.convert(anchor.bounds, to: document)
         precondition(rect.minY > document.visibleRect.maxY && window.firstResponder === pane)
         var deliveries = 0
@@ -495,7 +514,7 @@ extension MacSettingsCommand {
                 target, pane: navigation.snapshot.pane, laidOutStaticTitles: labels.map(\.stringValue), in: context()
             ) { index in
                 deliveries += 1
-                precondition(index == 3)
+                precondition(index == indexToReveal)
                 var data = packet(2)
                 data.append(UInt8(index))
                 precondition(general.updateSnapshot(data))
@@ -506,6 +525,7 @@ extension MacSettingsCommand {
         requireKey()
         precondition(document.visibleRect.contains(rect) && anchor.visibleRect.contains(anchor.bounds))
         precondition(window.firstResponder === pane && changes.isEmpty)
+        if indexToReveal == 4 { return }
         try await changeLayout(general)
         try await verifyDefaultRequest(general)
     }
@@ -532,7 +552,8 @@ extension MacSettingsCommand {
         let bytes = changes.removeFirst()
         func resolve() throws -> DesktopGeneralSettings.Effect? {
             try coordinator.resolve(
-                bytes, current: platform, admitted: context().admitted, facts: facts, defaultBrowser: .macOS)
+                bytes, current: platform, admitted: context().admitted, facts: facts, defaultBrowser: .macOS,
+                transparency: .macOS(enabled: transparent))
         }
         var expected = workspace.preferences?.tabSwitcher ?? TabSwitcherPreferences()
         expected.layout = .gallery
@@ -571,7 +592,8 @@ extension MacSettingsCommand {
         let bytes = changes.removeFirst()
         func resolve() throws -> DesktopGeneralSettings.Effect? {
             try coordinator.resolve(
-                bytes, current: platform, admitted: context().admitted, facts: facts, defaultBrowser: .macOS)
+                bytes, current: platform, admitted: context().admitted, facts: facts, defaultBrowser: .macOS,
+                transparency: .macOS(enabled: transparent))
         }
         // Stop at the typed intent. Never request a change from the operating system.
         guard try resolve() == .macMakeDefault, try resolve() == nil else {
@@ -583,5 +605,91 @@ extension MacSettingsCommand {
         precondition(replay == nil && button.window == nil)
         precondition(NSApp.sendAction(selector, to: target, from: button))
         precondition(changes.isEmpty && workspace.preferences == before && window.firstResponder === pane)
+    }
+}
+
+extension MacSettingsCommand {
+    private func transparencyJourney() async throws {
+        requireKey()
+        precondition(navigation.snapshot.selected == .links && !transparent)
+        let field = try await invoke()
+        try await edit(field, text: "web transparency", revision: 1)
+        let table = try await expect(["Web transparency  ·  General"])
+        key(125, "\u{F701}", in: field)
+        precondition(table.selectedRow == 0)
+        key(36, "\r", in: field)
+        try await finish(field, action: "pick:0")
+        guard let general, navigation.snapshot.pane == .section(.general) else {
+            fatalError("Missing General destination")
+        }
+        try await changeTransparency(general)
+        try await verifySites(general)
+        retireGeneral(general)
+    }
+
+    private func resolveSites(_ bytes: Data) throws -> DesktopGeneralSettings.Effect? {
+        requireKey()
+        return try coordinator.resolve(
+            bytes, current: platform, admitted: context().admitted, facts: facts, defaultBrowser: .macOS,
+            transparency: .macOS(enabled: transparent))
+    }
+
+    private func receiveSites(_ suffix: String) async throws -> Data {
+        try await wait { !self.changes.isEmpty }
+        requireKey()
+        let session = coordinator.transparencySession
+        let expected = Data("1|\(owner.uuidString)|\(session.uuidString)|\(generation)|\(suffix)".utf8)
+        precondition(changes == [expected])
+        return changes.removeFirst()
+    }
+
+    private func changeTransparency(_ general: EidosHost) async throws {
+        requireKey()
+        let switches = controls(general.root, NSSwitch.self)
+        guard let toggle = switches.first(where: { $0.accessibilityLabel() == "Make supported websites transparent" }),
+            toggle.isEnabled, toggle.window === window, !toggle.isHiddenOrHasHiddenAncestor, toggle.state == .off,
+            let target = toggle.target, let selector = toggle.action
+        else { fatalError("Missing transparency switch") }
+        toggle.scrollToVisible(toggle.bounds)
+        precondition(!toggle.bounds.isEmpty && toggle.visibleRect.contains(toggle.bounds))
+        toggle.state = .on
+        precondition(NSApp.sendAction(selector, to: target, from: toggle))
+        let event = try await receiveSites("transparency|1")
+        guard !toggle.isEnabled, try resolveSites(event) == .macTransparency(true), try resolveSites(event) == nil,
+            workspace.updateBrowserPreferences({ $0.transparentWebContent = true }) != nil
+        else { fatalError("Unexpected transparency toggle") }
+        generation += 1
+        refresh(general)
+        let stale = try resolveSites(event)
+        precondition(stale == nil && coordinator.activeRevision == generation && toggle.window == nil)
+        precondition(NSApp.sendAction(selector, to: target, from: toggle))
+        precondition(changes.isEmpty && transparent)
+    }
+
+    private func verifySites(_ general: EidosHost) async throws {
+        requireKey()
+        let buttons = controls(general.root, NSButton.self)
+        guard let button = buttons.first(where: { $0.accessibilityLabel() == "Site Transparency" }),
+            button.isEnabled, !button.isHiddenOrHasHiddenAncestor, button.window === window
+        else { fatalError("Missing Site Transparency button") }
+        button.scrollToVisible(button.bounds)
+        precondition(!button.bounds.isEmpty && button.visibleRect.contains(button.bounds))
+        let before = workspace.preferences
+        button.performClick(nil)
+        let event = try await receiveSites("sites|open")
+        guard !button.isEnabled, try resolveSites(event) == .siteTransparencyOpened,
+            try resolveSites(event) == nil, navigation.snapshot.pane == .siteTransparency,
+            navigation.backTarget == .siteTransparencyLauncher
+        else { fatalError("Unexpected detail route") }
+        requireKey()
+        let detail = context()
+        precondition(navigation.perform(.back, from: detail.scope, current: platform, admitted: detail.admitted))
+        precondition(navigation.snapshot.pane == .section(.general))
+        generation += 1
+        refresh(general)
+        let stale = try resolveSites(event)
+        precondition(stale == nil && coordinator.activeRevision == generation && button.window == nil)
+        precondition(changes.isEmpty && workspace.preferences == before && window.firstResponder === pane)
+        precondition(filter.stringValue == "local fixture")
     }
 }
