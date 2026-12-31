@@ -49,7 +49,20 @@ import SwiftUI
         static let height: CGFloat = 40
         #if AVEN_FIND_HORIZONTAL_OVERFLOW
             @ObservedObject var panel: PanelSize
-            private var surface: some View { Embedded(host: host).frame(width: panel.width) }
+            #if EIDOS_COMPOSITION_PROBE
+                let probe: EidosTemplateProbe
+                let separate: Bool
+                @ViewBuilder private var surface: some View {
+                    let embedded = Embedded(host: host).frame(width: panel.width)
+                    if separate {
+                        embedded.overlay { EidosTemplateOverlay(probe: probe) }
+                    } else {
+                        embedded
+                    }
+                }
+            #else
+                private var surface: some View { Embedded(host: host).frame(width: panel.width) }
+            #endif
         #else
             private var surface: some View { Embedded(host: host).frame(maxWidth: 360) }
         #endif
@@ -386,7 +399,15 @@ struct Visual {
             host.onIntent = { _ in unexpected = true }
             #if AVEN_FIND_HORIZONTAL_OVERFLOW
                 let panel = PanelSize(width: width)
-                let bar = MountedBar(host: host, panel: panel)
+                #if EIDOS_COMPOSITION_PROBE
+                    guard let mode = ProcessInfo.processInfo.environment["AVEN_TEMPLATE_MODE"],
+                        ["grouped", "separate"].contains(mode)
+                    else { throw Issue.state }
+                    let probe = EidosTemplateProbe(host: host)
+                    let bar = MountedBar(host: host, panel: panel, probe: probe, separate: mode == "separate")
+                #else
+                    let bar = MountedBar(host: host, panel: panel)
+                #endif
                 var measuredLeft: CGFloat = 0
             #else
                 let bar = MountedBar(host: host)
@@ -407,6 +428,9 @@ struct Visual {
         window.appearance = appearance
         window.contentView = root
         defer { window.close() }
+        #if EIDOS_COMPOSITION_PROBE
+            defer { probe.close() }
+        #endif
         #if !REFERENCE
             root.layoutSubtreeIfNeeded()
         #endif
@@ -506,6 +530,9 @@ struct Visual {
             let desired = NSRange(location: 0, length: scene.selected ? full.length : 0)
             if scene.selected { editor.selectAll(nil) } else { editor.setSelectedRange(desired) }
             if !scene.focused && !window.makeFirstResponder(nil) { throw Issue.focus }
+            #if EIDOS_COMPOSITION_PROBE
+                probe.refresh()
+            #endif
             let trigger = ContinuousClock.now
             try await settle()
             root.layoutSubtreeIfNeeded()
@@ -585,6 +612,10 @@ struct Visual {
                 }
                 let buttons = descendants(host.root).compactMap { $0 as? NSButton }
                 guard buttons.count == FindTemplates.actions.count else { throw Issue.state }
+                #if EIDOS_COMPOSITION_PROBE
+                    guard let symbol = magnifier as? NSImageView else { throw Issue.image }
+                    var originals = [symbol]
+                #endif
                 for action in FindTemplates.actions {
                     let enabled = action.key == "close" || !scene.text.isEmpty
                     guard let button = buttons.first(where: { $0.accessibilityIdentifier() == "find." + action.key }),
@@ -607,7 +638,34 @@ struct Visual {
                             images.first?.superview?.alphaValue ?? -1)
                         throw Issue.image
                     }
+                    #if EIDOS_COMPOSITION_PROBE
+                        originals.append(glyph)
+                    #endif
                 }
+                #if EIDOS_COMPOSITION_PROBE
+                    let visible = originals.filter { $0.visibleRect.contains($0.bounds) }
+                    let expected = visible.count
+                    guard expected >= buttons.count, originals.dropFirst().allSatisfy({ visible.contains($0) })
+                    else { throw Issue.image }
+                    let mounted = mode == "separate" ? expected : 0
+                    let mirrors = descendants(root).compactMap { $0 as? NSImageView }.filter {
+                        !$0.isDescendant(of: host.root) && !$0.isHiddenOrHasHiddenAncestor
+                            && $0.image?.isTemplate == true
+                    }
+                    log(
+                        "templates \(mode) \(theme)-\(Int(width))-\(scene.name) \(probe.templateCount) \(probe.mountedCount) \(mirrors.count)"
+                    )
+                    guard probe.templateCount == expected, probe.mountedCount == mounted, mirrors.count == mounted
+                    else { throw Issue.image }
+                    for original in visible where mode == "separate" {
+                        guard let mirror = mirrors.first(where: { $0.image === original.image }),
+                            mirror.window === window, !mirror.isAccessibilityElement(), !mirror.acceptsFirstResponder,
+                            mirror.hitTest(.zero) == nil,
+                            original.convert(original.bounds, to: root) == mirror.convert(mirror.bounds, to: root),
+                            original.contentTintColor == mirror.contentTintColor, original.isEnabled == mirror.isEnabled
+                        else { throw Issue.image }
+                    }
+                #endif
                 if checkGap {
                     try GapCheck.run(
                         host: host.root, panel: root, crop: crop, buttons: buttons,
