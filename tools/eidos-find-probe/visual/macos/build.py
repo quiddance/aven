@@ -30,6 +30,44 @@ def git(directory, *args):
     return subprocess.check_output(["git", "--no-optional-locks", "-C", directory, *args], text=True).strip()
 
 
+def reference_sources(root, main):
+    if root is None:
+        return ROOT
+    root = root.resolve(strict=True)
+    if (
+        Path(git(root, "rev-parse", "--show-toplevel")).resolve() != root
+        or git(root, "rev-parse", "HEAD") != main
+        or git(root, "status", "--porcelain", "--untracked-files=all")
+    ):
+        raise SystemExit("Expected a clean reference checkout at fetched main")
+    return root
+
+
+def check_reference_objects(root, debug, commands):
+    # A stale scratch directory can still describe a build from the candidate.
+    for name, folder in (
+        ("AvenCore", "core"),
+        ("AvenUI", "platforms/macos"),
+        ("AvenKit", "platforms/macos"),
+        ("AvenWebKit", "platforms/ios"),
+    ):
+        matches = [c for c in commands.values() if c["moduleName"] == name]
+        if len(matches) != 1 or not matches[0]["sources"]:
+            raise SystemExit(f"Missing or ambiguous reference module {name}")
+        module = debug / f"{name}.build"
+        command = matches[0]
+        expected = root / folder / "Sources" / name
+        for source in command["sources"]:
+            path = Path(source).resolve(strict=True)
+            if name == "AvenKit" and path == module / "DerivedSources/resource_bundle_accessor.swift":
+                continue
+            if not path.is_relative_to(expected):
+                raise SystemExit(f"Unexpected reference source for {name}")
+        objects = set(module.glob("*.o"))
+        if not objects or objects != {Path(obj) for obj in command["objects"]} or any(o.is_symlink() for o in objects):
+            raise SystemExit(f"Unexpected reference objects for {name}")
+
+
 def link(args):
     main = git(ROOT, "rev-parse", "origin/main")
     candidate = git(ROOT, "rev-parse", "HEAD")
@@ -37,13 +75,17 @@ def link(args):
         raise SystemExit("Expected fetched origin/main")
     # The harness is allowed to change. Never stamp modified product inputs with a clean revision.
     inputs = ["Package.swift", "core", "platforms/macos", "assets/icons"]
-    git(ROOT, "diff", "--exit-code", main, "--", *inputs)
+    reference_root = reference_sources(args.reference_root, main)
+    shared = inputs if reference_root == ROOT else [item for item in inputs if item != "core"]
+    git(ROOT, "diff", "--exit-code", main, "--", *shared)
     if git(
         ROOT,
         "status",
         "--porcelain",
         "--",
         *inputs,
+        "platforms/desktop/find-ui",
+        "tools/eidos-find-probe/visual/macos",
         "tools/eidos-find-probe/src",
         "tools/eidos-find-probe/geometry",
         "tools/eidos-find-probe/combined",
@@ -69,6 +111,8 @@ def link(args):
     ref = args.reference.resolve()
     debug = (ref / "swift/debug").resolve()
     commands = json.loads((debug / "description.json").read_text())["swiftCommands"]
+    if args.reference_root is not None:
+        check_reference_objects(reference_root, debug, commands)
     flags = next(c for c in commands.values() if c["moduleName"] == "AvenUI")["otherArguments"]
     maps = [x for i, flag in enumerate(flags) if flag == "-Xcc" for x in flags[i : i + 2]]
     modules = ["AvenCore", "AvenWebKit", "AvenBridge", "CustosMac", "AvenKit", "AvenUI"]
@@ -76,7 +120,7 @@ def link(args):
     reference = [
         "-D",
         "REFERENCE",
-        ROOT / "platforms/macos/Tests/AvenUITests/QuickViewTestPage.swift",
+        reference_root / "platforms/macos/Tests/AvenUITests/QuickViewTestPage.swift",
         *objects,
         ref / "cargo/release/libcustos.a",
         "-liconv",
@@ -147,6 +191,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ["main", "host-sha256", "archive-sha256"]:
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--reference-root", type=Path, help="Clean main checkout used for the Swift reference build")
     parser.add_argument("--eidos", choices=EIDOS, default="16", help="Backend generation (historical default: 16)")
     parser.add_argument("--module-sha256", help="Reviewed EidosHost.swiftmodule digest for #17 and later")
     args = parser.parse_args()

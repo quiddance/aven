@@ -22,8 +22,13 @@ from earlier probes. Keep the existing production pin.
    Check out Custos `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`.
    Retain the debug SwiftPM modules, objects and bundle together with
    the release Custos archive. Verify those inputs came from the specified
-   main sources. The linker checks tracked source equality, but cannot
-   establish the origin of previously built objects.
+   main sources. When the draft changes Core, build the reference in a separate
+   clean checkout at fetched main. Pass its path as `--reference-root` alongside
+   the existing `--reference` scratch directory. The linker checks the reference
+   revision, Swift source paths and object inventory. Rebuild in a clean slot
+   and retain the build receipt because SwiftPM metadata cannot attest object
+   contents. Without this option, candidate Core must still match main.
+   The Mac product UI and icon inputs must match main in either mode.
 2. Build just the AppKit module and static library using the
    [native host commands](../../native/README.md#appkit) with the #22
    header, a dedicated `.local/templates-native` output and macOS 14 target.
