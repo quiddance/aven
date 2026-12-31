@@ -21,10 +21,12 @@ def environment(fields):
     return dict(os=os_version, locale=language, contrast=contrast, motion=motion, scale_percent=int(scale))
 
 
-def cases():
+def cases(setup):
+    states = ("empty",) if setup == "initial" else ("short", "long", "empty")
+    widths = (250, 249, 240, 360) if setup == "initial" else (360, 240, 249, 250)
     for theme in ("light", "dark"):
-        for state in ("short", "long", "empty"):
-            for width in (360, 240, 249, 250):
+        for state in states:
+            for width in widths:
                 yield theme, state, width
 
 
@@ -60,7 +62,7 @@ def collect(args):
     with args.stream.open("rb") as stream:
         if args.command == "plan":
             context = environment(stream.readline(256).decode("ascii").split())
-            result["frames"] = [frame(context, *case, args.setup) for case in cases()]
+            result["frames"] = [frame(context, *case, args.setup) for case in cases(args.setup)]
             path = args.output
         else:
             check(re.fullmatch("[a-f0-9]{40}", args.revision), "invalid source revision")
@@ -71,9 +73,9 @@ def collect(args):
             result.update(run=args.run, build=args.build, revision=args.revision)
             args.output.mkdir(mode=0o700)
             path = args.output / "manifest.json"
-            for theme, state, width in cases():
+            for theme, state, width in cases(args.setup):
                 header = stream.readline(256).decode("ascii").split()
-                role = ("fresh-" if args.setup == "fresh" else "") + args.command
+                role = ("" if args.setup == "mounted" else args.setup + "-") + args.command
                 check(header[5:] == [role, theme, state, str(width), "48"], "unexpected frame header")
                 metadata = frame(environment(header[:5]), theme, state, width, args.setup)
                 size = width * 48 * 4
@@ -93,7 +95,7 @@ if __name__ == "__main__":
         parser = commands.add_parser(role)
         parser.add_argument("stream", type=Path)
         parser.add_argument("output", type=Path)
-        parser.add_argument("--setup", choices=["fresh", "mounted"], required=True)
+        parser.add_argument("--setup", choices=["fresh", "mounted", "initial"], required=True)
         if role != "plan":
             for key in ("revision", "build", "run"):
                 parser.add_argument("--" + key, required=True)

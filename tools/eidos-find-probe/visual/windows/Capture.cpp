@@ -250,12 +250,17 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
     Later(&Probe::Exercise);
   }
 
+  bool Initial() const {
+    return mode == L"--initial-main" || mode == L"--initial-candidate";
+  }
+
   bool Fresh() const {
-    return mode == L"--fresh-main" || mode == L"--fresh-candidate";
+    return Initial() || mode == L"--fresh-main" || mode == L"--fresh-candidate";
   }
 
   void CreateSurface() {
-    if (mode == L"--main" || mode == L"--fresh-main") {
+    if (mode == L"--main" || mode == L"--fresh-main" ||
+        mode == L"--initial-main") {
       bar = std::make_unique<Bar>(
           style, [](const wchar_t*, bool, bool) {}, [] {});
       auto popup = (*bar).*PopupMember(PopupTag{});
@@ -292,6 +297,27 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
     }
   }
 
+  void VerifyInitialButtons() {
+    auto check = [&](uint32_t index, const wchar_t* id, const wchar_t* name,
+                     bool enabled) {
+      const auto button = bar ? surface.Child()
+                                    .as<controls::Grid>()
+                                    .Children()
+                                    .GetAt(index)
+                                    .as<controls::Button>()
+                              : Control<controls::Button>(id);
+      Require(
+          button.IsLoaded() &&
+              button.Visibility() == xaml::Visibility::Visible &&
+              xaml::Automation::AutomationProperties::GetName(button) == name,
+          "initial button identity or visibility");
+      Require(button.IsEnabled() == enabled, "initial button availability");
+    };
+    check(3, L"find.previous", L"Find Previous", false);
+    check(4, L"find.next", L"Find Next", false);
+    check(5, L"find.close", L"Close Find", true);
+  }
+
   void Exercise() { Capture(); }
   winrt::fire_and_forget Capture() {
     try {
@@ -320,10 +346,15 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
           surface.Background(aven::winui::Brush(bg));
         if (Fresh())
           panel.Children().Append(surface);
+        constexpr int kRegularWidths[] = {360, 240, 249, 250};
+        constexpr int kInitialWidths[] = {250, 249, 240, 360};
+        const auto& widths = Initial() ? kInitialWidths : kRegularWidths;
         for (std::string_view state : {"short", "long", "empty"}) {
           const bool empty = state == "empty";
+          if (Initial() && !empty)
+            continue;
           const bool large = state == "long";
-          for (int width : {360, 240, 249, 250}) {
+          for (int width : widths) {
             phase = "layout";
             panel.Width(width);
             controls::TextBox::TextChanged_revoker observer;
@@ -400,6 +431,8 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
               Require(label.Visibility() == (empty ? xaml::Visibility::Collapsed
                                                    : xaml::Visibility::Visible),
                       "count visibility");
+              if (Initial())
+                VerifyInitialButtons();
               if (!empty) {
                 Require(label.Text() ==
                             (large ? L"123456789 of 987654321" : L"1 of 2"),
@@ -470,7 +503,8 @@ int wmain(int argc, wchar_t** argv) {
   mode = argv[1];
   Require(mode == L"--environment" || mode == L"--main" ||
               mode == L"--candidate" || mode == L"--fresh-main" ||
-              mode == L"--fresh-candidate",
+              mode == L"--fresh-candidate" || mode == L"--initial-main" ||
+              mode == L"--initial-candidate",
           "invalid mode");
   OwnedFixtureWatchdog watchdog;
   try {

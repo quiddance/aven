@@ -63,7 +63,9 @@ Keep every failure and never reuse a run ID or overwrite a directory.
 
 First run `--environment` and save stdout as environment.bin. From the private
 evidence directory, set PACK to the absolute path to [collect.py](collect.py).
-Declare both required sets **before** collecting pixels.
+Declare the required sets **before** collecting pixels. For the optional
+initial-empty comparison, include `initial` in the loop alongside `fresh`
+and `mounted`.
 
 ```sh
 for setup in fresh mounted; do
@@ -72,12 +74,13 @@ done
 ```
 
 Each row below needs two separate invocations per side. Save stdout in
-a different file for each invocation. Keep the two setups separate.
+a different file for each invocation. Keep the setups separate.
 
 | Setup | Reference | Candidate | When the palette changes |
 | --- | --- | --- | --- |
 | fresh | `--fresh-main` | `--fresh-candidate` | Create the controls for each theme, then apply colors before mounting. |
 | mounted | `--main` | `--candidate` | Mount first, then apply light and dark colors to the same controls. |
+| initial | `--initial-main` | `--initial-candidate` | As in fresh, with the query empty from the start. |
 
 [AvenView](../../../../platforms/windows/WinUI/AvenView.h#L173-L178)
 constructs Find before [theme application](../../../../platforms/windows/WinUI/AvenView.h#L1107-L1120).
@@ -95,7 +98,7 @@ trimming separately before and after rendering. A late reset could explain
 the earlier #19 failure, but that run did not identify the failed predicate.
 The cause remains unconfirmed.
 
-For each setup, set prefix to `fresh` or `mounted` and use the following file names.
+For each setup, set prefix to `fresh`, `mounted` or `initial` and use the following file names.
 
 ```sh
 set -e
@@ -124,9 +127,10 @@ python3 -B "$tool" paired "$prefix.json" "$prefix-main-first" "$prefix-candidate
 Exit 1 reports differences. Exit 2 rejects the evidence or command.
 Never promote a mismatching or unreviewed capture.
 
-Each run samples light then dark, with short, long and empty counts at 360,
-240, 249 and 250 DIP. The query is alpha until cleared. The checkpoint allows
-10 ms for dispatch before count refresh, then waits for two compositor
+All setups sample light then dark. Fresh and mounted use short, long and
+empty counts at 360, 240, 249 and 250 DIP. The query is alpha until cleared.
+Initial uses only empty counts at 250, 249, 240 and 360 DIP. Each checkpoint
+uses the dispatch rule above before count refresh, then waits for two compositor
 commit requests with a 100 ms delay after each. These are scheduled waits,
 not elapsed-time measurements. The panel must be loaded at the origin,
 48 DIP tall at 100% scale, with the expected active theme and query, no
@@ -139,6 +143,30 @@ version, XAML language, system contrast, animation setting and scale.
 High contrast and other scales are outside this fixture. The checked
 protocol covers synthetic static states only. Full journey, motion,
 private windows, screen reader and keyboard checks remain separate.
+
+## Initial empty query
+
+Use `--setup initial` to package eight frames with separate IDs starting
+with `initial-light-empty-250`. Each theme gets new controls, with no
+preceding short or long query. The first sampled panel is 250 DIP wide.
+The candidate retains its ordinary 360 × 46 host initialization. Before
+and after each bitmap the collector checks for a collapsed count and
+loaded, visible, named controls. Find Previous and Find Next must be
+disabled and Close Find must be enabled. These are readbacks of native
+properties. The collector never forces a button state.
+
+A separate 31 December 2026 scratch diagnostic used the main inputs from
+`b7301222`, collector source from `aa0e4b15` and Eidos #20. Its Windows ARM64
+executable SHA-256 was
+`6cc60f9f99e2bacf3c242a6285685bd09e621bd9ec4cc87c97e4c069f3806c9f`.
+With fresh controls and an initially empty query, it captured 250 DIP
+three times, 249 once and 250 three more times per theme. In two independent
+pairs, every light frame differed at 48 pixels in the arrow glyphs, with a
+maximum channel difference of 59. Dark frames differed at one pixel on the
+query curve at (126, 11) at 250 DIP and matched at 249 DIP. Those captures
+did not check button availability. They motivate this setup and do not
+establish a cause or qualify the new sequence. Keep the standard comparisons
+and their failures separate.
 
 ## Qualification on 31 December 2026
 
