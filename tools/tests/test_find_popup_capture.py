@@ -3,6 +3,8 @@
 import hashlib
 import json
 import runpy
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -31,6 +33,24 @@ class FindPopupTests(unittest.TestCase):
         COLLECT(args)
         manifest = output if command == "plan" else output / "manifest.json"
         return json.loads(manifest.read_bytes())["frames"], output
+
+    def test_watchdog_encloses_window_hooks(self):
+        with tempfile.TemporaryDirectory() as output:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    "import attached, pathlib, sys; attached.generate(pathlib.Path(sys.argv[1]))",
+                    output,
+                ],
+                cwd=DIRECTORY,
+                check=True,
+                timeout=10,
+            )
+            source = (Path(output) / "Attached.cpp").read_text()
+        self.assertEqual(source.count("HiddenWindows guard;"), 1)
+        self.assertIn("  OwnedFixtureWatchdog watchdog;\n  HiddenWindows guard;\n  try {", source)
 
     def test_exact_popup_streams(self):
         for setup, steps in STEPS.items():

@@ -93,3 +93,9 @@ the same image path and creation time on one limited-query handle.
 unknown. Termination could not be confirmed. The guest slot and transfer
 remain reserved. No forced termination, reset or further popup run was
 attempted.
+
+The follow-up generator constructs the process window observers directly
+after the fixture watchdog so their setup and teardown fall inside its
+lifetime. A generation test checks this order. This source change has
+only been checked offline. It was absent from the executable above and
+does not establish a cause or fix for the incomplete run.

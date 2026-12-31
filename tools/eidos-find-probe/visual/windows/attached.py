@@ -28,10 +28,11 @@ def generate(out):
         + """  Require(mode == L"--environment" || mode == L"--popup-main" ||
               mode == L"--popup-candidate" || mode == L"--popup-query-main" ||
               mode == L"--popup-query-candidate", "invalid popup mode");
-  HiddenWindows guard;
 """
         + text[end:]
     )
+    # Destruction runs in reverse order. Keep the window hooks inside the fixture watchdog.
+    replace("  OwnedFixtureWatchdog watchdog;", "  OwnedFixtureWatchdog watchdog;\n  HiddenWindows guard;")
     replace('return mode == L"--retained-main" || mode == L"--retained-candidate";', "return true;")
     replace(
         'mode == L"--initial-main" || mode == L"--retained-main"',
