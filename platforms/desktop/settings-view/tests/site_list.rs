@@ -230,3 +230,23 @@ fn denial_and_invalid_rows_are_terminal() {
             .all(|n| n.label != WINDOWS && n.label != LIST));
     }
 }
+
+#[test]
+fn older_denial_preserves_current_actions_but_current_denial_always_retires() {
+    let (mut ui, mut view, events) = mount(Platform::Mac);
+    assert!(apply(&mut view, 0, frame(1, "mac")));
+    let field = node(&ui, MAC);
+    send(&mut ui, field, Some(("site", 0)));
+    assert!(apply(&mut view, 1, frame(2, "mac")));
+    let row = node(&ui, "Edit transparency for example.test");
+    assert!(!view.apply(0, 3, None));
+    send(&mut ui, row, None);
+    expect(&events, 1, 2, &format!("edit|{ID}"));
+    assert!(apply(&mut view, 1, frame(3, "mac")));
+    assert!(!view.apply(1, 1, None));
+    assert!(!apply(&mut view, 1, frame(4, "mac")));
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label != MAC && n.label != LIST));
+}

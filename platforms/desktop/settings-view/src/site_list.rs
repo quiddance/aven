@@ -440,16 +440,17 @@ impl SiteList {
         Some(Self { state, latest: 0 })
     }
 
-    /// Pass the generation captured when issuing the query. None revokes the opening.
+    /// Pass the generation captured when issuing the query. None revokes the current generation.
     pub fn apply(&mut self, generation: u64, revision: u64, bytes: Option<&[u8]>) -> bool {
         let state = &self.state;
         let Some(current) = state.generation.get() else {
             return false;
         };
+        if generation < current {
+            return false;
+        }
         if bytes.is_some()
-            && (generation < current
-                || (generation == current && revision <= self.latest)
-                || state.admitting.get())
+            && ((generation == current && revision <= self.latest) || state.admitting.get())
         {
             return false;
         }
