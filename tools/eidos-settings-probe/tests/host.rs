@@ -1416,3 +1416,151 @@ fn sidebar_settings_revoke_missing_controls_and_emit_one_current_edit() {
     assert!(pick(&mut root, final_menu, 1).is_empty());
     assert!(!probe_step(&mut root, b"1"));
 }
+
+const SWITCHER_SESSION: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000004";
+
+fn general_root(window: &str, sessions: [&str; 3]) -> Option<Root> {
+    let [startup, sidebar, switcher] = sessions.map(|session| bytes(session.as_bytes()));
+    // SAFETY: all buffers live through the call and Root owns the result.
+    let ui = unsafe {
+        aven_settings_probe::aven_general_pane_create(
+            bytes(window.as_bytes()),
+            startup,
+            sidebar,
+            switcher,
+        )
+    };
+    (!ui.is_null()).then(|| Root(ui))
+}
+
+fn general_frames(revision: u64) -> Vec<u8> {
+    let frames = [
+        json!({"version":1,"window":WINDOW,"session":SESSION,"revision":revision,
+            "restore":true,"warn":true,"canRestore":true,"canWarn":true}),
+        json!({"version":1,"window":WINDOW,"session":PEER,"revision":revision,
+            "position":"right","fullURL":false}),
+        json!({"version":1,"window":WINDOW,"session":SWITCHER_SESSION,"revision":revision,
+            "layout":"list","scope":"allSpaces","count":5}),
+    ];
+    let mut data = vec![1];
+    data.extend(revision.to_le_bytes());
+    data.extend(frames.map(|f| f.to_string()).join("\n").bytes());
+    data
+}
+
+fn reveal_request(revision: u64, heading: u8) -> Vec<u8> {
+    let mut data = vec![2];
+    data.extend(revision.to_le_bytes());
+    data.push(heading);
+    data
+}
+
+#[test]
+fn general_pane_reveals_each_current_heading_once_without_focus_or_edits() {
+    let mut root = general_root(WINDOW, [SESSION, PEER, SWITCHER_SESSION]).unwrap();
+    assert!(probe_step(&mut root, &general_frames(1)));
+    let old = root.node("Show full URL in the address bar").unwrap();
+    assert!(probe_step(&mut root, &general_frames(2)));
+    // SAFETY: the root is live and the synthetic switch uses no borrowed text.
+    unsafe { eidos_ui_event(root.0, old, 2, bytes(&[]), 1) };
+    assert!(root.drain().is_empty());
+    // SAFETY: inspect owned values on the root's creating thread.
+    let nodes = unsafe { (*root.0).inspect() };
+    let mut scrolls = nodes.iter().filter(|n| n.kind == 6);
+    let scroll = scrolls.next().unwrap().id;
+    assert!(scrolls.next().is_none());
+    for (index, title) in [
+        (0, "Startup"),
+        (1, "Sidebar and address bar"),
+        (2, "Tab switcher"),
+    ] {
+        let heading = nodes.iter().find(|n| n.text == title).unwrap().id;
+        let request = reveal_request(2, index);
+        // SAFETY: the request lives through synchronous dispatch.
+        assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(&request)) }, 1);
+        let mut targets = Vec::new();
+        let edits = root.updates(|cmd| {
+            assert_ne!(cmd.op, 13);
+            if cmd.op == 64 {
+                targets.push((cmd.id, cmd.index));
+            }
+        });
+        assert!(edits.is_empty());
+        assert_eq!(targets, [(heading, scroll)]);
+    }
+    assert!(!probe_step(&mut root, &reveal_request(2, 2)));
+    assert!(root.node("View").is_none());
+    assert!(!probe_step(&mut root, &general_frames(3)));
+}
+
+#[test]
+fn general_pane_forwards_raw_edits_and_clears_all_groups() {
+    let mut root = general_root(WINDOW, [SESSION, PEER, SWITCHER_SESSION]).unwrap();
+    assert!(probe_step(&mut root, &general_frames(1)));
+    for (label, value, session, change) in [
+        ("Warn before quitting", 0, SESSION, "warn|0"),
+        ("Show full URL in the address bar", 1, PEER, "fullURL|1"),
+    ] {
+        let id = root.node(label).unwrap();
+        // SAFETY: dispatch to this thread's live UI without text.
+        unsafe { eidos_ui_event(root.0, id, 2, bytes(&[]), value) };
+        assert_eq!(
+            root.drain(),
+            [format!("1|{WINDOW}|{session}|1|{change}").into_bytes()]
+        );
+    }
+    let id = root.node("View").unwrap();
+    let payload = [1u64.to_le_bytes().as_slice(), &1u32.to_le_bytes()].concat();
+    // SAFETY: the UI and menu payload live through synchronous dispatch.
+    unsafe { eidos::eidos_ui_extension_event(root.0, id, bytes(&payload)) };
+    assert_eq!(
+        root.drain(),
+        [format!("1|{WINDOW}|{SWITCHER_SESSION}|1|layout|gallery").into_bytes()]
+    );
+    assert!(probe_step(&mut root, b""));
+    assert!(root.node("View").is_none());
+    assert!(root.node("Sidebar position").is_none());
+    assert!(root.node("Warn before quitting").is_none());
+    assert!(!probe_step(&mut root, &general_frames(2)));
+}
+
+#[test]
+fn general_pane_rejects_malformed_stale_or_partial_delivery_permanently() {
+    for ids in [
+        [SESSION, SESSION, PEER],
+        [SESSION, PEER, SESSION],
+        [SESSION, PEER, PEER],
+    ] {
+        assert!(general_root(WINDOW, ids).is_none());
+    }
+    let ids = [SESSION, PEER, SWITCHER_SESSION];
+    assert!(general_root("bad", ids).is_none());
+    let mut cross = general_root(WINDOW, [SESSION, SWITCHER_SESSION, PEER]).unwrap();
+    assert!(!probe_step(&mut cross, &general_frames(1)));
+    assert!(cross.node("Warn before quitting").is_none());
+    drop(cross);
+    let mut trailing = general_frames(2);
+    trailing.push(b'\n');
+    let mut truncated = general_frames(2);
+    truncated.pop();
+    let mut mismatched = general_frames(2);
+    mismatched[1] = 3;
+    for invalid in [
+        trailing,
+        truncated,
+        mismatched,
+        vec![1],
+        vec![3; 10],
+        general_frames(1),
+        reveal_request(0, 0),
+        reveal_request(1, 3),
+    ] {
+        let mut root = general_root(WINDOW, ids).unwrap();
+        assert!(probe_step(&mut root, &general_frames(1)));
+        assert!(!probe_step(&mut root, &invalid));
+        assert!(root.node("Warn before quitting").is_none());
+        assert!(root.node("Sidebar position").is_none());
+        assert!(root.node("View").is_none());
+        assert!(!probe_step(&mut root, &general_frames(4)));
+    }
+}

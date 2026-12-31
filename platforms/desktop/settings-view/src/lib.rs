@@ -1,4 +1,5 @@
 //! Inactive Settings views. The owner supplies presentation state and admission.
+pub mod general;
 pub mod header;
 mod preferences;
 pub mod sidebar;
