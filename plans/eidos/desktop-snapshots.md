@@ -744,3 +744,12 @@ and using the control text color matched all 20 fresh panels and 18 of
 differed at 33 pixels by one level. This is a diagnostic configuration.
 The ordinary build reproduced all 160 earlier #46 images. The original
 failures and baseline remain in effect.
+
+## Retained editor admission · QUI-635
+
+The [equal-stack test](mac-find-retained-order.md) used Eidos #49. With
+the field below the embedded host, all 20 retained comparisons were exact
+in the first session and all 20 fresh comparisons were exact in the second.
+The other plan in each session timed out at the initial editor guard. No
+session completed both plans. Do not combine the two results for acceptance.
+The reverse order kept the earlier 33 changed pixels.

@@ -258,3 +258,12 @@ Back invalidated queued menu choices on both platforms in the owner tests.
 Eidos #43 passed 282 Swift tests across 43 suites, 25 Rust configurations
 with Windows ARM64 checks, eight exchanges and 14 runner tests. No live
 pane or native application default changed.
+
+## Disabled Startup actions · QUI-634
+
+The ordinary performClick diagnostic also stopped at the disabled-control
+precondition on #43. With the [Eidos #50 fix](https://github.com/quiddance/eidos/pull/50)
+the [unchanged Startup and menu probes](../../tools/eidos-settings-probe/native/Startup.md)
+and the separate diagnostic each passed twice in the isolated Mac guest.
+All 29 combined host checks passed. Retain the two #43 failures. The new
+evidence is for test-only #50, with no shipping SDK change.
