@@ -76,6 +76,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopSidebarTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopSpaceResetTests",
     "AvenCoreDesktopBridgeTests.DesktopTabSwitcherSettingsTests",
+    "AvenCoreDesktopBridgeTests.DesktopTabSwitcherTests",
     "AvenCoreDesktopBridgeTests.DesktopToolbarBindingTests",
     "AvenCoreDesktopBridgeTests.DesktopWindowTransferTests",
 )

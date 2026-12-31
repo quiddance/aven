@@ -1,4 +1,4 @@
-# Named desktop host checks · QUI-573, QUI-575, QUI-579, QUI-583, QUI-586, QUI-592, QUI-600, QUI-605, QUI-606, QUI-610 and QUI-615
+# Named desktop host checks · QUI-573, QUI-575, QUI-579, QUI-583, QUI-586, QUI-592, QUI-600, QUI-605, QUI-606, QUI-610, QUI-615 and QUI-626
 
 This standalone test links [Settings controls](../../plans/eidos/settings-view.md) with the existing [combined probe](../eidos-find-probe/combined/README.md). Folio owns the only default factory. Both Lorica factories and the Find factories remain in the same Rust archive. There is no shipping build change. Never link this test archive alongside a production Eidos runtime.
 
@@ -7,6 +7,16 @@ Use the same archive for the [regular window](Desktop.md) and
 uses the same six synthetic frames as AppKit. Build the Rust archive and
 native backends from Eidos #43 together. Earlier results, including #41, apply
 only to the recorded binaries.
+
+## Tab switcher preferences · QUI-626
+
+Supply the window and session from the [fixture](tests/fixtures/switcher-v1.jsonl)
+to the [switcher factory](native/SwitcherProbe.h). Send ASCII `1`, `2`,
+`3`, `4` in order, then an empty snapshot to retire all three controls.
+Release a rejected root. Both [AppKit](native/Switcher.md) and
+[WinUI](native/windows/switcher.md) consume synthetic frames without
+opening a browser workspace. Wait for the native selection event to be
+delivered before checking the disabled controls.
 
 ## Command editor · QUI-615
 
@@ -178,7 +188,7 @@ Check native definitions with Xcode LLVM. Expect one strong text definition of e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 for lib in .local/settings-target/aarch64-apple-darwin/debug/libaven_settings_probe.a .local/settings-target/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
   xcrun llvm-nm --no-llvm-bc --defined-only --extern-only "$lib" |
-    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_mac_search_probe_create|aven_mac_search_session_create|aven_about_probe_create|aven_archive_probe_create|aven_command_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
+    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_mac_search_probe_create|aven_mac_search_session_create|aven_about_probe_create|aven_archive_probe_create|aven_command_probe_create|aven_switcher_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
 done
 ```
 

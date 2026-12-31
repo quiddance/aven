@@ -724,3 +724,13 @@ and mounted passed 8/24. A one-pixel repeat difference and the mounted
 query colors still block parity. The 65 offline visual checks passed.
 The collector checks editor state and geometry. It does not send keys or
 exercise navigation. No baseline was promoted.
+
+### Mac Find field and tint · QUI-616
+
+The [composition experiment](mac-find-composition.md) verified the
+collapsed field at 276 points with diagnostic Eidos #46. Changing tint
+and field composition within one build reduced differing pixels from
+2,217 to 1,223. Two of 40 states matched exactly. The change introduced
+69 new differences and isolation alone regressed one dark state. All 160
+ordinary frames matched the previous control. Preserve the original
+baseline and failed reports.

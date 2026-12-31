@@ -185,3 +185,21 @@ The full component check passed 247 Swift tests in 39 suites, 25 Rust
 configurations with Windows ARM64 checks, five exchanges and 11 runner
 tests. The Find example also compiled for Windows and Linux ARM64.
 The simulated counts exercise reply routing. Chromium delivery stays open.
+
+## Tab switcher choices · QUI-623 through QUI-626
+
+On 31 December 2026 the [chooser](tab-switcher.md), [General menus](tab-switcher-view.md)
+and [preference transaction](tab-switcher-settings.md) ran with Eidos #43.
+The integrated check passed 262 Swift tests in 41 suites, 25 Rust
+configurations with Windows ARM64 checks, six exchanges and 12 runner tests.
+The 27 combined probe tests included ordered menu replacement and teardown.
+Review caught a detached-window eligibility gap and an oversized event
+that could leave a revision active. Regression tests passed for both fixes.
+
+Both [AppKit](../../tools/eidos-settings-probe/native/Switcher.md) and
+[WinUI](../../tools/eidos-settings-probe/native/windows/switcher.md)
+passed twice. The initial Windows assertion ran before the selection
+reached Rust. The revised probe queues a competing change and requires one
+intent and three disabled controls after dispatch. These are native control
+checks. Browser keyboard operation, focus restoration and screen readers
+remain open.
