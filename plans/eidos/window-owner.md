@@ -13,3 +13,36 @@ Version 1 expects the compact, key-sorted Rust event envelope. The Swift reader 
 Reviewed 31 December 2026 using Aven `b64a0881`, the contracts above, the [Rust host](../../platforms/desktop/desktop-view/src/host.rs) and [Eidos #26 embedding limits](https://github.com/quiddance/eidos/blob/511fc14368bb1be5459189e08f09a102ff529f39/crates/eidos/src/embedding.rs). [Focused Swift tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopRootFrameTests.swift) compare two synthetic presentations and a clear with [shared frames](../../platforms/desktop/desktop-view/tests/fixtures/window-v1.jsonl), substituting runtime window, sidebar token and session identities and normalizing JSON key order. They resolve [returned events](../../platforms/desktop/desktop-view/tests/fixtures/window-events-v1.jsonl) and exercise failed delivery, access changes, stale actions, edit and close. These checks do not establish native routing, focus or browser behavior.
 
 On 31 December 2026 the QUI-575 review of Aven `89d73d10` found that the window owner retained button availability without checking it on delivery. The [Find adapter](../../core/Sources/AvenCoreDesktopBridge/DesktopFindIntents.swift) now checks the decoded action before changing the session. The root frame test verifies that rejected button actions preserve the editor, query revision and binding, that a live veto still blocks deferred navigation and that Close works after an accepted refresh enables it.
+
+## Optional regular toolbar · QUI-649
+
+Pass a synchronous `toolbarSelection` reader at construction to bind the
+[toolbar owner](toolbar-owner.md) to the same workspace and regular window.
+Without the reader the existing frames stay unchanged. With it, every
+successful nonempty frame includes the original version 1 toolbar object
+under `content.toolbar`. A nil read denies the entire send. Return nil
+on lost access, and rotate selection identities on replacement as in the
+toolbar contract. Use weak captures if the reader's owner retains the root.
+
+The toolbar supplies its own page and revision numbers. Root clears and
+failed presentations can advance the outer revision independently. The
+sidebar stamp must still match after the initial selection read and again
+after delivery and the final selection read. A failed send retires all
+bindings even if the bytes reached the view. Follow the clear or close
+procedure above before accepting input again.
+
+A `toolbar` event carries the original toolbar action string in the
+window envelope. The root checks the window, Space and revision before
+reading the selection, blocks nested sends and resolution during the
+read, then checks the sidebar stamp again. Resolving one current toolbar
+target consumes both toolbar tokens. Other components keep their own
+action lifetimes. No action is executed by the transfer.
+
+Reviewed 31 December 2026 UTC against Aven `1b751c71`,
+[regular selection checks](../../core/Sources/AvenCoreDesktopBridge/DesktopPageScope.swift)
+and [toolbar binding](../../core/Sources/AvenCoreDesktopBridge/DesktopToolbarBinding.swift).
+[Focused tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowToolbarTests.swift)
+use disposable workspaces and synthetic envelopes. They cover address
+and navigation actions, peer isolation, failed sends, stale and replayed
+tokens, denial, clearing and access changes during reentrant reads.
+They do not exercise native toolbar placement or browser dispatch.
