@@ -14,14 +14,20 @@ session, a positive increasing UInt64 revision, list layout, zero-based
 selected index and ordered rows containing only title and space. The JSON
 limit is 1 MiB inclusive. No tab IDs or address fields travel. The source
 is the current accessible window projection, including fresh Mac ownership.
-An empty or address fallback title uses only the URL host. Missing fallback,
+An empty title, exact address, title containing `://` or the page host
+followed by a slash falls back to the current page host alone, without
+credentials, path or query. A URL-like title for another site may thus
+show the current host. Other URL-like text can remain in authored labels. Missing fallback,
 blank or control-bearing labels fail closed. Labels remain sensitive,
 arbitrary user or page text. This is no general redaction guarantee.
 
 The exact ASCII event is `1|WINDOW|SESSION|revision|pick|index`. Match only
 against the latest frame. Duplicate labels are valid. The ordered tab IDs
 and highlight belong to the immutable choices object kept in Swift.
-A matching pick spends the frame before checking admission. The existing
+Each list publication replaces that identity even across transfers sharing
+one hold. Reacquire choices after publication. An event matching the exact
+version, window, session and revision prefix spends the frame before
+checking the action, index or admission, including malformed suffixes. The existing
 finish path checks current choices identity, selection, routes, scope,
 preferences, protection and all displayed labels byte-for-byte in one
 fresh read. A successful target is for immediate native revalidation and

@@ -55,12 +55,28 @@ final class DesktopTabSwitcherTransferTests: XCTestCase {
         XCTAssertEqual(json["rows"] as? [[String: String]], [expected, expected])
         let other = Transfer(hold: try open())
         XCTAssertNil(transfer.resolve(event(other), admitted: true))
-        for invalid in ["1|pick|2", "1|pick|01", "01|pick|1", "1|pick|1\n", "1|close|1"] {
-            XCTAssertNil(transfer.resolve(event(transfer, invalid), admitted: true))
-        }
         XCTAssertEqual(transfer.resolve(event(transfer), admitted: true), ids[1])
         XCTAssertNil(transfer.resolve(event(transfer), admitted: true))
         XCTAssertNil(transfer.frame(revision: 2))
+    }
+
+    func testOnlyLatestMountCanResolveTheSameHold() throws {
+        let hold = try open()
+        let old = Transfer(hold: hold)
+        let current = Transfer(hold: hold)
+        XCTAssertNotNil(old.frame(revision: 1))
+        XCTAssertNotNil(current.frame(revision: 1))
+        XCTAssertNil(old.resolve(event(old), admitted: true))
+        XCTAssertEqual(current.resolve(event(current), admitted: true), ids[1])
+    }
+
+    func testMalformedCurrentPickConsumesFrame() throws {
+        for invalid in ["1|pick|2", "1|pick|01", "1|pick|1\n", "1|close|1"] {
+            let transfer = Transfer(hold: try open())
+            XCTAssertNotNil(transfer.frame(revision: 1))
+            XCTAssertNil(transfer.resolve(event(transfer, invalid), admitted: true))
+            XCTAssertNil(transfer.resolve(event(transfer), admitted: true))
+        }
     }
 
     func testSupersededFramesAndDeniedPicks() throws {

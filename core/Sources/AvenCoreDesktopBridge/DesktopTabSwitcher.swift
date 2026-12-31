@@ -152,7 +152,7 @@ final class DesktopTabSwitcher {
         guard from.preferences.layout == .list, let visible = validate(from, strict: true),
             let rows = DesktopTabSwitcherTransfer.rows(from, in: visible)
         else { return nil }
-        choices = from
+        choices = Choices(ring, preferences: from.preferences)
         return rows
     }
 
