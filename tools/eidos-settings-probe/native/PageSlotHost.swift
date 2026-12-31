@@ -4,6 +4,9 @@ import EidosHost
 /// A synthetic page has no services or browser identity.
 private final class Page: NSView {
     override var acceptsFirstResponder: Bool { true }
+    private(set) var clicks = 0
+    override func mouseDown(with event: NSEvent) { clicks += 1 }
+    override func mouseUp(with event: NSEvent) {}
 }
 
 private final class Slot: NSView {
@@ -176,6 +179,41 @@ private final class PageSlotHost {
         }
     }
 
+    private func hit(_ point: CGPoint, in root: NSView) -> NSView? {
+        guard let content = window.contentView, let parent = content.superview else { fatalError("Missing window") }
+        return content.hitTest(root.convert(point, to: parent))
+    }
+
+    private func clickPage(_ child: Page, at point: CGPoint, in root: NSView) {
+        requireKey()
+        precondition(hit(point, in: root) === child, "Uncovered page intercepted")
+        let before = child.clicks
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard
+                let event = NSEvent.mouseEvent(
+                    with: kind, location: root.convert(point, to: nil),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            else { fatalError("Missing local click") }
+            window.sendEvent(event)
+        }
+        precondition(child.clicks == before + 1)
+    }
+
+    private func center(_ view: NSView, in root: NSView) -> CGPoint {
+        view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: root)
+    }
+
+    private func overlay(_ control: NSControl, page: CGRect, root: NSView) -> CGRect {
+        let bounds = control.convert(control.bounds, to: root)
+        precondition(
+            control.isEnabled && !control.isHiddenOrHasHiddenAncestor && !bounds.isEmpty && page.contains(bounds))
+        let target = hit(center(control, in: root), in: root)
+        precondition(target === control || target?.isDescendant(of: control) == true, "Overlay missed its target")
+        return bounds
+    }
+
     private func measure(_ host: EidosHost, key: UInt64) -> (Page, CGRect) {
         requireKey()
         let root = host.root
@@ -198,9 +236,17 @@ private final class PageSlotHost {
             root.isFlipped && !rect.isEmpty && root.bounds.contains(rect) && slot.visibleRect.contains(slot.bounds))
         precondition(address.convert(address.bounds, to: root).maxY <= rect.minY)
         precondition(tab.convert(tab.bounds, to: root).maxX <= rect.minX)
+        for control in [address, tab] {
+            var branch: NSView = control
+            while let parent = branch.superview, !slot.isDescendant(of: parent) { branch = parent }
+            precondition(branch.convert(branch.bounds, to: root).intersection(rect).isEmpty)
+        }
         for item in items where !item.isHiddenOrHasHiddenAncestor {
-            let overlap = item.convert(item.bounds, to: root).intersection(rect)
-            precondition(overlap.isEmpty, "Overlapping control")
+            let bounds = item.convert(item.bounds, to: root)
+            precondition(bounds.intersection(rect).isEmpty || rect.contains(bounds), "Control straddles page edge")
+        }
+        for x in [rect.minX + 16, rect.maxX - 16] {
+            precondition(hit(CGPoint(x: x, y: rect.maxY - 16), in: root) === child, "Page intercepted")
         }
         return (child, rect)
     }
@@ -211,6 +257,22 @@ private final class PageSlotHost {
             let field = controls(host.root).first(where: { $0.accessibilityIdentifier() == "find.query" })
                 as? NSTextField
         else { fatalError("Missing Find field") }
+        let items = controls(host.root)
+        guard let next = items.first(where: { $0.accessibilityIdentifier() == "find.next" }) else {
+            fatalError("Missing Find Next")
+        }
+        let query = overlay(field, page: rect, root: host.root)
+        let arrow = overlay(next, page: rect, root: host.root)
+        precondition(query.minX > rect.midX && query.maxY < rect.midY && arrow.minX >= query.maxX)
+        if key == 1 {
+            guard let result = items.first(where: { $0.accessibilityLabel() == "New Document" }) else {
+                fatalError("Missing command")
+            }
+            let row = overlay(result, page: rect, root: host.root)
+            precondition(row.minX <= rect.midX && row.maxX >= rect.midX && row.minY > query.maxY)
+            print("Find \(query), command \(row)")
+            fflush(stdout)
+        }
         return (child, field, rect)
     }
 
@@ -238,11 +300,12 @@ private final class PageSlotHost {
         let replace = try fixtures.snapshot(3, page: 2, includeFind: false)
         precondition(host.updateSnapshot(first))
         try await Task.sleep(for: .milliseconds(100))
-        let (original, field, _) = check(host, key: 1)
+        let (original, field, initial) = check(host, key: 1)
         precondition(window.makeFirstResponder(field) && field.currentEditor() === window.firstResponder)
         precondition(host.updateSnapshot(request) && requests == 0 && slot.page === original)
         precondition(host.updateSnapshot(replace) && requests == 0)
-        let (replacement, _) = measure(host, key: 2)
+        let (replacement, bare) = measure(host, key: 2)
+        precondition(bare == initial)
         precondition(original !== replacement && original.window == nil && field.window == nil)
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
@@ -262,6 +325,7 @@ private final class PageSlotHost {
         try await Task.sleep(for: .milliseconds(100))
         let (original, field, initial) = check(host, key: 1)
         precondition(requests == 0 && window.firstResponder !== original)
+        clickPage(original, at: CGPoint(x: initial.minX + 16, y: initial.maxY - 16), in: host.root)
         precondition(window.makeFirstResponder(original) && window.firstResponder === original)
         let size = CGSize(width: 1300, height: 850)
         window.setContentSize(size)
@@ -277,22 +341,26 @@ private final class PageSlotHost {
         guard let result = controls(host.root).first(where: { $0.accessibilityLabel() == "New Document" }),
             window.makeFirstResponder(field), let editor = field.currentEditor(), editor === window.firstResponder
         else { fatalError("Missing command or focused Find editor") }
+        let oldTargets = [center(field, in: host.root), center(result, in: host.root)]
         try send(2, 1)
         // NativeFocus delivers the request on the next main-queue turn.
         try await wait { self.requests > 0 }
-        let (retained, expanded) = measure(host, key: 1)
-        precondition(expanded.width > larger.width && retained === original)
+        let (retained, bare) = measure(host, key: 1)
+        precondition(bare == larger && retained === original)
         precondition(field.window == nil && field.currentEditor() == nil && result.window == nil)
         precondition(requests == 1 && window.firstResponder === original)
+        for point in oldTargets { clickPage(retained, at: point, in: host.root) }
         try send(3, 2)
-        let (replacement, next, _) = check(host, key: 2)
+        let (replacement, next, withFind) = check(host, key: 2)
+        precondition(withFind == larger)
         precondition(replacement !== original && field !== next && original.window == nil && field.window == nil)
         precondition(window.firstResponder !== original && slot.focus())
         try send(4, 3, shown: false)
         precondition(slot.key == 0 && slot.isHidden && slot.subviews.isEmpty && !slot.focus())
         precondition(replacement.window == nil && window.firstResponder !== replacement && next.window == nil)
         try send(5, 4)
-        let (last, _, _) = check(host, key: 4)
+        let (last, _, restored) = check(host, key: 4)
+        precondition(restored == larger)
         precondition(slot.focus() && !host.updateSnapshot(first) && slot.page === last)
         let clear = try fixtures.clear()
         precondition(host.updateSnapshot(clear) && slot.isHidden && slot.subviews.isEmpty && last.window == nil)

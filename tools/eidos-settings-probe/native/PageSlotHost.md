@@ -26,7 +26,7 @@ actual frames against the sidebar, toolbar, other controls and root.
   by 100 × 50 points. Require corresponding page growth and child identity.
 - Place the field editor in Find. Remove Find and the command results
   together while retaining page one. Verify that the focused field and
-  result detach and the page expands into the available space.
+  result detach while the page keeps its entire resized frame.
   The owner frame requests focus on page one. Check one native focus
   callback and the actual first responder.
 - Replace the page and Find generation. Hide with an address-only toolbar,
@@ -104,3 +104,42 @@ stopped. The header and fixture inputs were unchanged.
 | libaven_settings_probe.a | `7abf15fbca47cb597b398474d13a82dc5f924ce74063726a1fd805d44c29c708` |
 | PageSlotHost.swift | `4bc398f3073e5d41308f0028c2651072a14a4015f8dc736e6471e3a206e3c76a` |
 | Signed executable | `20df94aac7143de8a3dad5bd7364ea743da22d350fea3daa5c652fbee116262f` |
+
+## QUI-651 · Compact overlays · 1 January 2027
+
+[The layered mount](../../../platforms/desktop/desktop-view/src/page.rs)
+at Aven `3498607d8c792be434574c7fb8d5c24d863d55df` with the same Eidos #55,
+header and fixtures supersedes the earlier side-by-side layout measurements.
+The placement reference is AvenUI’s AvenView.swift, including its trailing
+Find overlay. Its full command bar has a modal dismissal layer. This probe
+exercises only compact command results over the synthetic page. Exposed
+page clicks here do not specify behavior under that modal layer.
+
+Both launches on macOS 26.6.2 returned the following root-relative point
+measurements. The sidebar and toolbar branches remained outside the page.
+
+| Root | Page | Find query | New Document |
+| --- | --- | --- | --- |
+| 1200 × 800 | 121, 56, 1079, 744 | 1040, 68, 8, 16 | 525, 384, 272, 44 |
+| 1300 × 850 | 121, 56, 1179, 794 | 1140, 68, 8, 16 | 575, 409, 272, 44 |
+
+Removing both overlays, replacing the page with Find alone and hiding then
+restoring it all preserved the resized page frame when visible. The separate
+queued replacement preserved the initial frame. Both focus cases passed.
+
+AppKit content-view hit tests reached the enabled query, Next and New
+Document controls or their descendants at their centers. The check does
+not activate result actions. Both lower page corners reached the child.
+Window-local mouse events delivered one click on exposed page content and
+one at each former query and result center after removal. No events were
+posted globally. The guest copy was retired and the guest stopped.
+
+**Open issue.** The query field was only 8 points wide at both sizes.
+Successful center hits and keyboard focus do not establish readable text,
+a usable editing width or full Find parity.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| libaven_settings_probe.a | `635ea8c3631a78c864b258e2db7df74c252705fcea2e17df2fac37c22ce9a1e7` |
+| PageSlotHost.swift | `101b8700eba07b1b99d0f47e73f96d3b497093bef242284ae000ff051ea63cda` |
+| Signed executable | `62d7a5a6ed1d60668732ac792f87450001a18f85c4cc424607dbf328e81927fa` |
