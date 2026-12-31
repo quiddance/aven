@@ -147,3 +147,26 @@ fn dismissal_preserves_query_and_blocks_old_submission() {
     drop(header);
     assert!(!search.popup().open);
 }
+
+#[test]
+fn both_regular_glyphs_must_be_registered() {
+    let catalog = include_str!("../../../../icons/aven_font_icons.h");
+    assert!(catalog.contains(r#"{L"magnifyingglass", L"\uF132""#));
+    for missing in ["magnifyingglass", "arrow.left"] {
+        let mut ui = Ui::new("Settings", "space.aven.component", 600., 48.);
+        assert!(WindowsHeader::mount_with_search(
+            &mut ui,
+            WINDOW,
+            SESSION,
+            |key| key != missing,
+            |_| {},
+            |_| {},
+            |_, _| {}
+        )
+        .is_none());
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == "Find a setting" || n.label == "Back"));
+    }
+}

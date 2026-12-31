@@ -9,7 +9,9 @@ history and effects. No result filtering or new popup implementation lives here.
 ## Synchronous delivery
 
 1. Mount `WindowsHeader::mount_with_search` once per opening, with the same
-   owner, icon check and independent search session as the Back-only mount.
+   owner and independent search session as the Back-only mount. Verify
+   the packaged Aven font provides both regular arrow.left and
+   magnifyingglass glyphs before mounting.
    The 48 DIP row keeps **Find a setting** (ID `SettingsSearch`) mounted,
    initially disabled. Deliver the existing v1 snapshots with their revision.
    A valid frame enables editing. A rejected or missing frame disables the
@@ -44,17 +46,21 @@ history and effects. No result filtering or new popup implementation lives here.
 Reviewed 31 December 2026 against Aven `076d01d0`,
 [SettingsHeader.h](../../platforms/windows/WinUI/SettingsHeader.h),
 [DesktopSettingsSearchTransfer](../../core/Sources/AvenCoreDesktopBridge/DesktopSettingsSearchTransfer.swift)
-and [Eidos #31](https://github.com/quiddance/eidos/blob/40f6ba2847623c399316f386f8cad51fa3e2679a/docs/controls.md#winui-search-suggestions).
-The draft supplies a system Find icon. The current Aven query icon, maximum
-popup height, title and caption placement, native Escape handling, composition,
-focus through Back replacement, and assistive behavior still need host
+and [Eidos #32](https://github.com/quiddance/eidos/blob/495a87d789169e2d8d34e43038f0e011ac06275d/docs/controls.md#winui-query-icon-and-popup-height).
+For comparison, Aven `4f118a5d` used [Eidos #31](https://github.com/quiddance/eidos/tree/40f6ba2847623c399316f386f8cad51fa3e2679a)
+with the system Find icon. Build this revision with #32 for both Rust and
+WinUI. The Windows field now uses the [regular Aven glyph](../../platforms/desktop/icons/aven_font_icons.h)
+U+F132 at 15 DIP and caps the suggestion list at 320 DIP. WinUI may
+shorten the list when space is limited. Native icon rendering, popup
+geometry, title and caption placement, Escape handling, composition,
+focus through Back replacement and assistive behavior still need host
 qualification. No synthetic focus or keyboard input substitutes for that work.
 
 [Headless tests](../../platforms/desktop/settings-view/src/header/search/tests.rs)
 exercise committed edits and bare submit through the Eidos event API, and
 call the Rust suggestion handler directly for duplicate labels, preview,
 replay, stale keys and visibility. Eidos only connects the native suggestion
-binding on Windows. Twelve tests passed across the Settings crate on the
+binding on Windows. Thirteen tests passed across the Settings crate on the
 Mac host. The Windows target was cross-compiled only. Run in the crate
 with the clean pinned sibling checkout.
 
@@ -65,3 +71,14 @@ cargo clippy --offline --locked --all-targets -- -D warnings
 cargo check --offline --locked --all-targets --target aarch64-pc-windows-msvc
 cargo build --offline --locked --target aarch64-pc-windows-msvc
 ```
+
+## Native ordering remains open
+
+Source review of #32 identified a first-delivery risk. When an initially
+disabled editor receives enablement and open results in one batch,
+[the WinUI host](https://github.com/quiddance/eidos/blob/495a87d789169e2d8d34e43038f0e011ac06275d/backends/windows/main.cpp#L1039-L1062)
+synchronizes enabled state after applying the commands.
+[The popup](https://github.com/quiddance/eidos/blob/495a87d789169e2d8d34e43038f0e011ac06275d/backends/windows/suggestions.h#L146)
+can still see the disabled editor and remain closed. The framework owner
+is investigating. Keep the disabled initial state and test the transition
+with actual WinUI before treating popup delivery as verified.

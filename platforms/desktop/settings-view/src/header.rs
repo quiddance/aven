@@ -6,6 +6,8 @@ use eidos::{signal, style, Align, ButtonVariant, Justify, Signal, Ui};
 use serde::{Deserialize, Deserializer};
 use std::rc::Rc;
 
+const ICON_FONT: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Frame {
@@ -137,7 +139,7 @@ impl WindowsHeader {
                     |ui| {
                         ui.decorative_text(|| "\u{F018}".into()).style(|| {
                             style! {
-                                font_family: "ms-appx:///AvenIcons.ttf#Aven Interface Icons",
+                                font_family: ICON_FONT,
                                 font_size: 16
                             }
                         });
