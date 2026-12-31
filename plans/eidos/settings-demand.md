@@ -17,8 +17,8 @@ No pane-local filter, host editor, application command or shortcut changes.
 - `open` returns a closed-list v1 frame with a new session and revision 1.
   Mount and focus only the transient editor. Keep the query and composition
   native. Send edits with the issuing session and revision and a fresh
-  context. Use current capability flags and the [Mac catalog](settings-search.md)
-  when integrated. Only static rows enter frames. Never log queries or
+  context. Use current capability flags and the [Mac catalog](settings-catalog.md).
+  Only static rows enter frames. Never log queries or
   substitute account titles. Never copy or clear local filter contents.
 - Use the existing v1 `pick:N`, `enter` and `back` events. Highlighted Return
   selects the captured index. Bare Return selects the first result. No
@@ -34,6 +34,14 @@ No pane-local filter, host editor, application command or shortcut changes.
   previous navigation history. A same-pane choice offers no redundant Back.
   Closing the transient editor alone preserves the return. Another navigation,
   capability change or context replacement invalidates it.
+- Lorica's Site exceptions editor is local to the mounted Privacy pane. A committed
+  departure from Privacy can replace `macSiteExceptions` with
+  `macSiteProtection` as the pane unmounts. Only the destination scope can
+  accept that one-way replacement for delayed reveal or Back on reopen.
+  The original flags may still be visible before layout. All other flags
+  must match, including the destination's access gates. Edits and choices
+  always require the exact flags of the displayed frame. Returning to
+  Privacy restores the pane without reopening its old exceptions editor.
 - On admission loss, failed delivery or context replacement call `invalidate`
   and unmount the editor. Refresh navigation on ownership or capability
   changes even if values look identical. Call `retire` on Settings close.
@@ -50,8 +58,14 @@ and [design](../../DESIGN.md). Swift 6.3.3 with Custos `b0ffc57d` passed
 
 ```sh
 swift test --scratch-path .local/swift-build --disable-automatic-resolution -j 4 -Xswiftc -gnone \
-  --filter 'DesktopSettingsDemandTests|DesktopSettingsSearchTransferTests|DesktopSettingsSearchTests|DesktopSettingsNavigationTests'
+  --filter 'DesktopSettingsCatalogTests|DesktopSettingsDemandTests|DesktopSettingsSearchTransferTests|DesktopSettingsSearchTests|DesktopSettingsNavigationTests'
 ```
+
+Follow-up on 31 December 2026 at Aven `842d694d` checked the local
+`exceptionsOpen` state in [ContentBlockingSettings.swift](../../platforms/macos/Sources/AvenUI/ContentBlockingSettings.swift)
+and pane replacement in SettingsWindow. The expanded filter above passed
+39 tests, including the Mac catalog and the departure tests for Browsing
+data in Profiles. Scoped lint and format checks passed.
 
 No native menu, shortcut, field, focus restoration, accessibility, motion
 or live layout was exercised. Host delivery and qualification remain open.
