@@ -1,6 +1,6 @@
 # Hidden WinUI Settings header · QUI-592
 
-**Closed header verified. Native popup blocked.** Keep the popup-enabled
+**Closed header and separate visible popup verified. Hidden popup blocked.** Keep the popup-enabled
 executable out of hidden runs pending qualification of window activation.
 The two independent entry points share [control checks](SettingsSearchFixture.h).
 [SettingsClosedHost.cpp](SettingsClosedHost.cpp) mounts the inactive
@@ -21,7 +21,7 @@ immediate consumption and its one deferred scoped delivery, then checks
 replacement and clear. It checks native editor identity, availability,
 placeholder, accessibility name, query, glyph and maximum list height.
 
-## Popup exercise pending qualification
+## Full sequence for the separate visible exercise
 
 [SettingsSearchHost.cpp](SettingsSearchHost.cpp) retains the separate full
 sequence and its strict assertions. These are intended checks.
@@ -93,7 +93,7 @@ Both guest processes exited unsuccessfully. Both temporary copies and
 transfers were retired. The observed initial closure is consistent with
 the #31 backend applying suggestions before synchronizing enabled state.
 The #33 backend changes that order. The full popup executable was
-cross-linked only on #33. Native popup behavior remains unresolved.
+cross-linked only on #33. Popup activation in a hidden host remains unresolved.
 
 ### Windows ARM64 evidence
 
@@ -122,3 +122,122 @@ An earlier pass at Aven `d70e8de2` and Eidos #32
 search tests twice with ten filtered out. Console SHA-256
 `dfc2bd53dc1add88e18ad31235b4896e40760ef053931046e22bbbf314003dc3`.
 All console runs returned zero. Guest copies and transfers were retired.
+
+### Separate visible guest run · 31 December 2026
+
+With explicit approval for the idle Windows ARM64 VM, a standalone visible
+fixture passed twice. Both processes returned zero with empty stdout. Each
+opened with two correctly named items and retained both after dispatcher
+settlement. The callback sequence was `visible:1`, `hidden:1`, the exact
+revision 2 Back action and `visible:4`. Programmatic dismissal cleared the
+source. The inert empty item was replaced by two choices, still present
+after settlement. Frame 5 closed the list and clear disabled the editor.
+The field's reported focus state was 0 at every logged checkpoint. These
+runs did not test keyboard or pointer selection, native submission of a
+chosen suggestion, IME or Escape. They do not identify the earlier
+activation trigger. The hidden host must still reject activation.
+
+#### Reproduction in a separately approved visible guest
+
+Use Aven `84265e9afcfdbd3d32829f25d2634fd27e150fbc` with the #33 pin
+above. Rust factory inputs match `d907193c`. The integrated `75adc8e8`
+differs in the probe README only across the Settings and Find probes and
+desktop components. Build on the Mac with
+`CARGO_TARGET_DIR="$PWD/.local/settings-target" cargo build -j4 --manifest-path tools/eidos-settings-probe/Cargo.toml --offline --locked --lib --target aarch64-pc-windows-msvc`.
+Verify the same 14 strong factory and runtime symbols. The build used a
+fresh Cargo target and the hash-checked #33 backend object from the closed run.
+
+Generate `SearchFrames.h` as above after creating the temporary source.
+Use this standalone source recipe from the repository root. It preserves
+the full sequence, callbacks, assertions and self-close. Neither the
+tracked hidden test nor its guard is modified.
+
+```python
+from pathlib import Path
+p=Path("tools/eidos-settings-probe/native/windows/SettingsSearchHost.cpp")
+src=p.read_text()
+host=Path("tools/eidos-find-probe/native/WinFixture.h").read_text()
+metadata=host[host.index("template <class Probe>\nstruct HiddenHost"):host.index("  void Later(")].replace("HiddenHost","VisibleSettings")
+visible=metadata+'''  void Later(void (Probe::*step)()) {
+    Require(panel.DispatcherQueue().TryEnqueue(
+                winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+                [this, step] {
+                  try {
+                    Require(window.Visible(), "visible probe is not shown");
+                    (static_cast<Probe*>(this)->*step)();
+                  } catch (...) {
+                    Error(winrt::to_hresult());
+                  }
+                }),
+            "dispatch failed");
+  }
+  void OnLaunched(const xaml::LaunchActivatedEventArgs&) {
+    try {
+      this->DispatcherShutdownMode(xaml::DispatcherShutdownMode::OnExplicitShutdown);
+      this->Resources().MergedDictionaries().Append(controls::XamlControlsResources{});
+      window = xaml::Window();
+      window.Title(L"Aven synthetic Settings search verification");
+      panel = controls::StackPanel();
+      window.Content(panel);
+      static_cast<Probe*>(this)->Mount();
+      phase = "visible Settings launch";
+      window.Activate();
+      Later(&Probe::Exercise);
+    } catch (...) {
+      Error(winrt::to_hresult());
+    }
+  }
+
+  void Shutdown() {
+    phase = "visible Settings shutdown";
+    window.Content(nullptr);
+    panel = nullptr;
+    window.Close();
+    window = nullptr;
+    completed = true;
+    xaml::Application::Current().Exit();
+  }
+};
+
+'''
+src=src.replace('struct Probe : HiddenHost<Probe>',visible+'struct Probe : VisibleSettings<Probe>')
+src=src.replace('int wmain() {\n  RunHidden<Probe>();','''int wmain(int argc, wchar_t** argv) {
+  if (argc != 2 || std::wstring_view(argv[1]) != L"--visible-synthetic-settings") return 64;
+  OwnedFixtureWatchdog watchdog;
+  try {
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
+    xaml::Application::Start([](auto const&) { winrt::make<Probe>(); });
+  } catch (...) { Error(winrt::to_hresult()); }
+  Require(completed, "visible probe exited early");''').replace('PASS: WinUI Settings','PASS: WinUI visible Settings')
+assert 'RunHidden' not in src and 'HiddenHost' not in src
+out=Path('.local/visible-win')
+out.mkdir(mode=0o700)
+(out/'VisibleSettingsProbe.cpp').write_text(src)
+```
+
+Use the same Mac ARM64 WinUI compile and console link as above, with
+`.local/visible-win` for output and the native Windows probe directory
+second in the include list after that output. Compile only
+`VisibleSettingsProbe.cpp` as the client and link its object, the backend
+object and the rebuilt archive in that order. Verify the staged executable
+and app-local runtime, font and license against their preflight digests.
+
+In a fresh owned guest staging directory use `VisibleSettingsProbe.exe`
+with the sole argument `--visible-synthetic-settings`, otherwise it exits
+64. Use a normal window style, no shell, error dialog or console, redirected
+streams, closed stdin and the system directory as PATH. Only this fixture
+activates its own titled window. It requires visibility at each dispatcher
+step and retains the owned watchdog. Wait up to 25 seconds for process exit.
+Check the exact marker below and retire only identity-checked temporary
+copies after exit. Both guest copies and the host transfer were retired.
+
+```text
+PASS: WinUI visible Settings search rows, dismissal, Back and clear
+```
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Temporary source | `f781a7900e15390b77f29f57a54dfab907348de7e93f87d500a3f13e04da0465` |
+| Rebuilt archive | `c4e4639d5da3e6159bc8a6ce2af451ddcda5e9583b5af5ca29b8ee72a8fbb2b1` |
+| Backend object | `84f1a7a89b2da797cf406c4c3bb1d4bfb7345ee678cbc5735a402e7fc6c71472` |
+| VisibleSettingsProbe.exe | `f8e6eed0ca2eeba52c2124437680011b8d4c34a108d5c1e57cb51f38a2523c2a` |
