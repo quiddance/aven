@@ -335,3 +335,15 @@ verified no residual process or staging directory and collected the missing
 fresh reference repeat. All six candidate groups repeated exactly.
 These runs establish neither stable baselines nor a shipping dependency
 change. Keep previous failures on record, including reference instability.
+
+### Mac trailing controls
+
+At Aven `ae8f8342`, paired with the same main under Eidos #22,
+both reference runs reproduced the grouped-count captures. On the
+candidate only the light and dark 276-point long-count frames changed.
+The retained comparison found 10,569 changed pixels in each pair and
+no repeat differences. All fresh frames matched their previous runs.
+The dedicated checks for Close and Next passed twice. At 276 points
+the candidate now keeps Close visible but the leading edge of the
+rounded background still starts inside the crop. Keep the same window
+and crop when testing measured overflow.

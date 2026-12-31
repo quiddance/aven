@@ -381,7 +381,7 @@ For the 31 December 2026 fixture based on Aven `eb238d85`, use
 [combined archive](../../combined/Cargo.toml) with the #20 features
 above plus `localized-counts`. Check the producer receipt for that
 feature and pass `--eidos 22` and all three reviewed digests to
-[build.py](build.py). Only this selection defines
+[build.py](build.py). Both #22 and #23 define
 `AVEN_FIND_STRUCTURED_COUNT` in both executables. Both require the
 guest's current BCP 47 locale to be `en-US`, including for plan creation.
 
@@ -418,3 +418,25 @@ uses Eidos end alignment. The headless test uses injected measurements
 to check each action as the count grows and clears. The native check
 above separately verifies the actual target and release action.
 Keep the original panel crop and compare its leading edge too.
+
+## Measured panel overflow · QUI-548
+
+For the 31 December 2026 experiment based on Aven `ae8f8342`, use
+[Eidos #23](https://github.com/quiddance/eidos/pull/23)
+`71ee9d56a4edcd00efeef97f460e1d7d46510f74` throughout. Follow the #22
+build with the same features and new reviewed digests. Pass `--eidos 23`
+to [build.py](build.py) to enable `AVEN_FIND_HORIZONTAL_OVERFLOW`.
+Run the fresh and retained comparisons plus the separate Close check.
+The #22 option keeps its original fixed-width panel.
+
+[FindCapture.swift](FindCapture.swift) follows the
+[Eidos host measurement guide](https://github.com/quiddance/eidos/blob/71ee9d56a4edcd00efeef97f460e1d7d46510f74/docs/native-integration.md#check-whether-a-row-fits).
+After each mounted snapshot, the collector lays out at the original crop
+size and reads both horizontal overflow distances. Only the grouped long
+count at 276 points should require extra space on the left. Right overflow
+fails the check. The host lays out again at the measured expanded width
+when needed. SwiftUI applies that width before the background, outline
+and shadow, keeping the trailing edge fixed. Clearing restores the
+original width. The collector checks both native frames and requires zero
+remaining overflow before and after capture. The window and comparison
+crop stay fixed, so the leading part can fall outside the captured area.

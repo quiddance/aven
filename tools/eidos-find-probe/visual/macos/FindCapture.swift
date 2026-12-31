@@ -35,14 +35,26 @@ import SwiftUI
             }
         }
     }
+    #if AVEN_FIND_HORIZONTAL_OVERFLOW
+        private final class PanelSize: ObservableObject {
+            @Published var width: CGFloat
+            init(width: CGFloat) { self.width = width }
+        }
+    #endif
+
     // Ordinary-page chrome from PageFindBar, without split or reader controls.
     private struct MountedBar: View {
         let host: EidosHost
         static let edgeInset: CGFloat = 12
         static let height: CGFloat = 40
+        #if AVEN_FIND_HORIZONTAL_OVERFLOW
+            @ObservedObject var panel: PanelSize
+            private var surface: some View { Embedded(host: host).frame(width: panel.width) }
+        #else
+            private var surface: some View { Embedded(host: host).frame(maxWidth: 360) }
+        #endif
         var body: some View {
-            Embedded(host: host)
-                .frame(maxWidth: 360).frame(height: Self.height)
+            surface.frame(height: Self.height)
                 .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
@@ -356,9 +368,16 @@ struct Visual {
             defer { _ = host.close() }
             var unexpected = false
             host.onIntent = { _ in unexpected = true }
+            #if AVEN_FIND_HORIZONTAL_OVERFLOW
+                let panel = PanelSize(width: width)
+                let bar = MountedBar(host: host, panel: panel)
+                var measuredLeft: CGFloat = 0
+            #else
+                let bar = MountedBar(host: host)
+            #endif
             let outer = CGSize(width: width + 2 * MountedBar.edgeInset, height: 100)
             let content = (dark ? Color.white : Color.black).frame(width: outer.width, height: outer.height)
-                .overlay(alignment: .topTrailing) { MountedBar(host: host) }
+                .overlay(alignment: .topTrailing) { bar }
                 .environment(\.colorScheme, dark ? .dark : .light)
             let root = NSHostingView(rootView: content)
             let top = MountedBar.edgeInset
@@ -402,6 +421,22 @@ struct Visual {
                     state["spoken_count"] = scene.count.isEmpty ? "" : "Match " + scene.count
                 #endif
                 guard host.updateSnapshot(try JSONSerialization.data(withJSONObject: state)) else { throw Issue.state }
+                #if AVEN_FIND_HORIZONTAL_OVERFLOW
+                    // Measure once per snapshot at the original proposal, never at the last expanded width.
+                    host.resize(size)
+                    let overflow = host.horizontalOverflow
+                    guard overflow.left.isFinite, overflow.left >= 0, overflow.right == 0,
+                        (overflow.left > 0) == (scene.name == "long" && width == 276)
+                    else {
+                        log("Unexpected Find overflow at \(width) \(scene.name): \(overflow)")
+                        throw Issue.image
+                    }
+                    measuredLeft = overflow.left
+                    let expanded = width + measuredLeft
+                    if measuredLeft > 0 { host.resize(CGSize(width: expanded, height: size.height)) }
+                    if panel.width != expanded { panel.width = expanded }
+                    log("Find \(scene.name) proposed=\(width) extra=\(measuredLeft) fitted=\(expanded)")
+                #endif
             }
             try update(scene, initial: true)
         #endif
@@ -470,8 +505,25 @@ struct Visual {
                 }
                 #if !REFERENCE
                     let actualCrop = host.root.convert(host.root.bounds, to: root)
-                    guard host.root.window === window, host.root.bounds.size == size, actualCrop == crop else {
-                        print("mounted rect", actualCrop, "expected", crop)
+                    #if AVEN_FIND_HORIZONTAL_OVERFLOW
+                        let expected = CGRect(
+                            x: crop.minX - measuredLeft, y: crop.minY,
+                            width: crop.width + measuredLeft, height: crop.height)
+                        let remaining = host.horizontalOverflow
+                        guard root.bounds.size == outer, actualCrop.maxX == crop.maxX,
+                            remaining.left == 0, remaining.right == 0,
+                            let container = host.root.superview,
+                            container.convert(container.bounds, to: root) == expected
+                        else {
+                            log("Find fitted rect \(actualCrop) expected \(expected) remaining \(remaining)")
+                            throw Issue.image
+                        }
+                    #else
+                        let expected = crop
+                    #endif
+                    guard host.root.window === window, host.root.bounds.size == expected.size, actualCrop == expected
+                    else {
+                        print("mounted rect", actualCrop, "expected", expected)
                         throw Issue.image
                     }
                     guard query.stringValue == scene.text,
