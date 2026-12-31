@@ -57,3 +57,30 @@ stopped. Keep one failed signed diagnostic and log receipts for the
 open investigation. Other owned outputs were retired. Free space in
 KiB went from 10,657,764 to 8,790,132 on the shared host and from
 12,945,024 to 12,910,368 across guest sessions.
+
+## Viewport recheck · 1 January 2027
+
+Both launches passed with exit 0 in the hidden macOS 26.6.2 guest
+at Aven `f2d4791d0383a1b6bb8be199245d07a8258f64ed` using test-only Eidos
+#53 `677b43421431fb3484bc84537938eb72dab2ed70`. Rebuild the Apple
+module as above including NativeScrollViewport.swift, which measures
+the width reserved outside the clip view. Use the same bounds diagnostic
+source as the second #51 run, with all assertions unchanged. No shipping
+SDK or browser code changed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| RevealHost.swift | `6b604ee940754fadb4c0b1c7906fe118781a13771292114d312ad17ac292ba7c` |
+| EidosHost archive | `d2376858dfccba82710914008991243b32063ee819498894bd1d43631d0778cd` |
+| Rust archive | `be2cd6145d060203909c543194ab82a8cb701f590465163fe031a872b7fa4b54` |
+| Signed probe | `ec712354a75a021e4c44ff130e12473e401192e6d6187fb2098f740ff4527855` |
+
+The same 480 × 300 view and 463 × 300 clip now produced 463 × 16
+headings. Startup fit at the origin. Both Tab switcher reveals placed
+the clip at y = 280, fully containing the heading at y = 564 through
+580. Manual return, replay and stale replacement stayed at zero.
+The final Startup reveal returned to zero. Focus, control states,
+accessibility properties and teardown passed without preference edits.
+Each run used a fresh temporary home with graphics, clipboard and audio
+disabled. The guest stage and read-only transfer were removed and the
+guest stopped. These results qualify only the synthetic #53 path.
