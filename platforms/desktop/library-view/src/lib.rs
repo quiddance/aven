@@ -1,6 +1,8 @@
 //! Selected-profile archive results for one window, presentation and search lifetime.
+mod search;
 use aven_desktop_identity::Id;
 use eidos::{batch, signal, style, Signal, Ui};
+pub use search::ArchiveSearch;
 use serde::Deserialize;
 use std::{collections::HashSet, rc::Rc};
 
@@ -85,15 +87,24 @@ impl ArchiveView {
         session: &str,
         emit: impl Fn(RestoreIntent) + 'static,
     ) -> Option<Self> {
-        let view = Self {
+        let view = Self::prepare(session)?;
+        view.attach(ui, emit);
+        Some(view)
+    }
+
+    fn prepare(session: &str) -> Option<Self> {
+        Some(Self {
             session: Id::try_from(session.to_owned()).ok()?,
             latest: 0,
             lifetime: 0,
             active: signal(None),
             items: signal(Vec::new()),
-        };
-        let active = view.active.clone();
-        let rows = view.items.clone();
+        })
+    }
+
+    fn attach(&self, ui: &mut Ui, emit: impl Fn(RestoreIntent) + 'static) {
+        let active = self.active.clone();
+        let rows = self.items.clone();
         let emit = Rc::new(emit);
         ui.scroll(style! {grow:1,min_height:0}, |ui| {
             ui.for_each_keyed(
@@ -142,7 +153,6 @@ impl ArchiveView {
                 },
             );
         });
-        Some(view)
     }
 
     /// Empty copy and relative times are presentation inputs. The time argument is Unix seconds.

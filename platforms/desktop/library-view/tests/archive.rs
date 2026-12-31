@@ -259,3 +259,6 @@ fn first_enabled_restore_consumes_the_whole_revision_before_refresh() {
         format!("1|{SESSION}|3|AAAAAAAA-BBBB-CCCC-DDDD-000000000004").as_bytes()
     );
 }
+
+#[path = "support/search.rs"]
+mod search;
