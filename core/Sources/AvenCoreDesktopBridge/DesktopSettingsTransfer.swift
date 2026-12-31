@@ -54,10 +54,24 @@ final class DesktopSettingsTransfer {
 
     /// Deliver the new revision even on failure. Retire any rejected delivery before accepting further input.
     func refresh(current: Navigation.Host, admitted: Bool) -> Data? {
+        guard beginRevision(), navigation.refresh(window: window, host: current) else { return nil }
+        return project(admitted: admitted)
+    }
+
+    /// Only for a committed navigation result in the same context. Context replacement always uses refresh.
+    func presentCurrent(from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool) -> Data? {
+        guard beginRevision(), navigation.accepts(scope, current: current, admitted: admitted) else { return nil }
+        return project(admitted: admitted)
+    }
+
+    private func beginRevision() -> Bool {
         retire()
-        guard revision < UInt64.max else { return nil }
+        guard revision < UInt64.max else { return false }
         revision += 1
-        guard navigation.refresh(window: window, host: current) else { return nil }
+        return true
+    }
+
+    private func project(admitted: Bool) -> Data? {
         let snapshot = navigation.snapshot
         guard
             snapshot.rows.allSatisfy({
