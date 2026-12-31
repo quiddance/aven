@@ -728,3 +728,89 @@ fn closed_search_only_accepts_two_closed_frames_then_clear() {
         );
     }
 }
+
+fn about(window: &str, platform: u32) -> Option<Root> {
+    // SAFETY: the input lives through this call. Root owns any returned UI.
+    let ui =
+        unsafe { aven_settings_probe::aven_about_probe_create(bytes(window.as_bytes()), platform) };
+    (!ui.is_null()).then(|| Root(ui))
+}
+
+fn about_frame(root: &mut Root, input: &[u8]) -> bool {
+    // SAFETY: this test owns the UI and keeps input alive throughout the call.
+    let accepted = unsafe { eidos_ui_snapshot(root.0, bytes(input)) };
+    assert!(root.updates(|cmd| assert_ne!(cmd.op, 9)).is_empty());
+    accepted == 1
+}
+
+fn about_text(root: &Root) -> Vec<String> {
+    // SAFETY: Root holds the live UI on this thread.
+    unsafe { (*root.0).inspect() }
+        .into_iter()
+        .filter(|n| matches!(n.kind, 2 | 3))
+        .map(|n| n.text)
+        .collect()
+}
+
+#[test]
+fn about_replaces_selectable_versions_without_invoking_services() {
+    use aven_about_view::COPYRIGHT;
+    for platform in [1, 2] {
+        let mut root = about(WINDOW, platform).unwrap();
+        assert!(about_text(&root).is_empty());
+        for (frame, app, engine, windows) in [
+            (
+                b"1",
+                "Version 1.2.3",
+                "Chromium Engine Version 155.1",
+                "Aven 1.2.3\nChromium 155.1\nWindows ARM64",
+            ),
+            (
+                b"2",
+                "Version Development",
+                "Chromium Engine Not Running · Interface Preview",
+                "Aven Development preview\nChromium 155.1\nWindows x64",
+            ),
+        ] {
+            assert!(about_frame(&mut root, frame));
+            if platform == 1 {
+                assert_eq!(about_text(&root), [app, engine, COPYRIGHT]);
+            } else {
+                assert_eq!(
+                    about_text(&root),
+                    [windows, "Copy version information", "", COPYRIGHT]
+                );
+            }
+        }
+        assert!(about_frame(&mut root, b""));
+        assert!(about_text(&root).is_empty());
+        assert!(!about_frame(&mut root, b"1"));
+    }
+}
+
+#[test]
+fn about_rejects_bad_identity_platform_and_retires_on_sequence_error() {
+    for (window, platform) in [
+        (WINDOW, 0),
+        (WINDOW, 3),
+        ("bad", 1),
+        (&WINDOW.to_lowercase(), 2),
+    ] {
+        assert!(about(window, platform).is_none());
+    }
+    for (first, invalid) in [
+        (false, ""),
+        (false, "2"),
+        (false, "1\n"),
+        (true, "1"),
+        (true, ""),
+    ] {
+        let mut root = about(PEER, 2).unwrap();
+        if first {
+            assert!(about_frame(&mut root, b"1"));
+        }
+        assert!(!about_frame(&mut root, invalid.as_bytes()));
+        assert!(about_text(&root).is_empty());
+        assert!(!about_frame(&mut root, if first { b"2" } else { b"1" }));
+    }
+}

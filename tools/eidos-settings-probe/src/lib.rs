@@ -326,3 +326,62 @@ unsafe fn search_probe(window: Bytes, session: Bytes, closed_only: bool) -> *mut
         ui
     })
 }
+
+/// Synthetic, read-only About inspection. Send "1", "2", then empty bytes.
+/// Do not click Copy. Destroy the root after clear or any rejected snapshot.
+///
+/// # Safety
+/// Supply a readable canonical window UUID for this call and transfer or
+/// destroy the returned non-null root once on its creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_about_probe_create(window: Bytes, platform: u32) -> *mut Ui {
+    use aven_about_view::{Architecture, Host, VersionView};
+
+    if !matches!(platform, 1 | 2) || unsafe { identity(window) }.is_none() {
+        return std::ptr::null_mut();
+    }
+    eidos::create_app(|| {
+        let mut ui = Ui::new("About", "space.aven.aboutprobe", 560., 500.);
+        let view = RefCell::new(VersionView::mount(&mut ui));
+        let next = Cell::new(1);
+        ui.on_snapshot(move |bytes| {
+            let mut view = view.borrow_mut();
+            let step = next.replace(0);
+            let preview = step == 2;
+            match (step, bytes) {
+                (1, b"1") | (2, b"2") => {
+                    let host = if platform == 1 {
+                        Host::Mac {
+                            display_name: if preview { "Aven" } else { "Aven Nightly" },
+                            version: (!preview).then_some("1.2.3"),
+                            chromium: (!preview).then_some("155.1"),
+                            feedback: false,
+                        }
+                    } else {
+                        Host::Windows {
+                            version: if preview { "" } else { "1.2.3" },
+                            chromium: "155.1",
+                            architecture: if preview {
+                                Architecture::X64
+                            } else {
+                                Architecture::Arm64
+                            },
+                        }
+                    };
+                    if view.present(host).is_some() {
+                        next.set(step + 1);
+                        return Ok(());
+                    }
+                }
+                (3, b"") => {
+                    view.clear();
+                    return Ok(());
+                }
+                _ => {}
+            }
+            view.clear();
+            Err("Invalid About fixture sequence".into())
+        });
+        ui
+    })
+}
