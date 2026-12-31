@@ -192,7 +192,7 @@
 
         var body: some View {
             GeometryReader { area in
-                LoricaSurface(snapshot: snapshot, receive: handle) { size in
+                LoricaSurface(snapshot: snapshot, receive: handle, back: goBack) { size in
                     guard size.height.isFinite, size.height > 0 else { return }
                     height = ceil(size.height)
                 }
@@ -262,6 +262,11 @@
             !store.isPrivate && store.protectionPage === target.page && target.page.profileDocument == target.token
                 && store.pageActionPresentation.blockingHost == target.host
                 && SiteBlockingException.normalizedHost(target.page.committedURL?.absoluteString ?? "") == target.host
+        }
+
+        private func goBack() {
+            guard let target = document, current(target) else { return }
+            target.back()
         }
 
         private func handle(_ data: Data) {
@@ -369,11 +374,13 @@
     struct LoricaSurface: NSViewRepresentable {
         let snapshot: ProtectionSnapshot
         let receive: (Data) -> Void
+        let back: () -> Void
 
         let resize: (CGSize) -> Void
 
         func makeNSView(context: Context) -> Container { Container(page: snapshot.site != nil) }
         func updateNSView(_ view: Container, context: Context) {
+            view.onBack = back
             view.host?.onPreferredSizeChanged = resize
             view.host?.onIntent = receive
             view.apply(snapshot)
@@ -386,8 +393,11 @@
         final class Container: NSView {
             private(set) var host: EidosHost?
             private var previous: Data?
+            private let page: Bool
+            var onBack: (() -> Void)?
 
             init(page: Bool) {
+                self.page = page
                 super.init(frame: .zero)
                 guard let app = page ? aven_lorica_page() : aven_lorica_privacy() else {
                     unavailable()
@@ -424,16 +434,32 @@
             }
 
             func close() {
+                onBack = nil
+                closeHost()
+            }
+
+            private func closeHost() {
                 host?.onIntent = nil
                 host?.onPreferredSizeChanged = nil
                 host?.close()
                 host = nil
             }
 
+            @objc private func returnToOverview() { onBack?() }
+
             private func unavailable() {
-                close()
+                closeHost()
                 subviews.forEach { $0.removeFromSuperview() }
-                addSubview(NSTextField(labelWithString: "Site protection unavailable."))
+                let message = NSTextField(labelWithString: "Site protection unavailable.")
+                if page {
+                    let back = NSButton(title: "Back", target: self, action: #selector(returnToOverview))
+                    let row = NSStackView(views: [back, message])
+                    row.orientation = .horizontal
+                    row.alignment = .centerY
+                    addSubview(row)
+                } else {
+                    addSubview(message)
+                }
                 invalidateIntrinsicContentSize()
             }
         }

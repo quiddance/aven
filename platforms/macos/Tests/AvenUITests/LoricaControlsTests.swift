@@ -171,6 +171,19 @@
             XCTAssertFalse(descendants(view).contains { $0 is LoricaSurface.Container })
             navigation.detail = target
             settle(view)
+            let failed = try XCTUnwrap(descendants(view).compactMap { $0 as? LoricaSurface.Container }.first)
+            // Lorica rejects a negative exception count. Its Back control disappears with the host.
+            failed.apply(
+                .init(
+                    ads: true, trackers: true, hiding: true, exceptionCount: -1, site: nil, lists: nil, error: nil))
+            settle(view)
+            XCTAssertNil(failed.host)
+            try button(failed, "Back").performClick(nil)
+            settle(view)
+            XCTAssertNil(navigation.detail)
+            navigation.detail = target
+            settle(view)
+            XCTAssertTrue(descendants(view).contains { $0 is LoricaSurface.Container })
             page.profileDocument = "different"
             store.pageDidChange(page.identifier)
             settle(view)
