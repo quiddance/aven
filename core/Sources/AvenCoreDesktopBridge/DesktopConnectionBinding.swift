@@ -12,6 +12,8 @@ final class DesktopConnectionBinding {
         var committedPage: UUID
         var availability: Availability
         var hasCertificate: Bool
+        /// Set only for a native host that admits information-only private Page Actions.
+        var privateInformation = false
     }
 
     struct Presentation: Encodable {
@@ -62,7 +64,9 @@ final class DesktopConnectionBinding {
             let match = scope.read(evidence.selection), let page = evidence.selection.page,
             let committed = page.committed, committed.id == page.document, committed.url == page.visible,
             var presentation = desktopPage(
-                committed.url, committed.security, 1, allowInternal: !evidence.selection.isPrivate)
+                committed.url, committed.security, 1,
+                allowInternal: !evidence.selection.isPrivate || evidence.privateInformation,
+                validLocalPath: NavigationInput.isAllowed)
         else { return nil }
         presentation.hasCertificate = evidence.hasCertificate
         return State(
