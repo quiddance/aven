@@ -1,12 +1,36 @@
-# Named desktop host checks · QUI-573, QUI-575, QUI-579, QUI-583, QUI-586 and QUI-592
+# Named desktop host checks · QUI-573, QUI-575, QUI-579, QUI-583, QUI-586, QUI-592 and QUI-600
 
 This standalone test links [Settings controls](../../plans/eidos/settings-view.md) with the existing [combined probe](../eidos-find-probe/combined/README.md). Folio owns the only default factory. Both Lorica factories and the Find factories remain in the same Rust archive. There is no shipping build change. Never link this test archive alongside a production Eidos runtime.
 
 Use the same archive for the [regular window](Desktop.md) and
 [toolbar](native/Toolbar.md) hosts. The [WinUI toolbar probe](native/windows/toolbar.md)
 uses the same six synthetic frames as AppKit. Build the Rust archive and
-native backends from Eidos #33 together. Earlier results, including #30, apply
+native backends from Eidos #38 together. Earlier results, including #33, apply
 only to the recorded binaries.
+
+## About version controls · QUI-600
+
+The [About factory](native/AboutProbe.h) accepts a canonical window UUID
+and a platform value of 1 for Mac or 2 for Windows. It mounts an empty
+[version view](../../plans/eidos/about-version.md). The ID validates the
+factory input. Each root owns its own sequence. No browser is connected.
+
+| Snapshot bytes | Mac | Windows |
+| --- | --- | --- |
+| ASCII `1` | Nightly metadata, 1.2.3, Chromium 155.1 | 1.2.3, Chromium 155.1, ARM64 |
+| ASCII `2` | Development version, engine unavailable | Development preview, Chromium 155.1, x64 |
+| Zero bytes | Clear the controls | Clear the controls |
+
+Each numbered payload is one byte without a terminator. Deliver them in
+order on the creating thread. Destroy the root after clear or rejection.
+The x64 case exercises a label on the same ARM64 guest. The Mac app name
+belongs to the surrounding window and is outside the probe. The live
+About window also supplies the icon, links and acknowledgments.
+
+Use the [AppKit](native/About.md) and [WinUI](native/windows/about.md)
+instructions with the same SDK as the factory. Inspect the Copy control
+without invoking it. The [in-memory checks](../../platforms/desktop/about-view/tests/version.rs)
+cover selection requests and results without changing the system clipboard.
 
 ## Windows Settings search protocol
 
@@ -90,7 +114,7 @@ Each delivery is a positive, strictly increasing little-endian UInt64 revision f
 
 ## Build on the Mac host
 
-Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `d4b3c21d070b9e9a6bf92a944929949055fbaf92`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `414f42cc`. Use an isolated candidate slot.
+Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `a05d7fe4ac248bbb7b75df258b34cb55c494c232`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `414f42cc`. Use an isolated candidate slot.
 
 ```zsh
 (
@@ -114,7 +138,7 @@ Check native definitions with Xcode LLVM. Expect one strong text definition of e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 for lib in .local/settings-target/aarch64-apple-darwin/debug/libaven_settings_probe.a .local/settings-target/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
   xcrun llvm-nm --no-llvm-bc --defined-only --extern-only "$lib" |
-    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_search_probe_create|aven_closed_search_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
+    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_about_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
 done
 ```
 
