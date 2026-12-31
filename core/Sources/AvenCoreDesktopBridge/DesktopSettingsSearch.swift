@@ -9,6 +9,10 @@ final class DesktopSettingsSearch {
         case general, defaultApps, updates, integrations, blocking, search, providers, downloads, profilePages
         case autofill, shiftClick, glanceOpen, hover, traffic, websites, debugging, chromiumSettings
         case workspaceExport, browserImport
+        // The Profiles and Autofill panes can select different profiles from the window.
+        case macProfiles, macAutofill, macMultipleProfiles, macSavedDetails, macStreaming
+        case macDiagnostics, macSiteProtection, macSiteExceptions
+        case macLiveFolderUpdates, macPreviews, macServices
     }
 
     struct Suggestion: Equatable {
@@ -79,7 +83,11 @@ final class DesktopSettingsSearch {
         let tokens = query.split { $0 == " " || $0 == "\t" }
         var direct = [Suggestion]()
         var other = [Suggestion]()
-        let sections = navigation.snapshot.rows.map(\.section)
+        var sections = navigation.snapshot.rows.map(\.section)
+        if case .macOS(_, _, let accessible, let source) = current {
+            guard accessible else { return nil }
+            if !source { sections.removeAll { $0 == .essentials } }
+        }
 
         func add(_ section: SettingsSection, _ heading: String? = nil, _ aliases: String = "") {
             guard sections.contains(section) else { return }
@@ -92,6 +100,58 @@ final class DesktopSettingsSearch {
         }
 
         for section in sections { add(section) }
+        switch current {
+        case .macOS:
+            Self.macHeadings(features) { add($0, $1) }
+        case .windows:
+            Self.windowsHeadings(features, current: current, add: add)
+        }
+        let results = Results(direct + other, scope: scope, features: features)
+        active = results
+        return results
+    }
+
+    private static func macHeadings(_ features: Set<Feature>, add: (SettingsSection, String) -> Void) {
+        for title in [
+            "Startup", "Default browser", "Sidebar and address bar", "Tab switcher", "Web transparency", "Updates",
+        ] { add(.general, title) }
+
+        add(.privacy, "Space VPN")
+        if features.contains(.macDiagnostics) { add(.privacy, "Diagnostics") }
+        // Lorica replaces Site protection with Site exceptions. Legacy builds show both groups inline.
+        if features.contains(.macSiteExceptions) {
+            add(.privacy, "Site exceptions")
+        } else if features.contains(.macSiteProtection) {
+            add(.privacy, "Site protection")
+        } else if features.contains(.blocking) {
+            add(.privacy, "Content blocking")
+            add(.privacy, "Site exceptions")
+        }
+        if features.contains(.macProfiles) {
+            add(.profiles, "Search")
+            add(.profiles, "Command bar search providers")
+            if features.contains(.macStreaming) { add(.profiles, "Streaming playback") }
+            add(.profiles, "Tabs and downloads")
+            add(.profiles, "Browsing data")
+        }
+        if features.contains(.macAutofill) {
+            if features.contains(.macMultipleProfiles) { add(.autofill, "Profile") }
+            if features.contains(.macSavedDetails) { add(.autofill, "Saved details") }
+            add(.autofill, "Passwords")
+            add(.autofill, "Form autofill")
+        }
+        for title in ["Glance", "Quick View", "Link routing"] { add(.links, title) }
+        if features.contains(.macLiveFolderUpdates) { add(.liveFolders, "Profile updates") }
+        if features.contains(.macPreviews) {
+            add(.essentials, "Previews")
+            if features.contains(.macServices) { add(.essentials, "Services") }
+        }
+        for title in ["Feedback", "Developer tools", "Chromium settings", "Workspace data"] { add(.advanced, title) }
+    }
+
+    private static func windowsHeadings(
+        _ features: Set<Feature>, current: Navigation.Host, add: (SettingsSection, String?, String) -> Void
+    ) {
         if features.contains(.general) { add(.general, "Startup", "restore windows warn before quitting") }
         if features.contains(.defaultApps) { add(.general, "Default browser", "make default web links") }
         add(.general, "Sidebar and address bar", "position full URL")
@@ -119,9 +179,6 @@ final class DesktopSettingsSearch {
         if !features.isDisjoint(with: [.workspaceExport, .browserImport]) {
             add(.advanced, "Workspace data", "import export backup restore recovery")
         }
-        let results = Results(direct + other, scope: scope, features: features)
-        active = results
-        return results
     }
 
     /// Nil leaves the action unhandled. Recheck the returned scope before any deferred heading scroll.
