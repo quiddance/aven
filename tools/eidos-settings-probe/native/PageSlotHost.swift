@@ -1,0 +1,278 @@
+import AppKit
+import EidosHost
+
+/// A synthetic page has no services or browser identity.
+private final class Page: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
+private final class Slot: NSView {
+    override var intrinsicContentSize: NSSize { .zero }
+    private(set) var page: Page?
+    private(set) var key: UInt64 = 0
+    private(set) var disposed = false
+
+    func update(_ data: Data) {
+        precondition(!disposed && data.count == 8)
+        let next = data.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(as: UInt64.self)) }
+        guard key != next else { return }
+        detach()
+        key = next
+        guard next != 0 else { return }
+        let child = Page(frame: bounds)
+        child.autoresizingMask = [.width, .height]
+        child.setAccessibilityElement(true)
+        child.setAccessibilityRole(.group)
+        child.setAccessibilityLabel("Synthetic page")
+        addSubview(child)
+        page = child
+    }
+
+    private func detach() {
+        if let page, let window, window.firstResponder === page {
+            precondition(window.makeFirstResponder(nil))
+        }
+        page?.removeFromSuperview()
+        page = nil
+        key = 0
+    }
+
+    func dispose() {
+        precondition(!disposed)
+        disposed = true
+        detach()
+    }
+
+    func focus() -> Bool {
+        guard !disposed, !isHiddenOrHasHiddenAncestor, let page, let window, window.isKeyWindow else { return false }
+        return window.makeFirstResponder(page) && window.firstResponder === page
+    }
+}
+
+private struct Fixtures {
+    typealias Object = [String: Any]
+    let owner = "AAAAAAAA-BBBB-CCCC-DDDD-000000000000"
+    let frames: [Object]
+    let toolbar: [Object]
+
+    init() throws {
+        func read(_ path: String) throws -> [Object] {
+            try String(contentsOfFile: path, encoding: .utf8).split(whereSeparator: \.isNewline).map {
+                guard let row = try JSONSerialization.jsonObject(with: Data($0.utf8)) as? Object else {
+                    fatalError("Invalid fixture")
+                }
+                return row
+            }
+        }
+        frames = try read(CommandLine.arguments[2])
+        toolbar = try read(CommandLine.arguments[3])
+        precondition(frames.count == 3 && toolbar.count == 6)
+    }
+
+    func snapshot(_ revision: Int, page: Int, shown: Bool = true) throws -> Data {
+        var frame = frames[revision == 2 ? 1 : 0]
+        var bar = toolbar[shown ? revision - 1 : 5]
+        guard var content = frame["content"] as? Object, var address = bar["address"] as? Object,
+            var find = content["find"] as? Object, var state = find["state"] as? Object
+        else { fatalError("Missing fixture groups") }
+        frame["revision"] = revision
+        bar["page"] = page
+        bar["revision"] = revision
+        bar["window"] = owner
+        address["window"] = owner
+        bar["address"] = address
+        if var navigation = bar["navigation"] as? Object {
+            navigation["window"] = owner
+            bar["navigation"] = navigation
+        }
+        content["toolbar"] = bar
+        if revision == 2 { content["focus_page"] = 1 }
+        if revision > 2 { content.removeValue(forKey: "commands") }
+        state["generation"] = page
+        find["state"] = state
+        find["document"] = page
+        content["find"] = shown ? find : nil
+        frame["content"] = content
+        return try JSONSerialization.data(withJSONObject: frame)
+    }
+
+    func clear() throws -> Data {
+        var frame = frames[2]
+        frame["revision"] = 6
+        return try JSONSerialization.data(withJSONObject: frame)
+    }
+}
+
+@main
+@MainActor
+private final class PageSlotHost {
+    private let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled], backing: .buffered,
+        defer: false
+    )
+    private static func requireGuest() {
+        var model = [CChar](repeating: 0, count: 128)
+        var size = model.count
+        guard CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--guest-page",
+            sysctlbyname("hw.model", &model, &size, nil, 0) == 0, String(cString: model).hasPrefix("VirtualMac")
+        else { exit(2) }
+    }
+
+    private var keyWindow: Bool {
+        NSApp.isActive && window.isVisible && window.isKeyWindow && NSApp.keyWindow === window
+    }
+
+    private func requireKey() {
+        Self.requireGuest()
+        guard keyWindow else { exit(3) }
+    }
+
+    private func wait(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            precondition(ContinuousClock.now < deadline, "Timed out waiting for AppKit")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        requireKey()
+    }
+
+    private let slot = Slot(frame: .zero)
+    private var mounted = false
+    private var requests = 0
+
+    private func mount(_ owner: String) -> EidosHost {
+        let registry = EidosNativeRegistry()
+        registry.register("space.aven.page", version: 1) { [self] label, initial, _, _ in
+            precondition(label.isEmpty && !mounted)
+            mounted = true
+            slot.clipsToBounds = true
+            slot.setAccessibilityElement(false)
+            slot.update(initial)
+            return EidosNativeComponent(
+                view: slot, update: slot.update, measure: { _ in .zero },
+                requestFocus: { [weak self] in
+                    guard let self else { return false }
+                    self.requests += 1
+                    return self.slot.focus()
+                }, dispose: slot.dispose)
+        }
+        let pointer = Data(owner.utf8).withUnsafeBytes { bytes in
+            aven_page_slot_probe_create(
+                EidosBytes(data: bytes.bindMemory(to: UInt8.self).baseAddress, len: bytes.count), 1)
+        }
+        guard let pointer else { fatalError("Missing page factory") }
+        let host = EidosHost(application: pointer, registry: registry)
+        host.onIntent = { _ in fatalError("Unexpected action") }
+        host.lifecycle(0)
+        window.contentView?.addSubview(host.root)
+        host.resize(CGSize(width: 1200, height: 800))
+        return host
+    }
+
+    private func controls(_ view: NSView) -> [NSControl] {
+        view.subviews.flatMap { child -> [NSControl] in
+            if let control = child as? NSControl { return [control] }
+            return controls(child)
+        }
+    }
+
+    private func check(_ host: EidosHost, key: UInt64) -> (Page, NSTextField, CGRect) {
+        requireKey()
+        let root = host.root
+        root.layoutSubtreeIfNeeded()
+        guard slot.window === window, slot.key == key, let child = slot.page, slot.subviews == [child],
+            child.isAccessibilityElement(), !slot.isAccessibilityElement(),
+            child.accessibilityLabel() == "Synthetic page",
+            !child.isHiddenOrHasHiddenAncestor, child.frame == slot.bounds, slot.clipsToBounds
+        else { fatalError("Invalid page child") }
+        let accessible = NSAccessibility.unignoredChildren(from: slot.subviews)
+        precondition(accessible.count == 1 && (accessible.first as? Page) === child)
+        let rect = slot.convert(slot.bounds, to: root)
+        let items = controls(root)
+        guard let address = items.first(where: { $0.accessibilityLabel() == "Address bar" }),
+            let tab = items.first(where: { $0.accessibilityLabel() == "Regular, Active" }),
+            let field = items.first(where: { $0.accessibilityIdentifier() == "find.query" }) as? NSTextField
+        else { fatalError("Missing chrome") }
+        print("Page \(key) in \(root.bounds.size) at \(rect)")
+        fflush(stdout)
+        precondition(
+            root.isFlipped && !rect.isEmpty && root.bounds.contains(rect) && slot.visibleRect.contains(slot.bounds))
+        precondition(address.convert(address.bounds, to: root).maxY <= rect.minY)
+        precondition(tab.convert(tab.bounds, to: root).maxX <= rect.minX)
+        for item in items where !item.isHiddenOrHasHiddenAncestor {
+            let overlap = item.convert(item.bounds, to: root).intersection(rect)
+            precondition(overlap.isEmpty, "Overlapping control")
+        }
+        return (child, field, rect)
+    }
+
+    private func run() async throws {
+        Self.requireGuest()
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        try await wait { self.keyWindow }
+        let fixtures = try Fixtures()
+        let host = mount(fixtures.owner)
+        try await exercise(host, fixtures)
+    }
+
+    private func exercise(_ host: EidosHost, _ fixtures: Fixtures) async throws {
+        precondition(mounted && slot.key == 0 && slot.isHidden && slot.subviews.isEmpty)
+        let first = try fixtures.snapshot(1, page: 1)
+        precondition(host.updateSnapshot(first))
+        try await Task.sleep(for: .milliseconds(100))
+        let (original, field, initial) = check(host, key: 1)
+        precondition(requests == 0 && window.firstResponder !== original)
+        precondition(window.makeFirstResponder(original) && window.firstResponder === original)
+        let size = CGSize(width: 1300, height: 850)
+        window.setContentSize(size)
+        host.resize(size)
+        let (resized, _, larger) = check(host, key: 1)
+        precondition(
+            original === resized && larger.width == initial.width + 100 && larger.height == initial.height + 50)
+        func send(_ revision: Int, _ page: Int, shown: Bool = true) throws {
+            requireKey()
+            let frame = try fixtures.snapshot(revision, page: page, shown: shown)
+            precondition(host.updateSnapshot(frame), "Rejected page revision \(revision)")
+        }
+        precondition(window.makeFirstResponder(field) && field.currentEditor() === window.firstResponder)
+        try send(2, 1)
+        // NativeFocus delivers the request on the next main-queue turn.
+        try await wait { self.requests > 0 }
+        let (retained, editor, _) = check(host, key: 1)
+        precondition(retained === original && editor === field && requests == 1 && window.firstResponder === original)
+        try send(3, 2)
+        let (replacement, next, _) = check(host, key: 2)
+        precondition(replacement !== original && field !== next && original.window == nil && field.window == nil)
+        precondition(window.firstResponder !== original && slot.focus())
+        try send(4, 3, shown: false)
+        precondition(slot.key == 0 && slot.isHidden && slot.subviews.isEmpty && !slot.focus())
+        precondition(replacement.window == nil && window.firstResponder !== replacement && next.window == nil)
+        try send(5, 4)
+        let (last, _, _) = check(host, key: 4)
+        precondition(slot.focus() && !host.updateSnapshot(first) && slot.page === last)
+        let clear = try fixtures.clear()
+        precondition(host.updateSnapshot(clear) && slot.isHidden && slot.subviews.isEmpty && last.window == nil)
+        precondition(window.firstResponder !== last && !slot.focus())
+        precondition(host.close() == nil && slot.disposed && slot.window == nil)
+        precondition(requests == 1 && !slot.focus() && !host.updateSnapshot(first))
+        requireKey()
+    }
+
+    static func main() {
+        requireGuest()
+        let app = NSApplication.shared
+        precondition(app.setActivationPolicy(.regular))
+        Task {
+            do {
+                try await PageSlotHost().run()
+                print("PASS AppKit page slot, layout, focus, replacement and retirement")
+                exit(0)
+            } catch { exit(1) }
+        }
+        app.run()
+    }
+}
