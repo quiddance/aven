@@ -1,0 +1,131 @@
+//! A disposable regular-window root. All input comes from the paired synthetic owner.
+use aven_desktop_view::mount_window;
+use eidos::{eidos_ui_event, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands, Ui};
+use std::io::{self, BufRead, Read, Write};
+
+const FIELD: &str = "Find in page";
+const QUERY: &str = "東京 / café";
+
+fn line() -> String {
+    let mut text = String::new();
+    io::stdin()
+        .lock()
+        .take((1 << 20) + 1)
+        .read_line(&mut text)
+        .unwrap();
+    assert_eq!(text.pop(), Some('\n'));
+    text
+}
+
+fn bytes(value: &str) -> Bytes {
+    Bytes {
+        data: value.as_ptr(),
+        len: value.len(),
+    }
+}
+
+// Copy only host intent bytes. Never re-encode the event before Swift validates it.
+fn drain(ui: &mut Ui) -> Vec<Vec<u8>> {
+    let mut batch = Commands::default();
+    let mut events = Vec::new();
+    // SAFETY: command storage stays live until the next mutation of this owned UI.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut batch), 1);
+        for i in 0..batch.len {
+            let c = &*batch.data.add(i);
+            if c.op == 30 {
+                assert!(c.text.len > 0 && c.text.len <= 1 << 20);
+                events.push(std::slice::from_raw_parts(c.text.data, c.text.len).to_vec());
+            }
+        }
+    }
+    events
+}
+
+fn frame(ui: &mut Ui) {
+    let data = line();
+    // SAFETY: the snapshot borrows the frame only during this synchronous call.
+    assert_eq!(unsafe { eidos_ui_snapshot(ui, bytes(&data)) }, 1);
+    assert!(drain(ui).is_empty());
+    println!("ready");
+    io::stdout().flush().unwrap();
+}
+
+fn node(ui: &Ui, label: &str) -> eidos::NodeSnapshot {
+    let mut matches = ui.inspect().into_iter().filter(|n| n.label == label);
+    let result = matches.next().unwrap();
+    assert!(matches.next().is_none());
+    result
+}
+
+fn event(ui: &mut Ui, id: u32, kind: u32, text: &str, flags: u8) {
+    // SAFETY: the synthetic root and text both outlive the event.
+    assert_eq!(
+        unsafe { eidos_ui_event(ui, id, kind, bytes(text), flags) },
+        1
+    );
+    let events = drain(ui);
+    assert_eq!(events.len(), 1);
+    assert!(!events[0].contains(&b'\n'));
+    let mut out = io::stdout().lock();
+    out.write_all(&events[0]).unwrap();
+    out.write_all(b"\n").unwrap();
+    out.flush().unwrap();
+}
+
+fn journey() {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    mount_window(&mut ui, line()).unwrap();
+    frame(&mut ui);
+    let field = node(&ui, FIELD);
+    assert!(field.text.is_empty());
+    for button in ["Find Next", "Find Previous"] {
+        let id = node(&ui, button).id;
+        // SAFETY: this test owns the field and dispatches on the creating thread.
+        unsafe { eidos_ui_event(&mut ui, id, 0, bytes(""), 0) };
+        assert!(drain(&mut ui).is_empty());
+    }
+    event(&mut ui, field.id, 1, QUERY, 0);
+    for (index, count) in ["1 of 3", "2 of 3", "1 of 3", "2 of 3", "1 of 3"]
+        .iter()
+        .enumerate()
+    {
+        frame(&mut ui);
+        let current = node(&ui, FIELD);
+        assert_eq!(current.id, field.id);
+        assert_eq!(current.text, QUERY);
+        assert!(ui.inspect().iter().any(|n| n.text == *count));
+        let next = node(&ui, "Find Next");
+        let previous = node(&ui, "Find Previous");
+        match index {
+            0 => event(&mut ui, next.id, 0, "", 0),
+            1 => event(&mut ui, current.id, 3, "", 1),
+            2 => event(&mut ui, current.id, 3, "", 0),
+            3 => event(&mut ui, previous.id, 0, "", 0),
+            _ => event(&mut ui, next.id, 0, "", 0),
+        }
+    }
+    frame(&mut ui);
+    assert!(!ui.inspect().iter().any(|n| n.label == FIELD));
+    // SAFETY: the UI is live, the intentionally obsolete node ID must be rejected.
+    assert_eq!(
+        unsafe { eidos_ui_event(&mut ui, field.id, 1, bytes("late"), 0) },
+        0
+    );
+    assert!(drain(&mut ui).is_empty());
+    frame(&mut ui);
+    let replacement = node(&ui, FIELD);
+    assert_ne!(replacement.id, field.id);
+    assert_eq!(replacement.text, QUERY);
+    frame(&mut ui);
+    assert!(ui.inspect().iter().any(|n| n.text == "0 of 0"));
+    let close = node(&ui, "Close Find");
+    event(&mut ui, close.id, 0, "", 0);
+    frame(&mut ui);
+    assert!(!ui.inspect().iter().any(|n| n.label == FIELD));
+}
+
+fn main() {
+    journey();
+    journey();
+}
