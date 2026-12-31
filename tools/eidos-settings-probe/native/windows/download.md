@@ -1,0 +1,65 @@
+# Hidden WinUI download rows · QUI-586
+
+[DownloadHost.cpp](DownloadHost.cpp) mounts one fresh 360 × 400 DIP root
+per choice in a hidden WinUI window. Each root receives the first line of
+the [shared synthetic fixtures](../../../../platforms/desktop/download-view/tests/fixtures/download-v1.jsonl)
+and then a zero-byte clear. The five runs within each process invoke
+Pause and Cancel on Example.txt, Resume and Cancel on Résumé.pdf and
+Resume on Interrupted.zip. Completed and cancelled rows have no controls.
+
+Each mount checks row titles and statuses in order, including the active
+count and unknown size. The two progress bars are determinate with a unit
+range. The measured 25% bar exposes its name outside Raw view. The paused
+unknown bar has value 0.28 and Raw accessibility view. This is a stationary
+decorative segment. It does not indicate 28% transfer completion.
+
+The fixture checks button names, tooltips, font family, decorative glyph
+codes and order. A native automation peer invokes each choice. All buttons
+must become disabled immediately. The root clears before delivery of the
+one expected callback with the original window, token, row and action.
+The test checks the empty tree again before disposal. No browser, service,
+download, file operation or native authorization runs. It cannot establish
+visible layout, rendered font fidelity, screen reader behavior, animation,
+keyboard interaction or live transfer behavior.
+
+## Reproduction
+
+Follow the [Settings cross-build](README.md#cross-build) using the archive
+with the download factory, `.local/download-win`, `DownloadHost.cpp` and
+`DownloadHost.exe`. Immediately before the two compile calls insert
+
+```python
+import subprocess
+
+fixtures = root / "platforms/desktop/download-view/tests/fixtures"
+subprocess.run([sys.executable, "-B", source.parent / "download_frames.py", fixtures, out], check=True)
+includes.insert(0, out)
+```
+
+Stage the executable with the same 53 verified app-local runtime files
+and the [approved icon font and license](../../../../assets/icons/README.md)
+as AvenIcons.ttf and AvenIcons-LICENSE.txt. In the isolated ARM64 guest
+launch without arguments, activation or console. Expect exit 0, empty
+stdout and this stderr line after dispatcher shutdown.
+
+```text
+PASS: WinUI download rows, progress, scoped controls and clear
+```
+
+## Evidence · 31 December 2026
+
+Based on Aven `d16efae1` [shared view](../../../../platforms/desktop/download-view/src/lib.rs),
+its [owner contract](../../../../plans/eidos/download-owner.md), the WinFixture.h
+hidden host and Eidos #30 Windows controls. The Mac cross-built source
+`70f308a38d3ec52028239133dab6f1daa7a03d71` including factory `c1a1cc8f`
+with Eidos `d84dfb3d28c3e7cc82c2e0981520506b98865706`.
+
+| Input | SHA-256 |
+| --- | --- |
+| Synthetic JSONL | `8ed6e92b6ad7db87633d084bde22b7be5ade59f46af47b7425db8dc2ca8eb246` |
+| Windows archive | `c31906f334c34518f9671dc49c935e628278bdab093a4852b903e2e0284af6e5` |
+| DownloadHost.exe | `9278618bdae55fb76a6e7cb644a27906adb39f1c6f6ac16e7f5e29abbf157880` |
+
+Two separate guest runs verified the executable, runtime, font and license,
+emitted PASS, returned zero and produced no stdout. The runner checked
+process exit and retired both temporary guest copies and the host transfer.
