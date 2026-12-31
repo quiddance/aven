@@ -1,8 +1,9 @@
 //! Provisional composition for one regular window. The caller owns the Eidos root and page.
 mod commands;
 mod host;
+mod page;
 pub mod switcher;
-pub use host::{mount_window, mount_window_with_toolbar};
+pub use host::{mount_window, mount_window_with_page, mount_window_with_toolbar};
 
 use aven_find_ui::{Appearance, FindIntent, FindSnapshot, FindView};
 use aven_sidebar_view::{Intent as SidebarIntent, SidebarView};
@@ -52,6 +53,7 @@ pub struct DesktopView {
     window: String,
     latest: Option<u64>,
     _receiver: Rc<dyn Fn(Intent) -> bool>,
+    page: Option<page::Slot>,
     sidebar: SidebarView,
     commands: CommandSlot,
     editor: Signal<Option<Editor>>,
@@ -61,6 +63,15 @@ pub struct DesktopView {
 impl DesktopView {
     /// Call once in the host's layout. Return false from emit for an undelivered edit.
     pub fn mount(ui: &mut Ui, window: String, emit: impl Fn(Intent) -> bool + 'static) -> Self {
+        Self::mount_body(ui, window, false, emit)
+    }
+
+    fn mount_body(
+        ui: &mut Ui,
+        window: String,
+        with_page: bool,
+        emit: impl Fn(Intent) -> bool + 'static,
+    ) -> Self {
         let receiver = Rc::new(emit);
         let weak = Rc::downgrade(&receiver);
         let emit = Rc::new(move |intent| weak.upgrade().is_some_and(|send| send(intent)));
@@ -73,12 +84,21 @@ impl DesktopView {
         let mut sidebar = None;
         let mut commands = None;
         let results = emit.clone();
-        ui.row(style! {}, |ui| {
+        let mut page = None;
+        let body = if with_page {
+            style! {grow:1, shrink:1, min_width:0, min_height:0, align:eidos::Align::Stretch}
+        } else {
+            style! {}
+        };
+        ui.row(body, |ui| {
             ui.column(style! {}, |ui| {
                 sidebar = Some(SidebarView::mount(ui, move |intent| {
                     clicks(Intent::Sidebar(intent));
                 }));
             });
+            if with_page {
+                page = Some(page::mount(ui));
+            }
             commands = Some(CommandSlot::mount(ui, move |event| {
                 results(Intent::Command(event));
             }));
@@ -104,6 +124,7 @@ impl DesktopView {
         });
         Self {
             window,
+            page,
             latest: None,
             _receiver: receiver,
             commands: commands.expect("Eidos builds static containers synchronously"),

@@ -37,6 +37,8 @@ struct Content<'a> {
     commands: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     toolbar: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    focus_page: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -82,15 +84,25 @@ struct Window {
 /// The window ID must come from the owner, independently of the first frame.
 /// Install once on a fresh UI. On rejection, send a newer clear or retire the host.
 pub fn mount_window(ui: &mut Ui, window: String) -> Result<(), String> {
-    mount(ui, window, None)
+    mount(ui, window, None, false)
 }
 
 /// Mount a regular window requiring a complete toolbar with every non-null frame.
 pub fn mount_window_with_toolbar(ui: &mut Ui, window: String, host: Host) -> Result<(), String> {
-    mount(ui, window, Some(host))
+    mount(ui, window, Some(host), false)
 }
 
-fn mount(ui: &mut Ui, window: String, placement: Option<Host>) -> Result<(), String> {
+/// Require the combined toolbar frame and a host registration for space.aven.page v1.
+pub fn mount_window_with_page(ui: &mut Ui, window: String, host: Host) -> Result<(), String> {
+    mount(ui, window, Some(host), true)
+}
+
+fn mount(
+    ui: &mut Ui,
+    window: String,
+    placement: Option<Host>,
+    with_page: bool,
+) -> Result<(), String> {
     let id = Id::try_from(window)?;
     let intents = ui.host_intents();
     let host = Rc::new_cyclic(|weak: &Weak<RefCell<Window>>| {
@@ -124,7 +136,7 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>) -> Result<(), Str
             )
         });
         let owner = weak.clone();
-        let view = DesktopView::mount(ui, id.as_str().into(), move |intent| {
+        let view = DesktopView::mount_body(ui, id.as_str().into(), with_page, move |intent| {
             owner.upgrade().is_some_and(|host| {
                 host.try_borrow()
                     .is_ok_and(|state| state.emit(&intents, intent))
@@ -170,6 +182,9 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>) -> Result<(), Str
 
 impl Window {
     fn clear(&mut self) {
+        if let Some(page) = &self.view.page {
+            page.key.set(0);
+        }
         if let Some(toolbar) = &mut self.toolbar {
             toolbar.apply(None);
         }
@@ -305,6 +320,20 @@ impl Window {
             (None, None) => {}
             _ => return None,
         }
+        let page_key = self
+            .toolbar
+            .as_ref()
+            .and_then(ToolbarView::last_navigation_page);
+        let focus = if let Some(raw) = content.focus_page {
+            let requested = serde_json::from_str::<NonZeroU64>(raw.get()).ok()?.get();
+            let slot = self.view.page.as_ref()?;
+            if slot.key.get() != requested || page_key != Some(requested) {
+                return None;
+            }
+            Some(slot.element.clone())
+        } else {
+            None
+        };
         let scope = find.as_ref().map(|(scope, _)| scope.clone());
         let snapshot = Snapshot {
             space,
@@ -326,6 +355,13 @@ impl Window {
                 self.view.clear();
                 return None;
             }
+        }
+        // Only publish after every component accepted the same window snapshot.
+        if let Some(slot) = &self.view.page {
+            slot.key.set(page_key.unwrap_or(0));
+        }
+        if let Some(target) = focus {
+            target.request_focus();
         }
         self.space = Some(space.into());
         self.command_revision = input.map(|c| c.revision.get());
