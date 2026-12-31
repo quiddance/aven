@@ -1,0 +1,23 @@
+[
+  {
+    "version": 1,
+    "session": "AAAAAAAA-BBBB-CCCC-DDDD-000000000001",
+    "revision": 1,
+    "list": [
+      {"handle": 1, "title": "New Document", "detail": "", "hint": "New Document", "enabled": true, "selected": true}
+    ],
+    "frequent": [
+      {"handle": 2, "title": "東京", "detail": "https://example.test/news", "hint": "Frequent site", "enabled": true, "selected": false}
+    ]
+  },
+  {
+    "version": 1,
+    "session": "AAAAAAAA-BBBB-CCCC-DDDD-000000000001",
+    "revision": 2,
+    "list": [
+      {"handle": 3, "title": "unsupported:example", "detail": "", "hint": "Cannot Open Address", "enabled": false, "selected": true}
+    ],
+    "frequent": []
+  },
+  null
+]
