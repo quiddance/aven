@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from tools import desktop_snapshot_report as report
 from tools import desktop_snapshot_suite as suite
+from tools.tests import test_desktop_snapshot_journey as journeys
 from tools.tests import test_desktop_snapshot_suite as fixtures
 
 
@@ -57,6 +58,25 @@ class ReportTests(unittest.TestCase):
         before = self.output.read_bytes()
         self.invoke(2)
         self.assertEqual(before, self.output.read_bytes())
+
+    def test_trace_difference_without_pixel_changes(self):
+        journeys.link(self.case, self.case.mac)
+        path = self.root / self.case.mac["journey"]["candidate_repeat"]
+        trace = json.loads(path.read_bytes())
+        trace["checkpoints"][1]["ax"] = ["field", "unexpected-control"]
+        digest = fixtures.write_json(path, trace)
+        result = self.invoke(1)
+        html = self.output.read_text()
+        self.assertNotIn("unexpected-control", html)
+        payload = html.split('<script type="application/json" id="data">')[1].split("</script>")[0]
+        mac, windows = json.loads(payload)["groups"]
+        self.assertEqual(mac["status"], "changed")
+        self.assertTrue(all(pair["changed_pixels"] == 0 for pair in mac["summary"].values()))
+        self.assertEqual(mac["journey"], result["groups"][0]["journey"])
+        self.assertEqual(mac["journey"]["candidate_repeat_sha256"], digest)
+        self.assertEqual(mac["journey"]["comparisons"]["repeat_cross"], "checkpoint 2 changed ax")
+        self.assertEqual(mac["journey"]["comparisons"]["candidate_repeat"], "checkpoint 2 changed ax")
+        self.assertNotIn("journey", windows)
 
     def test_all_comparisons_and_self_contained_template(self):
         self.case.change(self.case.mac, "candidate")

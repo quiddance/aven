@@ -33,10 +33,17 @@ button summarizes all its states. The first two compare main with candidate
 on the first and second runs. The last two compare each side with its own
 repeat. Inspect repeat differences before attributing a change to a patch.
 
+Groups with [linked interaction traces](desktop-snapshots.md#link-interaction-traces-to-a-group)
+show the first trace difference for the selected comparison, even when the
+images match. The checkpoint number refers to the entire ordered group.
+The red mask and state table describe pixels only. Capture provenance
+includes the journey requirements digest and all four trace digests.
+Groups marked **Snapshots only** provide no linked interaction evidence.
+
 - Select a state from the menu or table. The initial view selects the first
   changed group, comparison and state when available.
 - Outside form fields, use the left and right arrows for adjacent states,
-  1 through 4 for comparisons and N for the next difference in that pair.
+  1 through 4 for comparisons and N for the next pixel difference in that pair.
 - Select **Actual size** to view one source pixel per CSS pixel. Scaled
   previews can hide individual changes. The red mask includes every pixel
   that differed in any stored channel. The maximum channel change uses

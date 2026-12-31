@@ -7,9 +7,10 @@ import sys
 from pathlib import Path
 
 if __package__:
-    from . import desktop_snapshot_report
+    from . import desktop_snapshot_journey, desktop_snapshot_report
     from . import desktop_snapshots as snapshots
 else:
+    import desktop_snapshot_journey
     import desktop_snapshot_report
     import desktop_snapshots as snapshots
 
@@ -67,7 +68,13 @@ def compare(args, group, runs):
         }
         for key, item in comparisons.items()
     }
-    return {"status": "changed" if snapshots.status(pair, report) else "pass", "summary": summary, "report": report}
+    result = {"status": "changed" if snapshots.status(pair, report) else "pass", "summary": summary, "report": report}
+    if "journey" in group:
+        journey = desktop_snapshot_journey.check(args.plan.parent, group["journey"], pair.required, report)
+        result["journey"] = journey
+        if any(journey["comparisons"].values()):
+            result["status"] = "changed"
+    return result
 
 
 def check_groups(args, result):
@@ -77,7 +84,10 @@ def check_groups(args, result):
         entry = {"index": index, "status": "invalid"}
         result["groups"].append(entry)
         try:
-            snapshots.validate(group, GROUP, "group")
+            schema = GROUP
+            if isinstance(group, dict) and "journey" in group:
+                schema = GROUP | {"journey": lambda value: isinstance(value, dict)}
+            snapshots.validate(group, schema, "group")
             entry.update(name=group["name"], platform=group["platform"])
             name = group["name"].lower()
             if name in names:

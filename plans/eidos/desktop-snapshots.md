@@ -150,6 +150,47 @@ For a private offline comparison of all groups, add
 threshold remain the same. The report retains the exact masks, and the
 paired evidence command below preserves the raw channel deltas.
 
+## Link interaction traces to a group
+
+To check a real input sequence, add a `journey` object inside each applicable
+group before pinning the plan. Keep a separate group for each platform,
+theme, locale, scale, OS, contrast and motion setting. Use the
+[trace format](trace-comparison.md) for all five files. For example,
+
+```json
+{
+  "required": "mac/actions/required.json",
+  "required_sha256": "<digest of the reviewed journey>",
+  "baseline": "mac/actions/main.json",
+  "baseline_sha256": "<digest of the verified main trace>",
+  "candidate": "mac/actions/candidate.json",
+  "main_repeat": "mac/actions/main-repeat.json",
+  "candidate_repeat": "mac/actions/candidate-repeat.json"
+}
+```
+
+Pin the journey and main trace independently of the snapshot requirements
+and main manifest. Store traces outside the image directories. Each trace
+must use the run and build IDs of its own capture. Use role `reference` for
+both main runs and `candidate` for both candidate runs. The two sides need
+distinct builds. Repeats must use the same build as the original run.
+
+Record the trace and frame together. Use one elapsed clock from the start
+of the journey. For a sample 16 ms after that origin, record integer
+`time_ms` of 16 and frame `clock` of `journey-16ms`. Every checkpoint must
+match its frame in order, context, ID, input, state, focus and time.
+Invalid links return 2. Valid traces with different accessibility,
+bounds, effects or hit targets return 1 even if every pixel matches.
+The JSON includes the file digests and first difference in each comparison.
+
+Omit `journey` for a group that captures only static states. The existing
+Find panels use operation-relative clocks. They cannot establish motion
+or input parity. Never infer a trace from the expected frames.
+
+The 31 December 2026 link checks use Aven `1892707e` snapshot and trace
+schemas. Run `python3 -B -m unittest tools.tests.test_desktop_snapshot_journey`
+for synthetic controls covering both platforms.
+
 ## Retain private review evidence
 
 Append `--evidence review-001` to either comparison command. Use a new
@@ -374,3 +415,24 @@ An independent check decoded all 412 embedded preview images and 412
 difference masks against the original frame bytes and verified the six
 sets of manifest digests and run identities. Interactive browser review
 remains open. No baseline was updated.
+
+### Windows controls and Mac reference accessibility
+
+The 31 December 2026 replay paired Windows `6e3540a4` with the same
+main and Eidos #22. It reused the Mac `b021abe4` captures above.
+Plan SHA-256 was
+`b3b2ab9bc865bbf1f34a3b7a8785c22eb007d0286c7201edf338dc50c288cced`.
+Both Windows runs on both sides passed the editor and button checks
+before and after each of the 63 states. The 39 initial, fresh and
+retained states matched in all four comparisons. Mounted differed on
+14 frames / 2,366 pixels then 15 frames / 2,367 pixels. The main repeat
+varied by one pixel. The candidate repeated exactly. Two guest transfer
+interruptions required checking for residual processes and temporary
+files before collecting the missing runs. The suite exited 1.
+
+In two separate hidden Mac reference diagnostics at the same main,
+the initial light 360-point hosting group had zero children and zero
+navigation entries. All 36 local hit tests across the horizontal
+midline returned that one group. The fixture counted 19 native views
+and one cell. Neither check established the SwiftUI button labels or
+availability. Keep the original strict accessibility check open.

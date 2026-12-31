@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; script-src 'sha256-Vvfb/+bEW/NZjASR0kK8KEIm3PDmZp6o5jR2buV/Kzk='; style-src 'sha256-TDfO3Ndgw1pRQh+LpOmvxxBoYNUiu0I88uo3OqjYuIo='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; script-src 'sha256-iitsoql148ghYm3VDRl5xHEd8vs4Tk7HYbICOLWzM+I='; style-src 'sha256-NdN8UysXJtFwOacY3O+e+ytxagnJqf/PZnMcy7iPkMw='">
 <title>Aven · Desktop snapshot review</title>
 <style>
 * { box-sizing: border-box }
@@ -45,7 +45,7 @@ kbd { font: 13px ui-monospace,monospace; padding: 1px 5px; border: 1px solid #cb
 table { border-collapse: collapse; width: 100%; text-align: right; font-size: 14px }
 th, td { padding: 7px 10px; border-bottom: 1px solid #e3e8eb }
 th:first-child { text-align: left }
-td.changed { color: #993500; font-weight: 650 }
+#journey.changed, td.changed { color: #993500; font-weight: 650 }
 th button { font: 13px ui-monospace,monospace; padding: 5px; border: 0; color: #075b56; background: transparent; text-decoration: underline; text-underline-offset: 3px }
 tr[aria-current=true] { background: #e0f1ee }
 dl { display: grid; grid-template-columns: minmax(115px,20%) 1fr; gap: 7px 14px; font-size: 13px }
@@ -71,12 +71,13 @@ dd { margin: 0; font-family: ui-monospace,monospace; overflow-wrap: anywhere }
 <nav id="groups" aria-label="Capture groups"></nav>
 <p id="source" class="muted"></p>
 <div id="pairs" role="group" aria-label="Comparison"></div>
+<p id="journey" aria-live="polite"></p>
 <div class="controls">
   <label for="state" id="position">State</label>
   <select id="state"></select>
   <button id="prev" aria-label="Previous state">←</button>
   <button id="next" aria-label="Next state">→</button>
-  <button id="jump">Next difference</button>
+  <button id="jump">Next pixel difference</button>
 </div>
 <article>
   <div class="line">
@@ -92,7 +93,7 @@ dd { margin: 0; font-family: ui-monospace,monospace; overflow-wrap: anywhere }
   <p id="bounds"></p>
   <p class="muted">Counts use the original four channels, including alpha. The mask marks every difference regardless of magnitude.</p>
 </article>
-<p class="muted"><kbd>←</kbd> <kbd>→</kbd> Move between states · <kbd>1</kbd>–<kbd>4</kbd> Select comparison · <kbd>N</kbd> Next difference in this comparison</p>
+<p class="muted"><kbd>←</kbd> <kbd>→</kbd> Move between states · <kbd>1</kbd>–<kbd>4</kbd> Select comparison · <kbd>N</kbd> Next pixel difference in this comparison</p>
 <details open>
   <summary>Changed pixels by state</summary>
   <div class="table" tabindex="0" role="region" aria-label="All states">
@@ -137,11 +138,13 @@ function provenance(frame, result) {
   }
   entry('Plan SHA-256', data.plan_sha256);
   entry('Required SHA-256', group.report.required_sha256);
+  if (group.journey) entry('Journey requirements SHA-256', group.journey.required_sha256);
   for (const [role, label] of Object.entries(names)) {
     const source = group.report[role];
     entry(label + ' revision', source.revision);
     entry(label + ' build', source.build);
     entry(label + ' run', source.run);
+    if (group.journey) entry(label + ' trace SHA-256', group.journey[role + '_sha256']);
     entry(label + ' manifest', source.sha256 ?? group.report[role + '_sha256']);
   }
   entry('Left frame SHA-256', result.reference_sha256);
@@ -155,6 +158,11 @@ function render() {
   const images = group.images[frame.id];
   const count = group.metadata.length;
   pressed(el('pairs'), pair);
+  const mismatch = group.journey?.comparisons[key];
+  el('journey').textContent = group.journey
+    ? (mismatch ? 'Interaction trace differs · ' + mismatch : 'Interaction traces match for this comparison.')
+    : 'Snapshots only · No interaction traces linked.';
+  el('journey').classList.toggle('changed', Boolean(mismatch));
   el('state').selectedIndex = state;
   el('position').textContent = 'State ' + (state + 1) + ' of ' + count;
   el('prev').disabled = el('next').disabled = count === 1;
@@ -164,7 +172,12 @@ function render() {
   for (const [id, role, title] of [['before',left,names[left]], ['after',right,names[right]], ['delta',key + '_delta','Difference mask']]) {
     const img = el(id);
     img.alt = title + ' · ' + frame.id;
-    img.src = images[role];
+    const prefix = 'data:image/png;base64,';
+    const preview = images[role];
+    if (typeof preview !== 'string' || !preview.startsWith(prefix)) throw Error('Invalid preview type');
+    const bytes = atob(preview.slice(prefix.length));
+    if (!bytes.startsWith('\x89PNG\r\n\x1a\n')) throw Error('Invalid PNG preview');
+    img.src = prefix + btoa(bytes);
     img.parentElement.scrollLeft = img.parentElement.scrollTop = 0;
   }
   el('counts').textContent = number(result.changed_pixels) + ' of ' + number(result.total_pixels) + ' pixels changed';
@@ -185,7 +198,8 @@ function selectGroup(index) {
     const totals = group.summary[key];
     button.textContent = title;
     add(button,'strong',number(totals.changed_pixels) + ' px');
-    add(button,'small',totals.changed_frames + ' of ' + group.metadata.length + ' states changed');
+    add(button,'small',totals.changed_frames + ' of ' + group.metadata.length + ' states differ in pixels');
+    if (group.journey?.comparisons[key]) add(button,'small','Trace differs');
   }
   el('state').replaceChildren();
   el('rows').replaceChildren();
@@ -200,7 +214,7 @@ function selectGroup(index) {
       add(row,'td',number(value)).classList.toggle('changed',value > 0);
     }
   });
-  pair = Math.max(0,pairs.findIndex(([key]) => group.summary[key].changed_frames));
+  pair = Math.max(0,pairs.findIndex(([key]) => group.summary[key].changed_frames || group.journey?.comparisons[key]));
   state = Math.max(0,group.metadata.findIndex(({id}) => stats(pairs[pair][0],id).changed_pixels));
   render();
 }
