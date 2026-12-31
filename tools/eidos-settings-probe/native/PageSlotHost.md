@@ -143,3 +143,41 @@ a usable editing width or full Find parity.
 | libaven_settings_probe.a | `635ea8c3631a78c864b258e2db7df74c252705fcea2e17df2fac37c22ce9a1e7` |
 | PageSlotHost.swift | `101b8700eba07b1b99d0f47e73f96d3b497093bef242284ae000ff051ea63cda` |
 | Signed executable | `62d7a5a6ed1d60668732ac792f87450001a18f85c4cc424607dbf328e81927fa` |
+
+## QUI-652 and QUI-653 · Modal command results and editor width
+
+The current probe keeps both compact checks above and adds a separate
+modal mount via `aven_command_overlay_probe_create`. It uses the same
+window fixture and AppKit event path. With command results mounted,
+the New Document center must reach the enabled control while a lower
+page point and the Find edit center hit the same blocking view.
+The first window-local click must emit exactly the revision-one
+`dismiss` envelope for the command opening. A second click over Find
+before the owner closes the commands must leave the event count at one,
+the page untouched and the editor unfocused. Revision two retains
+the page and Find without requesting page focus. Both hit targets must
+be restored, the child must receive the next click and the retained
+editor must accept focus.
+
+Aven’s Mac PageFindBar.swift caps the panel at 360 points. For these
+wide roots and short counts the probe checks a separate 100-point
+minimum on the actual editor to catch the earlier 8-point collapse.
+This synthetic regression check does not set a production minimum or
+qualify narrow windows, long counts or physical keyboard input.
+
+### First AppKit run · 1 January 2027
+
+At `9cd91fa8` on `5fb07e88`, Eidos #56
+`0c9a656db53e61fd8a120dc061ad51c0e4eb6713`, the first standard mount
+on macOS 26.6.2 failed. The query measured 171 points wide. The page
+occupied (121, 56, 1079, 744), but AppKit hit testing 16 points inside
+its leading edge at the query’s vertical midpoint did not reach the
+page. The assertion at line 273 terminated the probe with exit 133.
+The modal and post-dismissal checks were unreached. The guest copy
+was retired and the guest stopped.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| libaven_settings_probe.a | `3186ede9a3f187c4dff2729f390b0b1d0a3b7ee4450a00d62ab08025d90c2116` |
+| PageSlotHost.swift | `4544d5932fd3c43d0d34b63bc0ac3a88fd2bea6d0253876c1646d0783f32272e` |
+| Signed executable | `81697261ff7bc91698dd0cbcc032af8e0e269a2fd08db4417a5920f63e5ad112` |
