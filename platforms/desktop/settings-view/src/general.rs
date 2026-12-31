@@ -1,6 +1,7 @@
 //! Inactive General pane. Each group retains its own scoped, single-use edits.
 use crate::{
-    default_browser::DefaultBrowser, sidebar::SidebarSettings, startup::Startup, switcher::Switcher,
+    default_browser::DefaultBrowser, sidebar::SidebarSettings, startup::Startup,
+    switcher::Switcher, transparency::Transparency,
 };
 use aven_desktop_identity::Id;
 use eidos::{batch, style, Ui};
@@ -11,6 +12,7 @@ pub enum Heading {
     DefaultBrowser,
     Sidebar,
     Switcher,
+    Transparency,
 }
 
 pub struct Sessions {
@@ -18,6 +20,7 @@ pub struct Sessions {
     default_browser: Option<Id>,
     sidebar: Id,
     switcher: Id,
+    transparency: Option<Id>,
 }
 
 impl Sessions {
@@ -25,15 +28,28 @@ impl Sessions {
         (startup != sidebar && startup != switcher && sidebar != switcher).then_some(Self {
             startup,
             default_browser: None,
+            transparency: None,
             sidebar,
             switcher,
         })
     }
 
+    fn contains(&self, session: &Id) -> bool {
+        [&self.startup, &self.sidebar, &self.switcher].contains(&session)
+            || self.default_browser.as_ref() == Some(session)
+            || self.transparency.as_ref() == Some(session)
+    }
+
+    pub fn with_transparency(mut self, session: Id) -> Option<Self> {
+        if self.transparency.is_some() || self.contains(&session) {
+            return None;
+        }
+        self.transparency = Some(session);
+        Some(self)
+    }
+
     pub fn with_default_browser(mut self, session: Id) -> Option<Self> {
-        if self.default_browser.is_some()
-            || [&self.startup, &self.sidebar, &self.switcher].contains(&&session)
-        {
+        if self.default_browser.is_some() || self.contains(&session) {
             return None;
         }
         self.default_browser = Some(session);
@@ -46,6 +62,7 @@ pub struct GeneralPane {
     default_browser: Option<DefaultBrowser>,
     sidebar: SidebarSettings,
     switcher: Switcher,
+    transparency: Option<Transparency>,
 }
 
 impl GeneralPane {
@@ -75,10 +92,16 @@ impl GeneralPane {
                 SidebarSettings::mount(ui, window, sessions.sidebar.as_str(), move |e| second(e))
                     .expect("validated sidebar scope");
             before_switcher(ui);
+            let dispatch = sink.clone();
             let switcher =
-                Switcher::mount(ui, window, sessions.switcher.as_str(), move |e| sink(e))
+                Switcher::mount(ui, window, sessions.switcher.as_str(), move |e| dispatch(e))
                     .expect("validated switcher scope");
+            let transparency = sessions.transparency.map(|session| {
+                Transparency::mount(ui, window, session.as_str(), move |e| sink(e))
+                    .expect("validated Web transparency scope")
+            });
             pane = Some(Self {
+                transparency,
                 startup,
                 default_browser,
                 sidebar,
@@ -97,12 +120,15 @@ impl GeneralPane {
             }
             self.sidebar.apply(revision, None);
             self.switcher.apply(revision, None);
+            if let Some(view) = &mut self.transparency {
+                view.apply(revision, None);
+            }
         });
     }
 
     /// Publish a complete revision atomically. A partial or stale update clears all groups.
     pub fn apply(&mut self, revision: u64, groups: [&[u8]; 3]) -> bool {
-        self.publish(revision, groups, None)
+        self.publish(revision, groups, None, None)
     }
 
     pub fn apply_with_default_browser(
@@ -111,7 +137,17 @@ impl GeneralPane {
         groups: [&[u8]; 3],
         default_browser: &[u8],
     ) -> bool {
-        self.publish(revision, groups, Some(default_browser))
+        self.publish(revision, groups, Some(default_browser), None)
+    }
+
+    pub fn apply_with_transparency(
+        &mut self,
+        revision: u64,
+        groups: [&[u8]; 3],
+        default_browser: Option<&[u8]>,
+        transparency: &[u8],
+    ) -> bool {
+        self.publish(revision, groups, default_browser, Some(transparency))
     }
 
     fn publish(
@@ -119,6 +155,7 @@ impl GeneralPane {
         revision: u64,
         [startup, sidebar, switcher]: [&[u8]; 3],
         default_browser: Option<&[u8]>,
+        transparency: Option<&[u8]>,
     ) -> bool {
         batch(|| {
             let first = self.startup.apply(revision, Some(startup));
@@ -131,6 +168,11 @@ impl GeneralPane {
                 && complete
                 && self.sidebar.apply(revision, Some(sidebar))
                 && self.switcher.apply(revision, Some(switcher))
+                && match (&mut self.transparency, transparency) {
+                    (Some(view), Some(data)) => view.apply(revision, Some(data)),
+                    (None, None) => true,
+                    _ => false,
+                }
             {
                 return true;
             }
@@ -147,6 +189,10 @@ impl GeneralPane {
                 .as_ref()
                 .is_some_and(|view| view.reveal(revision)),
             Heading::Sidebar => self.sidebar.reveal(revision),
+            Heading::Transparency => self
+                .transparency
+                .as_ref()
+                .is_some_and(|view| view.reveal(revision)),
             Heading::Switcher => self.switcher.reveal(revision),
         }
     }

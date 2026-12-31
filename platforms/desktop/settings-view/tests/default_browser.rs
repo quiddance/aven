@@ -1,10 +1,12 @@
+#[path = "support/general.rs"]
+mod general;
+use general::{groups, id, sessions};
 #[path = "support/reveal.rs"]
 mod reveal;
 
-use aven_desktop_identity::Id;
 use aven_settings_view::{
     default_browser::DefaultBrowser,
-    general::{GeneralPane, Heading, Sessions},
+    general::{GeneralPane, Heading},
 };
 use eidos::{batch, eidos_ui_event, Bytes, Ui};
 use serde_json::{json, Value};
@@ -147,30 +149,6 @@ fn malformed_or_replayed_frames_retire_buttons() {
         assert_eq!(click(&mut ui, id), 0);
         assert!(ui.inspect().iter().all(|n| n.label != NAME));
     }
-}
-
-fn id(i: u8) -> Id {
-    Id::try_from(format!("AAAAAAAA-BBBB-CCCC-DDDD-{i:012}")).unwrap()
-}
-fn sessions() -> Sessions {
-    Sessions::new(id(3), id(4), id(5)).unwrap()
-}
-fn groups(n: u64) -> [Vec<u8>; 3] {
-    let make = |session, mut f: Value| {
-        f["version"] = json!(1);
-        f["window"] = json!(WINDOW);
-        f["session"] = json!(id(session).as_str());
-        f["revision"] = json!(n);
-        serde_json::to_vec(&f).unwrap()
-    };
-    [
-        make(
-            3,
-            json!({"restore":true,"warn":true,"canRestore":true,"canWarn":true}),
-        ),
-        make(4, json!({"position":"left"})),
-        make(5, json!({"layout":"list","count":5,"scope":"allSpaces"})),
-    ]
 }
 
 #[test]
