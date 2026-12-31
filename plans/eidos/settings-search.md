@@ -13,8 +13,9 @@ No window, command, ABI or [v1 sidebar transfer](settings-view.md) route changes
    or admission context, even if the resulting values look identical.
 2. Map the native capabilities used in `SettingsHeader::Suggest` to the
    corresponding feature flags. The Windows site transparency capability
-   supplies the Web transparency gate. Sidebar and address bar is always
-   indexed. Workspace data needs either browser import or workspace export.
+   supplies the Web transparency gate. Supply `sidebarPosition` and
+   `fullURL` only for controls offered by the same General pane. Workspace
+   data needs either browser import or workspace export.
    No saved values, editor contents, paths, profile names, URLs or dynamic
    provider titles enter the index. Never log queries or suggestion payloads.
 3. On text changes except suggestion selection, call `suggest`. Keep the
@@ -81,3 +82,16 @@ the pinned Custos sibling and Swift 6.3.
 ```sh
 swift test --filter 'DesktopSettingsSearchTests|DesktopSettingsNavigationTests|DesktopSettingsTransferTests|SettingsCapabilityTests'
 ```
+
+## Pinned General windows · QUI-643
+
+Reviewed on 1 January 2027 at Aven b63ed372. The existing Windows
+[header](../../platforms/windows/WinUI/SettingsHeader.h) indexes the
+combined title even when [General](../../platforms/windows/WinUI/SettingsWindow.h)
+mounts only one control. The shared search indexes **Sidebar** with
+“position” for the picker alone, **Address bar** with “full URL” for
+the switch alone, **Sidebar and address bar** with both aliases for the
+pair and nothing when neither is available. The Mac on-demand catalog
+keeps the combined title. A feature change invalidates pending selection
+and layout. The [owner checks](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSettingsSearchTests.swift)
+cover the four cases and a capability change. Native routes are unchanged.

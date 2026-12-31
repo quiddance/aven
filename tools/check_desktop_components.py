@@ -73,6 +73,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopSettingsTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarIntentTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
+    "AvenCoreDesktopBridgeTests.DesktopSidebarSettingsTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopSpaceResetTests",
     "AvenCoreDesktopBridgeTests.DesktopStartupSettingsTests",
@@ -291,7 +292,7 @@ def check_startup(swift, cargo):
     pair = build_peers(swift, cargo, "settings", "startup_exchange", owner_name="startup")
     exchange(*pair)
     exchange(*pair, "--windows", owner_flags=("--windows",))
-    print("Startup: both owners applied restore and quit warning changes once", flush=True)
+    print("Startup: both owners applied restore, quit warning, sidebar and full URL changes once", flush=True)
 
 
 def check_settings(swift, cargo):

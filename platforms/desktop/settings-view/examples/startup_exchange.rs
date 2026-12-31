@@ -1,7 +1,9 @@
 //! Headless synthetic exchange with the Swift preference owner.
+#[path = "../tests/support/menus.rs"]
+pub mod menus;
 #[path = "../tests/support/startup.rs"]
 mod startup;
-use aven_settings_view::startup::Startup;
+use aven_settings_view::{sidebar::SidebarSettings, startup::Startup};
 use eidos::Ui;
 use startup::{switches, toggle};
 use std::{
@@ -65,4 +67,46 @@ fn main() {
     assert!(!toggle(&mut ui, ids[1], true));
     assert!(events.borrow().is_empty());
     writeln!(stdout, "cleared").unwrap();
+    stdout.flush().unwrap();
+
+    // The same General pane can expose just one preference in a pinned Windows window.
+    let session = line();
+    let out = events.clone();
+    let mut sidebar = SidebarSettings::mount(&mut ui, &window, &session, move |event| {
+        out.borrow_mut().push(event.to_vec())
+    })
+    .unwrap();
+    for revision in 1..=3 {
+        assert!(sidebar.apply(revision, Some(line().as_bytes())));
+        let nodes = ui.inspect();
+        let label = match (windows, revision) {
+            (true, 2) => "Address bar",
+            (true, 3) => "Sidebar",
+            _ => "Sidebar and address bar",
+        };
+        assert_eq!(nodes.iter().filter(|n| n.text == label).count(), 1);
+        let choice = nodes.iter().find(|n| n.label == "Sidebar position");
+        let url = nodes
+            .iter()
+            .find(|n| n.label == "Show full URL in the address bar");
+        assert_eq!(choice.is_some(), !windows || revision != 2);
+        assert_eq!(url.is_some(), !windows || revision != 3);
+        assert!(events.borrow().is_empty());
+        match revision {
+            1 => assert!(menus::pick(&mut ui, choice.unwrap().id, 1)),
+            2 => assert!(toggle(&mut ui, url.unwrap().id, true)),
+            _ => {
+                assert!(!sidebar.apply(4, None));
+                assert!(!menus::pick(&mut ui, choice.unwrap().id, 0));
+                assert!(events.borrow().is_empty());
+                writeln!(stdout, "cleared").unwrap();
+                break;
+            }
+        }
+        let sent = events.take();
+        assert_eq!(sent.len(), 1);
+        stdout.write_all(&sent[0]).unwrap();
+        stdout.write_all(b"\n").unwrap();
+        stdout.flush().unwrap();
+    }
 }

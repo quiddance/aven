@@ -22,9 +22,32 @@ final class DesktopSettingsSearchTests: XCTestCase {
         search.perform(action, from: owner.snapshot.scope, current: host, features: features, admitted: admitted)
     }
 
+    func testPinnedGeneralSearchMatchesOnlyMountedLabelsAndAliases() throws {
+        features = []
+        XCTAssertTrue(try suggestions("sidebar").rows.isEmpty)
+        XCTAssertTrue(try suggestions("address bar").rows.isEmpty)
+
+        features = [.sidebarPosition]
+        XCTAssertEqual(try suggestions("sidebar position").rows.compactMap(\.heading), ["Sidebar"])
+        XCTAssertTrue(try suggestions("full URL").rows.isEmpty)
+        let stale = try suggestions("position")
+        features = [.fullURL]
+        XCTAssertNil(perform(.submit(stale, index: nil)))
+        XCTAssertTrue(try suggestions("sidebar position").rows.isEmpty)
+        let choice = try suggestions("URL full")
+        XCTAssertEqual(choice.rows.map(\.label), ["Address bar  ·  General"])
+        guard case .revealAfterLayout(let heading) = perform(.submit(choice, index: nil))?.last else {
+            return XCTFail("Missing child window heading")
+        }
+        XCTAssertEqual(heading.title, "Address bar")
+        features.insert(.sidebarPosition)
+        XCTAssertFalse(search.canReveal(heading, current: host, features: features, admitted: true))
+        XCTAssertEqual(try suggestions("position URL").rows.compactMap(\.heading), ["Sidebar and address bar"])
+    }
+
     func testTabSwitcherRequiresItsOwnWindowsCapabilityThroughoutNavigation() throws {
         XCTAssertNotNil(perform(.visit(.links)))
-        features = [.general, .defaultApps, .updates]
+        features = [.general, .defaultApps, .sidebarPosition, .fullURL, .updates]
         let disabled = try suggestions("tab switcher")
         XCTAssertTrue(disabled.rows.isEmpty)
         XCTAssertNil(perform(.submit(disabled, index: nil)))

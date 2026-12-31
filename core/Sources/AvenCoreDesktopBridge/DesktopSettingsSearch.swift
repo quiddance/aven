@@ -8,8 +8,8 @@ final class DesktopSettingsSearch {
     private static let tabSwitcherTitle = "Tab switcher"
 
     enum Feature: Hashable {
-        // Windows only when General can present the switcher controls.
-        case tabSwitcher
+        // Pinned Windows owners can expose each of these controls independently.
+        case sidebarPosition, fullURL, tabSwitcher
         case general, defaultApps, updates, integrations, blocking, search, providers, downloads, profilePages
         case autofill, shiftClick, glanceOpen, hover, traffic, websites, debugging, chromiumSettings
         case workspaceExport, browserImport
@@ -181,7 +181,12 @@ final class DesktopSettingsSearch {
     ) {
         if features.contains(.general) { add(.general, "Startup", "restore windows warn before quitting") }
         if features.contains(.defaultApps) { add(.general, "Default browser", "make default web links") }
-        add(.general, "Sidebar and address bar", "position full URL")
+        switch (features.contains(.sidebarPosition), features.contains(.fullURL)) {
+        case (true, true): add(.general, "Sidebar and address bar", "position full URL")
+        case (true, false): add(.general, "Sidebar", "position")
+        case (false, true): add(.general, "Address bar", "full URL")
+        case (false, false): break
+        }
         if features.contains(.tabSwitcher) { add(.general, tabSwitcherTitle, "") }
         if current.supportsDetail { add(.general, "Web transparency", "site transparent styles css") }
         if features.contains(.updates) { add(.general, "Updates", "automatic download") }

@@ -5,11 +5,72 @@ import Foundation
 
 private typealias Host = DesktopSettingsNavigation.Host
 private typealias Startup = DesktopStartupSettings
+private typealias Sidebar = DesktopSidebarSettings
 
 private func send(_ bytes: Data) throws {
     var line = bytes
     line.append(10)
     try FileHandle.standardOutput.write(contentsOf: line)
+}
+
+private func sidebar(
+    _ navigation: DesktopSettingsNavigation, _ host: Host, _ owner: DesktopWorkspace?, _ path: URL,
+    workspace: inout Workspace, preferences: BrowserPreferences
+) throws -> Bool {
+    let source = UUID()
+    let sidebar =
+        owner.map { Sidebar(navigation: navigation, owner: $0) }
+        ?? Sidebar(navigation: navigation, macSource: source)
+    try send(Data(sidebar.session.uuidString.utf8))
+    var expected = preferences
+    for step in 0...2 {
+        let scope = navigation.snapshot.scope
+        let availability: Sidebar.Availability =
+            owner != nil
+            ? .windows(canPosition: step != 1, canFullURL: step != 2)
+            : .macOS(
+                .init(
+                    scope: scope, source: source, revision: UInt64(step + 1),
+                    position: workspace.sidebarPosition ?? .left,
+                    fullURL: workspace.preferences?.showFullURL == true))
+        guard let frame = sidebar.present(from: scope, current: host, admitted: true, availability: availability)
+        else { return false }
+        try send(frame)
+        guard let line = readLine() else { return false }
+        if step == 2 {
+            sidebar.retire()
+            return line == "cleared"
+        }
+        let bytes = Data(line.utf8)
+        guard let effect = sidebar.resolve(bytes, current: host, admitted: true, availability: availability),
+            effect == (step == 0 ? .position(.right) : .fullURL(true)),
+            sidebar.resolve(bytes, current: host, admitted: true, availability: availability) == nil
+        else { return false }
+        if step == 1 { expected.showFullURL = true }
+        if let owner {
+            let handle = Unmanaged.passUnretained(owner).toOpaque()
+            switch effect {
+            case .position(let side):
+                var status: Int32 = -1
+                _ = applyWorkspace(handle, Action.setSidebarPosition.rawValue, "", side.rawValue, "", &status, nil)
+                guard status == 0 else { return false }
+            case .fullURL(let value):
+                guard setDesktopBrowserPreference(handle, 0, value ? 1 : 0, nil) == 0 else { return false }
+            }
+            let saved = try WorkspaceSnapshot.decode(Data(contentsOf: path)).workspace
+            guard saved.sidebarPosition == .right, saved.preferences == expected,
+                owner.snapshot?.sidebarPosition == .right, owner.snapshot?.preferences == expected
+            else { return false }
+        } else {
+            switch effect {
+            case .position(let side): workspace.sidebarPosition = side
+            case .fullURL(let value):
+                guard workspace.updateBrowserPreferences({ $0.showFullURL = value }) != nil else { return false }
+            }
+            guard workspace.sidebarPosition == .right, workspace.preferences == expected else { return false }
+        }
+    }
+    return false
 }
 
 private func exchange(windows: Bool) throws -> Bool {
@@ -53,7 +114,8 @@ private func exchange(windows: Bool) throws -> Bool {
         guard let line = readLine() else { return false }
         if step == 2 {
             group.retire()
-            return line == "cleared"
+            guard line == "cleared" else { return false }
+            return try sidebar(navigation, host, owner, path, workspace: &workspace, preferences: expected)
         }
         let event = Data(line.utf8)
         guard let effect = group.resolve(event, current: host, admitted: true, availability: state),
