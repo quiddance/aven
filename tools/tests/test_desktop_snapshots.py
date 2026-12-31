@@ -156,8 +156,8 @@ class Snapshots(unittest.TestCase):
         self.review[3] = "unknown"
         self.invoke(2, "initialize", *self.args, "--candidate-sha256", self.after, *self.review)
 
-    def check_fresh(self, report, sources, first):
-        options = ["--baseline-sha256", report["proposed_sha256"], "--stable-revision", REV]
+    def check_fresh(self, report, sources, first, revision=REV):
+        options = ["--baseline-sha256", report["proposed_sha256"], "--stable-revision", revision]
         for name in sources:
             self.invoke(2, "compare", self.required, self.output, self.root / name, *options)
         self.capture("fresh", first)
@@ -172,21 +172,85 @@ class Snapshots(unittest.TestCase):
         self.check_fresh(report, ("main", "new"), PIXELS)
         self.invoke(2, *args)
 
-    def test_scoped_refresh_requires_stability_and_review(self):
+    def test_propose_cannot_skip_initialization(self):
         self.pair(CHANGE)
-        args = ["propose", *self.args, "--candidate-sha256", self.after, "--repeat", self.root / "repeat", *self.review]
-        self.capture("repeat")
-        self.invoke(2, *args, "--changed", "open")
         self.capture("repeat", CHANGE)
-        self.invoke(2, *args, "--changed", "edit")
-        self.invoke(2, *args, "--changed", "open", "--changed", "edit")
-        for name in ("main", "new", "repeat"):
-            self.invoke(2, *args[:-1], self.root / name / "nested", "--changed", "open")
-            self.assertFalse((self.root / name / "nested").exists())
-        report = self.invoke(0, *args, "--changed", "open")
-        review = json.loads((self.output / "manifest.json").read_text())["review"]
-        self.assertEqual(review["previous_sha256"], self.args[4])
-        self.check_fresh(report, ("new", "repeat"), CHANGE)
+        options = ["--candidate-sha256", self.after, "--repeat", self.root / "repeat", "--changed", "open"]
+        for flag in ("--main-revision", "--stable-revision"):
+            self.invoke(2, "propose", *self.args[:-2], flag, REV, *options, *self.review)
+            self.assertFalse(self.output.exists())
+
+    def test_scoped_refresh_requires_stability_and_review(self):
+        self.pair()
+        stable = self.root / "stable-v1"
+        initial = self.invoke(0, "initialize", *self.args, "--candidate-sha256", self.after, *self.review[:-1], stable)
+        pin = initial["proposed_sha256"]
+        original = {path: path.read_bytes() for path in stable.iterdir()}
+        self.assertEqual(pin, digest(original[stable / "manifest.json"]))
+        fresh = self.capture("fresh-main")
+        for flag in ("--main-revision", "--stable-revision"):
+            self.invoke(
+                2,
+                "initialize",
+                self.required,
+                stable,
+                self.root / "fresh-main",
+                "--baseline-sha256",
+                pin,
+                flag,
+                REV,
+                "--candidate-sha256",
+                fresh,
+                *self.review,
+            )
+            self.assertFalse(self.output.exists())
+        revision = "b" * 40
+
+        def refresh(expected, *changes, predecessor=pin, base_revision=REV, run="candidate", output=None):
+            candidate_pin = self.capture("candidate", CHANGE, revision=revision, run=run)
+            report = self.invoke(
+                expected,
+                "propose",
+                self.required,
+                stable,
+                self.root / "candidate",
+                "--baseline-sha256",
+                predecessor,
+                "--stable-revision",
+                base_revision,
+                "--candidate-sha256",
+                candidate_pin,
+                "--repeat",
+                self.root / "repeat",
+                *self.review[:-1],
+                output or self.output,
+                *[arg for change in changes for arg in ("--changed", change)],
+            )
+            self.assertEqual(original, {path: path.read_bytes() for path in stable.iterdir()})
+            if expected == 2:
+                self.assertFalse((output or self.output).exists())
+            return report
+
+        self.capture("repeat", revision=revision)
+        refresh(2, "open")
+        for contributor in ("main", "new"):
+            self.capture("repeat", CHANGE, revision=revision)
+            refresh(2, "open", run=contributor)
+            self.capture("repeat", CHANGE, revision=revision, run=contributor)
+            refresh(2, "open")
+        self.capture("repeat", CHANGE, revision=revision)
+        refresh(2, "open", predecessor=initial["baseline_sha256"])
+        refresh(2, "open", base_revision=revision)
+        refresh(2, "edit")
+        refresh(2, "open", "edit")
+        for directory in (stable, self.root / "candidate", self.root / "repeat"):
+            refresh(2, "open", output=directory / "nested")
+        report = refresh(0, "open")
+        manifest = json.loads((self.output / "manifest.json").read_bytes())
+        self.assertEqual(manifest["review"]["previous_sha256"], pin)
+        self.assertEqual(manifest["review"]["changed"], ["open"])
+        self.assertEqual(manifest["revision"], revision)
+        self.check_fresh(report, ("candidate", "repeat"), CHANGE, revision)
 
     def paired_args(self):
         self.pair()

@@ -122,6 +122,8 @@ def propose(args, required, baseline, candidate, report):
         repeat_dir = args.candidate
         changed = []
     else:
+        if not args.stable_revision:
+            raise Invalid("proposal requires a stable predecessor")
         source = candidate
         repeat_dir = args.repeat
         changed = args.changed
@@ -325,8 +327,11 @@ def main(argv):
             sub.add_argument("--candidate-repeat", type=Path, required=True)
             continue
         revision = sub.add_mutually_exclusive_group(required=True)
-        revision.add_argument("--main-revision", help="verified main SHA of initial capture")
-        revision.add_argument("--stable-revision", help="approved successor SHA")
+        sub.set_defaults(main_revision=None, stable_revision=None)
+        if command != "propose":
+            revision.add_argument("--main-revision", help="verified main SHA of initial capture")
+        if command != "initialize":
+            revision.add_argument("--stable-revision", help="approved snapshot SHA")
         if command == "compare":
             sub.add_argument("--diagnostic", action="store_true", help="permit unknown capture metadata for triage")
         else:

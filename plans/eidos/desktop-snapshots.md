@@ -172,7 +172,7 @@ replaces a baseline.
 
 ## Initialize the baseline
 
-To initialize, first compare `main` with a fresh `main-repeat` from the same
+Only `initialize` can start a snapshot chain from main. First compare `main` with a fresh `main-repeat` from the same
 verified build. Require identical results and inspect the images. Use the
 repeat manifest digest from that report as `REPEAT_PIN`. Use a synthetic
 reviewer ID and record the human decision on the issue.
@@ -194,6 +194,10 @@ python3 "$tool" compare required.json stable-v1 candidate \
 
 ## Intentional UI changes only
 
+Use `propose` only with an approved stable predecessor. Verify its revision
+and manifest digest against the independent approval record. The checker
+rejects raw main captures and `--main-revision` for this command. It checks
+the supplied pins and review metadata but cannot verify human approval.
 Review the differences and the reason for the design change first. Pin
 `CANDIDATE_PIN` to the reviewed candidate manifest digest. Capture the same
 build again under a fresh run ID. Supply one `--changed` per approved ID.
