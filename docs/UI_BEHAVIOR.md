@@ -8023,7 +8023,7 @@ suite remain unverified. Local records are in
 
 ## Windows About Aven and What’s New — 28 December 2026
 
-The [shared About tests](../platforms/desktop/about-view/tests/) exercise the three-line copy payload and ignore stale results after closing or replacing the presentation. The inactive [Eidos version block](../plans/eidos/about-version.md) requests a polite announcement after each accepted reply. The live Windows host still selects all three lines and copies the selection. Native delivery and centered line layout remain open in the shared view.
+The [shared About tests](../platforms/desktop/about-view/tests/) exercise the three-line copy payload and ignore stale results after closing or replacing the presentation. The inactive [Eidos version block](../plans/eidos/about-version.md) requests a polite announcement after each accepted reply. The live Windows host still selects all three lines and copies the selection. The shared view now requests centered version lines and the same Select All and Copy operation from Eidos. Its synthetic tests verify the commands. Native selection, layout and spoken feedback still need guest checks.
 
 Open **Aven menu → About Aven** or **Help → Aven Info…** in the primary
 regular browser. Both commands activate the same auxiliary window. Close it

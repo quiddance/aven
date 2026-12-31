@@ -42,14 +42,20 @@ before changing status. There is no direct clipboard fallback.
 Reviewed 31 December 2026 at Aven `12aa1675` with Eidos #36
 `56a4c543bb3887393596c1018e66816ba7592576` and combined Eidos #38
 `a05d7fe4ac248bbb7b75df258b34cb55c494c232` against the same host sources
-below. The same five checks passed on both pins, including six model and
-five runtime tests. The #38 console checks operation 61 for line centering,
+below. Both pins passed six model tests and five runtime tests on the Mac. The #38 console checks operation 61 for line centering,
 9 with kind 11 for selection copy, 10 for cancellation and 59 for polite
 announcement. Mac tests exercise centered labels and immediate unsupported-service
 failure for the synthetic Windows presentation. The Windows console uses
 in-memory commands and synthetic replies to check exact target, cancellation
 before dispatch, delayed and duplicate results, retries and teardown.
 No host backend, native clipboard or production route participates.
+
+The Windows ARM64 guest executed the cross-linked version test console
+from Aven `48025b8a` twice on 31 December 2026. All five passed on
+each run with `--test-threads=1`, exit zero and no filtered cases.
+Console SHA-256 `72d06fa2cb8306273768b17cded61a8da5554b6f476b43c68cb2336f5a1776a9`.
+Both guest stages and the host transfer were retired after process exit.
+Native selection, clipboard contents and screen reader speech remain unverified.
 
 ## Historical delivery and selection · Eidos #34
 
@@ -98,11 +104,10 @@ cargo check --offline --locked --all-targets --target aarch64-pc-windows-msvc
 cargo build --offline --locked --target aarch64-pc-windows-msvc
 ```
 
-Six model tests and [five Eidos runtime tests](../../platforms/desktop/about-view/tests/version.rs)
+Six model tests and [five Eidos runtime tests](https://github.com/quiddance/aven/blob/4873004d/platforms/desktop/about-view/tests/version.rs)
 passed. The latter inspect selectable creation flags and secondary styling,
 dispatch synthetic clicks, reject system-service commands and exercise
 repeated outcomes, replacement inside a batch, clear, drop and root
-destruction. Eidos emits announcement commands only on Windows. The
-Windows-specific assertion was cross-compiled only. Actual clipboard,
+destruction. Eidos emits announcement commands only on Windows. The Windows guest later passed both [console runs](component-check.md) on #34. Actual clipboard,
 selection, assistive announcements, focus, keyboard routing and visual
 layout remain unverified.
