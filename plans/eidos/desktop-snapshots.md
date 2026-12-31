@@ -638,3 +638,12 @@ and #fefefe in the candidate accounted for 11,380 pixels, including
 background gaps between controls. In dark mode the differences were left
 of the action buttons. This narrows the area to investigate without
 establishing a cause.
+
+The [isolated layer comparison](../../tools/eidos-find-probe/visual/macos/README.md)
+on 31 December 2026 used Aven `aa84dd61` and Eidos #23. Both runs matched
+all four complete candidate panels from the previous check. At the light
+Next–Close gap, the complete panel changed from #fefefe to #ffffff when
+the children were hidden. Rendering the host layer on its own yielded
+zero alpha at the same coordinates. The two drawing paths differ.
+Keep the original failures and investigate compositing before changing
+the component. No acceptance results come from these diagnostic states.

@@ -2109,7 +2109,7 @@ Controls have accessible names and tooltips. The page field participates in nati
 
 ## Library, downloads, and media
 
-The inactive [selected-profile archive projection](../plans/eidos/library-archive.md) checks the owning window and rejects stale selections. The native Library retains its broader archive search.
+The inactive [selected-profile archive projection](../plans/eidos/library-archive.md) checks the owning window and rejects stale selections. The [archive result controls](../plans/eidos/library-results.md) return a scoped request to that owner. They cannot restore a tab directly. The native Library retains its broader archive search.
 
 ### Downloads beside the page on macOS — 25 December 2026
 
