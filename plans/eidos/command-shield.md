@@ -15,7 +15,11 @@ Eidos #56 requests dismissal on Mac primary click or Windows press.
 The latter is early. At Aven main `f7c1719f`, the
 [Windows command bar](../../platforms/windows/WinUI/CommandBar.h)
 consumes the press and dismisses on release. The Eidos team received
-the correction for QUI-652 before any WinUI activation.
+the correction for QUI-652 before any WinUI activation. The experimental
+runner now pins [Eidos #57](https://github.com/quiddance/eidos/pull/57)
+at `0c9a656db53e61fd8a120dc061ad51c0e4eb6713`, which dismisses on
+matching release and cancels an outstanding press on capture loss.
+The AppKit path is unchanged. Native WinUI delivery still needs testing.
 The [opening](../../platforms/desktop/desktop-view/src/commands.rs) retains
 the same shield through result refreshes and emits only once. The event
 uses kind `dismiss`, the live window, Space and desktop revision, and
