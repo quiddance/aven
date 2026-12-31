@@ -77,7 +77,10 @@ var previous: [NSButton] = []
 
 for (index, frame) in frames.enumerated() {
     let revision = index + 1
+    let pending = revision > 2 ? 1 : 0
+    precondition(expected.count - emitted.count == pending, "Unexpected pending count before update")
     precondition(host.updateSnapshot(frame), "Rejected revision \(revision)")
+    precondition(expected.count - emitted.count == pending, "Decision delivered during update")
     checkText(host.root, revision: revision)
     let buttons = checkChoices(host.root, revision: revision)
     checkRetired(previous)
@@ -100,11 +103,14 @@ for (index, frame) in frames.enumerated() {
         action = "block"
         buttons[0].performClick(nil)
     }
+    precondition(emitted == expected, "Decision delivered synchronously")
     expected.append(Data("1|\(window)|AAAAAAAA-BBBB-CCCC-DDDD-00000000001\(revision)|\(action)".utf8))
     precondition(buttons.allSatisfy { !$0.isEnabled }, "Choices still active after a decision")
     for button in buttons { button.performClick(nil) }
 }
+precondition(expected.count - emitted.count == 1, "Expected one queued decision before clear")
 precondition(host.updateSnapshot(Data()), "Clear rejected")
+precondition(expected.count - emitted.count == 1, "Decision delivered during clear")
 precondition(controls(host.root, NSButton.self).isEmpty && controls(host.root, NSTextField.self).isEmpty)
 checkRetired(previous)
 settle()
