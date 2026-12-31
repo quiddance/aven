@@ -49,6 +49,8 @@ import SwiftUI
             case ink
             case iconFirst = "icon-first"
             case fieldFirst = "field-first"
+            case stackCount = "stack-count"
+            case stackField = "stack-field"
         }
     #endif
 
@@ -84,6 +86,15 @@ import SwiftUI
                                     .overlay { isolated }
                                     .overlay { EidosTemplateOverlay(probe: probe, partition: .only(iconID)) }
                                     .overlay { EidosTemplateOverlay(probe: probe, partition: .excluding(iconID)) }
+                            case .stackCount, .stackField:
+                                let fieldFirst = inkMode == .stackField
+                                ZStack {
+                                    EidosTemplateOverlay(probe: probe, partition: .only(iconID)).zIndex(0)
+                                    embedded.zIndex(fieldFirst ? 2 : 1)
+                                    isolated.zIndex(fieldFirst ? 1 : 2)
+                                    EidosTemplateOverlay(probe: probe, partition: .excluding(iconID)).zIndex(3)
+                                }
+                                .frame(width: panel.width, height: Self.height)
                             case .ink, nil:
                                 embedded.overlay { isolated }.overlay { EidosTemplateOverlay(probe: probe) }
                             }
