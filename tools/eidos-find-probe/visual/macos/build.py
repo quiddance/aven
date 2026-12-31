@@ -21,6 +21,7 @@ EIDOS = {
     "23": "71ee9d56a4edcd00efeef97f460e1d7d46510f74",
     "30": "d84dfb3d28c3e7cc82c2e0981520506b98865706",
     "38": "a05d7fe4ac248bbb7b75df258b34cb55c494c232",
+    "39": "8c2ce745cb25b685e86217a3e2dfe5d936819929",
 }
 
 
@@ -169,8 +170,8 @@ def link(args):
                     "-parse-as-library",
                     "-I",
                     debug / "Modules",
-                    *(["-D", "AVEN_FIND_STRUCTURED_COUNT"] if args.eidos in {"22", "23", "30", "38"} else []),
-                    *(["-D", "AVEN_FIND_HORIZONTAL_OVERFLOW"] if args.eidos in {"23", "30", "38"} else []),
+                    *(["-D", "AVEN_FIND_STRUCTURED_COUNT"] if args.eidos in {"22", "23", "30", "38", "39"} else []),
+                    *(["-D", "AVEN_FIND_HORIZONTAL_OVERFLOW"] if args.eidos in {"23", "30", "38", "39"} else []),
                     *maps,
                     "-module-cache-path",
                     OUT / "cache",
