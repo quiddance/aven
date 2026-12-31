@@ -68,11 +68,16 @@ final class DesktopSidebarTransferTests: XCTestCase {
             windowID: owner.primaryWindowID, spaceID: space.id,
             selection: TabSelection(spaceID: space.id, ids: try [id(6), id(8)]), loadedTabIDs: try [id(6)])
         let data = try XCTUnwrap(owner.sidebarTransfer(in: owner.primaryWindowID, state: state))
-        let actual = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        let actual = try JSONSerialization.jsonObject(with: data)
         var expected = try XCTUnwrap(
             JSONSerialization.jsonObject(with: fixtureData("sidebar-v1.json")) as? [String: Any])
         expected["window"] = owner.primaryWindowID.uuidString
-        XCTAssertTrue(actual.isEqual(to: expected))
+        // Keep array order and JSON types, independent of Foundation collection bridging.
+        func canonical(_ value: Any) throws -> String {
+            let bytes = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        XCTAssertEqual(try canonical(actual), try canonical(expected))
         XCTAssertNil(owner.sidebarTransfer(in: UUID(), state: state))
         owner.visitSnapshot { _ in
             XCTAssertNil(owner.sidebarTransfer(in: owner.primaryWindowID, state: state))
