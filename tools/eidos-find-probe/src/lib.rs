@@ -7,7 +7,8 @@ mod presentation;
 #[no_mangle]
 pub static aven_find_windows_palette_v1: u8 = 1;
 
-use eidos::{signal, style, Ui};
+use aven_find_ui::{AcceleratorText, Appearance, FindIntent, FindSnapshot, FindView, HelpText};
+use eidos::Ui;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{cell::Cell, num::NonZeroU64, rc::Rc};
@@ -60,19 +61,10 @@ impl Count {
                 current,
                 total,
             } => {
-                // Only this synthetic English phrase pair has reviewed wording.
-                if spoken.is_some()
-                    || locale != "en-US"
-                    || *current < 0
-                    || current > total
-                    || (*current == 0 && *total != 0)
-                {
+                if spoken.is_some() {
                     return Err("Invalid Find match count".into());
                 }
-                let numbers = eidos::IntegerFormatter::new(locale)?;
-                let text = format!("{} of {}", numbers.format(*current), numbers.format(*total));
-                let name = format!("Match {text}");
-                Ok((text, name))
+                aven_find_ui::match_labels(locale, *current, *total)
             }
         }
     }
@@ -119,12 +111,10 @@ pub fn find_view(ui: &mut Ui) {
 struct Delivery {
     generation: Cell<Option<NonZeroU64>>,
     revision: Cell<Option<NonZeroU64>>,
-    blocked: Cell<bool>,
-    allowed: Cell<(bool, bool)>,
 }
 
 impl Delivery {
-    fn bind(&self, state: &Snapshot) -> Result<(), String> {
+    fn check(&self, state: &Snapshot) -> Result<(), String> {
         let changed = state.generation != self.generation.get();
         let replacing = state.replace_query.is_some();
         if state.generation < self.generation.get() || (changed && !replacing) {
@@ -138,12 +128,6 @@ impl Delivery {
             || (!changed && replacing && current.is_some() && revision <= current)
         {
             return Err("Invalid Find query revision".into());
-        }
-        self.generation.set(state.generation);
-        self.revision.set(revision);
-        self.allowed.set((state.previous, state.next));
-        if replacing {
-            self.blocked.set(false);
         }
         Ok(())
     }
@@ -160,190 +144,71 @@ impl Delivery {
 }
 
 fn mount(ui: &mut Ui, presented: bool) {
-    let draft = signal(String::new());
-    let count = signal(String::new());
-    let spoken = signal(String::new());
-    let previous = signal(false);
-    let next = signal(false);
-    let close = signal(false);
-    let previous_help = signal(None::<String>);
-    let next_help = signal(None::<String>);
-    let close_help = signal(None::<String>);
-
-    let outer_width = signal(None);
-    let shown = signal(true);
-    let visibility = shown.clone();
-    let build = |ui: &mut Ui| {
-        let field = if presented {
-            presentation::row(ui, outer_width.clone());
-            presentation::input(ui, draft.clone())
-        } else {
-            let field = ui.input("Find in page", draft.clone());
-            field.style(|| style! {grow: 1, shrink: 1, min_width: 0});
-            field
-        };
-        field.automation_id("find.query");
-        #[cfg(feature = "windows-accelerator")]
-        let accelerator = signal(Accelerator::default());
-        #[cfg(feature = "windows-accelerator")]
-        if presented {
-            let keys = accelerator.clone();
-            field.windows_accelerator_key(move || keys.with(|a| a.query.clone()));
+    let active = Rc::new(Delivery::default());
+    let binding = active.clone();
+    let intents = ui.host_intents();
+    let send = move |mut payload: Value| {
+        if let Some(id) = binding.generation.get() {
+            payload["generation"] = json!(id);
         }
-        // Copy the binding into the payload before Eidos queues delivery.
-        // The host must still discard retired generations when it receives them.
-        let active = Rc::new(Delivery::default());
-        let gate = active.clone();
-        let prev_button = previous.clone();
-        let next_button = next.clone();
-        let refresh = move || {
-            let (back, forward) = gate.allowed.get();
-            prev_button.set(back && !gate.blocked.get());
-            next_button.set(forward && !gate.blocked.get());
-        };
-        let binding = active.clone();
-        let intents = ui.host_intents();
-        let send = move |mut payload: Value| {
-            if let Some(id) = binding.generation.get() {
-                payload["generation"] = json!(id);
-            }
-            if let Some(revision) = binding.revision.get() {
-                if payload["action"] != "find.close" {
-                    payload["query_revision"] = json!(revision);
-                }
-            }
-            intents.send(payload.to_string())
-        };
-        let edits = send.clone();
-        let delivery = active.clone();
-        let update_buttons = refresh.clone();
-        field.on_committed_edit(move |query| {
-            let queued = delivery.advance() && edits(json!({"edit": query}));
-            delivery.blocked.set(!queued);
-            update_buttons();
-            if !queued {
-                edits(json!({"error":"edit-undelivered"}));
-            }
-        });
-        let submissions = send.clone();
-        let submission = active.clone();
-        field.on_submit_with_modifiers(move |keys| {
-            if submission.blocked.get() {
-                return;
-            }
-            submissions(json!({"submit": {
-                "shift": keys.shift, "control": keys.control,
-                "alt": keys.alt, "command": keys.command
-            }}));
-        });
-
-        let display = count.clone();
-        let label = ui.text(move || display.get());
-        label.automation_id("find.count");
-        if presented {
-            presentation::count(ui, &label, spoken.clone(), outer_width.clone());
-        }
-        let nonempty = count.clone();
-        label.visible(move || nonempty.with(|text| !text.is_empty()));
-        for (name, id, enabled, help) in [
-            (
-                "Find Previous",
-                "find.previous",
-                previous.clone(),
-                previous_help.clone(),
-            ),
-            ("Find Next", "find.next", next.clone(), next_help.clone()),
-            (
-                "Close Find",
-                "find.close",
-                close.clone(),
-                close_help.clone(),
-            ),
-        ] {
-            let clicks = send.clone();
-            let delivery = active.clone();
-            let clicked = move || {
-                if id == "find.close" || !delivery.blocked.get() {
-                    clicks(json!({"action": id}));
-                }
-            };
-            let button = if presented {
-                presentation::button(ui, name, id, enabled, clicked)
-            } else {
-                let button = ui.button(name, clicked);
-                button.style(move || style! {enabled: enabled.get()});
-                button
-            };
-            let fallback = if presented { name } else { "" };
-            button.tooltip(move || help.get().unwrap_or_else(|| fallback.into()));
-            button.automation_id(id);
-            #[cfg(feature = "windows-accelerator")]
-            if presented && id != "find.close" {
-                let keys = accelerator.clone();
-                button.windows_accelerator_key(move || {
-                    keys.with(|a| {
-                        if id == "find.previous" {
-                            a.previous.clone()
-                        } else {
-                            a.next.clone()
-                        }
-                    })
-                });
+        if let Some(revision) = binding.revision.get() {
+            if payload["action"] != "find.close" {
+                payload["query_revision"] = json!(revision);
             }
         }
-
-        ui.on_snapshot(move |bytes| {
-            let state: Snapshot =
-                serde_json::from_slice(bytes).map_err(|_| "Invalid Find snapshot")?;
-            let (text, name) = state.count.labels(state.spoken_count.as_deref())?;
-            if state.outer_width.is_some_and(|w| !w.is_finite() || w <= 0.) {
-                return Err("Invalid Find panel width".into());
-            }
-            if [&state.help.previous, &state.help.next, &state.help.close]
-                .into_iter()
-                .flatten()
-                .chain([
-                    &state.accelerator.query,
-                    &state.accelerator.previous,
-                    &state.accelerator.next,
-                ])
-                .any(|s| s.contains('\0'))
-                || text.contains('\0')
-                || name.contains('\0')
-                || state
-                    .replace_query
-                    .as_ref()
-                    .is_some_and(|q| q.contains('\0'))
-            {
-                return Err("Invalid Find text".into());
-            }
-            active.bind(&state)?;
-            #[cfg(feature = "windows-accelerator")]
-            accelerator.set(state.accelerator);
-            previous_help.set(state.help.previous);
-            next_help.set(state.help.next);
-            close_help.set(state.help.close);
-            outer_width.set(state.outer_width);
-            if let Some(query) = state.replace_query {
-                draft.set(query);
-            }
-            count.set(text);
-            spoken.set(name);
-            refresh();
-            close.set(state.close);
-            shown.set(state.shown);
-            if state.select_all {
-                field.focus_and_select_all();
-            }
-            Ok(())
-        });
+        intents.send(payload.to_string())
     };
-    let row = if presented && cfg!(target_os = "windows") {
-        ui.grid(style! {}, build)
+    let edits = active.clone();
+    let appearance = if presented {
+        Appearance::Desktop
     } else {
-        ui.row(style! {gap: 9, padding: 12}, build)
+        Appearance::Plain
     };
-    row.visible(move || visibility.get());
+    let view = FindView::mount(ui, appearance, move |intent| match intent {
+        FindIntent::Edit(query) => {
+            let queued = edits.advance() && send(json!({"edit": query}));
+            if !queued {
+                send(json!({"error":"edit-undelivered"}));
+            }
+            queued
+        }
+        FindIntent::Submit(keys) => send(json!({"submit": {
+            "shift": keys.shift, "control": keys.control,
+            "alt": keys.alt, "command": keys.command
+        }})),
+        FindIntent::Previous => send(json!({"action":"find.previous"})),
+        FindIntent::Next => send(json!({"action":"find.next"})),
+        FindIntent::Close => send(json!({"action":"find.close"})),
+    });
+    ui.on_snapshot(move |bytes| {
+        let state: Snapshot = serde_json::from_slice(bytes).map_err(|_| "Invalid Find snapshot")?;
+        let (count, spoken_count) = state.count.labels(state.spoken_count.as_deref())?;
+        active.check(&state)?;
+        view.apply(FindSnapshot {
+            shown: state.shown,
+            select_all: state.select_all,
+            count,
+            spoken_count,
+            help: HelpText {
+                previous: state.help.previous,
+                next: state.help.next,
+                close: state.help.close,
+            },
+            accelerator: AcceleratorText {
+                query: state.accelerator.query,
+                previous: state.accelerator.previous,
+                next: state.accelerator.next,
+            },
+            outer_width: state.outer_width,
+            previous: state.previous,
+            next: state.next,
+            close: state.close,
+            replace_query: state.replace_query,
+        })?;
+        active.generation.set(state.generation);
+        active.revision.set(state.query_revision);
+        Ok(())
+    });
 }
 
 pub fn surface() -> Ui {
