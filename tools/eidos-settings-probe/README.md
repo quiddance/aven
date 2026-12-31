@@ -1,4 +1,4 @@
-# Named desktop host checks · QUI-573, QUI-575, QUI-579, QUI-583, QUI-586, QUI-592, QUI-600, QUI-605 and QUI-606
+# Named desktop host checks · QUI-573, QUI-575, QUI-579, QUI-583, QUI-586, QUI-592, QUI-600, QUI-605, QUI-606 and QUI-610
 
 This standalone test links [Settings controls](../../plans/eidos/settings-view.md) with the existing [combined probe](../eidos-find-probe/combined/README.md). Folio owns the only default factory. Both Lorica factories and the Find factories remain in the same Rust archive. There is no shipping build change. Never link this test archive alongside a production Eidos runtime.
 
@@ -7,6 +7,18 @@ Use the same archive for the [regular window](Desktop.md) and
 uses the same six synthetic frames as AppKit. Build the Rust archive and
 native backends from Eidos #39 together. Earlier results, including #38, apply
 only to the recorded binaries.
+
+## Library archive · QUI-610
+
+Pass the [archive factory](native/ArchiveProbe.h) the session UUID from
+the [shared fixture](../../platforms/desktop/library-view/tests/fixtures/archive-v1.json)
+and platform 1 for [Mac](native/Archive.md) or 2 for [Windows](native/windows/archive.md).
+Each root accepts ASCII `1` for its three synthetic results, `2` for a pending
+restore, `3` for an empty search and then zero bytes to retire the list.
+No terminators. Discard the root on rejection. Only one enabled row can
+submit per revision. The synthetic sink inspects the intent without
+invoking a browser. Build the archive and native backend against the same
+Eidos revision.
 
 ## About version controls · QUI-600
 
@@ -154,7 +166,7 @@ Check native definitions with Xcode LLVM. Expect one strong text definition of e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 for lib in .local/settings-target/aarch64-apple-darwin/debug/libaven_settings_probe.a .local/settings-target/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
   xcrun llvm-nm --no-llvm-bc --defined-only --extern-only "$lib" |
-    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_mac_search_probe_create|aven_mac_search_session_create|aven_about_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
+    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_mac_search_probe_create|aven_mac_search_session_create|aven_about_probe_create|aven_archive_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
 done
 ```
 

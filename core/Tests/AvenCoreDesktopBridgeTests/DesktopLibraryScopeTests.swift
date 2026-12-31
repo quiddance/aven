@@ -98,6 +98,21 @@ final class DesktopLibraryScopeTests: XCTestCase {
         XCTAssertNil(project())
     }
 
+    func testSelectedProfileOwnerRejectsTabIdentitySharedWithAnotherProfile() throws {
+        state.profiles.append(peer)
+        let visible = try record(scope().profile)
+        var other = try record(peer.id)
+        other.tab.id = visible.tab.id
+        other.tab.profileID = peer.id
+        state.archivedTabs = [visible, other]
+        let owner = try owner()
+        var selected = scope(owner.primaryWindowID)
+        selected.profiles = .selected
+        let shown = try XCTUnwrap(owner.libraryArchive(in: selected, query: ""))
+        XCTAssertEqual(shown.rows.map(\.id), [visible.id])
+        XCTAssertNil(owner.libraryArchiveRestore(visible.id, from: shown, in: selected, query: ""))
+    }
+
     func testHiddenCollisionsCannotInfluenceListOrResolve() throws {
         let visible = try record(scope().profile)
         for sameID in [true, false] {

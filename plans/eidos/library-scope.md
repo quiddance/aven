@@ -30,8 +30,8 @@ the recorded restore profile.
   presentation, selection, profile mode, child row revision, access revision,
   target and availability. Also compare the workspace revision because
   another profile's address can change without changing a child window's
-  command rows. This can also invalidate an unrelated edit. Only at
-  resolution check raw identities for a live tab or a second archived tab
+  command rows. This can also invalidate an unrelated edit. Both the selected and all-eligible owners require a fresh unfiltered
+  identity check at resolution. Check raw identities for a live tab or a second archived tab
   or record with the same ID. Hidden collisions never change the list or
   report a reason. The existing restore transaction removes records by ID
   and transfers navigation by original tab ID, so either collision is unsafe.

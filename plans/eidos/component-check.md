@@ -107,3 +107,21 @@ tests and 22 host tests. The [fixed AppKit cases](../../tools/eidos-settings-pro
 and [local menu journey](../../tools/eidos-settings-probe/native/MacSettingsCommand.md)
 ran separately in a disposable Mac guest. The new SDK pin applies only
 to isolated checks. The app and its production SDK inputs are unchanged.
+
+## Library archive exchange · QUI-608 through QUI-610
+
+On 31 December 2026, the [Swift peer](../../tools/eidos-library-check/main.swift)
+and [Rust peer](../../platforms/desktop/library-view/examples/archive_exchange.rs)
+exercised the real profile mapping and archive controls in memory using
+Eidos #39. Two records share a title and host. The owner sends the other
+profile’s record first despite its older timestamp. The view emits one
+selection despite repeated clicks, none during a pending restore, then
+one for the active profile on a new revision. The workspace stays unchanged.
+The Swift fixture checks the complete outgoing payload and replay rejection.
+
+The run passed 231 Swift tests in 38 suites, 25 Rust configurations with
+Windows ARM64 checks, ten runner tests and the toolbar, Settings and Library
+exchanges. The 24 combined host tests included both platform variants.
+Each [AppKit](../../tools/eidos-settings-probe/native/Archive.md) and
+[WinUI](../../tools/eidos-settings-probe/native/windows/archive.md)
+host ran twice in its guest. No browser restore was exercised.

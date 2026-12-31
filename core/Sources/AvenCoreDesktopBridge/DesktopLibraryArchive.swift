@@ -123,7 +123,7 @@ struct DesktopLibraryArchive {
             let target = targets[id], target == current.targets[id],
             let row = rows.first(where: { $0.id == id }), row.enabled, current.rows.contains(row)
         else { return nil }
-        if scope.profiles == .allEligible {
+        if rawWorkspace != nil || scope.profiles == .allEligible {
             // Restoration removes by record ID and rekeys navigation by the original tab ID.
             // Check identities only, without letting hidden collisions change the list.
             guard let rawWorkspace, let archive = rawWorkspace.archivedTabs,
@@ -161,7 +161,7 @@ extension DesktopWorkspace {
     ) -> DesktopLibraryArchive.Restore? {
         guard let current = libraryArchive(in: scope, query: query) else { return nil }
         let child = scope.window == primaryWindowID ? nil : scope.window
-        let raw = scope.profiles == .allEligible ? rawCommandSnapshot(in: child) : nil
+        guard let raw = rawCommandSnapshot(in: child) else { return nil }
         return displayed.validate(id, against: current, rawWorkspace: raw)
     }
 }
