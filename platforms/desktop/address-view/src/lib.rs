@@ -97,7 +97,13 @@ impl AddressView {
                         ui.text(move || title.with(|b| b.label.clone()));
                     },
                 );
-                button.button_accessible_label(move || item.with(|b| b.name.clone()));
+                if matches!(host, Host::Windows) {
+                    let tooltip = item.clone();
+                    button.tooltip(move || tooltip.with(|b| b.label.clone()));
+                }
+                let label = item.clone();
+                button.button_accessible_label(move || label.with(|b| b.name.clone()));
+                button.button_accessible_hint(move || item.with(|b| b.hint.clone()));
             },
         );
         Some(Self {
@@ -145,18 +151,15 @@ impl AddressView {
             ),
             name: frame.name(self.host),
             label: frame.label,
-            hint: frame.hint,
+            hint: match self.host {
+                Host::Windows if frame.hint.is_empty() => "Open Location".into(),
+                _ => frame.hint,
+            },
         };
         self.token = Some(frame.token);
         self.active.set(Some(revision));
         self.items.set(vec![item]);
         true
-    }
-
-    /// Eidos #26 cannot yet attach a separate spoken hint to a content button.
-    pub fn hint(&self) -> Option<String> {
-        self.items
-            .with(|items| items.first().map(|b| b.hint.clone()))
     }
 }
 

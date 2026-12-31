@@ -1,5 +1,5 @@
 use aven_address_view::{AddressView, Host};
-use eidos::{batch, eidos_ui_event, Bytes, Ui};
+use eidos::{batch, eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
 use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc};
 
@@ -57,7 +57,6 @@ fn host_names_visible_labels_and_exact_single_use_intents() {
             assert!(view.apply(i as u64 + 1, 1, Some(line.as_bytes())));
             let label = f["label"].as_str().unwrap();
             let hint = f["hint"].as_str().unwrap();
-            assert_eq!(view.hint().as_deref(), Some(hint));
             let name = match host {
                 Host::Mac => "Address bar".to_owned(),
                 Host::Windows if hint.is_empty() => label.to_owned(),
@@ -129,7 +128,7 @@ fn stale_or_repeated_bindings_clear_and_require_a_new_frame() {
     assert!(events.borrow().is_empty());
     assert!(view.apply(5, 2, Some(f[1])));
     assert!(!view.apply(2, 2, Some(f[0])));
-    assert!(view.hint().is_none());
+    assert!(ui.inspect().iter().all(|node| node.label.is_empty()));
 }
 
 #[test]
@@ -170,7 +169,7 @@ fn malformed_input_revokes_live_content() {
             .all(|n| n.label.is_empty() && n.text.is_empty()));
         click(&mut ui, old);
         assert!(events.borrow().is_empty());
-        assert!(view.hint().is_none());
+        assert!(ui.inspect().iter().all(|node| node.label.is_empty()));
         assert!(view.apply(3, 1, Some(valid.as_bytes())));
     }
 }
@@ -192,4 +191,62 @@ fn retained_click_never_crosses_pending_refresh() {
         events.take(),
         [format!("1|{WINDOW}|AAAAAAAA-BBBB-CCCC-DDDD-000000000012|edit-current").as_bytes()]
     );
+}
+
+#[test]
+fn retained_buttons_set_and_clear_the_native_warning() {
+    let frames: Vec<_> = FRAMES.lines().collect();
+    for host in [Host::Mac, Host::Windows] {
+        let (mut ui, mut view, _) = mount(host);
+        let mut retained = None;
+        let normal = match host {
+            Host::Mac => "",
+            Host::Windows => "Open Location",
+        };
+        for (i, hint) in ["Connection is not secure", normal].iter().enumerate() {
+            assert!(view.apply(1 + i as u64, 1, Some(frames[2 + i].as_bytes())));
+            let id = ui
+                .inspect()
+                .into_iter()
+                .find(|n| !n.label.is_empty())
+                .unwrap()
+                .id;
+            assert_eq!(*retained.get_or_insert(id), id);
+            let mut commands = Commands::default();
+            let mut found = false;
+            let mut tooltip = false;
+            // SAFETY: the root owns the batch until the next update. No borrowed bytes escape.
+            unsafe {
+                assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+                for index in 0..commands.len {
+                    let cmd = &*commands.data.add(index);
+                    if cmd.op == 33 && cmd.id == id {
+                        // EIDOS_SET_TOOLTIP always uses the displayed label on Windows.
+                        let label = ["https://example.test/path", "http.test"][i];
+                        assert!(!tooltip);
+                        assert_eq!(cmd.text.len, label.len());
+                        assert_eq!(
+                            std::slice::from_raw_parts(cmd.text.data, cmd.text.len),
+                            label.as_bytes()
+                        );
+                        tooltip = true;
+                    }
+                    if cmd.op == 52 && cmd.id == id {
+                        // EIDOS_SET_BUTTON_HINT, independent of the accessible name.
+                        assert!(!found);
+                        assert_eq!(cmd.text.len, hint.len());
+                        if cmd.text.len != 0 {
+                            assert_eq!(
+                                std::slice::from_raw_parts(cmd.text.data, cmd.text.len),
+                                hint.as_bytes()
+                            );
+                        }
+                        found = true;
+                    }
+                }
+            }
+            assert!(found);
+            assert_eq!(tooltip, matches!(host, Host::Windows));
+        }
+    }
 }

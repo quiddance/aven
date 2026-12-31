@@ -13,10 +13,11 @@ import folio_build
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ROOT / ".local/desktop-components"
-EIDOS = "511fc14368bb1be5459189e08f09a102ff529f39"
+EIDOS = "76758d57c160b808f49555ef01517ccea76ea052"
 WINDOWS = "aarch64-pc-windows-msvc"
 CRATES = (
     "platforms/desktop/identity",
+    "platforms/desktop/address-view",
     "platforms/desktop/sidebar-ui",
     "platforms/desktop/sidebar-view",
     "platforms/desktop/command-ui",
@@ -39,6 +40,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.ArchiveRecoveryTests",
     "AvenCoreDesktopBridgeTests.CommandDecorationTests",
     "AvenCoreDesktopBridgeTests.CommandSplitReturnTests",
+    "AvenCoreDesktopBridgeTests.DesktopAddressBindingTests",
     "AvenCoreDesktopBridgeTests.DesktopAutoArchiveTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandCatalogTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandRankingTests",

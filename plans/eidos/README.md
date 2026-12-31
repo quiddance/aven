@@ -21,6 +21,7 @@ As of 31 December 2026 these slices run without the browser switch. The [activat
 
 | Surface | Shared source and delivery | What still needs a real browser |
 | --- | --- | --- |
+| Address · QUI-515 | [Live selection and edit action](address-owner.md) and [Eidos address control](address-view.md) | Preserve native placement, warning indicators, keyboard focus, accessibility and edit behavior in regular and private windows. |
 | Page navigation · QUI-515 | [Back, Forward, Reload and Stop](page-navigation.md) and [Eidos controls](navigation-view.md) | Retain each native toolbar, verify private windows, load and unload transitions, and compare presentation and input under QUI-539. |
 | Find · QUI-513 | [Session](find-session.md), [intents](find-intents.md) and [controls](find-component.md) | Bind renderer replies, composition input and focus. Recheck late callbacks, palette transitions and [pixel differences](desktop-snapshots.md). |
 | Sidebar · QUI-518 and QUI-520 | [Projection](sidebar-rows.md), [access](scoped-sidebar.md), [transfer](sidebar-transfer.md), [controls](sidebar-view.md) and [commands](sidebar-intents.md) | Verify native delivery, protected Spaces, placement, real split targets, keyboard operation, scrolling, accessibility, drag and motion. |
