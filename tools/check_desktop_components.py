@@ -43,6 +43,7 @@ SWIFT = (
     "AvenCoreTests.SettingsCapabilityTests",
     "AvenCoreTests.SidebarSnapshotTests",
     "AvenCoreDesktopBridgeTests.ArchiveRecoveryTests",
+    "AvenCoreDesktopBridgeTests.DesktopArchiveSearchTests",
     "AvenCoreDesktopBridgeTests.CommandDecorationTests",
     "AvenCoreDesktopBridgeTests.CommandSplitReturnTests",
     "AvenCoreDesktopBridgeTests.DesktopAddressBindingTests",

@@ -47,3 +47,18 @@ DesktopArchiveSearchTests uses disposable workspaces for both profile modes,
 replay, exact text, invalid openings, composition, denial and clear.
 Native focus timing, accessibility, live IME and restore effects require
 separate host qualification.
+
+The [paired check](../../tools/eidos-library-check/main.swift) drives
+both focus policies using a two-profile workspace with duplicate titles.
+It filters on part of an address, presents no matches, clears the query,
+requires the retained field to be empty and resolves the original row once.
+No restore is performed. The callback sends only the generation and action
+type. Both peers know the synthetic input. The editor and transfer release
+their stored queries on retirement.
+
+At main `f7c1719f`, Windows RunPinnedArchive in
+[window.cc](../../platforms/windows/chromium/window.cc) cancels a pending
+restore when search changes and supports recovery after a query exceeds
+512 UTF-8 bytes. QUI-664 tracks these requirements. This initial owner
+refuses edits during restoration and has no length-specific error.
+QUI-665 tracks repeated live-tab scans on large projections.

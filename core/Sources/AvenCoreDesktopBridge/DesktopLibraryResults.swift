@@ -37,7 +37,7 @@ final class DesktopLibraryResults {
     private(set) var revision: UInt64 = 0
     private weak var owner: DesktopWorkspace?
     private let scope: Archive.Scope
-    private let query: String
+    private var query: String
     private var displayed: Archive?
 
     init(owner: DesktopWorkspace, scope: Archive.Scope, query: String) {
@@ -68,6 +68,13 @@ final class DesktopLibraryResults {
 
     func retire() {
         displayed = nil
+    }
+
+    /// Permanently detach this search even if a late callback still retains the transfer.
+    func close() {
+        retire()
+        owner = nil
+        query = ""
     }
 
     /// Consume a displayed selection and revalidate it without executing the restore.

@@ -117,7 +117,7 @@ final class DesktopArchiveSearch {
     }
 
     func retire() {
-        results.retire()
+        results.close()
         owner = nil
         query = ""
     }

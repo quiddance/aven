@@ -1,5 +1,5 @@
 //! In-memory exchange with the Swift Library owner. No native window or restore.
-use aven_library_view::ArchiveView;
+use aven_library_view::{ArchiveSearch, ArchiveView, SearchFrame};
 use eidos::{eidos_ui_event, Bytes, Ui};
 use std::cell::RefCell;
 use std::io::{self, BufRead, Read, Write};
@@ -25,6 +25,112 @@ fn click(ui: &mut Ui, id: u32) {
             },
             0,
         );
+    }
+}
+
+fn search(label: &str, focus: bool, empty: &str) {
+    let mut ui = Ui::new("Archive", "space.aven.component", 480., 600.);
+    let opening = line();
+    let mut search = ArchiveSearch::mount(
+        &mut ui,
+        &opening,
+        label,
+        focus,
+        |generation, text, clear| {
+            let (expected, kind) = match generation {
+                1 => ("other-private", "edit"),
+                2 => ("no-such-row", "edit"),
+                3 => ("", "clear"),
+                _ => panic!("unexpected edit"),
+            };
+            assert!(text == expected, "unexpected committed edit");
+            assert_eq!(clear, kind == "clear");
+            println!("{generation}|{kind}");
+            io::stdout().flush().unwrap();
+            line() == "accepted"
+        },
+        |generation, intent| {
+            assert_eq!(generation, 3);
+            let mut out = io::stdout().lock();
+            out.write_all(&intent.wire()).unwrap();
+            out.write_all(b"\n").unwrap();
+            out.flush().unwrap();
+        },
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let mut field = None;
+    for (generation, row_count) in [2, 1, 0, 2].into_iter().enumerate() {
+        let header = line();
+        let parts: Vec<_> = header.split('|').collect();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[1], generation.to_string());
+        assert_eq!(parts[3], "1");
+        let frame = line();
+        assert!(search.apply(
+            SearchFrame {
+                opening: parts[0],
+                generation: generation as u64,
+                session: parts[2],
+                revision: 1,
+                body: Some(frame.as_bytes()),
+            },
+            empty,
+            |s| {
+                if s == 1700000000. {
+                    "earlier"
+                } else {
+                    "recent"
+                }
+                .into()
+            }
+        ));
+        let nodes = ui.inspect();
+        let editor = nodes.iter().find(|n| n.label == label).unwrap();
+        assert_eq!(*field.get_or_insert(editor.id), editor.id);
+        let rows: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.label.starts_with("Restore Report,"))
+            .collect();
+        assert_eq!(rows.len(), row_count);
+        assert_eq!(nodes.iter().any(|n| n.text == empty), row_count == 0);
+        if row_count > 0 {
+            assert!(rows[0].label.ends_with("earlier"));
+        }
+        match generation {
+            0 | 1 => {
+                let query = ["other-private", "no-such-row"][generation];
+                let bytes = Bytes {
+                    data: query.as_ptr(),
+                    len: query.len(),
+                };
+                // SAFETY: this peer owns the live UI and the input outlives dispatch.
+                assert_eq!(
+                    unsafe { eidos_ui_event(&mut ui, editor.id, 1, bytes, 0) },
+                    1
+                );
+                click(&mut ui, rows[0].id);
+                assert!(!ui.inspect().iter().any(|n| n.label.starts_with("Restore ")));
+            }
+            2 => click(
+                &mut ui,
+                nodes.iter().find(|n| n.text == "Clear Search").unwrap().id,
+            ),
+            _ => {
+                assert!(editor.text.is_empty());
+                click(&mut ui, rows[0].id);
+            }
+        }
+        if generation < 3 {
+            let applied = ui
+                .inspect()
+                .into_iter()
+                .find(|n| n.id == editor.id)
+                .unwrap();
+            assert!(applied.text == ["other-private", "no-such-row", ""][generation]);
+            println!("{}|applied", generation + 1);
+            io::stdout().flush().unwrap();
+        }
     }
 }
 
@@ -83,4 +189,6 @@ fn main() {
         out.write_all(b"\n").unwrap();
         out.flush().unwrap();
     }
+    search("Search Archived Tabs…", false, "No Archived Tabs");
+    search("Search Archived Tabs", true, "No Matches");
 }

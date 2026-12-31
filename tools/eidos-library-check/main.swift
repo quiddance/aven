@@ -77,8 +77,60 @@ private func exchange() throws -> Bool {
     guard select(other, revision: 1) else { return false }
     try frame(2, restoring: true)
     try frame(3, restoring: false)
-    guard select(active, revision: 3), owner.revision == startingRevision else { return false }
+    guard select(active, revision: 3) else { return false }
+    for _ in 0..<2 {
+        let opening = DesktopLibraryArchive.Scope(
+            window: scope.window, space: space.id, profile: space.profileID, isPrivate: false,
+            presentation: UUID(), profiles: .allEligible)
+        guard try search(owner, in: opening, record: other) else { return false }
+    }
+    guard owner.revision == startingRevision else { return false }
     return try Data(contentsOf: file) == original
+}
+
+// Use the same preset edits in each process. Neither peer sends the query to the other.
+private func search(
+    _ owner: DesktopWorkspace, in scope: DesktopLibraryArchive.Scope, record: ArchivedTab
+) throws -> Bool {
+    let field = UUID()
+    let search = DesktopArchiveSearch(owner: owner, scope: scope, editor: field)
+    defer { search.retire() }
+    try send(Data(scope.presentation.uuidString.utf8))
+    var live = DesktopArchiveSearch.Live(
+        scope: scope, editor: field, generation: 0, text: "", focused: true, marked: false, restoring: false)
+    var sessions = Set<UUID>()
+    for (offset, text) in ["", "other-private", "no-such-row", ""].enumerated() {
+        let generation = UInt64(offset)
+        if offset > 0 {
+            let clear = text.isEmpty
+            let kind = clear ? "clear" : "edit"
+            guard readLine() == "\(generation)|\(kind)" else { return false }
+            live.focused = !clear
+            if !clear {
+                live.generation = generation
+                live.text = text
+            }
+            let action = DesktopArchiveSearch.Action(editor: field, generation: generation, text: text, clear: clear)
+            guard search.commit(action, live: live) else { return false }
+            try send(Data("accepted".utf8))
+            guard readLine() == "\(generation)|applied" else { return false }
+            live.generation = generation
+            live.text = text
+        }
+        let frame = search.refresh(live: live)
+        guard frame.opening == scope.presentation, frame.generation == generation, frame.revision == 1,
+            sessions.insert(frame.session).inserted, let bytes = frame.body,
+            !bytes.contains(10), bytes.range(of: Data("private".utf8)) == nil,
+            bytes.range(of: Data("no-such-row".utf8)) == nil
+        else { return false }
+        try send(Data("\(frame.opening.uuidString)|\(generation)|\(frame.session.uuidString)|\(frame.revision)".utf8))
+        try send(bytes)
+    }
+    guard let line = readLine() else { return false }
+    let wire = Data(line.utf8)
+    return search.resolve(wire, generation: 3, live: live)
+        == .init(window: scope.window, profile: record.profileID, record: record.id)
+        && search.resolve(wire, generation: 3, live: live) == nil
 }
 
 exit((try? exchange()) == true ? 0 : 1)
