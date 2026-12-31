@@ -69,3 +69,16 @@ order. Run without arguments for Mac placement and with `--windows` for Windows
 placement. Both independent runs produced identical five-event output from
 the synthetic fixtures. The filter reads no files and returns failure on
 unexpected input or dispatch.
+
+## Native checks · QUI-579
+
+On 31 December 2026, [AppKit](../../tools/eidos-settings-probe/native/Toolbar.md)
+and [WinUI](../../tools/eidos-settings-probe/native/windows/toolbar.md)
+each passed twice in isolated guests using Eidos #27 and the same six
+[synthetic frames](../../tools/eidos-settings-probe/tests/fixtures/toolbar-native-v1.jsonl).
+The address button survived warning updates. AppKit cleared the help
+on the button and its cell. WinUI restored “Open Location”. Both checked
+ordered action bytes. WinUI delivered its last event after the controls
+cleared. AppKit checked the accumulated bytes after clearing without
+asserting the timing of that callback. Swift revalidation is tested separately. These checks do not cover visible
+geometry, screen readers, physical input or a live Chromium page.

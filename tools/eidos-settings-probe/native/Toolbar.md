@@ -26,7 +26,7 @@ otool -L "$out/ToolbarHost"
 
 ## Guest only
 
-Copy the verified executable and unchanged fixture to an isolated offline guest. Verify both digests and run in its Aqua session.
+Copy the verified executable and unchanged fixture to the isolated test guest. Verify both digests and run in its Aqua session.
 
 ```sh
 ./ToolbarHost toolbar-native-v1.jsonl
@@ -35,3 +35,16 @@ Copy the verified executable and unchanged fixture to an isolated offline guest.
 Require exit zero and `PASS Toolbar AppKit retained address, warning help, navigation, scoped intents and clear`.
 
 Reviewed 31 December 2026 using Aven `3fffdea7`, the [window probe](DesktopHost.swift), [toolbar owner](../../../plans/eidos/toolbar-owner.md), [named factory](../src/lib.rs) and Eidos #27 public Apple host. No browser, user profile, global accessibility access or production routes are involved.
+
+## Guest evidence · 31 December 2026
+
+The signed Apple ARM64 probe from Aven `73d70760` passed twice in the
+hidden test guest with separate disposable homes and no clipboard or audio
+sharing. Each run checked all six frames. The temporary copies were retired,
+the transfer directory was empty apart from its lock and the guest stopped.
+
+| Input | SHA-256 |
+| --- | --- |
+| ToolbarHost | `a81042f04e57e53fc0f0fc0ade26a460137fa3d240d5b151caca326a46287ec2` |
+| Rust archive | `6df0453597abe1f4f4dd42d46ad94b9154924c545ea5e2301356442293ac557f` |
+| Shared frames | `84a2cf4302c202aada18e8916921b298da57bd944c21dc9c58be23381738fb18` |

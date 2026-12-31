@@ -1,8 +1,14 @@
-# Named Settings host check · QUI-573
+# Named desktop host checks · QUI-573, QUI-575 and QUI-579
 
 This standalone test links [Settings controls](../../plans/eidos/settings-view.md) with the existing [combined probe](../eidos-find-probe/combined/README.md). Folio owns the only default factory. Both Lorica factories and the Find factories remain in the same Rust archive. There is no shipping build change. Never link this test archive alongside a production Eidos runtime.
 
-## Protocol
+Use the same archive for the [regular window](Desktop.md) and
+[toolbar](native/Toolbar.md) hosts. The [WinUI toolbar probe](native/windows/toolbar.md)
+uses the same six synthetic frames as AppKit. Build the Rust archive and
+native backends from Eidos #27 together. Earlier results tied to #26 apply
+only to the recorded binaries.
+
+## Settings protocol
 
 Supply the known synthetic window and transfer session independently as canonical UUID bytes to [aven_settings_probe_create](native/SettingsProbe.h). Each input lives through the call. Reject null and give each returned Eidos UI to exactly one host on its owning UI thread. Close it once. The factory has no fallback owner.
 
@@ -12,7 +18,7 @@ Each delivery is a positive, strictly increasing little-endian UInt64 revision f
 
 ## Build on the Mac host
 
-Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `511fc14368bb1be5459189e08f09a102ff529f39`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `80230623`. Use an isolated candidate slot.
+Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `76758d57c160b808f49555ef01517ccea76ea052`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `80230623`. Use an isolated candidate slot.
 
 ```zsh
 (
@@ -36,7 +42,7 @@ Check native definitions with Xcode LLVM. Expect one strong text definition of e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 for lib in .local/settings-target/aarch64-apple-darwin/debug/libaven_settings_probe.a .local/settings-target/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
   xcrun llvm-nm --no-llvm-bc --defined-only --extern-only "$lib" |
-    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
+    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
 done
 ```
 
