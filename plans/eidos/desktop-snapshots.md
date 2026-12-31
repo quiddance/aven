@@ -436,3 +436,63 @@ navigation entries. All 36 local hit tests across the horizontal
 midline returned that one group. The fixture counted 19 native views
 and one cell. Neither check established the SwiftUI button labels or
 availability. Keep the original strict accessibility check open.
+
+### Windows zero results and query bounds
+
+On 31 December 2026 the [zero-result group](../../tools/eidos-find-probe/visual/windows/README.md#nonempty-query-with-zero-matches)
+extended the preceding six groups to 111 checkpoints. Aven `426bc831`
+used main `b7301222265b934d67a709e79e81441bc461de66`, Eidos #22 and
+the same Windows ARM64 guest at 100% scale. The private plan SHA-256 was
+`2acb6dfa0583153f0cd81aa955d0c2bd73d379a4d132e86093c383ecdfb402b5`.
+All 444 PNG previews and 444 difference masks in the exported file
+were checked against the raw captures. The report's interactive controls
+remain unverified. This plan contains static groups only.
+
+In a clean build the nonempty query retained its visible, untrimmed
+`0 of 0` count and enabled controls. The two comparisons each differed
+at (89, 11) in light and dark appearance at 250 DIP. The maximum
+channel differences were 10 and 8 respectively. All other widths matched
+and both sides repeated exactly. An earlier dark main frame varied at
+(105, 11) at 240 DIP. The [host builder](../../tools/eidos-find-probe/visual/windows/build.py)
+at `ac760e37` reproduced the same 250 DIP differences and the dark
+240 DIP difference in both pairs. Both sides again repeated exactly.
+Keep all results. No threshold or baseline changed.
+
+| Run | Collector SHA-256 | Main manifest SHA-256 |
+| --- | --- | --- |
+| Clean | `2f02e64c1bae2fcdc63a6c4aef82b39fda9c1ff95b2e38f112c96632867ddb1c` | `e128393a05b06e30c4e6264867e79899a828370ea224a3bed0ce6822dbf6b066` |
+| Host builder | `2e283f971e8956fe9834620c113df12be5d215164865931fde0cc0f4f87805d3` | `60291e5875378b5a8d76b7a67d0567f05e5cbe87383333f733f96302598682e0` |
+
+#### Separate order diagnostic
+
+Following consultation with Eidos, a local diagnostic based on
+`ac760e37` used the same hidden fixture. It measured the public WinUI
+visual tree before each bitmap and kept the ordinary assertions.
+The diagnostic source SHA-256 was
+`ea93903f4dc81157e60e00ea4edb0e55057c74f7597a908d37e3e90ce12ac6cd`
+and the executable SHA-256 was
+`6cce8ca3ee7d5bedf33e3f34b96202534e1282fe7c69a35e690cc66ea76dd442`.
+For each theme it retained the same editor through 360, 240, 249, 250
+and the reverse sequence. Compare whole BGRA frames at the same width.
+Keep these streams separate from the standard eight-frame group.
+
+Across all 64 samples the transformed editor bounds agreed, as did
+main's Border and the candidate's fill and outline Borders. All three
+Borders had radius 6 and thickness 1 on every side. The enclosing
+candidate Grid occupied the same outer bounds. Coordinates below use
+surface-relative DIPs in x, y, width, height order.
+
+| Width | Editor | Outer frame |
+| --- | --- | --- |
+| 360 | 37, 10, 164, 28 | 36, 9, 166, 30 |
+| 240 | 26, 10, 81, 28 | 25, 9, 83, 30 |
+| 249 | 26, 10, 90, 28 | 25, 9, 92, 30 |
+| 250 | 37, 10, 54, 28 | 36, 9, 56, 30 |
+
+All 32 forward and reverse pairs within a process were identical. Across
+implementations the first pair differed in 4 of 16 frames and the second
+in 6 of 16. Each changed frame differed at one pixel on row 11. Main
+varied between runs on the three narrow dark widths in both directions.
+The candidate repeated exactly. Both sides had differences from their
+own standard captures. Rasterization variability is plausible. The
+experiment does not isolate a cause or establish visual parity.
