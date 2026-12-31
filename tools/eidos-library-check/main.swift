@@ -78,11 +78,11 @@ private func exchange() throws -> Bool {
     try frame(2, restoring: true)
     try frame(3, restoring: false)
     guard select(active, revision: 3) else { return false }
-    for _ in 0..<2 {
+    for host in [DesktopArchiveSearch.Host.mac, .windows] {
         let opening = DesktopLibraryArchive.Scope(
             window: scope.window, space: space.id, profile: space.profileID, isPrivate: false,
             presentation: UUID(), profiles: .allEligible)
-        guard try search(owner, in: opening, record: other) else { return false }
+        guard try search(owner, in: opening, record: other, host: host) else { return false }
     }
     guard owner.revision == startingRevision else { return false }
     return try Data(contentsOf: file) == original
@@ -90,16 +90,19 @@ private func exchange() throws -> Bool {
 
 // Use the same preset edits in each process. Neither peer sends the query to the other.
 private func search(
-    _ owner: DesktopWorkspace, in scope: DesktopLibraryArchive.Scope, record: ArchivedTab
+    _ owner: DesktopWorkspace, in scope: DesktopLibraryArchive.Scope, record: ArchivedTab,
+    host: DesktopArchiveSearch.Host
 ) throws -> Bool {
     let field = UUID()
-    let search = DesktopArchiveSearch(owner: owner, scope: scope, editor: field)
+    let search = DesktopArchiveSearch(owner: owner, scope: scope, editor: field, host: host)
     defer { search.retire() }
     try send(Data(scope.presentation.uuidString.utf8))
     var live = DesktopArchiveSearch.Live(
         scope: scope, editor: field, generation: 0, text: "", focused: true, marked: false, restoring: false)
     var sessions = Set<UUID>()
-    for (offset, text) in ["", "other-private", "no-such-row", ""].enumerated() {
+    let long = String(repeating: "é", count: 256) + "x"
+    var cancellations = 0
+    for (offset, text) in ["", "other-private", "no-such-row", long, ""].enumerated() {
         let generation = UInt64(offset)
         if offset > 0 {
             let clear = text.isEmpty
@@ -111,26 +114,43 @@ private func search(
                 live.text = text
             }
             let action = DesktopArchiveSearch.Action(editor: field, generation: generation, text: text, clear: clear)
-            guard search.commit(action, live: live) else { return false }
+            let accepted = search.commit(action, live: live) { pending in
+                guard host == .windows, pending.editor == field, pending.scope == scope,
+                    pending.generation == 1, pending.token == 71, live.restoreToken == pending.token
+                else { return nil }
+                cancellations += 1
+                live.restoring = false
+                live.restoreToken = nil
+                return live
+            }
+            guard accepted else { return false }
             try send(Data("accepted".utf8))
             guard readLine() == "\(generation)|applied" else { return false }
             live.generation = generation
             live.text = text
         }
+        if host == .windows && generation == 1 {
+            live.restoring = true
+            live.restoreToken = 71
+        }
         let frame = search.refresh(live: live)
+        let issue = host == .windows && generation == 3
+        guard frame.issue == (issue ? .queryTooLong : nil) else { return false }
         guard frame.opening == scope.presentation, frame.generation == generation, frame.revision == 1,
             sessions.insert(frame.session).inserted, let bytes = frame.body,
             !bytes.contains(10), bytes.range(of: Data("private".utf8)) == nil,
             bytes.range(of: Data("no-such-row".utf8)) == nil
         else { return false }
-        try send(Data("\(frame.opening.uuidString)|\(generation)|\(frame.session.uuidString)|\(frame.revision)".utf8))
+        let header = "\(frame.opening.uuidString)|\(generation)|\(frame.session.uuidString)|\(frame.revision)"
+        try send(Data((header + (issue ? "|too-long" : "|ok")).utf8))
         try send(bytes)
     }
     guard let line = readLine() else { return false }
     let wire = Data(line.utf8)
-    return search.resolve(wire, generation: 3, live: live)
-        == .init(window: scope.window, profile: record.profileID, record: record.id)
-        && search.resolve(wire, generation: 3, live: live) == nil
+    return cancellations == (host == .windows ? 1 : 0)
+        && search.resolve(wire, generation: 4, live: live)
+            == .init(window: scope.window, profile: record.profileID, record: record.id)
+        && search.resolve(wire, generation: 4, live: live) == nil
 }
 
 exit((try? exchange()) == true ? 0 : 1)
