@@ -164,13 +164,15 @@
             let host: String
             let token: String
             let dismiss: () -> Void
+            let back: () -> Void
         }
 
         private struct Intent: Decodable {
             enum Operation: String, Decodable {
                 case ads, trackers, hiding, standard, update, exceptions
                 case germany, italy, china, dutch, portuguese, spanish, cookie
-                case protect, allowAds, allowTrackers, reset, reload, privacy, reveal, reloadOnce, inspect, openOriginal
+                case back, protect, allowAds, allowTrackers, reset, reload, privacy, reveal, reloadOnce, inspect,
+                    openOriginal
             }
             let op: Operation
             let value: Bool?
@@ -268,6 +270,7 @@
             if let target = document {
                 guard current(target) else { return }
                 switch intent.op {
+                case .back: target.back()
                 case .inspect:
                     hidden = nil
                     inspection = intent.value == true ? UUID() : nil

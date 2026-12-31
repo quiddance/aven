@@ -2,6 +2,12 @@
 
 Aven's [project policy](../AGENTS.md) governs research, implementation, and publication. The project retains earlier research sources and exposure details in private provenance records. The current UI reference links to Aven source and tests. The [Chromium lock](../platforms/macos/chromium/lock.json) identifies the upstream source used by the embedder and patch.
 
+## Page Actions and Site protection — 31 December 2026
+
+**Behavior.** [QUI-549](https://linear.app/quiddance/issue/QUI-549) requests the same disclosure and back navigation as Transparency and cleanup. The first-party references are [Page Actions](https://github.com/quiddance/aven/blob/b7301222265b934d67a709e79e81441bc461de66/platforms/macos/Sources/AvenUI/PageActions.swift) and its site appearance controls at that revision. The previous protection controls occupied the overview. The new view groups site settings, counts and repairs. The only capture inputs are synthetic local fixtures.
+
+**Implementation.** [Aven's adapter](../platforms/macos/Sources/AvenUI/LoricaControls.swift) hosts [Lorica's Apache-2.0 page panel](https://github.com/quiddance/lorica/tree/802306238b9c62f5a03bed8e85f287df83c14307/ui) using the existing [Eidos revision](https://github.com/quiddance/eidos/tree/20887b41d1b8613ea16d8dc7d0d2b80702556745). The disclosure uses the existing Aven symbol catalog. No new assets, packages or filtering rules. [Native tests](../platforms/macos/Tests/AvenUITests/LoricaControlsTests.swift) exercise document changes and Back. [Hidden browser checks](../platforms/macos/Sources/AvenUI/EngineSmokeLorica.swift) use the same navigation state as the disclosure and operate mounted Eidos controls.
+
 ## Navigation privacy — 30 December 2026
 
 **Behavior.** The maintainer requested Phase 5 of Lorica. [QUI-420](https://linear.app/quiddance/issue/QUI-420), [QUI-422](https://linear.app/quiddance/issue/QUI-422) and [QUI-424](https://linear.app/quiddance/issue/QUI-424) cover protected link handling, original-link recovery and the storage decision in [Site features](SITE_FEATURES.md#navigation-privacy). Aven's own Copy Clean Link and Page Actions define the existing interactions. The local smoke uses invented links, profiles and page content. The two public hostnames in the TLS test resolve to the loopback fixture. It records server names to distinguish the skipped host from the destination.

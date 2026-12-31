@@ -124,7 +124,7 @@ pub extern "C" fn aven_lorica_privacy() -> *mut Ui {
 
 #[no_mangle]
 pub extern "C" fn aven_lorica_page() -> *mut Ui {
-    eidos::create_app(lorica_ui::page)
+    eidos::create_app(lorica_ui::page_panel)
 }
 
 #[cfg(test)]
