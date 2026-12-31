@@ -77,6 +77,24 @@ cargo check --offline --locked --all-targets --target aarch64-pc-windows-msvc
 cargo build --offline --locked --target aarch64-pc-windows-msvc
 ```
 
-Windows was cross-compiled only. Actual asset registration, appearance,
-compact rows, assistive announcements, focus through refresh, pointer
-tracking and native animation behavior still need qualification.
+## Isolated native checks · QUI-586
+
+On 31 December 2026, the [named factory](../../tools/eidos-settings-probe/README.md#download-protocol)
+at `c1a1cc8f` passed ten archive tests including two download tests.
+The Mac host built both ARM64 consumers against Eidos #30. Neither
+consumer connects to a browser, download manager or file action.
+
+- The [Mac guest](../../tools/eidos-settings-probe/native/Download.md)
+  showed one playback control in the simulated hover state. Its play
+  image, Pause tooltip and Pause Download name preserved the discrepancy.
+  Only one scoped resume survived clear, duplicate and detached clicks.
+- Two [Windows guest runs](../../tools/eidos-settings-probe/native/windows/download.md)
+  each checked five named choices, ordering, tooltips, glyph properties,
+  a measured 25% value and a stationary decorative segment for unknown
+  size. Each choice disabled the controls and delivered its original
+  scoped reply after clear.
+
+These checks exercise control properties and synthetic invocation.
+Compare pixels against main and verify compact rows, actual pointer
+tracking, focus through refresh, native motion, assistive announcements
+and live authorization before activation.
