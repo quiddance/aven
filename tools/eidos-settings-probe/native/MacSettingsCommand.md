@@ -29,6 +29,9 @@ clipboard operation, profile or external service in the exercise.
   before host disposal. The test checks field detachment, panel dismissal,
   focus and pending callbacks. Retirement disables the menu.
 
+The current host also runs the [General pane journey](MacGeneralSearch.md).
+The results below describe the original command exercise.
+
 ## Build and execution boundary
 
 Use a Mac host and the [combined probe build](../README.md) with pinned
@@ -39,14 +42,14 @@ and `out` to an empty local scratch directory, the host link is equivalent to
 
 ```zsh
 probe=tools/eidos-settings-probe/native
-xcrun swift build --scratch-path .local/settings-core --target AvenCore -j 4
+xcrun swift build --scratch-path .local/settings-core --product AvenCoreDesktopBridge -j 4
 core="$PWD/.local/settings-core/debug"
 xcrun swiftc -Onone -swift-version 5 -j 4 -package-name aven -parse-as-library \
   -target arm64-apple-macosx14.0 -module-cache-path "$out/cache" \
-  -I "$module" -I "$core/Modules" -import-objc-header "$probe/MacSearchSession.h" \
+  -I "$module" -I "$core/Modules" -import-objc-header "$probe/GeneralPaneProbe.h" \
   "$probe/MacSettingsCommand.swift" \
-  core/Sources/AvenCoreDesktopBridge/DesktopSettings{Navigation,Search,SearchTransfer,Demand}.swift \
-  "$core"/AvenCore.build/*.swift.o "$module/libEidosHost.a" "$lib" \
+  -Xlinker -filelist -Xlinker "$core/AvenCoreDesktopBridge.product/Objects.LinkFileList" \
+  "$module/libEidosHost.a" "$lib" \
   -framework AppKit -framework CoreText -o "$out/MacSettingsCommand"
 codesign --force --sign - "$out/MacSettingsCommand"
 codesign --verify --strict "$out/MacSettingsCommand"

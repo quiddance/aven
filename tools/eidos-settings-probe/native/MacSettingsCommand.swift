@@ -1,4 +1,6 @@
 import AppKit
+import AvenCore
+@testable import AvenCoreDesktopBridge
 import EidosHost
 
 /// Disposable, guest-only command exercise. No application menu, monitor or browser route.
@@ -33,6 +35,14 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
     private var host: EidosHost?
     private var pending: [(UUID, Data)] = []
     private var active = false
+    private var general: EidosHost?
+    private var changes: [Data] = []
+    private var workspace = Workspace()
+    private let source = UUID()
+    private var generation: UInt64 = 1
+    private lazy var startup = DesktopStartupSettings(navigation: navigation)
+    private lazy var sidebar = DesktopSidebarSettings(navigation: navigation, macSource: source)
+    private lazy var switcher = DesktopTabSwitcherSettings(navigation: navigation, macSource: source)
 
     private static func requireGuest() {
         var model = [CChar](repeating: 0, count: 128)
@@ -277,7 +287,13 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
         self.host = nil
         precondition(window.makeFirstResponder(pane))
         profiles.removeFromSuperview()
-        if let requested { verifyScroll(requested) }
+        if let requested {
+            if navigation.snapshot.selected == .general {
+                try await verifyGeneral(requested)
+            } else {
+                verifyScroll(requested)
+            }
+        }
         try await Task.sleep(for: .milliseconds(100))
         requireKey()
         precondition(pending.isEmpty && window.firstResponder === pane && filter.stringValue == "local fixture")
@@ -336,6 +352,7 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
         try await finish(third, action: "back")
         precondition(navigation.snapshot.selected == .general && heading.stringValue == "General")
         precondition(profiles.superview == nil)
+        try await generalJourney()
         active = false
         demand.retire()
         menu.update()
@@ -356,5 +373,177 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
             }
         }
         app.run()
+    }
+}
+
+extension MacSettingsCommand {
+    private func generalJourney() async throws {
+        requireKey()
+        precondition(
+            navigation.perform(.select(.links), from: navigation.snapshot.scope, current: platform, admitted: active))
+        heading.stringValue = navigation.snapshot.selected.rawValue
+        let field = try await invoke()
+        try await edit(field, text: "tab switcher", revision: 1)
+        let table = try await expect(["Tab switcher  ·  General"])
+        key(125, "\u{F701}", in: field)
+        precondition(table.selectedRow == 0)
+        key(36, "\r", in: field)
+        try await finish(field, action: "pick:0")
+        guard let general else { fatalError("Missing General pane") }
+        let again = try await invoke()
+        guard let host, let back = controls(host.root, NSButton.self).first, back.title == "Back", back.isEnabled
+        else { fatalError("Missing Links return") }
+        requireKey()
+        back.performClick(nil)
+        try await finish(again, action: "back")
+        precondition(navigation.snapshot.selected == .links && heading.stringValue == "Links")
+        startup.retire()
+        sidebar.retire()
+        switcher.retire()
+        precondition(general.updateSnapshot(Data()))
+        precondition(
+            controls(general.root, NSPopUpButton.self).isEmpty && controls(general.root, NSSwitch.self).isEmpty)
+        precondition(general.close() == nil)
+        general.root.removeFromSuperview()
+        self.general = nil
+        precondition(changes.isEmpty && workspace.preferences?.tabSwitcher.layout == .gallery)
+    }
+
+    private func mountGeneral() -> EidosHost {
+        requireKey()
+        func bytes<T>(_ id: UUID, _ body: (EidosBytes) -> T) -> T {
+            Data(id.uuidString.utf8).withUnsafeBytes {
+                body(EidosBytes(data: $0.bindMemory(to: UInt8.self).baseAddress, len: $0.count))
+            }
+        }
+        let pointer = bytes(owner) { window in
+            bytes(startup.session) { first in
+                bytes(sidebar.session) { second in
+                    bytes(switcher.session) { third in aven_general_pane_create(window, first, second, third) }
+                }
+            }
+        }
+        guard let pointer else { fatalError("Missing General factory") }
+        let general = EidosHost(application: pointer, registry: EidosNativeRegistry())
+        self.general = general
+        general.onIntent = { [weak self] bytes in self?.changes.append(bytes) }
+        general.lifecycle(0)
+        general.resize(CGSize(width: 480, height: 300))
+        pane.addSubview(general.root)
+        return general
+    }
+
+    private func packet(_ operation: UInt8) -> Data {
+        var revision = generation.littleEndian
+        var data = Data([operation])
+        withUnsafeBytes(of: &revision) { data.append(contentsOf: $0) }
+        return data
+    }
+
+    private var snapshot: DesktopTabSwitcherSettings.MacSnapshot {
+        .init(
+            scope: navigation.snapshot.scope, source: source, revision: generation,
+            value: workspace.preferences?.tabSwitcher ?? .init())
+    }
+
+    private func refresh(_ general: EidosHost) {
+        requireKey()
+        let c = context()
+        let prefs = workspace.preferences ?? BrowserPreferences()
+        let values = DesktopSidebarSettings.MacSnapshot(
+            scope: c.scope, source: source, revision: generation, position: workspace.sidebarPosition ?? .left,
+            fullURL: prefs.showFullURL)
+        guard
+            let first = startup.present(
+                from: c.scope, current: platform, admitted: c.admitted,
+                availability: .macOS(restore: prefs.restoreSession, warn: true)),
+            let second = sidebar.present(
+                from: c.scope, current: platform, admitted: c.admitted, availability: .macOS(values)),
+            let third = switcher.present(from: c.scope, current: platform, admitted: c.admitted, mac: snapshot),
+            [startup.revision, sidebar.revision, switcher.revision].allSatisfy({ $0 == generation })
+        else { fatalError("Unmatched group revisions") }
+        var data = packet(1)
+        data.append(first)
+        data.append(10)
+        data.append(second)
+        data.append(10)
+        data.append(third)
+        precondition(general.updateSnapshot(data))
+        pane.layoutSubtreeIfNeeded()
+        let menus = controls(general.root, NSPopUpButton.self)
+        let toggles = controls(general.root, NSSwitch.self)
+        precondition(menus.count == 4 && toggles.count == 3)
+        precondition(menus.map(\.indexOfSelectedItem) == [0, generation == 1 ? 0 : 1, 1, 1])
+        precondition(toggles.map(\.state) == [.on, .on, .off])
+        precondition(menus.allSatisfy(\.isEnabled) && toggles.allSatisfy(\.isEnabled))
+    }
+
+    private func verifyGeneral(_ target: DesktopSettingsSearch.Heading) async throws {
+        let general = mountGeneral()
+        refresh(general)
+        guard let scroll = controls(general.root, NSScrollView.self).first, let document = scroll.documentView
+        else { fatalError("Missing General scroll") }
+        let titles = ["Startup", "Sidebar and address bar", "Tab switcher"]
+        let labels = controls(document, NSTextField.self).filter {
+            titles.contains($0.stringValue) && !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty
+                && $0.window === window
+        }
+        precondition(labels.map(\.stringValue) == titles)
+        let anchor = labels[2]
+        let rect = anchor.convert(anchor.bounds, to: document)
+        precondition(rect.minY > document.visibleRect.maxY && window.firstResponder === pane)
+        var deliveries = 0
+        func complete() -> Bool {
+            demand.completeLayout(
+                target, pane: navigation.snapshot.pane, laidOutStaticTitles: labels.map(\.stringValue), in: context()
+            ) { index in
+                deliveries += 1
+                precondition(index == 2)
+                var data = packet(2)
+                data.append(UInt8(index))
+                precondition(general.updateSnapshot(data))
+            }
+        }
+        precondition(complete() && !complete() && deliveries == 1)
+        try await Task.sleep(for: .milliseconds(100))
+        requireKey()
+        precondition(document.visibleRect.contains(rect) && anchor.visibleRect.contains(anchor.bounds))
+        precondition(window.firstResponder === pane && changes.isEmpty)
+        try await changeLayout(general)
+    }
+
+    private func changeLayout(_ general: EidosHost) async throws {
+        guard let menu = controls(general.root, NSPopUpButton.self).first(where: { $0.accessibilityLabel() == "View" }),
+            menu.itemTitles == ["List", "Gallery"], menu.isEnabled, menu.window === window,
+            !menu.isHiddenOrHasHiddenAncestor,
+            let item = menu.item(at: 1), let action = item.action, let target = item.target
+        else { fatalError("Missing View menu") }
+        // The reveal targets the heading only. Scroll separately to operate the menu below it.
+        menu.scrollToVisible(menu.bounds)
+        precondition(!menu.bounds.isEmpty && menu.visibleRect.contains(menu.bounds))
+        func choose() {
+            requireKey()
+            precondition(NSApp.sendAction(action, to: target, from: item))
+        }
+        choose()
+        try await wait { !self.changes.isEmpty }
+        requireKey()
+        choose()
+        let event = Data("1|\(owner.uuidString)|\(switcher.session.uuidString)|1|layout|gallery".utf8)
+        precondition(changes == [event] && !menu.isEnabled)
+        let bytes = changes.removeFirst()
+        func resolve() -> TabSwitcherPreferences? {
+            switcher.resolveMac(bytes, current: platform, admitted: context().admitted, mac: snapshot)
+        }
+        var expected = snapshot.value
+        expected.layout = .gallery
+        guard let next = resolve(), next == expected, resolve() == nil,
+            workspace.updateBrowserPreferences({ $0.tabSwitcher = next }) != nil
+        else { fatalError("Invalid switcher change") }
+        generation += 1
+        refresh(general)
+        precondition(menu.window == nil && resolve() == nil)
+        choose()
+        precondition(changes.isEmpty && workspace.preferences?.tabSwitcher == expected)
     }
 }
