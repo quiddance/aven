@@ -1,0 +1,13 @@
+# QUI-664 · Windows Archive search recovery
+
+Reviewed Aven `fe75223e` on 31 December 2026 UTC. In [the Windows window owner](../../platforms/windows/chromium/window.cc), RunPinnedArchive cancels a pending restore before searching, including an empty query. ShowPinnedArchive skips the archive read beyond 512 UTF-8 bytes. [WinUI LibraryView.Update](../../platforms/windows/WinUI/LibraryView.h) distinguishes a status from ordinary empty results. These are Aven source observations. No browser or restore was exercised.
+
+## Inactive owner contract
+
+Opt into `.windows` on [DesktopArchiveSearch](../../core/Sources/AvenCoreDesktopBridge/DesktopArchiveSearch.swift). The default Mac host keeps the existing [search contract](archive-search.md), with no Windows byte limit or cancellation. Both retain the same session rotation and stale action checks.
+
+* A Windows query of 513 or more UTF-8 bytes remains editable. Each refresh rechecks the opening, editor, exact query, generation and eligible Space. [DesktopLibraryResults](../../core/Sources/AvenCoreDesktopBridge/DesktopLibraryResults.swift) emits an empty v1 body with restoring false and no selection targets. Pass `Frame.issue == .queryTooLong` alongside that body and display “Search Archived Tabs is too long.” The query stays local. Backspacing to the limit or clearing starts a fresh ordinary search. A nil body still revokes the presentation. The error cannot coexist with a pending restore.
+* For Windows typing, deletion or explicit clear during a pending restore, supply fresh Live facts with restoring true and the nonzero restoreToken. After normal admission the owner revokes prior selections and synchronously requests cancellation with the original scope, editor, prior generation and token. The caller must compare these with the still-current operation and retire only that token. Refuse with nil if the operation changed. Never start or complete a restore here.
+* Return a new Live read with restoring false and no token. Recheck admission and access after cancellation. Typing expects post-edit text and generation. Clear expects the prior nonempty draft and generation until the field actually changes. A refused or interrupted cancellation retires the opening. A stale edit never requests cancellation. Never log or enqueue query text, rows or selection data.
+
+[Owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopArchiveSearchTests.swift) cover both hosts, multibyte boundaries, accessible recovery, denied refresh, restore tokens, callback rejection, reentrancy and selection invalidation. Native callback wiring, assistive announcements and live pending-restore behavior remain unverified.

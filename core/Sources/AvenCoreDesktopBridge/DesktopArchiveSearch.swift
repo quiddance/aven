@@ -4,6 +4,19 @@ import Foundation
 final class DesktopArchiveSearch {
     typealias Scope = DesktopLibraryArchive.Scope
 
+    enum Host { case mac, windows }
+
+    enum Issue: String {
+        case queryTooLong = "Search Archived Tabs is too long."
+    }
+
+    struct Cancellation {
+        let scope: Scope
+        let editor: UUID
+        let generation: UInt64
+        let token: UInt64
+    }
+
     struct Action {
         let editor: UUID
         let generation: UInt64
@@ -20,6 +33,7 @@ final class DesktopArchiveSearch {
         var focused: Bool
         var marked: Bool
         var restoring: Bool
+        var restoreToken: UInt64? = nil
     }
 
     struct Frame {
@@ -28,9 +42,12 @@ final class DesktopArchiveSearch {
         let session: UUID
         let revision: UInt64
         let body: Data?
+        let issue: Issue?
     }
 
     private weak var owner: DesktopWorkspace?
+    private let host: Host
+    private var cancelling = false
     private let opening: Scope
     private let editor: UUID
     private var presentation: Scope
@@ -38,7 +55,8 @@ final class DesktopArchiveSearch {
     private var query = ""
     private(set) var generation: UInt64 = 0
 
-    init(owner: DesktopWorkspace, scope: Scope, editor: UUID) {
+    init(owner: DesktopWorkspace, scope: Scope, editor: UUID, host: Host = .mac) {
+        self.host = host
         self.owner = owner
         self.opening = scope
         self.editor = editor
@@ -73,11 +91,32 @@ final class DesktopArchiveSearch {
             && live.text.utf8.elementsEqual(action.text.utf8)
     }
 
-    func commit(_ action: Action, live: Live) -> Bool {
+    /// Compare and retire only the exact pending token, then return freshly sampled facts.
+    /// A changed or missing restore must decline without touching a replacement.
+    private func cancelPending(
+        _ action: Action, live: Live, owner: DesktopWorkspace, cancel: (Cancellation) -> Live?
+    ) -> Bool {
+        guard live.restoring else { return live.restoreToken == nil }
+        guard host == .windows, let token = live.restoreToken, token != 0 else { return false }
+        let request = Cancellation(scope: opening, editor: editor, generation: generation, token: token)
+        let revision = owner.revision
+        let access = owner.protectedAccessRevision
+        cancelling = true
+        defer { cancelling = false }
+        results.retire()
+        guard let after = cancel(request), self.owner === owner,
+            !after.restoring, after.restoreToken == nil, accepts(action, live: after),
+            revision == owner.revision, access == owner.protectedAccessRevision, eligible(owner)
+        else { return false }
+        return true
+    }
+
+    func commit(_ action: Action, live: Live, cancel: (Cancellation) -> Live? = { _ in nil }) -> Bool {
         guard action.generation > generation else { return false }
-        guard let owner, !live.restoring, action.editor == editor, !action.text.utf8.contains(0),
+        guard !cancelling, let owner, action.editor == editor, !action.text.utf8.contains(0),
             generation < UInt64.max, action.generation == generation + 1,
-            accepts(action, live: live), eligible(owner)
+            accepts(action, live: live), eligible(owner),
+            cancelPending(action, live: live, owner: owner, cancel: cancel)
         else {
             retire()
             return false
@@ -96,20 +135,27 @@ final class DesktopArchiveSearch {
 
     func refresh(live: Live) -> Frame {
         let body: Data?
-        if current(live) {
-            body = results.refresh(in: presentation, query: query, restoring: live.restoring)
-        } else {
+        let tooLong = host == .windows && query.utf8.count > 512
+        if cancelling || !current(live) || (!live.restoring && live.restoreToken != nil) {
             body = nil
+        } else if tooLong {
+            if let owner, eligible(owner), !live.restoring {
+                body = results.emptyStatus(in: presentation, query: query)
+            } else {
+                body = nil
+            }
+        } else {
+            body = results.refresh(in: presentation, query: query, restoring: live.restoring)
         }
         if body == nil { retire() }
         return Frame(
             opening: opening.presentation, generation: generation, session: results.session, revision: results.revision,
-            body: body)
+            body: body, issue: body != nil && tooLong ? .queryTooLong : nil)
     }
 
     func resolve(_ bytes: Data, generation: UInt64, live: Live) -> DesktopLibraryArchive.Restore? {
         guard generation == self.generation else { return nil }
-        guard current(live) else {
+        guard !cancelling, current(live), live.restoreToken == nil else {
             results.retire()
             return nil
         }

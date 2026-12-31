@@ -199,4 +199,167 @@ final class DesktopArchiveSearchTests: XCTestCase {
         XCTAssertNil(search.resolve(intent(frame, record), generation: 1, live: live))
         XCTAssertNil(search.refresh(live: live).body)
     }
+    private func windows(_ owner: DesktopWorkspace, _ live: Search.Live) -> Search {
+        Search(owner: owner, scope: live.scope, editor: live.editor, host: .windows)
+    }
+
+    private func typing(_ text: String, live: inout Search.Live) -> Search.Action {
+        live.text = text
+        live.generation += 1
+        return .init(editor: live.editor, generation: live.generation, text: text, clear: false)
+    }
+
+    private func body(_ frame: Search.Frame) throws -> [String: Any] {
+        let data = try XCTUnwrap(frame.body)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func testWindowsByteLimitAllowsBackspacingAndExplicitClear() throws {
+        let (owner, mac, initial, record) = try fixture(.allEligible)
+        let search = windows(owner, initial)
+        let limit = String(repeating: "é", count: 256)
+        var live = initial
+        let first = search.refresh(live: live)
+        let long = typing(limit + "x", live: &live)
+        XCTAssertTrue(mac.commit(long, live: live))
+        let unrestricted = mac.refresh(live: live)
+        XCTAssertNotNil(unrestricted.body)
+        XCTAssertNil(unrestricted.issue)
+        XCTAssertTrue(search.commit(long, live: live))
+        let error = search.refresh(live: live)
+        XCTAssertEqual(error.issue, .queryTooLong)
+        XCTAssertEqual(error.issue?.rawValue, "Search Archived Tabs is too long.")
+        XCTAssertNotEqual(error.session, first.session)
+        XCTAssertEqual(error.revision, 1)
+        let json = try body(error)
+        XCTAssertEqual(Set(json.keys), ["version", "session", "revision", "restoring", "rows"])
+        XCTAssertEqual(json["restoring"] as? Bool, false)
+        XCTAssertEqual((json["rows"] as? [Any])?.count, 0)
+        XCTAssertNil(search.resolve(intent(first, record), generation: 0, live: initial))
+        XCTAssertNil(search.resolve(intent(error, record), generation: 1, live: live))
+        let again = search.refresh(live: live)
+        XCTAssertEqual(again.issue, .queryTooLong)
+        XCTAssertEqual(again.revision, 2)
+        XCTAssertEqual(again.session, error.session)
+        let backspace = typing(limit, live: &live)
+        XCTAssertTrue(search.commit(backspace, live: live))
+        let valid = search.refresh(live: live)
+        XCTAssertNil(valid.issue)
+        XCTAssertNotNil(valid.body)
+        XCTAssertNotEqual(valid.session, error.session)
+        let repeated = typing(limit + "x", live: &live)
+        XCTAssertTrue(search.commit(repeated, live: live))
+        XCTAssertEqual(search.refresh(live: live).issue, .queryTooLong)
+        live.focused = false
+        XCTAssertTrue(search.commit(.init(editor: live.editor, generation: 4, text: "", clear: true), live: live))
+        live.generation = 4
+        live.text = ""
+        let reset = search.refresh(live: live)
+        XCTAssertNil(reset.issue)
+        XCTAssertEqual(search.resolve(intent(reset, record), generation: 4, live: live)?.record, record.id)
+    }
+
+    func testLongStatusRequiresFreshAccess() throws {
+        let (owner, _, initial, _) = try fixture()
+        let search = windows(owner, initial)
+        var live = initial
+        let action = typing(String(repeating: "a", count: 513), live: &live)
+        XCTAssertTrue(search.commit(action, live: live))
+        owner.visitSnapshot { _ in
+            let denied = search.refresh(live: live)
+            XCTAssertNil(denied.issue)
+            XCTAssertNil(denied.body)
+        }
+        XCTAssertNil(search.refresh(live: live).body)
+    }
+
+    func testWindowsCancelsOnlyTheCurrentRestoreBeforeTypingOrClearing() throws {
+        let (owner, _, initial, record) = try fixture()
+        let revision = owner.revision
+        let search = windows(owner, initial)
+        var live = initial
+        let first = search.refresh(live: live)
+        var cancelled = [UInt64]()
+        for token: UInt64 in [41, 42] {
+            live.restoring = true
+            live.restoreToken = token
+            let pending = search.refresh(live: live)
+            XCTAssertNil(pending.issue)
+            XCTAssertEqual(try body(pending)["restoring"] as? Bool, true)
+            XCTAssertNil(search.resolve(intent(pending, record), generation: live.generation, live: live))
+            let action: Search.Action
+            if token == 41 {
+                action = typing("Café", live: &live)
+            } else {
+                live.focused = false
+                action = .init(editor: live.editor, generation: 2, text: "", clear: true)
+            }
+            XCTAssertTrue(
+                search.commit(action, live: live) { request in
+                    XCTAssertEqual(request.editor, initial.editor)
+                    XCTAssertEqual(request.scope, initial.scope)
+                    XCTAssertEqual(request.generation, action.generation - 1)
+                    guard live.restoreToken == request.token else { return nil }
+                    cancelled.append(request.token)
+                    live.restoring = false
+                    live.restoreToken = nil
+                    return live
+                })
+            live.generation = action.generation
+            live.text = action.text
+            XCTAssertFalse(
+                search.commit(action, live: live) { _ in
+                    XCTFail("replayed cancellation"); return nil
+                })
+            XCTAssertNil(search.resolve(intent(first, record), generation: 0, live: initial))
+        }
+        XCTAssertEqual(cancelled, [41, 42])
+        let frame = search.refresh(live: live)
+        XCTAssertEqual(search.resolve(intent(frame, record), generation: 2, live: live)?.record, record.id)
+        XCTAssertEqual(owner.revision, revision)
+    }
+
+    func testRestoreRefusalReplacementAndReentrancyCannotPublishResults() throws {
+        let (owner, mac, initial, _) = try fixture()
+        var live = initial
+        live.restoring = true
+        live.restoreToken = 23
+        let action = typing("x", live: &live)
+        XCTAssertFalse(
+            mac.commit(action, live: live) { _ in
+                XCTFail("unexpected Mac cancellation"); return nil
+            })
+        for change in [0, 1, 2, 3] {
+            var invalid = live
+            switch change {
+            case 0: invalid.marked = true
+            case 1: invalid.restoreToken = 0
+            case 2: invalid.restoreToken = nil
+            default: invalid.editor = UUID()
+            }
+            XCTAssertFalse(
+                windows(owner, initial).commit(action, live: invalid) { _ in
+                    XCTFail("unadmitted cancellation"); return nil
+                })
+        }
+        for change in [0, 1, 2, 3, 4, 5] {
+            let search = windows(owner, initial)
+            var after = live
+            after.restoring = false
+            after.restoreToken = nil
+            XCTAssertFalse(
+                search.commit(action, live: live) { _ in
+                    switch change {
+                    case 0: return nil
+                    case 1: after.restoring = true; after.restoreToken = 24
+                    case 2: after.text = "replacement"
+                    case 3: search.retire()
+                    case 4: XCTAssertNil(search.refresh(live: initial).body)
+                    default: XCTAssertFalse(search.commit(action, live: live))
+                    }
+                    return after
+                })
+            XCTAssertNil(search.refresh(live: initial).body)
+        }
+    }
 }
