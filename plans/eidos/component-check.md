@@ -38,3 +38,9 @@ XCTest even when another test in that class passes.
 The toolbar integration at `bd2dccda` used Eidos #27. On 31 December 2026,
 150 Swift tests across 27 classes and 21 Rust configurations passed.
 The Windows ARM64 compilation checks and both synthetic exchanges passed.
+
+The Page Actions checks through `1ae7ec10` used Eidos #29 on 31 December
+2026. 178 Swift tests across 31 classes and 23 Rust configurations passed,
+including the fixed permission sequence. Windows ARM64 compilation, both
+toolbar exchanges and nine runner tests passed. The [native permission
+checks](permission-view.md#isolated-native-checks--qui-583) ran separately.

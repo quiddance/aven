@@ -65,3 +65,22 @@ cargo build --offline --locked --target aarch64-pc-windows-msvc
 
 These checks passed on the Mac host. The Windows check compiled the library
 and checked test sources. Neither native prompt was launched.
+
+## Isolated native checks · QUI-583
+
+On 31 December 2026, [AppKit](../../tools/eidos-settings-probe/native/Permission.md)
+at `734a6a2a` and [WinUI](../../tools/eidos-settings-probe/native/windows/permission.md)
+at `7b3e3af8` each passed twice in isolated ARM64 guests. Both used
+[the same four synthetic frames](../../platforms/desktop/permission-view/tests/fixtures/permission-v1.jsonl),
+the [named factory](../../tools/eidos-settings-probe/src/lib.rs) at `8efe0b13`
+and Eidos #29. Both verified native choice order, availability, multiline
+text, detached controls and exact scoped decision bytes. The last decision
+kept its original token and arrived after the controls cleared.
+
+The Mac guest ran macOS 26.6.2 and reported the origin heading on the field
+and its cell. AppKit also checked the delayed callback count before and after
+each update. WinUI used separate active and retired surfaces to exercise
+detached enabled buttons. These isolated controls never reached a browser,
+permission service or real requester. Live prompt timing, asynchronous
+dismissal, visible layout, keyboard navigation, screen reader output,
+animation and visual comparisons with main remain open.
