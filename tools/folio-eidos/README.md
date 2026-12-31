@@ -4,7 +4,7 @@ The macOS editor mounts independent Eidos controls and an Eidos GPU canvas in ea
 
 ## Site protection
 
-The same native library exports the [Lorica controls](https://github.com/quiddance/lorica/tree/25a3e8e5dabe702bc4bbc1fab9bc5ac6e0aa8c86/ui). Cargo resolves Lorica’s Eidos dependency to the host checkout to preserve one runtime. Aven owns saved settings, the document lifetime, the list worker and the existing site editor. The filter engine stays independent of this UI library.
+The same native library exports the [Lorica controls](https://github.com/quiddance/lorica/tree/acbdeaa673886ad88015cfa9b9643579d59ff223/ui). Cargo resolves Lorica’s Eidos dependency to the host checkout to preserve one runtime. Aven owns saved settings, the document lifetime, the list worker and the existing site editor. The filter engine stays independent of this UI library.
 
 For a sibling build with Eidos and Custos prepared, run `sh tools/folio-eidos/build.sh` before SwiftPM resolves the package. The normal engine build prepares this host even without Canvas. Aven enables the two surfaces when it finds the built-in host and its `lorica-v1` marker. Builds without Eidos or with a separate module host keep native controls. The pinned standalone workflow below also runs the offscreen Lorica tests.
 

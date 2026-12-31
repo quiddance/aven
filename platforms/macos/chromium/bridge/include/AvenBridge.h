@@ -169,6 +169,10 @@ NS_SWIFT_UI_ACTOR
 @property(nonatomic, readonly)
     NSDictionary<NSString*, NSNumber*>* siteRepairState;
 - (BOOL)revealAutomaticElements:(BOOL)show document:(NSString*)document;
+@property(nonatomic, readonly, nullable) NSString* originalLinkHost;
+- (BOOL)openOriginalLink:(NSString*)document
+    NS_SWIFT_NAME(openOriginalLink(document:));
+- (BOOL)clickNavigationFixture;
 - (BOOL)reloadAllowingAdsOnce:(NSString*)document
     NS_SWIFT_NAME(reloadAllowingAdsOnce(document:));
 - (void)countHiddenElements:(NSString*)document
@@ -245,6 +249,8 @@ NS_SWIFT_UI_ACTOR
              screenPoint:(NSPoint)point;
 - (void)debuggingDidChange;
 @optional
+- (BOOL)canRepairNavigation:(id<AVPage>)page
+    NS_SWIFT_NAME(canRepairNavigation(_:));
 - (nullable NSString*)approvedSiteScript:(id<AVPage>)page
                                   origin:(NSString*)origin
                                  profile:(NSString*)profile

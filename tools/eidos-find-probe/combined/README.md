@@ -13,22 +13,25 @@ Retain the actual handle for routing.
 
 ## Reproduce
 
-Use a clean [Eidos #13](https://github.com/quiddance/eidos/pull/13) checkout named
+Use a clean [Eidos #20](https://github.com/quiddance/eidos/pull/20) checkout named
 `eidos` beside Aven. Cargo's lockfile does not pin a path dependency. The
-workspace patch keeps Folio's Lorica dependency at `25a3e8e5` on that same Eidos
-checkout. No application dependency or product build setting changes.
+[Folio manifest](../../folio-eidos/Cargo.toml) selects Lorica `acbdeaa6`
+from Aven main `b7301222`. This workspace's patch redirects Lorica UI to
+the same Eidos checkout as Folio and Find. The standalone Folio patch
+does not propagate to a consuming Cargo workspace.
 With dependencies cached, run from this directory.
 
 ```sh
 set -e
-test "$(git -C ../../../../eidos rev-parse HEAD)" = c4344fbdeff5697b25dbb7041574ff8ac2db67b7
+test "$(git -C ../../../../eidos rev-parse HEAD)" = 1db4784a8feb49b4a06c4e00b42d91aaba71ae8a
 test -z "$(git -C ../../../../eidos status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/../../../.local/combined-target"
 cargo tree --offline --locked -i eidos
+cargo tree --offline --locked -i lorica-ui
 cargo fmt --check
 cargo clippy --offline --locked --all-targets -- -D warnings
 cargo test --offline --locked
-cargo test --offline --locked --manifest-path ../Cargo.toml
+cargo test --offline --locked --manifest-path ../Cargo.toml --all-features
 cargo test --offline --locked --manifest-path ../../folio-eidos/Cargo.toml
 cargo build --offline --locked --target aarch64-apple-darwin
 cargo build --offline --locked --target aarch64-pc-windows-msvc
@@ -42,7 +45,24 @@ The [factory test](tests/factories.rs) tries each snapshot against all four
 roots, rejects malformed input, then updates each surviving root as siblings
 are destroyed.
 
+## Updating the probe
+
+When main changes Folio's Lorica revision, refresh this separate lockfile
+with `cargo update --offline -p lorica-ui` after caching the exact revision.
+Verify that only the expected dependency changed. Check for a single Eidos
+and Lorica UI in the combined tree. Rebuild each experimental client with
+its matching native backend, header and combined archive. Keep the
+[shipping SDK pins](../../folio-eidos/pins.json) and build slots separate.
+In particular, use an explicit pinned `AVEN_FOLIO_SDK` for a Mac product
+build so the experimental sibling cannot become the default host.
+
 ## Evidence and limits
+
+For the reconciliation of `df1bfc42` with `b7301222`, the offline Rust
+tests passed on Eidos #20 for the combined factory, Find with all features
+and standalone Folio. These checks cover synthetic snapshots. They do not
+exercise the new navigation repair action in Chromium or requalify earlier
+native captures with the updated Lorica archive.
 
 On 31 December 2026 with Aven base `ba960857` and Eidos #5 at `c6a310d2`, separate
 temporary consumers exercised the archive in isolated ARM64 guests. The

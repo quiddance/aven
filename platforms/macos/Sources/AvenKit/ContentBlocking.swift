@@ -6,6 +6,17 @@ public typealias SiteBlockingException = AvenCore.SiteBlockingException
 public typealias ContentBlockingPreferences = AvenCore.ContentBlockingPreferences
 
 extension AvenStore {
+    #if AVEN_LORICA
+        /// Quick View and Glance share the engine but have no Page Actions repair view.
+        /// Include background tabs so a link opened in a new tab can still be retried.
+        public func canRepairNavigation(_ page: AVPage) -> Bool {
+            guard !isPrivate, !page.accessLocked, !(page is StreamingPage),
+                let id = UUID(uuidString: page.identifier), engineOwner.pages[id] === page
+            else { return false }
+            return engineOwner.tab(id) != nil
+        }
+    #endif
+
     /// The playback view has its own WebKit policies and no Lorica counters.
     package var protectionPage: AVPage? {
         guard let id = selectedTab?.id, let page = pageForDisplay(id),
