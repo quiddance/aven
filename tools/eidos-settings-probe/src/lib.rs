@@ -2,6 +2,8 @@
 pub use aven_combined_probe::{
     aven_find_create, aven_lorica_page, aven_lorica_privacy, eidos_app_create,
 };
+mod archive_search;
+pub use archive_search::aven_archive_search_probe_create;
 use aven_desktop_identity::Id;
 use aven_settings_view::SettingsView;
 use eidos::{Bytes, Ui};
