@@ -1,0 +1,64 @@
+# Hidden Windows desktop probe · QUI-575
+
+[DesktopHost.cpp](DesktopHost.cpp) mounts two independent, 900 × 700 DIP
+Eidos roots in one hidden WinUI window. Each root contains sidebar, command
+and Find controls, supplied together through the [window transport](../../../../plans/eidos/window-frame.md).
+The probe requires the named factory. It never starts a browser.
+
+[desktop_frames.py](desktop_frames.py) embeds the synthetic UTF-8 lines from
+`platforms/desktop/desktop-view/tests/fixtures/window-v1.jsonl` and
+`window-events-v1.jsonl`. It changes only the window UUID for the sibling,
+so the test can detect routing by a shared inner identifier alone.
+Callbacks must match the queued bytes in order within each root. No event
+data goes to logs or guest files.
+
+- Invoke the active Regular tab, Find Next and New Document through button
+  automation peers. Check initial query, count and enabled actions.
+- Replace the first frame with the second after another command click.
+  Preserve the editor, update only its count and reject the earlier callback
+  by emitting revision. Accept the refreshed command.
+- Revoke the first root before delivery of Find Next. Check removal of the
+  editor and sampled actions and reject the delayed callback.
+- Dispose that root, exercise its sibling and dispose the sibling with
+  a command pending. Require no callback after disposal.
+
+This checks synthetic wire identity, native control state and dispatch.
+It does not run Swift policy, execute browser commands, test real input or
+assistive technology, or qualify visible layout or performance.
+
+## Reproduction
+
+Use the [Settings cross-build instructions](README.md#cross-build) with
+the matching combined archive including the desktop factory. In that Python
+snippet use `.local/desktop-win` as the fresh output, `DesktopHost.cpp` as
+the source and `DesktopHost.exe` as the executable. Insert these lines
+immediately before the two compile calls.
+
+```python
+import subprocess
+
+fixtures = root / "platforms/desktop/desktop-view/tests/fixtures"
+subprocess.run([sys.executable, "-B", source.parent / "desktop_frames.py", fixtures, out], check=True)
+includes.insert(0, out)
+```
+
+Use the same isolated Windows ARM64 runtime and process checks as Settings.
+Run DesktopHost.exe without arguments or a visible console. Require exit 0
+and the following stderr line after dispatcher shutdown.
+
+```text
+PASS: two hidden WinUI desktop roots, scoped sidebar, Find, commands, refresh and teardown
+```
+
+## Provenance
+
+On 31 December 2026 the Mac host used Aven factory `3f0bc3a4`, the two
+QUI-575 synthetic fixtures above, the existing [hidden WinUI harness](../../../eidos-find-probe/native/WinFixture.h)
+and Eidos #26 `511fc14368bb1be5459189e08f09a102ff529f39`. Input SHA-256
+values checked before and after the build were as follows.
+
+| Input | SHA-256 |
+| --- | --- |
+| Windows archive | `efaceb6da0bb21ee9f81ed5c8dc204d648d4169182304b73bfa1377e33dca5d3` |
+| Frames | `8de549b295fe2bdad480552d76805b9f8f4108c3fe6e6e8ba523ee0e0024d228` |
+| Events | `47c4bdadcd6014100a02f4662a97b0b7f2f7807770343cceb52f194bb4f35e56` |
