@@ -923,3 +923,104 @@ fn mac_search_rejects_foreign_owners_bad_sequences_and_replays() {
         }
     }
 }
+
+fn mac_session(window: &str, session: &str) -> Option<Root> {
+    // SAFETY: UUID buffers live through creation, then Root owns the returned UI.
+    let ptr = unsafe {
+        aven_settings_probe::aven_mac_search_session_create(
+            bytes(window.as_bytes()),
+            bytes(session.as_bytes()),
+        )
+    };
+    (!ptr.is_null()).then(|| Root(ptr))
+}
+
+fn session_packet(revision: u64, frame: &str) -> Vec<u8> {
+    let mut input = revision.to_le_bytes().to_vec();
+    input.extend(frame.as_bytes());
+    input
+}
+
+fn deliver_session(root: &mut Root, input: &[u8]) -> bool {
+    // SAFETY: the test owns the root and packet throughout synchronous dispatch.
+    let result = unsafe { eidos_ui_snapshot(root.0, bytes(input)) };
+    assert!(root.drain().is_empty());
+    result == 1
+}
+
+#[test]
+fn mac_session_uses_current_owner_and_never_echoes_the_editor() {
+    let mut root = mac_session(SESSION, WINDOW).unwrap();
+    let frame = |index: usize| {
+        SEARCH
+            .lines()
+            .nth(index - 1)
+            .unwrap()
+            .replace(WINDOW, SESSION)
+            .replace(PEER, WINDOW)
+    };
+    assert!(deliver_session(&mut root, &session_packet(2, &frame(2))));
+    let field = root.node("Find a setting").unwrap();
+    assert_eq!(search_event(&mut root, field, 1, b"synthetic"), [b"edit:2"]);
+    assert!(deliver_session(&mut root, &session_packet(4, &frame(4))));
+    assert_eq!(
+        search_event(&mut root, field, 3, b""),
+        [format!("1|{SESSION}|{WINDOW}|4|enter").into_bytes()]
+    );
+    assert!(root.node("Find a setting").is_none());
+    assert!(deliver_session(&mut root, &session_packet(5, "")));
+    assert!(!deliver_session(&mut root, &session_packet(6, "")));
+}
+
+#[test]
+fn mac_session_invalid_or_stale_packets_permanently_retire() {
+    assert!(mac_session(&WINDOW.to_lowercase(), PEER).is_none());
+    assert!(mac_session(WINDOW, "").is_none());
+    let first = SEARCH.lines().next().unwrap();
+    let next = SEARCH.lines().nth(1).unwrap();
+    for bad in [
+        vec![],
+        vec![1; 7],
+        session_packet(0, ""),
+        session_packet(1, ""),
+        session_packet(1, first),
+        session_packet(2, first),
+        session_packet(2, "{"),
+        session_packet(2, &next.replace(WINDOW, SESSION)),
+        session_packet(2, &next.replace(PEER, SESSION)),
+    ] {
+        let mut root = mac_session(WINDOW, PEER).unwrap();
+        assert!(deliver_session(&mut root, &session_packet(1, first)));
+        assert!(!deliver_session(&mut root, &bad));
+        assert!(root.node("Find a setting").is_none());
+        assert!(!deliver_session(&mut root, &session_packet(2, next)));
+        assert!(!deliver_session(&mut root, &session_packet(3, "")));
+    }
+}
+
+#[test]
+fn mac_session_clear_and_reopen_require_a_new_root() {
+    let first = SEARCH.lines().next().unwrap();
+    let mut old = mac_session(WINDOW, PEER).unwrap();
+    assert!(deliver_session(&mut old, &session_packet(1, first)));
+    assert!(deliver_session(&mut old, &session_packet(2, "")));
+    assert!(old.node("Find a setting").is_none());
+    assert!(!deliver_session(
+        &mut old,
+        &session_packet(4, SEARCH.lines().nth(3).unwrap())
+    ));
+    let mut fresh = mac_session(WINDOW, SESSION).unwrap();
+    assert!(deliver_session(
+        &mut fresh,
+        &session_packet(1, &first.replace(PEER, SESSION))
+    ));
+    let field = fresh.node("Find a setting").unwrap();
+    assert_eq!(
+        search_event(&mut fresh, field, 9, &packet(1, 1)),
+        [format!("1|{WINDOW}|{SESSION}|1|pick:1").into_bytes()]
+    );
+    assert!(!deliver_session(
+        &mut fresh,
+        &session_packet(2, &SEARCH.lines().nth(1).unwrap().replace(PEER, SESSION))
+    ));
+}
