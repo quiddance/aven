@@ -578,3 +578,31 @@ editor's actual theme and foreground after bitmap capture. Record them
 separately from the rendered pixels to distinguish palette delivery
 from delayed native drawing. This synthetic switch cannot establish
 live OS notification delivery.
+
+#### Mounted brush diagnostic
+
+A second run on 31 December 2026 kept the same main, Eidos, environment
+and required plans. Aven `8cbc44510905425d36d25d96e715e9d22bdd7a17`
+added [post-capture brush logging](../../tools/eidos-find-probe/visual/windows/Capture.cpp).
+The new executable SHA-256 was
+`146ea1a1db1b6aa02b38170376fb8d931170a475e7dffb6767fa603ad3dce810`.
+One mounted main repeat transport failed without a stream. After verifying
+the guest process and slot were absent, that transport was retried.
+All eight streams passed control checks and their temporary copies retired.
+
+All 16 light and dark observations of the short 360 DIP case reported
+the requested editor theme. The opaque foreground was #1a202b in light
+and #f5f7fa in dark. At (49, 24) both mounted main captures showed black
+in light and #1a202b in dark. The draft and all fresh captures matched the
+current brush. The mounted reference can therefore display older ink even
+when its native brush reports the new value. The exact cause and behavior
+of a visible browser during a real system change remain unknown.
+
+- Fresh passed all four comparisons at 24/24. Summary SHA-256
+  `ad36db9c53594fcdd50f50487978204d233952d8b9ed5f662e0fcbf5a0b45977`.
+- Mounted matched 8/24. The first pair differed in 16 frames and 2,368
+  pixels. The repeat differed in 14 frames and 2,369 pixels. Five main
+  frames varied by one pixel each. Draft captures repeated exactly. Summary
+  SHA-256 `ecdd585508167ec391262c47cd232c0d35a0b50eeb424253cbb52b87c96152ea`.
+
+Keep the discrepancy open. No rendering change, masking or promotion.
