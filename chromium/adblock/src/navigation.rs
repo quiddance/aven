@@ -45,6 +45,17 @@ pub unsafe extern "C" fn aven_adblock_navigation(
     next.len()
 }
 
+/// # Safety
+/// The caller supplies a readable NUL-terminated URL for a main-frame GET
+/// without an upload. The loader rechecks these conditions before redirecting.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aven_should_upgrade(target: *const c_char) -> bool {
+    !target.is_null()
+        && unsafe { CStr::from_ptr(target) }
+            .to_str()
+            .is_ok_and(|url| lorica::navigation::should_upgrade(url, "GET", true, false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

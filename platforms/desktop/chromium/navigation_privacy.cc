@@ -21,6 +21,8 @@ extern "C" size_t aven_adblock_navigation(const char*,
                                           uint8_t*,
                                           size_t);
 
+extern "C" bool aven_should_upgrade(const char*);
+
 namespace aven {
 namespace {
 
@@ -96,14 +98,24 @@ void NavigationPrivacy::Prepare(content::NavigationHandle& handle,
   pending_.try_emplace(handle.GetNavigationId(), Link{original, target});
 }
 
-std::unique_ptr<blink::URLLoaderThrottle> NavigationPrivacy::CreateThrottle(
-    int64_t id,
-    const GURL& url) {
+std::unique_ptr<blink::URLLoaderThrottle>
+NavigationPrivacy::CreateThrottle(int64_t id, const GURL& url, bool upgrade) {
   const auto entry = pending_.find(id);
-  if (entry == pending_.end() || entry->second.original != url)
+  const bool cleaned = entry != pending_.end() && entry->second.original == url;
+  GURL target = cleaned ? entry->second.target : url;
+  // A single internal redirect combines link cleaning and the scheme change.
+  // Never transfer an exception to a different destination.
+  if (upgrade && url.host() == target.host() && target.SchemeIs("http") &&
+      aven_should_upgrade(target.spec().c_str())) {
+    GURL::Replacements replacements;
+    replacements.SetSchemeStr("https");
+    target = target.ReplaceComponents(replacements);
+    if (cleaned)
+      entry->second.target = target;
+  }
+  if (target == url || !target.is_valid())
     return nullptr;
-  return std::make_unique<ProtectedLinkThrottle>(entry->second.original,
-                                                 entry->second.target);
+  return std::make_unique<ProtectedLinkThrottle>(url, target);
 }
 
 std::vector<GURL> NavigationPrivacy::Finish(content::NavigationHandle& handle) {

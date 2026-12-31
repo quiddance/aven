@@ -28,7 +28,7 @@
  
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1798,11 +1798,28 @@
+@@ -1798,11 +1798,30 @@
    }
  
    if (is_mac) {
@@ -49,6 +49,8 @@
 +      "//aven_embedder/aven_engine.mm",
 +      "//aven_embedder/navigation_privacy.h",
 +      "//aven_embedder/navigation_privacy.cc",
++      "//aven_embedder/site_privacy.h",
++      "//aven_embedder/site_privacy.cc",
 +      "//aven_embedder/aven_pdf.h",
 +      "//aven_embedder/aven_pdf.mm",
 +      "//aven_embedder/aven_floating_popup.h",
@@ -3518,12 +3520,13 @@ diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browse
  #include "chrome/browser/about_flags.h"
  #include "chrome/browser/accessibility/accessibility_labels_service.h"
  #include "chrome/browser/accessibility/invert_bubble_prefs.h"
-@@ -2049,6 +2052,9 @@
+@@ -2049,6 +2052,10 @@
  void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
                            const std::string& locale) {
    TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");
 +#if BUILDFLAG(IS_MAC)
 +  registry->RegisterBooleanPref(kAvenPasswordSuggestionsEnabled, true);
++  registry->RegisterDictionaryPref("aven.site_privacy");
 +#endif
    // User prefs. Please keep this list alphabetized.
    AccessibilityLabelsService::RegisterProfilePrefs(registry);

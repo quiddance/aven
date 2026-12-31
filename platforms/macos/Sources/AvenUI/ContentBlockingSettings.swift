@@ -24,7 +24,11 @@ struct ContentBlockingSettings: View {
                         exceptions
                     } else {
                         SettingsGroup("Site protection") {
-                            LoricaControls(store: store, openExceptions: { exceptionsOpen = true })
+                            LoricaControls(
+                                store: store, profileID: store.selectedProfileID,
+                                openExceptions: { exceptionsOpen = true }
+                            )
+                            .id(store.selectedProfileID)
                         }
                     }
                 #else

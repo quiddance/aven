@@ -79,6 +79,93 @@ extension EngineSmoke {
     }
 
     #if AVEN_LORICA
+        func checkPermissions(_ page: AVPage, base: URL) async throws {
+            let profile = shortcutStore.selectedProfileID.uuidString
+            func open(_ target: AVPage, _ action: String, _ title: String, line: Int = #line) async throws {
+                let previous = target.profileDocument
+                target.load(base.appendingPathComponent("navigation-" + action))
+                guard await waitFor({ target.profileDocument != previous && !target.loading && target.title == title })
+                else {
+                    let reason = target.failure ?? "No load error"
+                    throw ProtectionFailure("Permissions \(line) expected \(title), got \(target.title). \(reason)")
+                }
+            }
+            func set(_ target: AVPage, _ op: String, _ on: Bool) throws {
+                guard let token = target.profileDocument,
+                    target.setSitePermission?(op, value: on, document: token) == true
+                else { throw ProtectionFailure("Could not apply \(op)") }
+            }
+            func sibling(_ id: UUID) async throws -> AVPage {
+                let page: AVPage? = await withCheckedContinuation { continuation in
+                    shortcutStore.createNetworkPage(
+                        UUID().uuidString, profile: id, space: shortcutStore.space.id
+                    ) { result, _ in
+                        continuation.resume(returning: result)
+                    }
+                }
+                guard let page else { throw ProtectionFailure("Missing sibling") }
+                return page
+            }
+            try await open(page, "save", "stored-11")
+            guard let originalCookies = engine.profilePermissions?(profile)?["thirdPartyCookies"] as? Bool
+            else { throw ProtectionFailure("Missing cookie default") }
+            for block in [false, true, originalCookies] {
+                guard engine.setProfilePermission?("thirdPartyCookies", value: block, profile: profile) == true
+                else { throw ProtectionFailure("Could not change cookie default") }
+                try await open(page, "embed", block ? "embed-off" : "embed-on")
+            }
+            let before = page.profileDocument ?? ""
+            try set(page, "scripts", true)
+            try await open(page, "read", "scripts-off")
+            guard page.setSitePermission?("forget", value: true, document: before) == false else {
+                throw ProtectionFailure("Expired document changed settings")
+            }
+            try set(page, "inherit", false)
+            try await open(page, "read", "stored-11")
+            guard engine.setProfilePermission?("scripts", value: true, profile: profile) == true else {
+                throw ProtectionFailure("Could not change script default")
+            }
+            try await open(page, "read", "scripts-off")
+            try set(page, "scripts", false)
+            try await open(page, "read", "stored-11")
+            try set(page, "inherit", false)
+            try await open(page, "read", "scripts-off")
+            guard engine.setProfilePermission?("scripts", value: false, profile: profile) == true else {
+                throw ProtectionFailure("Could not restore script default")
+            }
+            try set(page, "siteCookies", true)
+            try await open(page, "read", "storage-off")
+            try set(page, "inherit", false)
+            try await open(page, "read", "stored-11")
+            guard let second = shortcutStore.createProfile("Permission isolation fixture") else {
+                throw ProtectionFailure("Missing test profile")
+            }
+            let other = try await sibling(second)
+            defer { engine.closePage(other.identifier) }
+            try await open(other, "save", "stored-11")
+            let peer = try await sibling(shortcutStore.selectedProfileID)
+            try await open(peer, "read", "stored-11")
+            try set(page, "forget", true)
+            let token = page.profileDocument
+            page.load(fixture.appendingPathComponent("cosmetic-control"))
+            guard await waitFor({ page.profileDocument != token && !page.loading }) else {
+                throw ProtectionFailure("Unable to leave site")
+            }
+            try await open(peer, "read", "stored-11")
+            engine.closePage(peer.identifier)
+            try await open(page, "read", "stored-00")
+            try await open(other, "read", "stored-11")
+            try set(page, "forget", false)
+            guard engine.setProfilePermission?("upgrade", value: true, profile: profile) == true,
+                let url = URL(string: "http://upgrade.aven.test/navigation-read")
+            else { throw ProtectionFailure("Missing HTTPS upgrade") }
+            defer { _ = engine.setProfilePermission?("upgrade", value: false, profile: profile) }
+            let original = page.profileDocument
+            page.load(url)
+            guard await waitFor({ page.profileDocument != original && page.failure != nil && !page.loading })
+            else { throw ProtectionFailure("Expected rejected TLS certificate") }
+        }
+
         func checkNavigationPrivacy(_ page: AVPage, base: URL) async throws {
             let shop = "shop.destination.test"
             func source(_ suffix: String) async throws {
@@ -321,6 +408,25 @@ extension EngineSmoke {
             try await capture("page")
             try await click("Site controls")
             try await capture("controls")
+            let document = page.profileDocument ?? ""
+            func siteUpgrade() -> Bool? {
+                page.sitePermissions?(document: document)?["upgrade"] as? Bool
+            }
+            guard siteUpgrade() == false else { throw ProtectionFailure("Unexpected HTTPS default") }
+            try toggle(.on, at: 4)
+            guard await waitFor({ siteUpgrade() == true }) else {
+                throw ProtectionFailure("Site upgrade did not apply")
+            }
+            try toggle(.on, at: 5)
+            guard await waitFor({ page.sitePermissions?(document: document)?["forget"] as? Bool == true })
+            else { throw ProtectionFailure("Forget did not apply") }
+            try await capture("custom-controls")
+            try toggle(.off, at: 5)
+            guard await waitFor({ page.sitePermissions?(document: document)?["forget"] as? Bool == false })
+            else { throw ProtectionFailure("Forget did not cancel") }
+            try await click("Reset permissions")
+            guard siteUpgrade() == false else { throw ProtectionFailure("Site reset did not inherit") }
+            try await click("Back")
             try await click("Back")
             guard await waitFor({ button("Blocked requests") == nil }) else {
                 throw ProtectionFailure("Site protection did not return to Page Actions")
@@ -364,6 +470,18 @@ extension EngineSmoke {
             else { throw ProtectionFailure("Temporary reload did not settle") }
             showPrivacy(height: 670)
             try await capture("privacy")
+            try await click("Site permissions")
+            try await capture("permissions")
+            let id = shortcutStore.selectedProfileID.uuidString
+            func blocked() -> Bool? {
+                engine.profilePermissions?(id)?["thirdPartyCookies"] as? Bool
+            }
+            guard let previous = blocked() else { throw ProtectionFailure("Missing profile cookies") }
+            try toggle(previous ? .off : .on)
+            guard await waitFor({ blocked() == !previous }) else { throw ProtectionFailure("Cookie control failed") }
+            try toggle(previous ? .on : .off)
+            guard await waitFor({ blocked() == previous }) else { throw ProtectionFailure("Cookie reset failed") }
+            try await click("Back")
             try await click("Protection level")
             try await capture("level")
             try toggle(.off)

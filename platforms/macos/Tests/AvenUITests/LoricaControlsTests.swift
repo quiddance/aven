@@ -239,6 +239,59 @@
             XCTAssertEqual(actions, ["inspect", "inspect", "back"])
         }
 
+        func testPermissionsRequireCapabilitiesAndHostConfirmation() throws {
+            _ = NSApplication.shared
+            let view = LoricaSurface.Container(page: true)
+            defer { view.close() }
+            let host = try XCTUnwrap(view.host)
+            var state = ProtectionSnapshot(
+                ads: true, trackers: true, hiding: true, exceptionCount: 0,
+                site: .init(
+                    host: "shop.news.example", allowAds: false, allowTrackers: false,
+                    blockedAds: 0, blockedTrackers: 0, blockedRequests: 0),
+                lists: nil, error: nil)
+            var intents = [String]()
+            host.onIntent = {
+                if let data = try? JSONSerialization.jsonObject(with: $0) as? [String: Any],
+                    let action = data["op"] as? String
+                {
+                    intents.append(action)
+                }
+            }
+            func mount() {
+                view.apply(state)
+                view.setFrameSize(host.sizeThatFits(width: 276))
+                settle(view)
+            }
+            func switches() -> [NSSwitch] { descendants(view).compactMap { $0 as? NSSwitch } }
+            mount()
+            try button(view, "Site controls").performClick(nil)
+            mount()
+            XCTAssertEqual(switches().count, 3)
+            state.permissions = .init([
+                "siteCookies": false, "scripts": true, "upgrade": true,
+                "forget": false, "domain": "news.example",
+            ])
+            mount()
+            XCTAssertEqual(switches().count, 1)
+            try button(view, "Site controls").performClick(nil)
+            mount()
+            XCTAssertEqual(switches().count, 6)
+            let forget = try XCTUnwrap(switches().last)
+            forget.state = .on
+            XCTAssertTrue(forget.sendAction(forget.action, to: forget.target))
+            settle(view)
+            XCTAssertEqual(intents, ["forget"])
+            XCTAssertEqual(switches().last?.state, .off)
+            state.permissions = .init(["forget": true, "domain": "news.example", "failed": true])
+            mount()
+            XCTAssertEqual(switches().count, 3)
+            XCTAssertEqual(switches().last?.state, .on)
+            XCTAssertTrue(
+                descendants(view).contains { ($0 as? NSTextField)?.stringValue.contains("signed out") == true })
+            XCTAssertEqual(intents, ["forget"])
+        }
+
         func testMountedSettingsAndPage() throws {
             _ = NSApplication.shared
             for page in [false, true] {

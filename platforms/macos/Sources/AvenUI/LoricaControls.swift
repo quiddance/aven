@@ -156,6 +156,29 @@
         let lists: Lists?
         let error: String?
         var packs: Packs?
+        var permissions: Permissions?
+
+        struct Permissions: Encodable, Equatable {
+            let thirdPartyCookies: Bool?
+            let siteCookies: Bool?
+            let scripts: Bool?
+            let upgrade: Bool?
+            let forget: Bool?
+            let domain: String?
+            let custom: Bool
+            let failed: Bool
+
+            init(_ values: [String: Any]) {
+                thirdPartyCookies = values["thirdPartyCookies"] as? Bool
+                siteCookies = values["siteCookies"] as? Bool
+                scripts = values["scripts"] as? Bool
+                upgrade = values["upgrade"] as? Bool
+                forget = values["forget"] as? Bool
+                domain = values["domain"] as? String
+                custom = values["custom"] as? Bool ?? false
+                failed = values["failed"] as? Bool ?? false
+            }
+        }
     }
 
     struct LoricaControls: View {
@@ -170,6 +193,7 @@
         private struct Intent: Decodable {
             enum Operation: String, Decodable {
                 case ads, trackers, hiding, standard, update, exceptions
+                case thirdPartyCookies, siteCookies, scripts, upgrade, forget, inherit
                 case germany, italy, china, dutch, portuguese, spanish, cookie
                 case back, protect, allowAds, allowTrackers, reset, reload, privacy, reveal, reloadOnce, inspect,
                     openOriginal
@@ -180,6 +204,8 @@
 
         @ObservedObject var store: AvenStore
         var document: Document?
+        var profileID: UUID?
+        @State private var permissions: ProtectionSnapshot.Permissions?
         var openExceptions: () -> Void = {}
         @State private var packs: ProtectionSnapshot.Packs?
         @State private var status: ProtectionSnapshot.Lists?
@@ -201,6 +227,12 @@
             .frame(height: height)
             .onDisappear { inspection = nil }
             .task {
+                if document == nil, let profileID, store.selectedProfileID == profileID,
+                    store.engine?.profilePermissions != nil, permissionState == nil
+                {
+                    // A profile without open tabs may not yet have a Chromium context.
+                    store.refreshProfileSettings(profileID)
+                }
                 // Reading status never starts a worker. Sleep only while mounted.
                 while !Task.isCancelled {
                     refresh()
@@ -238,10 +270,46 @@
             return ProtectionSnapshot(
                 ads: prefs.blockAds, trackers: prefs.blockTrackers,
                 hiding: canHide ? prefs.hideElements : nil, exceptionCount: site == nil ? prefs.exceptions.count : 0,
-                site: site, lists: status, error: error, packs: packs)
+                site: site, lists: status, error: error, packs: packs, permissions: permissions)
+        }
+
+        private var permissionState: ProtectionSnapshot.Permissions? {
+            guard !store.isPrivate else { return nil }
+            if let target = document {
+                guard current(target), let values = target.page.sitePermissions?(document: target.token)
+                else { return nil }
+                return .init(values)
+            }
+            guard let profileID, store.selectedProfileID == profileID, store.isProfileAccessible(profileID),
+                let values = store.engine?.profilePermissions?(profileID.uuidString)
+            else { return nil }
+            return .init(values)
+        }
+
+        private func changePermission(_ intent: Intent) {
+            defer { refresh() }
+            guard let permissions, permissions == permissionState,
+                intent.op == .inherit || intent.value != nil
+            else {
+                error = "Site permissions changed. Try again."
+                return
+            }
+            let value = intent.value ?? false
+            let saved: Bool?
+            if let target = document {
+                saved = target.page.setSitePermission?(intent.op.rawValue, value: value, document: target.token)
+            } else if let profileID {
+                saved = store.engine?.setProfilePermission?(
+                    intent.op.rawValue, value: value, profile: profileID.uuidString)
+            } else {
+                return
+            }
+            if saved != true { error = "Could not save site permissions." }
         }
 
         private func refresh() {
+            let values = permissionState
+            if values != permissions { permissions = values }
             let data = store.engine?.filterListStatus
             let selection = data.flatMap { ProtectionSnapshot.Packs($0, prefs: store.preferences.contentBlocking) }
             if packs != selection { packs = selection }
@@ -272,6 +340,12 @@
         private func handle(_ data: Data) {
             guard let intent = try? JSONDecoder().decode(Intent.self, from: data), !store.isPrivate else { return }
             error = nil
+            switch intent.op {
+            case .thirdPartyCookies, .siteCookies, .scripts, .upgrade, .forget, .inherit:
+                changePermission(intent)
+                return
+            default: break
+            }
             if let target = document {
                 guard current(target) else { return }
                 switch intent.op {
