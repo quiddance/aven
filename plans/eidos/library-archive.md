@@ -45,7 +45,9 @@ Only the visibility of the latter helper changed. The original desktop
 transaction still owns profile validation, destination choice and restoration.
 
 Run `swift test --filter DesktopLibraryArchiveTests` with Swift 6.3 and
-the repository's pinned Custos sibling. [In-memory tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopLibraryArchiveTests.swift)
-use synthetic workspaces and supplied owner revisions. They leave native
-window registration, actual profile loading, storage and browser journeys
+the repository's pinned Custos sibling. [Synthetic tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopLibraryArchiveTests.swift)
+cover in-memory projections and a disposable workspace with a registered
+child window. A same-host path change leaves the row identical but retires
+its selection. Changing access or closing the child also retires the selection.
+These tests leave native window presentation, real profile loading and browser journeys
 to [integration and activation](../eidos-desktop.md#implementation-and-activation).

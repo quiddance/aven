@@ -1355,7 +1355,7 @@ On macOS, a committed HTTP error response keeps its server-provided page and ord
 
 ### Command bar
 
-The [desktop command projection](../plans/eidos/command-rows.md) shares row enumeration with the existing desktop visitor. The [Rust presentation contract](../plans/eidos/command-transfer.md) and [Eidos result controls](../plans/eidos/command-view.md) are inactive. Its opaque handles have no authority to submit a result.
+The [desktop command projection](../plans/eidos/command-rows.md) shares row enumeration with the existing desktop visitor. The [Rust presentation contract](../plans/eidos/command-transfer.md) and [Eidos result controls](../plans/eidos/command-view.md) are inactive. The [combined view](../plans/eidos/desktop-view.md) retires command results when the bar closes. Opaque handles alone cannot submit a result.
 
 New Tab (default ⌘T) opens a new-tab query. Open Location (default ⌘L) and the address bar prefill the selected tab's full address for editing. Add to Split uses **Add a Tab to Split View…**, excludes already visible pages as tab targets, and shows a prospective pane. Each opening presents an AppKit field, makes it first responder, and selects its current text. Typed text and composition stay with the native field. Aven gives an active input method first use of its keys. [CommandBar.swift](../platforms/macos/Sources/AvenUI/CommandBar.swift) · [Lookup, selection and submission](../core/Sources/AvenCore/CommandBarSession.swift) · [CommandBarInput.swift](../platforms/macos/Sources/AvenUI/CommandBarInput.swift)
 
@@ -2108,6 +2108,8 @@ Controls have accessible names and tooltips. The page field participates in nati
 **Sources and checks, 27 December 2026.** [QUI-108](https://linear.app/quiddance/issue/QUI-108), Aven’s macOS toolbar and [Chromium 159.0.8154.113](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/) informed the [WinUI controls](../platforms/windows/WinUI/PdfToolbar.h), [stream registration](../platforms/windows/chromium/aven_pdf.h), [owner checks](../platforms/windows/chromium/pdf_native.h) and [shared commands](../platforms/desktop/chromium/pdf_commands.h). [Synthetic host checks](../platforms/windows/Tests/pdf_viewer_test.py) cover response selection, invalid input, split changes, cancellation and stale commands. [Shortcut checks](../platforms/windows/Tests/zoom_shortcuts_test.py) exercise zoom routing. All 12 shared patch targets passed apply and reverse checks against the pinned source. On 28 December 2026, the Windows Chromium ARM64 compiler rejected the inline observer implementation and mutable shared state. The [Windows window implementation](../platforms/windows/chromium/window.cc) now defines the PDF observer lifecycle, user-data key and document counter once for all viewer hooks. A full browser build and live verification of document rendering, precision touchpad input, keyboard and pointer focus, accessibility, visual themes and real output dialogs remain pending.
 
 ## Library, downloads, and media
+
+The inactive [selected-profile archive projection](../plans/eidos/library-archive.md) checks the owning window and rejects stale selections. The native Library retains its broader archive search.
 
 ### Downloads beside the page on macOS — 25 December 2026
 

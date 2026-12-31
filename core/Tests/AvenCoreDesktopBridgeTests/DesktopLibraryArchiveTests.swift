@@ -30,6 +30,43 @@ final class DesktopLibraryArchiveTests: XCTestCase {
             query: query, revision: revision, accessRevision: access)
     }
 
+    func testLiveChildRejectsInvisibleEditsAndRetirement() throws {
+        let item = try record("Example")
+        state.archivedTabs = [item]
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try JSONEncoder().encode(state).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let owner = try DesktopWorkspace(path: file.path)
+        let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+        let scope = Archive.Scope(
+            window: child.id, space: space, profile: profile, isPrivate: false, presentation: presentation)
+        func read() -> Archive? { owner.libraryArchive(in: scope, query: "") }
+        func resolve(_ shown: Archive) -> Archive.Restore? {
+            owner.libraryArchiveRestore(item.id, from: shown, in: scope, query: "")
+        }
+        let shown = try XCTUnwrap(read())
+        XCTAssertEqual(resolve(shown)?.window, child.id)
+        let replacement = try XCTUnwrap(URL(string: "https://archive.invalid/other"))
+        try owner.mutate { workspace in
+            var changed = item
+            changed.tab.url = replacement
+            workspace.archivedTabs = [changed]
+        }
+        let current = try XCTUnwrap(read())
+        XCTAssertEqual(shown.rows, current.rows)
+        XCTAssertNil(resolve(shown))
+        XCTAssertEqual(resolve(current)?.record, item.id)
+        let before = try Data(contentsOf: file)
+        owner.protectedAccessChanged()
+        XCTAssertNil(resolve(current))
+        let refreshed = try XCTUnwrap(read())
+        XCTAssertEqual(resolve(refreshed)?.profile, profile)
+        owner.closeRegularWindow(child.id)
+        XCTAssertNil(read())
+        XCTAssertNil(resolve(refreshed))
+        XCTAssertEqual(try Data(contentsOf: file), before)
+    }
+
     func testReverseInsertionSearchAndDuplicateAddresses() throws {
         var a = try record("First")
         let b = try record("Second")
