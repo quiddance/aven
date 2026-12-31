@@ -1,0 +1,170 @@
+#include "WinFixture.h"
+#include "../DownloadProbe.h"
+#include "DownloadFrames.h"
+
+#include <vector>
+
+namespace {
+using AX = xaml::Automation::AutomationProperties;
+using View = xaml::Automation::Peers::AccessibilityView;
+using Button = controls::Button;
+constexpr std::string_view owner = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
+constexpr std::string_view token = "AAAAAAAA-BBBB-CCCC-DDDD-000000000011";
+struct Choice {
+  const wchar_t* name;
+  const wchar_t* glyph;
+  const char* suffix;
+};
+constexpr Choice choices[] = {
+    {L"Pause Example.txt", L"\uE769", "21|pause"},
+    {L"Cancel Example.txt", L"\uE711", "21|cancel"},
+    {L"Resume R\u00E9sum\u00E9.pdf", L"\uE768", "22|resume"},
+    {L"Cancel R\u00E9sum\u00E9.pdf", L"\uE711", "22|cancel"},
+    {L"Resume Interrupted.zip", L"\uE768", "23|resume"},
+};
+
+struct Rows {
+  std::vector<winrt::hstring> text;
+  std::vector<controls::ProgressBar> bars;
+  std::vector<Button> buttons;
+
+  void Collect(const xaml::DependencyObject& node) {
+    if (auto button = node.try_as<Button>()) {
+      buttons.push_back(button);
+      return;
+    }
+    if (auto bar = node.try_as<controls::ProgressBar>()) {
+      bars.push_back(bar);
+      return;
+    }
+    if (auto label = node.try_as<controls::TextBlock>()) {
+      text.push_back(label.Text());
+      return;
+    }
+    using Tree = xaml::Media::VisualTreeHelper;
+    for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
+      Collect(Tree::GetChild(node, i));
+  }
+
+  void Verify() const {
+    const std::vector<winrt::hstring> labels{L"Example.txt",
+                                             L"Downloading \u00B7 2 transfers",
+                                             L"R\u00E9sum\u00E9.pdf",
+                                             L"Paused \u00B7 Size unknown",
+                                             L"Interrupted.zip",
+                                             L"Interrupted",
+                                             L"Done.txt",
+                                             L"Completed",
+                                             L"Cancelled.txt",
+                                             L"Cancelled"};
+    Require(text == labels, "wrong download text or order");
+    Require(bars.size() == 2, "wrong progress count");
+    for (auto bar : bars)
+      Require(bar.Minimum() == 0 && bar.Maximum() == 1 &&
+                  !bar.IsIndeterminate() &&
+                  bar.Visibility() == xaml::Visibility::Visible,
+              "wrong progress range or motion");
+    Require(bars[0].Value() == 0.25 && AX::GetName(bars[0]) == labels[0] &&
+                AX::GetAccessibilityView(bars[0]) != View::Raw,
+            "wrong measured progress");
+    Require(bars[1].Value() == 0.28 &&
+                AX::GetAccessibilityView(bars[1]) == View::Raw,
+            "unknown progress must be stationary and decorative");
+    Require(buttons.size() == std::size(choices), "wrong action count");
+    for (size_t i = 0; i < buttons.size(); ++i) {
+      auto button = buttons[i];
+      Require(button.IsEnabled() &&
+                  button.Visibility() == xaml::Visibility::Visible &&
+                  AX::GetName(button) == choices[i].name &&
+                  winrt::unbox_value<winrt::hstring>(
+                      controls::ToolTipService::GetToolTip(button)) ==
+                      choices[i].name,
+              "wrong download action name, tooltip or order");
+      auto children = button.Content().as<controls::Canvas>().Children();
+      Require(children.Size() == 1, "wrong action content");
+      auto glyph = children.GetAt(0).as<controls::TextBlock>();
+      Require(glyph.Text() == choices[i].glyph &&
+                  AX::GetAccessibilityView(glyph) == View::Raw &&
+                  glyph.FontFamily().Source() ==
+                      L"ms-appx:///AvenIcons.ttf#Aven Interface Icons",
+              "wrong download action glyph");
+    }
+  }
+};
+
+struct Probe : HiddenHost<Probe> {
+  FindRoot surface;
+  size_t index{};
+  bool delivered{}, cleared{};
+
+  void Empty() {
+    Rows rows;
+    rows.Collect(surface.root);
+    Require(rows.text.empty() && rows.buttons.empty() && rows.bars.empty(),
+            "download controls remained");
+  }
+
+  void Mount() {
+    auto* app = aven_download_probe_create(
+        {reinterpret_cast<const uint8_t*>(owner.data()), owner.size()}, 2);
+    Require(app != nullptr, "missing download factory");
+    surface.Attach(panel, app, this, [](void* context, EidosBytes payload) {
+      auto& probe = *static_cast<Probe*>(context);
+      Require(payload.data && !probe.delivered &&
+                  probe.index < std::size(choices) && probe.cleared,
+              "duplicate or premature download delivery");
+      const auto expected =
+          "1|" + std::string(owner) + "|" + std::string(token) +
+          "|AAAAAAAA-BBBB-CCCC-DDDD-0000000000" + choices[probe.index].suffix;
+      Require(std::string_view(reinterpret_cast<const char*>(payload.data),
+                               payload.len) == expected,
+              "wrong download scope or decision");
+      probe.delivered = true;
+    });
+    Check(eidos_windows_host_resize(surface.host, 360, 400));
+    Empty();
+  }
+
+  void Exercise() {
+    phase = "download snapshot";
+    surface.Snapshot(snapshot);
+    Rows rows;
+    rows.Collect(surface.root);
+    rows.Verify();
+    phase = "download invocation";
+    auto button = rows.buttons[index];
+    unsigned clicks = 0;
+    auto revoke = button.Click(
+        winrt::auto_revoke, [&clicks](auto const&, auto const&) { ++clicks; });
+    xaml::Automation::Peers::ButtonAutomationPeer(button).Invoke();
+    Require(clicks == 1 && !delivered, "expected one deferred download action");
+    for (auto choice : rows.buttons)
+      Require(!choice.IsEnabled(), "consumed choice still enabled");
+    surface.Snapshot("");
+    cleared = true;
+    Empty();
+    Later(&Probe::Next);
+  }
+
+  void Next() {
+    Require(delivered, "missing download delivery");
+    Empty();
+    panel.Children().Clear();
+    surface.Dispose();
+    if (++index == std::size(choices)) {
+      Shutdown();
+      return;
+    }
+    delivered = cleared = false;
+    Mount();
+    Later(&Probe::Exercise);
+  }
+};
+}  // namespace
+
+int wmain() {
+  RunHidden<Probe>();
+  std::fputs("PASS: WinUI download rows, progress, scoped controls and clear\n",
+             stderr);
+  return 0;
+}
