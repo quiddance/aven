@@ -1,6 +1,9 @@
 //! One independently scoped, single-use presentation of a Settings group.
 use aven_desktop_identity::Id;
-use eidos::{on_cleanup, signal, untrack, Element, Signal, Ui};
+use eidos::{
+    effect, on_cleanup, signal, style, untrack, Align, Choice, ChoiceState, Element, Justify,
+    Signal, Ui,
+};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
@@ -50,7 +53,7 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
         window: &str,
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
-        title: &'static str,
+        title: impl Fn(&T) -> &'static str + 'static,
         render: impl Fn(&mut Ui, T, Binding) -> F + 'static,
     ) -> Option<Self> {
         let view = Self {
@@ -74,6 +77,7 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
             |(revision, _)| *revision,
             move |ui, item| {
                 let (revision, values) = item.get();
+                let title = title(&values);
                 let element = ui.text(move || title.into());
                 element.accessibility_heading(2);
                 let ready = render(
@@ -147,5 +151,71 @@ impl<T: Clone + PartialEq + 'static> Drop for Group<T> {
     fn drop(&mut self) {
         self.active.set(None);
         self.items.set(Vec::new());
+    }
+}
+
+pub(super) struct Menu {
+    pub field: &'static str,
+    pub title: &'static str,
+    pub options: &'static [(&'static str, &'static str)],
+}
+
+impl Menu {
+    pub fn mount(self, ui: &mut Ui, initial: String, binding: &Binding) -> impl Fn() -> bool {
+        let state = signal(ChoiceState {
+            items: self
+                .options
+                .iter()
+                .map(|&(key, label)| Choice {
+                    key: key.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            selected: Some(initial.clone()),
+        });
+        let original = state.clone();
+        let selected = initial.clone();
+        let live = binding.clone();
+        ui.row(
+            style! {align: Align::Center, justify: Justify::SpaceBetween},
+            |ui| {
+                ui.decorative_text(move || self.title.into());
+                ui.choice(self.title, state.clone())
+                    .style(move || style! { width: 160, enabled: live.enabled() });
+            },
+        );
+        let action = binding.clone();
+        effect(move || {
+            if let Some(key) = state.with(|s| s.selected.clone()).filter(|k| *k != initial) {
+                untrack(|| action.send(self.field, &key));
+            }
+        });
+
+        move || original.with(|s| s.selected.as_ref() == Some(&selected))
+    }
+}
+impl Binding {
+    pub fn toggle(
+        &self,
+        ui: &mut Ui,
+        title: &'static str,
+        field: &'static str,
+        checked: bool,
+        available: bool,
+    ) {
+        let live = self.clone();
+        let action = self.clone();
+        ui.row(
+            style! {align: Align::Center, justify: Justify::SpaceBetween},
+            |ui| {
+                ui.decorative_text(move || title.into());
+                ui.switch_with_action(title, signal(checked), move |value| {
+                    if available {
+                        action.send(field, if value { "1" } else { "0" });
+                    }
+                })
+                .style(move || style! {enabled: available && live.enabled()});
+            },
+        );
     }
 }

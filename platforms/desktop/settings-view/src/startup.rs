@@ -1,7 +1,7 @@
 //! Inactive General → Startup presentation. Availability comes from the owner.
 use crate::preferences::Group;
 use aven_desktop_identity::Id;
-use eidos::{signal, style, Align, Justify, Ui};
+use eidos::Ui;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -40,7 +40,7 @@ impl Startup {
             window,
             session,
             emit,
-            "Startup",
+            |_| "Startup",
             |ui, items: [Toggle; 2], binding| {
                 for Toggle {
                     title,
@@ -49,20 +49,7 @@ impl Startup {
                     available,
                 } in items
                 {
-                    let live = binding.clone();
-                    let action = binding.clone();
-                    ui.row(
-                        style! {align: Align::Center, justify: Justify::SpaceBetween},
-                        |ui| {
-                            ui.decorative_text(move || title.into());
-                            ui.switch_with_action(title, signal(checked), move |value| {
-                                if available {
-                                    action.send(field, if value { "1" } else { "0" });
-                                }
-                            })
-                            .style(move || style! {enabled: available && live.enabled()});
-                        },
-                    );
+                    binding.toggle(ui, title, field, checked, available);
                 }
                 || true
             },

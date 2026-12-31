@@ -1,14 +1,8 @@
 //! The owner issues a new revision after each accepted or rejected change.
-use crate::preferences::Group;
+use crate::preferences::{Group, Menu};
 use aven_desktop_identity::Id;
-use eidos::{effect, signal, style, untrack, Align, Choice, ChoiceState, Justify, Ui};
+use eidos::Ui;
 use serde::Deserialize;
-
-struct Menu {
-    field: &'static str,
-    title: &'static str,
-    options: &'static [(&'static str, &'static str)],
-}
 
 const MENUS: [Menu; 3] = [
     Menu {
@@ -58,47 +52,14 @@ impl Switcher {
             window,
             session,
             emit,
-            "Tab switcher",
+            |_| "Tab switcher",
             |ui, selected, binding| {
-                let mut choices = Vec::new();
-                for (menu, initial) in MENUS.into_iter().zip(selected) {
-                    let state = signal(ChoiceState {
-                        items: menu
-                            .options
-                            .iter()
-                            .map(|&(key, label)| Choice {
-                                key: key.into(),
-                                label: label.into(),
-                            })
-                            .collect(),
-                        selected: Some(initial.clone()),
-                    });
-                    choices.push((state.clone(), initial.clone()));
-                    let live = binding.clone();
-                    ui.row(
-                        style! {align: Align::Center, justify: Justify::SpaceBetween},
-                        |ui| {
-                            ui.decorative_text(move || menu.title.into());
-                            ui.choice(menu.title, state.clone())
-                                .style(move || style! { width: 160, enabled: live.enabled() });
-                        },
-                    );
-                    let action = binding.clone();
-                    effect(move || {
-                        if let Some(key) =
-                            state.with(|s| s.selected.clone()).filter(|k| *k != initial)
-                        {
-                            untrack(|| action.send(menu.field, &key));
-                        }
-                    });
-                }
-                // A menu signal changes immediately, before the edit observer
-                // consumes the revision at the end of an outer batch.
-                move || {
-                    choices.iter().all(|(state, initial)| {
-                        state.with(|s| s.selected.as_ref() == Some(initial))
-                    })
-                }
+                let choices: Vec<_> = MENUS
+                    .into_iter()
+                    .zip(selected)
+                    .map(|(menu, initial)| menu.mount(ui, initial, &binding))
+                    .collect();
+                move || choices.iter().all(|ready| ready())
             },
         )
         .map(Self)
