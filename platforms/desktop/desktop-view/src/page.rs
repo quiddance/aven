@@ -1,5 +1,5 @@
 //! A retained native container. The host alone resolves the page key.
-use eidos::{signal, style, Element, NativeExtension, Signal, Ui};
+use eidos::{signal, style, Align, Element, NativeExtension, Signal, Ui};
 
 struct Page;
 
@@ -34,7 +34,27 @@ impl Slot {
     }
 }
 
-pub(super) fn mount(ui: &mut Ui) -> Slot {
+pub(super) fn mount(
+    ui: &mut Ui,
+    commands: impl FnOnce(&mut Ui),
+    find: impl FnOnce(&mut Ui),
+) -> Slot {
+    let mut page = None;
+    ui.stack(style! {grow:1,shrink:1,min_width:0,min_height:0}, |ui| {
+        page = Some(native_page(ui));
+        ui.column(
+            style! {justify_self:Align::Center,align_self:Align::Center,min_width:0,min_height:0},
+            commands,
+        );
+        ui.column(
+            style! {justify_self:Align::End,align_self:Align::Start,min_width:0,min_height:0},
+            find,
+        );
+    });
+    page.expect("synchronous page stack")
+}
+
+fn native_page(ui: &mut Ui) -> Slot {
     let key = signal(0);
     let visible = key.clone();
     let properties = key.clone();

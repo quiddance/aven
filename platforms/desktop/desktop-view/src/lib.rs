@@ -90,18 +90,12 @@ impl DesktopView {
         } else {
             style! {}
         };
-        ui.row(body, |ui| {
-            ui.column(style! {}, |ui| {
-                sidebar = Some(SidebarView::mount(ui, move |intent| {
-                    clicks(Intent::Sidebar(intent));
-                }));
-            });
-            if with_page {
-                page = Some(page::mount(ui));
-            }
+        let mount_commands = |ui: &mut Ui| {
             commands = Some(CommandSlot::mount(ui, move |event| {
                 results(Intent::Command(event));
             }));
+        };
+        let mount_find = |ui: &mut Ui| {
             ui.for_each_keyed(
                 move || rows.get().into_iter().collect(),
                 |item| item.generation,
@@ -121,6 +115,19 @@ impl DesktopView {
                     handle.replace(Some(view));
                 },
             );
+        };
+        ui.row(body, |ui| {
+            ui.column(style! {}, |ui| {
+                sidebar = Some(SidebarView::mount(ui, move |intent| {
+                    clicks(Intent::Sidebar(intent));
+                }));
+            });
+            if with_page {
+                page = Some(page::mount(ui, mount_commands, mount_find));
+            } else {
+                mount_commands(ui);
+                mount_find(ui);
+            }
         });
         Self {
             window,

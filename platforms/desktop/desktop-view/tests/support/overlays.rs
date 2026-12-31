@@ -1,0 +1,107 @@
+use super::*;
+use eidos::{Frame, Frames, UiSize};
+use std::collections::HashMap;
+
+type Geometry = HashMap<u32, Frame>;
+
+unsafe extern "C" fn measure(_: *mut std::ffi::c_void, _: u32, _: f32, _: f32) -> UiSize {
+    UiSize {
+        width: 76.,
+        height: 24.,
+    }
+}
+
+fn layout(ui: &mut Ui, size: (f32, f32), geometry: &mut Geometry) {
+    assert!(drain(ui).is_empty());
+    let mut frames = Frames::default();
+    // SAFETY: copy changed frames before another call on the owned synthetic UI.
+    unsafe {
+        assert_eq!(
+            eidos::eidos_ui_layout(
+                ui,
+                size.0,
+                size.1,
+                Some(measure),
+                std::ptr::null_mut(),
+                &mut frames
+            ),
+            1
+        );
+        for index in 0..frames.len {
+            let f = *frames.data.add(index);
+            geometry.insert(f.id, f);
+        }
+    }
+}
+
+fn layer(ui: &Ui, slot: u32, control: u32) -> u32 {
+    let nodes = ui.inspect();
+    let parent = |id| nodes.iter().find(|n| n.id == id).unwrap().parent.unwrap();
+    let mut child = control;
+    while parent(child) != parent(slot) {
+        child = parent(child);
+    }
+    child
+}
+
+#[test]
+fn page_geometry_is_independent_of_both_transient_controls() {
+    for host in [Host::Mac, Host::Windows] {
+        let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+        aven_desktop_view::mount_window_with_page(&mut ui, WINDOW.into(), host).unwrap();
+        let slot = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+        let sizes = [(1200., 800.), (720., 500.)];
+        let mut geometry = Geometry::new();
+        assert!(send(&mut ui, &page_frame(1, 7)));
+        let back = back_button(&ui);
+        let baseline = sizes.map(|size| {
+            layout(&mut ui, size, &mut geometry);
+            (geometry[&slot], geometry[&back])
+        });
+        let mut open = combined(2);
+        open["content"]["commands"]["opening"] = json!(2);
+        open["content"]["find"]["state"]["replace_query"] = json!("seed");
+        assert!(send(&mut ui, &open));
+        let find = node(&ui, "Find in page").id;
+        let command = node(&ui, "New Document").id;
+        let a = layer(&ui, slot, find);
+        let b = layer(&ui, slot, command);
+        for (size, (page, toolbar)) in sizes.into_iter().zip(baseline) {
+            layout(&mut ui, size, &mut geometry);
+            assert_eq!(geometry[&slot], page);
+            assert_eq!(geometry[&back], toolbar);
+            let search = geometry[&a];
+            let results = geometry[&b];
+            assert_eq!(results.x * 2. + results.width, page.x * 2. + page.width);
+            assert_eq!(results.y * 2. + results.height, page.y * 2. + page.height);
+            assert!(search.width < page.width && results.width < page.width);
+            assert_eq!(search.y, page.y);
+            assert_eq!(search.x + search.width, page.x + page.width);
+            assert!(results.y >= search.y + search.height);
+            for item in [search, results, geometry[&find], geometry[&command]] {
+                assert!(item.width > 0. && item.height > 0.);
+                assert!(item.x >= page.x && item.y >= page.y);
+                assert!(
+                    item.x + item.width <= page.x + page.width
+                        && item.y + item.height <= page.y + page.height
+                );
+            }
+        }
+        assert_eq!(event(&mut ui, find, 1, "edit"), 1);
+        assert_eq!(event(&mut ui, command, 0, ""), 1);
+        let events = drain(&mut ui);
+        assert_eq!(events[0]["kind"], "find");
+        assert_eq!(events[1]["kind"], "commands");
+        assert!(send(&mut ui, &page_frame(3, 7)));
+        for (size, (page, toolbar)) in sizes.into_iter().zip(baseline) {
+            layout(&mut ui, size, &mut geometry);
+            assert_eq!(geometry[&slot], page);
+            assert_eq!(geometry[&back], toolbar);
+        }
+        for id in [a, b] {
+            assert_eq!(geometry[&id].height, 0.);
+        }
+        assert_eq!(event(&mut ui, find, 1, "late"), 0);
+        assert_eq!(event(&mut ui, command, 0, ""), 0);
+    }
+}
