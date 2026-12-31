@@ -53,16 +53,21 @@ fn general_pane(window: &str, windows: bool) {
     let sessions = Sessions::new(id(), id(), id())
         .unwrap()
         .with_default_browser(id())
+        .unwrap()
+        .with_transparency(id())
         .unwrap();
     let window = Id::try_from(window.to_owned()).unwrap();
     let mut pane = GeneralPane::mount(&mut ui, &window, sessions, |_| {}, emit);
     ui.on_snapshot(|_| Ok(()));
     let snapshot = |pane: &mut GeneralPane, revision| {
         let frames = [line(), line(), line()];
-        assert!(pane.apply_with_default_browser(
+        let browser = line();
+        let transparency = line();
+        assert!(pane.apply_with_transparency(
             revision,
             frames.each_ref().map(|s| s.as_bytes()),
-            line().as_bytes()
+            Some(browser.as_bytes()),
+            transparency.as_bytes()
         ));
     };
     snapshot(&mut pane, 1);
@@ -78,10 +83,11 @@ fn general_pane(window: &str, windows: bool) {
                     | "Sidebar and address bar"
                     | "Address bar"
                     | "Tab switcher"
+                    | "Web transparency"
             )
         })
         .collect();
-    assert_eq!(headings.len(), 4);
+    assert_eq!(headings.len(), 5);
     assert!(reveal::requests(&mut ui).is_empty());
     for heading in &headings {
         emit(heading.text.as_bytes());
@@ -94,6 +100,7 @@ fn general_pane(window: &str, windows: bool) {
             Heading::DefaultBrowser,
             Heading::Sidebar,
             Heading::Switcher,
+            Heading::Transparency,
         ]
         .into_iter()
         .nth(index)
@@ -131,6 +138,38 @@ fn general_pane(window: &str, windows: bool) {
     assert_ne!(default_button(&ui, windows), button);
     assert!(!click(&mut ui, button));
     emit(b"unchanged");
+
+    let controls = |ui: &Ui| {
+        let nodes = ui.inspect();
+        let toggle = nodes
+            .iter()
+            .find(|n| n.label == "Make supported websites transparent")
+            .unwrap();
+        let sites = nodes
+            .iter()
+            .find(|n| n.text == "Site Transparency")
+            .unwrap();
+        (toggle.id, sites.id)
+    };
+    let (toggle, stale) = controls(&ui);
+    // SAFETY: this synthetic UI owns the switch and consumes the event synchronously.
+    assert_eq!(
+        unsafe { eidos_ui_event(&mut ui, toggle, 2, Bytes::default(), 1) },
+        1
+    );
+    assert!(!click(&mut ui, stale));
+    snapshot(&mut pane, 6);
+    assert!(!click(&mut ui, stale));
+    let (_, launcher) = controls(&ui);
+    assert!(click(&mut ui, launcher));
+    assert!(!click(&mut ui, launcher));
+    snapshot(&mut pane, 7);
+    assert!(!click(&mut ui, launcher));
+    assert_ne!(controls(&ui).1, launcher);
+    assert!(pane.reveal(7, Heading::Transparency));
+    let target = reveal::target(&ui, "Web transparency");
+    assert_eq!(reveal::requests(&mut ui), [target]);
+    emit(b"returned");
 }
 
 fn mac() {
