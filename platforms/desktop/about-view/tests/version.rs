@@ -1,10 +1,10 @@
-use aven_about_view::{Architecture, CopyDelivery, CopyOutcome, Host, VersionView, COPYRIGHT};
-use eidos::{batch, eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
-use std::{cell::RefCell, rc::Rc};
+use aven_about_view::{Architecture, CopyOutcome, Host, VersionView, COPYRIGHT};
+use eidos::{
+    batch, eidos_ui_event, eidos_ui_service_result, eidos_ui_updates, Bytes, Commands, Ui,
+};
 
 const COPY: &str = "Copy version information";
 const VERSIONS: &str = "Aven 1.2.3\nChromium 155.1\nWindows ARM64";
-type Queue = Rc<RefCell<Vec<CopyDelivery>>>;
 
 fn windows() -> Host<'static> {
     Host::Windows {
@@ -14,13 +14,11 @@ fn windows() -> Host<'static> {
     }
 }
 
-fn mount() -> (Ui, VersionView, Queue) {
+fn mount() -> (Ui, VersionView) {
     let mut ui = Ui::new("About", "space.aven.component", 560., 500.);
-    let pending = Queue::default();
-    let output = pending.clone();
-    let view = VersionView::mount(&mut ui, move |delivery| output.borrow_mut().push(delivery));
+    let view = VersionView::mount(&mut ui);
     ui.on_snapshot(|_| Ok(()));
-    (ui, view, pending)
+    (ui, view)
 }
 
 fn node(ui: &Ui, text: &str) -> u32 {
@@ -49,6 +47,9 @@ fn click(ui: &mut Ui, id: u32) -> i32 {
 #[derive(Default)]
 struct Updates {
     selectable: Vec<u32>,
+    centered: Vec<u32>,
+    requests: Vec<(u32, u32)>,
+    cancelled: Vec<u32>,
     secondary: Vec<u32>,
     announcements: Vec<(u32, String)>,
 }
@@ -64,7 +65,17 @@ fn drain(ui: &mut Ui) -> Updates {
             match cmd.op {
                 0 if cmd.kind == 2 && cmd.checked == 1 => result.selectable.push(cmd.id),
                 5 if cmd.appearance.mask & (1 << 22) != 0 => result.secondary.push(cmd.id),
-                9 => panic!("unexpected native service request"),
+                9 => {
+                    assert_eq!(cmd.kind, 11);
+                    assert_eq!(cmd.text.len, 4);
+                    assert_eq!(cmd.label.len, 0);
+                    let target = std::slice::from_raw_parts(cmd.text.data, 4);
+                    result
+                        .requests
+                        .push((cmd.id, u32::from_le_bytes(target.try_into().unwrap())));
+                }
+                10 => result.cancelled.push(cmd.id),
+                61 => result.centered.push(cmd.id),
                 59 => {
                     assert!(cmd.text.len > 0);
                     let data = std::slice::from_raw_parts(cmd.text.data, cmd.text.len);
@@ -81,7 +92,7 @@ fn drain(ui: &mut Ui) -> Updates {
 
 #[test]
 fn mac_selectable_secondary_engine_and_copyright_without_copy() {
-    let (mut ui, mut view, queue) = mount();
+    let (mut ui, mut view) = mount();
     for (engine, label) in [
         (None, "Chromium Engine Not Running · Interface Preview"),
         (Some("155.1"), "Chromium Engine Version 155.1"),
@@ -105,107 +116,146 @@ fn mac_selectable_secondary_engine_and_copyright_without_copy() {
         );
         assert_eq!(updates.secondary, [secondary]);
         assert!(!ui.inspect().iter().any(|n| n.kind == 3));
-        assert!(queue.borrow().is_empty());
+        assert!(updates.requests.is_empty());
+        assert_eq!(updates.centered, updates.selectable);
     }
 }
 
+fn reply(ui: &mut Ui, id: u32, status: u32) {
+    // SAFETY: the command borrow has ended. No native backend consumes this request.
+    unsafe {
+        assert_eq!(
+            eidos_ui_service_result(
+                ui,
+                id,
+                status,
+                Bytes {
+                    data: b"".as_ptr(),
+                    len: 0
+                }
+            ),
+            1
+        );
+    }
+}
+
+fn dispatch(ui: &mut Ui) -> u32 {
+    let id = node(ui, COPY);
+    assert_eq!(click(ui, id), 1);
+    assert_eq!(click(ui, id), 1);
+    let updates = drain(ui);
+    assert!(updates.announcements.is_empty());
+    assert_eq!(updates.requests.len(), 1);
+    let (request, target) = updates.requests[0];
+    assert_eq!(target, node(ui, VERSIONS));
+    request
+}
+
 #[test]
-fn windows_waits_for_scoped_outcome_and_repeats_equal_notifications() {
-    let (mut ui, mut view, queue) = mount();
+fn windows_selects_only_versions_and_waits_for_real_outcome() {
+    let (mut ui, mut view) = mount();
     view.present(windows()).unwrap();
     let copy = node(&ui, COPY);
     let status = node(&ui, "");
+    let initial = drain(&mut ui);
     assert_eq!(
-        drain(&mut ui).selectable,
+        initial.selectable,
         [node(&ui, VERSIONS), status, node(&ui, COPYRIGHT)]
     );
-    for outcome in [
-        CopyOutcome::Failed,
-        CopyOutcome::Copied,
-        CopyOutcome::Copied,
+    assert_eq!(initial.centered, [node(&ui, VERSIONS)]);
+    assert!(initial.requests.is_empty());
+    if !cfg!(windows) {
+        for _ in 0..2 {
+            assert_eq!(click(&mut ui, copy), 1);
+            assert_eq!(node(&ui, CopyOutcome::Failed.status()), status);
+            let updates = drain(&mut ui);
+            assert!(updates.requests.is_empty() && updates.announcements.is_empty());
+        }
+        return;
+    }
+    let mut previous = None;
+    for (code, outcome) in [
+        (4, CopyOutcome::Failed),
+        (0, CopyOutcome::Copied),
+        (0, CopyOutcome::Copied),
     ] {
-        assert_eq!(click(&mut ui, copy), 1);
-        click(&mut ui, copy);
-        assert_eq!(queue.borrow().len(), 1);
-        let pending = queue.borrow_mut().pop().unwrap();
-        assert_eq!(pending.text().as_deref(), Some(VERSIONS));
-        assert!(drain(&mut ui).announcements.is_empty());
-        assert!(pending.complete(outcome));
-        assert_eq!(pending.text(), None);
-        assert!(!pending.complete(CopyOutcome::Failed));
+        let id = dispatch(&mut ui);
+        if let Some(old) = previous {
+            assert_ne!(id, old);
+            reply(&mut ui, old, 4);
+            assert!(drain(&mut ui).announcements.is_empty());
+        }
+        reply(&mut ui, id, code);
+        reply(&mut ui, id, 4);
         assert_eq!(node(&ui, outcome.status()), status);
         assert_eq!(node(&ui, COPY), copy);
-        let updates = drain(&mut ui);
-        if cfg!(target_os = "windows") {
-            assert_eq!(updates.announcements, [(copy, outcome.status().into())]);
-        } else {
-            assert!(updates.announcements.is_empty());
-        }
+        assert_eq!(
+            drain(&mut ui).announcements,
+            [(copy, outcome.status().into())]
+        );
+        previous = Some(id);
     }
 }
 
 #[test]
-fn replacement_clear_and_disposal_revoke_queued_actions() {
-    let (mut ui, mut view, queue) = mount();
+fn queued_copy_never_leaves_retired_scope_even_before_batch_flush() {
+    let (mut ui, mut view) = mount();
     view.present(windows()).unwrap();
+    drain(&mut ui);
     let old = node(&ui, COPY);
-    click(&mut ui, old);
-    let prior = queue.borrow_mut().pop().unwrap();
     batch(|| {
+        assert_eq!(click(&mut ui, old), 1);
         view.present(windows()).unwrap();
         click(&mut ui, old);
-        assert!(!prior.complete(CopyOutcome::Copied));
+        assert!(drain(&mut ui).requests.is_empty());
     });
-    assert!(queue.borrow().is_empty());
     assert_eq!(click(&mut ui, old), 0);
-    let current = node(&ui, COPY);
-    click(&mut ui, current);
-    let live = queue.borrow_mut().pop().unwrap();
-    assert!(!prior.complete(CopyOutcome::Copied));
-    assert_eq!(live.text().as_deref(), Some(VERSIONS));
-    view.clear();
-    assert_eq!(live.text(), None);
-    assert!(!live.complete(CopyOutcome::Failed));
-    view.present(windows()).unwrap();
+    assert_ne!(node(&ui, COPY), old);
+    assert!(drain(&mut ui).requests.is_empty());
     let id = node(&ui, COPY);
     click(&mut ui, id);
-    let last = queue.borrow_mut().pop().unwrap();
     drop(view);
     assert_eq!(click(&mut ui, id), 0);
-    assert!(!last.complete(CopyOutcome::Copied));
-    assert!(drain(&mut ui).announcements.is_empty());
-}
-
-#[test]
-fn destroyed_root_does_not_leave_a_live_delivery() {
-    let (mut ui, mut view, queue) = mount();
-    view.present(windows()).unwrap();
-    let id = node(&ui, COPY);
-    click(&mut ui, id);
-    let pending = queue.borrow_mut().pop().unwrap();
-    drop(ui);
-    assert_eq!(pending.text(), None);
-    assert!(!pending.complete(CopyOutcome::Copied));
+    assert!(drain(&mut ui).requests.is_empty());
 }
 
 #[test]
 fn delayed_reply_cannot_cross_a_batched_clear_and_identical_reopen() {
-    let (mut ui, mut view, queue) = mount();
+    let (mut ui, mut view) = mount();
     view.present(windows()).unwrap();
     let old = node(&ui, COPY);
-    click(&mut ui, old);
-    let pending = queue.borrow_mut().pop().unwrap();
-    let delayed = move || pending.complete(CopyOutcome::Copied);
+    let request = cfg!(windows).then(|| dispatch(&mut ui));
     batch(|| {
         view.clear();
         view.present(windows()).unwrap();
     });
     let replacement = node(&ui, COPY);
     assert_ne!(replacement, old);
-    click(&mut ui, replacement);
-    let next = queue.borrow_mut().pop().unwrap();
-    assert!(!delayed());
-    assert!(drain(&mut ui).announcements.is_empty());
-    assert!(next.complete(CopyOutcome::Failed));
-    assert_eq!(node(&ui, COPY), replacement);
+    if let Some(request) = request {
+        assert_eq!(drain(&mut ui).cancelled, [request]);
+        let next = dispatch(&mut ui);
+        reply(&mut ui, request, 0);
+        assert!(drain(&mut ui).announcements.is_empty());
+        reply(&mut ui, next, 4);
+        assert_eq!(
+            drain(&mut ui).announcements,
+            [(replacement, CopyOutcome::Failed.status().into())]
+        );
+        let last = dispatch(&mut ui);
+        drop(view);
+        reply(&mut ui, last, 0);
+        let retired = drain(&mut ui);
+        assert_eq!(retired.cancelled, [last]);
+        assert!(retired.announcements.is_empty());
+    }
+}
+
+#[test]
+fn destroyed_root_releases_pending_request() {
+    let (mut ui, mut view) = mount();
+    view.present(windows()).unwrap();
+    let id = node(&ui, COPY);
+    click(&mut ui, id);
+    drop(ui);
+    view.clear();
 }

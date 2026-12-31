@@ -6,7 +6,7 @@ model remains independent of rendering. The crate now depends on Eidos.
 No application uses the view. Surrounding artwork, title, links, feedback,
 acknowledgments and window lifetime stay with the native owner.
 
-## Delivery and selection
+## Current delivery and selection · Eidos #38
 
 Mount the slot once on the UI thread. Use `present` for new or replaced
 presentations, including changes to the owner or admission. Raising an
@@ -19,7 +19,41 @@ preview message keeps the secondary foreground. Copyright is independently
 selectable. There is no dedicated Copy button or status on that host.
 Windows uses one selectable three-line block, the Copy button, a separate
 selectable status and selectable copyright. The Windows copyright stretches
-across the panel with default leading text alignment. Centering the version
+across the panel with default leading text alignment. The version block uses
+`center_text` for each line. Status retains block centering. On Mac,
+all three selectable labels center each line.
+
+`VersionView::mount(ui)` creates a slot. On Windows the keyed presentation
+owns the [system service](https://github.com/quiddance/eidos/blob/a05d7fe4ac248bbb7b75df258b34cb55c494c232/crates/eidos/src/system.rs).
+A click reserves the model's unique copy request and calls
+`windows_select_all_and_copy` with the selectable version label. Only
+that label's ID travels to WinUI. The intended operation leaves the full
+block selected. A request that cannot start reports failure immediately.
+Otherwise the view waits for the scoped result and ignores further clicks
+while pending. Each accepted result updates status and requests a polite
+announcement, including repeated results.
+
+Replacement, withdrawal and disposal cancel outstanding work immediately,
+even before a batched redraw retires the keyed controls. Undispatched work
+is removed. Cancellation cannot undo a copy already performed by Windows.
+The callback references its target weakly and checks the model's request
+before changing status. There is no direct clipboard fallback.
+
+Reviewed 31 December 2026 at Aven `12aa1675` with Eidos #36
+`56a4c543bb3887393596c1018e66816ba7592576` and combined Eidos #38
+`a05d7fe4ac248bbb7b75df258b34cb55c494c232` against the same host sources
+below. The same five checks passed on both pins, including six model and
+five runtime tests. The #38 console checks operation 61 for line centering,
+9 with kind 11 for selection copy, 10 for cancellation and 59 for polite
+announcement. Mac tests exercise centered labels and immediate unsupported-service
+failure for the synthetic Windows presentation. The Windows console uses
+in-memory commands and synthetic replies to check exact target, cancellation
+before dispatch, delayed and duplicate results, retries and teardown.
+No host backend, native clipboard or production route participates.
+
+## Historical delivery and selection · Eidos #34
+
+At Aven `4873004d` the following limitations applied. Centering the version
 block does not center its individual lines. Eidos #34 lacks the multiline
 text alignment used by WinUI. The same limitation applies to wrapping
 Mac labels. Each replacement uses an increasing key, even through clear
@@ -37,7 +71,7 @@ has no visible effect. An accepted reply updates status and requests a
 polite notification from the mounted button even when the message repeats.
 The request holds a weak reference to the button's binding.
 
-## Open integration requirement
+### Original integration requirement
 
 [AppRelease.h](../../platforms/windows/WinUI/AppRelease.h) selects all of
 the version block and copies its selection. [Eidos #34](https://github.com/quiddance/eidos/blob/c517dada13bb1dce1e5128dabfaad43dbf84378d/docs/controls.md)
@@ -48,7 +82,7 @@ select the label. Programmatic selection and copying from the selectable
 label still require framework support. This slice leaves the delivery
 boundary unconnected and tests it with synthetic responses only.
 
-## Evidence
+### Original evidence
 
 Reviewed 31 December 2026 against Aven `b504fef1`, the Windows source
 above, [AboutWindow.swift](../../platforms/macos/Sources/AvenUI/AboutWindow.swift),

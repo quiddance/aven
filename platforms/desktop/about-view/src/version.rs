@@ -1,74 +1,84 @@
 use super::{About, Controls, CopyOutcome, CopyRequest, Host, Presentation, COPYRIGHT};
-use eidos::{signal, style, Align, Element, Signal, Ui};
-use std::cell::{OnceCell, RefCell};
-use std::rc::{Rc, Weak};
+use eidos::{signal, style, Align, Element, Signal, SystemRequest, Ui};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
-type Deliver = Rc<dyn Fn(CopyDelivery)>;
+#[derive(Default)]
+struct Owner {
+    model: RefCell<About>,
+    pending: Cell<Option<SystemRequest>>,
+}
 
-// The mounted button owns this target. A host callback cannot keep it alive.
+impl Owner {
+    fn cancel(&self) {
+        // Revoke immediately, even when a batch defers keyed scope disposal.
+        if let Some(request) = self.pending.take() {
+            request.cancel();
+        }
+    }
+}
+
 struct Target {
-    model: Rc<RefCell<About>>,
+    owner: Rc<Owner>,
     button: OnceCell<Element>,
     status: Signal<&'static str>,
 }
 
-/// Native owner request. Resolve immediately before acting, then report the
-/// actual outcome on the same UI thread. Never infer success from a click.
-#[derive(Clone)]
-pub struct CopyDelivery {
-    target: Weak<Target>,
-    request: CopyRequest,
-}
-
-impl CopyDelivery {
-    pub fn text(&self) -> Option<String> {
-        let target = self.target.upgrade()?;
-        let model = target.model.borrow();
-        model.copy_text(&self.request).map(str::to_owned)
-    }
-
-    pub fn complete(&self, outcome: CopyOutcome) -> bool {
-        let Some(target) = self.target.upgrade() else {
-            return false;
-        };
-        if !target
+impl Target {
+    fn complete(&self, request: &CopyRequest, outcome: CopyOutcome) {
+        if !self
+            .owner
             .model
             .borrow_mut()
-            .complete_copy(&self.request, outcome)
+            .complete_copy(request, outcome)
         {
-            return false;
+            return;
         }
+        self.owner.pending.take();
         let message = outcome.status();
-        target.status.set(message);
+        self.status.set(message);
         // Equal status strings may coalesce. Each accepted result still announces.
-        target
-            .button
+        self.button
             .get()
             .expect("mounted copy button")
             .windows_announce_polite(message);
-        true
     }
 }
 
-fn windows(ui: &mut Ui, shown: Presentation, model: Rc<RefCell<About>>, deliver: Deliver) {
+fn windows(ui: &mut Ui, shown: Presentation, owner: Rc<Owner>) {
     let versions = shown.details().versions.clone();
-    ui.selectable_text(move || versions.clone())
-        .style(|| style! {font_size:15});
+    let info = ui.selectable_text(move || versions.clone());
+    info.style(|| style! {font_size:15});
+    info.center_text();
+    let system = ui.system();
     let status = signal("");
     let target = Rc::new(Target {
-        model,
+        owner,
         status: status.clone(),
         button: OnceCell::new(),
     });
     let live = target.clone();
     let label = shown.details().copy_label().expect("Windows copy label");
     let button = ui.button(label, move || {
-        let request = live.model.borrow_mut().begin_copy(&shown);
-        if let Some(request) = request {
-            deliver(CopyDelivery {
-                target: Rc::downgrade(&live),
-                request,
-            });
+        let Some(request) = live.owner.model.borrow_mut().begin_copy(&shown) else {
+            return;
+        };
+        let recipient = Rc::downgrade(&live);
+        let reply = request.clone();
+        match system.windows_select_all_and_copy(&info, move |result| {
+            if let Some(target) = recipient.upgrade() {
+                target.complete(
+                    &reply,
+                    if result.is_ok() {
+                        CopyOutcome::Copied
+                    } else {
+                        CopyOutcome::Failed
+                    },
+                );
+            }
+        }) {
+            Ok(service) => live.owner.pending.set(Some(service)),
+            Err(_) => live.complete(&request, CopyOutcome::Failed),
         }
     });
     target.button.set(button).unwrap_or_else(|_| unreachable!());
@@ -84,10 +94,12 @@ fn mac(ui: &mut Ui, shown: &Presentation) {
         .expect("two Mac version lines");
     let (app, engine) = (app.to_owned(), engine.to_owned());
     ui.column(style! {align:Align::Center,gap:4}, |ui| {
-        ui.selectable_text(move || app.clone())
-            .style(|| style! {font_size:13});
-        ui.selectable_text(move || engine.clone())
-            .style(|| style! {font_size:13, secondary_text:true});
+        let app = ui.selectable_text(move || app.clone());
+        app.center_text();
+        app.style(|| style! {font_size:13});
+        let engine = ui.selectable_text(move || engine.clone());
+        engine.center_text();
+        engine.style(|| style! {font_size:13, secondary_text:true});
     });
 }
 
@@ -107,17 +119,16 @@ impl PartialEq for Block {
 /// owns its artwork, title, navigation and auxiliary actions.
 pub struct VersionView {
     generation: u64,
-    model: Rc<RefCell<About>>,
+    owner: Rc<Owner>,
     blocks: Signal<Vec<Block>>,
 }
 
 impl VersionView {
-    pub fn mount(ui: &mut Ui, deliver: impl Fn(CopyDelivery) + 'static) -> Self {
-        let model = Rc::new(RefCell::new(About::default()));
-        let owner = model.clone();
+    pub fn mount(ui: &mut Ui) -> Self {
+        let owner = Rc::new(Owner::default());
+        let current = owner.clone();
         let blocks = signal(Vec::<Block>::new());
         let rows = blocks.clone();
-        let send = Rc::new(deliver);
         ui.for_each_keyed(
             move || rows.get(),
             |block| block.generation,
@@ -127,11 +138,15 @@ impl VersionView {
                 let gap = if windows_host { 12. } else { 20. };
                 ui.column(style! {align:Align::Center,gap:gap}, |ui| {
                     if windows_host {
-                        windows(ui, shown, owner.clone(), send.clone());
+                        windows(ui, shown, current.clone());
                     } else {
                         mac(ui, &shown);
                     }
-                    ui.selectable_text(|| COPYRIGHT.into()).style(move || {
+                    let copyright = ui.selectable_text(|| COPYRIGHT.into());
+                    if !windows_host {
+                        copyright.center_text();
+                    }
+                    copyright.style(move || {
                         if windows_host {
                             style! {font_size:15,align_self:Align::Stretch}
                         } else {
@@ -143,7 +158,7 @@ impl VersionView {
         );
         Self {
             generation: 0,
-            model,
+            owner,
             blocks,
         }
     }
@@ -155,7 +170,8 @@ impl VersionView {
             return None;
         };
         self.generation = generation;
-        let shown = self.model.borrow_mut().present(host);
+        self.owner.cancel();
+        let shown = self.owner.model.borrow_mut().present(host);
         self.blocks.set(
             shown
                 .iter()
@@ -167,7 +183,8 @@ impl VersionView {
     }
 
     pub fn clear(&mut self) {
-        self.model.borrow_mut().clear();
+        self.owner.cancel();
+        self.owner.model.borrow_mut().clear();
         self.blocks.set(Vec::new());
     }
 }
