@@ -105,3 +105,42 @@ This covers the shared receiver. No guest or executable was launched.
 WinUI layout, event delivery, clipping and disposal remain unverified.
 Even a successful synthetic run would leave real HWND occlusion,
 hit testing, focus and accessibility open.
+
+## QUI-652 and QUI-653 · WinUI overlay and Find width
+
+The default probe keeps the original six-frame sequence and event checks.
+Pass `--overlay` as the sole argument to select the command overlay factory.
+Both paths require a Find editor at least 100 logical units wide for these
+short counts. They query the attached XAML visual tree at the command row
+center and one unit inside the page's left edge at the editor's midline.
+The synthetic Grid has a transparent brush so it can receive hits.
+
+With no shield the exposed point must hit the page and the editor center
+must hit Find. With commands open in overlay mode the same page-sized Canvas
+must intercept both points before and after resizing while allowing the
+command row to receive hits. The Canvas must refuse tab stops and focus
+on interaction. The overlay path skips the automation invocation of
+covered Find Next. On replacement the shield must unload and the exposed
+page and editor must receive hits again.
+
+The integration driver replayed the same generated six frames as QUI-651
+through both platform 2 factories on Mac at `2367585a` with Rust archive
+`8999df182891af6a7c0d3660c0eda245af5bdf87e92839356a39a876397f2be0`.
+Both accepted page keys
+1, 1, 2, 2, 0 and 0 without focus requests or intents.
+The attached checks do not inject pointer events. Eidos #57's consumption
+of pointer-down and dismissal on matching release require separate native
+verification, as do hit order, Find width and real page occlusion.
+
+On 31 December 2026 UTC the Mac cross-built the Windows backend and
+probe with Aven `2367585a23328aeea3407ae376d7a451040072ce` and Eidos #57
+`0c9a656db53e61fd8a120dc061ad51c0e4eb6713`. The backend's scrim handling
+and Aven's WinUI SidebarSpaces hit queries informed these checks. The
+output headers identified an ARM64 console executable. Neither a Windows
+guest nor the executable was launched.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Settings archive | `89b379541b647d8bfd0d245c315ab6c1ce2e0cbe8be55609f1741cc9d212f603` |
+| WinUI backend object | `e786005777ce2c75b65a076d4254d0177fab0249ece7c228de5aaf4e50009075` |
+| PageSlotHost.exe | `be0ba5c7e64eee9e5b9604905c78d039da1b5a1791dbc9cbe9a8642106d81634` |
