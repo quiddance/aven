@@ -66,6 +66,15 @@ impl GeneralPane {
         pane.expect("synchronous scroll content")
     }
 
+    /// Revoke all three groups when the owner cannot present a complete frame.
+    pub fn clear(&mut self, revision: u64) {
+        batch(|| {
+            self.startup.apply(revision, None);
+            self.sidebar.apply(revision, None);
+            self.switcher.apply(revision, None);
+        });
+    }
+
     /// Publish a complete revision atomically. A partial or stale update clears all groups.
     pub fn apply(&mut self, revision: u64, [startup, sidebar, switcher]: [&[u8]; 3]) -> bool {
         batch(|| {
@@ -75,9 +84,7 @@ impl GeneralPane {
             {
                 return true;
             }
-            self.startup.apply(revision, None);
-            self.sidebar.apply(revision, None);
-            self.switcher.apply(revision, None);
+            self.clear(revision);
             false
         })
     }
