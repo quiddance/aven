@@ -10,7 +10,7 @@ No browser, native activation, desktop capture or real input is involved.
 
 ## Host build
 
-Start from the candidate checkout with clean [Eidos #16](https://github.com/quiddance/eidos/pull/16)
+Start from the candidate checkout with clean [Eidos #20](https://github.com/quiddance/eidos/pull/20)
 in the adjacent `eidos` directory. Follow the [WinUI toolchain setup](../../native/README.md#winui)
 on macOS. Set MAIN and CANDIDATE to reviewed full revisions before building.
 The same executable contains both paths. Only use it when every reference
@@ -21,19 +21,32 @@ separately. The collector and harness themselves belong to the experiment.
 set -e
 test "$(git rev-parse origin/main)" = "$MAIN"
 test "$(git rev-parse HEAD)" = "$CANDIDATE"
-test "$(git -C ../eidos rev-parse HEAD)" = 51130b8ad168589a6e1099be2fe72863c9c02ab7
+test "$(git -C ../eidos rev-parse HEAD)" = 1db4784a8feb49b4a06c4e00b42d91aaba71ae8a
 test -z "$(git -C ../eidos status --porcelain)"
 git diff --exit-code "$MAIN" -- platforms/windows/WinUI assets/icons
-git diff --exit-code "$CANDIDATE" -- tools/eidos-find-probe/src tools/eidos-find-probe/Cargo.*
-export CARGO_TARGET_DIR="$PWD/.local/find-target"
-cargo build --offline --locked --lib --features apple-templates \
-  --target aarch64-pc-windows-msvc --manifest-path tools/eidos-find-probe/Cargo.toml
+test -z "$(git status --porcelain)"
+export CARGO_TARGET_DIR="$PWD/.local/combined-target"
+probe=tools/eidos-find-probe/combined/Cargo.toml
+features=aven-find-probe/apple-submit-selection,aven-find-probe/button-feedback,aven-find-probe/windows-accelerator
+cargo tree --offline --locked --manifest-path "$probe" --features "$features" -i eidos
+cargo build --offline --locked --manifest-path "$probe" --features "$features" \
+  --target aarch64-pc-windows-msvc --lib
+archive="$CARGO_TARGET_DIR/aarch64-pc-windows-msvc/debug/aven_combined_probe.lib"
+"$EIDOS_LLVM_BIN/llvm-nm" --defined-only --extern-only "$archive" |
+  grep -E ' (eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|eidos_ui_updates)$'
 ```
+
+Require a single Eidos package and one definition of each listed symbol.
+Link only `$CARGO_TARGET_DIR/aarch64-pc-windows-msvc/debug/aven_combined_probe.lib`
+as the Rust archive. Record its hash, both full Aven revisions, the combined
+lockfile hash and the sibling revision. Cargo does not pin the local Eidos
+checkout. Recheck the revisions and clean trees after building. A dirty
+development run cannot establish a comparison for a committed revision.
 
 Use the linked WinUI Python example. Prepend the absolute path of
 `platforms/windows/WinUI` to `includes`, compile this directory's
 `Capture.cpp` as the client and name the result `FindCapture.exe`. Use
-the #16 backend, headers and scripts together. Stage the matching app-local
+the #20 backend, headers and scripts together. Stage the matching app-local
 runtime with [font and license](../../presentation/README.md). Verify
 independent files and executable digest on the guest. Record that digest
 as BUILD and retain the source and runtime hashes separately.
@@ -70,6 +83,17 @@ a different file for each invocation. Keep the two setups separate.
 constructs Find before [theme application](../../../../platforms/windows/WinUI/AvenView.h#L1107-L1120).
 Fresh models first presentation after that setup. Mounted isolates recoloring
 while attached. Neither reproduces popup opening or a live OS theme switch.
+
+For a changed native query the collector observes `TextChanged` before
+supplying the synthetic count. The [native handler](../../../../platforms/windows/WinUI/PageFindBar.h#L82-L85)
+resets the count. The closed popup suppresses search, so no search callback
+is expected. Both sides retain the first 10 ms dispatch delay. Only a changed
+native query can wait longer, up to 50 dispatches total with the same delay.
+The process watchdog remains in force. Missing delivery fails the run.
+The collector checks count visibility and, for nonempty queries, text and
+trimming separately before and after rendering. A late reset could explain
+the earlier #19 failure, but that run did not identify the failed predicate.
+The cause remains unconfirmed.
 
 For each setup, set prefix to `fresh` or `mounted` and use the following file names.
 

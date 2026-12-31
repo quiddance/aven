@@ -326,9 +326,20 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
           for (int width : {360, 240, 249, 250}) {
             phase = "layout";
             panel.Width(width);
+            controls::TextBox::TextChanged_revoker observer;
+            std::shared_ptr<bool> changed;
             if (bar) {
               bar->Layout(0, width + 24, 720);
-              editor.Text(empty ? L"" : L"alpha");
+              const winrt::hstring query(empty ? L"" : L"alpha");
+              if (editor.Text() != query) {
+                // PageFindBar resets the count on TextChanged. Observe on the
+                // UI thread without retaining the editor or coroutine frame.
+                changed = std::make_shared<bool>(false);
+                observer = editor.TextChanged(
+                    winrt::auto_revoke,
+                    [changed](auto&&, auto&&) { *changed = true; });
+              }
+              editor.Text(query);
             } else {
               surface.Width(width);
               surface.UpdateLayout();
@@ -347,8 +358,21 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
                     R"("count":"1 of 2","replace_query":"alpha","previous":true,"next":true,"close":true})";
               Snapshot(payload);
             }
-            co_await winrt::resume_after(std::chrono::milliseconds(10));
-            co_await ui;
+            // Keep the first dispatch for both sides. Only a changed native
+            // query needs to wait for the event before supplying its result.
+            constexpr int kMaxDispatches = 50;
+            for (int turn = 0; turn < kMaxDispatches; ++turn) {
+              co_await winrt::resume_after(std::chrono::milliseconds(10));
+              co_await ui;
+              if (!changed || *changed)
+                break;
+            }
+            if (changed) {
+              observer.revoke();
+              Require(*changed, "native TextChanged timeout");
+              Require(editor.Text() == (empty ? L"" : L"alpha"),
+                      "native query after TextChanged");
+            }
             if (bar)
               bar->UpdateCount(large ? 987654321 : 2, large ? 123456789 : 1);
             for (int i = 0; i < 2; ++i) {
@@ -373,14 +397,15 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
                           !editor.SelectionLength() &&
                           editor.Text() == (empty ? L"" : L"alpha"),
                       "editor state");
-              Require(
-                  label.Visibility() == (empty ? xaml::Visibility::Collapsed
-                                               : xaml::Visibility::Visible) &&
-                      (empty ||
-                       (label.Text() ==
-                            (large ? L"123456789 of 987654321" : L"1 of 2") &&
-                        label.IsTextTrimmed() == large)),
-                  "count state");
+              Require(label.Visibility() == (empty ? xaml::Visibility::Collapsed
+                                                   : xaml::Visibility::Visible),
+                      "count visibility");
+              if (!empty) {
+                Require(label.Text() ==
+                            (large ? L"123456789 of 987654321" : L"1 of 2"),
+                        "count text");
+                Require(label.IsTextTrimmed() == large, "count trimming");
+              }
             };
             verify();
             xaml::Media::Imaging::RenderTargetBitmap bitmap;
