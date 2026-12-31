@@ -612,6 +612,10 @@ struct Visual {
                 }
                 let buttons = descendants(host.root).compactMap { $0 as? NSButton }
                 guard buttons.count == FindTemplates.actions.count else { throw Issue.state }
+                #if EIDOS_COMPOSITION_PROBE
+                    guard let symbol = magnifier as? NSImageView else { throw Issue.image }
+                    var originals = [symbol]
+                #endif
                 for action in FindTemplates.actions {
                     let enabled = action.key == "close" || !scene.text.isEmpty
                     guard let button = buttons.first(where: { $0.accessibilityIdentifier() == "find." + action.key }),
@@ -634,23 +638,30 @@ struct Visual {
                             images.first?.superview?.alphaValue ?? -1)
                         throw Issue.image
                     }
+                    #if EIDOS_COMPOSITION_PROBE
+                        originals.append(glyph)
+                    #endif
                 }
                 #if EIDOS_COMPOSITION_PROBE
-                    let expected = buttons.count + 1
+                    let visible = originals.filter { $0.visibleRect.contains($0.bounds) }
+                    let expected = visible.count
+                    guard expected >= buttons.count, originals.dropFirst().allSatisfy({ visible.contains($0) })
+                    else { throw Issue.image }
                     let mounted = mode == "separate" ? expected : 0
                     let mirrors = descendants(root).compactMap { $0 as? NSImageView }.filter {
                         !$0.isDescendant(of: host.root) && !$0.isHiddenOrHasHiddenAncestor
                             && $0.image?.isTemplate == true
                     }
-                    log("templates \(mode) \(filename) \(probe.templateCount) \(probe.mountedCount) \(mirrors.count)")
+                    log(
+                        "templates \(mode) \(theme)-\(Int(width))-\(scene.name) \(probe.templateCount) \(probe.mountedCount) \(mirrors.count)"
+                    )
                     guard probe.templateCount == expected, probe.mountedCount == mounted, mirrors.count == mounted
                     else { throw Issue.image }
-                    for mirror in mirrors {
-                        guard mirror.window === window, !mirror.isAccessibilityElement(), !mirror.acceptsFirstResponder,
+                    for original in visible where mode == "separate" {
+                        guard let mirror = mirrors.first(where: { $0.image === original.image }),
+                            mirror.window === window, !mirror.isAccessibilityElement(), !mirror.acceptsFirstResponder,
                             mirror.hitTest(.zero) == nil,
-                            let original = descendants(host.root).compactMap({ $0 as? NSImageView }).first(where: {
-                                $0.image === mirror.image
-                            }), original.convert(original.bounds, to: root) == mirror.convert(mirror.bounds, to: root),
+                            original.convert(original.bounds, to: root) == mirror.convert(mirror.bounds, to: root),
                             original.contentTintColor == mirror.contentTintColor, original.isEnabled == mirror.isEnabled
                         else { throw Issue.image }
                     }
