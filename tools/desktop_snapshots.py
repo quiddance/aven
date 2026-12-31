@@ -250,7 +250,7 @@ def export_evidence(args, required, report):
     write_private(output / "report.json", (json.dumps(report, indent=2) + "\n").encode())
 
 
-def run(args):
+def evaluate(args):
     required, required_hash = load(args.required, "required")
     baseline, before = load(args.baseline / "manifest.json", "baseline", required)
     candidate, after = load(args.candidate / "manifest.json", "candidate", required)
@@ -284,8 +284,11 @@ def run(args):
         propose(args, required, baseline, candidate, report)
     if args.command in ("compare", "paired") and args.evidence is not None:
         export_evidence(args, required, report)
-    print(json.dumps(report, indent=2))
-    if diagnostic:
+    return report
+
+
+def status(args, report):
+    if report["diagnostic"]:
         return 3
     if args.command == "paired":
         return int(
@@ -295,6 +298,12 @@ def run(args):
             )
         )
     return int(args.command == "compare" and bool(report["changed"]))
+
+
+def run(args):
+    report = evaluate(args)
+    print(json.dumps(report, indent=2))
+    return status(args, report)
 
 
 def main(argv):
