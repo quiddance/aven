@@ -1,5 +1,5 @@
 use aven_command_view::{CommandView, Intent};
-use eidos::{signal, Signal, Ui};
+use eidos::{signal, style, Layout, Signal, Ui};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(PartialEq, Eq)]
@@ -56,15 +56,49 @@ impl PartialEq for Opening {
     }
 }
 
+pub(super) type Dismiss = Rc<dyn Fn(&CommandRoute) -> bool>;
+
 pub(super) struct CommandSlot {
     opening: Signal<Option<Opening>>,
 }
 
 impl CommandSlot {
-    pub fn mount(ui: &mut Ui, emit: impl Fn(CommandEvent) + 'static) -> Self {
-        let opening = signal(None::<Opening>);
-        let rows = opening.clone();
-        let active = opening.clone();
+    pub fn new() -> Self {
+        Self {
+            opening: signal(None),
+        }
+    }
+
+    pub fn mount_shield(&self, ui: &mut Ui, dismiss: Dismiss) {
+        let rows = self.opening.clone();
+        let live = self.opening.clone();
+        let visible = self.opening.clone();
+        // Each opening gets a fresh native target. A result refresh keeps the shield
+        // and the one-shot gate, including while the host is processing a dismissal.
+        let holder = ui.for_each_keyed_layout(
+            Layout::Stack,
+            style! {min_width:0,min_height:0},
+            move || rows.get().into_iter().collect(),
+            |item| item.route.generation,
+            move |ui, item| {
+                let route = item.get().route;
+                let active = live.clone();
+                let send = dismiss.clone();
+                let mut sent = false;
+                ui.scrim(move || {
+                    if !sent && active.with(|o| o.as_ref().is_some_and(|o| o.route == route)) {
+                        sent = send(&route);
+                    }
+                })
+                .style(|| style! {grow:1,shrink:1,min_width:0,min_height:0});
+            },
+        );
+        holder.visible(move || visible.with(Option::is_some));
+    }
+
+    pub fn mount(&self, ui: &mut Ui, emit: impl Fn(CommandEvent) + 'static) {
+        let rows = self.opening.clone();
+        let active = self.opening.clone();
         let send = Rc::new(emit);
         ui.for_each_keyed(
             move || rows.get().into_iter().collect(),
@@ -83,7 +117,6 @@ impl CommandSlot {
                 });
             },
         );
-        Self { opening }
     }
 
     pub fn route(&self) -> Option<CommandRoute> {

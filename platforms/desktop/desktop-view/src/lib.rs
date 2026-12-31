@@ -3,7 +3,10 @@ mod commands;
 mod host;
 mod page;
 pub mod switcher;
-pub use host::{mount_window, mount_window_with_page, mount_window_with_toolbar};
+pub use host::{
+    mount_window, mount_window_with_command_overlay, mount_window_with_page,
+    mount_window_with_toolbar,
+};
 
 use aven_find_ui::{Appearance, FindIntent, FindSnapshot, FindView};
 use aven_sidebar_view::{Intent as SidebarIntent, SidebarView};
@@ -63,13 +66,14 @@ pub struct DesktopView {
 impl DesktopView {
     /// Call once in the host's layout. Return false from emit for an undelivered edit.
     pub fn mount(ui: &mut Ui, window: String, emit: impl Fn(Intent) -> bool + 'static) -> Self {
-        Self::mount_body(ui, window, false, emit)
+        Self::mount_body(ui, window, false, None, emit)
     }
 
     fn mount_body(
         ui: &mut Ui,
         window: String,
         with_page: bool,
+        dismiss: Option<commands::Dismiss>,
         emit: impl Fn(Intent) -> bool + 'static,
     ) -> Self {
         let receiver = Rc::new(emit);
@@ -82,7 +86,7 @@ impl DesktopView {
         let mounted = Rc::new(RefCell::new(None));
         let handle = mounted.clone();
         let mut sidebar = None;
-        let mut commands = None;
+        let commands = CommandSlot::new();
         let results = emit.clone();
         let mut page = None;
         let body = if with_page {
@@ -91,9 +95,9 @@ impl DesktopView {
             style! {}
         };
         let mount_commands = |ui: &mut Ui| {
-            commands = Some(CommandSlot::mount(ui, move |event| {
+            commands.mount(ui, move |event| {
                 results(Intent::Command(event));
-            }));
+            });
         };
         let mount_find = |ui: &mut Ui| {
             ui.for_each_keyed(
@@ -123,7 +127,8 @@ impl DesktopView {
                 }));
             });
             if with_page {
-                page = Some(page::mount(ui, mount_commands, mount_find));
+                let shield = dismiss.map(|send| |ui: &mut Ui| commands.mount_shield(ui, send));
+                page = Some(page::mount(ui, mount_commands, mount_find, shield));
             } else {
                 mount_commands(ui);
                 mount_find(ui);
@@ -134,7 +139,7 @@ impl DesktopView {
             page,
             latest: None,
             _receiver: receiver,
-            commands: commands.expect("Eidos builds static containers synchronously"),
+            commands,
             sidebar: sidebar.expect("Eidos builds static containers synchronously"),
             editor,
             mounted,

@@ -62,6 +62,7 @@ fn page_geometry_is_independent_of_both_transient_controls() {
         open["content"]["commands"]["opening"] = json!(2);
         open["content"]["find"]["state"]["replace_query"] = json!("seed");
         assert!(send(&mut ui, &open));
+        assert!(shield(&ui).is_none());
         let find = node(&ui, "Find in page").id;
         let command = node(&ui, "New Document").id;
         let a = layer(&ui, slot, find);
@@ -103,5 +104,86 @@ fn page_geometry_is_independent_of_both_transient_controls() {
         }
         assert_eq!(event(&mut ui, find, 1, "late"), 0);
         assert_eq!(event(&mut ui, command, 0, ""), 0);
+    }
+}
+
+fn shield(ui: &Ui) -> Option<u32> {
+    let mut ids = ui
+        .inspect()
+        .into_iter()
+        .filter(|n| n.kind == 22)
+        .map(|n| n.id);
+    let first = ids.next();
+    assert!(ids.next().is_none());
+    first
+}
+
+#[test]
+fn command_shield_tracks_only_its_opening_and_keeps_find_mounted() {
+    for host in [Host::Mac, Host::Windows] {
+        let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+        aven_desktop_view::mount_window_with_command_overlay(&mut ui, WINDOW.into(), host).unwrap();
+        let page = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+        assert!(send(&mut ui, &combined(1)));
+        let first = shield(&ui).unwrap();
+        let find = node(&ui, "Find in page").id;
+        let command = node(&ui, "New Document").id;
+        assert!(layer(&ui, page, find) < layer(&ui, page, first));
+        assert!(layer(&ui, page, first) < layer(&ui, page, command));
+        let mut geometry = Geometry::new();
+        for size in [(1200., 800.), (720., 500.)] {
+            layout(&mut ui, size, &mut geometry);
+            assert_eq!(
+                geometry[&first],
+                Frame {
+                    id: first,
+                    ..geometry[&page]
+                }
+            );
+        }
+        assert_eq!(event(&mut ui, command, 0, ""), 1);
+        assert_eq!(drain(&mut ui)[0]["kind"], "commands");
+        assert!(send(&mut ui, &combined(2)));
+        assert_eq!(shield(&ui), Some(first));
+        for _ in 0..2 {
+            assert_eq!(event(&mut ui, first, 0, ""), 1);
+        }
+        let expected = |revision, opening, rows| {
+            json!({
+                "kind":"dismiss","payload":format!("1|{OPEN}|{opening}|{rows}"),
+                "revision":revision,"space":SPACE,"version":1,"window":WINDOW
+            })
+        };
+        assert_eq!(drain(&mut ui), [expected(2, 1, 2)]);
+        assert!(send(&mut ui, &combined(3)));
+        layout(&mut ui, (1200., 800.), &mut geometry);
+        assert_eq!(
+            geometry[&first],
+            Frame {
+                id: first,
+                ..geometry[&page]
+            }
+        );
+        assert_eq!(event(&mut ui, first, 0, ""), 1);
+        assert!(drain(&mut ui).is_empty());
+        let mut closed = combined(4);
+        closed["content"]["commands"] = Value::Null;
+        assert!(send(&mut ui, &closed));
+        assert_eq!(shield(&ui), None);
+        let mut next = combined(5);
+        next["content"]["commands"]["opening"] = json!(5);
+        next["content"]["commands"]["revision"] = json!(1);
+        next["content"]["commands"]["state"]["revision"] = json!(1);
+        assert!(send(&mut ui, &next));
+        let second = shield(&ui).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(event(&mut ui, first, 0, ""), 0);
+        assert_eq!(event(&mut ui, second, 0, ""), 1);
+        assert_eq!(drain(&mut ui), [expected(5, 5, 1)]);
+        assert_eq!(node(&ui, "Find in page").id, find);
+        assert_eq!(node(&ui, "Find in page").text, "seed");
+        assert!(send(&mut ui, &clear(6)));
+        assert_eq!(shield(&ui), None);
+        assert_eq!(event(&mut ui, second, 0, ""), 0);
     }
 }
