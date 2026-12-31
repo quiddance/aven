@@ -13,7 +13,11 @@ final class DesktopTabSwitcherTransferTests: XCTestCase {
     override func setUpWithError() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        // XCTest runs these blocks before tearDown. Release the Windows file lease first.
+        addTeardownBlock { [weak self] in
+            self?.owner = nil
+            try FileManager.default.removeItem(at: directory)
+        }
         let file = directory.appendingPathComponent("workspace.json")
         var model = Workspace()
         let url = try XCTUnwrap(URL(string: "https://user:pass@example.test/path?secret=1"))
@@ -24,11 +28,6 @@ final class DesktopTabSwitcherTransferTests: XCTestCase {
         ids = tabs.map(\.id)
         try JSONEncoder().encode(model).write(to: file)
         owner = try DesktopWorkspace(path: file.path)
-    }
-
-    override func tearDown() {
-        owner = nil
-        super.tearDown()
     }
 
     private func open() throws -> DesktopTabSwitcher {
