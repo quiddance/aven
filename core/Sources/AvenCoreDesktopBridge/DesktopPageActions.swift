@@ -18,7 +18,8 @@ private func desktopPage(
 }
 
 func desktopPage(
-    _ url: URL, _ pageSecurity: PageSecurity, _ zoomFactor: Double, allowInternal: Bool
+    _ url: URL, _ pageSecurity: PageSecurity, _ zoomFactor: Double, allowInternal: Bool,
+    validLocalPath: (URL) -> Bool = { $0.path.hasPrefix("/") }
 ) -> PageActionPresentation? {
     guard pageSecurity != .secure || url.scheme?.lowercased() == "https",
         zoomFactor.isFinite, (0.2...6).contains(zoomFactor)
@@ -27,7 +28,7 @@ func desktopPage(
         allowInternal && url.scheme == "chrome" && url.host?.isEmpty == false
         && url.user == nil && url.password == nil && pageSecurity == .unknown
     let localFile =
-        allowInternal && url.isFileURL && (url.host ?? "").isEmpty && url.path.hasPrefix("/")
+        allowInternal && url.isFileURL && (url.host ?? "").isEmpty && validLocalPath(url)
         && url.user == nil && url.password == nil && pageSecurity == .unknown
     guard isDesktopPage(url) || internalPage || localFile else { return nil }
 

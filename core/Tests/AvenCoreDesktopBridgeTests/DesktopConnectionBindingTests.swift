@@ -129,6 +129,58 @@ final class DesktopConnectionBindingTests: XCTestCase {
         XCTAssertNil(binding.present())
     }
 
+    func testRegularLocalAndInternalPagesAreReadOnly() throws {
+        let fixture = try ToolbarFixture()
+        defer { withExtendedLifetime(fixture) {} }
+        let scope = DesktopPageScope(owner: fixture.owner, window: fixture.window)
+        for (text, title) in [
+            ("file:///C:/example", "Local file"), ("chrome://settings/", "Aven internal page"),
+            ("file://remote/example", nil),
+        ] {
+            let url = try XCTUnwrap(URL(string: text))
+            try fixture.owner.mutate { $0.spaces[0].tabs[0].url = url }
+            var selection = fixture.selection.address
+            selection.page?.visible = url
+            selection.page?.workspaceURL = url
+            let live = try evidence(selection, .unknown)
+            let binding = Binding(scope: scope, opening: live.opening) { live }
+            let frame = binding.present()
+            XCTAssertEqual(frame?.title, title)
+            if let frame {
+                XCTAssertFalse(frame.inspect)
+                XCTAssertNil(binding.resolve(click(frame)))
+            }
+        }
+    }
+
+    func testPrivateOwnerCannotAdmitInformationPagesAsTabs() throws {
+        let fixture = try ToolbarFixture()
+        let window = try DesktopPrivateWindow(owner: fixture.owner, source: XCTUnwrap(fixture.owner.snapshot))
+        defer { withExtendedLifetime((fixture, window)) {} }
+        let space = try XCTUnwrap(window.snapshot?.selectedSpaceID)
+        let addresses = ["file:///C:/example", "file://remote/example", "chrome://settings/"]
+        for address in addresses {
+            XCTAssertThrowsError(try window.apply(.addTab, id: space.uuidString, value: address, argument: ""))
+        }
+        XCTAssertNil(window.snapshot?.spaces.first?.selectedTabID)
+        _ = try window.apply(.addTab, id: space.uuidString, value: "https://private.test/", argument: "")
+        let selected = try XCTUnwrap(window.snapshot?.spaces.first)
+        let tab = try XCTUnwrap(selected.tabs.first)
+        for text in addresses {
+            XCTAssertThrowsError(try window.apply(.updateTab, id: tab.id.uuidString, value: text, argument: ""))
+            XCTAssertEqual(window.snapshot?.spaces.first?.tabs.first?.url, tab.url)
+            let url = try XCTUnwrap(URL(string: text))
+            let page = DesktopAddressBinding.Page(
+                tab: tab.id, profile: selected.profileID, workspaceURL: tab.url, visible: url, document: UUID())
+            var live = try evidence(
+                .init(window: window.generation, isPrivate: true, epoch: UUID(), page: page), .unknown)
+            let binding = Binding(scope: .init(privateWindow: window), opening: live.opening) { live }
+            XCTAssertNil(binding.present())
+            live.privateInformation = true
+            XCTAssertNil(binding.present())
+        }
+    }
+
     func testPrivateWindowTokenCannotInspectAnotherOpening() throws {
         let fixture = try ToolbarFixture()
         let window = try DesktopPrivateWindow(owner: fixture.owner, source: XCTUnwrap(fixture.owner.snapshot))
