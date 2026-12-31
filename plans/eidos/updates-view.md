@@ -1,0 +1,7 @@
+# QUI-657 · Optional General Updates view
+
+Source review on 31 December 2026 UTC at Aven `9ab42b6c`. [Mac Settings](../../platforms/macos/Sources/AvenUI/SettingsWindow.swift) supplies the automatic download switch. [Windows General](../../platforms/windows/WinUI/GeneralSettings.h) also shows a polite status label and selects Check or Restart with separate availability. These are Aven sources. No live update service or third-party implementation was inspected.
+
+[General](../../platforms/desktop/settings-view/src/general.rs) mounts [Updates](../../platforms/desktop/settings-view/src/updates.rs) after Web transparency when supplied with a distinct session. Optional groups must exactly match the mounted set. The host supplies an enabled automatic switch and no status or action on Mac. Windows supplies nonempty status including any fallback, action and independent capabilities. A 32 KiB JSON limit accommodates escapes for a NUL-free status of up to 4096 UTF-8 bytes. Other group limits stay unchanged.
+
+Each revision allows one automatic edit or action request. The host owns admission, persistence and updater execution. Eidos `d3d5f3b3` sets Windows polite live metadata on each new standalone label. [Synthetic tests](../../platforms/desktop/settings-view/tests/updates.rs) cover commands, invalid frames, sessions and reveal. The positive metadata assertion requires Windows. Native keyboard, screen reader and visual verification remain open.

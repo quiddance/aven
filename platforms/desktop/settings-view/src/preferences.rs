@@ -129,10 +129,20 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
         bytes: Option<&[u8]>,
         decode: impl FnOnce(&Self, &[u8]) -> Option<T>,
     ) -> bool {
+        self.apply_bounded(revision, bytes, 4096, decode)
+    }
+
+    pub fn apply_bounded(
+        &mut self,
+        revision: u64,
+        bytes: Option<&[u8]>,
+        limit: usize,
+        decode: impl FnOnce(&Self, &[u8]) -> Option<T>,
+    ) -> bool {
         let next = if revision > self.latest {
             self.latest = revision;
             bytes
-                .filter(|b| b.len() <= 4096 && b.trim_ascii_start().starts_with(b"{"))
+                .filter(|b| b.len() <= limit && b.trim_ascii_start().starts_with(b"{"))
                 .and_then(|b| decode(self, b))
         } else {
             None

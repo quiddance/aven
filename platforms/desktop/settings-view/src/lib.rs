@@ -7,6 +7,7 @@ pub mod sidebar;
 pub mod startup;
 pub mod switcher;
 pub mod transparency;
+pub mod updates;
 use aven_desktop_identity::Id;
 use eidos::{signal, Signal, Ui};
 use serde::Deserialize;
