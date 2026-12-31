@@ -15,16 +15,18 @@ payloads out of logs, diagnostics and persistence.
    retained query succeeds, bind with a strictly increasing positive
    generation and positive revision. Never recycle a generation.
 2. Copy bytes before the batch expires. Capture the source root at emission.
-   Pass the currently selected document on delivery. Consume effects in order
+   Pass the currently selected document and the last accepted frame’s button
+   availability on delivery. Ignore disabled Previous, Next and Close actions
+   before applying any revision change. Consume effects in order
    under the [session contract](find-session.md), including rejection of
-   renderer requests and matching replies by request identity. Close remains
+   renderer requests and matching replies by request identity. Enabled Close remains
    valid across edits, with page focus subject to a final native ownership check.
 3. Ingest all edits and failures before dispatching deferred navigation.
    Each accepted arrow or submit gets a separate single-use ticket.
    Recheck eligibility including composition, visibility, shortcuts and
    button state. Only Shift reverses submit. Browser shortcuts outside this
    path must independently check the block and any pending edits.
-4. An undelivered edit or navigation ahead of the applied revision stops the
+4. An undelivered edit or admitted navigation ahead of the applied revision stops the
    stale search and clears the session query. This deliberately fails closed
    without writing into the mounted editor. Discard late edits at that same
    revision. Recover with a strictly newer committed edit or a successful

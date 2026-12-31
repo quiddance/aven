@@ -80,11 +80,22 @@ final class DesktopFindIntents<Page: Equatable> {
         source === root && self.generation == generation && session.presentation?.page == page
     }
 
-    func ingest(_ data: Data, from source: Root, on page: Page) -> Delivery {
+    struct Buttons {
+        let previous, next, close: Bool
+    }
+
+    func ingest(
+        _ data: Data, from source: Root, on page: Page,
+        buttons: Buttons
+    ) -> Delivery {
         guard source === root, let field = session.presentation, field.page == page,
             let wire = Wire.decode(data), wire.generation == generation
         else { return .ignored }
+        // Check the accepted frame before dismissing or advancing the missing-edit guard.
+        if wire.action == "find.previous" && !buttons.previous { return .ignored }
+        if wire.action == "find.next" && !buttons.next { return .ignored }
         if wire.action == "find.close" {
+            guard buttons.close else { return .ignored }
             root = nil
             canNavigate = false
             return .apply(session.dismiss(field, returnFocusTo: page))

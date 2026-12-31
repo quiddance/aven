@@ -38,10 +38,12 @@ final class DesktopRootFrameTests: XCTestCase {
         return try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline).map(String.init)
     }
 
-    private func find(_ n: Int) -> DesktopWindowTransfer.Find {
+    private func find(_ n: Int, previous: Bool = true, next: Bool = true, close: Bool = true)
+        -> DesktopWindowTransfer.Find
+    {
         .init(
             document: 1, generation: 1, queryRevision: 1, count: "\(n) of 2", spokenCount: "Match \(n) of 2",
-            previous: true, next: true, close: true, replacement: n == 1 ? "seed" : nil)
+            previous: previous, next: next, close: close, replacement: n == 1 ? "seed" : nil)
     }
 
     func testActualWindowFramesAndReturnedEvents() throws {
@@ -124,15 +126,29 @@ final class DesktopRootFrameTests: XCTestCase {
             let bytes = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
             return transfer.resolve(bytes, state: state, findOwner: adapter, document: 1)
         }
-        XCTAssertTrue(transfer.present(state, find: find(1), bar: nil) { _ in true })
+        let initial = find(1, previous: false, next: false, close: false)
+        XCTAssertTrue(transfer.present(state, find: initial, bar: nil) { _ in true })
         XCTAssertNotNil(adapter.bind(transfer.root, generation: 1, revision: 1, on: 1))
         let edit = #"{"generation":1,"edit":"updated","query_revision":2}"#
         guard case .find(.apply) = try deliver(edit) else { return XCTFail() }
         XCTAssertNil(try deliver(edit))
-        var echo = find(2)
+        let field = try XCTUnwrap(adapter.session.presentation)
+        let close = #"{"generation":1,"action":"find.close"}"#
+        XCTAssertNil(try deliver(close))
+        XCTAssertNil(try deliver(#"{"generation":1,"action":"find.previous","query_revision":2}"#))
+        XCTAssertNil(try deliver(#"{"generation":1,"action":"find.next","query_revision":3}"#))
+        XCTAssertTrue(adapter.session.presentation === field)
+        XCTAssertTrue(adapter.owns(transfer.root, generation: 1, on: 1))
+        XCTAssertTrue(adapter.canNavigate)
+        XCTAssertEqual(adapter.revision, 2)
+        XCTAssertTrue(adapter.session.query == "updated")
+        var echo = find(2, previous: false)
         echo.queryRevision = 2
         XCTAssertTrue(transfer.present(state, find: echo, bar: nil) { _ in true })
-        let close = #"{"generation":1,"action":"find.close"}"#
+        XCTAssertNil(try deliver(#"{"generation":1,"action":"find.previous","query_revision":2}"#))
+        let next = #"{"generation":1,"action":"find.next","query_revision":2}"#
+        guard case .find(.deferred(let pending)) = try deliver(next) else { return XCTFail() }
+        XCTAssertTrue(adapter.dispatch(pending, on: 1, eligible: false).isEmpty)
         guard case .find(.apply) = try deliver(close) else { return XCTFail() }
         XCTAssertNil(try deliver(close))
         XCTAssertFalse(
