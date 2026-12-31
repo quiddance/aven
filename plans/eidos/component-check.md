@@ -1,0 +1,29 @@
+# Local desktop component check · QUI-538
+
+Run from an isolated Aven checkout on a Mac with the Xcode developer tools, Swift 6.3 or newer, cached Rust dependencies including Lorica, and the Rust Windows ARM64 MSVC target.
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer python3 -B tools/check_desktop_components.py
+```
+
+The [runner](../../tools/check_desktop_components.py) checks clean sibling checkouts before and after the suites. Use [Eidos #26](https://github.com/quiddance/eidos/tree/511fc14368bb1be5459189e08f09a102ff529f39) at `../eidos` and the [pinned Custos revision](../../tools/folio-eidos/pins.json) at `../custos` with its existing `target/release/libcustos.a`. Sibling symlinks resolve to dedicated clean checkouts. The check inspects source pins and requires the archive, but does not attest how the archive was built. Leave `AVEN_FOLIO_SDK` unset in this isolated shell. The experimental Eidos revision is independent of shipping SDK pins.
+
+The default reuses `.local/desktop-components/swift` and `.local/desktop-components/cargo`. An integration checkout with existing build slots can append `--integration-scratch` to reuse `.local/swift-build` and `.local/rust` instead. Choose one layout per checkout. Avoid simultaneous writers to those slots. The tool neither cleans nor installs dependencies.
+
+## Coverage
+
+An anchored Swift filter runs only the listed AvenCore and desktop bridge XCTest classes. SwiftPM can compile other targets without running their suites. The command fails on a missing passing class, skipped case, unexpected class, incomplete XCTest run or process failure. Review non-window safety before expanding the list.
+
+Cargo tests 11 desktop crates and the Find, combined and named host probes with locked offline dependencies. Crates declaring a features table also run with all features. Each configuration requires successful tests and checks its test targets for Windows ARM64. An empty integration harness fails. Unit harnesses may be empty when integration tests provide the coverage. Require exit zero and `PASS desktop component checks`. This local check does not activate native apps, run E2Es or VMs, execute the Windows builds, or establish visual parity.
+
+Run the [guard tests](../../tools/tests/test_check_desktop_components.py) with `python3 -B -m unittest discover -s tools/tests -p test_check_desktop_components.py`.
+
+## Evidence
+
+Reviewed 31 December 2026 using the [migration plan](../eidos-desktop.md), Aven `73320d59` with the [window owner](window-owner.md) from `b54daf49`, [named factory fixtures](../../tools/eidos-settings-probe/Desktop.md), the [existing XCTest parser](../../tools/ci_swift.py) and [dependency verification](../../tools/folio_build.py). The bounded local run passed 126 Swift cases across 23 classes and 18 Rust crate configurations, including Windows ARM64 compilation checks. Counts include repeated Rust cases across configurations and are observations, not minimum thresholds.
+
+The integration layout at `c1653dd4` also passed on 31 December 2026 with
+138 Swift tests across 25 classes, including [navigation](page-navigation.md)
+and window transfer. All 19 Rust configurations passed locally and compiled
+for Windows ARM64. Six runner tests passed. The runner rejects a skipped
+XCTest even when another test in that class passes.

@@ -166,7 +166,9 @@ final class DesktopWindowTransfer {
                 findOwner.revision == currentFind.queryRevision,
                 findOwner.owns(root, generation: currentFind.generation, on: document)
             else { return nil }
-            let delivery = findOwner.ingest(payload, from: root, on: document)
+            let delivery = findOwner.ingest(
+                payload, from: root, on: document,
+                buttons: .init(previous: currentFind.previous, next: currentFind.next, close: currentFind.close))
             if case .ignored = delivery { return nil }
             if findOwner.session.presentation == nil {
                 self.currentFind = nil

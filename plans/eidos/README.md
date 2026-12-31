@@ -21,12 +21,15 @@ As of 31 December 2026 these slices run without the browser switch. The [activat
 
 | Surface | Shared source and delivery | What still needs a real browser |
 | --- | --- | --- |
+| Page navigation · QUI-515 | [Back, Forward, Reload and Stop](page-navigation.md) and [Eidos controls](navigation-view.md) | Retain each native toolbar, verify private windows, load and unload transitions, and compare presentation and input under QUI-539. |
 | Find · QUI-513 | [Session](find-session.md), [intents](find-intents.md) and [controls](find-component.md) | Bind renderer replies, composition input and focus. Recheck late callbacks, palette transitions and [pixel differences](desktop-snapshots.md). |
 | Sidebar · QUI-518 and QUI-520 | [Projection](sidebar-rows.md), [access](scoped-sidebar.md), [transfer](sidebar-transfer.md), [controls](sidebar-view.md) and [commands](sidebar-intents.md) | Verify native delivery, protected Spaces, placement, real split targets, keyboard operation, scrolling, accessibility, drag and motion. |
 | Command bar · QUI-516 | [Selection and results](command-rows.md), [transfer](command-transfer.md) and [controls](command-view.md) and [selection validation](command-selection.md) | Bind submission. Check native editing, focus, replies, disabled results, private sessions and dismissal. |
 | Library · QUI-523 | [Selected-profile archive](library-archive.md) and [result controls](library-results.md) | Preserve all-profile search and qualify restore, privacy, dismissal and accessibility. |
 | Settings · QUI-525 | [Navigation and availability](settings-navigation.md), [Eidos controls](settings-view.md), [search and Back](settings-search.md) and [native probe](../../tools/eidos-settings-probe/README.md) | Bind pane content, history and search in both clients. Verify keyboard operation, focus, motion and platform capabilities. |
 | Regular window · QUI-536 | [One Eidos root for sidebar, Find and command results](desktop-view.md), [frame delivery](window-frame.md) and the [Swift owner](window-owner.md) have shared fixtures for the AppKit and WinUI probes (QUI-575) | Connect both clients, host Chromium, retain platform chrome and qualify multiple real windows. QUI-510 is still open. |
+
+Run the [component checks](component-check.md) for reviewed non-window behavior and Windows ARM64 compilation. They can run while the native E2Es are blocked.
 
 ## How to use this register
 
