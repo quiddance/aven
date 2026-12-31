@@ -52,6 +52,16 @@ final class DesktopSettingsSearch {
         fileprivate let scope: Navigation.Scope
         fileprivate let features: Set<Feature>
 
+        /// Only visible, laid-out static titles in the committed pane qualify.
+        func layoutIndex(in pane: Navigation.Pane, titles: [String]) -> Int? {
+            guard pane == .section(section) else { return nil }
+            var matches = titles.indices.lazy.filter {
+                titles[$0].utf8.elementsEqual(title.utf8)
+            }.makeIterator()
+            guard let index = matches.next(), matches.next() == nil else { return nil }
+            return index
+        }
+
         /// Only the demand owner can authorize this change in the committed destination scope.
         func afterClosingExceptions() -> Heading? {
             guard section != .privacy, let updated = DesktopSettingsSearch.closingExceptions(in: features)
