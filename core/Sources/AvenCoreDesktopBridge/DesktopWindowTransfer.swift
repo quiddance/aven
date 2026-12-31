@@ -29,13 +29,14 @@ final class DesktopWindowTransfer {
     }
 
     enum Result {
+        case toolbar(DesktopToolbarBinding.Target)
         case sidebar(DesktopSidebarBinding.Target)
         case command(DesktopCommandRows.Target)
         case find(FindOwner.Delivery)
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case sidebar, commands, find }
+        enum Kind: String, Codable { case sidebar, commands, find, toolbar }
         let version: UInt8
         let window: UUID
         let space: UUID
@@ -56,6 +57,7 @@ final class DesktopWindowTransfer {
 
     private weak var owner: DesktopWorkspace?
     private let window: UUID
+    private let toolbar: DesktopToolbarBinding?
     private let sidebar: DesktopSidebarBinding
     private var commands: (bar: DesktopCommandBar, transfer: DesktopCommandTransfer, opening: UInt64)?
     private var currentSpace: UUID?
@@ -66,15 +68,20 @@ final class DesktopWindowTransfer {
     private(set) var revision: UInt64 = 0
     let root = FindOwner.Root()
 
-    init(owner: DesktopWorkspace, window: UUID) {
+    init(
+        owner: DesktopWorkspace, window: UUID,
+        toolbarSelection: (() -> DesktopToolbarBinding.Selection?)? = nil
+    ) {
         self.owner = owner
         self.window = window
+        toolbar = toolbarSelection.map { DesktopToolbarBinding(owner: owner, window: window, read: $0) }
         sidebar = DesktopSidebarBinding(owner: owner, window: window)
     }
 
     private func invalidate() {
         currentSpace = nil
         currentFind = nil
+        toolbar?.retire()
         sidebar.retire()
         commands?.transfer.retire()
         commands = nil
@@ -143,8 +150,24 @@ final class DesktopWindowTransfer {
             bytes.append(rows)
             bytes.append(Data("}".utf8))
         }
-        bytes.append(Data("}}".utf8))
-        guard bytes.count <= 1 << 20, send(bytes), sidebar.isCurrent(state) else { return false }
+        // The selection reader can change the workspace. Validate the root on both sides
+        // of the toolbar's synchronous send, including its post-delivery selection read.
+        func deliver() -> Bool {
+            bytes.append(Data("}}".utf8))
+            return bytes.count <= 1 << 20 && sidebar.isCurrent(state) && send(bytes)
+        }
+        if let toolbar {
+            guard
+                toolbar.present(send: { frame in
+                    bytes.append(Data(#","toolbar":"#.utf8))
+                    bytes.append(frame)
+                    return deliver()
+                })
+            else { return false }
+        } else if !deliver() {
+            return false
+        }
+        guard sidebar.isCurrent(state) else { return false }
         currentSpace = state.spaceID
         currentFind = find
         accepted = true
@@ -212,6 +235,13 @@ final class DesktopWindowTransfer {
         guard let event = currentEvent(bytes, state: state) else { return nil }
         let payload = Data(event.payload.utf8)
         switch event.kind {
+        case .toolbar:
+            // Block nested root delivery while native selection evidence is being sampled.
+            guard let toolbar else { return nil }
+            sending = true
+            defer { sending = false }
+            guard let target = toolbar.resolve(payload), sidebar.isCurrent(state) else { return nil }
+            return .toolbar(target)
         case .sidebar: return sidebar.resolve(payload, state: state).map(Result.sidebar)
         case .commands: return commands?.transfer.resolve(payload).map(Result.command)
         case .find:
