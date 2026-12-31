@@ -82,3 +82,74 @@ final class DesktopTabSwitcherSettingsTests: XCTestCase {
         XCTAssertNil(disabled.present(from: other.snapshot.scope, current: locked, admitted: true))
     }
 }
+
+extension DesktopTabSwitcherSettingsTests {
+    private typealias Group = DesktopTabSwitcherSettings
+    private var mac: Navigation.Host {
+        .macOS(account: .excluded, accountTitle: nil, profileAccessible: true, browserSource: true)
+    }
+
+    func testMacReturnsOneTypedChangeForTheLiveSourceOnly() throws {
+        let navigation = Navigation(window: UUID(), host: mac)
+        let scope = navigation.snapshot.scope
+        let source = UUID()
+        let group = Group(navigation: navigation, macSource: source)
+        var preferences = TabSwitcherPreferences()
+        preferences.count = .three
+        let live = Group.MacSnapshot(scope: scope, source: source, revision: 1, value: preferences)
+        let frame = try XCTUnwrap(group.present(from: scope, current: mac, admitted: true, mac: live))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["version", "window", "session", "revision", "layout", "count", "scope"])
+        XCTAssertEqual(object["count"] as? Int, 3)
+        let pick = event(group, scope.window, "layout|gallery")
+        preferences.layout = .gallery
+        XCTAssertEqual(group.resolveMac(pick, current: mac, admitted: true, mac: live), preferences)
+        XCTAssertNil(group.resolveMac(pick, current: mac, admitted: true, mac: live))
+        for change in ["count|03", "count|3", "scope|currentSpace|"] {
+            XCTAssertNotNil(group.present(from: scope, current: mac, admitted: true, mac: live))
+            XCTAssertNil(group.resolveMac(event(group, scope.window, change), current: mac, admitted: true, mac: live))
+        }
+    }
+
+    func testMacRejectsWrongOwnerScopeAndSupersededPreferences() {
+        let navigation = Navigation(window: UUID(), host: mac)
+        let scope = navigation.snapshot.scope
+        let source = UUID()
+        let group = Group(navigation: navigation, macSource: source)
+        let live = Group.MacSnapshot(scope: scope, source: source, revision: 1, value: .init())
+        var changed = live.value
+        changed.scope = .currentSpace
+        let foreign = Navigation(window: UUID(), host: mac).snapshot.scope
+        let wrongWindow = Group.MacSnapshot(scope: foreign, source: source, revision: 1, value: live.value)
+        let wrongOwner = Group.MacSnapshot(scope: scope, source: UUID(), revision: 1, value: live.value)
+        XCTAssertNil(group.present(from: scope, current: mac, admitted: true))
+        XCTAssertNil(group.present(from: scope, current: mac, admitted: true, mac: wrongWindow))
+        XCTAssertNil(group.present(from: scope, current: mac, admitted: true, mac: wrongOwner))
+        for stale in [
+            wrongWindow, wrongOwner,
+            Group.MacSnapshot(scope: scope, source: source, revision: 2, value: live.value),
+            Group.MacSnapshot(scope: scope, source: source, revision: 1, value: changed),
+        ] {
+            XCTAssertNotNil(group.present(from: scope, current: mac, admitted: true, mac: live))
+            let pick = event(group, scope.window, "count|7")
+            XCTAssertNil(group.resolveMac(pick, current: mac, admitted: true, mac: stale))
+            XCTAssertNil(group.resolveMac(pick, current: mac, admitted: true, mac: live))
+        }
+        XCTAssertNotNil(group.present(from: scope, current: mac, admitted: true, mac: live))
+        XCTAssertNil(group.resolveMac(event(group, scope.window, "count|7"), current: mac, admitted: false, mac: live))
+        XCTAssertNotNil(group.present(from: scope, current: mac, admitted: true, mac: live))
+        XCTAssertTrue(navigation.refresh(window: scope.window, host: mac))
+        XCTAssertNil(group.resolveMac(event(group, scope.window, "count|7"), current: mac, admitted: true, mac: live))
+    }
+
+    func testMacNeverUsesDesktopWorkspace() throws {
+        let (owner, _, _) = try fixture()
+        let navigation = Navigation(window: UUID(), host: mac)
+        let scope = navigation.snapshot.scope
+        let group = Group(navigation: navigation, owner: owner)
+        let value = Group.MacSnapshot(scope: scope, source: UUID(), revision: 0, value: .init())
+        XCTAssertNil(group.present(from: scope, current: mac, admitted: true))
+        XCTAssertNil(group.present(from: scope, current: mac, admitted: true, mac: value))
+        XCTAssertFalse(try group.apply(event(group, scope.window, "count|7"), current: mac, admitted: true))
+    }
+}
