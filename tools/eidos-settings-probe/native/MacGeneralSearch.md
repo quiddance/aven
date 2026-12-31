@@ -13,13 +13,13 @@ product with testing enabled, including its AvenCore objects.
    menu item, edit the native field and require one Tab switcher suggestion
    in General. Down and Return must select row zero. Close the transient
    editor, keep the local filter untouched and restore pane focus.
-2. Mount the 480 × 300 Eidos General scroll with five independent Swift
+2. Mount the 480 × 300 Eidos General scroll with six independent Swift
    sessions for Startup, Default browser, Sidebar and address bar,
-   Tab switcher and Web transparency. Send
-   opcode 1, the common little-endian UInt64 revision and the five actual
+   Tab switcher, Web transparency and Updates. Send
+   opcode 1, the common little-endian UInt64 revision and the six actual
    JSON frames separated by LF with no trailing separator. The synthetic
    store is an in-memory Workspace. The Mac quit-warning input is fixed on.
-3. Check the five laid-out headings in order. The test-only 500-point spacer
+3. Check the six laid-out headings in order. The test-only 500-point spacer
    places Tab switcher below the initial viewport. Pass the mounted titles
    through the demand owner's completeLayout. Deliver opcode 2 with the same
    revision and the authorized index 3 once. Reject a second completion.
@@ -41,16 +41,28 @@ product with testing enabled, including its AvenCore objects.
 6. Reopen search and use the native Back button to return to Links. Retire
    the presentation and remove the empty pane. No extra intent is valid.
 7. From Links, invoke Search Settings… again. Select Web transparency
-   with Down and Return. Send the five revision-four frames through
-   `aven_general_transparency_create`. Check a one-shot reveal of heading
+   with Down and Return. Send the six revision-four frames through
+   `aven_general_updates_create`. Check a one-shot reveal of heading
    index 4, including the entire heading in the viewport.
 8. Send the native switch action for Make supported websites transparent.
    Resolve the exact `transparency|1` event, update only the in-memory
-   preference and refresh all five groups. Check replay and the retired
+   preference and refresh all six groups. Check replay and the retired
    target against revision five. Activate Site Transparency, resolve
    `sites|open` once and check the nested destination and Back target.
    Return via the navigation owner and reject the obsolete event at
    revision six. Preserve Gallery, the local filter and pane focus.
+9. Select Links again and pick Updates through Search Settings… with Down
+   and Return. On revision seven require the entire heading at index 5
+   in view, then scroll to the enabled Download updates automatically switch.
+   Toggle it twice, resolving each scoped event exactly once and refreshing
+   all groups at revisions eight and nine. Reject obsolete events and
+   targets, require the original in-memory preferences and use Back to
+   return to Links. Retire the mount. Never invoke an updater.
+
+QUI-662 extends this synthetic exercise using Aven at 4ca2a21d,
+DesktopGeneralSettings, DesktopUpdateSettings and settings-view/src/updates.rs
+from QUI-657, reviewed 31 December 2026 UTC with Eidos d3d5f3b.
+The earlier guest receipts below predate the six-group exercise.
 
 QUI-656 uses the General coordinator and search capabilities from
 Aven `9586b4a4`. The detail and return check covers navigation state.

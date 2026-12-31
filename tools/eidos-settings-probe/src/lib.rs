@@ -1012,7 +1012,16 @@ pub unsafe extern "C" fn aven_general_pane_create(
     switcher: Bytes,
 ) -> *mut Ui {
     // SAFETY: all identity buffers live through construction.
-    unsafe { general_probe(window, startup, default_browser, sidebar, switcher, None) }
+    unsafe {
+        general_probe(
+            window,
+            startup,
+            default_browser,
+            sidebar,
+            switcher,
+            [None, None],
+        )
+    }
 }
 
 /// Synthetic General pane including the Web transparency group.
@@ -1040,7 +1049,38 @@ pub unsafe extern "C" fn aven_general_transparency_create(
             default_browser,
             sidebar,
             switcher,
-            Some(session),
+            [Some(session), None],
+        )
+    }
+}
+
+/// Synthetic six-group General pane. Never connect this probe to an updater.
+///
+/// # Safety
+/// Keep all seven UUID buffers readable until return. Transfer or destroy
+/// a non-null result exactly once on its creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_general_updates_create(
+    window: Bytes,
+    startup: Bytes,
+    default_browser: Bytes,
+    sidebar: Bytes,
+    switcher: Bytes,
+    transparency: Bytes,
+    updates: Bytes,
+) -> *mut Ui {
+    // SAFETY: all identity buffers live through construction.
+    unsafe {
+        let (Some(sites), Some(updates)) = (identity(transparency), identity(updates)) else {
+            return std::ptr::null_mut();
+        };
+        general_probe(
+            window,
+            startup,
+            default_browser,
+            sidebar,
+            switcher,
+            [Some(sites), Some(updates)],
         )
     }
 }
@@ -1051,7 +1091,7 @@ unsafe fn general_probe(
     default_browser: Bytes,
     sidebar: Bytes,
     switcher: Bytes,
-    transparency: Option<Id>,
+    [transparency, updates]: [Option<Id>; 2],
 ) -> *mut Ui {
     use aven_settings_view::general::{GeneralPane, Sessions};
     use eidos::{signal, style};
@@ -1067,11 +1107,15 @@ unsafe fn general_probe(
     }) else {
         return std::ptr::null_mut();
     };
-    let with_transparency = transparency.is_some();
+    let count = 4 + usize::from(transparency.is_some()) + usize::from(updates.is_some());
     let Some(sessions) = Sessions::new(startup, sidebar, switcher)
         .and_then(|s| s.with_default_browser(default_browser))
         .and_then(|sessions| match transparency {
             Some(id) => sessions.with_transparency(id),
+            None => Some(sessions),
+        })
+        .and_then(|sessions| match updates {
+            Some(id) => sessions.with_updates(id),
             None => Some(sessions),
         })
     else {
@@ -1100,7 +1144,7 @@ unsafe fn general_probe(
         ui.on_snapshot(move |data| {
             let mut slot = active.borrow_mut();
             let pane = slot.as_mut().ok_or("Retired General pane")?;
-            if !data.is_empty() && general_step(pane, data, with_transparency) {
+            if !data.is_empty() && general_step(pane, data, count) {
                 mounted.set(true);
                 return Ok(());
             }
@@ -1119,45 +1163,48 @@ unsafe fn general_probe(
 fn general_step(
     pane: &mut aven_settings_view::general::GeneralPane,
     data: &[u8],
-    with_transparency: bool,
+    count: usize,
 ) -> bool {
-    use aven_settings_view::general::Heading;
+    use aven_settings_view::general::{Heading, OptionalGroups};
     let Some((header, payload)) = data.split_first_chunk::<9>() else {
         return false;
     };
     let revision = u64::from_le_bytes(header[1..].try_into().expect("eight revision bytes"));
     match (header[0], payload) {
-        (1, frames) if frames.len() <= 5 * 4096 + 4 && !frames.contains(&b'\r') => {
+        (1, frames) if frames.len() < count * 4097 && !frames.contains(&b'\r') => {
             let mut lines = frames.split(|&b| b == b'\n');
-            let [Some(startup), Some(default_browser), Some(sidebar), Some(switcher), transparency, None] =
-                std::array::from_fn(|_| lines.next())
+            let mut groups = [None; 6];
+            for group in &mut groups[..count] {
+                let Some(line) = lines.next() else {
+                    return false;
+                };
+                if line.len() > 4096 || !line.starts_with(b"{") || !line.ends_with(b"}") {
+                    return false;
+                }
+                *group = Some(line);
+            }
+            let [Some(startup), default_browser, Some(sidebar), Some(switcher), transparency, updates] =
+                groups
             else {
                 return false;
             };
-            let groups = [startup, sidebar, switcher];
-            if with_transparency != transparency.is_some()
-                || groups
-                    .into_iter()
-                    .chain([default_browser])
-                    .chain(transparency)
-                    .any(|line| {
-                        line.len() > 4096 || !line.starts_with(b"{") || !line.ends_with(b"}")
-                    })
-            {
-                return false;
-            }
-            match transparency {
-                Some(frame) => {
-                    pane.apply_with_transparency(revision, groups, Some(default_browser), frame)
-                }
-                None => pane.apply_with_default_browser(revision, groups, default_browser),
-            }
+            lines.next().is_none()
+                && pane.publish(
+                    revision,
+                    [startup, sidebar, switcher],
+                    OptionalGroups {
+                        default_browser,
+                        transparency,
+                        updates,
+                    },
+                )
         }
         (2, [0]) => pane.reveal(revision, Heading::Startup),
         (2, [1]) => pane.reveal(revision, Heading::DefaultBrowser),
         (2, [2]) => pane.reveal(revision, Heading::Sidebar),
         (2, [3]) => pane.reveal(revision, Heading::Switcher),
-        (2, [4]) if with_transparency => pane.reveal(revision, Heading::Transparency),
+        (2, [4]) if count >= 5 => pane.reveal(revision, Heading::Transparency),
+        (2, [5]) if count == 6 => pane.reveal(revision, Heading::Updates),
         _ => false,
     }
 }
