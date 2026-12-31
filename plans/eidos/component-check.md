@@ -6,7 +6,7 @@ Run from an isolated Aven checkout on a Mac with the Xcode developer tools, Swif
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer python3 -B tools/check_desktop_components.py
 ```
 
-The [runner](../../tools/check_desktop_components.py) checks clean sibling checkouts before and after the suites. Use [Eidos #38](https://github.com/quiddance/eidos/tree/a05d7fe4ac248bbb7b75df258b34cb55c494c232) at `../eidos` and the [pinned Custos revision](../../tools/folio-eidos/pins.json) at `../custos` with its existing `target/release/libcustos.a`. Sibling symlinks resolve to dedicated clean checkouts. The check inspects source pins and requires the archive, but does not attest how the archive was built. Leave `AVEN_FOLIO_SDK` unset in this isolated shell. The experimental Eidos revision is independent of shipping SDK pins.
+The [runner](../../tools/check_desktop_components.py) checks clean sibling checkouts before and after the suites. Use [Eidos #39](https://github.com/quiddance/eidos/tree/8c2ce745cb25b685e86217a3e2dfe5d936819929) at `../eidos` and the [pinned Custos revision](../../tools/folio-eidos/pins.json) at `../custos` with its existing `target/release/libcustos.a`. Sibling symlinks resolve to dedicated clean checkouts. The check inspects source pins and requires the archive, but does not attest how the archive was built. Leave `AVEN_FOLIO_SDK` unset in this isolated shell. The experimental Eidos revision is independent of shipping SDK pins.
 
 The default reuses `.local/desktop-components/swift` and `.local/desktop-components/cargo`. An integration checkout with existing build slots can append `--integration-scratch` to reuse `.local/swift-build` and `.local/rust` instead. Choose one layout per checkout. Avoid simultaneous writers to those slots. The tool neither cleans nor installs dependencies.
 
@@ -96,3 +96,14 @@ rejects repeated events. No native windows open in this check.
 The component run passed 222 Swift tests across 37 suites, 25 Rust
 configurations with Windows ARM64 compilation, both toolbar exchanges,
 the Settings exchange and ten runner tests.
+
+## Native search integration · QUI-604 through QUI-606
+
+On 31 December 2026, Aven `2b21af68` with [Eidos #39](https://github.com/quiddance/eidos/pull/39)
+passed 225 Swift tests in 37 reviewed classes, 25 Rust configurations
+with Windows ARM64 compilation, both toolbar exchanges, the Settings
+exchange and ten runner checks. The Rust runs included 21 Settings view
+tests and 22 host tests. The [fixed AppKit cases](../../tools/eidos-settings-probe/native/MacSearch.md)
+and [local menu journey](../../tools/eidos-settings-probe/native/MacSettingsCommand.md)
+ran separately in a disposable Mac guest. The new SDK pin applies only
+to isolated checks. The app and its production SDK inputs are unchanged.

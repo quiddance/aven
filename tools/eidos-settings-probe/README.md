@@ -1,11 +1,11 @@
-# Named desktop host checks · QUI-573, QUI-575, QUI-579, QUI-583, QUI-586, QUI-592 and QUI-600
+# Named desktop host checks · QUI-573, QUI-575, QUI-579, QUI-583, QUI-586, QUI-592, QUI-600, QUI-605 and QUI-606
 
 This standalone test links [Settings controls](../../plans/eidos/settings-view.md) with the existing [combined probe](../eidos-find-probe/combined/README.md). Folio owns the only default factory. Both Lorica factories and the Find factories remain in the same Rust archive. There is no shipping build change. Never link this test archive alongside a production Eidos runtime.
 
 Use the same archive for the [regular window](Desktop.md) and
 [toolbar](native/Toolbar.md) hosts. The [WinUI toolbar probe](native/windows/toolbar.md)
 uses the same six synthetic frames as AppKit. Build the Rust archive and
-native backends from Eidos #38 together. Earlier results, including #33, apply
+native backends from Eidos #39 together. Earlier results, including #38, apply
 only to the recorded binaries.
 
 ## About version controls · QUI-600
@@ -31,6 +31,22 @@ Use the [AppKit](native/About.md) and [WinUI](native/windows/about.md)
 instructions with the same SDK as the factory. Inspect the Copy control
 without invoking it. The [in-memory checks](../../platforms/desktop/about-view/tests/version.rs)
 cover selection requests and results without changing the system clipboard.
+
+## Mac Settings search protocol
+
+The [guest-only AppKit check](native/MacSearch.md) opens one synthetic
+[transient editor](../../plans/eidos/settings-appkit.md) per scenario.
+The [fixed factory](native/MacSearchProbe.h) accepts the exact window
+and search session in the Windows fixture. Supply ASCII commands as
+documented for the guest. Drop the entire opening on delivery failure.
+Only a marker and the revision leave the editor on an edit.
+
+For the [local menu exercise](native/MacSettingsCommand.md), use a new
+[session factory](native/MacSearchSession.h) for each opening. It takes
+the window and fresh session UUIDs separately, then accepts a strictly
+increasing little-endian UInt64 revision and the actual Swift v1 frame.
+A newer revision alone retires the editor. Discard on rejection. Never
+mix the fixed scenario commands with this factory's frames.
 
 ## Windows Settings search protocol
 
@@ -114,7 +130,7 @@ Each delivery is a positive, strictly increasing little-endian UInt64 revision f
 
 ## Build on the Mac host
 
-Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `a05d7fe4ac248bbb7b75df258b34cb55c494c232`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `414f42cc`. Use an isolated candidate slot.
+Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `8c2ce745cb25b685e86217a3e2dfe5d936819929`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `414f42cc`. Use an isolated candidate slot.
 
 ```zsh
 (
@@ -138,7 +154,7 @@ Check native definitions with Xcode LLVM. Expect one strong text definition of e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 for lib in .local/settings-target/aarch64-apple-darwin/debug/libaven_settings_probe.a .local/settings-target/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
   xcrun llvm-nm --no-llvm-bc --defined-only --extern-only "$lib" |
-    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_about_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
+    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_mac_search_probe_create|aven_mac_search_session_create|aven_about_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
 done
 ```
 
