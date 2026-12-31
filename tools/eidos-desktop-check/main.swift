@@ -147,4 +147,38 @@ private func combinedWindow() throws -> Bool {
     return true
 }
 
-exit((try? journey(.macOS) && journey(.windows) && combinedWindow() && combinedWindow()) == true ? 0 : 1)
+// Reuse the bar but retire its opening. The peer sends actual scrim events, never row actions.
+private func dismissTwice() throws -> Bool {
+    let fixture = try ToolbarFixture()
+    guard let space = fixture.owner.snapshot?.selectedSpaceID,
+        let bar = DesktopCommandBar(workspace: fixture.owner, editCurrent: false, addingSplit: false),
+        bar.enableNewDocument()
+    else { return false }
+    let state = DesktopSidebarState(windowID: fixture.window, spaceID: space)
+    let root = DesktopWindowTransfer(owner: fixture.owner, window: fixture.window) { fixture.selection }
+    try FileHandle.standardOutput.write(contentsOf: Data((fixture.window.uuidString + "\n").utf8))
+    var previous: Data?
+    for index in 0..<2 {
+        _ = fixture.prepare(index)
+        guard root.present(state, find: nil, bar: bar, send: send),
+            root.present(state, find: nil, bar: bar, send: send),
+            let line = readLine()
+        else { return false }
+        if let previous, root.consumeDismissal(previous, state: state, bar: bar) { return false }
+        let event = Data(line.utf8)
+        guard root.resolve(event, state: state) == nil,
+            root.consumeDismissal(event, state: state, bar: bar),
+            !root.consumeDismissal(event, state: state, bar: bar),
+            root.present(state, find: nil, bar: nil, send: send)
+        else { return false }
+        previous = event
+    }
+    return root.clear(send: send)
+}
+
+private func checkWindows() throws -> Bool {
+    try journey(.macOS) && journey(.windows) && combinedWindow() && combinedWindow()
+        && dismissTwice() && dismissTwice()
+}
+
+exit((try? checkWindows()) == true ? 0 : 1)

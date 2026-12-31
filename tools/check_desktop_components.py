@@ -13,7 +13,7 @@ import folio_build
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ROOT / ".local/desktop-components"
-EIDOS = "847322c41277e3c894e9f09cf4c874f2057a10b2"
+EIDOS = "0dd8a6ddb4b2ac8e0b26e39b5eb7a6c92214f79a"
 WINDOWS = "aarch64-pc-windows-msvc"
 CRATES = (
     "platforms/desktop/identity",
@@ -262,7 +262,7 @@ def check_find(swift, cargo):
             swift, cargo, "desktop", "find_exchange", "core/Tests/AvenCoreDesktopBridgeTests/ToolbarFixture.swift"
         )
     )
-    print("Find: both owners verified navigation, stale replies, document replacement and toolbar refresh", flush=True)
+    print("Find: both owners verified navigation, document replacement, toolbar refresh and dismissal", flush=True)
 
 
 def check_command(swift, cargo):

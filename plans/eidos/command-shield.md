@@ -11,7 +11,11 @@ Platform 1 chooses Mac and 2 chooses Windows. Existing mounts keep their behavio
 While commands are present, the [page stack](../../platforms/desktop/desktop-view/src/page.rs)
 places a transparent Eidos pointer shield over the page and Find and below
 command results. It leaves the toolbar and sidebar outside the covered area.
-A Mac primary click or Windows press on the backdrop requests dismissal.
+Eidos #56 requests dismissal on Mac primary click or Windows press.
+The latter is early. At Aven main `f7c1719f`, the
+[Windows command bar](../../platforms/windows/WinUI/CommandBar.h)
+consumes the press and dismisses on release. The Eidos team received
+the correction for QUI-652 before any WinUI activation.
 The [opening](../../platforms/desktop/desktop-view/src/commands.rs) retains
 the same shield through result refreshes and emits only once. The event
 uses kind `dismiss`, the live window, Space and desktop revision, and

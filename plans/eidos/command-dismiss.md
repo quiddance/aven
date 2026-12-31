@@ -24,5 +24,10 @@ Reviewed on 31 December 2026 UTC against Aven `3498607d`, QUI-652,
 [Swift tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopCommandSubmissionTests.swift)
 cover replay, reopening, wrong bar, malformed and stale events, changed
 query and selection, access loss and reentrancy. Scoped lint and formatting
-passed. Execution is delegated to the shared verification build. No native
-effects, input routing or production UI changed in this owner slice.
+passed. The shared verification build passed all 308 Swift tests.
+The [paired owner](../../tools/eidos-desktop-check/main.swift) and
+[Rust peer](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
+exercised two openings with a refresh in each for both host layouts.
+The peer forwarded exact dismissal bytes once per opening and the owner
+refused duplicate and stale events. See [the shield](command-shield.md)
+for native qualification limits. Production routes remain unchanged.

@@ -1,5 +1,5 @@
 //! A disposable regular-window root. All input comes from the paired synthetic owner.
-use aven_desktop_view::{mount_window, mount_window_with_page};
+use aven_desktop_view::{mount_window, mount_window_with_command_overlay, mount_window_with_page};
 use aven_toolbar_view::Host;
 use eidos::{eidos_ui_event, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands, Ui};
 use std::io::{self, BufRead, Read, Write};
@@ -182,9 +182,36 @@ fn combined_window(host: Host, address: &str) {
     assert!(drain(&mut ui).is_empty());
 }
 
+fn dismiss_twice(host: Host) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    mount_window_with_command_overlay(&mut ui, line(), host).unwrap();
+    for _ in 0..2 {
+        frame(&mut ui);
+        let command = node(&ui, "New Document").id;
+        frame(&mut ui);
+        assert_eq!(node(&ui, "New Document").id, command);
+        let ids: Vec<_> = ui
+            .inspect()
+            .into_iter()
+            .filter(|n| n.kind == 22)
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(ids.len(), 1);
+        event(&mut ui, ids[0], 0, "", 0);
+        // SAFETY: only this peer dispatches to its own root, before the owner closes it.
+        unsafe { eidos_ui_event(&mut ui, ids[0], 0, bytes(""), 0) };
+        assert!(drain(&mut ui).is_empty());
+        frame(&mut ui);
+        assert!(ui.inspect().iter().all(|n| n.id != command));
+    }
+    frame(&mut ui);
+}
+
 fn main() {
     journey();
     journey();
     combined_window(Host::Mac, "Address bar");
     combined_window(Host::Windows, "example.test");
+    dismiss_twice(Host::Mac);
+    dismiss_twice(Host::Windows);
 }
