@@ -1,0 +1,233 @@
+//! Selected-profile archive results for one window, presentation and search lifetime.
+use aven_desktop_identity::Id;
+use eidos::{signal, style, Signal, Ui};
+use serde::Deserialize;
+use std::{cell::Cell, collections::HashSet, rc::Rc};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Row {
+    id: Id,
+    title: String,
+    host: String,
+    closed_at: f64,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Frame {
+    version: u8,
+    session: Id,
+    revision: u64,
+    restoring: bool,
+    rows: Vec<Row>,
+}
+
+impl Frame {
+    fn valid(&self, session: &Id, revision: u64) -> bool {
+        let mut seen = HashSet::new();
+        self.version == 1
+            && &self.session == session
+            && self.revision == revision
+            && self.rows.iter().all(|row| {
+                seen.insert(&row.id)
+                    && !row.title.contains('\0')
+                    && !row.title.contains("://")
+                    && !row.host.contains(['\0', '/', '?', '#', '@'])
+                    && row.closed_at.is_finite()
+            })
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct RestoreIntent {
+    session: Rc<str>,
+    revision: u64,
+    record: Rc<str>,
+}
+
+impl RestoreIntent {
+    pub fn wire(&self) -> Vec<u8> {
+        format!("1|{}|{}|{}", self.session, self.revision, self.record).into_bytes()
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Item {
+    lifetime: u64,
+    title: String,
+    detail: String,
+    label: String,
+    enabled: bool,
+    intent: Option<RestoreIntent>,
+}
+
+pub struct ArchiveView {
+    session: Id,
+    latest: u64,
+    lifetime: u64,
+    active: Rc<Cell<Option<u64>>>,
+    items: Signal<Vec<Item>>,
+}
+
+impl ArchiveView {
+    pub fn mount(
+        ui: &mut Ui,
+        session: &str,
+        emit: impl Fn(RestoreIntent) + 'static,
+    ) -> Option<Self> {
+        let view = Self {
+            session: Id::try_from(session.to_owned()).ok()?,
+            latest: 0,
+            lifetime: 0,
+            active: Rc::new(Cell::new(None)),
+            items: signal(Vec::new()),
+        };
+        let active = view.active.clone();
+        let rows = view.items.clone();
+        let send = Rc::new(move |intent: RestoreIntent| {
+            if active.get() == Some(intent.revision) {
+                emit(intent);
+            }
+        });
+        ui.scroll(style! {grow:1,min_height:0}, |ui| {
+            ui.for_each_keyed(
+                move || rows.get(),
+                |row| (row.lifetime, row.intent.as_ref().map(|i| i.record.clone())),
+                move |ui, item| {
+                    if item.with(|i| i.intent.is_none()) {
+                        ui.text(move || item.with(|i| i.title.clone()));
+                        return;
+                    }
+                    let click = item.clone();
+                    let send = send.clone();
+                    let title = item.clone();
+                    let detail = item.clone();
+                    let button = ui.button_content(
+                        item.with(|i| i.label.clone()),
+                        move || {
+                            let action =
+                                click.with(|i| if i.enabled { i.intent.clone() } else { None });
+                            if let Some(action) = action {
+                                send(action);
+                            }
+                        },
+                        |ui| {
+                            ui.column(style! {grow:1,shrink:1,min_width:0}, |ui| {
+                                ui.text(move || title.with(|i| i.title.clone()));
+                                ui.text(move || detail.with(|i| i.detail.clone()));
+                            });
+                        },
+                    );
+                    let tokens = ui.tokens();
+                    let enabled = item.clone();
+                    button.style(move || {
+                        let mut style = tokens.list_item_style();
+                        style.enabled = Some(enabled.with(|i| i.enabled));
+                        style
+                    });
+                    button.button_accessible_label(move || item.with(|i| i.label.clone()));
+                },
+            );
+        });
+        Some(view)
+    }
+
+    /// Empty copy and relative times are presentation inputs. The time argument is Unix seconds.
+    pub fn apply(
+        &mut self,
+        revision: u64,
+        bytes: Option<&[u8]>,
+        empty: &str,
+        age: impl Fn(f64) -> String,
+    ) -> bool {
+        let previous = self.active.take();
+        let items = if revision > self.latest {
+            self.latest = revision;
+            if previous.is_none() {
+                self.lifetime = revision;
+            }
+            bytes
+                .and_then(|data| serde_json::from_slice::<Frame>(data).ok())
+                .filter(|f| f.valid(&self.session, revision))
+                .and_then(|frame| self.render(frame, empty, age))
+        } else {
+            None
+        };
+        let Some(items) = items else {
+            self.items.set(Vec::new());
+            return false;
+        };
+        if items.first().is_some_and(|i| i.intent.is_some()) {
+            self.active.set(Some(revision));
+        }
+        self.items.set(items);
+        true
+    }
+
+    fn render(&self, frame: Frame, empty: &str, age: impl Fn(f64) -> String) -> Option<Vec<Item>> {
+        if frame.rows.is_empty() {
+            if frame.restoring {
+                return Some(Vec::new());
+            }
+            if empty.trim().is_empty() || empty.contains('\0') {
+                return None;
+            }
+            return Some(vec![Item {
+                lifetime: self.lifetime,
+                title: empty.into(),
+                detail: String::new(),
+                label: String::new(),
+                enabled: false,
+                intent: None,
+            }]);
+        }
+        let session: Rc<str> = self.session.as_str().into();
+        frame
+            .rows
+            .into_iter()
+            .map(|row| {
+                let age = age(row.closed_at);
+                if age.contains('\0') {
+                    return None;
+                }
+                let title = if row.title.trim().is_empty() {
+                    "Archived Tab".into()
+                } else {
+                    row.title
+                };
+                let status = if !row.enabled { "Unavailable" } else { "" };
+                let detail = [row.host.as_str(), age.as_str(), status]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let mut label = format!("Restore {title}");
+                if !detail.is_empty() {
+                    label.push_str(", ");
+                    label.push_str(&detail);
+                }
+                Some(Item {
+                    lifetime: self.lifetime,
+                    title,
+                    detail,
+                    label,
+                    enabled: row.enabled && !frame.restoring,
+                    intent: Some(RestoreIntent {
+                        session: session.clone(),
+                        revision: frame.revision,
+                        record: row.id.as_str().into(),
+                    }),
+                })
+            })
+            .collect()
+    }
+}
+
+impl Drop for ArchiveView {
+    fn drop(&mut self) {
+        self.active.set(None);
+        self.items.set(Vec::new());
+    }
+}

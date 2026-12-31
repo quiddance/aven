@@ -1,0 +1,32 @@
+{
+  "frame": {
+    "version": 1,
+    "session": "AAAAAAAA-BBBB-CCCC-DDDD-000000000001",
+    "revision": 1,
+    "restoring": false,
+    "rows": [
+      {
+        "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000004",
+        "title": "東京",
+        "host": "archive.invalid",
+        "closedAt": 1700000000,
+        "enabled": true
+      },
+      {
+        "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000003",
+        "title": "Internal",
+        "host": "settings",
+        "closedAt": 1700000001,
+        "enabled": false
+      },
+      {
+        "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000002",
+        "title": "",
+        "host": "archive.invalid",
+        "closedAt": 1700000002,
+        "enabled": true
+      }
+    ]
+  },
+  "intent": "1|AAAAAAAA-BBBB-CCCC-DDDD-000000000001|1|AAAAAAAA-BBBB-CCCC-DDDD-000000000004"
+}
