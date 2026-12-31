@@ -44,3 +44,28 @@ The guest slot and mutex were available. Each invocation emitted the expected ma
 | CommandHost.exe | `f1b989729db3bb8d5f855516d973c3c055b53f8a451725ec5f6baa9774b95e13` |
 
 Both guest copies, the host transfer and the cross-build slot were retired. Guest available bytes changed from 13,637,304,320 to 13,637,296,128 after the first run and stayed there after the second. Shared host availability changed from 13,682,824 to 13,214,048 KiB amid concurrent work.
+
+## Editor lifetime recheck · 31 December 2026
+
+At Aven `5cbd4dde` the Mac cross-linked the updated Rust archive from
+`9d5cef6f` with a fresh Eidos #43 backend build. CommandHost.cpp,
+CommandProbe.h and WinFixture.h retained the hashes above. The build
+checked the new backend object digest before and after linking.
+
+Both hidden Windows ARM64 runs verified all 53 runtime files, the font,
+license and executable. Both emitted the expected marker and exited zero
+with empty stdout. The activation guard remained enabled. This retests
+the edit, refresh, deferred selection and detached-editor checks after
+the owner lifetime change. It does not measure memory reclamation or
+exercise keyboard input.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| aven_settings_probe.lib | `13fb0390af64d8b2ce33d641039238705b2acb5703fd57b4eeae418f72eb0538` |
+| Windows backend object | `218e54118725659e3591852434dea1768c28c273b8666a3dc60778001cd1a71e` |
+| CommandHost.exe | `bda12e9b572eab9c62be7d018e47db50921816e69b772ed5830cdb1d882d01d4` |
+
+Both guest copies, the host transfer and the command build slot were
+retired. Guest free space changed from 13,606,969,344 to 13,606,146,048
+bytes and shared host availability from 13,601,084 to 13,288,644 KiB
+amid concurrent work.
