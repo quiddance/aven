@@ -87,7 +87,7 @@ fn retained_windows_progress_tracks_amount_pause_and_motion() {
     let initial = updates(&mut ui);
     assert_eq!(initial.len(), 2);
     assert!(initial.contains(&(first, 0, 0.25)));
-    assert!(initial.contains(&(paused, 4, 0.)));
+    assert!(initial.contains(&(paused, 2, 0.28)));
     let next = frame().replace(&id(11), &id(12)).replace("0.25", "0.75");
     assert!(view.apply(2, 1, next.as_bytes()));
     assert_eq!(updates(&mut ui), [(first, 0, 0.75)]);
@@ -102,7 +102,7 @@ fn retained_windows_progress_tracks_amount_pause_and_motion() {
         .iter()
         .any(|n| n.text == "Downloading · Size unknown"));
     motion.set(false);
-    assert_eq!(updates(&mut ui), [(first, 4, 0.)]);
+    assert_eq!(updates(&mut ui), [(first, 2, 0.28)]);
     motion.set(true);
     assert_eq!(updates(&mut ui), [(first, 3, 0.)]);
 }

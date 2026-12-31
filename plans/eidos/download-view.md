@@ -26,7 +26,11 @@ progress control while running. Every revision replaces the clickable nodes
 so a queued click cannot act on a new token. The first choice disables all
 controls for that revision before handing the host the revision, lifetime and
 ASCII `1|WINDOW|TOKEN|ROW|ACTION` with action `pause`, `resume` or `cancel`.
-Swift must revalidate the current scope and record before acting. Drop the
+Swift must revalidate the current scope and record before acting.
+Refresh or clear after every attempt, including delivery failures,
+rejections and no-ops. A paused transfer might produce no new event.
+At execution, verify the panel is still open and the foreground owner
+can act on it. Check held presses and focus during rapid updates. Drop the
 mount on teardown. Swift must never reuse a token. Rust retains only the latest token to
 detect consecutive reuse. Older frames are rejected by revision, and Swift
 checks the active token and stamp before returning any target. This bounds
@@ -47,6 +51,8 @@ secondary status above running progress, with controls to the right.
 - [WinUI](../../platforms/windows/WinUI/DownloadViews.h) places playback
   before optional Cancel. Unknown progress is decorative and animates
   only when Pause is present and the host animation signal permits.
+  When animation stops, the decorative control holds a 28% segment.
+  This visual placeholder never becomes a measured value in the model.
   Measured progress remains accessible. The host supplies the current
   motion setting, including changes while mounted.
 
@@ -58,7 +64,7 @@ No new assets or fallback icons. Use the clean sibling
 [Eidos #30](https://github.com/quiddance/eidos/tree/d84dfb3d28c3e7cc82c2e0981520506b98865706)
 for native progress options.
 
-[Seven headless tests](../../platforms/desktop/download-view/tests/controls.rs)
+[Eight headless tests](../../platforms/desktop/download-view/tests/controls.rs)
 cover both layouts, motion changes, known and unknown progress, stale and
 disabled clicks, refresh, replacement, replay, missing resources, malformed
 input and retirement. These commands passed from the crate on the Mac host.

@@ -6,7 +6,7 @@ Run from an isolated Aven checkout on a Mac with the Xcode developer tools, Swif
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer python3 -B tools/check_desktop_components.py
 ```
 
-The [runner](../../tools/check_desktop_components.py) checks clean sibling checkouts before and after the suites. Use [Eidos #29](https://github.com/quiddance/eidos/tree/6c0430434494c4ecaf0d569187dc5382a9f8a38e) at `../eidos` and the [pinned Custos revision](../../tools/folio-eidos/pins.json) at `../custos` with its existing `target/release/libcustos.a`. Sibling symlinks resolve to dedicated clean checkouts. The check inspects source pins and requires the archive, but does not attest how the archive was built. Leave `AVEN_FOLIO_SDK` unset in this isolated shell. The experimental Eidos revision is independent of shipping SDK pins.
+The [runner](../../tools/check_desktop_components.py) checks clean sibling checkouts before and after the suites. Use [Eidos #30](https://github.com/quiddance/eidos/tree/d84dfb3d28c3e7cc82c2e0981520506b98865706) at `../eidos` and the [pinned Custos revision](../../tools/folio-eidos/pins.json) at `../custos` with its existing `target/release/libcustos.a`. Sibling symlinks resolve to dedicated clean checkouts. The check inspects source pins and requires the archive, but does not attest how the archive was built. Leave `AVEN_FOLIO_SDK` unset in this isolated shell. The experimental Eidos revision is independent of shipping SDK pins.
 
 The default reuses `.local/desktop-components/swift` and `.local/desktop-components/cargo`. An integration checkout with existing build slots can append `--integration-scratch` to reuse `.local/swift-build` and `.local/rust` instead. Choose one layout per checkout. Avoid simultaneous writers to those slots. The tool neither cleans nor installs dependencies.
 
@@ -14,7 +14,7 @@ The default reuses `.local/desktop-components/swift` and `.local/desktop-compone
 
 An anchored Swift filter runs only the listed AvenCore and desktop bridge XCTest classes. SwiftPM can compile other targets without running their suites. The command fails on a missing passing class, skipped case, unexpected class, incomplete XCTest run or process failure. Review non-window safety before expanding the list.
 
-Cargo tests 15 desktop crates and the Find, combined and named host probes with locked offline dependencies. Crates declaring a features table also run with all features. Each configuration requires successful tests and checks its test targets for Windows ARM64. An empty integration harness fails. Unit harnesses may be empty when integration tests provide the coverage. Require exit zero and `PASS desktop component checks`. This local check does not activate native apps, run E2Es or VMs, execute the Windows builds, or establish visual parity.
+Cargo tests 16 desktop crates and the Find, combined and named host probes with locked offline dependencies. Crates declaring a features table also run with all features. Each configuration requires successful tests and checks its test targets for Windows ARM64. An empty integration harness fails. Unit harnesses may be empty when integration tests provide the coverage. Require exit zero and `PASS desktop component checks`. This local check does not activate native apps, run E2Es or VMs, execute the Windows builds, or establish visual parity.
 
 The [Swift toolbar peer](../../tools/eidos-toolbar-check/main.swift) and
 [Rust example](../../platforms/desktop/toolbar-view/examples/round_trip.rs)

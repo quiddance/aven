@@ -29,9 +29,12 @@ impl Host {
             }
         };
         ProgressOptions {
-            progress: row
-                .progress
-                .map_or(Progress::Indeterminate, Progress::Fraction),
+            progress: match row.progress {
+                Some(fraction) => Progress::Fraction(fraction),
+                None if animate_indeterminate => Progress::Indeterminate,
+                // WinUI keeps a stationary, decorative segment when size is unknown.
+                None => Progress::Fraction(0.28),
+            },
             decorative: !self.mac() && row.progress.is_none(),
             animate_indeterminate,
         }
