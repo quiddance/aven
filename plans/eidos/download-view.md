@@ -1,0 +1,72 @@
+# QUI-584 · Download rows
+
+[DownloadView](../../platforms/desktop/download-view/src/lib.rs) is an
+inactive presentation of synthetic rows. It has no file, profile, browser,
+engine or network access. It does not implement selection, menus, file
+activation, preview, search, history, thumbnails or the aggregate indicator.
+
+## Owner contract
+
+Mount once per window and host. Only accept trusted Swift projections
+matching the [Windows and Mac examples](../../platforms/desktop/download-view/tests/fixtures/download-v1.jsonl)
+at `6a5955c0`. The owner controls eligibility, ordering, formatted display
+strings and the list of available actions. It must exclude private records,
+paths and URLs. Never log frames or intents. Each complete v1 JSON object
+is at most 1 MiB. Use canonical uppercase UUIDs and unique row identities.
+All text must be nonblank without control characters. Supply a fraction
+in [0, 1] only for measured running rows. Omit it for unknown or inactive
+transfers. An empty actions array presents no controls.
+
+Supply a positive increasing revision and positive selection lifetime outside
+the frame. Increase the lifetime on selection replacement and after a
+zero-byte clear. Keep row identities stable within a selection. Rejection
+removes the rows and revokes the prior actions. Use a new revision and
+fresh token on retry. A row with unchanged title and identity retains its
+progress control while running. Every revision replaces the clickable nodes
+so a queued click cannot act on a new token. The first choice disables all
+controls for that revision before handing the host the revision, lifetime and
+ASCII `1|WINDOW|TOKEN|ROW|ACTION` with action `pause`, `resume` or `cancel`.
+Swift must revalidate the current scope and record before acting. Drop the
+mount on teardown. Tokens remain reserved until drop.
+
+## Source and verification
+
+Reviewed Aven `d00acba1` on 31 December 2026. Both hosts show title and
+secondary status above running progress, with controls to the right.
+
+- [Mac](../../platforms/macos/Sources/AvenUI/DownloadViews.swift) shows a
+  single playback action on hover. Feed native hover changes with the current
+  lifetime and row ID, or clear hover on exit. The existing interrupted,
+  resumable case uses a play icon and resume intent but can say “Pause
+  Download” because the label depends on paused state. Preserve that
+  discrepancy for owner review. Use the regular row title style here.
+- [WinUI](../../platforms/windows/WinUI/DownloadViews.h) places playback
+  before optional Cancel. Unknown progress is decorative and animates
+  only when Pause is present and the host animation signal permits.
+  Measured progress remains accessible. The host supplies the current
+  motion setting, including changes while mounted.
+
+Verify the existing [Aven catalog](../../assets/icons/catalog.json) before
+mounting. Register Mac play.fill and pause.fill templates. Windows uses
+the existing [shared font](../../platforms/windows/WinUI/SidebarStyle.h)
+aliases E768, E769 and E711. Drop the host if these become unavailable.
+No new assets or fallback icons. Use the clean sibling
+[Eidos #30](https://github.com/quiddance/eidos/tree/d84dfb3d28c3e7cc82c2e0981520506b98865706)
+for native progress options.
+
+[Seven headless tests](../../platforms/desktop/download-view/tests/controls.rs)
+cover both layouts, motion changes, known and unknown progress, stale and
+disabled clicks, refresh, replacement, replay, missing resources, malformed
+input and retirement. These commands passed from the crate on the Mac host.
+
+```sh
+cargo fmt --check
+cargo test --offline --locked
+cargo clippy --offline --locked --all-targets -- -D warnings
+cargo check --offline --locked --all-targets --target aarch64-pc-windows-msvc
+cargo build --offline --locked --target aarch64-pc-windows-msvc
+```
+
+Windows was cross-compiled only. Actual asset registration, appearance,
+compact rows, assistive announcements, focus through refresh, pointer
+tracking and native animation behavior still need qualification.

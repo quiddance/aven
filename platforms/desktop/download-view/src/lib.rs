@@ -1,0 +1,301 @@
+//! Inactive download rows. Only the Swift owner can revalidate a transfer intent.
+mod frame;
+use aven_desktop_identity::Id;
+use eidos::{
+    signal, style, Align, ButtonVariant, Justify, Layout, Progress, ProgressOptions, Signal, Ui,
+};
+use frame::{Action, Frame, Row};
+use std::{collections::HashSet, rc::Rc};
+
+#[derive(Clone)]
+pub enum Host {
+    #[cfg(target_vendor = "apple")]
+    Mac,
+    Windows {
+        animations_enabled: Signal<bool>,
+    },
+}
+
+impl Host {
+    fn mac(&self) -> bool {
+        !matches!(self, Self::Windows { .. })
+    }
+    fn progress(&self, row: &Row) -> ProgressOptions {
+        let animate_indeterminate = match self {
+            #[cfg(target_vendor = "apple")]
+            Self::Mac => true,
+            Self::Windows { animations_enabled } => {
+                animations_enabled.get() && row.actions.iter().any(|a| a.action == Action::Pause)
+            }
+        };
+        ProgressOptions {
+            progress: row
+                .progress
+                .map_or(Progress::Indeterminate, Progress::Fraction),
+            decorative: !self.mac() && row.progress.is_none(),
+            animate_indeterminate,
+        }
+    }
+    fn icon(&self, ui: &mut Ui, action: Action) {
+        match self {
+            #[cfg(target_vendor = "apple")]
+            Self::Mac => {
+                let key = match action {
+                    Action::Pause => "pause.fill",
+                    Action::Resume => "play.fill",
+                    Action::Cancel => unreachable!(),
+                };
+                ui.required_template_icon(key, "");
+            }
+            Self::Windows { .. } => {
+                let code = match action {
+                    Action::Pause => '\u{E769}',
+                    Action::Resume => '\u{E768}',
+                    Action::Cancel => '\u{E711}',
+                };
+                ui.decorative_text(move || code.to_string()).style(|| {
+                    style! {
+                        font_family: "ms-appx:///AvenIcons.ttf#Aven Interface Icons",
+                        font_size: 12
+                    }
+                });
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Item {
+    revision: u64,
+    lifetime: u64,
+    prefix: String,
+    row: Rc<Row>,
+}
+
+#[derive(Clone)]
+struct Controls {
+    host: Host,
+    active: Signal<Option<u64>>,
+    hover: Signal<Option<(u64, String)>>,
+    emit: Emit,
+}
+
+impl Controls {
+    fn visible(&self, item: &Item) -> bool {
+        !self.host.mac()
+            || self.hover.with(|v| {
+                v.as_ref()
+                    .is_some_and(|(life, id)| *life == item.lifetime && id == item.row.id.as_str())
+            })
+    }
+    fn build(&self, ui: &mut Ui, item: Signal<Item>) {
+        let mac = self.host.mac();
+        ui.row(style! {align:Align::Center,gap:if mac {11}else{8}}, |ui| {
+            ui.column(style! {grow:1,min_width:0,shrink:1,gap:3}, |ui| {
+                let title = item.clone();
+                ui.text(move || title.with(|i| i.row.title.clone()))
+                    .style(move || {
+                        if mac {
+                            style! {font_size:13,font_weight:500,character_ellipsis:true}
+                        } else {
+                            style! {font_size:12,character_ellipsis:true}
+                        }
+                    });
+                let status = item.clone();
+                ui.text(move || status.with(|i| i.row.status.clone()))
+                    .style(|| style! {font_size:11,secondary_text:true,character_ellipsis:true});
+                let read = item.clone();
+                let progress = item.clone();
+                let host = self.host.clone();
+                ui.show_when(
+                    move || read.with(|i| i.row.running),
+                    move |ui| {
+                        let row = progress.clone();
+                        let platform = host.clone();
+                        ui.progress_with_options(
+                            progress.with(|i| i.row.title.clone()),
+                            move || row.with(|i| platform.progress(&i.row)),
+                        );
+                    },
+                );
+            });
+            let controls = self.clone();
+            let gate = self.clone();
+            // Button identities expire on every token change, even on a retained row.
+            ui.for_each_keyed_layout(
+                Layout::Row,
+                style! {shrink:0},
+                move || {
+                    item.with(|i| {
+                        if controls.visible(i) {
+                            (0..i.row.actions.len())
+                                .map(|index| (i.clone(), index))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        }
+                    })
+                },
+                |(i, index)| (i.revision, *index),
+                move |ui, slot| {
+                    let (i, index) = slot.get();
+                    gate.button(ui, i, index);
+                },
+            );
+        });
+    }
+
+    fn button(&self, ui: &mut Ui, item: Item, index: usize) {
+        let choice = &item.row.actions[index];
+        let action = choice.action;
+        let verb = match action {
+            Action::Pause => "pause",
+            Action::Resume => "resume",
+            Action::Cancel => "cancel",
+        };
+        let tooltip = if self.host.mac() {
+            choice.label.clone()
+        } else {
+            choice.name.clone()
+        };
+        let enabled = self.active.clone();
+        let gate = self.clone();
+        let revision = item.revision;
+        let event = format!("{}|{verb}", item.prefix);
+        let button = ui.button_content(
+            choice.name.clone(),
+            move || {
+                if gate.active.get() == Some(revision) && gate.visible(&item) {
+                    gate.active.set(None);
+                    (gate.emit)(revision, item.lifetime, event.as_bytes());
+                }
+            },
+            |ui| self.host.icon(ui, action),
+        );
+        button.tooltip(move || tooltip.clone());
+        button.style(move || style! {
+            width: 28, height: 28, align: Align::Center, justify: Justify::Center,
+            padding: 0, button_variant: ButtonVariant::Plain, enabled: enabled.get() == Some(revision)
+        });
+    }
+}
+
+type Emit = Rc<dyn Fn(u64, u64, &[u8])>;
+pub struct DownloadView {
+    window: Id,
+    revision: u64,
+    lifetime: u64,
+    retired: u64,
+    seen: HashSet<Id>,
+    controls: Controls,
+    rows: Signal<Vec<Item>>,
+}
+
+impl DownloadView {
+    /// Verify registered Mac templates or packaged Windows glyphs before mounting.
+    pub fn mount(
+        ui: &mut Ui,
+        host: Host,
+        window: &str,
+        available: impl Fn(&str) -> bool,
+        emit: impl Fn(u64, u64, &[u8]) + 'static,
+    ) -> Option<Self> {
+        let window = Id::try_from(window.to_owned()).ok()?;
+        if !available("play.fill")
+            || !available("pause.fill")
+            || (!host.mac() && !available("xmark"))
+        {
+            return None;
+        }
+        let controls = Controls {
+            host,
+            hover: signal(None),
+            active: signal(None),
+            emit: Rc::new(emit),
+        };
+        let rows = signal(Vec::<Item>::new());
+        let read = rows.clone();
+        let build = controls.clone();
+        ui.for_each_keyed(
+            move || read.get(),
+            |i| {
+                (
+                    i.lifetime,
+                    i.row.id.as_str().to_owned(),
+                    i.row.title.clone(),
+                )
+            },
+            move |ui, item| build.build(ui, item),
+        );
+        Some(Self {
+            window,
+            revision: 0,
+            lifetime: 0,
+            retired: 0,
+            seen: HashSet::new(),
+            controls,
+            rows,
+        })
+    }
+
+    /// Report native hover only for a row in the current selection.
+    pub fn hover(&self, lifetime: u64, row: Option<&str>) {
+        if lifetime == self.lifetime && self.controls.host.mac() {
+            self.controls.hover.set(
+                row.filter(|id| {
+                    self.rows
+                        .with(|rows| rows.iter().any(|i| i.row.id.as_str() == *id))
+                })
+                .map(|id| (lifetime, id.to_owned())),
+            );
+        }
+    }
+
+    /// Revisions increase globally. A clear retires the supplied selection lifetime.
+    pub fn apply(&mut self, revision: u64, lifetime: u64, bytes: &[u8]) -> bool {
+        self.controls.active.set(None);
+        let fresh = revision > self.revision && lifetime > 0 && lifetime >= self.lifetime;
+        if revision > self.revision {
+            self.revision = revision;
+            self.lifetime = self.lifetime.max(lifetime);
+        }
+        let clear = fresh && bytes.is_empty();
+        if clear {
+            self.retired = lifetime;
+        }
+        let frame = (fresh && lifetime > self.retired)
+            .then(|| Frame::decode(bytes, &self.controls.host))
+            .flatten()
+            .filter(|f| f.window == self.window && !self.seen.contains(&f.token));
+        let Some(frame) = frame else {
+            self.rows.set(Vec::new());
+            self.controls.hover.set(None);
+            return clear;
+        };
+        let prefix = format!("1|{}|{}", self.window.as_str(), frame.token.as_str());
+        self.seen.insert(frame.token);
+        let rows: Vec<_> = frame
+            .rows
+            .into_iter()
+            .map(|row| Item {
+                revision,
+                lifetime,
+                prefix: format!("{prefix}|{}", row.id.as_str()),
+                row: Rc::new(row),
+            })
+            .collect();
+        if !rows.iter().any(|i| self.controls.visible(i)) {
+            self.controls.hover.set(None);
+        }
+        self.controls.active.set(Some(revision));
+        self.rows.set(rows);
+        true
+    }
+}
+
+impl Drop for DownloadView {
+    fn drop(&mut self) {
+        self.controls.active.set(None);
+        self.rows.set(Vec::new());
+    }
+}
