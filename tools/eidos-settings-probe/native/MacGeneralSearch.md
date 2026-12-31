@@ -13,15 +13,16 @@ product with testing enabled, including its AvenCore objects.
    menu item, edit the native field and require one Tab switcher suggestion
    in General. Down and Return must select row zero. Close the transient
    editor, keep the local filter untouched and restore pane focus.
-2. Mount the 480 × 300 Eidos General scroll with three independent Swift
-   sessions for Startup, Sidebar and address bar, and Tab switcher. Send
-   opcode 1, the common little-endian UInt64 revision and the three actual
+2. Mount the 480 × 300 Eidos General scroll with four independent Swift
+   sessions for Startup, Default browser, Sidebar and address bar, and
+   Tab switcher. Send
+   opcode 1, the common little-endian UInt64 revision and the four actual
    JSON frames separated by LF with no trailing separator. The synthetic
    store is an in-memory Workspace. The Mac quit-warning input is fixed on.
-3. Check the three laid-out headings in order. The test-only 500-point spacer
+3. Check the four laid-out headings in order. The test-only 500-point spacer
    places Tab switcher below the initial viewport. Pass the mounted titles
    through the demand owner's completeLayout. Deliver opcode 2 with the same
-   revision and the authorized index 2 once. Reject a second completion.
+   revision and the authorized index 3 once. Reject a second completion.
    Require the whole heading inside the viewport with pane focus unchanged.
 4. Separately scroll to the View menu below the heading. Dispatch its Gallery
    item's selector to its own target. Require a single exact event for the
@@ -29,8 +30,16 @@ product with testing enabled, including its AvenCore objects.
    reject replay and apply only the validated layout change through
    Workspace.updateBrowserPreferences. Refresh all groups at revision two.
    Check all menu and switch values and retry the obsolete target and event.
-5. Reopen search and use the native Back button to return to Links. Retire
-   all three owners and remove the empty pane. No additional intent is valid.
+5. Scroll to the **Make Default…** button and verify its visible title and
+   **Make Aven the default browser** accessibility name. Activate the
+   synthetic target on revision two and require exactly one scoped
+   `default|open` message. Stop at the coordinator’s `macMakeDefault`
+   effect. Reject replay immediately and after presenting revision three,
+   including a retained action from the old button. Require unchanged
+   preferences, pane focus and a newly enabled button. This host never
+   queries or changes the system default browser.
+6. Reopen search and use the native Back button to return to Links. Retire
+   all four owners and remove the empty pane. No additional intent is valid.
 
 ## Provenance and limits
 
@@ -41,7 +50,7 @@ local key events, target dispatch and an isolated window. It does not
 validate production routing, persistence, global shortcuts, physical
 input, VoiceOver or the complete General layout.
 
-## Verification · 1 January 2027
+## Earlier three-group verification · 1 January 2027
 
 Two launches passed all prior and additional checks in a hidden macOS
 26.6.2 aven-test session with separate temporary homes, no shared clipboard,
