@@ -165,7 +165,9 @@ extension EngineSmoke {
             panel.isReleasedWhenClosed = false
             defer { panel.close() }
             var dismissed = false
-            let actions = PageActions(store: shortcutStore, confirmPlayback: { _ in }, dismiss: { dismissed = true })
+            let navigation = PageActions.Navigation()
+            let actions = PageActions(
+                store: shortcutStore, confirmPlayback: { _ in }, dismiss: { dismissed = true }, navigation: navigation)
             let view = NSHostingView(rootView: actions.background(Color(nsColor: .windowBackgroundColor)))
             view.sizingOptions = [.intrinsicContentSize]
             panel.contentView = view
@@ -201,6 +203,10 @@ extension EngineSmoke {
                 guard let folder = ProcessInfo.processInfo.environment["AVEN_LORICA_RENDERS"],
                     let root = panel.contentView, !panel.isVisible
                 else { return }
+                if root === view {
+                    panel.setContentSize(rect.size)
+                    view.frame.size = rect.size
+                }
                 try await Task.sleep(for: .milliseconds(180))
                 root.layoutSubtreeIfNeeded()
                 if root === view {
@@ -223,6 +229,19 @@ extension EngineSmoke {
                 let privacy = ContentBlockingSettings(store: shortcutStore)
                 panel.contentView = NSHostingView(rootView: privacy.background(Color(nsColor: .windowBackgroundColor)))
                 panel.setContentSize(size)
+            }
+            func openProtection() async throws {
+                // Unpresented SwiftUI buttons have no accessibility children. Enter via the same route as the row.
+                guard let target = actions.protectionDetail else { throw ProtectionFailure("Missing document") }
+                navigation.detail = target
+                guard await waitFor({ button("Site not working?") != nil })
+                else { throw ProtectionFailure("Site protection disclosure did not open") }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            if !packs {
+                try await Task.sleep(for: .milliseconds(250))
+                if !original { try await capture("overview") }
+                try await openProtection()
             }
             if original {
                 try await click("Site not working?")
@@ -299,10 +318,14 @@ extension EngineSmoke {
                 try await verify("0000000")
                 return
             }
-            guard await waitFor({ button("Site not working?") != nil }) else {
-                throw ProtectionFailure("Missing embedded repair view")
-            }
             try await capture("page")
+            try await click("Site controls")
+            try await capture("controls")
+            try await click("Back")
+            guard await waitFor({ button("Blocked requests") == nil }) else {
+                throw ProtectionFailure("Site protection did not return to Page Actions")
+            }
+            try await openProtection()
             let original = shortcutStore.preferences.contentBlocking
             try toggle(.off)
             guard await waitFor({ page.title == "visible" }),
@@ -324,11 +347,11 @@ extension EngineSmoke {
             try await click("Back")
             try await click("Site not working?")
             try await capture("repair")
-            try await click("Show hidden elements")
+            try toggle(.on)
             guard await waitFor({ page.title == "visible" }), page.blockedRequests == 3 else {
                 throw ProtectionFailure("Reveal changed manual or network policy")
             }
-            try await click("Restore element hiding")
+            try toggle(.off)
             guard await waitFor({ page.title == "hidden" }) else { throw ProtectionFailure("Restore failed") }
             let before = page.profileDocument
             try await click("Allow ads for one reload")

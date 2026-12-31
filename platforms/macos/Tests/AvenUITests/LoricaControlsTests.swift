@@ -130,9 +130,113 @@
                     XCTAssertEqual(last, "openOriginal")
                 } else {
                     XCTAssertFalse(
-                        descendants(view).compactMap { $0 as? NSButton }.contains { $0.title == "Open original link" })
+                        descendants(view).compactMap { $0 as? NSButton }.contains {
+                            ($0.accessibilityLabel() ?? $0.title).hasPrefix("Open original link")
+                        })
                 }
             }
+        }
+
+        func testDisclosureRequiresCurrentDocument() throws {
+            _ = NSApplication.shared
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
+            defer { store.shutdown() }
+            store.navigate("https://news.example/")
+            let tab = try XCTUnwrap(store.selectedTab)
+            let page = QuickViewTestPage(tab.id.uuidString)
+            page.url = tab.url
+            store.pages[tab.id] = page
+            let panel = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 304, height: 620),
+                styleMask: .borderless, backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            defer { panel.close() }
+            let navigation = PageActions.Navigation()
+            let actions = PageActions(store: store, confirmPlayback: { _ in }, dismiss: {}, navigation: navigation)
+            let view = NSHostingView(rootView: actions.transaction { $0.disablesAnimations = true })
+            panel.contentView = view
+            settle(view)
+            let target = try XCTUnwrap(actions.protectionDetail)
+            XCTAssertFalse(panel.isVisible)
+            XCTAssertNil(navigation.detail)
+            XCTAssertFalse(descendants(view).contains { $0 is LoricaSurface.Container })
+            navigation.detail = target
+            settle(view)
+            let controls = try XCTUnwrap(descendants(view).first { $0 is LoricaSurface.Container })
+            try button(controls, "Back").performClick(nil)
+            settle(view)
+            XCTAssertNil(navigation.detail)
+            XCTAssertFalse(descendants(view).contains { $0 is LoricaSurface.Container })
+            navigation.detail = target
+            settle(view)
+            let failed = try XCTUnwrap(descendants(view).compactMap { $0 as? LoricaSurface.Container }.first)
+            // Lorica rejects a negative exception count. Its Back control disappears with the host.
+            failed.apply(
+                .init(
+                    ads: true, trackers: true, hiding: true, exceptionCount: -1, site: nil, lists: nil, error: nil))
+            settle(view)
+            XCTAssertNil(failed.host)
+            try button(failed, "Back").performClick(nil)
+            settle(view)
+            XCTAssertNil(navigation.detail)
+            navigation.detail = target
+            settle(view)
+            XCTAssertTrue(descendants(view).contains { $0 is LoricaSurface.Container })
+            page.profileDocument = "different"
+            store.pageDidChange(page.identifier)
+            settle(view)
+            XCTAssertNil(navigation.detail)
+            XCTAssertFalse(descendants(view).contains { $0 is LoricaSurface.Container })
+            XCTAssertFalse(panel.isVisible)
+        }
+
+        func testPanelSizingAndBack() throws {
+            _ = NSApplication.shared
+            let view = LoricaSurface.Container(page: true)
+            defer { view.close() }
+            let host = try XCTUnwrap(view.host)
+            var site = ProtectionSnapshot.Site(
+                host: "news.example", allowAds: false, allowTrackers: false, blockedAds: 14,
+                blockedTrackers: 8, blockedRequests: 18)
+            site.canRepair = true
+            site.repair = .init(
+                ["canReveal": 1, "canReload": 1, "revealed": 0, "adsPaused": 0],
+                originalHost: "shop.example")
+            site.hiddenElements = 6
+            site.destinations = [
+                .init(host: "news.example", ads: 12, trackers: 4, requests: 12),
+                .init(host: "tracker.example", ads: 2, trackers: 4, requests: 6),
+            ]
+            var actions = [String]()
+            host.onIntent = { data in
+                let intent = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                if let op = intent?["op"] as? String { actions.append(op) }
+            }
+            view.apply(
+                .init(
+                    ads: true, trackers: true, hiding: true, exceptionCount: 0, site: site,
+                    lists: .init(["revision": 42, "ready": 1, "automatic": 1]), error: nil))
+            func fit() {
+                let size = host.sizeThatFits(width: 276)
+                view.setFrameSize(size)
+                settle(view)
+                XCTAssertGreaterThan(size.height, 120)
+                XCTAssertNil(view.window)
+            }
+            fit()
+            try button(view, "Blocked requests").performClick(nil)
+            fit()
+            try button(view, "Back").performClick(nil)
+            fit()
+            try button(view, "Site not working?").performClick(nil)
+            fit()
+            try button(view, "Change site settings").performClick(nil)
+            fit()
+            try button(view, "Back").performClick(nil)
+            settle(view)
+            XCTAssertEqual(actions, ["inspect", "inspect", "back"])
         }
 
         func testMountedSettingsAndPage() throws {
