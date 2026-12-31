@@ -44,3 +44,12 @@ The Page Actions checks through `1ae7ec10` used Eidos #29 on 31 December
 including the fixed permission sequence. Windows ARM64 compilation, both
 toolbar exchanges and nine runner tests passed. The [native permission
 checks](permission-view.md#isolated-native-checks--qui-583) ran separately.
+
+The 31 December 2026 Settings and command submission run at
+`100f3c26` used [Eidos #33](https://github.com/quiddance/eidos/tree/d4b3c21d070b9e9a6bf92a944929949055fbaf92).
+The 200 Swift tests across 34 suites included the shared Settings search
+transfer and the regular-window command submission checks. All 24 Rust
+configurations passed, including 13 Settings tests and 14 named host
+tests. Windows ARM64 checks, both toolbar exchanges and nine runner tests
+passed. The [native Windows search runs](../../tools/eidos-settings-probe/native/windows/search.md)
+are separate. Keep the popup failure distinct from closed-list coverage.
