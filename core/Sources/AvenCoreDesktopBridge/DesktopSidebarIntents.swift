@@ -46,12 +46,18 @@ final class DesktopSidebarBinding {
         return Presentation(token: token, bytes: bytes)
     }
 
-    /// The result is a command target, never authority for a later workspace mutation.
-    func resolve(_ bytes: Data, state: DesktopSidebarState) -> Target? {
+    func isCurrent(_ state: DesktopSidebarState) -> Bool {
         guard let owner, let current, state.windowID == window, state.spaceID == current.state.spaceID,
             state.loadedTabIDs == current.state.loadedTabIDs, state.selection == current.state.selection,
             current.access == owner.protectedAccessRevision, current.workspace == owner.revision,
-            current.rows == owner.commandRevisions(in: window == owner.primaryWindowID ? nil : window)?.rows,
+            current.rows == owner.commandRevisions(in: window == owner.primaryWindowID ? nil : window)?.rows
+        else { return false }
+        return true
+    }
+
+    /// The result is a command target, never authority for a later workspace mutation.
+    func resolve(_ bytes: Data, state: DesktopSidebarState) -> Target? {
+        guard isCurrent(state), let owner, let current,
             bytes.count <= 192, let text = String(data: bytes, encoding: .ascii)
         else { return nil }
         let fields = text.components(separatedBy: "|")
