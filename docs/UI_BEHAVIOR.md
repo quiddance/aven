@@ -513,6 +513,8 @@ Prepared Windows LibraryMotion fixture-rooting precondition, 23 November 2026: t
 
 ### Reset pinned tabs in a Windows Space
 
+The inactive [shared reset owner](../plans/eidos/space-reset.md) checks the invoked Space again before each decision. Its [synthetic tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopSpaceResetTests.swift) cover an inactive Space, a late veto, document replacement, competing actions and retry. Mac still resets the current Space through its existing command. The shared owner has no live prompt or page host yet.
+
 Choose **Reset Pinned Tabs in This Space…** in Space Settings or in a Space’s menu in Manage Spaces. A menu addresses the Space that opened it, including an inactive one. A shortcut assigned in Settings uses the current Space. There is no default binding. The action needs an accessible regular Space with at least one pin or Essential. It is unavailable in detached and private windows, Glance, locked Spaces and while a competing operation owns the window.
 
 The owning window asks once, names the Space and explains that unsaved changes may be lost. Cancel or Escape keeps all pages. After **Reset Pinned Tabs**, each live document that needs confirmation can still refuse. Keep every row and draft through the last decision and block repeated requests. A refusal, loss of ownership or changed document or workspace cancels the entire reset. Restore the available actions in every affected window so the next click can select a pin immediately. On success the saved titles and addresses replace the current ones together. Retire the affected pages without opening sleeping pins. Keep pins, Essentials, folders, ordinary tabs, other Spaces and the archive in place.
