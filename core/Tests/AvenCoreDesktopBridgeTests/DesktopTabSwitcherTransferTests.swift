@@ -63,10 +63,12 @@ final class DesktopTabSwitcherTransferTests: XCTestCase {
     func testOnlyLatestMountCanResolveTheSameHold() throws {
         let hold = try open()
         let old = Transfer(hold: hold)
-        let current = Transfer(hold: hold)
         XCTAssertNotNil(old.frame(revision: 1))
-        XCTAssertNotNil(current.frame(revision: 1))
+        let current = Transfer(hold: hold)
         XCTAssertNil(old.resolve(event(old), admitted: true))
+        XCTAssertNotNil(current.frame(revision: 1))
+        XCTAssertNil(old.frame(revision: 2))
+        XCTAssertNil(old.resolve(event(old, "2|pick|1"), admitted: true))
         XCTAssertEqual(current.resolve(event(current), admitted: true), ids[1])
     }
 
@@ -135,15 +137,18 @@ extension DesktopTabSwitcherTransferTests {
         let space = try XCTUnwrap(privateWindow.snapshot?.selectedSpaceID)
         let id = try XCTUnwrap(
             privateWindow.apply(.addTab, id: space.uuidString, value: "https://private.test/", argument: "Private tab"))
-        let window = UUID()
+        XCTAssertNil(
+            DesktopTabSwitcher(
+                privateWindow: privateWindow, generation: owner.primaryWindowID,
+                platform: .windows, previous: ids[0], loaded: Set(ids), backward: false))
         let hold = try XCTUnwrap(
             DesktopTabSwitcher(
-                privateWindow: privateWindow, generation: privateWindow.generation, windowID: window,
+                privateWindow: privateWindow, generation: privateWindow.generation,
                 platform: .windows, previous: ids[0], loaded: Set(ids), backward: false))
         let transfer = Transfer(hold: hold)
         let data = try XCTUnwrap(transfer.frame(revision: 1))
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(json["window"] as? String, window.uuidString)
+        XCTAssertEqual(json["window"] as? String, privateWindow.generation.uuidString)
         XCTAssertEqual(json["rows"] as? [[String: String]], [["title": "Private tab", "space": "Private Browsing"]])
         let wrong = Data("1|\(owner.primaryWindowID.uuidString)|\(transfer.session.uuidString)|1|pick|0".utf8)
         XCTAssertNil(transfer.resolve(wrong, admitted: true))

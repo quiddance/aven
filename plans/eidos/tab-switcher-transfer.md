@@ -2,8 +2,8 @@
 
 Use one [DesktopTabSwitcherTransfer](../../core/Sources/AvenCoreDesktopBridge/DesktopTabSwitcherTransfer.swift)
 per mounted list and [hold](tab-switcher.md) on the owning loop. The regular
-window ID comes from the hold. The private owner supplies its native window
-UUID separately from the private generation. Bind the receiver independently
+window ID comes from the hold. The private window identity is its verified
+generation, as in DesktopPageScope. Bind the receiver independently
 to that window and the transfer's fresh session UUID. Discard both the
 projection and the hold on dismissal, remount, access or focus loss. Clear
 the view on a failed frame. Keep all frames and events ephemeral and local,
@@ -24,8 +24,8 @@ arbitrary user or page text. This is no general redaction guarantee.
 The exact ASCII event is `1|WINDOW|SESSION|revision|pick|index`. Match only
 against the latest frame. Duplicate labels are valid. The ordered tab IDs
 and highlight belong to the immutable choices object kept in Swift.
-Each list publication replaces that identity even across transfers sharing
-one hold. Reacquire choices after publication. An event matching the exact
+Only the newest mount on a hold can publish or resolve a frame. Each
+publication replaces the choices identity. Reacquire choices after publication. An event matching the exact
 version, window, session and revision prefix spends the frame before
 checking the action, index or admission, including malformed suffixes. The existing
 finish path checks current choices identity, selection, routes, scope,

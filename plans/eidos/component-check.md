@@ -203,3 +203,23 @@ reached Rust. The revised probe queues a competing change and requires one
 intent and three disabled controls after dispatch. These are native control
 checks. Browser keyboard operation, focus restoration and screen readers
 remain open.
+
+## Recent Tabs rows · QUI-628 through QUI-630
+
+On 31 December 2026 the [Swift peer](../../tools/eidos-recent-check/main.swift)
+and [Rust peer](../../platforms/desktop/desktop-view/examples/switcher_rows_exchange.rs)
+used two identically labelled tabs. Both host policies stepped the highlight
+back to the first item. A click on the second returned its identity once.
+The stored and in-memory selections stayed on the first tab. Review caught
+a private window identity mismatch and a superseded mount that could publish
+again. The transfer tests cover both fixes.
+
+The integrated run with Eidos #43 passed 270 Swift tests across 42 suites,
+25 Rust configurations with Windows ARM64 checks, seven exchanges and 13
+runner tests. All 28 combined-host tests passed. The isolated
+[AppKit](../../tools/eidos-settings-probe/native/Recent.md) and
+[WinUI](../../tools/eidos-settings-probe/native/windows/recent.md) probes
+passed twice each. The first Windows check ran before the buttons loaded.
+It now waits for Loaded under the existing watchdog. Both guests rejected
+stale and competing actions. Real browser selection, spoken feedback,
+motion and Gallery remain open.

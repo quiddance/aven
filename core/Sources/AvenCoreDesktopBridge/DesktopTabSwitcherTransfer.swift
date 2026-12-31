@@ -30,12 +30,13 @@ final class DesktopTabSwitcherTransfer {
 
     init(hold: DesktopTabSwitcher) {
         self.hold = hold
+        hold.listMount = self
     }
 
     func frame(revision: UInt64) -> Data? {
         displayed = nil
-        guard revision > self.revision, let current = hold.choices, let rows = hold.list(current),
-            let choices = hold.choices
+        guard hold.listMount === self, revision > self.revision, let current = hold.choices,
+            let rows = hold.list(current), hold.listMount === self, let choices = hold.choices
         else { return nil }
         self.revision = revision
         let frame = Frame(
@@ -46,14 +47,15 @@ final class DesktopTabSwitcherTransfer {
     }
 
     func resolve(_ event: Data, admitted: Bool) -> UUID? {
-        guard let (choices, rows) = displayed else { return nil }
+        guard hold.listMount === self, let (choices, rows) = displayed else { return nil }
         let prefix = "1|\(window.uuidString)|\(session.uuidString)|\(revision)|"
         guard event.starts(with: prefix.utf8) else { return nil }
         displayed = nil
         guard event.count <= 128,
             let index = rows.indices.first(where: { event.elementsEqual("\(prefix)pick|\($0)".utf8) })
         else { return nil }
-        return hold.finish(choices, selecting: choices.ids[index], admitted: admitted, matching: rows)
+        let result = hold.finish(choices, selecting: choices.ids[index], admitted: admitted, matching: rows)
+        return hold.listMount === self ? result : nil
     }
 
     static func rows(_ choices: DesktopTabSwitcher.Choices, in workspace: Workspace) -> [Row]? {

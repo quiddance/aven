@@ -57,6 +57,7 @@ final class DesktopTabSwitcher {
     }
 
     let windowID: UUID
+    weak var listMount: DesktopTabSwitcherTransfer?
     private let read: () -> Source?
     private let platform: Platform
     private let space: UUID
@@ -91,10 +92,10 @@ final class DesktopTabSwitcher {
     }
 
     convenience init?(
-        privateWindow: DesktopPrivateWindow, generation: UUID, windowID: UUID, platform: Platform,
+        privateWindow: DesktopPrivateWindow, generation: UUID, platform: Platform,
         previous: UUID?, loaded: Set<UUID>, backward: Bool
     ) {
-        self.init(windowID: windowID, platform: platform, previous: previous, loaded: loaded, backward: backward) {
+        self.init(windowID: generation, platform: platform, previous: previous, loaded: loaded, backward: backward) {
             [weak privateWindow] in
             privateWindow?.switcherSource(generation: generation)
         }
