@@ -134,6 +134,25 @@ final class DesktopSettingsDemand {
             target, current: context.host, features: context.features, admitted: context.admitted)
     }
 
+    /// Include the mounted pane's laid-out static headings, even below the fold.
+    /// Exclude hidden controls. Use the matching index synchronously before layout changes.
+    func completeLayout(
+        _ heading: Search.Heading, pane: Navigation.Pane, laidOutStaticTitles: [String],
+        in context: Context, deliver: (Int) -> Void
+    ) -> Bool {
+        // An obsolete callback must not consume a different pending destination.
+        guard reveal?.heading == heading else { return false }
+        let eligible = canReveal(heading, in: context)
+        reveal = nil
+        guard eligible, context.focus == .settings, pane == .section(heading.section) else { return false }
+        var matches = laidOutStaticTitles.indices.lazy.filter {
+            laidOutStaticTitles[$0].utf8.elementsEqual(heading.title.utf8)
+        }.makeIterator()
+        guard let index = matches.next(), matches.next() == nil else { return false }
+        deliver(index)
+        return true
+    }
+
     /// Use on admission loss, failed delivery, profile replacement or removal of the feature.
     func invalidate() {
         transfer?.retire()
