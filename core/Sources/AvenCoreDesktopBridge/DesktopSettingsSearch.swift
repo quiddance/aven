@@ -47,6 +47,19 @@ final class DesktopSettingsSearch {
         let title: String
         fileprivate let scope: Navigation.Scope
         fileprivate let features: Set<Feature>
+
+        /// Only the demand owner can authorize this change in the committed destination scope.
+        func afterClosingExceptions() -> Heading? {
+            guard section != .privacy, let updated = DesktopSettingsSearch.closingExceptions(in: features)
+            else { return nil }
+            return Heading(section: section, title: title, scope: scope, features: updated)
+        }
+    }
+
+    static func closingExceptions(in features: Set<Feature>) -> Set<Feature>? {
+        guard features.contains(.macSiteExceptions), features.isDisjoint(with: [.blocking, .macSiteProtection])
+        else { return nil }
+        return features.subtracting([.macSiteExceptions]).union([.macSiteProtection])
     }
 
     enum Effect: Equatable {

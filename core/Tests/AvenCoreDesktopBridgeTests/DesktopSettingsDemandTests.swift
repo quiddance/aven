@@ -173,4 +173,56 @@ final class DesktopSettingsDemandTests: XCTestCase {
         XCTAssertNotNil(demand.perform(try event("enter"), in: context()))
         XCTAssertEqual(navigation.snapshot.selected, .advanced)
     }
+
+    private func leaveExceptions() throws -> Search.Heading {
+        features = [.macSiteExceptions, .macProfiles]
+        XCTAssertTrue(
+            navigation.perform(.select(.privacy), from: navigation.snapshot.scope, current: host, admitted: true))
+        XCTAssertNotNil(demand.open(.menu, in: context()))
+        _ = try edit("browsing data")
+        let effects = try XCTUnwrap(demand.perform(event("enter"), in: context()))
+        guard case .revealAfterLayout(let heading) = effects.last else { throw CocoaError(.fileReadUnknown) }
+        XCTAssertEqual(heading.title, "Browsing data")
+        XCTAssertEqual(navigation.snapshot.pane, .section(.profiles))
+        return heading
+    }
+
+    func testLeavingPrivacyPreservesRevealAndReturnAcrossExceptionsUnmount() throws {
+        let heading = try leaveExceptions()
+        XCTAssertTrue(demand.canReveal(heading, in: context()))
+        features = [.macSiteProtection, .macProfiles]
+        XCTAssertTrue(demand.canReveal(heading, in: context()))
+        XCTAssertEqual(try frame(demand.open(.menu, in: context()))["back"] as? Bool, true)
+        XCTAssertNotNil(demand.perform(try event("back"), in: context()))
+        XCTAssertEqual(navigation.snapshot.pane, .section(.privacy))
+    }
+
+    func testDepartureCanBeObservedAtReopenButNotDuringInput() throws {
+        _ = try leaveExceptions()
+        features = [.macSiteProtection, .macProfiles]
+        XCTAssertEqual(try frame(demand.open(.menu, in: context()))["back"] as? Bool, true)
+        let session = try XCTUnwrap(demand.session)
+        features = [.macSiteExceptions, .macProfiles]
+        XCTAssertNil(demand.edit("privacy", session: session, revision: 1, in: context()))
+        XCTAssertNil(demand.session)
+        XCTAssertTrue(
+            navigation.perform(.select(.privacy), from: navigation.snapshot.scope, current: host, admitted: true))
+        XCTAssertNotNil(demand.open(.menu, in: context()))
+        _ = try edit("browsing data")
+        features = [.macSiteProtection, .macProfiles]
+        XCTAssertNil(demand.perform(try event("enter"), in: context()))
+        XCTAssertEqual(navigation.snapshot.pane, .section(.privacy))
+    }
+
+    func testDepartureNeverAuthorizesOtherChangesOrReversal() throws {
+        let heading = try leaveExceptions()
+        features = [.macSiteProtection]
+        XCTAssertFalse(demand.canReveal(heading, in: context()))
+        let next = try leaveExceptions()
+        features = [.macSiteProtection, .macProfiles]
+        XCTAssertTrue(demand.canReveal(next, in: context()))
+        features = [.macSiteExceptions, .macProfiles]
+        XCTAssertFalse(demand.canReveal(next, in: context()))
+        XCTAssertEqual(try frame(demand.open(.menu, in: context()))["back"] as? Bool, false)
+    }
 }

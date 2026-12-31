@@ -26,6 +26,7 @@ final class DesktopSettingsDemand {
     private var issued: (scope: Navigation.Scope, features: Set<Search.Feature>)?
     private var origin: Navigation.Origin?
     private var reveal: (heading: Search.Heading, transfer: DesktopSettingsSearchTransfer)?
+    private var afterDeparture: Set<Search.Feature>?
     private var retired = false
 
     init(_ navigation: Navigation) {
@@ -45,9 +46,20 @@ final class DesktopSettingsDemand {
         }
     }
 
+    /// Privacy owns the exceptions editor locally. It disappears when its pane unmounts.
+    private func reconcileDeparture(in context: Context) {
+        guard let afterDeparture, issued?.scope == context.scope, context.scope == navigation.snapshot.scope,
+            afterDeparture == context.features
+        else { return }
+        issued = (context.scope, afterDeparture)
+        self.afterDeparture = nil
+    }
+
     /// Invoke synchronously after native command resolution, never from a global browser binding.
     func open(_ invocation: Invocation, in context: Context) -> Data? {
         guard transfer == nil, context.focus == .settings, accepts(context) else { return nil }
+        reconcileDeparture(in: context)
+        afterDeparture = nil
         if issued?.scope != context.scope || issued?.features != context.features { origin = nil }
         reveal = nil
         let transfer = DesktopSettingsSearchTransfer(demand: navigation, origin: origin)
@@ -105,14 +117,21 @@ final class DesktopSettingsDemand {
         let destination = navigation.snapshot
         origin = transfer.returned || destination.pane == pane ? nil : start
         issued = (destination.scope, context.features)
+        if pane == .section(.privacy), destination.pane != pane, !transfer.returned {
+            afterDeparture = Search.closingExceptions(in: context.features)
+        }
         if case .revealAfterLayout(let heading) = effects.last { reveal = (heading, transfer) }
         return effects
     }
 
     func canReveal(_ heading: Search.Heading, in context: Context) -> Bool {
-        guard let reveal, reveal.heading == heading, current(context) else { return false }
+        guard let reveal, reveal.heading == heading else { return false }
+        reconcileDeparture(in: context)
+        guard current(context) else { return false }
+        let target =
+            context.features.contains(.macSiteProtection) ? heading.afterClosingExceptions() ?? heading : heading
         return reveal.transfer.canReveal(
-            heading, current: context.host, features: context.features, admitted: context.admitted)
+            target, current: context.host, features: context.features, admitted: context.admitted)
     }
 
     /// Use on admission loss, failed delivery, profile replacement or removal of the feature.
@@ -120,6 +139,7 @@ final class DesktopSettingsDemand {
         transfer?.retire()
         transfer = nil
         issued = nil
+        afterDeparture = nil
         origin = nil
         reveal = nil
     }
