@@ -3,9 +3,20 @@ import Foundation
 
 extension Workspace {
     func archiveRestoreStatus(_ record: ArchivedTab) -> WorkspaceStatus {
+        archiveRestoreStatus(record, live: tabLocation(record.tab.id) != nil)
+    }
+
+    /// Match tabLocation's membership test in this exact snapshot, including any Space masking.
+    /// The lookup is nonescaping and built only when a candidate needs a collision check.
+    func withArchiveRestoreStatus<Result>(_ body: ((ArchivedTab) -> WorkspaceStatus) -> Result) -> Result {
+        lazy var live = Set(spaces.lazy.flatMap { $0.tabs.lazy.map(\.id) })
+        return body { record in archiveRestoreStatus(record, live: live.contains(record.tab.id)) }
+    }
+
+    private func archiveRestoreStatus(_ record: ArchivedTab, live: @autoclosure () -> Bool) -> WorkspaceStatus {
         guard profiles.contains(where: { $0.id == record.profileID }),
             record.tab.profileID.map({ $0 == record.profileID }) ?? true,
-            tabLocation(record.tab.id) == nil
+            !live()
         else { return .invalid }
         guard isDesktopPage(record.tab.url),
             redirectProfile(for: record.tab.url, originatingProfile: record.profileID, isPrivate: false) == nil
