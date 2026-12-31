@@ -24,7 +24,7 @@ struct ContentBlockingSettings: View {
                         }
                         exceptions
                     } else {
-                        SettingsGroup("Site protection") {
+                        SettingsGroup("Site protection", verticalInset: 4) {
                             if let browserID, let source = store.browserSettingsSource(browserID) {
                                 ProfileControls(owner: store, source: source) { exceptionsOpen = true }
                                     .id(source.settingsWindowID)
