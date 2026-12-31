@@ -13,6 +13,14 @@ EidosUi* aven_general_pane_create(EidosBytes window,
                                   EidosBytes default_browser,
                                   EidosBytes sidebar,
                                   EidosBytes switcher);
+// Five distinct sessions. Append LF Web transparency JSON to opcode 1.
+// Opcode 2 additionally accepts heading byte 4 for Web transparency.
+EidosUi* aven_general_transparency_create(EidosBytes window,
+                                          EidosBytes startup,
+                                          EidosBytes default_browser,
+                                          EidosBytes sidebar,
+                                          EidosBytes switcher,
+                                          EidosBytes transparency);
 #ifdef __cplusplus
 }
 #endif
