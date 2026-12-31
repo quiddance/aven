@@ -2,7 +2,7 @@ import AvenCore
 import Foundation
 
 extension Workspace {
-    fileprivate func archiveRestoreStatus(_ record: ArchivedTab) -> WorkspaceStatus {
+    func archiveRestoreStatus(_ record: ArchivedTab) -> WorkspaceStatus {
         guard profiles.contains(where: { $0.id == record.profileID }),
             record.tab.profileID.map({ $0 == record.profileID }) ?? true,
             tabLocation(record.tab.id) == nil
