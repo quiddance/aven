@@ -27,6 +27,7 @@ final class DesktopSettingsSearchTransfer {
     private let navigation: Navigation
     private let search: Search
     private var active: Binding?
+    private var pending: Search.Heading?
     private let demand: Bool
     private let origin: Navigation.Origin?
     private(set) var returned = false
@@ -52,6 +53,8 @@ final class DesktopSettingsSearchTransfer {
         _ text: String, from scope: Navigation.Scope, current: Navigation.Host, features: Set<Search.Feature>,
         admitted: Bool
     ) -> Data? {
+        // Windows clears the editor before revealing the selected destination.
+        let committed = text.isEmpty ? pending : nil
         retire()
         guard revision < UInt64.max else { return nil }
         revision += 1
@@ -69,12 +72,16 @@ final class DesktopSettingsSearchTransfer {
             return nil
         }
         active = Binding(scope: scope, features: features, results: results)
+        if let committed, canReveal(committed, current: current, features: features, admitted: admitted) {
+            pending = committed
+        }
         return data
     }
 
     /// Call on delivery failure, popup dismissal without an edit, or teardown.
     func retire() {
         active = nil
+        pending = nil
         search.retire()
     }
 
@@ -92,8 +99,9 @@ final class DesktopSettingsSearchTransfer {
         revision source: UInt64, listOpen: Bool, focused: Bool, hasText: Bool,
         current: Navigation.Host, features: Set<Search.Feature>, admitted: Bool
     ) -> [Search.Effect]? {
-        guard source == revision, let active = binding(current: current, features: features, admitted: admitted)
-        else { return nil }
+        guard source == revision else { return nil }
+        pending = nil
+        guard let active = binding(current: current, features: features, admitted: admitted) else { return nil }
         let effects = search.perform(
             .dismiss(listOpen: listOpen, focused: focused, hasText: hasText),
             from: active.scope, current: current, features: features, admitted: admitted)
@@ -139,8 +147,27 @@ final class DesktopSettingsSearchTransfer {
         } else {
             return nil
         }
-        defer { retire() }
-        return search.perform(action, from: active.scope, current: current, features: features, admitted: admitted)
+        let effects = search.perform(
+            action, from: active.scope, current: current, features: features, admitted: admitted)
+        retire()
+        if !demand, case .revealAfterLayout(let heading) = effects?.last {
+            pending = heading
+        }
+        return effects
+    }
+
+    /// Windows only. Consume the exact committed request before qualification or reentrant delivery.
+    func completeLayout(
+        _ heading: Search.Heading, pane: Navigation.Pane, laidOutStaticTitles: [String],
+        current: Navigation.Host, features: Set<Search.Feature>, admitted: Bool, deliver: (Int) -> Void
+    ) -> Bool {
+        guard pending == heading else { return false }
+        pending = nil
+        guard canReveal(heading, current: current, features: features, admitted: admitted),
+            let index = heading.layoutIndex(in: pane, titles: laidOutStaticTitles)
+        else { return false }
+        deliver(index)
+        return true
     }
 
     func canReveal(_ heading: Search.Heading, current: Navigation.Host, features: Set<Search.Feature>, admitted: Bool)

@@ -16,6 +16,32 @@ Capture the issuing frame with each callback. Send ASCII `1|WINDOW|SESSION|REV|A
 
 Recheck live admission, host and features on dispatch. One accepted action consumes the whole binding. The original search owner maps the captured list to an effect sequence and navigation owns section history and detail precedence. Recheck canReveal before and after layout while applying a deferred heading effect. For a committed result in the same context, call DesktopSettingsTransfer.presentCurrent with the resulting scope and refresh the header against that same scope. This advances both independent presentation revisions while keeping a deferred reveal valid through layout. A stale or denied sidebar request returns no frame and retires its prior binding. For actual context changes always use DesktopSettingsTransfer.refresh, even on identical inputs. It rotates the scope, invalidating prior lists and deferred headings. On loss of admission clear both presentations.
 
+## One-shot Windows layout completion · QUI-639
+
+After a successful Windows pick or Enter, keep the exact heading effect
+and its issuing transfer. Check `canReveal` before layout. This eligibility
+query alone never authorizes a delivery. Once the pane is laid out, pass
+the heading, actual pane, ordered visible static titles (including those
+below the fold), fresh host, features and admission to `completeLayout`.
+Only a single byte-exact UTF-8 title match in that pane qualifies. Use the
+delivered zero-based index synchronously before the mounted list changes.
+
+The issuing transfer consumes the matching request before validation and
+delivery, even on failure or reentry. An obsolete heading cannot consume
+a newer request. A successful empty header refresh keeps the request only
+in the same committed scope with unchanged eligibility. A nonempty edit,
+current dismissal, Back, explicit retirement or failed refresh cancels it.
+Keep using the [Mac demand owner](settings-demand.md) for its own history,
+focus and capability checks. Both paths share the exact title lookup.
+
+Reviewed 31 December 2026 UTC at Aven `997c5d8c` against
+[desktop search](../../core/Sources/AvenCoreDesktopBridge/DesktopSettingsSearch.swift),
+[Mac layout completion](../../core/Sources/AvenCoreDesktopBridge/DesktopSettingsDemand.swift)
+and the [Windows transfer](../../core/Sources/AvenCoreDesktopBridge/DesktopSettingsSearchTransfer.swift).
+[Transfer tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSettingsSearchTransferTests.swift)
+exercise same-title replacement, failed qualification, Back, editor
+lifetime and nested callbacks without native layout or scrolling.
+
 ## Evidence
 
 On 31 December 2026 the implementation used Aven 546c057d, docs/UI_BEHAVIOR.md Windows Settings header behavior, DESIGN.md and the existing DesktopSettingsSearch, DesktopSettingsNavigation and DesktopSettingsTransfer Swift sources. DesktopSettingsSearchTransferTests compares five synthetic frames in platforms/desktop/settings-view/tests/fixtures/search-v1.jsonl after substituting only the generated session. The sequence selects the second trackers result, closes the list, shows no matches, submits the first search result with Enter and goes Back. All seven focused XCTest cases passed with the DesktopSettingsSearchTransferTests filter. These focused Swift checks do not exercise native input, accessibility, visual layout or browser routing.

@@ -144,11 +144,9 @@ final class DesktopSettingsDemand {
         guard reveal?.heading == heading else { return false }
         let eligible = canReveal(heading, in: context)
         reveal = nil
-        guard eligible, context.focus == .settings, pane == .section(heading.section) else { return false }
-        var matches = laidOutStaticTitles.indices.lazy.filter {
-            laidOutStaticTitles[$0].utf8.elementsEqual(heading.title.utf8)
-        }.makeIterator()
-        guard let index = matches.next(), matches.next() == nil else { return false }
+        guard eligible, context.focus == .settings,
+            let index = heading.layoutIndex(in: pane, titles: laidOutStaticTitles)
+        else { return false }
         deliver(index)
         return true
     }

@@ -201,3 +201,109 @@ final class DesktopSettingsSearchTransferTests: XCTestCase {
         XCTAssertNil(perform(event("enter")))
     }
 }
+
+extension DesktopSettingsSearchTransferTests {
+    private func selectHeading() throws -> Search.Heading {
+        XCTAssertNotNil(refresh("trackers"))
+        let effects = try XCTUnwrap(perform(event("pick:1")))
+        let heading = try XCTUnwrap(
+            effects.compactMap { effect -> Search.Heading? in
+                guard case .revealAfterLayout(let target) = effect else { return nil }
+                return target
+            }.last)
+        XCTAssertEqual(heading.title, "Site exceptions")
+        return heading
+    }
+
+    private func complete(
+        _ heading: Search.Heading, titles: [String] = ["Content blocking", "Site exceptions"],
+        pane: Navigation.Pane = .section(.privacy), admitted: Bool = true,
+        deliver: (Int) -> Void = { _ in XCTFail("Unexpected delivery") }
+    ) -> Bool {
+        transfer.completeLayout(
+            heading, pane: pane, laidOutStaticTitles: titles, current: host,
+            features: features, admitted: admitted, deliver: deliver)
+    }
+
+    func testCommittedEmptyHeaderKeepsOneDeliveryAcrossReentry() throws {
+        let heading = try selectHeading()
+        let previous = transfer.revision
+        XCTAssertNotNil(refresh(""))
+        let sidebar = DesktopSettingsTransfer(navigation)
+        XCTAssertNotNil(sidebar.presentCurrent(from: navigation.snapshot.scope, current: host, admitted: true))
+        XCTAssertNil(
+            transfer.dismiss(
+                revision: previous, listOpen: true, focused: false, hasText: false,
+                current: host, features: features, admitted: true))
+        var indices: [Int] = []
+        XCTAssertTrue(
+            complete(heading) { index in
+                indices.append(index)
+                XCTAssertFalse(self.complete(heading))
+            })
+        XCTAssertEqual(indices, [1])
+        XCTAssertFalse(complete(heading))
+        XCTAssertTrue(transfer.canReveal(heading, current: host, features: features, admitted: true))
+        XCTAssertNotNil(perform(event("back")))
+    }
+
+    func testOldOrForeignLayoutCannotConsumeNewRequestForSameTitle() throws {
+        let old = try selectHeading()
+        let latest = try selectHeading()
+        let other = DesktopSettingsSearchTransfer(navigation)
+        XCTAssertFalse(
+            other.completeLayout(
+                latest, pane: .section(.privacy), laidOutStaticTitles: ["Site exceptions"],
+                current: host, features: features, admitted: true
+            ) { _ in XCTFail() })
+        XCTAssertFalse(complete(old, admitted: false))
+        XCTAssertTrue(complete(latest) { XCTAssertEqual($0, 1) })
+    }
+
+    func testFailedLayoutConsumesOnlyThePendingDelivery() throws {
+        for titles in [[], ["Site Exceptions"], ["Site exceptions "], ["Site exceptions", "Site exceptions"]] {
+            let heading = try selectHeading()
+            XCTAssertFalse(complete(heading, titles: titles))
+            XCTAssertFalse(complete(heading))
+        }
+        let wrongPane = try selectHeading()
+        XCTAssertFalse(complete(wrongPane, pane: .section(.general)))
+        XCTAssertFalse(complete(wrongPane))
+        let denied = try selectHeading()
+        XCTAssertFalse(complete(denied, admitted: false))
+        XCTAssertFalse(complete(denied))
+        let changed = try selectHeading()
+        XCTAssertFalse(
+            transfer.completeLayout(
+                changed, pane: .section(.privacy), laidOutStaticTitles: ["Site exceptions"],
+                current: host, features: [], admitted: true
+            ) { _ in XCTFail() })
+        XCTAssertFalse(complete(changed))
+    }
+
+    func testLayoutDoesNotSurviveEditDismissBackOrAccessChanges() throws {
+        let edited = try selectHeading()
+        XCTAssertNotNil(refresh("search"))
+        XCTAssertNotNil(refresh(""))
+        XCTAssertFalse(complete(edited))
+        let dismissed = try selectHeading()
+        _ = transfer.dismiss(
+            revision: transfer.revision, listOpen: true, focused: false, hasText: false,
+            current: host, features: features, admitted: true)
+        XCTAssertFalse(complete(dismissed))
+        let retired = try selectHeading()
+        transfer.retire()
+        XCTAssertFalse(complete(retired))
+        let changed = try selectHeading()
+        XCTAssertNotNil(
+            transfer.refresh("", from: navigation.snapshot.scope, current: host, features: [], admitted: true))
+        XCTAssertFalse(complete(changed))
+        let stale = try selectHeading()
+        XCTAssertTrue(navigation.refresh(window: window, host: host))
+        XCTAssertFalse(complete(stale))
+        let back = try selectHeading()
+        XCTAssertNotNil(refresh(""))
+        XCTAssertNotNil(perform(event("back")))
+        XCTAssertFalse(complete(back))
+    }
+}
