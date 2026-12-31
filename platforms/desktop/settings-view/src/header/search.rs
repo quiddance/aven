@@ -154,7 +154,7 @@ impl WindowsHeader {
                 enabled: signal(false),
                 displayed: Rc::new(Cell::new(None)),
                 results: signal(WindowsSuggestions::default()),
-                gate: header.gate.clone(),
+                gate: header.results.gate.clone(),
             };
             search.bind(ui, edit, visibility);
             header.search = Some(search);
@@ -172,7 +172,7 @@ impl WindowsHeader {
             return false;
         }
         search.displayed.set(None);
-        self.gate.active.set(None);
+        self.results.gate.active.set(None);
         search.query.set(String::new());
         true
     }

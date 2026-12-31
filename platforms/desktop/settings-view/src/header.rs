@@ -1,4 +1,4 @@
-//! Windows Settings header. The Swift owner supplies search results and Back availability.
+//! Shared Settings results and the Windows header. The Swift owner supplies search results and Back availability.
 //! The native search adapter must retain the exact suggestions shown for each event.
 mod search;
 use aven_desktop_identity::Id;
@@ -26,7 +26,7 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> 
 }
 
 impl Frame {
-    fn decode(data: &[u8], owner: &WindowsHeader) -> Option<Self> {
+    fn decode(data: &[u8], owner: &Results) -> Option<Self> {
         if data.len() > 32 * 1024 || !data.trim_ascii_start().starts_with(b"{") {
             return None;
         }
@@ -89,13 +89,87 @@ impl Gate {
     }
 }
 
-pub struct WindowsHeader {
+struct Results {
     window: Id,
     session: Id,
     latest: u64,
     gate: Gate,
-    buttons: Signal<Vec<(u64, bool)>>,
     suggestions: Option<Rc<Suggestions>>,
+    back: bool,
+}
+
+impl Results {
+    fn new(window: &str, session: &str, emit: impl Fn(&[u8]) + 'static) -> Option<Self> {
+        let window = Id::try_from(window.to_owned()).ok()?;
+        let session = Id::try_from(session.to_owned()).ok()?;
+        let gate = Gate {
+            active: signal(None),
+            prefix: format!("1|{}|{}", window.as_str(), session.as_str()),
+            emit: Rc::new(emit),
+        };
+        Some(Self {
+            window,
+            session,
+            latest: 0,
+            gate,
+            suggestions: None,
+            back: false,
+        })
+    }
+
+    fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
+        self.gate.active.set(None);
+        self.suggestions = None;
+        let incoming = if revision > self.latest {
+            self.latest = revision;
+            bytes.and_then(|data| Frame::decode(data, self))
+        } else {
+            None
+        };
+        let Some(frame) = incoming else {
+            return false;
+        };
+        if !frame.rows.is_empty() || frame.empty.is_some() {
+            self.suggestions = Some(Rc::new(Suggestions {
+                rows: frame.rows,
+                empty: frame.empty,
+            }));
+        }
+        self.back = frame.back;
+        self.gate.active.set(Some(revision));
+        true
+    }
+
+    /// None means close the native suggestion list.
+    fn suggestions(&self) -> Option<Rc<Suggestions>> {
+        self.suggestions
+            .clone()
+            .filter(|_| self.gate.active.get() == Some(self.latest))
+    }
+
+    /// Pass the snapshot captured with the native list, never a fresh lookup by title.
+    fn choose(&self, shown: &Rc<Suggestions>, choice: Choice) -> bool {
+        if shown.rows.is_empty()
+            || !self
+                .suggestions
+                .as_ref()
+                .is_some_and(|live| Rc::ptr_eq(live, shown))
+        {
+            return false;
+        }
+        match choice {
+            Choice::Pick(index) if index < shown.rows.len() => {
+                self.gate.send(self.latest, &format!("pick:{index}"))
+            }
+            Choice::Pick(_) => false,
+            Choice::Enter => self.gate.send(self.latest, "enter"),
+        }
+    }
+}
+
+pub struct WindowsHeader {
+    results: Results,
+    buttons: Signal<Vec<(u64, bool)>>,
     search: Option<search::Search>,
 }
 
@@ -108,19 +182,13 @@ impl WindowsHeader {
         available: impl Fn(&str) -> bool,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        let window = Id::try_from(window.to_owned()).ok()?;
-        let session = Id::try_from(session.to_owned()).ok()?;
+        let results = Results::new(window, session, emit)?;
         if !available("arrow.left") {
             return None;
         }
-        let gate = Gate {
-            active: signal(None),
-            prefix: format!("1|{}|{}", window.as_str(), session.as_str()),
-            emit: Rc::new(emit),
-        };
         let buttons = signal(Vec::<(u64, bool)>::new());
         let read = buttons.clone();
-        let actions = gate.clone();
+        let actions = results.gate.clone();
         // Never retarget a queued native click to a different Back destination.
         ui.for_each_keyed(
             move || read.get(),
@@ -156,12 +224,8 @@ impl WindowsHeader {
             },
         );
         Some(Self {
-            window,
-            session,
-            latest: 0,
-            gate,
+            results,
             buttons,
-            suggestions: None,
             search: None,
         })
     }
@@ -172,59 +236,27 @@ impl WindowsHeader {
     }
 
     fn deliver(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
-        self.gate.active.set(None);
-        self.suggestions = None;
-        let incoming = if revision > self.latest {
-            self.latest = revision;
-            bytes.and_then(|data| Frame::decode(data, self))
-        } else {
-            None
-        };
-        let Some(frame) = incoming else {
+        if !self.results.apply(revision, bytes) {
             if let Some(search) = &self.search {
                 search.retire();
             }
             self.buttons.set(Vec::new());
             return false;
-        };
-        if !frame.rows.is_empty() || frame.empty.is_some() {
-            self.suggestions = Some(Rc::new(Suggestions {
-                rows: frame.rows,
-                empty: frame.empty,
-            }));
         }
         if let Some(search) = &self.search {
-            search.present(revision, self.suggestions.as_deref());
+            search.present(revision, self.results.suggestions.as_deref());
         }
-        self.gate.active.set(Some(revision));
-        self.buttons.set(vec![(revision, frame.back)]);
+        self.buttons.set(vec![(revision, self.results.back)]);
         true
     }
 
-    /// None means close the native suggestion list.
     pub fn suggestions(&self) -> Option<Rc<Suggestions>> {
-        self.suggestions
-            .clone()
-            .filter(|_| self.gate.active.get() == Some(self.latest))
+        self.results.suggestions()
     }
 
-    /// Pass the snapshot captured with the native list, never a fresh lookup by title.
+    /// Use the handle retained with the original native list.
     pub fn choose(&self, shown: &Rc<Suggestions>, choice: Choice) -> bool {
-        if shown.rows.is_empty()
-            || !self
-                .suggestions
-                .as_ref()
-                .is_some_and(|live| Rc::ptr_eq(live, shown))
-        {
-            return false;
-        }
-        match choice {
-            Choice::Pick(index) if index < shown.rows.len() => {
-                self.gate.send(self.latest, &format!("pick:{index}"))
-            }
-            Choice::Pick(_) => false,
-            Choice::Enter => self.gate.send(self.latest, "enter"),
-        }
+        self.results.choose(shown, choice)
     }
 }
 
@@ -233,7 +265,82 @@ impl Drop for WindowsHeader {
         if let Some(search) = &self.search {
             search.retire();
         }
-        self.gate.active.set(None);
+        self.results.gate.active.set(None);
         self.buttons.set(Vec::new());
+    }
+}
+
+/// One explicit Mac search opening. No permanent field, header or native focus effects.
+/// Use a fresh owner session per opening and discard this binding on teardown.
+pub struct TransientSearch {
+    results: Option<Results>,
+    stamp: Option<Stamp>,
+}
+
+/// Capture with the rendered frame, even when there is no suggestion list.
+#[derive(Clone)]
+pub struct Stamp(Rc<()>);
+
+impl TransientSearch {
+    pub fn open(window: &str, session: &str, emit: impl Fn(&[u8]) + 'static) -> Option<Self> {
+        Some(Self {
+            results: Some(Results::new(window, session, emit)?),
+            stamp: None,
+        })
+    }
+
+    /// Missing, malformed and stale frames revoke all displayed actions.
+    pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
+        let accepted = self
+            .results
+            .as_mut()
+            .is_some_and(|results| results.apply(revision, bytes));
+        self.stamp = accepted.then(|| Stamp(Rc::new(())));
+        accepted
+    }
+
+    pub fn stamp(&self) -> Option<Stamp> {
+        self.stamp.clone()
+    }
+
+    fn current(&self, stamp: &Stamp) -> bool {
+        self.stamp
+            .as_ref()
+            .is_some_and(|live| Rc::ptr_eq(&live.0, &stamp.0))
+    }
+
+    pub fn suggestions(&self) -> Option<Rc<Suggestions>> {
+        self.results.as_ref()?.suggestions()
+    }
+
+    /// Retain the original handle across native input delivery.
+    pub fn choose(&self, shown: &Rc<Suggestions>, choice: Choice) -> bool {
+        self.results
+            .as_ref()
+            .is_some_and(|results| results.choose(shown, choice))
+    }
+
+    pub fn back_available(&self) -> bool {
+        self.results.as_ref().is_some_and(|results| {
+            results.back && results.gate.active.get() == Some(results.latest)
+        })
+    }
+
+    pub fn back(&self, stamp: &Stamp) -> bool {
+        self.current(stamp)
+            && self
+                .results
+                .as_ref()
+                .is_some_and(|results| results.back && results.gate.send(results.latest, "back"))
+    }
+
+    /// Native dismissal is out of band. Also accept dismissal after a consumed action.
+    pub fn dismiss(&mut self, stamp: &Stamp) -> bool {
+        if !self.current(stamp) {
+            return false;
+        }
+        self.stamp = None;
+        self.results = None;
+        true
     }
 }
