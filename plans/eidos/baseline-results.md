@@ -4,7 +4,7 @@
 
 ## macOS
 
-**26 of 27 smoke routes now have a passing run.** Two of those, the default sequence and Developer Mode, failed in the first batch and passed in the [repeat checks](#mac-smoke-repeat-checks--31-december-2026). Keep both failures open as intermittent. Interactive Private Space still needs manual authentication, lock and sleep in the isolated guest. The VPN matrix is separate.
+**26 of 27 smoke routes now have a passing run.** Two of those, the default sequence and Developer Mode, failed in the first batch and passed in the [repeat checks](#mac-smoke-repeat-checks--31-december-2026). Keep both failures open as intermittent. The [attended Private Space run](#attended-private-space--31-december-2026) reached the sleep checkpoint. Guest sleep remains blocked. The VPN matrix is separate.
 
 Apple silicon host, macOS 26.5, Python 3.14, Chromium 159.0.8154.113. The signed build receipt's source tree was `4085fead613676c6e8fba5bc8eee4940997a7a1f`. Compared the Mac application, engine inputs, shared core, modules, assets, network, package manifest, smoke source and fixtures against the reference. No differences in those inputs. Used the standard isolated staging slot under the engine operation lock with independent copies, checked relocated artifact digests and signature before launch. Each run used disposable data. No user profile or installed executable was used for E2E.
 
@@ -46,7 +46,7 @@ A second isolated copy used a development profile covering the guest. Verified t
 | `--dock-only` | Passed | 5 / 5 | 37.18 |
 | `--extension-actions-only` | Passed | 5 / 5 | 51.37 |
 | `--private-storage-only` | Passed with debug UI and Guardian | 12 / 12 | 89.08 |
-| `--private-storage-interactive` | Blocked on user authentication, lock and sleep | 0 / 6 | — |
+| `--private-storage-interactive` | Timed out awaiting guest sleep | No completed report | 640.31 |
 
 The default run used `AVEN_SMOKE_VM_MEDIA=1` and the guest’s virtual media flags. Check 55, `find-in-page`, completed before the later failure. The focused PiP runs did not use virtual media and did not traverse the full preceding sequence. The `--tab-media-only` route also passed on its own. These results leave the transition from tab media to video playback unverified.
 
@@ -280,3 +280,38 @@ The permission bubble, developer pane checks and full PiP sequence all
 completed. Retain the original 5/8 and 77/111 failures and the earlier
 36/111 nonvirtual media diagnostic. The passing repeats do not identify
 a fix or establish consistent behavior.
+
+## Attended Private Space · 31 December 2026
+
+On macOS 26.6.2 ARM64 in the disposable Tart guest, the unchanged
+`--private-storage-interactive` route used the debug UI, matching Guardian
+and guest provisioning profile. The runner and relevant application
+sources matched `298ad260`. The guest console was visible for manual
+authentication, with clipboard sharing off and a read-only staging share.
+All browser activity used the guest's synthetic fixture.
+
+Enrollment and replacement completed. The [fixture](../../platforms/macos/Sources/AvenUI/VaultSmoke.swift#L219-L300)
+validated password fallback and retained data and emitted
+`AVEN_PRIVATE_SLEEP_READY`. The Apple menu did not deliver the required
+sleep event. Guest power management reported sleep support, but both
+ordinary and administrator sleep requests returned `0xe00002e2`
+(`kIOReturnNotPermitted`). The runner timed out without reporting
+`AVEN_PRIVATE_SLEEP_SEALED` or a successful restore. Its outer invocation
+exited 1 after 640.31 seconds, including staging. The additional application
+copy was retired and the guest stopped. The run log SHA-256 was
+`d7655039ab133e33080866383849947c82941bab945c3b769332f689413dce38`.
+
+Keep the route open for an isolated guest capable of delivering
+`NSWorkspace.willSleepNotification` and locking the fixture. A display lock
+or VM pause alone cannot establish that behavior. No simulated notification,
+host sleep or test edits were used. The later `b7301222` change to the
+main branch requires separate verification of affected paths.
+
+## Windows foreground preflight · 31 December 2026
+
+The ARM64 SaveRecovery retry did not launch a browser. The foreground
+window belonged to the Parallels proxy when sampled. The launcher never
+verified an exclusive shell and a full idle minute together before its
+deadline. Leave SaveRecovery and Strong open. This attempt provides no
+new result for Normal, which failed at the submit guard. The four stale
+helper pins and the original E2E files remain unchanged.
