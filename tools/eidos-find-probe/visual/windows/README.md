@@ -10,7 +10,7 @@ No browser, native activation, desktop capture or real input is involved.
 
 ## Host build
 
-Start from the candidate checkout with clean [Eidos #20](https://github.com/quiddance/eidos/pull/20)
+Start from the candidate checkout with clean [Eidos #22](https://github.com/quiddance/eidos/pull/22)
 in the adjacent `eidos` directory. Follow the [WinUI toolchain setup](../../native/README.md#winui)
 on macOS. Set MAIN and CANDIDATE to reviewed full revisions before building.
 The same executable contains both paths. Only use it when every reference
@@ -21,13 +21,13 @@ separately. The collector and harness themselves belong to the experiment.
 set -e
 test "$(git rev-parse origin/main)" = "$MAIN"
 test "$(git rev-parse HEAD)" = "$CANDIDATE"
-test "$(git -C ../eidos rev-parse HEAD)" = 1db4784a8feb49b4a06c4e00b42d91aaba71ae8a
+test "$(git -C ../eidos rev-parse HEAD)" = 7fc24b92ad237326e1a0b33d902c48df57fe4ee2
 test -z "$(git -C ../eidos status --porcelain)"
 git diff --exit-code "$MAIN" -- platforms/windows/WinUI assets/icons
 test -z "$(git status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/.local/combined-target"
 probe=tools/eidos-find-probe/combined/Cargo.toml
-features=aven-find-probe/apple-submit-selection,aven-find-probe/button-feedback,aven-find-probe/windows-accelerator
+features=aven-find-probe/apple-submit-selection,aven-find-probe/button-feedback,aven-find-probe/windows-accelerator,localized-counts
 cargo tree --offline --locked --manifest-path "$probe" --features "$features" -i eidos
 cargo build --offline --locked --manifest-path "$probe" --features "$features" \
   --target aarch64-pc-windows-msvc --lib
@@ -35,6 +35,10 @@ archive="$CARGO_TARGET_DIR/aarch64-pc-windows-msvc/debug/aven_combined_probe.lib
 "$EIDOS_LLVM_BIN/llvm-nm" --defined-only --extern-only "$archive" |
   grep -E ' (eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|eidos_ui_updates)$'
 ```
+
+The combined build enables the same features as the Mac collector.
+Windows still supplies plain strings to preserve the native WinUI formatting.
+Use Aven `61485b95` to reproduce the earlier #21 host comparisons.
 
 Require a single Eidos package and one definition of each listed symbol.
 Link only `$CARGO_TARGET_DIR/aarch64-pc-windows-msvc/debug/aven_combined_probe.lib`

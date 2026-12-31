@@ -57,7 +57,20 @@ struct Scene {
     let text: String
     let current: Int
     let total: Int
-    var count: String { text.isEmpty ? "" : "\(current) of \(total)" }
+    var count: String {
+        #if AVEN_FIND_STRUCTURED_COUNT
+            // Fixed fixture expectations independent of the mounted formatter.
+            switch name {
+            case "initial", "empty", "cleared": return ""
+            case "matching", "unfocused", "selected", "short": return "1 of 2"
+            case "absent", "no-match": return "0 of 0"
+            case "long": return "123,456,789 of 987,654,321"
+            default: preconditionFailure("Missing count fixture")
+            }
+        #else
+            return text.isEmpty ? "" : "\(current) of \(total)"
+        #endif
+    }
     var selected: Bool { name == "selected" }
     var focused: Bool { name != "unfocused" }
 }
@@ -67,6 +80,12 @@ struct Visual {
     static func main() {
         let args = CommandLine.arguments
         let app = NSApplication.shared
+        #if AVEN_FIND_STRUCTURED_COUNT
+            guard Locale.current.identifier(.bcp47) == "en-US" else {
+                log("Structured Find fixtures require an en-US guest")
+                exit(1)
+            }
+        #endif
         let retained = args.count >= 2 && ["--guest-retained-required", "--guest-retained-capture"].contains(args[1])
         if args.count == 3, ["--guest-required", "--guest-retained-required"].contains(args[1]) {
             do {
@@ -348,11 +367,22 @@ struct Visual {
         }
         #if !REFERENCE
             func update(_ scene: Scene, initial: Bool) throws {
-                let state: [String: Any] = [
-                    "replace_query": scene.text, "count": scene.count,
-                    "spoken_count": scene.count.isEmpty ? "" : "Match " + scene.count, "previous": !scene.text.isEmpty,
+                var state: [String: Any] = [
+                    "replace_query": scene.text, "previous": !scene.text.isEmpty,
                     "next": !scene.text.isEmpty, "close": true, "select_all": initial,
                 ]
+                #if AVEN_FIND_STRUCTURED_COUNT
+                    if !scene.text.isEmpty {
+                        state["count"] =
+                            ["locale": "en-US", "current": scene.current, "total": scene.total] as [String: Any]
+                    } else {
+                        state["count"] = ""
+                        state["spoken_count"] = ""
+                    }
+                #else
+                    state["count"] = scene.count
+                    state["spoken_count"] = scene.count.isEmpty ? "" : "Match " + scene.count
+                #endif
                 guard host.updateSnapshot(try JSONSerialization.data(withJSONObject: state)) else { throw Issue.state }
             }
             try update(scene, initial: true)
@@ -433,6 +463,9 @@ struct Visual {
                         guard let count = field(host.root, "find.count"), !count.isHiddenOrHasHiddenAncestor,
                             count.stringValue == scene.count
                         else { throw Issue.state }
+                        #if AVEN_FIND_STRUCTURED_COUNT
+                            guard count.cell?.accessibilityLabel() == "Match " + scene.count else { throw Issue.state }
+                        #endif
                     } else if let count = field(host.root, "find.count"), !count.isHiddenOrHasHiddenAncestor,
                         !count.stringValue.isEmpty
                     {

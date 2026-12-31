@@ -28,6 +28,51 @@ struct Accelerator {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Count {
+    Text(String),
+    #[cfg(feature = "localized-counts")]
+    Matches {
+        locale: String,
+        current: i64,
+        total: i64,
+    },
+}
+
+// Preserve null as an empty legacy label while distinguishing it from omission.
+fn supplied_label<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(input).map(|text| Some(text.unwrap_or_default()))
+}
+
+impl Count {
+    fn labels(&self, spoken: Option<&str>) -> Result<(String, String), String> {
+        match self {
+            Self::Text(text) => Ok((text.clone(), spoken.unwrap_or_default().into())),
+            #[cfg(feature = "localized-counts")]
+            Self::Matches {
+                locale,
+                current,
+                total,
+            } => {
+                // Only this synthetic English phrase pair has reviewed wording.
+                if spoken.is_some()
+                    || locale != "en-US"
+                    || *current < 0
+                    || current > total
+                    || (*current == 0 && *total != 0)
+                {
+                    return Err("Invalid Find match count".into());
+                }
+                let numbers = eidos::IntegerFormatter::new(locale)?;
+                let text = format!("{} of {}", numbers.format(*current), numbers.format(*total));
+                let name = format!("Match {text}");
+                Ok((text, name))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     #[serde(default, deserialize_with = "positive_id")]
@@ -38,7 +83,8 @@ struct Snapshot {
     shown: bool,
     #[serde(default)]
     select_all: bool,
-    count: String,
+    count: Count,
+    #[serde(default, deserialize_with = "supplied_label")]
     spoken_count: Option<String>,
     #[serde(default)]
     help: Help,
@@ -243,6 +289,7 @@ fn mount(ui: &mut Ui, presented: bool) {
         ui.on_snapshot(move |bytes| {
             let state: Snapshot =
                 serde_json::from_slice(bytes).map_err(|_| "Invalid Find snapshot")?;
+            let (text, name) = state.count.labels(state.spoken_count.as_deref())?;
             if state.outer_width.is_some_and(|w| !w.is_finite() || w <= 0.) {
                 return Err("Invalid Find panel width".into());
             }
@@ -255,11 +302,8 @@ fn mount(ui: &mut Ui, presented: bool) {
                     &state.accelerator.next,
                 ])
                 .any(|s| s.contains('\0'))
-                || state.count.contains('\0')
-                || state
-                    .spoken_count
-                    .as_ref()
-                    .is_some_and(|s| s.contains('\0'))
+                || text.contains('\0')
+                || name.contains('\0')
                 || state
                     .replace_query
                     .as_ref()
@@ -277,8 +321,8 @@ fn mount(ui: &mut Ui, presented: bool) {
             if let Some(query) = state.replace_query {
                 draft.set(query);
             }
-            count.set(state.count);
-            spoken.set(state.spoken_count.unwrap_or_default());
+            count.set(text);
+            spoken.set(name);
             refresh();
             close.set(state.close);
             shown.set(state.shown);
@@ -310,3 +354,67 @@ mod generation_tests;
 
 #[cfg(test)]
 mod help_tests;
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    fn labels(fields: &str) -> Result<(String, String), String> {
+        let json = format!(r#"{{"previous":false,"next":false,"close":true,"count":{fields}}}"#);
+        let state: Snapshot = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        state.count.labels(state.spoken_count.as_deref())
+    }
+
+    #[test]
+    fn legacy_labels_are_unmodified() {
+        for (extra, name) in [
+            ("", ""),
+            (r#","spoken_count":null"#, ""),
+            (r#","spoken_count":"custom""#, "custom"),
+        ] {
+            assert_eq!(
+                labels(&format!(r#""1234 of 5678"{extra}"#)).unwrap(),
+                ("1234 of 5678".into(), name.into())
+            );
+        }
+    }
+
+    #[test]
+    fn structured_counts_require_an_explicit_feature() {
+        let result = labels(r#"{"locale":"en-US","current":123456789,"total":987654321}"#);
+        #[cfg(feature = "localized-counts")]
+        assert_eq!(
+            result.unwrap(),
+            (
+                "123,456,789 of 987,654,321".into(),
+                "Match 123,456,789 of 987,654,321".into()
+            )
+        );
+        #[cfg(not(feature = "localized-counts"))]
+        assert!(result.is_err());
+    }
+
+    #[cfg(feature = "localized-counts")]
+    #[test]
+    fn match_counts_require_valid_ordinals_and_one_source_of_speech() {
+        assert_eq!(
+            labels(r#"{"locale":"en-US","current":0,"total":0}"#).unwrap(),
+            ("0 of 0".into(), "Match 0 of 0".into())
+        );
+        for input in [
+            r#"["en-US",1,2]"#,
+            r#"{"locale":"de-DE","current":1,"total":2}"#,
+            r#"{"locale":"en-US","current":0,"total":2}"#,
+            r#"{"locale":"en-US","current":3,"total":2}"#,
+            r#"{"locale":"en-US","current":-1,"total":2}"#,
+            r#"{"locale":"en-US","current":1.5,"total":2}"#,
+            r#"{"locale":"en-US","current":1,"total":9223372036854775808}"#,
+            r#"{"locale":"en-US","current":1,"total":2,"total":3}"#,
+            r#"{"locale":"en-US","current":1,"total":2,"extra":3}"#,
+            r#"{"locale":"en-US","current":1,"total":2},"spoken_count":null"#,
+            r#"{"locale":"en-US","current":1,"total":2},"spoken_count":"custom""#,
+        ] {
+            assert!(labels(input).is_err(), "{input}");
+        }
+    }
+}

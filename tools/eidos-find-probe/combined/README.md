@@ -13,7 +13,7 @@ Retain the actual handle for routing.
 
 ## Reproduce
 
-Use a clean [Eidos #20](https://github.com/quiddance/eidos/pull/20) checkout named
+Use a clean [Eidos #22](https://github.com/quiddance/eidos/pull/22) checkout named
 `eidos` beside Aven. Cargo's lockfile does not pin a path dependency. The
 [Folio manifest](../../folio-eidos/Cargo.toml) selects Lorica `acbdeaa6`
 from Aven main `b7301222`. This workspace's patch redirects Lorica UI to
@@ -23,7 +23,7 @@ With dependencies cached, run from this directory.
 
 ```sh
 set -e
-test "$(git -C ../../../../eidos rev-parse HEAD)" = 1db4784a8feb49b4a06c4e00b42d91aaba71ae8a
+test "$(git -C ../../../../eidos rev-parse HEAD)" = 7fc24b92ad237326e1a0b33d902c48df57fe4ee2
 test -z "$(git -C ../../../../eidos status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/../../../.local/combined-target"
 cargo tree --offline --locked -i eidos

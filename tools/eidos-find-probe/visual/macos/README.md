@@ -13,7 +13,7 @@ Neither executable starts Aven or changes a shipping dependency.
 
 Use an Apple silicon Mac with Xcode. Fetch and verify main independently.
 Record the intended candidate revision and build inputs before linking.
-Use clean, pinned Eidos #17 `b25384ab0e3d75af01814d74b1f19e0de76962c7`
+Use clean, pinned Eidos #22 `7fc24b92ad237326e1a0b33d902c48df57fe4ee2`
 beside the Aven worktree for **all** steps here, including those adapted
 from earlier probes. Keep the existing production pin.
 
@@ -25,7 +25,7 @@ from earlier probes. Keep the existing production pin.
    main sources. The linker checks tracked source equality, but cannot
    establish the origin of previously built objects.
 2. Build just the AppKit module and static library using the
-   [native host commands](../../native/README.md#appkit) with the #17
+   [native host commands](../../native/README.md#appkit) with the #22
    header, a dedicated `.local/templates-native` output and macOS 14 target.
 3. From the candidate root build the [combined archive](../../combined/README.md)
    with the Mac submit-selection feature under the same build policy. Check the
@@ -40,14 +40,16 @@ from earlier probes. Keep the existing production pin.
 export CARGO_TARGET_DIR="$PWD/.local/templates-target"
 cargo build --offline --locked --target aarch64-apple-darwin \
   --manifest-path tools/eidos-find-probe/combined/Cargo.toml \
-  --lib --features aven-find-probe/apple-submit-selection
+  --lib --features aven-find-probe/apple-submit-selection,aven-find-probe/button-feedback,aven-find-probe/windows-accelerator,localized-counts
 python3 -B tools/eidos-find-probe/visual/macos/build.py \
-  --eidos 17 --module-sha256 "$MODULE_SHA" \
+  --eidos 22 --module-sha256 "$MODULE_SHA" \
   --main "$MAIN" --reference .local/reference --host .local/templates-native \
   --archive "$CARGO_TARGET_DIR/aarch64-apple-darwin/debug/libaven_combined_probe.a" \
   --host-sha256 "$HOST_SHA" --archive-sha256 "$RUST_SHA"
 ```
 
+For historical Eidos pins, use the matching Aven revision. The current
+probe manifest needs #22 for dependency resolution even with grouping off.
 To reproduce the feedback and accessibility run at Aven `9f56ca1e`,
 use [Eidos #19](https://github.com/quiddance/eidos/pull/19)
 `8a215e3765edc891d9aa940d61c5ac086b488829` for all artifacts.
@@ -370,3 +372,25 @@ bounding box in top-left pixel coordinates. Any difference fails the
 command after all comparisons. An earlier check found a difference at
 the long count in light appearance at 276 points. The cause is unverified.
 Keep this diagnostic separate from retained-to-retained comparisons.
+
+## US English count fixture · QUI-548
+
+For the 31 December 2026 fixture based on Aven `eb238d85`, use
+[Eidos #22](https://github.com/quiddance/eidos/pull/22)
+`7fc24b92ad237326e1a0b33d902c48df57fe4ee2` throughout. Build the
+[combined archive](../../combined/Cargo.toml) with the #20 features
+above plus `localized-counts`. Check the producer receipt for that
+feature and pass `--eidos 22` and all three reviewed digests to
+[build.py](build.py). Only this selection defines
+`AVEN_FIND_STRUCTURED_COUNT` in both executables. Both require the
+guest's current BCP 47 locale to be `en-US`, including for plan creation.
+
+Run the same fresh and retained comparisons. For each nonempty query the
+mounted collector sends a count object with locale `en-US`, current match
+and total as integers. It omits `spoken_count`. Empty queries still send
+two empty strings. [FindCapture.swift](FindCapture.swift) checks the
+visible field against fixed expectations of `1 of 2`, `0 of 0` and
+`123,456,789 of 987,654,321`. The native cell's accessibility label must
+prefix the same text with `Match `. This checks the mounted cell directly.
+The separate SwiftUI accessibility check remains necessary. Older builds
+continue to receive preformatted strings.

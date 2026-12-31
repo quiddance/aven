@@ -8,13 +8,16 @@ Each host owns and destroys its root on its UI thread.
 
 ## Reproduce offline
 
-Place a clean checkout of [Eidos draft #13](https://github.com/quiddance/eidos/pull/13)
+Place a clean checkout of [Eidos #22](https://github.com/quiddance/eidos/pull/22)
 beside the Aven worktree as `eidos`. The lockfile covers registry dependencies.
-Check the path dependency separately. From this directory with dependencies cached, run
+Both Find manifests need a sibling exposing `integer-format` during Cargo
+resolution, even when grouping is disabled. Older revisions below document
+earlier experiments. Use #22 and matching native headers for current builds.
+From this directory with dependencies cached, run
 
 ```sh
 set -e
-test "$(git -C ../../../eidos rev-parse HEAD)" = c4344fbdeff5697b25dbb7041574ff8ac2db67b7
+test "$(git -C ../../../eidos rev-parse HEAD)" = 7fc24b92ad237326e1a0b33d902c48df57fe4ee2
 test -z "$(git -C ../../../eidos status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/../../.local/find-target"
 cargo fmt --check
@@ -25,12 +28,12 @@ cargo clippy --offline --locked --all-targets -- -D warnings
 The [presentation experiment](presentation/README.md) adds an independent
 factory for native controls. The default factory still builds the original row.
 The optional [Mac template comparison](geometry/README.md#mac-template-comparison)
-requires Eidos #16 and matching Swift and Rust flags in a separate build slot.
+used Eidos #16 and needs matching Swift and Rust flags in a separate build slot.
 
 ## Native button feedback
 
-For the presented buttons use a clean sibling [Eidos #18](https://github.com/quiddance/eidos/pull/18)
-at `7e4b6d5d6c561a7ab9d4bbc9c854f06810672360`. Rebuild native hosts and headers
+The presented buttons originally used [Eidos #18](https://github.com/quiddance/eidos/pull/18).
+Use the sibling above and rebuild native hosts and headers
 from the same revision. From this crate run
 
 ```sh
@@ -56,6 +59,17 @@ Send a UTF-8 JSON snapshot via `eidos_ui_snapshot`. For example,
 ```json
 {"count":"1 of 2","previous":false,"next":true,"close":true,"replace_query":"sample"}
 ```
+
+For QUI-548 (31 December 2026), opt into `localized-counts` on this crate or
+the [combined archive](combined/README.md). With Eidos #22 the shared
+[formatter call](src/lib.rs#L48-L68) follows the English
+[Mac count and accessibility label](../../platforms/macos/Sources/AvenUI/PageFindBar.swift#L24-L32).
+For example, `"count":{"locale":"en-US","current":1234,"total":5000}`
+produces “1,234 of 5,000” and “Match 1,234 of 5,000”. Omit `spoken_count`
+entirely for this form. Only `en-US` and signed 64-bit integers satisfying
+`1 ≤ current ≤ total` or both zero are accepted. String counts keep the
+host's formatting and optional spoken label. Use `"count":""` to hide it.
+The Windows fixture continues to send strings.
 
 The optional `help` object supplies complete localized tooltips for
 `previous`, `next` and `close`. Send current strings on each snapshot,
@@ -202,7 +216,7 @@ accessibility peers and the browser journey remain unverified.
 
 The 30 December 2026 experiment uses the Aven sources linked above at `3ddb50ab`,
 the [Find behavior](../../docs/UI_BEHAVIOR.md#L1517) and the
-[upstream host contract](https://github.com/quiddance/eidos/blob/c4344fbdeff5697b25dbb7041574ff8ac2db67b7/include/eidos_ui.h).
+[upstream host contract](https://github.com/quiddance/eidos/blob/7fc24b92ad237326e1a0b33d902c48df57fe4ee2/include/eidos_ui.h).
 It isolates the shared editor transaction before either browser hosts it.
 Keep the two process models on the same Rust surface. Build on the Mac host with
 Rust 1.96.0, using the checked inputs and target directory above.

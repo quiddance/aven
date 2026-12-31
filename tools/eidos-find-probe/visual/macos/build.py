@@ -17,6 +17,7 @@ EIDOS = {
     "17": "b25384ab0e3d75af01814d74b1f19e0de76962c7",
     "19": "8a215e3765edc891d9aa940d61c5ac086b488829",
     "20": "1db4784a8feb49b4a06c4e00b42d91aaba71ae8a",
+    "22": "7fc24b92ad237326e1a0b33d902c48df57fe4ee2",
 }
 
 
@@ -119,6 +120,7 @@ def link(args):
                     "-parse-as-library",
                     "-I",
                     debug / "Modules",
+                    *(["-D", "AVEN_FIND_STRUCTURED_COUNT"] if args.eidos == "22" else []),
                     *maps,
                     "-module-cache-path",
                     OUT / "cache",

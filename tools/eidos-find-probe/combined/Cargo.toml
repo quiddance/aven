@@ -17,3 +17,6 @@ eidos = { path = "../../../../eidos/crates/eidos" }
 # Cargo applies patches only at the workspace root. Match Folio's Lorica override.
 [patch."https://github.com/quiddance/eidos"]
 eidos = { path = "../../../../eidos/crates/eidos" }
+
+[features]
+localized-counts = ["aven-find-probe/localized-counts"]
