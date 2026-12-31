@@ -62,6 +62,7 @@ final class DesktopWindowTransfer {
     private var currentFind: Find?
     private var generation: UInt64 = 0
     private var sending = false
+    private var submitting = false
     private(set) var revision: UInt64 = 0
     let root = FindOwner.Root()
 
@@ -150,13 +151,38 @@ final class DesktopWindowTransfer {
         return true
     }
 
-    func resolve(_ bytes: Data, state: DesktopSidebarState, findOwner: FindOwner? = nil, document: UInt64? = nil)
-        -> Result?
-    {
+    private func currentEvent(_ bytes: Data, state: DesktopSidebarState) -> Event? {
         guard !sending, owner?.visiting == false, currentSpace == state.spaceID, sidebar.isCurrent(state),
             let event = Event.read(bytes), event.window == window, event.space == state.spaceID,
             event.revision == revision
         else { return nil }
+        return event
+    }
+
+    /// Admission may synchronously replace the frame. Recheck both envelopes before changing the workflow.
+    func submitCommand(
+        _ bytes: Data, state: DesktopSidebarState, bar: DesktopCommandBar,
+        admit: (DesktopCommandRows.Target) -> Bool,
+        deliver: (DesktopCommandRows.Target, DesktopCommandSubmission, String) -> Void
+    ) -> Bool {
+        guard !submitting, let event = currentEvent(bytes, state: state), event.kind == .commands,
+            let commands, commands.bar === bar
+        else { return false }
+        submitting = true
+        defer { submitting = false }
+        let payload = Data(event.payload.utf8)
+        guard let target = commands.transfer.resolve(payload), bar.supportsSubmission(of: target), admit(target),
+            currentEvent(bytes, state: state) != nil, self.commands?.transfer === commands.transfer,
+            let (kind, value) = commands.transfer.consume(payload, expected: target)
+        else { return false }
+        deliver(target, kind, value)
+        return true
+    }
+
+    func resolve(_ bytes: Data, state: DesktopSidebarState, findOwner: FindOwner? = nil, document: UInt64? = nil)
+        -> Result?
+    {
+        guard let event = currentEvent(bytes, state: state) else { return nil }
         let payload = Data(event.payload.utf8)
         switch event.kind {
         case .sidebar: return sidebar.resolve(payload, state: state).map(Result.sidebar)
