@@ -199,7 +199,11 @@ fn retained_buttons_set_and_clear_the_native_warning() {
     for host in [Host::Mac, Host::Windows] {
         let (mut ui, mut view, _) = mount(host);
         let mut retained = None;
-        for (i, hint) in ["Connection is not secure", ""].iter().enumerate() {
+        let normal = match host {
+            Host::Mac => "",
+            Host::Windows => "Open Location",
+        };
+        for (i, hint) in ["Connection is not secure", normal].iter().enumerate() {
             assert!(view.apply(1 + i as u64, 1, Some(frames[2 + i].as_bytes())));
             let id = ui
                 .inspect()
@@ -210,11 +214,23 @@ fn retained_buttons_set_and_clear_the_native_warning() {
             assert_eq!(*retained.get_or_insert(id), id);
             let mut commands = Commands::default();
             let mut found = false;
+            let mut tooltip = false;
             // SAFETY: the root owns the batch until the next update. No borrowed bytes escape.
             unsafe {
                 assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
                 for index in 0..commands.len {
                     let cmd = &*commands.data.add(index);
+                    if cmd.op == 33 && cmd.id == id {
+                        // EIDOS_SET_TOOLTIP always uses the displayed label on Windows.
+                        let label = ["https://example.test/path", "http.test"][i];
+                        assert!(!tooltip);
+                        assert_eq!(cmd.text.len, label.len());
+                        assert_eq!(
+                            std::slice::from_raw_parts(cmd.text.data, cmd.text.len),
+                            label.as_bytes()
+                        );
+                        tooltip = true;
+                    }
                     if cmd.op == 52 && cmd.id == id {
                         // EIDOS_SET_BUTTON_HINT, independent of the accessible name.
                         assert!(!found);
@@ -230,6 +246,7 @@ fn retained_buttons_set_and_clear_the_native_warning() {
                 }
             }
             assert!(found);
+            assert_eq!(tooltip, matches!(host, Host::Windows));
         }
     }
 }

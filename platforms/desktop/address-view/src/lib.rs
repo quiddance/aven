@@ -97,6 +97,10 @@ impl AddressView {
                         ui.text(move || title.with(|b| b.label.clone()));
                     },
                 );
+                if matches!(host, Host::Windows) {
+                    let tooltip = item.clone();
+                    button.tooltip(move || tooltip.with(|b| b.label.clone()));
+                }
                 let label = item.clone();
                 button.button_accessible_label(move || label.with(|b| b.name.clone()));
                 button.button_accessible_hint(move || item.with(|b| b.hint.clone()));
@@ -147,7 +151,10 @@ impl AddressView {
             ),
             name: frame.name(self.host),
             label: frame.label,
-            hint: frame.hint,
+            hint: match self.host {
+                Host::Windows if frame.hint.is_empty() => "Open Location".into(),
+                _ => frame.hint,
+            },
         };
         self.token = Some(frame.token);
         self.active.set(Some(revision));

@@ -38,10 +38,12 @@ Reviewed 31 December 2026 against Aven `89d73d10`, the [address behavior](../../
 The Mac name is “Address bar”. Windows uses the visible label, prefixed
 with “Not secure, ” when the owner supplies a warning.
 The [upstream button hint API](https://github.com/quiddance/eidos/pull/27)
-delivers the separate warning to the native host. An empty hint clears it.
+delivers the separate warning to the native host. When the warning clears,
+macOS restores an empty hint and Windows restores “Open Location”.
+Windows also binds the tooltip to the visible address label.
 Build the Rust component and both native hosts from the same revision.
 The earlier native window runs used #26 and do not exercise these hints.
-Icons, single-line truncation, tooltips, focus and assistive technology
+Icons, single-line truncation, tooltip presentation, focus and assistive technology
 remain unverified.
 
 The [headless tests](../../platforms/desktop/address-view/tests/address.rs)
