@@ -121,6 +121,11 @@ final class DesktopPageNavigation {
         return result
     }
 
+    func isCurrent() -> Bool {
+        guard let current else { return false }
+        return freshState() == current.state
+    }
+
     func retire() {
         current = nil
         reading = false

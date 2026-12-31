@@ -990,6 +990,10 @@ final class DesktopWorkspace {
         }
     }
 
+    func toolbarNavigation(window: UUID, page: @escaping () -> DesktopPageNavigation.Page?) -> DesktopPageNavigation {
+        DesktopPageNavigation(window: window, session: session, privateWindow: false, page: page)
+    }
+
     func matchesOpener(for tab: UUID, opener: UUID, in window: UUID?) -> Bool {
         !visiting && session.opener(forTab: tab, in: window ?? session.primaryWindowID) == opener
     }

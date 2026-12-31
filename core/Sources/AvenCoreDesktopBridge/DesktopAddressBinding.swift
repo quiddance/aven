@@ -106,6 +106,13 @@ final class DesktopAddressBinding {
         return reading ? state : nil
     }
 
+    var presentedTab: UUID? { current?.state.selectedTab }
+
+    func isCurrent() -> Bool {
+        guard let current else { return false }
+        return fresh() == current.state
+    }
+
     func retire() {
         reading = false
         current = nil
