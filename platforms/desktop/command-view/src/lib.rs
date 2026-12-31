@@ -1,0 +1,193 @@
+//! Result controls for a single command bar opening. The owner retains the native text field.
+use aven_command_ui::{CommandRows, Handle, Row};
+use eidos::{batch, signal, style, Layout, Signal, Ui};
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Result(Handle),
+    Frequent(Handle),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Intent {
+    pub session: Rc<str>,
+    pub revision: u64,
+    pub action: Action,
+}
+
+#[derive(Clone, PartialEq)]
+struct Item {
+    key: (u64, Handle),
+    intent: Intent,
+    title: String,
+    detail: String,
+    hint: String,
+    label: String,
+    selected: bool,
+    enabled: bool,
+}
+
+impl Item {
+    fn new(row: &Row, lifetime: u64, intent: Intent) -> Self {
+        let title = if row.title.trim().is_empty() {
+            match intent.action {
+                Action::Result(_) => "Command result",
+                Action::Frequent(_) => "Frequent site",
+            }
+        } else {
+            &row.title
+        };
+        let mut label = title.to_owned();
+        for field in [&row.detail, &row.hint] {
+            if !field.trim().is_empty() && field != title {
+                label.push_str(", ");
+                label.push_str(field);
+            }
+        }
+        Self {
+            key: (lifetime, row.handle),
+            intent,
+            title: title.into(),
+            detail: row.detail.clone(),
+            hint: row.hint.clone(),
+            label,
+            selected: row.selected,
+            enabled: row.enabled,
+        }
+    }
+}
+
+fn controls(ui: &mut Ui, layout: Layout, rows: Signal<Vec<Item>>, emit: Rc<dyn Fn(Intent)>) {
+    ui.for_each_keyed_layout(
+        layout,
+        style! {gap: 4},
+        move || rows.get(),
+        |item| item.key,
+        move |ui, item| {
+            let selected = item.clone();
+            let click = item.clone();
+            let label = item.clone();
+            let detail = item.clone();
+            let title = item.clone();
+            let emit = emit.clone();
+            let tokens = ui.tokens();
+            let enabled = item.clone();
+            let button = ui.selectable_row(
+                label.with(|row| row.label.clone()),
+                move || selected.with(|row| row.selected),
+                move || {
+                    let intent = click.with(|row| row.enabled.then(|| row.intent.clone()));
+                    if let Some(intent) = intent {
+                        emit(intent);
+                    }
+                },
+                |ui| {
+                    ui.column(style! {grow: 1, shrink: 1, min_width: 0}, |ui| {
+                        ui.text(move || title.with(|row| row.title.clone()));
+                        ui.text(move || detail.with(|row| row.detail.clone()));
+                    });
+                    ui.text(move || item.with(|row| row.hint.clone()));
+                },
+            );
+            button.style(move || {
+                let mut style = tokens.list_item_style();
+                style.enabled = Some(enabled.with(|row| row.enabled));
+                style
+            });
+            button.button_accessible_label(move || label.with(|row| row.label.clone()));
+        },
+    );
+}
+
+pub struct CommandView {
+    session: Rc<str>,
+    model: CommandRows,
+    current: Rc<Cell<Option<u64>>>,
+    lifetime: u64,
+    list: Signal<Vec<Item>>,
+    frequent: Signal<Vec<Item>>,
+}
+
+impl CommandView {
+    /// Mount once per independently supplied session. Retire the mount on close.
+    pub fn mount(ui: &mut Ui, session: &str, emit: impl Fn(Intent) + 'static) -> Option<Self> {
+        let model = CommandRows::new(session)?;
+        let current = Rc::new(Cell::new(None));
+        let active = current.clone();
+        // During an Eidos batch, callbacks from the previous revision may still exist.
+        let send: Rc<dyn Fn(Intent)> = Rc::new(move |intent| {
+            if active.get() == Some(intent.revision) {
+                emit(intent);
+            }
+        });
+        let list = signal(Vec::new());
+        let frequent = signal(Vec::new());
+        ui.column(style! {}, |ui| {
+            controls(ui, Layout::Column, list.clone(), send.clone());
+            controls(ui, Layout::Row, frequent.clone(), send);
+        });
+        Some(Self {
+            session: session.into(),
+            model,
+            current,
+            lifetime: 0,
+            list,
+            frequent,
+        })
+    }
+
+    /// Deliver every owner revision, including missing frames, synchronously.
+    pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
+        let previous = self.current.take();
+        self.model.replace(revision, bytes);
+        let Some(rows) = self.model.rows() else {
+            self.clear();
+            return false;
+        };
+        if previous.is_none() {
+            self.lifetime = revision;
+        }
+        let build = |row: &Row, action| {
+            Item::new(
+                row,
+                self.lifetime,
+                Intent {
+                    session: self.session.clone(),
+                    revision,
+                    action,
+                },
+            )
+        };
+        let list = rows
+            .list
+            .iter()
+            .map(|row| build(row, Action::Result(row.handle)))
+            .collect();
+        let frequent = rows
+            .frequent
+            .iter()
+            .map(|row| build(row, Action::Frequent(row.handle)))
+            .collect();
+        self.current.set(Some(revision));
+        batch(|| {
+            self.list.set(list);
+            self.frequent.set(frequent);
+        });
+        true
+    }
+
+    fn clear(&self) {
+        self.current.set(None);
+        batch(|| {
+            self.list.set(Vec::new());
+            self.frequent.set(Vec::new());
+        });
+    }
+}
+
+impl Drop for CommandView {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
