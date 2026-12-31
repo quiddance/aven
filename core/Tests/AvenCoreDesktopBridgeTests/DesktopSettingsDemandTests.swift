@@ -1,0 +1,176 @@
+import Foundation
+import XCTest
+
+@testable import AvenCoreDesktopBridge
+
+final class DesktopSettingsDemandTests: XCTestCase {
+    private typealias Demand = DesktopSettingsDemand
+    private typealias Navigation = DesktopSettingsNavigation
+    private typealias Search = DesktopSettingsSearch
+    private let window = UUID()
+    private let host = Navigation.Host.macOS(
+        account: .unavailable, accountTitle: "not-a-static-label", profileAccessible: true, browserSource: true)
+    private lazy var navigation = Navigation(window: window, host: host)
+    private lazy var demand = Demand(navigation)
+    private var features: Set<Search.Feature> = [.blocking]
+
+    private func context(_ focus: Demand.Focus = .settings, admitted: Bool = true) -> Demand.Context {
+        Demand.Context(
+            scope: navigation.snapshot.scope, host: host, features: features, focus: focus, admitted: admitted)
+    }
+
+    private func event(_ action: String) throws -> Data {
+        let session = try XCTUnwrap(demand.session)
+        let revision = try XCTUnwrap(demand.revision)
+        return Data("1|\(window.uuidString)|\(session.uuidString)|\(revision)|\(action)".utf8)
+    }
+
+    private func edit(_ query: String) throws -> Data {
+        let session = try XCTUnwrap(demand.session)
+        let revision = try XCTUnwrap(demand.revision)
+        return try XCTUnwrap(demand.edit(query, session: session, revision: revision, in: context(.transientSearch)))
+    }
+
+    private func frame(_ data: Data?) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(data)) as? [String: Any])
+    }
+
+    func testOnlyExplicitSettingsInvocationCanOpen() throws {
+        for focus: Demand.Focus in [
+            .localEditor, .composing, .recordingShortcut, .modal, .outsideSettings, .transientSearch,
+        ] {
+            XCTAssertNil(demand.open(.shortcut, in: context(focus)))
+            XCTAssertNil(demand.open(.menu, in: context(focus)))
+        }
+        XCTAssertNil(demand.open(.menu, in: context(admitted: false)))
+        XCTAssertNil(demand.session)
+        let first = try frame(demand.open(.shortcut, in: context()))
+        XCTAssertEqual(first["rows"] as? [String], [])
+        XCTAssertEqual(first["back"] as? Bool, false)
+        XCTAssertEqual(first["revision"] as? Int, 1)
+        XCTAssertNil(demand.open(.menu, in: context()))
+        demand.retire()
+        XCTAssertNil(demand.open(.shortcut, in: context()))
+    }
+
+    func testOnlyStaticRowsAndOpaqueScopedEvents() throws {
+        XCTAssertNotNil(demand.open(.menu, in: context()))
+        let query = "not-a-static-label"
+        let data = try edit(query)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(query))
+        XCTAssertEqual(try frame(data)["empty"] as? String, "No matching settings")
+        XCTAssertNil(demand.perform(try event("enter"), in: context()))
+        XCTAssertEqual(try frame(edit("account"))["rows"] as? [String], ["Account"])
+        let stale = try event("enter")
+        _ = try edit("privacy")
+        XCTAssertNil(demand.perform(stale, in: context()))
+        XCTAssertNil(demand.perform(try event("pick:00"), in: context()))
+        let current = try event("pick:0")
+        XCTAssertNotNil(demand.perform(current, in: context()))
+        XCTAssertEqual(navigation.snapshot.selected, .privacy)
+        XCTAssertNil(demand.session)
+        XCTAssertNil(demand.perform(current, in: context()))
+    }
+
+    func testNestedOriginSurvivesDismissReopenAndReturnsOnce() throws {
+        XCTAssertTrue(
+            navigation.perform(.openSiteTransparency, from: navigation.snapshot.scope, current: host, admitted: true))
+        XCTAssertNotNil(demand.open(.menu, in: context()))
+        _ = try edit("Privacy")
+        XCTAssertNotNil(demand.perform(try event("enter"), in: context()))
+        XCTAssertEqual(navigation.snapshot.pane, .section(.privacy))
+        XCTAssertEqual(try frame(demand.open(.shortcut, in: context()))["back"] as? Bool, true)
+        let session = try XCTUnwrap(demand.session)
+        let revision = try XCTUnwrap(demand.revision)
+        let old = try event("back")
+        XCTAssertTrue(demand.dismiss(session: session, revision: revision))
+        XCTAssertEqual(try frame(demand.open(.menu, in: context()))["back"] as? Bool, true)
+        XCTAssertNotEqual(session, demand.session)
+        XCTAssertFalse(demand.dismiss(session: session, revision: revision))
+        XCTAssertNil(demand.edit("ignored", session: session, revision: revision, in: context()))
+        XCTAssertNil(demand.perform(old, in: context(.outsideSettings)))
+        XCTAssertNotNil(demand.perform(try event("back"), in: context()))
+        XCTAssertEqual(navigation.snapshot.pane, .siteTransparency)
+        XCTAssertEqual(try frame(demand.open(.menu, in: context()))["back"] as? Bool, false)
+        XCTAssertNil(demand.perform(try event("back"), in: context()))
+    }
+
+    func testDeferredRevealExpiresOnReopen() throws {
+        XCTAssertNotNil(demand.open(.shortcut, in: context()))
+        _ = try edit("content blocking")
+        let effects = try XCTUnwrap(demand.perform(event("enter"), in: context()))
+        guard case .revealAfterLayout(let heading) = effects.last else { return XCTFail("Missing reveal") }
+        XCTAssertTrue(demand.canReveal(heading, in: context()))
+        XCTAssertNotNil(demand.open(.menu, in: context()))
+        XCTAssertFalse(demand.canReveal(heading, in: context()))
+    }
+
+    func testScopeAndCapabilityChangesRevokeChoices() throws {
+        XCTAssertNotNil(demand.open(.menu, in: context()))
+        _ = try edit("privacy")
+        features = []
+        XCTAssertNil(demand.perform(try event("enter"), in: context()))
+        XCTAssertNil(demand.session)
+        XCTAssertNotNil(demand.open(.menu, in: context()))
+        _ = try edit("privacy")
+        XCTAssertTrue(navigation.refresh(window: window, host: host))
+        XCTAssertNil(demand.perform(try event("enter"), in: context()))
+        XCTAssertEqual(navigation.snapshot.selected, .general)
+    }
+
+    func testLockedMissingSourceAndWindowsDenied() {
+        for candidate: Navigation.Host in [
+            .windows(siteTransparency: true),
+            .macOS(account: .excluded, accountTitle: nil, profileAccessible: false, browserSource: true),
+            .macOS(account: .excluded, accountTitle: nil, profileAccessible: true, browserSource: false),
+        ] {
+            let owner = Navigation(window: UUID(), host: candidate)
+            owner.perform(.select(.essentials), from: owner.snapshot.scope, current: candidate, admitted: true)
+            let current = Demand.Context(
+                scope: owner.snapshot.scope, host: candidate, features: [], focus: .settings, admitted: true)
+            XCTAssertNil(Demand(owner).open(.menu, in: current))
+        }
+    }
+
+    func testSamePaneHasNoReturnAndStaleContextCannotConsumeCurrentFrame() throws {
+        let previous = context()
+        XCTAssertNotNil(demand.open(.menu, in: previous))
+        _ = try edit("general")
+        XCTAssertNotNil(demand.perform(try event("enter"), in: context()))
+        XCTAssertEqual(try frame(demand.open(.shortcut, in: context()))["back"] as? Bool, false)
+        _ = try edit("privacy")
+        let choice = try event("enter")
+        XCTAssertNil(demand.perform(choice, in: previous))
+        XCTAssertNotNil(demand.perform(choice, in: context()))
+        XCTAssertEqual(navigation.snapshot.selected, .privacy)
+    }
+
+    func testAdmissionLossAndRetirementRevokeDelayedWorkAndOwner() throws {
+        for close in [false, true] {
+            XCTAssertNotNil(demand.open(.menu, in: context()))
+            _ = try edit("content blocking")
+            let effects = try XCTUnwrap(demand.perform(event("enter"), in: context()))
+            guard case .revealAfterLayout(let heading) = effects.last else { return XCTFail("Missing reveal") }
+            if close {
+                demand.retire()
+            } else {
+                XCTAssertFalse(demand.canReveal(heading, in: context(admitted: false)))
+            }
+            XCTAssertFalse(demand.canReveal(heading, in: context()))
+        }
+        XCTAssertNil(demand.open(.menu, in: context()))
+    }
+
+    func testInvalidatedOwnerCanRestartWithoutOldActionsOrHistory() throws {
+        XCTAssertNotNil(demand.open(.menu, in: context()))
+        _ = try edit("privacy")
+        let old = try event("enter")
+        demand.invalidate()
+        XCTAssertNil(demand.perform(old, in: context()))
+        XCTAssertEqual(try frame(demand.open(.shortcut, in: context()))["back"] as? Bool, false)
+        _ = try edit("advanced")
+        XCTAssertNil(demand.perform(old, in: context()))
+        XCTAssertNotNil(demand.perform(try event("enter"), in: context()))
+        XCTAssertEqual(navigation.snapshot.selected, .advanced)
+    }
+}

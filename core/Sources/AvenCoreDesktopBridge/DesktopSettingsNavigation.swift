@@ -75,6 +75,28 @@ final class DesktopSettingsNavigation {
         case section(SettingsSection)
     }
 
+    /// Only a successful transient visit issues a return. Preserve the exact prior history,
+    /// including when leaving nested detail or when history was at capacity.
+    struct Origin {
+        fileprivate let window: UUID
+        fileprivate let location: SettingsLocation
+        fileprivate let history: [SettingsSection]
+    }
+
+    var demandOrigin: Origin { Origin(window: scope.window, location: location, history: history) }
+
+    func restore(_ origin: Origin, from source: Scope, current: Host, admitted: Bool) -> Bool {
+        guard origin.window == source.window, accepts(source, current: current, admitted: admitted),
+            case .macOS(_, _, true, let browser) = host,
+            origin.location.section.isAvailable(account: host.account),
+            origin.location.section != .essentials || browser
+        else { return false }
+        location = origin.location
+        history = origin.history
+        scope = Scope(window: source.window)
+        return true
+    }
+
     private var history: [SettingsSection] = []
 
     var backTarget: BackTarget? {
