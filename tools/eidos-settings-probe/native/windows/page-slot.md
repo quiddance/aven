@@ -49,3 +49,27 @@ The host-side headless check fed the exact generated PageFrames.h bytes
 to the same Rust factory with platform 2 selected at Aven `3eefb37d` and
 Eidos #53. The five frames were accepted with keys 1, 1, 2, 0 and 0.
 No frame requested focus or emitted a host intent.
+
+## Eidos #55 cross-build
+
+On 31 December 2026 UTC the Mac rebuilt the WinUI backend and client at
+Aven `5583f5531cd08270efea22f3f30e848e4c5970a6` with clean Eidos
+`847322c41277e3c894e9f09cf4c874f2057a10b2`. The host source, factory
+header and both generated frame headers matched the #53 inputs. The
+replacement in the same local slot verified as an ARM64 console executable.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Settings archive | `20eb1f29dbfc56d56198f20091b759f18d3973a962c57fd49f22ece4a79c2823` |
+| WinUI backend object | `0e2a7c0c00f9d46910a02c3768b453e70344be85016ab3d6310bdd823006d2a5` |
+| PageSlotHost.exe | `770c76f1950db421bbea814dd11f0770fa94733fa1a74b6fc328cc40103e5ea8` |
+
+This was a build check only. The Windows guest and probe were never
+launched for this check. The frames still omit focus requests, so this
+build supplies no evidence of native focus handling.
+
+Separately, the integration driver replayed the exact PageFrames.h bytes
+on Mac at the same Aven and Eidos revisions using the platform 2 factory
+in Rust archive `7abf15fbca47cb597b398474d13a82dc5f924ce74063726a1fd805d44c29c708`.
+All five frames were accepted headlessly with keys 1, 1, 2, 0 and 0,
+zero focus requests and zero intents. This checks the shared receiver only.
