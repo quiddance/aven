@@ -182,3 +182,65 @@ pub unsafe extern "C" fn aven_permission_probe_create(window: Bytes, platform: u
         ui
     })
 }
+
+/// One fixed, platform-specific synthetic download snapshot followed by a clear.
+/// Drop the root on rejection. No native transfer or file access is connected.
+///
+/// # Safety
+/// Supply a readable window UUID. Verify the play.fill and pause.fill templates
+/// (Windows: matching packaged font including xmark) before calling. Transfer or
+/// destroy a non-null handle exactly once on the creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_download_probe_create(window: Bytes, platform: u32) -> *mut Ui {
+    use aven_download_view::{DownloadView, Host};
+
+    let (host, index) = match platform {
+        #[cfg(target_vendor = "apple")]
+        1 => (Host::Mac, 1),
+        2 => (
+            Host::Windows {
+                animations_enabled: eidos::signal(true),
+            },
+            0,
+        ),
+        _ => return std::ptr::null_mut(),
+    };
+    let Some(id) = (unsafe { identity(window) }) else {
+        return std::ptr::null_mut();
+    };
+    let frames =
+        include_str!("../../../platforms/desktop/download-view/tests/fixtures/download-v1.jsonl");
+    let Some(frame) = frames.lines().nth(index) else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Downloads", "space.aven.downloadprobe", 360., 400.);
+        let intents = ui.host_intents();
+        let view = DownloadView::mount(
+            &mut ui,
+            host,
+            id.as_str(),
+            |key| matches!(key, "play.fill" | "pause.fill") || (platform == 2 && key == "xmark"),
+            move |_, _, bytes| {
+                intents.send(bytes);
+            },
+        )
+        .expect("validated download identity and host icon contract");
+        let view = RefCell::new(view);
+        let sequence = RefCell::new([(1, frame.as_bytes()), (2, b"".as_slice())].into_iter());
+        ui.on_snapshot(move |bytes| {
+            let mut view = view.borrow_mut();
+            if let Some((revision, expected)) = sequence.borrow_mut().next() {
+                if bytes == expected && view.apply(revision, 1, bytes) {
+                    if platform == 1 && revision == 1 {
+                        view.hover(1, Some("AAAAAAAA-BBBB-CCCC-DDDD-000000000031"));
+                    }
+                    return Ok(());
+                }
+            }
+            view.apply(u64::MAX, 1, b"");
+            Err("Invalid download fixture sequence".into())
+        });
+        ui
+    })
+}
