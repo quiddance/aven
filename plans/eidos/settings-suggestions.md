@@ -71,3 +71,14 @@ cargo clippy --offline --locked --all-targets -- -D warnings
 cargo check --offline --locked --all-targets --target aarch64-pc-windows-msvc
 cargo build --offline --locked --target aarch64-pc-windows-msvc
 ```
+
+## Native ordering remains open
+
+Source review of #32 identified a first-delivery risk. When an initially
+disabled editor receives enablement and open results in one batch,
+[the WinUI host](https://github.com/quiddance/eidos/blob/495a87d789169e2d8d34e43038f0e011ac06275d/backends/windows/main.cpp#L1039-L1062)
+synchronizes enabled state after applying the commands.
+[The popup](https://github.com/quiddance/eidos/blob/495a87d789169e2d8d34e43038f0e011ac06275d/backends/windows/suggestions.h#L146)
+can still see the disabled editor and remain closed. The framework owner
+is investigating. Keep the disabled initial state and test the transition
+with actual WinUI before treating popup delivery as verified.
