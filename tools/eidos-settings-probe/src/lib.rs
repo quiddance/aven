@@ -253,6 +253,21 @@ pub unsafe extern "C" fn aven_download_probe_create(window: Bytes, platform: u32
 /// mounting. Transfer or destroy a non-null result once on its creating thread.
 #[no_mangle]
 pub unsafe extern "C" fn aven_search_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
+    // SAFETY: both buffers are covered by the factory contract.
+    unsafe { search_probe(window, session, false) }
+}
+
+/// Only the two closed-list frames and clear. Drop the root on rejection.
+///
+/// # Safety
+/// The same UUID, packaged glyph and ownership requirements as [aven_search_probe_create] apply.
+#[no_mangle]
+pub unsafe extern "C" fn aven_closed_search_probe_create(window: Bytes, session: Bytes) -> *mut Ui {
+    // SAFETY: both buffers are covered by the factory contract.
+    unsafe { search_probe(window, session, true) }
+}
+
+unsafe fn search_probe(window: Bytes, session: Bytes, closed_only: bool) -> *mut Ui {
     use aven_settings_view::header::WindowsHeader;
 
     let (Some(window), Some(session)) = (unsafe { identity(window) }, unsafe { identity(session) })
@@ -284,14 +299,22 @@ pub unsafe extern "C" fn aven_search_probe_create(window: Bytes, session: Bytes)
         let header = RefCell::new(header);
         let frames =
             include_str!("../../../platforms/desktop/settings-view/tests/fixtures/search-v1.jsonl");
-        let sequence = RefCell::new(Some(frames.lines().chain([""]).enumerate()));
+        let sequence = frames
+            .lines()
+            .chain([""])
+            .enumerate()
+            .filter(move |(index, _)| !closed_only || matches!(*index + 1, 2 | 5 | 6));
+        let sequence = RefCell::new(Some(sequence));
         ui.on_snapshot(move |bytes| {
             let mut header = header.borrow_mut();
             if let Some((index, expected)) = sequence.borrow_mut().as_mut().and_then(Iterator::next)
             {
                 if bytes == expected.as_bytes() {
                     let frame = (!bytes.is_empty()).then_some(bytes);
-                    if header.apply(index as u64 + 1, frame) || frame.is_none() {
+                    let accepted = header.apply(index as u64 + 1, frame);
+                    if frame.is_none()
+                        || (accepted && (!closed_only || header.suggestions().is_none()))
+                    {
                         return Ok(());
                     }
                 }
