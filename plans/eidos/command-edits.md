@@ -52,3 +52,14 @@ the owner checks an opaque marker for the current lookup and live access
 instead of requiring retired rows. A delayed pre-edit dismissal cannot close
 the newer draft. After refresh, ordinary row projection validation applies
 again. Openings without an editor retain [v1 dismissal](command-dismiss.md).
+
+## Opening and refresh checks
+
+The 31 December review of Aven `160e1b7d` found two admission gaps. A split
+bar could present an editor that would reject every edit. Also a direct
+query replacement could be attributed to the previous editor generation.
+Editor-bound presentation now checks regular bar eligibility and an opaque
+lookup identity on the initial frame, on refresh and at dispatch. Only a
+checked edit advances the binding to a replacement lookup. An external
+replacement requires a new opening initialized with the current draft.
+Split presentations without an editor keep their existing row path.

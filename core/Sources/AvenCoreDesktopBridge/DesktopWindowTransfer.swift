@@ -184,7 +184,8 @@ final class DesktopWindowTransfer {
         // of the toolbar's synchronous send, including its post-delivery selection read.
         func deliver() -> Bool {
             bytes.append(Data("}}".utf8))
-            return bytes.count <= 1 << 20 && sidebar.isCurrent(state) && send(bytes)
+            return bytes.count <= 1 << 20 && sidebar.isCurrent(state) && commands?.transfer.editorIsCurrent != false
+                && send(bytes)
         }
         if let toolbar {
             guard
@@ -206,7 +207,7 @@ final class DesktopWindowTransfer {
         } else if !deliver() {
             return false
         }
-        guard sidebar.isCurrent(state) else { return false }
+        guard sidebar.isCurrent(state), commands?.transfer.editorIsCurrent != false else { return false }
         currentSpace = state.spaceID
         currentFind = find
         findPage = find == nil ? nil : toolbar?.displayedPage
