@@ -1942,3 +1942,82 @@ fn page_editor_emits_only_scoped_edit_markers_and_current_dismissal() {
         ));
     }
 }
+
+fn archive_search_root() -> Root {
+    let ptr = aven_settings_probe::aven_archive_search_probe_create();
+    assert!(!ptr.is_null());
+    Root(ptr)
+}
+
+#[test]
+fn archive_search_retains_the_editor_and_emits_only_fixed_markers() {
+    let mut root = archive_search_root();
+    const LABEL: &str = "Search Archived Tabs…";
+    const RESTORE: &str = "Restore 東京, archive.invalid · recent";
+    assert!(probe_step(&mut root, b"initial"));
+    let field = root.node(LABEL).unwrap();
+    let original = root.node(RESTORE).unwrap();
+    assert_eq!(
+        search_event(&mut root, field, 1, "東京".as_bytes()),
+        [b"edit:1".to_vec()]
+    );
+    assert!(root.click(original).is_empty());
+    assert!(probe_step(&mut root, b"match"));
+    let matching = root.node(RESTORE).unwrap();
+    assert_ne!(matching, original);
+    assert!(probe_step(&mut root, b"refresh"));
+    assert_eq!(root.node(RESTORE), Some(matching));
+    assert_eq!(root.node(LABEL), Some(field));
+    assert_eq!(
+        search_event(&mut root, field, 1, "東京x".as_bytes()),
+        [b"edit:2".to_vec()]
+    );
+    assert!(root.click(matching).is_empty());
+    let inspect = |root: &Root| {
+        // SAFETY: copy the node snapshots on the owning thread.
+        unsafe { (*root.0).inspect() }
+    };
+    for step in ["empty", "empty-again"] {
+        assert!(probe_step(&mut root, step.as_bytes()));
+        assert_eq!(root.node(LABEL), Some(field));
+        assert!(root.node(RESTORE).is_none());
+        assert_eq!(
+            inspect(&root)
+                .iter()
+                .filter(|n| n.text == "No Archived Tabs")
+                .count(),
+            1
+        );
+    }
+    let clear = inspect(&root)
+        .into_iter()
+        .find(|n| n.text == "Clear Search")
+        .unwrap()
+        .id;
+    assert_eq!(root.click(clear), [b"clear:3".to_vec()]);
+    assert!(probe_step(&mut root, b"reset"));
+    assert!(inspect(&root)
+        .iter()
+        .any(|n| n.id == field && n.text.is_empty()));
+    assert!(root.click(matching).is_empty());
+    let fresh = root.node(RESTORE).unwrap();
+    assert_eq!(root.click(fresh), [b"restore:3".to_vec()]);
+    assert!(root.click(fresh).is_empty());
+    assert!(probe_step(&mut root, b"close"));
+    assert!(root.node(LABEL).is_none());
+    assert!(root.node(RESTORE).is_none());
+    assert!(!probe_step(&mut root, b"initial"));
+}
+
+#[test]
+fn archive_search_refuses_unexpected_text_or_steps_without_echo() {
+    let mut root = archive_search_root();
+    assert!(!probe_step(&mut root, b"match"));
+    assert!(!probe_step(&mut root, b"initial"));
+    let mut root = archive_search_root();
+    assert!(probe_step(&mut root, b"initial"));
+    let field = root.node("Search Archived Tabs…").unwrap();
+    assert!(search_event(&mut root, field, 1, b"unexpected").is_empty());
+    assert!(!probe_step(&mut root, b"match"));
+    assert!(root.node("Search Archived Tabs…").is_none());
+}
