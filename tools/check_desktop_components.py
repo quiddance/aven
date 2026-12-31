@@ -26,6 +26,7 @@ CRATES = (
     "platforms/desktop/find-wire",
     "platforms/desktop/library-view",
     "platforms/desktop/nav-view",
+    "platforms/desktop/toolbar-view",
     "platforms/desktop/settings-view",
     "platforms/desktop/desktop-view",
     "tools/eidos-find-probe",
@@ -58,6 +59,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopSidebarIntentTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarTransferTests",
+    "AvenCoreDesktopBridgeTests.DesktopToolbarBindingTests",
     "AvenCoreDesktopBridgeTests.DesktopWindowTransferTests",
 )
 FILTER = "^(" + "|".join(map(re.escape, SWIFT)) + ")/test"
@@ -166,6 +168,73 @@ def check_rust(crate, scratch=SCRATCH / "cargo"):
         run("cargo", "check", *args, "--target", WINDOWS)
 
 
+def exchange(owner, view, *flags):
+    # Only the two synthetic probes see frame and event bytes. Let EOF propagate in both directions.
+    with subprocess.Popen([owner], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as swift:
+        try:
+            with subprocess.Popen([view, *flags], cwd=ROOT, stdin=swift.stdout, stdout=swift.stdin) as rust:
+                swift.stdout.close()
+                swift.stdin.close()
+                try:
+                    if rust.wait(timeout=10) or swift.wait(timeout=10):
+                        raise ValueError("Toolbar round trip failed")
+                finally:
+                    if rust.poll() is None:
+                        rust.kill()
+        finally:
+            if swift.poll() is None:
+                swift.kill()
+
+
+def host_target(version):
+    targets = re.findall(r"^host: ((?:aarch64|x86_64)-apple-darwin)$", version, re.MULTILINE)
+    if len(targets) != 1:
+        raise ValueError("Expected one native macOS Rust host")
+    return targets[0]
+
+
+def check_toolbar(swift, cargo):
+    # Link only the objects in this SwiftPM product, never stale files left by prior builds.
+    debug = swift / "debug"
+    owner = swift / "toolbar-check"
+    run(
+        "xcrun",
+        "swiftc",
+        "-package-name",
+        "aven",
+        "-I",
+        debug / "Modules",
+        "core/Tests/AvenCoreDesktopBridgeTests/ToolbarFixture.swift",
+        "tools/eidos-toolbar-check/main.swift",
+        "-Xlinker",
+        "-filelist",
+        "-Xlinker",
+        debug / "AvenCoreDesktopBridge.product/Objects.LinkFileList",
+        "-o",
+        owner,
+    )
+    # Explicit host selection keeps a configured build.target from redirecting the executable.
+    host = host_target(run("rustc", "-vV"))
+    run(
+        "cargo",
+        "build",
+        "--target",
+        host,
+        "--manifest-path",
+        ROOT / "platforms/desktop/toolbar-view/Cargo.toml",
+        "--target-dir",
+        cargo,
+        "--locked",
+        "--offline",
+        "--example",
+        "round_trip",
+    )
+    peer = cargo / host / "debug/examples/round_trip"
+    exchange(owner, peer)
+    exchange(owner, peer, "--windows")
+    print("Toolbar: Swift and Rust exchanged five actions for each host style", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--integration-scratch", action="store_true", help="Reuse .local/swift-build and .local/rust")
@@ -178,8 +247,9 @@ def main():
         check_swift(swift)
         for crate in CRATES:
             check_rust(crate, cargo)
+        check_toolbar(swift, cargo)
         verify_inputs(swift, cargo)
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(f"Desktop component check failed: {error}") from error
     print("PASS desktop component checks")
 

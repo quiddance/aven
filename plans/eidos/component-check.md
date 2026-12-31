@@ -14,7 +14,14 @@ The default reuses `.local/desktop-components/swift` and `.local/desktop-compone
 
 An anchored Swift filter runs only the listed AvenCore and desktop bridge XCTest classes. SwiftPM can compile other targets without running their suites. The command fails on a missing passing class, skipped case, unexpected class, incomplete XCTest run or process failure. Review non-window safety before expanding the list.
 
-Cargo tests 12 desktop crates and the Find, combined and named host probes with locked offline dependencies. Crates declaring a features table also run with all features. Each configuration requires successful tests and checks its test targets for Windows ARM64. An empty integration harness fails. Unit harnesses may be empty when integration tests provide the coverage. Require exit zero and `PASS desktop component checks`. This local check does not activate native apps, run E2Es or VMs, execute the Windows builds, or establish visual parity.
+Cargo tests 13 desktop crates and the Find, combined and named host probes with locked offline dependencies. Crates declaring a features table also run with all features. Each configuration requires successful tests and checks its test targets for Windows ARM64. An empty integration harness fails. Unit harnesses may be empty when integration tests provide the coverage. Require exit zero and `PASS desktop component checks`. This local check does not activate native apps, run E2Es or VMs, execute the Windows builds, or establish visual parity.
+
+The [Swift toolbar peer](../../tools/eidos-toolbar-check/main.swift) and
+[Rust example](../../platforms/desktop/toolbar-view/examples/round_trip.rs)
+then exchange five live synthetic frames and actions in each placement.
+The checker uses only the current local SwiftPM bridge product and the
+Cargo example it builds. A timeout or nonzero exit from either peer fails
+the check. This exercises the two host styles on the Mac build host.
 
 Run the [guard tests](../../tools/tests/test_check_desktop_components.py) with `python3 -B -m unittest discover -s tools/tests -p test_check_desktop_components.py`.
 
@@ -27,3 +34,7 @@ The integration layout at `c1653dd4` also passed on 31 December 2026 with
 and window transfer. All 19 Rust configurations passed locally and compiled
 for Windows ARM64. Six runner tests passed. The runner rejects a skipped
 XCTest even when another test in that class passes.
+
+The toolbar integration at `bd2dccda` used Eidos #27. On 31 December 2026,
+150 Swift tests across 27 classes and 21 Rust configurations passed.
+The Windows ARM64 compilation checks and both synthetic exchanges passed.

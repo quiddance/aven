@@ -12,33 +12,4 @@ Reviewed 31 December 2026 using Aven `10023c68` with the address fix `efd8df14`,
 
 The [separate Swift peer](../../tools/eidos-toolbar-check/main.swift) exchanges synthetic lines with the Rust toolbar example. Both presentation modes resolved edit-current, Back, Forward, Stop and Reload in order and rejected replay. This verifies headless byte delivery. Native application behavior, user input and visual results remain unverified.
 
-On Apple Silicon with Xcode, use a clean pinned Custos checkout with its release archive and Eidos #26 as siblings. From the Aven root in zsh use the focused test build and compile the Swift peer separately.
-
-```zsh
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-swift test --scratch-path .local/swift-build -j 6 --filter 'DesktopToolbarBindingTests|DesktopPageNavigationTests|DesktopAddressBindingTests|DesktopPageActionsTests'
-d=.local/swift-build/debug
-xcrun swiftc -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target arm64-apple-macosx15.0 \
-  -package-name aven -I "$d/Modules" -I ../custos/include \
-  core/Tests/AvenCoreDesktopBridgeTests/ToolbarFixture.swift tools/eidos-toolbar-check/main.swift \
-  "$d"/{AvenCore,AvenCoreDesktopBridge,CustosMac}.build/*.swift.o \
-  ../custos/target/release/libcustos.a -liconv -o .local/toolbar-check
-export CARGO_TARGET_DIR="$PWD/.local/toolbar-target"
-cargo build --manifest-path platforms/desktop/toolbar-view/Cargo.toml --offline --locked --example round_trip
-python3 - <<'PY'
-import subprocess
-for mode in ([], ["--windows"]):
-    with subprocess.Popen([".local/toolbar-check"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as swift:
-        with subprocess.Popen([".local/toolbar-target/debug/examples/round_trip", *mode],
-                              stdin=swift.stdout, stdout=swift.stdin) as rust:
-            swift.stdout.close()
-            swift.stdin.close()
-            try:
-                if swift.wait(10) != 0 or rust.wait(10) != 0:
-                    raise SystemExit("Toolbar exchange failed")
-            finally:
-                for process in (swift, rust):
-                    if process.poll() is None:
-                        process.kill()
-PY
-```
+Use the [component checks](component-check.md) with Eidos #27 to build both peers and run the two exchanges. The host uses SwiftPM's current bridge object list, a disposable synthetic workspace and anonymous pipes. Only the fixture programs read the frames and events.

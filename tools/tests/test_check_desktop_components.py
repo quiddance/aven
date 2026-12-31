@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_desktop_components as checks
@@ -92,6 +92,48 @@ class DesktopComponentTests(unittest.TestCase):
             )
             swift.assert_not_called()
             rust.assert_not_called()
+
+    def test_toolbar_executes_the_explicit_host_build(self):
+        for host in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
+            with (
+                patch.object(checks, "run", return_value=f"rustc\nhost: {host}\n") as run,
+                patch.object(checks, "exchange") as exchange,
+            ):
+                checks.check_toolbar(Path("swift"), Path("cargo"))
+            args = run.call_args.args
+            self.assertEqual(args[args.index("--target") + 1], host)
+            self.assertEqual(exchange.call_count, 2)
+            for call in exchange.call_args_list:
+                self.assertEqual(call.args[1], Path("cargo") / host / "debug/examples/round_trip")
+        with self.assertRaises(ValueError):
+            checks.host_target("host: aarch64-pc-windows-msvc")
+
+    def test_toolbar_requires_both_successful_peers(self):
+        for owner_status, peer_status in [(1, 0), (0, 1)]:
+            owner, peer = MagicMock(), MagicMock()
+            owner.__enter__.return_value = owner
+            peer.__enter__.return_value = peer
+            owner.wait.return_value = owner_status
+            peer.wait.return_value = peer_status
+            with patch.object(subprocess, "Popen", side_effect=[owner, peer]), self.assertRaises(ValueError):
+                checks.exchange("owner", "view")
+            owner.stdout.close.assert_called_once()
+            owner.stdin.close.assert_called_once()
+
+    def test_toolbar_timeout_retires_only_its_children(self):
+        owner, peer = MagicMock(), MagicMock()
+        owner.__enter__.return_value = owner
+        peer.__enter__.return_value = peer
+        owner.poll.return_value = peer.poll.return_value = None
+        peer.wait.side_effect = subprocess.TimeoutExpired("view", 10)
+        with (
+            patch.object(subprocess, "Popen", side_effect=[owner, peer]),
+            self.assertRaises(subprocess.TimeoutExpired),
+        ):
+            checks.exchange("owner", "view", "--windows")
+        peer.wait.assert_called_once_with(timeout=10)
+        peer.kill.assert_called_once()
+        owner.kill.assert_called_once()
 
     def test_wrong_sdk_and_process_failure_are_fatal(self):
         with patch.dict(checks.os.environ, {"AVEN_FOLIO_SDK": "/other"}), self.assertRaises(ValueError):
