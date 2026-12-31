@@ -98,12 +98,13 @@ struct Probe : HiddenHost<Probe> {
       auto name = last ? L"Last, More, 1 of 1"
                   : i  ? L"Same, General, 2 of 2"
                        : L"Same, General, 1 of 2";
-      Require(
-          button.IsLoaded() && button.IsEnabled() &&
-              button.Visibility() == xaml::Visibility::Visible &&
-              AX::GetName(button) == name &&
-              AX::GetItemStatus(button) == (i == selected ? L"Selected" : L""),
-          "wrong recent label, availability or selection");
+      Require(button.IsLoaded(), "recent row not loaded");
+      Require(button.IsEnabled(), "recent row disabled");
+      Require(button.Visibility() == xaml::Visibility::Visible,
+              "recent row hidden");
+      Require(AX::GetName(button) == name, "wrong recent row name");
+      Require(AX::GetItemStatus(button) == (i == selected ? L"Selected" : L""),
+              "wrong recent selection status");
       for (const auto& old : rows)
         Require(button != old, "previous row reused");
     }
