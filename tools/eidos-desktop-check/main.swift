@@ -176,9 +176,49 @@ private func dismissTwice() throws -> Bool {
     return root.clear(send: send)
 }
 
+// Both peers know the disposable drafts. Pass only event identity back to the owner.
+private func editThenDismiss() throws -> Bool {
+    let fixture = try ToolbarFixture()
+    guard let space = fixture.owner.snapshot?.selectedSpaceID,
+        let bar = DesktopCommandBar(workspace: fixture.owner, editCurrent: false, addingSplit: false),
+        bar.enableNewDocument()
+    else { return false }
+    let state = DesktopSidebarState(windowID: fixture.window, spaceID: space)
+    let root = DesktopWindowTransfer(owner: fixture.owner, window: fixture.window) { fixture.selection }
+    let editorID = UUID()
+    try FileHandle.standardOutput.write(contentsOf: Data((fixture.window.uuidString + "\n").utf8))
+    for (index, text) in ["café", "café 東京"].enumerated() {
+        let generation = UInt64(index + 1)
+        guard root.present(state, find: nil, bar: bar, commandEditor: editorID, send: send),
+            let line = readLine(), let first = line.split(separator: "|").first,
+            let session = UUID(uuidString: String(first)),
+            line == "\(session.uuidString)|1|\(root.revision)|\(generation)|\(generation)"
+        else { return false }
+        let edit = DesktopWindowTransfer.CommandEdit(
+            root: root.root, window: state.windowID, space: state.spaceID, session: session,
+            editorID: editorID, rootRevision: root.revision, revision: generation, generation: generation)
+        func commit() -> Bool {
+            root.commitEdit(edit, draft: text, state: state, bar: bar) {
+                (
+                    editorID,
+                    .init(
+                        generation: generation, draft: text, focused: true, composing: false, completionPending: false)
+                )
+            }
+        }
+        guard commit(), !commit() else { return false }
+    }
+    guard let line = readLine() else { return false }
+    let event = Data(line.utf8)
+    return root.consumeDismissal(event, state: state, bar: bar)
+        && !root.consumeDismissal(event, state: state, bar: bar)
+        && root.present(state, find: nil, bar: nil, send: send)
+        && root.clear(send: send)
+}
+
 private func checkWindows() throws -> Bool {
     try journey(.macOS) && journey(.windows) && combinedWindow() && combinedWindow()
-        && dismissTwice() && dismissTwice()
+        && dismissTwice() && dismissTwice() && editThenDismiss() && editThenDismiss()
 }
 
 exit((try? checkWindows()) == true ? 0 : 1)

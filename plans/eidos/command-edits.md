@@ -19,7 +19,9 @@ and generation. Never stamp delayed input with newer evidence. Call
 `commitEdit` synchronously on the owner thread. Supply the committed string
 in memory only. The editor callback must independently read the bound field,
 its identity, logical draft, generation, actual focus and composition state.
-Return nil on host refusal. Never queue, log, serialize or persist input.
+Return nil on host refusal or if a different field owns the keyboard.
+Keep the raw input callback local and synchronous. Treat result frames
+as sensitive because visible row titles can include the query.
 Invalidate the opening on access loss, a lost edit or a field replacement.
 
 The owner checks scope before and after sampling. Nested edits and submissions
@@ -29,9 +31,10 @@ The [transfer](../../core/Sources/AvenCoreDesktopBridge/DesktopCommandTransfer.s
 accepts consecutive generations starting at one. Multiple edits may use one
 displayed result revision. Each accepted edit retires the current row and
 keyboard actions even for identical bytes. Refresh from the latest lookup
-and return results with the generation captured for that lookup. On a
-continuing opening a later committed edit can change the draft after a
-submission. Close terminal openings immediately.
+and return results with the generation captured for that lookup. Close
+terminal openings immediately. When a provider is selected with Tab,
+the owner resets the query. Bind a new editor ID and seed the new
+opening with the empty draft. The old field cannot issue another edit.
 
 The [paired checker](../../tools/eidos-command-check/main.swift) reads the
 existing marker and supplies the known synthetic draft and editor facts

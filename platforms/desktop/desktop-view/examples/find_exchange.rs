@@ -1,5 +1,9 @@
 //! A disposable regular-window root. All input comes from the paired synthetic owner.
-use aven_desktop_view::{mount_window, mount_window_with_command_overlay, mount_window_with_page};
+use aven_command_view::{EditorEvent, EditorInput, TabRequest};
+use aven_desktop_view::{
+    mount_window, mount_window_with_command_editor, mount_window_with_command_overlay,
+    mount_window_with_page, CommandOwner, CommandScope, CommandSource,
+};
 use aven_toolbar_view::Host;
 use eidos::{eidos_ui_event, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands, Ui};
 use std::io::{self, BufRead, Read, Write};
@@ -207,6 +211,66 @@ fn dismiss_twice(host: Host) {
     frame(&mut ui);
 }
 
+const EDITOR: &str = "Command query";
+const DRAFTS: [&str; 2] = ["café", "café 東京"];
+
+struct Owner;
+
+impl CommandOwner for Owner {
+    fn seed(&self, _: &CommandScope, opening: u64) -> Option<(String, String)> {
+        assert_eq!(opening, 1);
+        Some((EDITOR.into(), String::new()))
+    }
+
+    fn event(&self, source: CommandSource<'_>, event: EditorEvent) {
+        let EditorInput::Edit(text) = event.input else {
+            panic!("command fired with pending results")
+        };
+        assert_eq!(text, DRAFTS[event.generation as usize - 1]);
+        assert_eq!(source.scope.session, &*event.session);
+        println!(
+            "{}|{}|{}|{}|{}",
+            event.session, source.opening, source.root_revision, event.revision, event.generation
+        );
+        io::stdout().flush().unwrap();
+    }
+
+    fn tab(&self, _: CommandSource<'_>, _: TabRequest) -> bool {
+        panic!("unexpected Tab")
+    }
+}
+
+fn edit_then_dismiss(host: Host) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    mount_window_with_command_editor(&mut ui, line(), host, Owner).unwrap();
+    let first = line();
+    // SAFETY: inspect the initial focus target after applying our owned frame.
+    assert_eq!(unsafe { eidos_ui_snapshot(&mut ui, bytes(&first)) }, 1);
+    let field = node(&ui, EDITOR).id;
+    assert!(updates(&mut ui, Some(field)).is_empty());
+    println!("ready");
+    io::stdout().flush().unwrap();
+    for (index, text) in DRAFTS.iter().enumerate() {
+        if index != 0 {
+            frame(&mut ui);
+            let retained = node(&ui, EDITOR);
+            assert_eq!(retained.id, field);
+            assert_eq!(retained.text, DRAFTS[index - 1]);
+        }
+        // SAFETY: both events are synchronous and refer to the same owned field.
+        unsafe {
+            assert_eq!(eidos_ui_event(&mut ui, field, 1, bytes(text), 0), 1);
+            eidos_ui_event(&mut ui, field, 3, bytes(""), 0);
+        }
+        assert!(drain(&mut ui).is_empty());
+    }
+    let shield = ui.inspect().into_iter().find(|n| n.kind == 22).unwrap();
+    event(&mut ui, shield.id, 0, "", 0);
+    frame(&mut ui);
+    assert!(ui.inspect().iter().all(|n| n.id != field && n.kind != 22));
+    frame(&mut ui);
+}
+
 fn main() {
     journey();
     journey();
@@ -214,4 +278,6 @@ fn main() {
     combined_window(Host::Windows, "example.test");
     dismiss_twice(Host::Mac);
     dismiss_twice(Host::Windows);
+    edit_then_dismiss(Host::Mac);
+    edit_then_dismiss(Host::Windows);
 }
