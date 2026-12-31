@@ -75,3 +75,17 @@ The [Windows fixture data](../../../../platforms/desktop/settings-view/tests/fix
 and [Eidos #26 backend](https://github.com/quiddance/eidos/blob/511fc14368bb1be5459189e08f09a102ff529f39/backends/windows/main.cpp)
 supply the expected labels, protocol, lifecycle and accessibility mapping.
 Cross-compilation alone does not establish guest behavior.
+
+## Guest verification · 31 December 2026
+
+The hidden Windows ARM64 guest ran the probe from Aven `a667a529`
+(executable SHA-256
+`eeacb4c781fa3cf5218014bff7cdc3df2c7940c31eabe4accd5e5cd623f0d244`).
+The first transport attempt returned 255 with no execution evidence. The
+driver confirmed the process and staging slot were clear before retrying.
+
+Two subsequent runs each verified the executable and all 53 app-local runtime
+files, printed the expected success line on stderr, left stdout empty and
+exited with status 0. The driver confirmed process exit and retired both
+guest copies and the host transfer. The host retained the verified executable.
+These results cover the synthetic two-root fixture only.
