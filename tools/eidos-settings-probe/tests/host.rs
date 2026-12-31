@@ -581,6 +581,9 @@ fn packet(revision: u64, index: u32) -> Vec<u8> {
 
 #[test]
 fn search_suggestions_route_only_current_submissions_and_back() {
+    let catalog = include_str!("../../../platforms/desktop/icons/aven_font_icons.h");
+    assert!(catalog.contains(r#"{L"arrow.left", L"\uF018""#));
+    assert!(catalog.contains(r#"{L"magnifyingglass", L"\uF132""#));
     let mut root = search_root(WINDOW, PEER).unwrap();
     let mut frames = SEARCH.lines();
     let field = root.node("Find a setting").unwrap();
