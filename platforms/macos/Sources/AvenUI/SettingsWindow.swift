@@ -221,7 +221,7 @@ private struct AvenSettings: View {
                         #else
                             EmptyView()
                         #endif
-                    case .privacy: ContentBlockingSettings(store: store)
+                    case .privacy: ContentBlockingSettings(store: store, browserID: navigation.browserID)
                     case .profiles: ProfileSettings(store: store)
                     case .autofill: AutofillSettings(store: store)
                     case .links: links

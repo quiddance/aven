@@ -1,5 +1,6 @@
 #include "aven_embedder/aven_engine.h"
 #include "aven_embedder/navigation_privacy.h"
+#include "aven_embedder/site_privacy.h"
 #include "aven_embedder/automatic_downloads.h"
 #include "aven_embedder/content_fullscreen.h"
 #include "aven_embedder/debugging_consent.h"
@@ -302,6 +303,8 @@ class AvenDownloads;
   NSString* _profileID;
   NSString* _profileDocument;
   aven::NavigationPrivacy _navigationPrivacy;
+  base::ScopedClosureRunner _siteVisit;
+  base::ScopedClosureRunner _siteDrain;
   NSString* _sitePreviewToken;
   NSURL* _openingURL;
   NSUInteger _openingModifiers;
@@ -660,6 +663,21 @@ NSWindow* (*show_external_application_prompt_ui)(
 NSWindow* (*show_authentication_prompt_ui)(
     NSWindow*, NSString*, NSString*, void (^)(NSString*, NSString*)) = nullptr;
 void (*fill_authentication_prompt_ui)(NSWindow*, NSString*, NSString*) = nullptr;
+
+// A blob or initial blank popup may share its opener's web storage. Count
+// the actual nonopaque origin without granting those pages site controls.
+GURL VisitOrigin(content::WebContents* contents) {
+  auto* frame = contents->GetPrimaryMainFrame();
+  if (!frame || frame->IsErrorDocument())
+    return {};
+  // A response sandbox can make the origin opaque, but the top-level
+  // HTTP page still counts as a visit to the displayed site.
+  const auto& url = frame->GetLastCommittedURL();
+  if (url.SchemeIsHTTPOrHTTPS())
+    return url;
+  const auto& origin = frame->GetLastCommittedOrigin();
+  return origin.opaque() ? GURL() : origin.GetURL();
+}
 
 NSString* DialogOrigin(content::RenderFrameHost* frame) {
   if (!frame || frame->GetLastCommittedOrigin().opaque())
@@ -1185,6 +1203,12 @@ class PageDelegate : public content::WebContentsObserver,
             ->SetTemporaryZoomLevel(frame->GetGlobalId(),
                                     blink::ZoomFactorToZoomLevel(0.4));
       }
+      if (!handle->IsSameDocument()) {
+        auto* profile =
+            Profile::FromBrowserContext(web_contents()->GetBrowserContext());
+        page_->_siteVisit =
+            aven::privacy::Enter(profile, VisitOrigin(web_contents()));
+      }
       page_->_profileDocument = NSUUID.UUID.UUIDString;
       history_url_ = GURL();
       const GURL& url = handle->GetURL();
@@ -1696,6 +1720,7 @@ class PageDelegate : public content::WebContentsObserver,
     _profileKeepAlive = ScopedProfileKeepAlive::TryAcquire(
         profile->GetOriginalProfile(), ProfileKeepAliveOrigin::kBrowserWindow);
     CHECK(_profileKeepAlive);
+    _siteVisit = aven::privacy::Enter(profile, VisitOrigin(_contents.get()));
     _delegate = std::make_unique<PageDelegate>(self);
     _contents->SetDelegate(_delegate.get());
     __weak AVPageImpl* weak_page = self;
@@ -1729,6 +1754,8 @@ class PageDelegate : public content::WebContentsObserver,
   _contents->SetDelegate(nullptr);
   _delegate.reset();
   _contents.reset();
+  _siteVisit.RunAndReset();
+  _siteDrain.RunAndReset();
   _profileKeepAlive.reset();
 }
 - (void)cancelPasswordPrompt {
@@ -1745,6 +1772,44 @@ class PageDelegate : public content::WebContentsObserver,
          !_engine->_privateProfile && !_failure &&
          _contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
          !_contents->GetPrimaryMainFrame()->IsErrorDocument();
+}
+static NSDictionary<NSString*, id>* PermissionSnapshot(Profile* profile,
+                                                       const GURL& url) {
+  const auto state = aven::privacy::Read(profile, url);
+  NSMutableDictionary* result = [NSMutableDictionary dictionary];
+  if (state.scripts)
+    result[@"scripts"] = @(*state.scripts);
+  if (state.upgrade)
+    result[@"upgrade"] = @(*state.upgrade);
+  if (state.third_party_cookies)
+    result[@"thirdPartyCookies"] = @(*state.third_party_cookies);
+  if (state.site_cookies)
+    result[@"siteCookies"] = @(*state.site_cookies);
+  if (state.forget) {
+    result[@"forget"] = @(*state.forget);
+    result[@"domain"] = base::SysUTF8ToNSString(state.domain);
+    result[@"failed"] = @(state.failed);
+  }
+  if (!result.count)
+    return nil;
+  result[@"custom"] = @(state.custom);
+  return result;
+}
+- (NSDictionary<NSString*, id>*)sitePermissions:(NSString*)document {
+  if (![self canUseSiteControls] || ![_profileDocument isEqual:document])
+    return nil;
+  return PermissionSnapshot(
+      Profile::FromBrowserContext(_contents->GetBrowserContext()),
+      _contents->GetLastCommittedURL());
+}
+- (BOOL)setSitePermission:(NSString*)action
+                    value:(BOOL)value
+                 document:(NSString*)document {
+  if (![self canUseSiteControls] || ![_profileDocument isEqual:document])
+    return NO;
+  return aven::privacy::Change(
+      Profile::FromBrowserContext(_contents->GetBrowserContext()),
+      _contents->GetLastCommittedURL(), base::SysNSStringToUTF8(action), value);
 }
 - (NSDictionary<NSString*, NSArray<NSNumber*>*>*)blockedDestinations {
   return [self canUseSiteControls] ? AvenBlockedDestinations(_contents.get())
@@ -5314,6 +5379,24 @@ std::optional<MigrationCookie> ParseMigrationCookie(
           completion),
       &_historyTasks);
 }
+- (Profile*)permissionsProfile:(NSString*)identifier {
+  if (_privateProfile || _shuttingDown || ![self canLoadProfile:identifier])
+    return nullptr;
+  auto found = _profiles.find(ProfileStorageKey(identifier));
+  return found == _profiles.end() ? nullptr : found->second->profile();
+}
+- (NSDictionary<NSString*, id>*)profilePermissions:(NSString*)identifier {
+  auto* profile = [self permissionsProfile:identifier];
+  return profile ? PermissionSnapshot(profile, GURL()) : nil;
+}
+- (BOOL)setProfilePermission:(NSString*)action
+                       value:(BOOL)value
+                     profile:(NSString*)identifier {
+  auto* profile = [self permissionsProfile:identifier];
+  return profile &&
+         aven::privacy::Change(profile, GURL(), base::SysNSStringToUTF8(action),
+                               value);
+}
 - (void)profileSettings:(NSString*)identifier
                 changes:(NSDictionary<NSString*, id>*)changes
              completion:
@@ -5736,6 +5819,7 @@ std::optional<MigrationCookie> ParseMigrationCookie(
             return;
           }
           owner->_profiles.emplace(key, std::move(keep_alive));
+          aven::privacy::Recover(profile);
         }
         ready(profile, nil);
       }));
@@ -5806,6 +5890,10 @@ std::optional<MigrationCookie> ParseMigrationCookie(
     return;
   if (!page->_closing) {
     page->_closing = YES;
+    page->_siteDrain = aven::privacy::Draining(
+        Profile::FromBrowserContext(page->_contents->GetBrowserContext()),
+        VisitOrigin(page->_contents.get()));
+    page->_siteVisit.RunAndReset();
     [page stopDeviceCapture];
     page->_contents->ClosePage();
   } else {
@@ -7125,7 +7213,9 @@ AvenLinkRequest(content::WebContents* contents, int64_t id, const GURL& url) {
   AVPageImpl* page = AvenPageForContents(contents);
   if (!page || page->_accessLocked || page->_linkPreview || page->_closing)
     return nullptr;
-  return page->_navigationPrivacy.CreateThrottle(id, url);
+  auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  return page->_navigationPrivacy.CreateThrottle(
+      id, url, aven::privacy::Upgrade(profile, url));
 }
 
 namespace {
@@ -7138,7 +7228,9 @@ class AvenLinkThrottle : public content::NavigationThrottle {
     if (BlockRestrictedURL())
       return CANCEL;
     AVPageImpl* page = PageForHTTPNavigation();
-    return page && RouteWebsiteProfile(page) ? CANCEL_AND_IGNORE : PROCEED;
+    if (page && RouteWebsiteProfile(page))
+      return CANCEL_AND_IGNORE;
+    return ReserveSite(page);
   }
   ThrottleCheckResult WillStartRequest() override {
     if (BlockRestrictedURL())
@@ -7173,13 +7265,38 @@ class AvenLinkThrottle : public content::NavigationThrottle {
         [sink canRepairNavigation:page]) {
       page->_navigationPrivacy.Prepare(*handle, AvenProtectNavigation);
     }
-    return PROCEED;
+    return ReserveSite(page);
   }
   ThrottleCheckResult WillCommitWithoutUrlLoader() override {
     return BlockRestrictedURL() ? CANCEL : PROCEED;
   }
 
  private:
+  // A rapid reopen must not see the old session or race a pending deletion.
+  ThrottleCheckResult ReserveSite(AVPageImpl* page) {
+    if (!page)
+      return PROCEED;
+    auto* profile = Profile::FromBrowserContext(
+        navigation_handle()->GetWebContents()->GetBrowserContext());
+    const auto& url = navigation_handle()->GetURL();
+    if (aven::privacy::Wait(
+            profile, url,
+            base::BindOnce(&AvenLinkThrottle::Continue, weak_.GetWeakPtr()))) {
+      reservation_.RunAndReset();
+      return DEFER;
+    }
+    reservation_ = aven::privacy::Enter(profile, url);
+    return PROCEED;
+  }
+
+  void Continue() {
+    if (ReserveSite(PageForHTTPNavigation()).action() == PROCEED)
+      Resume();
+  }
+
+  base::ScopedClosureRunner reservation_;
+  base::WeakPtrFactory<AvenLinkThrottle> weak_{this};
+
   AVPageImpl* PageForHTTPNavigation() {
     auto* handle = navigation_handle();
     if (!handle->IsInPrimaryMainFrame() ||

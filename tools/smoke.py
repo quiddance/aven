@@ -125,6 +125,52 @@ class Fixture(BaseHTTPRequestHandler):
             return self.repair_page(b"""<script>
                 document.title = localStorage.getItem('own') ? 'session-kept' : 'session-lost';
                 </script>""")
+        if self.path == "/navigation-cookie-redirect":
+            self.send_response(302)
+            self.send_header("Location", other + "/navigation-loricachain-final")
+            self.send_header("Set-Cookie", "lorica=1; Path=/; SameSite=Lax")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        if self.path == "/navigation-sandbox":
+            body = b"<title>opaque-page</title>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Security-Policy", "sandbox")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/navigation-blob":
+            return self.repair_page(b"""<script>
+                const html = '<title>blob-ready</title>';
+                location.replace(URL.createObjectURL(new Blob([html], { type: 'text/html' })));
+                </script>""")
+        if self.path == "/navigation-embed":
+            # A loopback origin can set Secure test cookies in the local fixture.
+            return self.repair_page(
+                f"""<script>addEventListener('message', e => {{
+                    if (e.origin === 'http://127.0.0.1:{port}') document.title = e.data;
+                }});</script><iframe src="http://127.0.0.1:{port}/navigation-embedded"></iframe>""".encode()
+            )
+        if self.path == "/navigation-embedded":
+            return self.repair_page(b"""<script>
+                try {
+                  document.cookie = 'embedded=1; Secure; SameSite=None; Path=/';
+                  parent.postMessage(document.cookie.includes('embedded=1') ? 'embed-on' : 'embed-off', '*');
+                } catch { parent.postMessage('embed-error', '*'); }
+                </script>""")
+        if self.path in ("/navigation-save", "/navigation-read"):
+            return self.repair_page(b"""<title>scripts-off</title><script>
+                try {
+                  if (location.pathname.endsWith('save')) {
+                    document.cookie = 'lorica=1; Path=/; SameSite=Lax';
+                    localStorage.setItem('lorica', '1');
+                  }
+                  document.title = 'stored-' + Number(document.cookie.includes('lorica=1'))
+                    + Number(localStorage.getItem('lorica') === '1');
+                } catch { document.title = 'storage-off'; }
+                </script>""")
         if self.path == "/navigation-bounce":
             return self.repair_page(
                 b"""<script>
@@ -899,7 +945,7 @@ def main(
             if cosmetic_only:
 
                 def note_host(_socket, name, _context):
-                    if name in ("out.reddit.com", "www.example.org"):
+                    if name in ("out.reddit.com", "www.example.org", "upgrade.aven.test"):
                         navigation_hosts.add(name)
 
                 context.set_servername_callback(note_host)
@@ -992,7 +1038,7 @@ def main(
                 args[resolver] += (
                     ", MAP cosmetic.aven.test 127.0.0.1, MAP shop.destination.test 127.0.0.1, MAP via.bounce.test 127.0.0.1"
                 )
-                for host in ("out.reddit.com", "www.example.org"):
+                for host in ("out.reddit.com", "www.example.org", "upgrade.aven.test"):
                     args[resolver] += f", MAP {host} 127.0.0.1:{tls_server.server_port}"
             if full_page_only:
                 args.append("--aven-smoke-full-page-only")
@@ -1266,7 +1312,11 @@ def main(
                         expected.add("aven-lorica-controls-v1")
                         if b"aven-lorica-navigation-v1" in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
                             expected.add("aven-lorica-navigation-v1")
-                            if navigation_hosts != {"www.example.org"}:
+                            targets = {"www.example.org"}
+                            if b"aven-lorica-permissions-v1" in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
+                                expected.add("aven-lorica-permissions-v1")
+                                targets.add("upgrade.aven.test")
+                            if report.get("passed") and navigation_hosts != targets:
                                 raise RuntimeError("Unexpected navigation TLS hosts")
                     if os.environ.get("AVEN_SMOKE_LORICA_PACKS") == "1":
                         expected.add("aven-lorica-packs-v1")

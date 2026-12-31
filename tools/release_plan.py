@@ -53,6 +53,8 @@ MAC = Target(
         "platforms/desktop/chromium/cosmetic_renderer.h",
         "platforms/desktop/chromium/navigation_privacy.cc",
         "platforms/desktop/chromium/navigation_privacy.h",
+        "platforms/desktop/chromium/site_privacy.h",
+        "platforms/desktop/chromium/site_privacy.cc",
         "platforms/desktop/chromium/debugging_consent.h",
         "platforms/desktop/chromium/extension_panel_url.h",
         "platforms/desktop/chromium/full_page_capture.inc",
