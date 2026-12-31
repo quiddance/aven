@@ -49,6 +49,8 @@ final class MacSearchHost {
     private func controls<T: NSView>(_ root: NSView, _ type: T.Type) -> [T] {
         root.subviews.flatMap { child in
             if let item = child as? T { return [item] }
+            // The search field owns its embedded controls. Only inspect sibling actions.
+            if child is NSSearchField { return [] }
             return controls(child, type)
         }
     }
@@ -93,7 +95,7 @@ final class MacSearchHost {
 
     private var panels: [NSWindow] { (window.childWindows ?? []).filter(\.isVisible) }
 
-    private func expect(_ labels: [String], disabled: Bool = false) -> NSTableView {
+    private func expect(_ labels: [String], disabled: Bool = false) async throws -> NSTableView {
         requireKey()
         guard panels.count == 1, let panel = panels.first, !panel.isKeyWindow, let root = panel.contentView else {
             fatalError("Expected one non-key suggestion panel")
@@ -102,6 +104,11 @@ final class MacSearchHost {
         guard tables.count == 1, let table = tables.first, table.numberOfRows == labels.count else {
             fatalError("Unexpected suggestion count")
         }
+        // Panel visibility can be reported before AppKit has displayed its cells.
+        try await wait {
+            labels.indices.allSatisfy { table.view(atColumn: 0, row: $0, makeIfNecessary: false) != nil }
+        }
+        requireKey()
         for (index, label) in labels.enumerated() {
             guard let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NSTableCellView,
                 let field = cell.textField
@@ -133,7 +140,7 @@ final class MacSearchHost {
             update("2")
             try await wait { self.events.count >= 2 }
             precondition(events.last == Data("visible:2".utf8))
-            let empty = expect(["No matching settings"], disabled: true)
+            let empty = try await expect(["No matching settings"], disabled: true)
             key(125, "\u{F701}", in: field)
             precondition(empty.selectedRow == -1 && editor(field).string == "qzx")
         }
@@ -143,7 +150,7 @@ final class MacSearchHost {
         try await wait { self.events.count > count }
         precondition(events.last == Data("visible:3".utf8))
         precondition(editor(field).string == "search")
-        return expect(["Search  ·  Profiles", "Command bar search providers  ·  Profiles"])
+        return try await expect(["Search  ·  Profiles", "Command bar search providers  ·  Profiles"])
     }
 
     private func exercise(_ scenario: Scenario, field: NSSearchField) async throws -> String? {
