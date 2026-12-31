@@ -164,33 +164,60 @@ struct Visual {
 
     #if REFERENCE
         static func validateReference(_ window: NSWindow, _ scene: Scene) throws {
+            guard let root = window.contentView else { throw Issue.state }
             var visited = Set<ObjectIdentifier>()
             var controls = [String: Bool]()
             var matches = [String]()
-            func inspect(_ node: AnyObject) throws {
-                guard visited.insert(ObjectIdentifier(node)).inserted, let ax = node as? NSAccessibilityProtocol else {
-                    return
-                }
-                let label = ax.accessibilityLabel() ?? ""
-                if ["Find Previous", "Find Next", "Close Find"].contains(label) {
-                    guard controls.updateValue(ax.isAccessibilityEnabled(), forKey: label) == nil else {
-                        throw Issue.state
-                    }
-                } else if label.hasPrefix("Match ") {
-                    matches.append(label)
-                }
-                for child in NSAccessibility.unignoredChildren(from: ax.accessibilityChildren() ?? []) {
-                    try inspect(child as AnyObject)
+            var diagnostics = [String]()
+            var valid = false
+            defer {
+                if !valid {
+                    log("Reference AX failure at " + scene.name)
+                    diagnostics.forEach { log($0) }
                 }
             }
-            try inspect(window)
+            func inspect(_ node: NSObject) throws {
+                guard visited.insert(ObjectIdentifier(node)).inserted else { return }
+                guard visited.count <= 128 else { throw Issue.state }
+                let ax = node as? NSAccessibilityProtocol
+                // Some virtual elements expose only AppKit's informal accessibility protocol.
+                func attribute(_ key: String) -> Any? {
+                    guard ax == nil else { return nil }
+                    return node.accessibilityAttributeValue(.init(rawValue: key))
+                }
+                let role = ax?.accessibilityRole()?.rawValue ?? attribute("AXRole") as? String ?? ""
+                let label = ax?.accessibilityLabel() ?? attribute("AXDescription") as? String ?? ""
+                let title = ax?.accessibilityTitle() ?? attribute("AXTitle") as? String ?? ""
+                let value = (ax?.accessibilityValue() ?? attribute("AXValue")) as? String ?? ""
+                if diagnostics.count < 32 {
+                    let fields = [String(describing: type(of: node)), role, label, title, value]
+                    diagnostics.append(fields.map { String($0.prefix(64)).debugDescription }.joined(separator: " "))
+                }
+                let name = label.isEmpty ? title : label
+                if ["Find Previous", "Find Next", "Close Find"].contains(name) {
+                    guard let enabled = ax?.isAccessibilityEnabled() ?? attribute("AXEnabled") as? Bool,
+                        controls.updateValue(enabled, forKey: name) == nil
+                    else { throw Issue.state }
+                } else if name.hasPrefix("Match ") {
+                    matches.append(name)
+                }
+                let children = ax?.accessibilityChildren() ?? attribute("AXChildren") as? [Any] ?? []
+                for child in NSAccessibility.unignoredChildren(from: children) {
+                    if let object = child as? NSObject { try inspect(object) }
+                }
+            }
+            // Start at the synthetic hosting view, excluding the window's title bar and controls.
+            try inspect(root)
+            if controls.isEmpty {
+                for child in NSAccessibility.unignoredChildren(from: [root]) {
+                    if let object = child as? NSObject { try inspect(object) }
+                }
+            }
             let enabled = !scene.text.isEmpty
             guard controls == ["Find Previous": enabled, "Find Next": enabled, "Close Find": true],
                 matches == (enabled ? ["Match " + scene.count] : [])
-            else {
-                print("reference controls", scene.name, controls, matches)
-                throw Issue.state
-            }
+            else { throw Issue.state }
+            valid = true
         }
     #endif
 
