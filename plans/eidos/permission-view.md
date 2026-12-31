@@ -12,7 +12,9 @@ JSON object up to 1 MiB with canonical uppercase window and fresh token
 UUIDs, origin, optional embedding line, message, allow and block titles,
 optional once title and a boolean `canDecide`. See the exact
 [fixtures](../../platforms/desktop/permission-view/tests/fixtures/permission-v1.jsonl).
-Omit absent keys. Text must be nonblank without control characters.
+Omit absent keys. Text must be nonblank. Reject control characters except LF in the
+embedding and message fields. The [Windows owner](../../platforms/windows/chromium/window.cc)
+uses line breaks for delegated embedding details and grouped requests.
 Swift owns origin formatting, message wording, timing and availability.
 Never feed page-supplied JSON to this view or log frames.
 
@@ -23,9 +25,11 @@ A zero-length delivery ends that opening. A new revision replaces the nodes
 because a native click only identifies a node. This prevents an old click
 from reaching a refreshed decision. The view remembers used tokens until drop.
 
-An enabled choice retires the entire opening before synchronous delivery of
+An enabled choice consumes the active revision before synchronous delivery of
 the revision, opening and ASCII `1|WINDOW|TOKEN|ACTION`. Actions are `allow`,
-`allow-once` and `block`. Even failed delivery requires a new opening.
+`allow-once` and `block`. A dropped or stale reply cannot reactivate that revision. Swift can still
+publish a newer revision and fresh token in the same opening, including a
+refresh already in flight when the user clicked.
 Only Swift can revalidate a choice against the live request and close.
 Dismissal, quiet admission, showing the panel, focus and teardown remain
 host responsibilities. Clear the view on dismissal and drop it on teardown.
@@ -44,10 +48,11 @@ has no identified public equivalent in this pin. Native wrapping, geometry,
 button emphasis, colors, keyboard focus through replacement, motion and
 assistive behavior still need qualification before activation.
 
-[Five headless tests](../../platforms/desktop/permission-view/tests/controls.rs)
-use the shared synthetic fixtures from `f595d3c8` to check text and hierarchy,
+[Seven headless tests](../../platforms/desktop/permission-view/tests/controls.rs)
+use the shared synthetic fixtures from `1aba4907` to check text and hierarchy,
 both button orders, disabled actions, scoped replies, stale nodes during
-updates, teardown, malformed data, replay and independent windows.
+updates, recovery after a dropped reply, multiline text, teardown, malformed
+data, replay and independent windows.
 Run from the crate directory with the pinned Eidos checkout beside Aven.
 
 ```sh

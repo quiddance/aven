@@ -2,7 +2,7 @@
 use aven_desktop_identity::Id;
 use eidos::{signal, style, Align, Justify, Signal, Ui};
 use serde::{Deserialize, Deserializer};
-use std::{cell::Cell, collections::HashSet, rc::Rc};
+use std::{collections::HashSet, rc::Rc};
 
 #[derive(Clone, Copy)]
 pub enum Host {
@@ -37,12 +37,14 @@ impl Frame {
             return None;
         }
         let frame: Self = serde_json::from_slice(bytes).ok()?;
-        let valid = [&frame.origin, &frame.message, &frame.allow, &frame.block]
+        let single_line = [&frame.origin, &frame.allow, &frame.block]
             .into_iter()
-            .chain(&frame.embedding)
             .chain(&frame.once)
             .all(|s| !s.trim().is_empty() && !s.chars().any(char::is_control));
-        (frame.version == 1 && valid).then_some(frame)
+        let multiline = std::iter::once(&frame.message)
+            .chain(&frame.embedding)
+            .all(|s| !s.trim().is_empty() && !s.chars().any(|c| c.is_control() && c != '\n'));
+        (frame.version == 1 && single_line && multiline).then_some(frame)
     }
 }
 
@@ -58,7 +60,6 @@ type Emit = Rc<dyn Fn(u64, u64, &[u8])>;
 #[derive(Clone)]
 struct Gate {
     active: Signal<Option<u64>>,
-    retired: Rc<Cell<u64>>,
     emit: Emit,
 }
 
@@ -90,7 +91,6 @@ impl Panel {
                 let enabled = gate.active.clone();
                 ui.button(title, move || {
                     if click.active.get() == Some(revision) {
-                        click.retired.set(opening);
                         click.active.set(None);
                         (click.emit)(revision, opening, event.as_bytes());
                     }
@@ -125,6 +125,7 @@ pub struct PermissionView {
     window: Id,
     revision: u64,
     opening: u64,
+    retired: u64,
     seen: HashSet<String>,
     gate: Gate,
     panels: Signal<Vec<Panel>>,
@@ -141,7 +142,6 @@ impl PermissionView {
         let panels = signal(Vec::<Panel>::new());
         let gate = Gate {
             active: signal(None),
-            retired: Rc::new(Cell::new(0)),
             emit: Rc::new(emit),
         };
         let rows = panels.clone();
@@ -158,6 +158,7 @@ impl PermissionView {
             window,
             revision: 0,
             opening: 0,
+            retired: 0,
             seen: HashSet::new(),
             gate,
             panels,
@@ -177,10 +178,10 @@ impl PermissionView {
         }
         self.opening = opening;
         if bytes.is_empty() {
-            self.gate.retired.set(opening);
+            self.retired = opening;
             return true;
         }
-        if opening <= self.gate.retired.get() {
+        if opening <= self.retired {
             return false;
         }
         let Some(frame) = Frame::decode(bytes) else {
