@@ -1,0 +1,147 @@
+//! Provisional composition for one regular window. The caller owns the Eidos root and page.
+use aven_find_ui::{Appearance, FindIntent, FindSnapshot, FindView};
+use aven_sidebar_view::{Intent as SidebarIntent, SidebarView};
+use eidos::{signal, style, Signal, Ui};
+use std::{cell::RefCell, rc::Rc};
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct FindScope {
+    pub window: String,
+    pub space: String,
+    pub document: u64,
+    pub presentation: u64,
+}
+
+pub enum Intent {
+    Sidebar(SidebarIntent),
+    Find(FindScope, FindIntent),
+}
+
+pub struct Snapshot<'a> {
+    pub space: &'a str,
+    pub sidebar_token: &'a str,
+    pub sidebar: &'a [u8],
+    /// None retires the editor. A replacement document always gets a fresh identity.
+    pub find: Option<(FindScope, FindSnapshot)>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Editor {
+    generation: u64,
+    scope: FindScope,
+}
+
+pub struct DesktopView {
+    window: String,
+    latest: Option<u64>,
+    sidebar: SidebarView,
+    editor: Signal<Option<Editor>>,
+    mounted: Rc<RefCell<Option<FindView>>>,
+}
+
+impl DesktopView {
+    /// Call once in the host's layout. Return false from emit for an undelivered edit.
+    pub fn mount(ui: &mut Ui, window: String, emit: impl Fn(Intent) -> bool + 'static) -> Self {
+        let emit = Rc::new(emit);
+        let clicks = emit.clone();
+        let editor = signal(None::<Editor>);
+        let rows = editor.clone();
+        let active = editor.clone();
+        let mounted = Rc::new(RefCell::new(None));
+        let handle = mounted.clone();
+        let mut sidebar = None;
+        ui.row(style! {}, |ui| {
+            ui.column(style! {}, |ui| {
+                sidebar = Some(SidebarView::mount(ui, move |intent| {
+                    clicks(Intent::Sidebar(intent));
+                }));
+            });
+            ui.for_each_keyed(
+                move || rows.get().into_iter().collect(),
+                |item| item.generation,
+                move |ui, item| {
+                    let target = item.get();
+                    let current = active.clone();
+                    let send = emit.clone();
+                    let view = FindView::mount(ui, Appearance::Desktop, move |intent| {
+                        current.with(|value| value.as_ref() == Some(&target))
+                            && send(Intent::Find(target.scope.clone(), intent))
+                    });
+                    handle.replace(Some(view));
+                },
+            );
+        });
+        Self {
+            window,
+            latest: None,
+            sidebar: sidebar.expect("Eidos builds static containers synchronously"),
+            editor,
+            mounted,
+        }
+    }
+
+    /// The owner assigns strictly increasing revisions before delivery, including revocations.
+    /// Enter on the UI thread outside a reactive batch. A rejected current frame clears both views.
+    pub fn apply(&mut self, window: &str, revision: u64, snapshot: Option<Snapshot<'_>>) -> bool {
+        if window != self.window || self.latest.is_some_and(|last| revision <= last) {
+            return false;
+        }
+        self.latest = Some(revision);
+        let Some(snapshot) = snapshot else {
+            self.clear();
+            return true;
+        };
+        if self.sidebar.apply(
+            window,
+            snapshot.space,
+            Some((snapshot.sidebar_token, snapshot.sidebar)),
+        ) && self.update_editor(revision, snapshot.space, snapshot.find)
+        {
+            return true;
+        }
+        self.clear();
+        false
+    }
+
+    fn update_editor(
+        &self,
+        generation: u64,
+        space: &str,
+        find: Option<(FindScope, FindSnapshot)>,
+    ) -> bool {
+        let Some((scope, state)) = find else {
+            self.retire_editor();
+            return true;
+        };
+        if scope.window != self.window || scope.space != space || !state.shown {
+            return false;
+        }
+        if !self
+            .editor
+            .with(|item| item.as_ref().is_some_and(|e| e.scope == scope))
+        {
+            self.mounted.take();
+            self.editor.set(Some(Editor { generation, scope }));
+        }
+        self.mounted
+            .borrow()
+            .as_ref()
+            .is_some_and(|view| view.apply(state).is_ok())
+    }
+
+    fn retire_editor(&self) {
+        self.mounted.take();
+        self.editor.set(None);
+    }
+
+    fn clear(&self) {
+        self.retire_editor();
+        self.sidebar.apply(&self.window, "", None);
+    }
+}
+
+impl Drop for DesktopView {
+    fn drop(&mut self) {
+        self.retire_editor();
+    }
+}
