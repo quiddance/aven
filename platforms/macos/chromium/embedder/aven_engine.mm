@@ -668,10 +668,15 @@ void (*fill_authentication_prompt_ui)(NSWindow*, NSString*, NSString*) = nullptr
 // the actual nonopaque origin without granting those pages site controls.
 GURL VisitOrigin(content::WebContents* contents) {
   auto* frame = contents->GetPrimaryMainFrame();
-  if (!frame || frame->IsErrorDocument() ||
-      frame->GetLastCommittedOrigin().opaque())
+  if (!frame || frame->IsErrorDocument())
     return {};
-  return frame->GetLastCommittedOrigin().GetURL();
+  // A response sandbox can make the origin opaque, but the top-level
+  // HTTP page still counts as a visit to the displayed site.
+  const auto& url = frame->GetLastCommittedURL();
+  if (url.SchemeIsHTTPOrHTTPS())
+    return url;
+  const auto& origin = frame->GetLastCommittedOrigin();
+  return origin.opaque() ? GURL() : origin.GetURL();
 }
 
 NSString* DialogOrigin(content::RenderFrameHost* frame) {

@@ -171,6 +171,10 @@ extension EngineSmoke {
             try await open(page, "read", "stored-11", origin: fixture)
             try await open(page, "cookie-redirect", "redirected")
             try await open(page, "read", "stored-00")
+            try await open(page, "save", "stored-11")
+            try await open(page, "sandbox", "opaque-page")
+            try await open(page, "read", "stored-11")
+            try await open(page, "sandbox", "opaque-page")
             try set(page, "forget", false)
             guard engine.setProfilePermission?("upgrade", value: true, profile: profile) == true,
                 let url = URL(string: "http://upgrade.aven.test/navigation-read")

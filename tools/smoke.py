@@ -132,6 +132,15 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             return
+        if self.path == "/navigation-sandbox":
+            body = b"<title>opaque-page</title>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Security-Policy", "sandbox")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/navigation-blob":
             return self.repair_page(b"""<script>
                 const html = '<title>blob-ready</title>';
