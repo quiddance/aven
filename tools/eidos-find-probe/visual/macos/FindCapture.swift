@@ -78,8 +78,9 @@ struct Visual {
             }
         }
         #if REFERENCE
-            if args.count == 3, args[1] == "--guest-retained-ax" {
-                start(app, destination: args[2], run: nil, retained: true)
+            if args.count == 3, ["--guest-retained-ax", "--guest-retained-cold-check"].contains(args[1]) {
+                start(
+                    app, destination: args[2], run: nil, retained: true, cold: args[1] == "--guest-retained-cold-check")
                 return
             }
         #else
@@ -98,13 +99,15 @@ struct Visual {
         start(app, destination: args[2], run: args[3], retained: retained)
     }
 
-    static func start(_ app: NSApplication, destination: String, run: String?, retained: Bool = false) {
+    static func start(
+        _ app: NSApplication, destination: String, run: String?, retained: Bool = false, cold: Bool = false
+    ) {
         app.setActivationPolicy(.regular)
         Task {
             do {
                 let dest = URL(fileURLWithPath: destination, isDirectory: true)
                 try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
-                try await collect(dest, run: run, retained: retained)
+                try await collect(dest, run: run, retained: retained, cold: cold)
                 exit(0)
             } catch {
                 log("Capture failed: " + ((error as? Issue).map { String(describing: $0) } ?? "I/O"))
@@ -114,7 +117,7 @@ struct Visual {
         app.run()
     }
 
-    static func collect(_ dest: URL, run: String?, retained: Bool) async throws {
+    static func collect(_ dest: URL, run: String?, retained: Bool, cold: Bool) async throws {
         guard let exe = Bundle.main.executableURL else { throw Issue.resources }
         let build = sha256(try Data(contentsOf: exe, options: .mappedIfSafe))
         #if REFERENCE
@@ -147,6 +150,10 @@ struct Visual {
         guard let run else {
             NSApp.appearance = NSAppearance(named: .aqua)
             #if REFERENCE
+                if cold {
+                    try await checkColdMounts(cases, dest)
+                    return
+                }
                 _ = try await measure(cases, 360, false, dest, checkAX: true)
                 print("PASS reference Find accessibility checks")
             #else
@@ -165,21 +172,17 @@ struct Visual {
                     let frames = try await measure(sequence, width, dark, dest)
                     #if REFERENCE
                         if retained {
-                            // The reference must reach the same rendered state on update and cold mount.
-                            let fresh = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                            try FileManager.default.createDirectory(at: fresh, withIntermediateDirectories: false)
-                            defer { try? FileManager.default.removeItem(at: fresh) }
-                            guard frames.count == sequence.count else { throw Issue.state }
-                            for (scene, frame) in zip(sequence, frames) {
-                                let single = try await measure([scene], width, dark, fresh)
-                                guard let digest = frame["sha256"] as? String,
-                                    single.first?["sha256"] as? String == digest
-                                else {
-                                    log("Retained and fresh reference differ at " + scene.name)
-                                    throw Issue.image
-                                }
+                            func digest(_ state: String) throws -> String {
+                                guard let row = frames.first(where: { $0["state"] as? String == state }),
+                                    let hash = row["sha256"] as? String
+                                else { throw Issue.state }
+                                return hash
                             }
-                            log("PASS retained reference matches all five fresh panels")
+                            guard try digest("short") != digest("long"), try digest("initial") == digest("cleared")
+                            else {
+                                log("Reference count update or clearing failed at width \(width), dark=\(dark)")
+                                throw Issue.image
+                            }
                         }
                     #endif
                     manifest += frames
@@ -193,6 +196,52 @@ struct Visual {
     }
 
     #if REFERENCE
+        static func checkColdMounts(_ cases: [Scene], _ dest: URL) async throws {
+            let retained = dest.appendingPathComponent("retained")
+            let cold = dest.appendingPathComponent("cold")
+            for folder in [retained, cold] {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            }
+            var failures = 0
+            for dark in [false, true] {
+                NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                for width: CGFloat in [360, 276] {
+                    let frames = try await measure(cases, width, dark, retained)
+                    guard frames.count == cases.count else { throw Issue.state }
+                    for (scene, frame) in zip(cases, frames) {
+                        let fresh = try await measure([scene], width, dark, cold)
+                        guard let id = frame["id"] as? String, fresh.first?["id"] as? String == id,
+                            let w = frame["width"] as? Int, let h = frame["height"] as? Int,
+                            fresh.first?["width"] as? Int == w, fresh.first?["height"] as? Int == h
+                        else { throw Issue.environment }
+                        let left = try Data(contentsOf: retained.appendingPathComponent(id + ".raw"))
+                        let right = try Data(contentsOf: cold.appendingPathComponent(id + ".raw"))
+                        guard left.count == w * h * 4, right.count == left.count else { throw Issue.image }
+                        if left == right { continue }
+                        failures += 1
+                        var count = 0
+                        var x0 = w, y0 = h, x1 = 0, y1 = 0
+                        for pixel in 0..<(w * h) {
+                            let offset = pixel * 4
+                            if (0..<4).allSatisfy({ left[offset + $0] == right[offset + $0] }) { continue }
+                            count += 1
+                            let x = pixel % w, y = pixel / w
+                            x0 = min(x0, x)
+                            y0 = min(y0, y)
+                            x1 = max(x1, x + 1)
+                            y1 = max(y1, y + 1)
+                        }
+                        log("Cold mismatch \(id) pixels=\(count) x=[\(x0),\(x1)) y=[\(y0),\(y1))")
+                    }
+                }
+            }
+            guard failures == 0 else {
+                log("Cold mismatches: \(failures)")
+                throw Issue.image
+            }
+            print("PASS all reference cold mounts match retained panels")
+        }
+
         static func validateReference(_ window: NSWindow, _ scene: Scene) throws {
             var visited = Set<ObjectIdentifier>()
             var controls = [String: Bool]()
