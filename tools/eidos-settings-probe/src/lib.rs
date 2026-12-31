@@ -519,3 +519,67 @@ pub unsafe extern "C" fn aven_mac_search_session_create(window: Bytes, session: 
         ui
     })
 }
+
+/// Synthetic selected archive, pending restore, empty results and retirement.
+/// No browser or restore transaction is attached to the intent sink.
+///
+/// # Safety
+/// Supply readable session bytes for the duration of the call. Transfer or destroy a
+/// non-null root exactly once, on the creating thread. Discard the root on error.
+#[no_mangle]
+pub unsafe extern "C" fn aven_archive_probe_create(session: Bytes, platform: u32) -> *mut Ui {
+    use aven_library_view::ArchiveView;
+    let empty = match platform {
+        1 => "No Archived Tabs",
+        2 => "No Matches",
+        _ => return std::ptr::null_mut(),
+    };
+    // SAFETY: the input buffer is borrowed only for this call.
+    let Some(session) = (unsafe { identity(session) }) else {
+        return std::ptr::null_mut();
+    };
+    if session.as_str() != "AAAAAAAA-BBBB-CCCC-DDDD-000000000001" {
+        return std::ptr::null_mut();
+    }
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Archive", "space.aven.archiveprobe", 480., 600.);
+        let output = ui.host_intents();
+        let view = ArchiveView::mount(&mut ui, session.as_str(), move |intent| {
+            output.send(intent.wire());
+        })
+        .expect("fixed archive session");
+        let view = RefCell::new(view);
+        let frames = include_str!("../tests/fixtures/archive-v1.jsonl");
+        let sequence = RefCell::new(frames.lines().chain([""]).enumerate());
+        let retired = Cell::new(false);
+        ui.on_snapshot(move |bytes| {
+            let mut view = view.borrow_mut();
+            if !retired.replace(true) {
+                if let Some((index, frame)) = sequence.borrow_mut().next() {
+                    let revision = index as u64 + 1;
+                    if frame.is_empty() && bytes.is_empty() {
+                        view.apply(revision, None, empty, |_| unreachable!());
+                        return Ok(());
+                    }
+                    if !frame.is_empty()
+                        && bytes == revision.to_string().as_bytes()
+                        && view.apply(revision, Some(frame.as_bytes()), empty, |time| {
+                            if time == 1700000000. {
+                                "recent"
+                            } else {
+                                "earlier"
+                            }
+                            .into()
+                        })
+                    {
+                        retired.set(false);
+                        return Ok(());
+                    }
+                }
+            }
+            view.apply(u64::MAX, None, empty, |_| unreachable!());
+            Err("Invalid archive fixture sequence".into())
+        });
+        ui
+    })
+}

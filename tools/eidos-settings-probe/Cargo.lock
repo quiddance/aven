@@ -111,6 +111,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aven-library-view"
+version = "0.0.0"
+dependencies = [
+ "aven-desktop-identity",
+ "eidos",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aven-nav-view"
 version = "0.0.0"
 dependencies = [
@@ -139,6 +149,7 @@ dependencies = [
  "aven-desktop-identity",
  "aven-desktop-view",
  "aven-download-view",
+ "aven-library-view",
  "aven-permission-view",
  "aven-settings-view",
  "aven-toolbar-view",

@@ -1024,3 +1024,76 @@ fn mac_session_clear_and_reopen_require_a_new_root() {
         &session_packet(2, &SEARCH.lines().nth(1).unwrap().replace(PEER, SESSION))
     ));
 }
+
+fn archive_root(session: &str, platform: u32) -> Option<Root> {
+    // SAFETY: the session lives through the call and Root owns the new UI.
+    let ui = unsafe {
+        aven_settings_probe::aven_archive_probe_create(bytes(session.as_bytes()), platform)
+    };
+    (!ui.is_null()).then(|| Root(ui))
+}
+
+fn archive_step(root: &mut Root, frame: &[u8]) -> bool {
+    // SAFETY: this UI is used on its creator thread with a live buffer.
+    let accepted = unsafe { eidos_ui_snapshot(root.0, bytes(frame)) };
+    assert!(root.drain().is_empty());
+    accepted == 1
+}
+
+#[test]
+fn archive_activation_is_scoped_once_then_pending_empty_and_clear() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../platforms/desktop/library-view/tests/fixtures/archive-v1.json"
+    ))
+    .unwrap();
+    let first: Value = serde_json::from_str(
+        include_str!("fixtures/archive-v1.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first, fixture["frame"]);
+    for (platform, empty) in [(1, "No Archived Tabs"), (2, "No Matches")] {
+        let mut root = archive_root(WINDOW, platform).unwrap();
+        assert!(root.drain().is_empty());
+        assert!(archive_step(&mut root, b"1"));
+        let selected = root.node("Restore 東京, archive.invalid · recent").unwrap();
+        let other = root
+            .node("Restore Archived Tab, archive.invalid · earlier")
+            .unwrap();
+        let unavailable = root
+            .node("Restore Internal, settings · earlier · Unavailable")
+            .unwrap();
+        assert!(root.click(unavailable).is_empty());
+        assert_eq!(
+            root.click(selected),
+            [fixture["intent"].as_str().unwrap().as_bytes()]
+        );
+        assert!(root.click(other).is_empty());
+        assert!(archive_step(&mut root, b"2"));
+        assert!(root.click(other).is_empty());
+        assert!(archive_step(&mut root, b"3"));
+        // SAFETY: root owns this UI until the end of the loop.
+        let nodes = unsafe { (*root.0).inspect() };
+        assert!(nodes.iter().any(|n| n.text == empty));
+        assert!(!nodes.iter().any(|n| n.id == other || n.id == selected));
+        assert!(archive_step(&mut root, b""));
+        assert!(!archive_step(&mut root, b"1"));
+    }
+}
+
+#[test]
+fn archive_rejects_invalid_owners_and_retires_on_bad_delivery() {
+    assert!(archive_root(SESSION, 1).is_none());
+    assert!(archive_root("", 2).is_none());
+    assert!(archive_root(WINDOW, 0).is_none());
+    for bad in [b"".as_slice(), b"1", b"3", b"2\0"] {
+        let mut root = archive_root(WINDOW, 1).unwrap();
+        assert!(archive_step(&mut root, b"1"));
+        let old = root.node("Restore 東京, archive.invalid · recent").unwrap();
+        assert!(!archive_step(&mut root, bad));
+        assert!(root.click(old).is_empty());
+        assert!(!archive_step(&mut root, b"2"));
+    }
+}
