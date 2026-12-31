@@ -192,6 +192,31 @@ mod keys {
     }
 
     #[test]
+    fn dropping_an_opening_releases_its_owner_before_the_root() {
+        let mut ui = Ui::new("Commands", "space.aven.component", 640., 360.);
+        for shown in [false, true] {
+            let owner = Rc::new(Cell::new(false));
+            let weak = Rc::downgrade(&owner);
+            let mut view = CommandEditor::mount_with_keys(
+                &mut ui,
+                SESSION,
+                LABEL,
+                String::new(),
+                Mac,
+                |_| {},
+                move |_| owner.get(),
+            )
+            .unwrap();
+            if shown {
+                assert!(view.apply(0, 1, Some(&frame(1))));
+            }
+            drop(view);
+            assert!(weak.upgrade().is_none());
+            assert!(!ui.inspect().iter().any(|n| n.label == LABEL));
+        }
+    }
+
+    #[test]
     fn owner_decides_plain_tab_only_on_current_committed_rows() {
         for platform in [Mac, Windows] {
             let mut ui = Ui::new("Commands", "space.aven.component", 640., 360.);

@@ -51,7 +51,7 @@ private func exchange(provider: Bool) throws -> Bool {
 
     guard let session = try present(1), readLine() == "\(session.uuidString)|1|1|edit" else { return false }
     if provider {
-        bar.setQuery("Docs")
+        bar.setEditorQuery("Docs")
         guard try present(2) == session else { return false }
         let event = DesktopCommandKeyboard(
             window: state.windowID, space: state.spaceID, rootRevision: root.revision, session: session,
@@ -87,7 +87,7 @@ private func exchange(provider: Bool) throws -> Bool {
         guard !tab(pending: false), admissions == 1, deliveries == 1 else { return false }
         return try Data(contentsOf: path) == original
     }
-    bar.setQuery(draft)
+    bar.setEditorQuery(draft)
     guard try present(2) == session, readLine() == "\(session.uuidString)|2|1|shift-return" else { return false }
     let event = DesktopCommandKeyboard(
         window: state.windowID, space: state.spaceID, rootRevision: root.revision, session: session,

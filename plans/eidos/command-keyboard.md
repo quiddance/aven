@@ -9,7 +9,10 @@ and single-use delivery.
 
 - Use a dedicated bar per opening and present every accepted edit, selection
   change and replacement. Clear on dismissal, access loss or disposal.
-  Capture the emitting root's window, Space and revision with the command
+  Use `setEditorQuery` for committed editor text. Its UTF-8 comparison preserves
+  canonical replacements such as changing one precomposed character to a
+  base character plus a combining accent. The existing native query entry
+  keeps its canonical equality check. Capture the emitting root's window, Space and revision with the command
   session UUID, inner revision and editor generation at dispatch. Never
   restamp a delayed event with the receiving root's current identity.
 - `DesktopCommandKeyboard` takes Return or Tab and the original Shift,

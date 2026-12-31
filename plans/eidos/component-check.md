@@ -6,7 +6,7 @@ Run from an isolated Aven checkout on a Mac with the Xcode developer tools, Swif
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer python3 -B tools/check_desktop_components.py
 ```
 
-The [runner](../../tools/check_desktop_components.py) checks clean sibling checkouts before and after the suites. Use [Eidos #39](https://github.com/quiddance/eidos/tree/8c2ce745cb25b685e86217a3e2dfe5d936819929) at `../eidos` and the [pinned Custos revision](../../tools/folio-eidos/pins.json) at `../custos` with its existing `target/release/libcustos.a`. Sibling symlinks resolve to dedicated clean checkouts. The check inspects source pins and requires the archive, but does not attest how the archive was built. Leave `AVEN_FOLIO_SDK` unset in this isolated shell. The experimental Eidos revision is independent of shipping SDK pins.
+The [runner](../../tools/check_desktop_components.py) checks clean sibling checkouts before and after the suites. Use [Eidos #43](https://github.com/quiddance/eidos/tree/7d646505b29ae94ca60f4eb0f5e2cc0eaf40e9ac) at `../eidos` and the [pinned Custos revision](../../tools/folio-eidos/pins.json) at `../custos` with its existing `target/release/libcustos.a`. Sibling symlinks resolve to dedicated clean checkouts. The check inspects source pins and requires the archive, but does not attest how the archive was built. Leave `AVEN_FOLIO_SDK` unset in this isolated shell. The experimental Eidos revision is independent of shipping SDK pins.
 
 The default reuses `.local/desktop-components/swift` and `.local/desktop-components/cargo`. An integration checkout with existing build slots can append `--integration-scratch` to reuse `.local/swift-build` and `.local/rust` instead. Choose one layout per checkout. Avoid simultaneous writers to those slots. The tool neither cleans nor installs dependencies.
 
@@ -138,3 +138,22 @@ key delivery and focus require separate guest evidence.
 With Eidos #39 the run passed 237 Swift tests in 39 suites, 25 Rust
 configurations with Windows ARM64 checks, ten runner tests and the toolbar,
 Settings, Library and command exchanges.
+
+## Conditional provider Tab · QUI-614, QUI-615 and QUI-617
+
+On 31 December 2026 the [command peers](provider-exchange.md) checked
+both platforms with Eidos #43. Pending completion left the rows available.
+The Swift owner then accepted one provider selection and rejected replay.
+The integrated run passed 238 Swift tests across 39 suites, 25 Rust
+configurations with Windows ARM64 checks and ten runner tests. All four
+exchanges passed. Both changed Rust crates also compiled for Linux ARM64.
+On hosts without a Tab binding the probe expects ordinary traversal and
+a selectable row. Linux runtime behavior remains unverified.
+
+The [AppKit host](../../tools/eidos-settings-probe/native/Command.md)
+passed twice on #41. The [hidden Windows host](../../tools/eidos-settings-probe/native/windows/command.md)
+stopped at the activation guard on #41 and passed twice with the same
+guard and #43 backend. Those guest results predate the editor lifetime
+fix. The focused regression tests reproduced the retained owner and a
+canonically equivalent draft replacement that blocked Return. Both passed
+after the fixes. No production routing, SDK or E2E changes.

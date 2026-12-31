@@ -13,7 +13,7 @@ import folio_build
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ROOT / ".local/desktop-components"
-EIDOS = "8c2ce745cb25b685e86217a3e2dfe5d936819929"
+EIDOS = "7d646505b29ae94ca60f4eb0f5e2cc0eaf40e9ac"
 WINDOWS = "aarch64-pc-windows-msvc"
 CRATES = (
     "platforms/desktop/identity",
@@ -250,7 +250,7 @@ def build_peers(swift, cargo, component, example, *fixtures):
 
 def check_command(swift, cargo):
     exchange(*build_peers(swift, cargo, "command", "keyboard_exchange"))
-    print("Command: Swift and Rust exchanged a committed edit and a single modified Return", flush=True)
+    print("Command: Swift and Rust verified Shift-Return and both provider Tab decisions", flush=True)
 
 
 def check_library(swift, cargo):

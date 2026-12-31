@@ -39,6 +39,7 @@ struct Keys {
 }
 
 struct Opening {
+    keys: Option<Keys>,
     view: RefCell<CommandView>,
     visible: Signal<bool>,
     revision: Cell<Option<u64>>,
@@ -160,6 +161,7 @@ impl CommandEditor {
             return None;
         }
         let state = Rc::new(Opening {
+            keys,
             view: RefCell::new(CommandView::prepare(session)?),
             visible: signal(false),
             revision: Cell::new(None),
@@ -185,12 +187,13 @@ impl CommandEditor {
                 field.on_committed_edit(move |text| edits.send(EditorInput::Edit(text)));
                 let submissions = mount.clone();
                 let submit = move |mods| submissions.send(EditorInput::Submit(mods));
-                if let Some(keys) = &keys {
+                if let Some(keys) = &mount.keys {
                     let tabs = mount.clone();
                     let admit = keys.admit.clone();
                     field.on_plain_tab(move || tabs.tab(admit.as_ref()));
                 }
-                if keys
+                if mount
+                    .keys
                     .as_ref()
                     .is_some_and(|keys| keys.platform == EditorPlatform::Windows)
                 {

@@ -1124,7 +1124,12 @@ fn command_tab_requires_a_current_committed_frame() {
         let field = root.node("Search or Enter URL").unwrap();
         let old = root.node("New Document").unwrap();
         assert!(!plain_tab(&mut root, field));
-        assert_eq!(root.drain(), [b"pass:1:0"]);
+        let supports_tab = cfg!(any(target_os = "macos", windows));
+        if supports_tab {
+            assert_eq!(root.drain(), [b"pass:1:0"]);
+        } else {
+            assert!(root.drain().is_empty());
+        }
         // SAFETY: UI and buffers live through each synthetic event.
         unsafe { eidos_ui_event(root.0, field, 1, bytes("に".as_bytes()), 1) };
         assert!(!plain_tab(&mut root, field));
@@ -1136,8 +1141,13 @@ fn command_tab_requires_a_current_committed_frame() {
         assert!(probe_step(&mut root, b"2T"));
         let current = root.node("Docs, Search provider").unwrap();
         assert!(root.click(old).is_empty());
-        assert!(plain_tab(&mut root, field));
-        assert_eq!(root.drain(), [b"tab:2:1"]);
+        assert_eq!(plain_tab(&mut root, field), supports_tab);
+        if supports_tab {
+            assert_eq!(root.drain(), [b"tab:2:1"]);
+        } else {
+            assert!(root.drain().is_empty());
+            assert_eq!(root.click(current), [b"select:2:1"]);
+        }
         assert!(!plain_tab(&mut root, field));
         assert!(root.click(current).is_empty());
         assert!(probe_step(&mut root, b""));
