@@ -181,6 +181,8 @@ class ReleaseHistory(unittest.TestCase):
             "cosmetic_page.h",
             "cosmetic_renderer.h",
             "navigation_privacy.h",
+            "site_privacy.h",
+            "site_privacy.cc",
             "navigation_privacy.cc",
         ):
             with self.subTest(name=name):

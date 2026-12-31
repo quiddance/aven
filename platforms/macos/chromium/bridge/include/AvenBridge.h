@@ -168,6 +168,12 @@ NS_SWIFT_UI_ACTOR
     NSDictionary<NSString*, NSArray<NSNumber*>*>* blockedDestinations;
 @property(nonatomic, readonly)
     NSDictionary<NSString*, NSNumber*>* siteRepairState;
+- (nullable NSDictionary<NSString*, id>*)sitePermissions:(NSString*)document
+    NS_SWIFT_NAME(sitePermissions(document:));
+- (BOOL)setSitePermission:(NSString*)action
+                    value:(BOOL)value
+                 document:(NSString*)document
+    NS_SWIFT_NAME(setSitePermission(_:value:document:));
 - (BOOL)revealAutomaticElements:(BOOL)show document:(NSString*)document;
 @property(nonatomic, readonly, nullable) NSString* originalLinkHost;
 - (BOOL)openOriginalLink:(NSString*)document
@@ -501,6 +507,12 @@ NS_SWIFT_UI_ACTOR
 @optional
 @property(nonatomic, readonly)
     NSDictionary<NSString*, NSNumber*>* filterListStatus;
+- (nullable NSDictionary<NSString*, id>*)profilePermissions:(NSString*)profile
+    NS_SWIFT_NAME(profilePermissions(_:));
+- (BOOL)setProfilePermission:(NSString*)action
+                       value:(BOOL)value
+                     profile:(NSString*)profile
+    NS_SWIFT_NAME(setProfilePermission(_:value:profile:));
 - (BOOL)checkFilterLists;
 - (void)applyProtection:(BOOL)ads
                trackers:(BOOL)trackers

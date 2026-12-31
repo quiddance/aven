@@ -10,7 +10,7 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 eidos = { path = "../../../eidos/crates/eidos" }
 
-lorica-ui = { git = "https://github.com/quiddance/lorica", rev = "802306238b9c62f5a03bed8e85f287df83c14307" }
+lorica-ui = { git = "https://github.com/quiddance/lorica", rev = "414f42cc04903fb45cabe17c55cd780d49f898fb" }
 
 # Keep every embedded surface on the host's single Eidos runtime.
 [patch."https://github.com/quiddance/eidos"]

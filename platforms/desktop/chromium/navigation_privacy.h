@@ -34,8 +34,8 @@ class NavigationPrivacy {
 
   void Prepare(content::NavigationHandle& handle, Allowed allowed);
 
-  std::unique_ptr<blink::URLLoaderThrottle> CreateThrottle(int64_t id,
-                                                           const GURL& url);
+  std::unique_ptr<blink::URLLoaderThrottle>
+  CreateThrottle(int64_t id, const GURL& url, bool upgrade = false);
 
   // Don't send the original URL to the host history service. An intervening
   // server hop must not hand the retry capability to another destination.
