@@ -324,3 +324,49 @@ The diagnostic executable had SHA-256
 Its first manifest had SHA-256
 `5effefa74592577aeae52a5da468467c56c982a57582cd78414e241271755c24`.
 Neither is an acceptance baseline.
+
+## Retained panel sequence · QUI-548
+
+In a separate fresh guest evidence directory, follow the same four-run
+procedure, pinning and paired comparison above. Use
+`--guest-retained-required` instead of `--guest-required` and
+`--guest-retained-capture` instead of `--guest-capture` on both sides.
+Expect 20 frames per run under the separate `find-retained` journey.
+Keep the original fresh mounts and their baseline separate.
+
+Each appearance and width gets one window and one editor. In order, the
+fixture mounts an empty query, sets `alpha` with 1 of 2, updates that
+query to 123456789 of 987654321, clears it and sets `absent` with 0 of 0.
+Previous and Next must be disabled at mount and after clearing, enabled
+for every nonempty query. Close stays enabled. The reference checks the
+store and page, requires different panel bytes for short and long counts
+with the same query, and requires identical initial and cleared panels.
+A changed panel alone cannot establish the rendered count text. The
+candidate checks the mounted count and native buttons. Every
+update must leave the same editor focused with the expected text before
+the collector sets the caret to zero for the existing static checkpoint.
+The manifest records the observed selection and focus. Programmatic
+updates do not establish typing, automatic selection or animation behavior.
+
+The 31 December 2026 fixture uses Aven `fb8e375e`, the count cases in
+[Windows Capture.cpp](../windows/Capture.cpp), the accessibility traversal
+in [FindReference.swift](../../geometry/FindReference.swift) and the
+[Mac Find behavior](../../../../docs/UI_BEHAVIOR.md). Implementation lives
+in [FindCapture.swift](FindCapture.swift) and [Frames.swift](Frames.swift).
+
+Run the separate reference accessibility check with
+`FindReference --guest-retained-ax NEW-DIRECTORY` in the same isolated
+guest. It requires all three SwiftUI button labels, enabled states and
+the spoken match count at 360 points in light appearance. The hidden
+guest exposed only the hosting group on 31 December 2026. This check
+remains blocked. Visual results cannot establish accessibility parity.
+
+For a separate strict reference diagnostic, run
+`FindReference --guest-retained-cold-check NEW-DIRECTORY` in the guest.
+It writes 20 raw panels each under `retained/` and `cold/`, without a
+paired manifest. Each cold panel mounts directly at the corresponding
+state. Every differing panel logs its changed pixel count and half-open
+bounding box in top-left pixel coordinates. Any difference fails the
+command after all comparisons. An earlier check found a difference at
+the long count in light appearance at 276 points. The cause is unverified.
+Keep this diagnostic separate from retained-to-retained comparisons.
