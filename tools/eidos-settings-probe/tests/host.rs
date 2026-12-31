@@ -1208,3 +1208,45 @@ fn switcher_requires_ordered_frames_and_retires_stale_controls() {
         assert!(!probe_step(&mut root, b"2"));
     }
 }
+
+fn recent_root(window: &str, session: &str) -> Option<Root> {
+    // SAFETY: both identities outlive this call and Root owns a non-null result.
+    let ui = unsafe {
+        aven_settings_probe::aven_recent_probe_create(
+            bytes(window.as_bytes()),
+            bytes(session.as_bytes()),
+        )
+    };
+    (!ui.is_null()).then(|| Root(ui))
+}
+
+#[test]
+fn recent_list_selects_once_per_revision_and_retires_old_rows() {
+    assert!(recent_root(SESSION, WINDOW).is_none());
+    assert!(recent_root(WINDOW, PEER).is_none());
+    let mut root = recent_root(WINDOW, SESSION).unwrap();
+    let first = "Same, General, 1 of 2";
+    let second = "Same, General, 2 of 2";
+    assert!(probe_step(&mut root, b"1"));
+    let old = root.node(first).unwrap();
+    let pick = root.node(second).unwrap();
+    assert_eq!(
+        root.click(pick),
+        [format!("1|{WINDOW}|{SESSION}|1|pick|1").into_bytes()]
+    );
+    assert!(root.click(old).is_empty());
+    assert!(probe_step(&mut root, b"2"));
+    assert!(root.click(old).is_empty());
+    let current = root.node(first).unwrap();
+    assert_eq!(
+        root.click(current),
+        [format!("1|{WINDOW}|{SESSION}|2|pick|0").into_bytes()]
+    );
+    assert!(probe_step(&mut root, b"3"));
+    let last = root.node("Last, More, 1 of 1").unwrap();
+    assert!(root.node(first).is_none());
+    assert!(probe_step(&mut root, b""));
+    assert!(root.click(last).is_empty());
+    assert!(root.node("Last, More, 1 of 1").is_none());
+    assert!(!probe_step(&mut root, b"1"));
+}
