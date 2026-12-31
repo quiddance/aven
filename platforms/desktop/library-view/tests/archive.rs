@@ -59,21 +59,33 @@ fn click(ui: &mut Ui, id: u32) {
     }
 }
 
-fn moves(ui: &mut Ui) -> Vec<(u32, u32)> {
+fn updates<T>(ui: &mut Ui, read: impl Fn(&eidos::Command) -> Option<T>) -> Vec<T> {
     let mut result = Vec::new();
     let mut commands = Commands::default();
-    // SAFETY: copy scalar move updates before making any further call on the owned UI.
+    // SAFETY: copy scalar updates before making any further call on the owned UI.
     unsafe {
         assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
         if commands.len > 0 {
             for cmd in std::slice::from_raw_parts(commands.data, commands.len) {
-                if cmd.op == 4 {
-                    result.push((cmd.id, cmd.index));
+                if let Some(value) = read(cmd) {
+                    result.push(value);
                 }
             }
         }
     }
     result
+}
+
+fn moves(ui: &mut Ui) -> Vec<(u32, u32)> {
+    updates(ui, |cmd| (cmd.op == 4).then_some((cmd.id, cmd.index)))
+}
+
+fn availability(ui: &mut Ui) -> Vec<(u32, bool)> {
+    // EIDOS_SET_APPEARANCE, with the enabled property explicitly supplied.
+    updates(ui, |cmd| {
+        (cmd.op == 5 && cmd.appearance.mask & (1 << 7) != 0)
+            .then_some((cmd.id, cmd.appearance.enabled != 0))
+    })
 }
 
 #[test]
@@ -197,4 +209,53 @@ fn foreign_stale_and_malformed_frames_fail_closed() {
         "No Matches",
         |_| unreachable!()
     ));
+}
+
+#[test]
+fn first_enabled_restore_consumes_the_whole_revision_before_refresh() {
+    let (mut ui, mut view, events) = mount();
+    let mut frame = fixture()["frame"].take();
+    assert!(apply(&mut view, &frame));
+    let first = node(&ui, FIRST);
+    let last = node(&ui, LAST);
+    let disabled = node(&ui, "Restore Internal, settings · earlier · Unavailable");
+    let initial = availability(&mut ui);
+    assert!(initial.contains(&(disabled, false)));
+    assert!(initial.contains(&(first, true)));
+    assert!(initial.contains(&(last, true)));
+    batch(|| {
+        click(&mut ui, disabled);
+        click(&mut ui, last);
+        click(&mut ui, last);
+        click(&mut ui, first);
+    });
+    let consumed = availability(&mut ui);
+    assert!(consumed.contains(&(first, false)));
+    assert!(consumed.contains(&(last, false)));
+    click(&mut ui, first);
+    assert_eq!(events.borrow().len(), 1);
+    assert_eq!(
+        events.borrow_mut().pop().unwrap().wire(),
+        format!("1|{SESSION}|1|AAAAAAAA-BBBB-CCCC-DDDD-000000000002").as_bytes()
+    );
+
+    frame["revision"] = json!(2);
+    frame["restoring"] = json!(true);
+    assert!(apply(&mut view, &frame));
+    click(&mut ui, last);
+    click(&mut ui, first);
+    assert!(events.borrow().is_empty());
+
+    frame["revision"] = json!(3);
+    frame["restoring"] = json!(false);
+    assert!(apply(&mut view, &frame));
+    assert_eq!(node(&ui, FIRST), first);
+    assert_eq!(node(&ui, LAST), last);
+    click(&mut ui, first);
+    click(&mut ui, last);
+    assert_eq!(events.borrow().len(), 1);
+    assert_eq!(
+        events.borrow()[0].wire(),
+        format!("1|{SESSION}|3|AAAAAAAA-BBBB-CCCC-DDDD-000000000004").as_bytes()
+    );
 }
