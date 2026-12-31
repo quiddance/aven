@@ -9,6 +9,7 @@ final class DesktopGeneralSettings {
         let revision: UInt64
         let startup, sidebar, switcher: Data
         let defaultBrowser: Data?
+        let transparency: Data?
     }
 
     enum Effect: Equatable {
@@ -17,6 +18,29 @@ final class DesktopGeneralSettings {
         case macSwitcher(TabSwitcherPreferences)
         case windowsSwitcherApplied
         case macMakeDefault, windowsOpenDefaultApps
+        case macTransparency(Bool), windowsTransparencyApplied, siteTransparencyOpened
+    }
+
+    /// Supply the Mac value from the same store observation as Facts. On Windows
+    /// sample the live style service again before dispatch, even for detail requests.
+    enum Transparency: Equatable {
+        case macOS(enabled: Bool)
+        case windows(readable: Bool)
+    }
+
+    private struct TransparencyFrame: Encodable {
+        let version = 1
+        let window, session: UUID
+        let revision: UInt64
+        let enabled, readable: Bool
+    }
+
+    private struct Presentation {
+        let scope: Navigation.Scope
+        let facts: Facts
+        let browser: DefaultBrowser?
+        let transparency: Transparency?
+        let displayed: TransparencyFrame?
     }
 
     enum DefaultBrowser: Equatable {
@@ -80,7 +104,10 @@ final class DesktopGeneralSettings {
     private let startup: DesktopStartupSettings
     private let sidebar: DesktopSidebarSettings
     private let switcher: DesktopTabSwitcherSettings
-    private var active: (window: UUID, facts: Facts, browser: DefaultBrowser?)?
+    private let navigation: Navigation
+    private weak var owner: DesktopWorkspace?
+    private var active: Presentation?
+    let transparencySession = UUID()
     let defaultBrowserSession = UUID()
 
     var revision: UInt64 { startup.revision }
@@ -91,12 +118,15 @@ final class DesktopGeneralSettings {
     var switcherSession: UUID { switcher.session }
 
     init(navigation: Navigation, owner: DesktopWorkspace) {
+        self.navigation = navigation
+        self.owner = owner
         startup = DesktopStartupSettings(navigation: navigation, owner: owner)
         sidebar = DesktopSidebarSettings(navigation: navigation, owner: owner)
         switcher = DesktopTabSwitcherSettings(navigation: navigation, owner: owner)
     }
 
     init(navigation: Navigation, macSource: UUID) {
+        self.navigation = navigation
         startup = DesktopStartupSettings(navigation: navigation)
         sidebar = DesktopSidebarSettings(navigation: navigation, macSource: macSource)
         switcher = DesktopTabSwitcherSettings(navigation: navigation, macSource: macSource)
@@ -111,7 +141,7 @@ final class DesktopGeneralSettings {
 
     func present(
         from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, facts: Facts,
-        defaultBrowser: DefaultBrowser? = nil
+        defaultBrowser: DefaultBrowser? = nil, transparency: Transparency? = nil
     ) -> Frame? {
         retire()
         let inputs = facts.inputs
@@ -120,7 +150,8 @@ final class DesktopGeneralSettings {
         let second = sidebar.present(from: scope, current: current, admitted: admitted, availability: inputs.sidebar)
         let third = switcher.present(from: scope, current: current, admitted: admitted, mac: inputs.switcher)
         guard let first, let second, let third, revision == sidebar.revision, revision == switcher.revision,
-            Set([startupSession, sidebarSession, switcherSession, defaultBrowserSession]).count == 4
+            Set([startupSession, sidebarSession, switcherSession, defaultBrowserSession, transparencySession]).count
+                == 5
         else {
             retire()
             return nil
@@ -137,18 +168,35 @@ final class DesktopGeneralSettings {
             }
             bytes = encoded
         }
-        active = (scope.window, facts, defaultBrowser)
-        return Frame(revision: revision, startup: first, sidebar: second, switcher: third, defaultBrowser: bytes)
+        var displayed: TransparencyFrame?
+        var transparencyBytes: Data?
+        if let transparency {
+            guard let frame = transparencyFrame(transparency, host: current, window: scope.window),
+                let encoded = try? JSONEncoder().encode(frame)
+            else {
+                retire()
+                return nil
+            }
+            displayed = frame
+            transparencyBytes = encoded
+        }
+        active = Presentation(
+            scope: scope, facts: facts, browser: defaultBrowser, transparency: transparency, displayed: displayed)
+        return Frame(
+            revision: revision, startup: first, sidebar: second, switcher: third, defaultBrowser: bytes,
+            transparency: transparencyBytes)
     }
 
     func resolve(
-        _ data: Data, current: Navigation.Host, admitted: Bool, facts: Facts, defaultBrowser: DefaultBrowser? = nil
+        _ data: Data, current: Navigation.Host, admitted: Bool, facts: Facts, defaultBrowser: DefaultBrowser? = nil,
+        transparency: Transparency? = nil
     ) throws -> Effect? {
         guard let active else { return nil }
         var sessions = [startupSession, sidebarSession, switcherSession]
         if active.browser != nil { sessions.append(defaultBrowserSession) }
+        if active.displayed != nil { sessions.append(transparencySession) }
         func prefix(_ id: UUID) -> String {
-            "1|\(active.window.uuidString)|\(id.uuidString)|\(revision)|"
+            "1|\(active.scope.window.uuidString)|\(id.uuidString)|\(revision)|"
         }
         guard
             let target = sessions.first(where: {
@@ -159,8 +207,24 @@ final class DesktopGeneralSettings {
         // Consume before validation, including failed or throwing Windows writes.
         self.active = nil
         defer { retire() }
-        guard facts == active.facts, defaultBrowser == active.browser else { return nil }
+        guard facts == active.facts, defaultBrowser == active.browser, transparency == active.transparency else {
+            return nil
+        }
         let inputs = facts.inputs
+        if target == transparencySession {
+            guard let frame = active.displayed, frame.readable,
+                sidebar.isCurrent(current: current, admitted: admitted, availability: inputs.sidebar)
+            else { return nil }
+            if data.elementsEqual((prefix(target) + "sites|open").utf8) {
+                return navigation.perform(
+                    .openSiteTransparency, from: active.scope, current: current, admitted: admitted)
+                    ? .siteTransparencyOpened : nil
+            }
+            let suffix = frame.enabled ? "transparency|0" : "transparency|1"
+            guard data.elementsEqual((prefix(target) + suffix).utf8) else { return nil }
+            if case .macOS = current { return .macTransparency(!frame.enabled) }
+            return try applyTransparency(!frame.enabled)
+        }
         if target == defaultBrowserSession {
             guard data.elementsEqual((prefix(target) + "default|open").utf8),
                 sidebar.isCurrent(current: current, admitted: admitted, availability: inputs.sidebar)
@@ -183,5 +247,35 @@ final class DesktopGeneralSettings {
             return switcher.resolveMac(data, current: current, admitted: admitted, mac: mac).map(Effect.macSwitcher)
         }
         return try switcher.apply(data, current: current, admitted: admitted) ? .windowsSwitcherApplied : nil
+    }
+
+    private func transparencyFrame(_ input: Transparency, host: Navigation.Host, window: UUID) -> TransparencyFrame? {
+        guard navigation.snapshot.canOpenSiteTransparency else { return nil }
+        let enabled, readable: Bool
+        switch (host, input) {
+        case (.macOS, .macOS(let value)):
+            enabled = value
+            readable = true
+        case (.windows(true), .windows(let available)):
+            guard let workspace = owner?.snapshot else { return nil }
+            readable = available
+            enabled = available && (workspace.preferences ?? BrowserPreferences()).transparentWebContent
+        default: return nil
+        }
+        return TransparencyFrame(
+            window: window, session: transparencySession, revision: revision,
+            enabled: enabled, readable: readable)
+    }
+
+    private func applyTransparency(_ enabled: Bool) throws -> Effect? {
+        guard let owner else { return nil }
+        try owner.mutate { workspace in
+            guard (workspace.preferences ?? BrowserPreferences()).transparentWebContent != enabled,
+                workspace.updateBrowserPreferences({ $0.transparentWebContent = enabled }) != nil
+            else { throw WorkspaceStatus.invalid }
+        }
+        guard let saved = owner.snapshot, (saved.preferences ?? BrowserPreferences()).transparentWebContent == enabled
+        else { throw WorkspaceStatus.invalid }
+        return .windowsTransparencyApplied
     }
 }
