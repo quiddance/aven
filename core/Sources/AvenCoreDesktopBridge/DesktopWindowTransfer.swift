@@ -62,6 +62,7 @@ final class DesktopWindowTransfer {
     private var commands: (bar: DesktopCommandBar, transfer: DesktopCommandTransfer, opening: UInt64)?
     private var currentSpace: UUID?
     private var currentFind: Find?
+    private var findPage: UInt64?
     private var generation: UInt64 = 0
     private var sending = false
     private var submitting = false
@@ -81,6 +82,7 @@ final class DesktopWindowTransfer {
     private func invalidate() {
         currentSpace = nil
         currentFind = nil
+        findPage = nil
         toolbar?.retire()
         sidebar.retire()
         commands?.transfer.retire()
@@ -159,6 +161,11 @@ final class DesktopWindowTransfer {
         if let toolbar {
             guard
                 toolbar.present(send: { frame in
+                    if let find {
+                        guard let page = toolbar.displayedPage,
+                            currentFind?.generation != find.generation || findPage == page
+                        else { return false }
+                    }
                     bytes.append(Data(#","toolbar":"#.utf8))
                     bytes.append(frame)
                     return deliver()
@@ -170,6 +177,7 @@ final class DesktopWindowTransfer {
         guard sidebar.isCurrent(state) else { return false }
         currentSpace = state.spaceID
         currentFind = find
+        findPage = find == nil ? nil : toolbar?.displayedPage
         accepted = true
         return true
     }
@@ -245,6 +253,13 @@ final class DesktopWindowTransfer {
         case .sidebar: return sidebar.resolve(payload, state: state).map(Result.sidebar)
         case .commands: return commands?.transfer.resolve(payload).map(Result.command)
         case .find:
+            if currentFind != nil, let toolbar {
+                sending = true
+                defer { sending = false }
+                guard let findPage, toolbar.displayedPage == findPage, toolbar.matchesDisplayedPage(),
+                    sidebar.isCurrent(state)
+                else { invalidate(); return nil }
+            }
             guard let currentFind, let document, document == currentFind.document, let findOwner,
                 findOwner.revision == currentFind.queryRevision,
                 findOwner.owns(root, generation: currentFind.generation, on: document)
@@ -255,6 +270,7 @@ final class DesktopWindowTransfer {
             if case .ignored = delivery { return nil }
             if findOwner.session.presentation == nil {
                 self.currentFind = nil
+                findPage = nil
             } else {
                 self.currentFind?.queryRevision = findOwner.revision
             }

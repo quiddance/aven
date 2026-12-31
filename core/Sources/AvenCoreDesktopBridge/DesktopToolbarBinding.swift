@@ -70,6 +70,18 @@ final class DesktopToolbarBinding {
     private var page: UInt64 = 0
     private var busy = false
     private var previous: Lifetime?
+    // A successful toolbar action consumes its tokens, not the displayed page used by Find.
+    private var displayed: Selection?
+
+    var displayedPage: UInt64? { displayed?.nativePage == nil ? nil : page }
+
+    func matchesDisplayedPage() -> Bool {
+        guard !busy, let displayed, displayed.nativePage != nil else { return false }
+        busy = true
+        defer { busy = false }
+        return read() == displayed && !cancelled
+    }
+
     private var cancelled = false
 
     init(owner: DesktopWorkspace, window: UUID, read: @escaping () -> Selection?) {
@@ -87,6 +99,7 @@ final class DesktopToolbarBinding {
     }
 
     func retire() {
+        displayed = nil
         previous = nil
         cancelled = true
         clearBindings()
@@ -122,6 +135,7 @@ final class DesktopToolbarBinding {
         guard (selection.navigation == nil) == (buttons == nil), label.token != buttons?.token else { return false }
         let lifetime = Lifetime(selection, selected: address.presentedTab)
         if previous != lifetime { page += 1 }
+        displayed = selection
         let frame = Frame(window: label.window, revision: revision, page: page, address: label, navigation: buttons)
         guard let bytes = try? JSONEncoder().encode(frame), bytes.count <= 1 << 20, send(bytes), check(selection)
         else { return false }

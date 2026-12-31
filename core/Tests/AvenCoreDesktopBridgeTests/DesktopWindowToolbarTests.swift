@@ -128,3 +128,76 @@ final class DesktopWindowToolbarTests: XCTestCase {
             })
     }
 }
+
+extension DesktopWindowToolbarTests {
+    private func find(_ generation: UInt64, seed: Bool = true) -> Root.Find {
+        .init(
+            document: generation, generation: generation, queryRevision: 1, count: "1 of 2",
+            spokenCount: "Match 1 of 2", previous: true, next: true, close: true, replacement: seed ? "seed" : nil)
+    }
+
+    private func reload(_ fixture: ToolbarFixture) throws {
+        let id = try XCTUnwrap(fixture.selection.navigation?.identity)
+        let document = UUID()
+        fixture.selection.generation = UUID()
+        fixture.selection.address.page?.document = document
+        fixture.selection.navigation?.identity = .init(
+            window: id.window, tab: id.tab, profile: id.profile, page: id.page, document: document, epoch: id.epoch)
+    }
+
+    func testContinuingFindRejectsSameURLReplacementAndMissingPage() throws {
+        let fixture = try ToolbarFixture()
+        let state = try state(fixture)
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        XCTAssertTrue(root.present(state, find: find(1), bar: nil) { _ in true })
+        XCTAssertTrue(root.present(state, find: find(1, seed: false), bar: nil) { _ in true })
+        try reload(fixture)
+        XCTAssertFalse(
+            root.present(state, find: find(1, seed: false), bar: nil) { _ in
+                XCTFail(); return true
+            })
+        XCTAssertTrue(root.present(state, find: find(2), bar: nil) { _ in true })
+        try fixture.owner.mutate {
+            $0.spaces[0].tabs = []
+            $0.spaces[0].selectedTabID = nil
+        }
+        fixture.selection.address.page = nil
+        fixture.selection.navigation = nil
+        fixture.selection.nativePage = nil
+        XCTAssertFalse(
+            root.present(state, find: find(3), bar: nil) { _ in
+                XCTFail(); return true
+            })
+        XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
+    }
+
+    func testToolbarConsumptionKeepsFindUntilDocumentChanges() throws {
+        let fixture = try ToolbarFixture()
+        let state = try state(fixture)
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        let owner = Root.FindOwner(host: .windows)
+        var frame = Data()
+        XCTAssertTrue(
+            root.present(state, find: find(1), bar: nil) {
+                frame = $0; return true
+            })
+        XCTAssertNotNil(owner.bind(root.root, generation: 1, revision: 1, on: 1))
+        XCTAssertNotNil(root.resolve(try event(frame, "back"), state: state))
+        func deliver(_ revision: UInt64) throws -> Root.Result? {
+            let payload = #"{"generation":1,"edit":"updated\#(revision)","query_revision":\#(revision)}"#
+            let envelope: [String: Any] = [
+                "kind": "find", "payload": payload, "window": state.windowID.uuidString,
+                "space": state.spaceID.uuidString, "version": 1, "revision": root.revision,
+            ]
+            let bytes = try JSONSerialization.data(withJSONObject: envelope, options: .sortedKeys)
+            return root.resolve(bytes, state: state, findOwner: owner, document: 1)
+        }
+        guard case .find(.apply) = try deliver(2) else { return XCTFail() }
+        let original = fixture.selection
+        try reload(fixture)
+        XCTAssertNil(try deliver(3))
+        fixture.selection = original
+        XCTAssertNil(try deliver(3))
+        XCTAssertEqual(owner.revision, 2)
+    }
+}

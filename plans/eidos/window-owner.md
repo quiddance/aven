@@ -46,3 +46,18 @@ use disposable workspaces and synthetic envelopes. They cover address
 and navigation actions, peer isolation, failed sends, stale and replayed
 tokens, denial, clearing and access changes during reentrant reads.
 They do not exercise native toolbar placement or browser dispatch.
+
+### Find lifetime on toolbar-equipped roots
+
+Review of Aven `f1970dcb` found that the numeric Find document alone
+could survive a native document replacement at the same URL. A Find
+presentation now requires a real toolbar page. Continuing an existing
+generation also requires the same [toolbar lifetime](../../core/Sources/AvenCoreDesktopBridge/DesktopToolbarBinding.swift)
+before sending. Supply a new generation and initial query on replacement.
+Address-only empty or Folio states remain available without Find.
+
+Before ingesting Find events, reread the displayed selection and check
+the root again. A failed selection check retires the root bindings.
+Consuming toolbar tokens alone preserves this observation. The focused
+window toolbar tests cover unchanged refreshes, same-URL replacement,
+recovery, empty selection and edits after toolbar token consumption.
