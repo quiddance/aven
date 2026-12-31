@@ -129,10 +129,6 @@ private func search(
             live.generation = generation
             live.text = text
         }
-        if host == .windows && generation == 1 {
-            live.restoring = true
-            live.restoreToken = 71
-        }
         let frame = search.refresh(live: live)
         let issue = host == .windows && generation == 3
         guard frame.issue == (issue ? .queryTooLong : nil) else { return false }
@@ -144,6 +140,20 @@ private func search(
         let header = "\(frame.opening.uuidString)|\(generation)|\(frame.session.uuidString)|\(frame.revision)"
         try send(Data((header + (issue ? "|too-long" : "|ok")).utf8))
         try send(bytes)
+        if host == .windows && generation == 1 {
+            guard let selection = readLine(),
+                search.resolve(Data(selection.utf8), generation: generation, live: live)
+                    == .init(window: scope.window, profile: record.profileID, record: record.id)
+            else { return false }
+            live.restoring = true
+            live.restoreToken = 71
+            let busy = search.refresh(live: live)
+            guard busy.session == frame.session, busy.opening == frame.opening, busy.generation == generation,
+                busy.issue == nil, busy.revision == 2, let body = busy.body, !body.contains(10),
+                body.range(of: Data("private".utf8)) == nil
+            else { return false }
+            try send(body)
+        }
     }
     guard let line = readLine() else { return false }
     let wire = Data(line.utf8)

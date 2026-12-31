@@ -319,6 +319,43 @@ final class DesktopArchiveSearchTests: XCTestCase {
         XCTAssertEqual(owner.revision, revision)
     }
 
+    func testCancellationRefusesChildSelectionChangeInSameSpace() throws {
+        let (owner, _, initial, _) = try fixture()
+        let url = try XCTUnwrap(URL(string: "https://archive.invalid/"))
+        let first = AvenTab(url: url), other = AvenTab(url: url)
+        try owner.mutate {
+            $0.spaces[0].tabs = [first, other]
+            $0.spaces[0].selectedTabID = first.id
+        }
+        let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+        var live = initial
+        live.scope = .init(
+            window: child.id, space: initial.scope.space, profile: initial.scope.profile,
+            isPrivate: false, presentation: UUID())
+        let search = windows(owner, live)
+        let revision = owner.revision
+        live.restoring = true
+        live.restoreToken = 42
+        XCTAssertNotNil(search.refresh(live: live).body)
+        let action = typing("next", live: &live)
+        var invoked = false
+        let accepted = search.commit(action, live: live) { _ in
+            invoked = true
+            do { try owner.mutate(in: child.id) { $0.spaces[0].selectedTabID = other.id } } catch {
+                XCTFail("Child selection failed"); return nil
+            }
+            var current = live
+            current.restoring = false
+            current.restoreToken = nil
+            return current
+        }
+        XCTAssertTrue(invoked)
+        XCTAssertEqual(owner.revision, revision)
+        XCTAssertEqual(owner.regularWindowSnapshot(child.id)?.spaces[0].selectedTabID, other.id)
+        XCTAssertFalse(accepted)
+        XCTAssertNil(search.refresh(live: live).body)
+    }
+
     func testRestoreRefusalReplacementAndReentrancyCannotPublishResults() throws {
         let (owner, mac, initial, _) = try fixture()
         var live = initial

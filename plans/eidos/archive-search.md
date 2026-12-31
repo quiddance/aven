@@ -59,6 +59,6 @@ their stored queries on retirement.
 At main `f7c1719f`, Windows RunPinnedArchive in
 [window.cc](../../platforms/windows/chromium/window.cc) cancels a pending
 restore when search changes and supports recovery after a query exceeds
-512 UTF-8 bytes. QUI-664 tracks these requirements. This initial owner
-refuses edits during restoration and has no length-specific error.
-QUI-665 tracks repeated live-tab scans on large projections.
+512 UTF-8 bytes. See [Windows recovery](archive-recovery.md) for the
+opt-in owner behavior and the [projection measurements](archive-index.md)
+for large archives.

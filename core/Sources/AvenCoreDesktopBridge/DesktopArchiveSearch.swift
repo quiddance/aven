@@ -99,6 +99,8 @@ final class DesktopArchiveSearch {
         guard live.restoring else { return live.restoreToken == nil }
         guard host == .windows, let token = live.restoreToken, token != 0 else { return false }
         let request = Cancellation(scope: opening, editor: editor, generation: generation, token: token)
+        let child = opening.window == owner.primaryWindowID ? nil : opening.window
+        guard let before = owner.commandRevisions(in: child) else { return false }
         let revision = owner.revision
         let access = owner.protectedAccessRevision
         cancelling = true
@@ -106,6 +108,8 @@ final class DesktopArchiveSearch {
         results.retire()
         guard let after = cancel(request), self.owner === owner,
             !after.restoring, after.restoreToken == nil, accepts(action, live: after),
+            let current = owner.commandRevisions(in: child),
+            before.rows == current.rows, before.context == current.context, before.window === current.window,
             revision == owner.revision, access == owner.protectedAccessRevision, eligible(owner)
         else { return false }
         return true

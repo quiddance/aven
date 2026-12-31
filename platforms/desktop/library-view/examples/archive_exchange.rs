@@ -51,8 +51,8 @@ fn search(label: &str, focus: bool, empty: &str) {
             io::stdout().flush().unwrap();
             line() == "accepted"
         },
-        |generation, intent| {
-            assert_eq!(generation, 4);
+        move |generation, intent| {
+            assert!(generation == 4 || (focus && generation == 1));
             let mut out = io::stdout().lock();
             out.write_all(&intent.wire()).unwrap();
             out.write_all(b"\n").unwrap();
@@ -116,6 +116,28 @@ fn search(label: &str, focus: bool, empty: &str) {
         );
         if row_count > 0 {
             assert!(rows[0].label.ends_with("earlier"));
+        }
+        if focus && generation == 1 {
+            let target = rows[0].id;
+            click(&mut ui, target);
+            let busy = line();
+            assert!(search.apply(
+                SearchFrame {
+                    opening: parts[0],
+                    generation: 1,
+                    session: parts[2],
+                    revision: 2,
+                    body: Some(busy.as_bytes()),
+                },
+                empty,
+                |_| "earlier".into()
+            ));
+            assert!(ui
+                .inspect()
+                .iter()
+                .any(|n| n.id == target && n.label == rows[0].label));
+            // The next message must be the edit. An actionable busy row would send a second selection.
+            click(&mut ui, target);
         }
         match generation {
             0..=2 => {
