@@ -87,6 +87,64 @@ Exit 1 reports every difference, including repeat-only changes. Exit 2
 rejects invalid evidence, stable baselines, diagnostic mode and proposal
 options.
 
+## Run all migration groups together
+
+Use the [offline suite](../../tools/desktop_snapshot_suite.py) locally or in
+a private CI job after capture. Review the full inventory before testing.
+Include at least one group per platform and a separate group for every
+required setup. Give each group a unique trace identifier (case insensitive)
+and each capture a distinct run ID across the entire suite.
+
+Save a private plan like this one. Replace the placeholders with independently
+verified values. Paths can be absolute or relative to the plan file.
+
+```json
+{
+  "groups": [
+    {
+      "name": "mac-find", "platform": "macos",
+      "required": "mac/required.json", "required_sha256": "<mac requirements digest>",
+      "baseline": "mac/main", "baseline_sha256": "<mac main manifest digest>",
+      "main_repeat": "mac/main-repeat", "candidate": "mac/candidate",
+      "candidate_repeat": "mac/candidate-repeat", "candidate_revision": "<mac candidate SHA>"
+    },
+    {
+      "name": "win-find", "platform": "windows",
+      "required": "win/required.json", "required_sha256": "<win requirements digest>",
+      "baseline": "win/main", "baseline_sha256": "<win main manifest digest>",
+      "main_repeat": "win/main-repeat", "candidate": "win/candidate",
+      "candidate_repeat": "win/candidate-repeat", "candidate_revision": "<win candidate SHA>"
+    }
+  ]
+}
+```
+
+Pin the exact bytes of each requirements file and baseline manifest, then
+the reviewed plan itself. Store the plan digest independently as `PLAN_PIN`.
+Use lowercase SHA-256 hex for file digests. Supply the verified current main
+SHA separately on every run. Each candidate SHA must differ from main.
+Collectors can test different candidate revisions. Run from the repo root
+with `PRIVATE` pointing to a restricted directory outside the captures.
+
+```sh
+python3 -B tools/desktop_snapshot_suite.py "$PRIVATE/plan.json" \
+  --main-revision "$MAIN" --plan-sha256 "$PLAN_PIN" > "$PRIVATE/suite.json"
+```
+
+Preserve the exit code. Exit 0 requires all groups to pass. Exit 1 means at
+least one difference. Exit 2 takes precedence for invalid plans or evidence.
+Once the plan loads, the suite checks every group in order, even after errors.
+Read `errors` and each group's `status`, then its `error` or full paired
+`report`. Each valid group's `summary` counts changed frames and pixels for
+`cross`, `repeat_cross`, `main_repeat` and `candidate_repeat`. Keep stdout
+private. The suite neither uploads artifacts nor updates any pins. A plan
+pin detects edits after review. Reviewers still need to check the initial
+inventory and verify that the declared builds and factories ran.
+
+The suite follows the migration requirements and the paired checker at
+Aven `fb8e375e` (31 December 2026). Run its synthetic checks with
+`python3 -B -m unittest tools.tests.test_desktop_snapshot_suite`.
+
 ## Retain private review evidence
 
 Append `--evidence review-001` to either comparison command. Use a new
