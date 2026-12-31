@@ -63,3 +63,14 @@ The [native Mac journey](../../tools/eidos-settings-probe/native/MacGeneralSearc
 separately exercises the menu, focus, visible heading, Gallery change
 and return to Links. Headless checks use Eidos #51, native Mac checks
 use #53. Neither is a browser cutover or live Windows validation.
+
+## Optional Default browser group · QUI-648
+
+The [four-group exchange](../../platforms/desktop/settings-view/examples/search_exchange.rs)
+publishes Startup, [Default browser](default-owner.md), the available
+sidebar or address group and Tab switcher in that order. The first paired
+run caught the Default browser heading being created before Startup.
+Publishing in the same order as the mount restores the intended sequence.
+The search match moves to index 3. After recovery both owners accept one
+Make Default request and reject replays. The Windows fixture still reports
+HTTP only on the subsequent frame. No system chooser is invoked.

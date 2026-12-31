@@ -206,6 +206,7 @@ extension DesktopGeneralSettingsTests {
         let file = directory.appendingPathComponent("workspace.json")
         try JSONEncoder().encode(Workspace()).write(to: file)
         let owner = try DesktopWorkspace(path: file.path)
+        defer { withExtendedLifetime(owner) {} }
         let navigation = Navigation(window: window, host: windows)
         let group = General(navigation: navigation, owner: owner)
         let values = General.Facts.windows(canRestore: true, canWarn: true, canPosition: true, canFullURL: false)

@@ -3,7 +3,10 @@
 The inactive [General owner](../../core/Sources/AvenCoreDesktopBridge/DesktopGeneralSettings.swift)
 accepts an optional observation alongside the existing [three groups](general-owner.md).
 Supply it at presentation and again for every attempted edit. Omit it when
-the action is absent, including a missing Windows callback. A present but
+the action is absent, including a missing Windows callback. Presence is
+fixed when mounting [the view](default-view.md). If the callback appears
+or disappears, retire the old owner and remount with fresh sessions that
+match the new capabilities. A present but
 temporarily disabled Windows action has `canOpen` false. The Windows owner
 supplies the latest status independently of availability. A status change
 requires a fresh frame, including when a check finishes asynchronously.
