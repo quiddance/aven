@@ -32,6 +32,15 @@ void Locate(const xaml::DependencyObject& node, Button& back) {
     Locate(Tree::GetChild(node, i), back);
 }
 
+bool popupFailure = false;
+
+void CheckPopup(bool ok, const char* reason) {
+  if (!ok) {
+    popupFailure = true;
+    std::fprintf(stderr, "WinUI missing %s\n", reason);
+  }
+}
+
 struct Probe : HiddenHost<Probe> {
   FindRoot surface;
   Box field{nullptr};
@@ -43,7 +52,18 @@ struct Probe : HiddenHost<Probe> {
     Require(app, "missing search factory");
     surface.Attach(panel, app, this, [](void* context, EidosBytes payload) {
       auto& probe = *static_cast<Probe*>(context);
-      Require(payload.data && !probe.expected.empty() &&
+      Require(payload.data, "missing callback data");
+      auto event = std::string_view(reinterpret_cast<const char*>(payload.data),
+                                    payload.len);
+      if (event == "hidden:1" || event == "hidden:4" || event == "visible:1" ||
+          event == "visible:4") {
+        std::fprintf(stderr, "WinUI %.*s\n", static_cast<int>(event.size()),
+                     event.data());
+        CheckPopup(event == probe.expected, "expected visibility callback");
+        probe.expected.clear();
+        return;
+      }
+      Require(!probe.expected.empty() &&
                   std::string_view(reinterpret_cast<const char*>(payload.data),
                                    payload.len) == probe.expected,
               "unexpected Settings search callback");
@@ -88,9 +108,23 @@ struct Probe : HiddenHost<Probe> {
             "stale suggestions");
   }
 
+  void Observe(const char* step) {
+    auto source = field.ItemsSource();
+    std::fprintf(stderr,
+                 "WinUI %s open=%d source=%d count=%u enabled=%d loaded=%d "
+                 "root=%d xaml=%d\n",
+                 step, field.IsSuggestionListOpen(), bool(source),
+                 source ? source.as<Items>().Size() : 0u, field.IsEnabled(),
+                 field.IsLoaded(), surface.root.IsLoaded(),
+                 bool(field.XamlRoot()));
+  }
+
   Item Rows(std::initializer_list<const wchar_t*> names, bool enabled) {
-    Require(field.IsSuggestionListOpen() && field.ItemsSource(),
-            "list did not open");
+    Observe("snapshot");
+    CheckPopup(field.IsSuggestionListOpen() && field.ItemsSource(),
+               "list did not open");
+    if (!field.ItemsSource())
+      return nullptr;
     auto rows = field.ItemsSource().as<Items>();
     Require(rows.Size() == names.size(), "wrong suggestion count");
     unsigned i = 0;
@@ -122,8 +156,9 @@ struct Probe : HiddenHost<Probe> {
   }
 
   void Dismiss() {
-    Require(expected.empty() && field.IsSuggestionListOpen(),
-            "missing open observation");
+    Observe("settled");
+    CheckPopup(expected.empty() && field.IsSuggestionListOpen(),
+               "missing open observation");
     expected = "hidden:1";
     field.IsSuggestionListOpen(false);
     Later(&Probe::Back);
@@ -131,7 +166,8 @@ struct Probe : HiddenHost<Probe> {
 
   void Back() {
     phase = "Back invocation";
-    Require(expected.empty(), "missing dismissal");
+    Observe("dismissed");
+    CheckPopup(expected.empty(), "dismissal");
     Closed();
     surface.Snapshot(frames[1]);
     auto back = Verify(2);
@@ -155,7 +191,7 @@ struct Probe : HiddenHost<Probe> {
     auto next = Rows({L"Search  \u00B7  Profiles",
                       L"Command bar search providers  \u00B7  Profiles"},
                      true);
-    Require(next != empty, "retargeted empty state");
+    CheckPopup(next && next != empty, "retargeted empty state");
     if (stale.IsEnabled())
       Peer(stale).Invoke();
     Later(&Probe::Clear);
@@ -163,7 +199,9 @@ struct Probe : HiddenHost<Probe> {
 
   void Clear() {
     phase = "retirement";
-    Require(expected.empty(), "missing replacement observation");
+    Observe("replacement");
+    CheckPopup(expected.empty() && field.IsSuggestionListOpen(),
+               "replacement observation");
     surface.Snapshot(frames[4]);
     Verify(5);
     surface.Snapshot("");
@@ -182,6 +220,11 @@ struct Probe : HiddenHost<Probe> {
 
 int wmain() {
   RunHidden<Probe>();
+  if (popupFailure) {
+    std::fputs("FAIL: Settings popup observations after Back and clear\n",
+               stderr);
+    return 1;
+  }
   std::fputs("PASS: WinUI Settings search rows, dismissal, Back and clear\n",
              stderr);
   return 0;
