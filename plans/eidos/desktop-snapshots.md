@@ -606,3 +606,35 @@ of a visible browser during a real system change remain unknown.
   SHA-256 `ecdd585508167ec391262c47cd232c0d35a0b50eeb424253cbb52b87c96152ea`.
 
 Keep the discrepancy open. No rendering change, masking or promotion.
+
+### Shared Find component · Mac · 31 December 2026
+
+QUI-548 used a separate clean checkout of main
+`8c70288d5fbf1fefc63fb77cd334813762c9291e` to build reference modules
+with Custos `b0ffc57d`. The [collector linker](../../tools/eidos-find-probe/visual/macos/build.py)
+verified the source paths and object inventories. The mounted draft was
+`116b689f75375328ef42614f0b1a1e473319f7c8` with Eidos #23
+`71ee9d56a4edcd00efeef97f460e1d7d46510f74`. Both groups completed
+in the isolated hidden guest. Both guest copies were retired and the
+share was clean after shutdown.
+
+| Group | Exact states | Changed pixels per cross comparison | Largest channel difference | Main repeat | Draft repeat |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fresh | 0/20 | 10,678 | 2 | Exact | Exact |
+| Retained | 0/20 | 10,317 | 2 | Exact | Exact |
+
+Both paired runs exited 1. The fresh and retained report SHA-256 values
+were `241f6382afe2fff2f31d320b135ef42553f6f35b05c10a72726b922252414790`
+and `c51b3b9317fd68109f7b3f67a4a1110ef577a1414f7ea6d7ee59429346f57a13`.
+These are stable differences. Leave them open without a tolerance,
+mask or promotion. Browser input and transitions require separate evidence.
+
+Offline comparison of the 160 straight RGBA sRGB images against the
+earlier `ed215d0e` and `b7301222` sets found all 80 candidate images
+and all 80 reference images byte-identical to their respective predecessors.
+Of 20,995 differing pixels in the two first pairs, 390 reached a channel
+difference of two. Alpha was identical throughout. White in the reference
+and #fefefe in the candidate accounted for 11,380 pixels, including
+background gaps between controls. In dark mode the differences were left
+of the action buttons. This narrows the area to investigate without
+establishing a cause.

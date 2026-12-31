@@ -1355,7 +1355,7 @@ On macOS, a committed HTTP error response keeps its server-provided page and ord
 
 ### Command bar
 
-The [desktop command projection](../plans/eidos/command-rows.md) shares row enumeration with the existing desktop visitor. The [Rust presentation contract](../plans/eidos/command-transfer.md) is inactive. Its opaque handles have no authority to submit a result.
+The [desktop command projection](../plans/eidos/command-rows.md) shares row enumeration with the existing desktop visitor. The [Rust presentation contract](../plans/eidos/command-transfer.md) and [Eidos result controls](../plans/eidos/command-view.md) are inactive. Its opaque handles have no authority to submit a result.
 
 New Tab (default ⌘T) opens a new-tab query. Open Location (default ⌘L) and the address bar prefill the selected tab's full address for editing. Add to Split uses **Add a Tab to Split View…**, excludes already visible pages as tab targets, and shows a prospective pane. Each opening presents an AppKit field, makes it first responder, and selects its current text. Typed text and composition stay with the native field. Aven gives an active input method first use of its keys. [CommandBar.swift](../platforms/macos/Sources/AvenUI/CommandBar.swift) · [Lookup, selection and submission](../core/Sources/AvenCore/CommandBarSession.swift) · [CommandBarInput.swift](../platforms/macos/Sources/AvenUI/CommandBarInput.swift)
 
@@ -2791,6 +2791,8 @@ A visible-area preview opens below the pane’s camera. A region preview opens b
 ## Settings
 
 [Settings sections, validation and projections](../core/Sources/AvenCore/SettingsPresentation.swift)
+
+The [desktop Settings navigation projection](../plans/eidos/settings-navigation.md) models platform-specific destinations and availability. Native windows still own navigation, focus and transitions.
 
 **Open and close.** Aven → Settings… and the configurable Settings shortcut (default ⌘,) open the same retained native window. Help → Keyboard Shortcuts… selects Shortcuts. Aven → Import from Another Browser… selects Advanced and opens import, unless an existing sheet prevents the selection. Showing Settings centers its 880 × 670 pt content window on the full display containing the key window, with the Settings display and main display as fallbacks. The window is fixed-size with a native close control, a transparent titlebar, and a hidden titlebar title. Pane and sheet content cannot resize it. Becoming key refreshes the active Space’s profile settings. Closing clears the window-visible flag. Losing key clears it after a main-queue turn if no sheet is attached. Store errors shown here use an **Aven Settings** alert with **OK** and clear on dismissal. [Window and navigation](../platforms/macos/Sources/AvenUI/SettingsWindow.swift#L7) · [Fixed-window tests](../platforms/macos/Tests/AvenUITests/SettingsWindowTests.swift)
 
