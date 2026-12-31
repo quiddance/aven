@@ -12,9 +12,9 @@ The default reuses `.local/desktop-components/swift` and `.local/desktop-compone
 
 ## Coverage
 
-An anchored Swift filter runs only the listed AvenCore and desktop bridge XCTest classes. SwiftPM can compile other targets without running their suites. The command fails on a missing passing class, unexpected class, incomplete XCTest run or process failure. Review non-window safety before expanding the list.
+An anchored Swift filter runs only the listed AvenCore and desktop bridge XCTest classes. SwiftPM can compile other targets without running their suites. The command fails on a missing passing class, skipped case, unexpected class, incomplete XCTest run or process failure. Review non-window safety before expanding the list.
 
-Cargo tests 10 desktop crates and the Find, combined and named host probes with locked offline dependencies. Crates declaring a features table also run with all features. Each configuration requires successful tests and checks its test targets for Windows ARM64. An empty integration harness fails. Unit harnesses may be empty when integration tests provide the coverage. Require exit zero and `PASS desktop component checks`. This local check does not activate native apps, run E2Es or VMs, execute the Windows builds, or establish visual parity.
+Cargo tests 11 desktop crates and the Find, combined and named host probes with locked offline dependencies. Crates declaring a features table also run with all features. Each configuration requires successful tests and checks its test targets for Windows ARM64. An empty integration harness fails. Unit harnesses may be empty when integration tests provide the coverage. Require exit zero and `PASS desktop component checks`. This local check does not activate native apps, run E2Es or VMs, execute the Windows builds, or establish visual parity.
 
 Run the [guard tests](../../tools/tests/test_check_desktop_components.py) with `python3 -B -m unittest discover -s tools/tests -p test_check_desktop_components.py`.
 

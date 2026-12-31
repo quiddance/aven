@@ -20,6 +20,7 @@ class DesktopComponentTests(unittest.TestCase):
             "\n".join(lines[1:]),
             "\n".join(lines[:-1]),
             output.replace("passed", "skipped", 1),
+            lines[0].replace("testExample", "testOther").replace("passed", "skipped") + "\n" + output,
             output.replace("passed", "failed", 1),
             output + "\nTest Case '-[AvenUITests.Example testWindow]' passed (0.01 seconds).",
         ]:

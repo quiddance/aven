@@ -24,6 +24,7 @@ CRATES = (
     "platforms/desktop/find-ui",
     "platforms/desktop/find-wire",
     "platforms/desktop/library-view",
+    "platforms/desktop/nav-view",
     "platforms/desktop/settings-view",
     "platforms/desktop/desktop-view",
     "tools/eidos-find-probe",
@@ -46,6 +47,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopFindIntentsTests",
     "AvenCoreDesktopBridgeTests.DesktopLibraryArchiveTests",
     "AvenCoreDesktopBridgeTests.DesktopLibraryResultsTests",
+    "AvenCoreDesktopBridgeTests.DesktopPageNavigationTests",
     "AvenCoreDesktopBridgeTests.DesktopRootFrameTests",
     "AvenCoreDesktopBridgeTests.DesktopScopedSidebarTests",
     "AvenCoreDesktopBridgeTests.DesktopSettingsNavigationTests",
@@ -54,6 +56,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopSidebarIntentTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarTransferTests",
+    "AvenCoreDesktopBridgeTests.DesktopWindowTransferTests",
 )
 FILTER = "^(" + "|".join(map(re.escape, SWIFT)) + ")/test"
 RUST_RESULT = re.compile(r"^test result: ok\. (\d+) passed; 0 failed;", re.MULTILINE)
@@ -82,11 +85,10 @@ def swift_count(output):
         if match := ci_swift.CASE.search(line):
             name, status = match.groups()
             suite = name.split()[0]
-            if suite not in SWIFT or status == "failed":
+            if suite not in SWIFT or status != "passed":
                 raise ValueError(f"Unexpected XCTest result in {suite}")
-            if status == "passed":
-                classes.add(suite)
-                passed += 1
+            classes.add(suite)
+            passed += 1
     if missing := set(SWIFT) - classes:
         raise ValueError("Missing passing XCTest cases in " + ", ".join(sorted(missing)))
     if "Test Suite 'Selected tests' passed" not in output:
