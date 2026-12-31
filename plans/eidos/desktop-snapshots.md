@@ -647,3 +647,26 @@ the children were hidden. Rendering the host layer on its own yielded
 zero alpha at the same coordinates. The two drawing paths differ.
 Keep the original failures and investigate compositing before changing
 the component. No acceptance results come from these diagnostic states.
+
+## Find refresh · 31 December 2026 · QUI-585
+
+The isolated collectors compared Eidos #30 with main `f7c1719f` twice on
+each guest. All four strict comparisons failed. Keep every failure and
+leave the reviewed baselines unchanged.
+
+| Guest | Fresh exact | Retained exact | Repeat behavior |
+| --- | ---: | ---: | --- |
+| [Mac](mac-find-refresh.md) | 0/20 | 0/20 | Both builds repeated exactly |
+| [Windows](windows-find-refresh.md) | 23/24 | 8/24 | Native changed one pixel each in six states. Candidate repeated exactly |
+
+For the Mac comparison with the previous grouped replay (main `8c70288d`,
+candidate `116b689f`, Eidos #23), checked dimensions, frame metadata and
+SHA-256 before comparing raw bytes by state and role. All 80 reference
+frames matched the earlier reference. The first candidate run changed
+572 fresh and 563 retained pixels from the previous candidate, by at most
+one channel unit. The repeat reproduced those changes. The difference
+against main grew from 20,995 to 22,008 pixels across the 40 states.
+The maximum channel difference against main remained two. The cause
+is open. The Windows report records the comparison with Eidos #25.
+These checks cover synthetic panels. Browser interaction, transitions
+and accessibility still require separate verification.
