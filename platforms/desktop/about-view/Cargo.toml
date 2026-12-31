@@ -5,3 +5,6 @@ edition = "2021"
 publish = false
 
 [workspace]
+
+[dependencies]
+eidos = { path = "../../../../eidos/crates/eidos" }
