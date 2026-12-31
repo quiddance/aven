@@ -683,3 +683,13 @@ large ink differences. Three states still differed by one pixel each.
 These experiments leave the original plans, all failed comparisons and
 the reviewed baselines intact. Do not introduce a production wait or
 promote a diagnostic result to a baseline.
+
+## Combined SDK · QUI-597 and QUI-598
+
+On 31 December 2026 both guests used Eidos #38 against main `f7c1719f`.
+The [Mac opt-in](mac-find-count.md) improved 28 panels compared with
+the #38 control and left 12 unchanged. Every one of the 40 panels
+still differed from main. [Windows](windows-find-combined.md) matched
+23/24 fresh and 8/24 mounted states across both runs. Both comparisons
+used the original required plans. Keep the opt-in disabled by default
+and retain every failure.
