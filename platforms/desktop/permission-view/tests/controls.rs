@@ -101,7 +101,7 @@ fn prompt_structure_and_availability() {
 }
 
 #[test]
-fn first_reply_consumes_every_choice_and_retires_opening() {
+fn first_reply_consumes_every_choice_for_that_revision() {
     for host in HOSTS {
         for (label, action) in [(ALLOW, "allow"), (ONCE, "allow-once"), (BLOCK, "block")] {
             let (mut ui, mut view, events) = mount(WINDOW, host);
@@ -123,7 +123,7 @@ fn first_reply_consumes_every_choice_and_retires_opening() {
                     format!("1|{WINDOW}|AAAAAAAA-BBBB-CCCC-DDDD-000000000012|{action}")
                 )]
             );
-            assert!(!view.apply(3, 1, frame(2).as_bytes()));
+            assert!(!view.apply(3, 1, frame(1).as_bytes()));
             assert!(view.apply(4, 2, frame(2).as_bytes()));
             let next = node(&ui, ALLOW);
             assert_eq!(click(&mut ui, next), 1);
@@ -253,5 +253,68 @@ fn only_the_mac_origin_is_a_heading() {
         } else {
             assert!(headings.is_empty());
         }
+    }
+}
+
+#[test]
+fn dropped_reply_does_not_block_in_flight_refresh() {
+    for host in HOSTS {
+        let (mut ui, mut view, events) = mount(WINDOW, host);
+        assert!(view.apply(1, 1, frame(1).as_bytes()));
+        let old = node(&ui, ONCE);
+        let pending = frame(1).replace("000012", "000021");
+        assert_eq!(click(&mut ui, old), 1);
+        assert_eq!(click(&mut ui, old), 0);
+        assert!(view.apply(2, 1, pending.as_bytes()));
+        assert_eq!(click(&mut ui, old), 0);
+        let fresh = node(&ui, ONCE);
+        assert_eq!(click(&mut ui, fresh), 1);
+        assert_eq!(click(&mut ui, fresh), 0);
+        assert_eq!(
+            *events.borrow(),
+            [
+                (
+                    1,
+                    1,
+                    format!("1|{WINDOW}|AAAAAAAA-BBBB-CCCC-DDDD-000000000012|allow-once")
+                ),
+                (
+                    2,
+                    1,
+                    format!("1|{WINDOW}|AAAAAAAA-BBBB-CCCC-DDDD-000000000021|allow-once")
+                ),
+            ]
+        );
+        assert!(!view.apply(3, 1, frame(1).as_bytes()));
+        assert!(!view.apply(4, 1, pending.as_bytes()));
+    }
+}
+
+#[test]
+fn multiline_request_preserves_only_permitted_breaks() {
+    let (ui, mut view, _) = mount(WINDOW, Host::Windows);
+    assert!(view.apply(4, 3, frame(3).as_bytes()));
+    assert_eq!(
+        texts(&ui)[1],
+        "Embedded in https://frame.test\nPermission applies to https://frame.test"
+    );
+    assert_eq!(texts(&ui)[2], "Use your camera?\nUse your microphone?");
+    for (index, (field, escape)) in [
+        ("message", r"\r"),
+        ("message", r"\t"),
+        ("message", r"\u0085"),
+        ("origin", r"\n"),
+        ("embedding", r"\r"),
+        ("allow", r"\n"),
+        ("once", r"\n"),
+        ("block", r"\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let prefix = format!("\"{field}\":\"");
+        let bad = frame(1).replace(&prefix, &format!("{prefix}{escape}"));
+        assert_ne!(bad, frame(1));
+        assert!(!view.apply(5 + index as u64, 3, bad.as_bytes()));
     }
 }
