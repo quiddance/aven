@@ -1,8 +1,9 @@
 # QUI-593 · About version information
 
 [aven-about-view](../../platforms/desktop/about-view/src/lib.rs) is a standalone,
-inactive Rust model. It has no runtime dependencies, exports, native windows,
-clipboard access, network access or browser routes. The native owners provide
+inactive Rust model. The [version controls](about-version.md) added in
+QUI-596 use Eidos. The model itself has no window, clipboard, network
+or browser dependency. The native owners provide
 trusted display metadata and capabilities. Keep paths, profiles, device
 identifiers, clipboard contents and arbitrary error text outside the model.
 
@@ -56,8 +57,7 @@ Reviewed Aven `75adc8e8` on 31 December 2026. The basis was the existing
 [Windows About](../../platforms/windows/WinUI/AppRelease.h),
 [retained release display](../../platforms/windows/WinUI/AvenView.h) and
 [installed release publication](../../platforms/windows/chromium/window.cc).
-AvenCore and AvenKit retain release policy. No Eidos controls or substitutes
-are introduced. Artwork, text selection, assistive announcements, external
+AvenCore and AvenKit retain release policy. QUI-593 covered the model only. Artwork, text selection, assistive announcements, external
 actions and native window behavior remain unverified by this slice.
 
 [Six synthetic tests](../../platforms/desktop/about-view/tests/model.rs)
