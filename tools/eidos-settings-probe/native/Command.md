@@ -82,3 +82,19 @@ stopped and the disposable host build removed.
 | EidosHost static library | `b9c81b8f2e6c97f507085a0fd229316fddeeda736f0f5d79efd5655010ddd07a` |
 | Rust static library | `9baa7cfe587524eeeb08b2d64f7901ae4ec6b342a8647de073ecc7fdcc1a4ff5` |
 | Signed arm64 executable | `f331fba76111f16a87e47ba9f1c2aed323d1330b6f8a7ae55eade4bdca1da53f` |
+
+## QUI-615 · Eidos #43 recheck
+
+On 31 December 2026 the Mac host rebuilt the same CommandHost.swift
+and CommandProbe.h at Aven `e061a3f6` with Eidos #43
+`7d646505b29ae94ca60f4eb0f5e2cc0eaf40e9ac`. Both source hashes matched
+the original run above. Both fresh-home runs passed on isolated macOS
+26.6.2 with graphics, audio and clipboard disabled. The guest copy and
+shared staging were retired and the owned guest stopped. The same
+verification limits apply.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| EidosHost static library | `97266e692b2766e7e38c8882908f629359914daaa90e1f51a8e5e7f36a16439a` |
+| Rust archive | `b6399ea10225a0fbd8e517523856372cfa8da86fa1aede2419109860a90962fd` |
+| Signed arm64 executable | `63dc750306f61a0a546a1c887b971758d0c31142f926cf981c0c48e310cd4c3a` |

@@ -12,6 +12,11 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
         override var acceptsFirstResponder: Bool { true }
     }
 
+    private final class ProfilesDocument: NSView {
+        override var isFlipped: Bool { true }
+    }
+
+    private let profiles = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
     private let owner = UUID()
     private let platform = Navigation.Host.macOS(
         account: .excluded, accountTitle: nil, profileAccessible: true, browserSource: true)
@@ -210,10 +215,47 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
         precondition(editor(field).string == text)
     }
 
+    private func verifyScroll(_ target: DesktopSettingsSearch.Heading) {
+        requireKey()
+        precondition(navigation.snapshot.pane == .section(.profiles))
+        let document = ProfilesDocument(frame: NSRect(x: 0, y: 0, width: 640, height: 1300))
+        let titles = ["Search", "Command bar search providers", "Tabs and downloads"]
+        for (index, title) in titles.enumerated() {
+            let label = NSTextField(labelWithString: title)
+            label.frame = NSRect(x: 16, y: 24 + CGFloat(index) * 450, width: 540, height: 30)
+            document.addSubview(label)
+        }
+        profiles.documentView = document
+        pane.addSubview(profiles)
+        pane.layoutSubtreeIfNeeded()
+        let anchors = document.subviews.compactMap { $0 as? NSTextField }.filter {
+            !$0.isHiddenOrHasHiddenAncestor && $0.window === window && !$0.frame.isEmpty
+        }
+        precondition(anchors.count == 3 && anchors[1].frame.minY > document.visibleRect.maxY)
+        precondition(demand.canReveal(target, in: context()))
+        var deliveries = 0
+        func complete() -> Bool {
+            demand.completeLayout(
+                target, pane: .section(.profiles), laidOutStaticTitles: anchors.map(\.stringValue), in: context()
+            ) { index in
+                deliveries += 1
+                precondition(index == 1)
+                heading.stringValue = anchors[index].stringValue
+                precondition(document.scrollToVisible(anchors[index].frame))
+            }
+        }
+        precondition(complete() && document.visibleRect.contains(anchors[1].frame))
+        document.scroll(NSPoint(x: 0, y: 820))
+        let manual = document.visibleRect
+        precondition(!manual.intersects(anchors[1].frame) && manual.contains(anchors[2].frame))
+        precondition(!complete() && deliveries == 1 && document.visibleRect == manual)
+    }
+
     private func finish(_ field: NSSearchField, action: String?) async throws {
         guard let host, let session = demand.session, let revision = demand.revision else {
             fatalError("Retired search")
         }
+        var requested: DesktopSettingsSearch.Heading?
         if let action {
             let bytes = try await receive("1|\(owner.uuidString)|\(session.uuidString)|\(revision)|\(action)")
             guard let effects = demand.perform(bytes, in: context()) else { fatalError("Rejected choice") }
@@ -221,9 +263,7 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
             heading.stringValue = navigation.snapshot.selected.rawValue
             if case .revealAfterLayout(let target) = effects.last {
                 precondition(demand.canReveal(target, in: context()))
-                heading.stringValue = target.title
-                pane.layoutSubtreeIfNeeded()
-                precondition(demand.canReveal(target, in: context()))
+                requested = target
             }
             precondition(demand.perform(bytes, in: context()) == nil)
         } else {
@@ -236,6 +276,8 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
         host.root.removeFromSuperview()
         self.host = nil
         precondition(window.makeFirstResponder(pane))
+        profiles.removeFromSuperview()
+        if let requested { verifyScroll(requested) }
         try await Task.sleep(for: .milliseconds(100))
         requireKey()
         precondition(pending.isEmpty && window.firstResponder === pane && filter.stringValue == "local fixture")
@@ -293,6 +335,7 @@ final class MacSettingsCommand: NSObject, NSMenuItemValidation {
         back.performClick(nil)
         try await finish(third, action: "back")
         precondition(navigation.snapshot.selected == .general && heading.stringValue == "General")
+        precondition(profiles.superview == nil)
         active = false
         demand.retire()
         menu.update()

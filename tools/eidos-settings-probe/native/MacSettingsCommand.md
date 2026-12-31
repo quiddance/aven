@@ -82,3 +82,33 @@ macOS 26.6.2 passed. Both transfers were retired and the owned guest stopped.
 The destination uses a synthetic heading label. Actual pane scrolling,
 browser command dispatch, physical menu use, IME, assistive technology,
 visual layout and motion remain unverified.
+
+## QUI-620 · Native scroll check
+
+On 31 December 2026 the [one-shot layout owner](../../../plans/eidos/settings-reveal.md)
+and the Mac Profiles catalog at Aven `e061a3f6` supplied the target and
+three static headings. The host now mounts a synthetic Profiles document
+in an NSScrollView after dismissing the search field and restoring pane
+focus. Its 320-point viewport and 450-point heading intervals deliberately
+separate the labels across viewports. They are fixture dimensions only.
+
+The target starts entirely below the viewport. Delivery must select the
+second anchor and AppKit must scroll its entire frame into view. The host
+then simulates manual scrolling to the third heading. Repeating completion
+must leave that new visible rectangle unchanged and the delivery count at
+one. Back removes the scroll view and restores General.
+
+The Mac cross-built `9b9b7741117764490593194e408ea2e6ba53d33c` against
+Eidos #43 `7d646505b29ae94ca60f4eb0f5e2cc0eaf40e9ac` using the host recipe
+above. Two disposable-home runs passed on isolated macOS 26.6.2 with
+graphics, clipboard and audio disabled. The guest copy and shared staging
+were retired and the owned guest stopped. This verifies a synthetic native
+document. Production pane enumeration, physical scroll input and animation
+remain unverified.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| MacSettingsCommand.swift | `6aff8a204377c58310d883270ee94f1e67c6277aaa4e5ac2014b9d87deb4dae9` |
+| EidosHost static library | `97266e692b2766e7e38c8882908f629359914daaa90e1f51a8e5e7f36a16439a` |
+| Rust archive | `b6399ea10225a0fbd8e517523856372cfa8da86fa1aede2419109860a90962fd` |
+| Signed arm64 executable | `d7c62afea21d0e159798d3a4bfa330d08e3c7b6630299f0fb3603fef14799184` |
