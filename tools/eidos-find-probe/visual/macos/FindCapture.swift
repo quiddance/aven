@@ -452,13 +452,25 @@ struct Visual {
                     else { throw Issue.state }
                     let useTint = mode == "tint" || mode == "both"
                     let separateField = mode == "field" || mode == "both"
-                    guard !separateField || (!retained && !checkButton && !checkGap) else { throw Issue.state }
+                    guard !separateField || (!checkButton && !checkClose && !checkGap) else { throw Issue.state }
+                    #if !AVEN_FIND_RETAINED_INPUT
+                        guard !separateField || !retained else { throw Issue.state }
+                    #endif
                     // Prepare every comparison cell at the final size before attachment.
                     host.lifecycle(0)
                     try update(scene, initial: true)
                     let probe = EidosTemplateProbe(host: host, tintOpacityFor: useTint ? "find.magnifier" : nil)
-                    let isolated = separateField ? EidosIsolatedInput(host: host, automationID: "find.query") : nil
-                    guard !separateField || isolated != nil else { throw Issue.editor }
+                    #if AVEN_FIND_RETAINED_INPUT
+                        let isolated =
+                            separateField
+                            ? EidosIsolatedInput(host: host, automationID: "find.query", tracksLayout: true) : nil
+                    #else
+                        let isolated = separateField ? EidosIsolatedInput(host: host, automationID: "find.query") : nil
+                    #endif
+                    guard !separateField || isolated != nil else {
+                        log("Cannot prepare isolated field")
+                        throw Issue.editor
+                    }
                     let bar = MountedBar(
                         host: host, panel: panel, probe: probe, separate: mode != "grouped", isolated: isolated)
                 #elseif EIDOS_COMPOSITION_PROBE
@@ -518,7 +530,17 @@ struct Visual {
                 return nil
             }
             #if AVEN_FIND_COMPOSITION
-                guard let query = field(root, "find.query") else { throw Issue.editor }
+                func queryFields(_ view: NSView) -> [NSTextField] {
+                    if let field = view as? NSTextField, field.accessibilityIdentifier() == "find.query" {
+                        return [field]
+                    }
+                    return view.subviews.flatMap(queryFields)
+                }
+                let fields = queryFields(root)
+                guard fields.count == 1, let query = fields.first else {
+                    log("Mounted query fields: \(fields.count)")
+                    throw Issue.editor
+                }
             #else
                 guard let query = field(host.root, "find.query") else { throw Issue.editor }
             #endif
@@ -532,7 +554,7 @@ struct Visual {
             try await Task.sleep(for: .milliseconds(120))
         }
         while (window.firstResponder as? NSTextView)?.string != scene.text {
-            if ContinuousClock.now >= deadline { throw Issue.editor }
+            if ContinuousClock.now >= deadline { log("Initial editor timeout"); throw Issue.editor }
             try await Task.sleep(for: .milliseconds(10))
         }
         // Both products finish their initial focus transaction before the single scene setup.
@@ -542,7 +564,9 @@ struct Visual {
         else { throw Issue.editor }
         let initial = editor.selectedRange()
         #if !REFERENCE
-            guard query.currentEditor() === editor, initial == full else { throw Issue.editor }
+            guard query.currentEditor() === editor, initial == full else {
+                log("Initial selection mismatch"); throw Issue.editor
+            }
         #endif
         var rows = [[String: Any]]()
         for (index, scene) in scenes.enumerated() {
@@ -563,6 +587,9 @@ struct Visual {
             if scene.selected { editor.selectAll(nil) } else { editor.setSelectedRange(desired) }
             if !scene.focused && !window.makeFirstResponder(nil) { throw Issue.focus }
             #if EIDOS_COMPOSITION_PROBE
+                #if AVEN_FIND_RETAINED_INPUT
+                    isolated?.refresh()
+                #endif
                 probe.refresh()
             #endif
             let trigger = ContinuousClock.now
@@ -582,7 +609,22 @@ struct Visual {
                     #if AVEN_FIND_COMPOSITION
                         guard isolated?.isAligned != false, query.window === window,
                             query.isDescendant(of: host.root) != separateField
-                        else { throw Issue.editor }
+                        else {
+                            log("Invalid field attachment or placement")
+                            throw Issue.editor
+                        }
+                        #if AVEN_FIND_RETAINED_INPUT
+                            let frame = query.convert(query.bounds, to: host.root)
+                            if let isolated {
+                                guard frame == isolated.currentFrame,
+                                    isolated.activeSelection == (scene.focused ? desired : nil)
+                                else {
+                                    log("Invalid isolated editor geometry or selection")
+                                    throw Issue.editor
+                                }
+                            }
+                            log("Field placement \(frame)")
+                        #endif
                     #endif
                     let actualCrop = host.root.convert(host.root.bounds, to: root)
                     #if AVEN_FIND_HORIZONTAL_OVERFLOW
@@ -715,10 +757,12 @@ struct Visual {
                                 else { throw Issue.image }
                                 var matches = false
                                 original.effectiveAppearance.performAsCurrentDrawingAppearance {
-                                    matches =
-                                        tint.usingColorSpace(.sRGB)
-                                        == source.withAlphaComponent(source.alphaComponent * original.alphaValue)
-                                        .usingColorSpace(.sRGB)
+                                    if let actual = tint.usingColorSpace(.sRGB) {
+                                        matches =
+                                            actual
+                                            == source.withAlphaComponent(source.alphaComponent * original.alphaValue)
+                                            .usingColorSpace(.sRGB)
+                                    }
                                 }
                                 guard matches else { throw Issue.image }
                                 continue
