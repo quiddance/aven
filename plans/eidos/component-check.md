@@ -71,3 +71,11 @@ Windows-only repeated announcement command check. Console SHA-256
 `caa99b1bdd16c958b6dec1987471eb46bb12248b1d0567165a2497cf11859505`.
 The component used simulated results. Neither run accessed a clipboard,
 opened a native window or tested screen reader output.
+
+At `92c8d74b` on 31 December 2026 with Eidos #38, 207 Swift tests
+across 35 suites, 25 Rust configurations, the Windows ARM64 checks,
+both toolbar exchanges and nine runner tests passed. The Swift check
+included seven [Space reset cases](space-reset.md). All 16 named host
+tests passed, including the two [About fixture checks](../../tools/eidos-settings-probe/tests/host.rs).
+Separate [Mac and Windows guest runs](about-version.md#isolated-native-controls--qui-600)
+inspect the native controls without a browser.

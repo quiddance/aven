@@ -111,3 +111,15 @@ repeated outcomes, replacement inside a batch, clear, drop and root
 destruction. Eidos emits announcement commands only on Windows. The Windows guest later passed both [console runs](component-check.md) on #34. Actual clipboard,
 selection, assistive announcements, focus, keyboard routing and visual
 layout remain unverified.
+
+## Isolated native controls · QUI-600
+
+Both hosts used the [same synthetic sequence](../../tools/eidos-settings-probe/README.md#about-version-controls--qui-600)
+and Eidos #38 on 31 December 2026. [AppKit](../../tools/eidos-settings-probe/native/About.md)
+and [WinUI](../../tools/eidos-settings-probe/native/windows/about.md)
+each passed twice. They checked the selectable fields, platform-specific
+alignment, replacement and clear. AppKit checked the secondary engine
+color and rejected delivery after close. WinUI checked that the Copy
+button was present and enabled and the status started empty. These
+checks cover the version block. They do not exercise physical selection,
+system copy, assistive software or the surrounding About window.
