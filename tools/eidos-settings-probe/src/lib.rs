@@ -583,3 +583,93 @@ pub unsafe extern "C" fn aven_archive_probe_create(session: Bytes, platform: u32
         ui
     })
 }
+
+/// Synthetic command input and scoped markers. Does not execute a command.
+///
+/// # Safety
+/// The session buffer must be readable for this call. Transfer or destroy a non-null
+/// result once on its creator thread. Discard the host on rejected delivery.
+#[no_mangle]
+pub unsafe extern "C" fn aven_command_probe_create(session: Bytes, platform: u32) -> *mut Ui {
+    use aven_command_view::{CommandEditor, EditorInput, EditorPlatform};
+    use std::rc::Rc;
+    let platform = match platform {
+        1 => EditorPlatform::Mac,
+        2 => EditorPlatform::Windows,
+        _ => return std::ptr::null_mut(),
+    };
+    // SAFETY: the caller lends readable input until this function returns.
+    let Some(id) = (unsafe { identity(session) }) else {
+        return std::ptr::null_mut();
+    };
+    if id.as_str() != "AAAAAAAA-BBBB-CCCC-DDDD-000000000001" {
+        return std::ptr::null_mut();
+    }
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Commands", "space.aven.commandprobe", 640., 360.);
+        let events = ui.host_intents();
+        let keys = ui.host_intents();
+        let tab_revision = Rc::new(Cell::new(None));
+        let allowed = tab_revision.clone();
+        let editor = CommandEditor::mount_with_keys(
+            &mut ui,
+            id.as_str(),
+            "Search or Enter URL",
+            String::new(),
+            platform,
+            move |event| {
+                let stamp = format!("{}:{}", event.revision, event.generation);
+                events.send(match event.input {
+                    EditorInput::Edit(_) => format!("edit:{stamp}"),
+                    EditorInput::Select(_) => format!("select:{stamp}"),
+                    EditorInput::Submit(m) => format!(
+                        "submit:{stamp}:{}{}{}{}",
+                        u8::from(m.shift),
+                        u8::from(m.control),
+                        u8::from(m.alt),
+                        u8::from(m.command)
+                    ),
+                });
+            },
+            move |request| {
+                let accept = allowed.get() == Some((request.revision, request.generation));
+                let marker = if accept { "tab" } else { "pass" };
+                keys.send(format!(
+                    "{marker}:{}:{}",
+                    request.revision, request.generation
+                ));
+                accept
+            },
+        )
+        .expect("fixed command opening");
+        let editor = RefCell::new(editor);
+        let last = Cell::new(0);
+        let frames = include_str!("../tests/fixtures/command-editor-v1.jsonl");
+        ui.on_snapshot(move |bytes| {
+            let mut editor = editor.borrow_mut();
+            let prior = last.replace(u64::MAX);
+            tab_revision.set(None);
+            let (revision, generation) = match (prior, bytes) {
+                (0, b"1" | b"1T") => (1, 0),
+                (1, b"2" | b"2T") => (2, 1),
+                (1 | 2, b"") => {
+                    editor.retire();
+                    return Ok(());
+                }
+                _ => {
+                    editor.retire();
+                    return Err("Invalid command fixture sequence".into());
+                }
+            };
+            let frame = frames.lines().nth(generation as usize).map(str::as_bytes);
+            if !editor.apply(generation, revision, frame) {
+                editor.retire();
+                return Err("Invalid command fixture state".into());
+            }
+            last.set(revision);
+            tab_revision.set(bytes.ends_with(b"T").then_some((revision, generation)));
+            Ok(())
+        });
+        ui
+    })
+}

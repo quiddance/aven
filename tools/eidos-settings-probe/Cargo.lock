@@ -146,6 +146,7 @@ version = "0.0.0"
 dependencies = [
  "aven-about-view",
  "aven-combined-probe",
+ "aven-command-view",
  "aven-desktop-identity",
  "aven-desktop-view",
  "aven-download-view",
