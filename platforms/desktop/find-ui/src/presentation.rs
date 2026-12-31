@@ -175,6 +175,8 @@ pub fn count(ui: &Ui, label: &Element, spoken: Signal<String>, outer_width: Sign
             max_width: if compact() {40} else {96}}
         });
     } else {
+        #[cfg(all(target_os = "macos", feature = "macos-swiftui-count"))]
+        label.macos_swiftui_text();
         label.style(|| style! {font_size: 12, font_weight: 500, tabular_digits: true, inset_free_text: true, shrink: 0});
     }
 }

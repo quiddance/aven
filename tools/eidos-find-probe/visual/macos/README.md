@@ -53,6 +53,13 @@ python3 -B tools/eidos-find-probe/visual/macos/build.py \
   --host-sha256 "$HOST_SHA" --archive-sha256 "$RUST_SHA"
 ```
 
+For the [QUI-597 count comparison](../../../../plans/eidos/mac-find-count.md),
+use clean Eidos #38 `a05d7fe4ac248bbb7b75df258b34cb55c494c232` for
+every step above and pass `--eidos 38` for both builds. Keep the four
+listed Cargo features for the control. Append `,macos-swiftui-count`
+only for the second build. The flag uses the Eidos #38 label API.
+Both builds retain structured counts and measured overflow.
+
 For historical Eidos pins, use the matching Aven revision. The current
 probe manifest needs #22 for dependency resolution even with grouping off.
 To reproduce the feedback and accessibility run at Aven `9f56ca1e`,

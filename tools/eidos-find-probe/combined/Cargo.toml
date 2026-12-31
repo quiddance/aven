@@ -20,3 +20,4 @@ eidos = { path = "../../../../eidos/crates/eidos" }
 
 [features]
 localized-counts = ["aven-find-probe/localized-counts"]
+macos-swiftui-count = ["aven-find-probe/macos-swiftui-count"]
