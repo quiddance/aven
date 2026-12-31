@@ -15,6 +15,17 @@ QUI-537 compares [shared decisions and contract tests](rules-shared.md), [Mac an
 
 For example, the host supplies the current window and editing context. Shared code determines the eligible target and whether the command is available. When a close request needs a browser confirmation, the adapter returns the answer with its request identity. Shared code handles veto, stale delivery and the next effect exactly once. The Eidos view reflects the resulting state. Test both callers with the same capability inputs before changing either view.
 
+## Inactive components under review
+
+As of 31 December 2026 these slices run without the browser switch. The [activation requirements](../eidos-desktop.md#implementation-and-activation) still apply to every row.
+
+| Surface | Shared source and delivery | What still needs a real browser |
+| --- | --- | --- |
+| Find · QUI-513 | [Session](find-session.md), [intents](find-intents.md) and [controls](find-component.md) | Bind renderer replies, composition input and focus. Recheck late callbacks, palette transitions and [pixel differences](desktop-snapshots.md). |
+| Sidebar · QUI-518 and QUI-520 | [Projection](sidebar-rows.md), [access](scoped-sidebar.md), [transfer](sidebar-transfer.md), [controls](sidebar-view.md) and [commands](sidebar-intents.md) | Verify native delivery, protected Spaces, placement, real split targets, keyboard operation, scrolling, accessibility, drag and motion. |
+| Command bar · QUI-516 | [Selection and results](command-rows.md) and [transfer](command-transfer.md) | Bind controls and submission. Check native editing, focus, replies, disabled results, private sessions and dismissal. |
+| Regular window · QUI-536 | [One Eidos root for sidebar and Find](desktop-view.md) | Mount both clients, host Chromium, retain platform chrome and qualify multiple real windows. QUI-510 is still open. |
+
 ## How to use this register
 
 Each section names the responsible migration ticket. Match by capability and outcome across the two catalogs. IDs stay stable when labels change. Expand each group into separate case IDs for every reachable state, input, transition and exit under QUI-509. Record both reference and candidate evidence using [the parity checklist](../eidos-desktop.md#how-to-prove-parity). A test link can cover only part of a group. Resolve every unmapped case and identify missing assertions in linked tests too.
