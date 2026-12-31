@@ -38,6 +38,19 @@ the pane live. Refresh all evidence immediately before dispatch.
 [Owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopGeneralSettingsTests.swift)
 cover optional groups, changed evidence, disabled controls, replay, scoped
 navigation and persistence in a disposable workspace. Scoped lint and
-format checks passed. Swift execution belongs to the shared verification
-build. Native effects, error presentation and detail rendering remain
+format checks passed. The shared build passed 310 Swift tests across
+46 suites. Native effects, error presentation and detail rendering remain
 unverified. No shipping route changed.
+
+## Paired General checks
+
+On 31 December 2026 UTC, the [Swift owner](../../tools/eidos-settings-check/main.swift)
+and [Rust view](../../platforms/desktop/settings-view/examples/search_exchange.rs)
+at `9586b4a4` exchanged all five groups on both platform paths with
+Eidos #57. After Gallery and Make Default, the toggle changed once.
+Mac retained the choice in memory. Windows read back the disposable
+workspace and both preserved the prior preferences. A fresh launcher
+opened Site Transparency. Back returned to General and the peer requested
+the Web transparency heading. Both sides rejected stale actions.
+This verifies navigation and event delivery through shared code. It
+does not exercise a live site, native service or browser UI.
