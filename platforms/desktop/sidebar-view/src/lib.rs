@@ -1,5 +1,5 @@
 //! Retained regular-sidebar controls. The parent owns delivery and command validation.
-use aven_sidebar_ui::{Key, Row, Sidebar, Snapshot, Tab};
+use aven_sidebar_ui::{Id, Key, Row, Sidebar, Snapshot, Tab};
 use eidos::{signal, style, Signal, Ui};
 use std::{cell::Cell, rc::Rc};
 
@@ -16,6 +16,24 @@ pub struct Intent {
     pub window: String,
     pub space: String,
     pub action: Action,
+    presentation: String,
+}
+
+impl Intent {
+    /// Synchronous v1 payload for the current Swift binding. Only identity fields cross this boundary.
+    pub fn wire(&self) -> Vec<u8> {
+        let target = match &self.action {
+            Action::Activate(id) => format!("tab|{id}"),
+            Action::ActivatePane { split, tab } => format!("pane|{split}|{tab}"),
+            Action::ToggleFolder(id) => format!("folder|{id}"),
+            Action::NewTab => "new".to_owned(),
+        };
+        format!(
+            "1|{}|{}|{}|{target}",
+            self.window, self.space, self.presentation
+        )
+        .into_bytes()
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -52,13 +70,14 @@ fn title<'a>(text: &'a str, fallback: &'a str) -> &'a str {
 }
 
 impl Item {
-    fn from_row(snapshot: &Snapshot, row: &Row, generation: u64) -> Self {
+    fn from_row(snapshot: &Snapshot, row: &Row, generation: u64, presentation: &str) -> Self {
         let window = snapshot.window.as_str();
         let space = snapshot.space.as_str();
         let intent = |action| Intent {
             window: window.into(),
             space: space.into(),
             action,
+            presentation: presentation.into(),
         };
         let tab_control = |tab: &Tab| {
             let name = title(&tab.title, "Untitled Tab");
@@ -193,7 +212,7 @@ impl SidebarView {
                 let send = send.clone();
                 ui.for_each_keyed(
                     move || item.with(|row| row.controls.clone()),
-                    |control| control.intent.clone(),
+                    |control| control.intent.action.clone(),
                     move |ui, control| button(ui, control, generation, send.clone()),
                 )
                 .style(
@@ -208,9 +227,15 @@ impl SidebarView {
     }
 
     /// Replace synchronously. Failure or loss of access clears this mount.
-    pub fn apply(&self, window: &str, space: &str, bytes: Option<&[u8]>) -> bool {
+    pub fn apply(&self, window: &str, space: &str, delivery: Option<(&str, &[u8])>) -> bool {
+        let Some((token, bytes)) =
+            delivery.filter(|(id, _)| id.len() == 36 && Id::try_from((*id).to_owned()).is_ok())
+        else {
+            self.items.set(Vec::new());
+            return false;
+        };
         let mut sidebar = Sidebar::default();
-        let accepted = sidebar.replace(window, space, bytes);
+        let accepted = sidebar.replace(window, space, Some(bytes));
         // Separate mount lifetimes even if a lock and a fresh grant share one reactive batch.
         let same_scope = self.items.with(|rows| {
             rows.iter()
@@ -229,7 +254,7 @@ impl SidebarView {
                 snapshot
                     .rows
                     .iter()
-                    .map(|row| Item::from_row(snapshot, row, self.generation.get()))
+                    .map(|row| Item::from_row(snapshot, row, self.generation.get(), token))
                     .collect()
             })
             .unwrap_or_default();

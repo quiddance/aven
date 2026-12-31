@@ -21,11 +21,45 @@ final class DesktopSidebarTransferTests: XCTestCase {
         }
     }
 
-    private func id(_ number: Int) throws -> UUID {
+    func testTransferMatchesRustFixtureAndClearsOnStaleScope() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = directory.appendingPathComponent("workspace.json")
+        var workspace = Workspace()
+        let space = try SidebarFixture.fixture(profile: workspace.profiles[0].id)
+        workspace.spaces = [space]
+        workspace.selectedSpaceID = space.id
+        try JSONEncoder().encode(workspace).write(to: path)
+        let owner = try DesktopWorkspace(path: path.path)
+        let state = DesktopSidebarState(
+            windowID: owner.primaryWindowID, spaceID: space.id,
+            selection: TabSelection(spaceID: space.id, ids: try [SidebarFixture.id(6), SidebarFixture.id(8)]),
+            loadedTabIDs: try [SidebarFixture.id(6)])
+        let data = try XCTUnwrap(owner.sidebarTransfer(in: owner.primaryWindowID, state: state))
+        let actual = try JSONSerialization.jsonObject(with: data)
+        var expected = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: fixtureData("sidebar-v1.json")) as? [String: Any])
+        expected["window"] = owner.primaryWindowID.uuidString
+        // Keep array order and JSON types, independent of Foundation collection bridging.
+        func canonical(_ value: Any) throws -> String {
+            let bytes = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        XCTAssertEqual(try canonical(actual), try canonical(expected))
+        XCTAssertNil(owner.sidebarTransfer(in: UUID(), state: state))
+        owner.visitSnapshot { _ in
+            XCTAssertNil(owner.sidebarTransfer(in: owner.primaryWindowID, state: state))
+        }
+    }
+}
+
+enum SidebarFixture {
+    static func id(_ number: Int) throws -> UUID {
         try XCTUnwrap(UUID(uuidString: String(format: "AAAAAAAA-BBBB-CCCC-DDDD-%012d", number)))
     }
 
-    private func fixture(profile: UUID) throws -> AvenSpace {
+    static func fixture(profile: UUID) throws -> AvenSpace {
         var space = AvenSpace(name: "Example", profileID: profile)
         space.id = try id(1)
         var root = AvenFolder(name: "Работа")
@@ -51,36 +85,5 @@ final class DesktopSidebarTransferTests: XCTestCase {
         space.splits = [AvenSplit(id: try id(10), tabIDs: try [id(8), id(9)], layout: .sideBySide, anchor: try id(8))]
         space.selectedTabID = try id(9)
         return space
-    }
-
-    func testTransferMatchesRustFixtureAndClearsOnStaleScope() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let path = directory.appendingPathComponent("workspace.json")
-        var workspace = Workspace()
-        let space = try fixture(profile: workspace.profiles[0].id)
-        workspace.spaces = [space]
-        workspace.selectedSpaceID = space.id
-        try JSONEncoder().encode(workspace).write(to: path)
-        let owner = try DesktopWorkspace(path: path.path)
-        let state = DesktopSidebarState(
-            windowID: owner.primaryWindowID, spaceID: space.id,
-            selection: TabSelection(spaceID: space.id, ids: try [id(6), id(8)]), loadedTabIDs: try [id(6)])
-        let data = try XCTUnwrap(owner.sidebarTransfer(in: owner.primaryWindowID, state: state))
-        let actual = try JSONSerialization.jsonObject(with: data)
-        var expected = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: fixtureData("sidebar-v1.json")) as? [String: Any])
-        expected["window"] = owner.primaryWindowID.uuidString
-        // Keep array order and JSON types, independent of Foundation collection bridging.
-        func canonical(_ value: Any) throws -> String {
-            let bytes = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
-            return String(decoding: bytes, as: UTF8.self)
-        }
-        XCTAssertEqual(try canonical(actual), try canonical(expected))
-        XCTAssertNil(owner.sidebarTransfer(in: UUID(), state: state))
-        owner.visitSnapshot { _ in
-            XCTAssertNil(owner.sidebarTransfer(in: owner.primaryWindowID, state: state))
-        }
     }
 }
