@@ -445,3 +445,55 @@ and shadow, keeping the trailing edge fixed. Clearing restores the
 original width. The collector checks both native frames and requires zero
 remaining overflow before and after capture. The window and comparison
 crop stay fixed, so the leading part can fall outside the captured area.
+
+### Mounted gap isolation · QUI-548
+
+Use the verified #23 collector and the same disposable hidden guest as
+above. Only in the guest, run `FindMounted --guest-gap-check NEW-DIRECTORY`
+twice into fresh destinations. This separate diagnostic requires 1× scale.
+It writes four ordinary empty-panel RGBA files and four JSON reports,
+without generating a paired manifest. Compare the full-frame hashes with
+the corresponding pinned fresh captures before interpreting any samples.
+Never substitute these outputs for required comparisons.
+
+[GapCheck](GapCheck.swift) samples two adjacent center scan lines (19 and
+20) at x = width − 74 and width − 41, inside the two gaps verified against
+the mounted buttons. The normal AppKit composite uses straight sRGB RGBA.
+The isolated host layer renders into cleared premultiplied sRGB RGBA.
+Check the alpha channel first. A nonzero pixel count elsewhere confirms
+the layer rendered content. The report lists view geometry, opacity,
+layer backgrounds where present and color spaces without text or class names.
+
+After the full capture, the check hides visible children of the common
+button row, then hides the host root inside its existing container. It
+rechecks the crop and button frames and restores visibility before teardown.
+These controls preserve a mounted hierarchy. Neither constructs a new
+empty Eidos application. Hiding the field can change focus. Layer drawing
+and AppKit view caching are different rendering paths, so these observations
+alone cannot establish a cause or justify a tolerance.
+
+**Observation on 31 December 2026.** Two runs of Aven `aa84dd61` with
+Eidos #23 and the pinned Custos above used the hidden macOS 26.6.2 guest
+at 1×. The window and cached bitmaps reported Apple Virtual. Each full
+panel matched the corresponding `116b689f` fresh candidate byte for byte.
+Both passes produced identical reports. The main samples below come
+from the verified `8c70288d` reference of that paired run.
+
+At 276 and 360 points both center scan lines gave the same results.
+Values are straight sRGB. All panel samples had alpha 255.
+
+| Appearance and gap | Main | Mounted | Row children hidden | Host hidden |
+| --- | --- | --- | --- | --- |
+| Light Previous–Next | #ffffff | #ffffff | #ffffff | #ffffff |
+| Light Next–Close | #ffffff | #fefefe | #ffffff | #ffffff |
+| Dark, both gaps | #282828 | #282828 | #282828 | #282828 |
+
+Each isolated full host layer returned transparent black at all four
+samples. At each width 621 pixels elsewhere had nonzero alpha in light
+appearance and 668 in dark. Hiding the row children left zero nontransparent
+pixels in both cases. All 27 inspected views had backing layers with no
+background color set. Both the host and row were nonopaque at opacity 1.
+The light Next–Close difference depends on child visibility in these
+captures. Direct layer rendering found no paint at that gap. These results
+do not isolate an individual child or explain the composite difference.
+All required comparisons remain unchanged.
