@@ -95,7 +95,7 @@ final class DesktopTabSwitcherTests: XCTestCase {
             window.apply(.addTab, id: space.uuidString, value: "https://private.test/", argument: "Synthetic"))
         func start(_ generation: UUID) -> Switcher? {
             Switcher(
-                privateWindow: window, generation: generation, platform: .windows,
+                privateWindow: window, generation: generation, windowID: UUID(), platform: .windows,
                 previous: ids[1], loaded: Set(ids), backward: false)
         }
         XCTAssertNil(start(UUID()))
