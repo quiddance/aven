@@ -66,7 +66,7 @@ pub struct ToolbarView {
     active: Rc<Cell<bool>>,
     revision: u64,
     page: u64,
-    has_navigation: bool,
+    accepted_mode: Option<(u64, bool)>,
     tokens: Vec<Id>,
 }
 
@@ -100,7 +100,7 @@ impl ToolbarView {
             active,
             revision: 0,
             page: 0,
-            has_navigation: false,
+            accepted_mode: None,
             tokens: Vec::new(),
         })
     }
@@ -131,12 +131,12 @@ impl ToolbarView {
         if frame.version != 1
             || frame.page == 0
             || frame.page < self.page
-            || (frame.page == self.page && has_navigation != self.has_navigation)
+            || self.accepted_mode == Some((frame.page, !has_navigation))
         {
             return false;
         }
         self.page = frame.page;
-        self.has_navigation = has_navigation;
+        // A failed new page raises the replay floor but cannot establish a mode.
         // Keep nested bytes intact for the component validators, including duplicate keys.
         let Some(address) = token(frame.address) else {
             return false;
@@ -165,6 +165,7 @@ impl ToolbarView {
         if self.navigation.apply(self.revision, self.page, navigation) != has_navigation {
             return false;
         }
+        self.accepted_mode = Some((frame.page, has_navigation));
         self.tokens = tokens;
         true
     }

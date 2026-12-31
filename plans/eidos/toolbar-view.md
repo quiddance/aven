@@ -21,7 +21,10 @@ Use distinct, newly issued tokens on every refresh. The view rejects token
 collisions within the frame and reuse from the most recent accepted frame.
 The producer must never recycle tokens or assign new revisions to queued
 content. Child decoders receive original bytes to catch duplicate fields.
-Eidos batches changes to both slots together. Failed or absent input clears
+Eidos batches changes to both slots together. A new page with invalid child
+data advances the page and revision floors, but only a successful delivery
+establishes whether navigation is present. A corrected higher revision on
+that same page can therefore recover. Failed or absent input clears
 both slots and retires local admission. On a failed host delivery stop input,
 drop queued events and explicitly clear or close the native root. A failed
 snapshot alone cannot prove native pixels disappeared.
@@ -34,7 +37,8 @@ transitions. Keep addresses and event payloads out of logs.
 
 ## Checks and provenance
 
-On 31 December 2026 the implementation used Aven `10023c68`,
+On 31 December 2026 the implementation used Aven `10023c68` with
+address hint support from `e9489919`,
 [Swift contract fixtures](../../platforms/desktop/toolbar-view/tests/fixtures/toolbar-v1.jsonl)
 at `0a98c934`, [Mac placement](../../platforms/macos/Sources/AvenUI/AvenView.swift),
 [Windows placement](../../platforms/windows/WinUI/TitleBar.h) and
@@ -61,4 +65,7 @@ accepts the synthetic owner UUID followed by five newline-terminated frames
 on stdin, each line bounded to 4096 bytes before LF. Use only the first
 five fixture scenarios with live owner-issued tokens. It sends and flushes
 one event per frame on stdout in edit-current, back, forward, stop and reload
-order. It reads no files and returns failure on unexpected input or dispatch.
+order. Run without arguments for Mac placement and with `--windows` for Windows
+placement. Both independent runs produced identical five-event output from
+the synthetic fixtures. The filter reads no files and returns failure on
+unexpected input or dispatch.

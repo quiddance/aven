@@ -14,11 +14,17 @@ fn line(input: &mut impl BufRead) -> Option<String> {
 }
 
 fn run() -> Option<()> {
+    let mut args = std::env::args_os().skip(1);
+    let (host, address) = match (args.next(), args.next()) {
+        (None, None) => (Host::Mac, "Address bar"),
+        (Some(flag), None) if flag == "--windows" => (Host::Windows, "example.test"),
+        _ => return None,
+    };
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let window = line(&mut input)?;
-    let (mut ui, mut view, events) = common::mount(Host::Mac, &window)?;
-    for (index, title) in ["Address bar", "Back", "Forward", "Stop", "Reload"]
+    let (mut ui, mut view, events) = common::mount(host, &window)?;
+    for (index, title) in [address, "Back", "Forward", "Stop", "Reload"]
         .iter()
         .enumerate()
     {

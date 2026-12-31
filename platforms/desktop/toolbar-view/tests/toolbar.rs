@@ -208,3 +208,40 @@ fn rejection_of_either_component_clears_both() {
         assert_ne!(address, node(&ui, "Address bar"));
     }
 }
+
+#[test]
+fn invalid_first_frame_cannot_commit_a_new_pages_mode() {
+    let (mut ui, mut view, events) = mount(Host::Mac, WINDOW).unwrap();
+    assert!(view.apply(Some(line(0).as_bytes())));
+    let old = node(&ui, "Back");
+    let mut broken: Value = serde_json::from_str(line(1)).unwrap();
+    broken["page"] = json!(2);
+    broken["navigation"] = Value::Null;
+    broken["address"]["hint"] = json!("invalid");
+    assert!(!view.apply(Some(&serde_json::to_vec(&broken).unwrap())));
+    empty(&ui);
+    let mut corrected: Value = serde_json::from_str(line(2)).unwrap();
+    corrected["page"] = json!(2);
+    assert!(view.apply(Some(&serde_json::to_vec(&corrected).unwrap())));
+    let new = node(&ui, "Back");
+    assert_ne!(new, old);
+    click(&mut ui, old);
+    assert!(events.borrow().is_empty());
+    click(&mut ui, new);
+    assert_eq!(events.take().len(), 1);
+    assert!(!view.apply(Some(line(5).as_bytes())));
+    empty(&ui);
+}
+
+#[test]
+fn rejection_advances_revision_and_page_floors() {
+    let (_, mut view, _) = mount(Host::Windows, WINDOW).unwrap();
+    let invalid = line(1)
+        .replace("\"page\":1", "\"page\":2")
+        .replace("\"enabled\":true", "\"enabled\":0");
+    assert!(!view.apply(Some(invalid.as_bytes())));
+    let retry = line(1).replace("\"page\":1", "\"page\":2");
+    assert!(!view.apply(Some(retry.as_bytes())));
+    assert!(!view.apply(Some(line(2).as_bytes())));
+    assert!(view.apply(Some(line(5).as_bytes())));
+}
