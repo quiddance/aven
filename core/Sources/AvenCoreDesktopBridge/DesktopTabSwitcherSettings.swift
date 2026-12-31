@@ -74,8 +74,10 @@ final class DesktopTabSwitcherSettings {
         from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, mac: MacSnapshot? = nil
     ) -> Data? {
         retire()
-        guard revision < .max, let state = read(scope, current, admitted, mac) else { return nil }
+        // The view consumes this revision even if the owner sends a clear.
+        guard revision < .max else { return nil }
         revision += 1
+        guard let state = read(scope, current, admitted, mac) else { return nil }
         let value = state.expected
         let frame = Frame(
             window: scope.window, session: session, revision: revision,

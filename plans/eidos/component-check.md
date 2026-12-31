@@ -284,3 +284,26 @@ checks, nine paired checks and 15 runner tests passed on Eidos #51.
 The Recent Tabs fixture now releases its workspace before throwing cleanup.
 The Windows job on 2d1562bb reported eight cleanup errors. Local success
 does not establish Windows file handle behavior.
+
+## General preferences after a clear · QUI-643 through QUI-645
+
+On 1 January 2027 review of Aven dde5869a found that Startup, Tab switcher
+and Sidebar could reuse a cleared revision. Every presentation attempt now
+reserves a revision before reading the owner. On absence send that revision
+to the view with no bytes. On exhaustion dispose of the session. The
+[Swift checks](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSidebarSettingsTests.swift)
+verify two successive denials and restoration for all three groups.
+
+After Startup, the [General peers](../../tools/eidos-startup-check/main.swift)
+choose Right, clear the controls at revision 2, restore them at revision 3
+and enable full URL. Windows uses the actual bridge setters and verifies
+the saved disposable workspace. It exercises the combined group, the
+address-only switch and the position-only picker. Mac uses memory and
+keeps both controls. Both paths reject replay and preserve unrelated
+preferences. See [owner](sidebar-settings.md) and [view](sidebar-settings-view.md).
+
+The local check passed 294 Swift cases across 44 suites, 25 Rust
+configurations with Windows ARM64 checks, nine exchanges and 15 runner
+tests. The earlier Windows cleanup regression passed its
+[Windows Swift rerun](https://github.com/quiddance/aven/actions/runs/53033319264/job/164215045792)
+on b63ed372. Native interaction and browser integration remain separate.

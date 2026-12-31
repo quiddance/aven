@@ -33,6 +33,16 @@ private func sidebar(
                     scope: scope, source: source, revision: UInt64(step + 1),
                     position: workspace.sidebarPosition ?? .left,
                     fullURL: workspace.preferences?.showFullURL == true))
+        if step == 1 {
+            let absent: Sidebar.Availability = .windows(canPosition: false, canFullURL: false)
+            guard
+                sidebar.present(
+                    from: scope, current: host, admitted: owner != nil,
+                    availability: owner == nil ? availability : absent
+                ) == nil, sidebar.revision == 2
+            else { return false }
+            try send(Data())
+        }
         guard let frame = sidebar.present(from: scope, current: host, admitted: true, availability: availability)
         else { return false }
         try send(frame)

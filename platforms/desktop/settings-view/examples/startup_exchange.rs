@@ -76,12 +76,22 @@ fn main() {
         out.borrow_mut().push(event.to_vec())
     })
     .unwrap();
-    for revision in 1..=3 {
+    for revision in 1..=4 {
+        if revision == 2 {
+            assert!(line().is_empty());
+            assert!(!sidebar.apply(revision, None));
+            assert!(!sidebar.reveal(1));
+            assert!(ui
+                .inspect()
+                .iter()
+                .all(|n| n.label.is_empty() && n.text.is_empty()));
+            continue;
+        }
         assert!(sidebar.apply(revision, Some(line().as_bytes())));
         let nodes = ui.inspect();
         let label = match (windows, revision) {
-            (true, 2) => "Address bar",
-            (true, 3) => "Sidebar",
+            (true, 3) => "Address bar",
+            (true, 4) => "Sidebar",
             _ => "Sidebar and address bar",
         };
         assert_eq!(nodes.iter().filter(|n| n.text == label).count(), 1);
@@ -89,14 +99,14 @@ fn main() {
         let url = nodes
             .iter()
             .find(|n| n.label == "Show full URL in the address bar");
-        assert_eq!(choice.is_some(), !windows || revision != 2);
-        assert_eq!(url.is_some(), !windows || revision != 3);
+        assert_eq!(choice.is_some(), !windows || revision != 3);
+        assert_eq!(url.is_some(), !windows || revision != 4);
         assert!(events.borrow().is_empty());
         match revision {
             1 => assert!(menus::pick(&mut ui, choice.unwrap().id, 1)),
-            2 => assert!(toggle(&mut ui, url.unwrap().id, true)),
+            3 => assert!(toggle(&mut ui, url.unwrap().id, true)),
             _ => {
-                assert!(!sidebar.apply(4, None));
+                assert!(!sidebar.apply(5, None));
                 assert!(!menus::pick(&mut ui, choice.unwrap().id, 0));
                 assert!(events.borrow().is_empty());
                 writeln!(stdout, "cleared").unwrap();

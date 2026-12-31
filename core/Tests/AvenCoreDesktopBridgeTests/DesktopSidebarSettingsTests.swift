@@ -14,6 +14,34 @@ final class DesktopSidebarSettingsTests: XCTestCase {
         account: .excluded, accountTitle: nil, profileAccessible: true, browserSource: true)
     private let both = Group.Availability.windows(canPosition: true, canFullURL: true)
 
+    func testEveryGeneralGroupReservesARevisionOnDenial() throws {
+        let navigation = Navigation(window: window, host: mac)
+        let scope = navigation.snapshot.scope
+        let startup = DesktopStartupSettings(navigation: navigation)
+        let sidebar = Group(navigation: navigation, macSource: source)
+        let switcher = DesktopTabSwitcherSettings(navigation: navigation, macSource: source)
+        for (revision, admitted) in [true, false, false, true].enumerated() {
+            let frames = [
+                startup.present(
+                    from: scope, current: mac, admitted: admitted, availability: .macOS(restore: true, warn: true)),
+                sidebar.present(from: scope, current: mac, admitted: admitted, availability: observation(scope)),
+                switcher.present(
+                    from: scope, current: mac, admitted: admitted,
+                    mac: .init(scope: scope, source: source, revision: 1, value: .init())),
+            ]
+            let expected = UInt64(revision + 1)
+            XCTAssertEqual([startup.revision, sidebar.revision, switcher.revision], [expected, expected, expected])
+            for frame in frames {
+                if admitted {
+                    let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(frame)) as? [String: Any])
+                    XCTAssertEqual(fields["revision"] as? UInt64, expected)
+                } else {
+                    XCTAssertNil(frame)
+                }
+            }
+        }
+    }
+
     private func fixture() throws -> DesktopWorkspace {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

@@ -65,11 +65,12 @@ final class DesktopSidebarSettings {
         -> Data?
     {
         retire()
-        guard revision < .max,
-            let next = read(scope, current, admitted, availability, revision: revision + 1),
+        // The view consumes this revision even if the owner sends a clear.
+        guard revision < .max else { return nil }
+        revision += 1
+        guard let next = read(scope, current, admitted, availability, revision: revision),
             let data = try? JSONEncoder().encode(next.frame)
         else { return nil }
-        revision = next.frame.revision
         active = next
         return data
     }
