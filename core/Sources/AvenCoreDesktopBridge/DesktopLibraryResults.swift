@@ -50,6 +50,14 @@ final class DesktopLibraryResults {
         current == scope && query.utf8.elementsEqual(search.utf8)
     }
 
+    /// Empty v1 status after the search owner checks access. Never read or arm archive targets.
+    func emptyStatus(in current: Archive.Scope, query: String) -> Data? {
+        retire()
+        guard owner != nil, matches(current, query), revision < UInt64.max else { return nil }
+        revision += 1
+        return try? JSONEncoder().encode(Frame(session: session, revision: revision, restoring: false, rows: []))
+    }
+
     /// Send the revision independently, even on a failed read. A valid empty frame is distinct from denial.
     func refresh(in current: Archive.Scope, query: String, restoring: Bool) -> Data? {
         retire()

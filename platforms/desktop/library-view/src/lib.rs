@@ -2,7 +2,7 @@
 mod search;
 use aven_desktop_identity::Id;
 use eidos::{batch, signal, style, Signal, Ui};
-pub use search::{ArchiveSearch, SearchFrame};
+pub use search::{ArchiveSearch, SearchFrame, SearchIssue};
 use serde::Deserialize;
 use std::{collections::HashSet, rc::Rc};
 
@@ -163,6 +163,17 @@ impl ArchiveView {
         empty: &str,
         age: impl Fn(f64) -> String,
     ) -> bool {
+        self.apply_results(revision, bytes, empty, age, None)
+    }
+
+    fn apply_results(
+        &mut self,
+        revision: u64,
+        bytes: Option<&[u8]>,
+        empty: &str,
+        age: impl Fn(f64) -> String,
+        issue: Option<SearchIssue>,
+    ) -> bool {
         batch(|| {
             self.active.set(None);
             let items = if revision > self.latest {
@@ -174,7 +185,12 @@ impl ArchiveView {
                 bytes
                     .and_then(|data| serde_json::from_slice::<Frame>(data).ok())
                     .filter(|f| f.valid(&self.session, revision))
-                    .and_then(|frame| self.render(frame, empty, age))
+                    .and_then(|frame| match issue {
+                        Some(SearchIssue::QueryTooLong) => {
+                            (frame.rows.is_empty() && !frame.restoring).then(Vec::new)
+                        }
+                        None => self.render(frame, empty, age),
+                    })
             } else {
                 None
             };

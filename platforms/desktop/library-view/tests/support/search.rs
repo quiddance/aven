@@ -1,5 +1,5 @@
 use super::*;
-use aven_library_view::{ArchiveSearch, SearchFrame};
+use aven_library_view::{ArchiveSearch, SearchFrame, SearchIssue};
 const OPEN: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000031";
 const OTHER: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000032";
 
@@ -26,7 +26,7 @@ fn search(label: &str, focus: bool) -> (Ui, ArchiveSearch, Rc<Events>) {
             assert!(if clear {
                 text.is_empty()
             } else {
-                text == "東京"
+                matches!(text.as_str(), "東京" | "東")
             });
             edits.edits.borrow_mut().push((generation, clear));
             true
@@ -332,5 +332,91 @@ fn concurrent_openings_ignore_foreign_first_results_and_denials() {
             ));
             assert_eq!(node(ui, FIRST), row);
         }
+    }
+}
+
+const TOO_LONG: &str = "Search Archived Tabs is too long.";
+
+fn issue(view: &mut ArchiveSearch, revision: u64, rows: Value, restoring: bool) -> bool {
+    let body = json!({"version":1, "session":SECOND, "revision":revision,
+        "rows":rows, "restoring":restoring});
+    view.apply_with_issue(
+        SearchFrame {
+            opening: OPEN,
+            generation: 1,
+            session: SECOND,
+            revision,
+            body: Some(&serde_json::to_vec(&body).unwrap()),
+        },
+        "No Matches",
+        |_| panic!("status must never format a row"),
+        Some(SearchIssue::QueryTooLong),
+    )
+}
+
+#[test]
+fn owner_issue_preserves_query_until_typing_or_clear_and_ignores_stale_frames() {
+    for clear in [false, true] {
+        let label = "Search Archived Tabs";
+        let (mut ui, mut view, events) = search(label, false);
+        assert!(deliver(&mut view, 0, SESSION, 1));
+        let field = node(&ui, label);
+        let old = node(&ui, FIRST);
+        edit(&mut ui, field, "東京", 0);
+        assert!(issue(&mut view, 1, json!([]), false));
+        assert!(!deliver(&mut view, 0, SESSION, 2));
+        assert!(!deliver(&mut view, 1, SECOND, 1));
+        click(&mut ui, old);
+        assert!(events.restores.borrow().is_empty());
+        let nodes = ui.inspect();
+        assert!(nodes.iter().any(|n| n.id == field && n.text == "東京"));
+        assert!(nodes
+            .iter()
+            .all(|n| n.text != "No Matches" && !n.label.starts_with("Restore ")));
+        let status = nodes.iter().find(|n| n.text == TOO_LONG).unwrap().id;
+        let live = updates(&mut ui, |cmd| {
+            assert_ne!(cmd.op, 13);
+            (cmd.op == 66).then_some(cmd.id)
+        });
+        if cfg!(target_os = "windows") {
+            assert_eq!(live, [status]);
+        }
+        if clear {
+            let button = nodes.iter().find(|n| n.text == "Clear Search").unwrap().id;
+            click(&mut ui, button);
+            assert_eq!(focus_requests(&mut ui), [field]);
+        } else {
+            edit(&mut ui, field, "東", 0);
+            assert!(focus_requests(&mut ui).is_empty());
+        }
+        assert_eq!(events.edits.take(), [(1, false), (2, clear)]);
+        assert!(ui.inspect().iter().all(|n| n.text != TOO_LONG));
+        assert!(deliver(&mut view, 2, THIRD, 1));
+        assert!(!issue(&mut view, 2, json!([]), false));
+        assert_eq!(node(&ui, label), field);
+        assert!(ui.inspect().iter().all(|n| n.text != TOO_LONG));
+        let current = node(&ui, FIRST);
+        click(&mut ui, current);
+        assert_eq!(events.restores.borrow()[0].0, 2);
+    }
+}
+
+#[test]
+fn owner_issue_rejects_rows_and_restoring_even_after_a_valid_status() {
+    for (rows, restoring) in [
+        (fixture()["frame"]["rows"].take(), false),
+        (json!([]), true),
+    ] {
+        let (mut ui, mut view, _) = search("Search", false);
+        assert!(deliver(&mut view, 0, SESSION, 1));
+        let field = node(&ui, "Search");
+        edit(&mut ui, field, "東京", 0);
+        assert!(issue(&mut view, 1, json!([]), false));
+        assert!(!issue(&mut view, 2, rows, restoring));
+        assert!(ui
+            .inspect()
+            .iter()
+            .all(|n| n.id != field && n.text != TOO_LONG && n.label != FIRST));
+        assert!(!deliver(&mut view, 1, SECOND, 3));
     }
 }

@@ -1,5 +1,5 @@
 //! In-memory exchange with the Swift Library owner. No native window or restore.
-use aven_library_view::{ArchiveSearch, ArchiveView, SearchFrame};
+use aven_library_view::{ArchiveSearch, ArchiveView, SearchFrame, SearchIssue};
 use eidos::{eidos_ui_event, Bytes, Ui};
 use std::cell::RefCell;
 use std::io::{self, BufRead, Read, Write};
@@ -37,10 +37,12 @@ fn search(label: &str, focus: bool, empty: &str) {
         label,
         focus,
         |generation, text, clear| {
+            let long = long_query();
             let (expected, kind) = match generation {
                 1 => ("other-private", "edit"),
                 2 => ("no-such-row", "edit"),
-                3 => ("", "clear"),
+                3 => (long.as_str(), "edit"),
+                4 => ("", "clear"),
                 _ => panic!("unexpected edit"),
             };
             assert!(text == expected, "unexpected committed edit");
@@ -50,7 +52,7 @@ fn search(label: &str, focus: bool, empty: &str) {
             line() == "accepted"
         },
         |generation, intent| {
-            assert_eq!(generation, 3);
+            assert_eq!(generation, 4);
             let mut out = io::stdout().lock();
             out.write_all(&intent.wire()).unwrap();
             out.write_all(b"\n").unwrap();
@@ -60,14 +62,22 @@ fn search(label: &str, focus: bool, empty: &str) {
     .unwrap();
     ui.on_snapshot(|_| Ok(()));
     let mut field = None;
-    for (generation, row_count) in [2, 1, 0, 2].into_iter().enumerate() {
+    let long = long_query();
+    let edits = ["other-private", "no-such-row", long.as_str(), ""];
+    for (generation, row_count) in [2, 1, 0, 0, 2].into_iter().enumerate() {
         let header = line();
         let parts: Vec<_> = header.split('|').collect();
-        assert_eq!(parts.len(), 4);
+        assert_eq!(parts.len(), 5);
+        let issue = match parts[4] {
+            "ok" => None,
+            "too-long" => Some(SearchIssue::QueryTooLong),
+            _ => panic!("invalid status"),
+        };
+        let too_long = issue.is_some();
         assert_eq!(parts[1], generation.to_string());
         assert_eq!(parts[3], "1");
         let frame = line();
-        assert!(search.apply(
+        assert!(search.apply_with_issue(
             SearchFrame {
                 opening: parts[0],
                 generation: generation as u64,
@@ -83,7 +93,8 @@ fn search(label: &str, focus: bool, empty: &str) {
                     "recent"
                 }
                 .into()
-            }
+            },
+            issue
         ));
         let nodes = ui.inspect();
         let editor = nodes.iter().find(|n| n.label == label).unwrap();
@@ -93,13 +104,22 @@ fn search(label: &str, focus: bool, empty: &str) {
             .filter(|n| n.label.starts_with("Restore Report,"))
             .collect();
         assert_eq!(rows.len(), row_count);
-        assert_eq!(nodes.iter().any(|n| n.text == empty), row_count == 0);
+        assert_eq!(
+            nodes.iter().any(|n| n.text == empty),
+            row_count == 0 && !too_long
+        );
+        assert_eq!(
+            nodes
+                .iter()
+                .any(|n| n.text == "Search Archived Tabs is too long."),
+            too_long
+        );
         if row_count > 0 {
             assert!(rows[0].label.ends_with("earlier"));
         }
         match generation {
-            0 | 1 => {
-                let query = ["other-private", "no-such-row"][generation];
+            0..=2 => {
+                let query = edits[generation];
                 let bytes = Bytes {
                     data: query.as_ptr(),
                     len: query.len(),
@@ -109,10 +129,12 @@ fn search(label: &str, focus: bool, empty: &str) {
                     unsafe { eidos_ui_event(&mut ui, editor.id, 1, bytes, 0) },
                     1
                 );
-                click(&mut ui, rows[0].id);
+                if let Some(row) = rows.first() {
+                    click(&mut ui, row.id);
+                }
                 assert!(!ui.inspect().iter().any(|n| n.label.starts_with("Restore ")));
             }
-            2 => click(
+            3 => click(
                 &mut ui,
                 nodes.iter().find(|n| n.text == "Clear Search").unwrap().id,
             ),
@@ -121,17 +143,21 @@ fn search(label: &str, focus: bool, empty: &str) {
                 click(&mut ui, rows[0].id);
             }
         }
-        if generation < 3 {
+        if generation < 4 {
             let applied = ui
                 .inspect()
                 .into_iter()
                 .find(|n| n.id == editor.id)
                 .unwrap();
-            assert!(applied.text == ["other-private", "no-such-row", ""][generation]);
+            assert!(applied.text == edits[generation]);
             println!("{}|applied", generation + 1);
             io::stdout().flush().unwrap();
         }
     }
+}
+
+fn long_query() -> String {
+    "é".repeat(256) + "x"
 }
 
 fn main() {

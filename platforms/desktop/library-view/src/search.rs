@@ -18,7 +18,14 @@ impl PartialEq for Results {
     }
 }
 
+/// A recoverable status selected by the owner, independent of the v1 results body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SearchIssue {
+    QueryTooLong,
+}
+
 struct Search {
+    issue: Signal<Option<SearchIssue>>,
     shown: Signal<bool>,
     generation: Cell<Option<u64>>,
     results: Signal<Option<Results>>,
@@ -29,6 +36,7 @@ struct Search {
 
 impl Search {
     fn revoke(&self) {
+        self.issue.set(None);
         if let Some(old) = self.results.get() {
             // Invalidate callbacks immediately, even inside an outer UI batch.
             old.view.borrow().active.set(None);
@@ -98,6 +106,7 @@ impl ArchiveSearch {
         }
         let state = Rc::new(Search {
             shown: signal(false),
+            issue: signal(None),
             generation: Cell::new(Some(0)),
             results: signal(None),
             admitting: Cell::new(false),
@@ -149,6 +158,14 @@ impl ArchiveSearch {
                 });
             },
         );
+        let issue = state.issue.clone();
+        ui.show_when(
+            move || issue.get() == Some(SearchIssue::QueryTooLong),
+            |ui| {
+                ui.text(|| "Search Archived Tabs is too long.".into())
+                    .windows_live_polite();
+            },
+        );
         let results = state.results.clone();
         let target = Rc::downgrade(&state);
         ui.for_each_keyed_layout(
@@ -182,6 +199,17 @@ impl ArchiveSearch {
     /// previously applied revision cannot evict current results.
     pub fn apply(
         &mut self,
+        frame: SearchFrame<'_>,
+        empty: &str,
+        age: impl Fn(f64) -> String,
+    ) -> bool {
+        self.apply_with_issue(frame, empty, age, None)
+    }
+
+    /// An issue requires a validated empty, non-restoring frame. Keep the field
+    /// mounted and present the status separately from the empty-results copy.
+    pub fn apply_with_issue(
+        &mut self,
         SearchFrame {
             opening,
             generation,
@@ -191,6 +219,7 @@ impl ArchiveSearch {
         }: SearchFrame<'_>,
         empty: &str,
         age: impl Fn(f64) -> String,
+        issue: Option<SearchIssue>,
     ) -> bool {
         if opening != self.opening.as_str() {
             return false;
@@ -225,7 +254,7 @@ impl ArchiveSearch {
                 if let Some(row) = row {
                     let mut view = row.view.borrow_mut();
                     return view.session.as_str() == session
-                        && view.apply(revision, Some(data), empty, age);
+                        && view.apply_results(revision, Some(data), empty, age, issue);
                 }
                 if revision != 1 || self.last_session.as_deref() == Some(session) {
                     return false;
@@ -233,7 +262,7 @@ impl ArchiveSearch {
                 let Some(mut view) = ArchiveView::prepare(session) else {
                     return false;
                 };
-                if !view.apply(revision, Some(data), empty, age) {
+                if !view.apply_results(revision, Some(data), empty, age, issue) {
                     return false;
                 }
                 self.last_session = Some(session.to_owned());
@@ -244,7 +273,9 @@ impl ArchiveSearch {
                 self.state.shown.set(true);
                 true
             });
-            if !accepted {
+            if accepted {
+                self.state.issue.set(issue);
+            } else {
                 self.state.retire();
             }
             accepted
