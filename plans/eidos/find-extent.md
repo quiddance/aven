@@ -10,9 +10,10 @@ column to intrinsic content left no spare space.
 [Mac PageFindBar](../../platforms/macos/Sources/AvenUI/PageFindBar.swift)
 and [Windows PageFindBar](../../platforms/windows/WinUI/PageFindBar.h)
 both cap the panel at 360 logical units. In the inactive page host, a
-top-aligned row spans the page and places a 360-unit shrinkable panel at
-the trailing edge. Closing Find removes the keyed content and leaves
-both containers at zero height. This keeps the existing overlay placement
+two-column grid puts Find alone in the trailing track. Its width
+is the smaller of the page width and 360 units. The page, command
+results and optional shield span both tracks. Closing Find removes the
+keyed content and leaves the panel at zero height. This keeps placement
 without adopting native window margins or changing the editor.
 
 [Headless coverage](../../platforms/desktop/desktop-view/tests/support/overlays.rs)
@@ -22,4 +23,13 @@ editor at root widths 1200 and 1300 and a 135-unit editor on a 292-unit
 page. Both host configurations exercise the same compiled target's Find
 styles. The checks also cover page and toolbar stability, command placement,
 teardown and rejection of late events. Native measurements, hit testing,
-extreme count overflow and narrow WinUI compact layout remain unverified.
+extreme count overflow and narrow WinUI compact layout require separate checks.
+
+The first AppKit probe at `9cd91fa8` measured a 171 pt editor, but
+the full-width alignment row intercepted a page hit to its left.
+Aligning the row to the trailing edge instead overflowed the 292-unit
+fixture. The Eidos team confirmed that #57 already supports a bounded
+trailing grid track. The revised layout removes the row. Default and
+all-feature overlay tests pass with the same narrow and wide assertions.
+See the [guest record](../../tools/eidos-settings-probe/native/PageSlotHost.md)
+for native results.

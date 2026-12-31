@@ -77,7 +77,7 @@ impl CommandSlot {
         // and the one-shot gate, including while the host is processing a dismissal.
         let holder = ui.for_each_keyed_layout(
             Layout::Stack,
-            style! {min_width:0,min_height:0},
+            crate::page::page_area(),
             move || rows.get().into_iter().collect(),
             |item| item.route.generation,
             move |ui, item| {

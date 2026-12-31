@@ -1,5 +1,8 @@
 //! A retained native container. The host alone resolves the page key.
-use eidos::{signal, style, Align, Element, NativeExtension, Signal, Ui};
+use eidos::{
+    signal, style, Align, Element, GridPlacement, GridTrack, NativeExtension, Signal, Style,
+    TrackSize, Ui,
+};
 
 struct Page;
 
@@ -34,6 +37,10 @@ impl Slot {
     }
 }
 
+pub(super) fn page_area() -> Style {
+    style! {grid_column: GridPlacement::at(1,2), grid_row: GridPlacement::at(1,1), min_width:0, min_height:0}
+}
+
 pub(super) fn mount(
     ui: &mut Ui,
     commands: impl FnOnce(&mut Ui),
@@ -41,20 +48,28 @@ pub(super) fn mount(
     shield: Option<impl FnOnce(&mut Ui)>,
 ) -> Slot {
     let mut page = None;
-    ui.stack(style! {grow:1,shrink:1,min_width:0,min_height:0}, |ui| {
+    // Only the actual Find panel should hit-test above the page. An empty
+    // full-width alignment row would swallow clicks beside it on AppKit.
+    let trailing = GridTrack::minmax(TrackSize::Points(0.), TrackSize::Points(360.));
+    let grid = style! {
+        grow:1, shrink:1, min_width:0, min_height:0,
+        grid_columns:vec![GridTrack::fraction(1.), trailing],
+        grid_rows:vec![GridTrack::fraction(1.)]
+    };
+    ui.grid(grid, |ui| {
         page = Some(native_page(ui));
         let mount_commands = |ui: &mut Ui| {
-            let centered = style! {justify_self:Align::Center,align_self:Align::Center,min_width:0,min_height:0};
+            let mut centered = page_area();
+            centered.justify_self = Some(Align::Center);
+            centered.align_self = Some(Align::Center);
             ui.column(centered, commands);
         };
         let mount_find = |ui: &mut Ui| {
-            // Give the editor spare width even when its intrinsic text is empty.
-            ui.row(
-                style! {justify_self:Align::Stretch,align_self:Align::Start,min_width:0,min_height:0,justify:eidos::Justify::End},
-                |ui| {
-                    ui.column(style! {width:360,shrink:1,min_width:0}, find);
-                },
-            );
+            let panel = style! {
+                grid_column:GridPlacement::at(2,1), grid_row:GridPlacement::at(1,1),
+                align_self:Align::Start, min_width:0, min_height:0
+            };
+            ui.column(panel, find);
         };
         if let Some(shield) = shield {
             mount_find(ui);
@@ -73,7 +88,7 @@ fn native_page(ui: &mut Ui) -> Slot {
     let visible = key.clone();
     let properties = key.clone();
     let slot = ui.native::<Page>("", move || properties.get(), |_| {});
-    slot.style(|| style! {grow:1, shrink:1, min_width:0, min_height:0});
+    slot.style(page_area);
     slot.visible(move || visible.get() != 0);
     Slot { key, element: slot }
 }

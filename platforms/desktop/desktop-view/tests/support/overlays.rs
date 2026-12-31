@@ -48,14 +48,6 @@ fn layer(ui: &Ui, slot: u32, control: u32) -> u32 {
     child
 }
 
-fn find_panel(ui: &Ui, row: u32) -> u32 {
-    ui.inspect()
-        .into_iter()
-        .find(|n| n.parent == Some(row))
-        .unwrap()
-        .id
-}
-
 #[test]
 fn page_geometry_is_independent_of_both_transient_controls() {
     for host in [Host::Mac, Host::Windows] {
@@ -77,8 +69,7 @@ fn page_geometry_is_independent_of_both_transient_controls() {
         assert!(shield(&ui).is_none());
         let find = node(&ui, "Find in page").id;
         let command = node(&ui, "New Document").id;
-        let row = layer(&ui, slot, find);
-        let a = find_panel(&ui, row);
+        let a = layer(&ui, slot, find);
         let b = layer(&ui, slot, command);
         for (size, (page, toolbar)) in sizes.into_iter().zip(baseline) {
             layout(&mut ui, size, &mut geometry);
@@ -114,7 +105,7 @@ fn page_geometry_is_independent_of_both_transient_controls() {
             assert_eq!(geometry[&slot], page);
             assert_eq!(geometry[&back], toolbar);
         }
-        for id in [row, a, b] {
+        for id in [a, b] {
             assert_eq!(geometry[&id].height, 0.);
         }
         assert_eq!(event(&mut ui, find, 1, "late"), 0);
@@ -138,8 +129,7 @@ fn small_intrinsic_editor_grows_and_shrinks_with_the_page() {
         open["content"]["commands"] = Value::Null;
         assert!(send(&mut ui, &open));
         let find = node(&ui, "Find in page").id;
-        let row = layer(&ui, slot, find);
-        let panel = find_panel(&ui, row);
+        let panel = layer(&ui, slot, find);
         let mut geometry = Geometry::new();
         for width in [1200., 400., 1300.] {
             layout_with(&mut ui, (width, 700.), &mut geometry, small);
