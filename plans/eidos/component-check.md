@@ -60,3 +60,14 @@ The About integration at `ab45638a` passed 200 Swift tests across
 Windows ARM64 compilation, both toolbar exchanges and all nine runner
 checks passed. This run used Eidos #33. The About model exercises no
 clipboard, selectable text or native window.
+
+On 31 December 2026, `12aa1675` with Eidos #34 passed 200 Swift tests
+across 34 suites, 25 Rust configurations, the Windows ARM64 checks, both
+toolbar exchanges and nine runner tests. The Mac cross-linked the
+[five About component tests](../../platforms/desktop/about-view/tests/version.rs)
+from `4873004d` for Windows ARM64. The isolated guest ran that console
+twice with `--test-threads=1`. Both runs passed all five, including the
+Windows-only repeated announcement command check. Console SHA-256
+`caa99b1bdd16c958b6dec1987471eb46bb12248b1d0567165a2497cf11859505`.
+The component used simulated results. Neither run accessed a clipboard,
+opened a native window or tested screen reader output.

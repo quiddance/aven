@@ -670,3 +670,16 @@ The maximum channel difference against main remained two. The cause
 is open. The Windows report records the comparison with Eidos #25.
 These checks cover synthetic panels. Browser interaction, transitions
 and accessibility still require separate verification.
+
+## Isolating the Find differences · 31 December 2026
+
+The [Mac layer controls](mac-find-layers.md) reproduced both sides of
+28 trailing strips, accounting for 8,624 of the 22,008 changed pixels
+across the full comparison. All 76 controls repeated exactly across
+four runs. Image grouping under shadow, the image cell and the count
+renderer each affected particular regions. The [Windows timing controls](windows-find-ink.md)
+found that a compositor commit before writing the query removed the
+large ink differences. Three states still differed by one pixel each.
+These experiments leave the original plans, all failed comparisons and
+the reviewed baselines intact. Do not introduce a production wait or
+promote a diagnostic result to a baseline.
