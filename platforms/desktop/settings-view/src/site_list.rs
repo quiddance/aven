@@ -234,7 +234,30 @@ impl State {
                 .into()
             });
             ui.text(|| "Search sites".into());
+            self.filter(ui);
+            self.actions(ui);
+        } else {
+            ui.row(style! {gap:8, align:Align::Center}, |ui| {
+                self.filter(ui);
+                self.actions(ui);
+            });
+            self.status(ui);
         }
+        self.list(ui);
+        if windows {
+            self.status(ui);
+            ui.text(|| {
+                concat!(
+                    "Community website styles by Transparent Zen, MIT licensed. ",
+                    "Custom CSS is applied after community styles."
+                )
+                .into()
+            });
+        }
+    }
+
+    fn filter(self: &Rc<Self>, ui: &mut Ui) {
+        let windows = self.platform == Platform::Windows;
         let query = signal(String::new());
         let label = if windows {
             "Search site transparency rules"
@@ -242,11 +265,21 @@ impl State {
             "Find a supported or custom site"
         };
         let field = ui.input(label, query);
-        field.style(move || style! {min_width:0,secondary_placeholder:!windows});
+        field.style(move || {
+            if windows {
+                style! {min_width:0}
+            } else {
+                style! {grow:1,shrink:1,min_width:0,secondary_placeholder:true}
+            }
+        });
         let owner = self.clone();
         field.on_committed_edit(move |text| {
             owner.edited(text);
         });
+    }
+
+    fn actions(self: &Rc<Self>, ui: &mut Ui) {
+        let windows = self.platform == Platform::Windows;
         let header = self.header.clone();
         let state = self.clone();
         ui.for_each_keyed(
@@ -254,7 +287,8 @@ impl State {
             |h| h.revision,
             move |ui, data| {
                 let h = data.get();
-                ui.row(style! {gap:8, align:Align::Center, wrap:Wrap::Wrap}, |ui| {
+                let wrap = if windows { Wrap::Wrap } else { Wrap::NoWrap };
+                ui.row(style! {gap:8, align:Align::Center, wrap:wrap}, |ui| {
                     if h.current {
                         state.button(
                             ui,
@@ -282,6 +316,18 @@ impl State {
                         );
                     }
                 });
+            },
+        );
+    }
+
+    fn status(&self, ui: &mut Ui) {
+        let windows = self.platform == Platform::Windows;
+        let header = self.header.clone();
+        ui.for_each_keyed(
+            move || header.get().into_iter().collect(),
+            |h| h.revision,
+            move |ui, data| {
+                let h = data.get();
                 let count = if windows {
                     format!("{} supported sites", h.count)
                 } else if h.count == 0 {
@@ -289,14 +335,50 @@ impl State {
                 } else {
                     format!("{} supported sites · Zen Internet styles (MIT)", h.count)
                 };
+                let empty = |ui: &mut Ui| {
+                    if h.empty {
+                        ui.text(|| "No sites found".into())
+                            .style(|| style! {secondary_text:true});
+                    }
+                };
+                if windows {
+                    empty(ui);
+                }
                 ui.text(move || count.clone())
                     .style(|| style! {secondary_text:true});
-                if h.empty {
-                    ui.text(|| "No sites found".into())
-                        .style(|| style! {secondary_text:true});
+                if !windows {
+                    empty(ui);
                 }
             },
         );
+    }
+
+    fn list(self: &Rc<Self>, ui: &mut Ui) {
+        let rows = self.rows.clone();
+        let windows = self.platform == Platform::Windows;
+        let viewport = if windows {
+            style! {grow:1,min_height:0,max_height:360}
+        } else {
+            style! {grow:1,min_height:0}
+        };
+        // Keep the viewport identity across edits, without reserving empty space.
+        ui.column(viewport, |ui| {
+            // A delayed native click must never acquire the replacement revision.
+            let source = VirtualSource::signal(self.rows.clone(), |i| (i.revision, i.id.clone()));
+            let owner = self.clone();
+            let hovered = signal(None);
+            let list = ui.named_virtual_list(
+                "Sites and custom transparency rules",
+                style! {grow:1,min_height:0},
+                VirtualOptions::default(),
+                source,
+                move |ui, item| row(ui, item, &owner, hovered.clone()),
+            );
+            if !windows {
+                list.style(|| style! {grow:1,min_height:0,radius:12});
+            }
+        })
+        .visible(move || rows.with(|items| !items.is_empty()));
     }
 }
 
@@ -410,30 +492,6 @@ impl SiteList {
                 };
                 ui.style(|| style! {grow:1,min_height:0,gap:8});
                 state.controls(ui);
-                // A delayed native click must never acquire the replacement revision.
-                let source =
-                    VirtualSource::signal(state.rows.clone(), |i| (i.revision, i.id.clone()));
-                let owner = state.clone();
-                let hovered = signal(None);
-                let list = ui.named_virtual_list(
-                    "Sites and custom transparency rules",
-                    style! {grow:1,min_height:0},
-                    VirtualOptions::default(),
-                    source,
-                    move |ui, item| row(ui, item, &owner, hovered.clone()),
-                );
-                if platform == Platform::Windows {
-                    list.style(|| style! {grow:1,min_height:0,max_height:360});
-                    ui.text(|| {
-                        concat!(
-                            "Community website styles by Transparent Zen, MIT licensed. ",
-                            "Custom CSS is applied after community styles."
-                        )
-                        .into()
-                    });
-                } else {
-                    list.style(|| style! {grow:1,min_height:0,radius:12});
-                }
             },
         )
         .style(|| style! {grow:1,min_height:0});
@@ -477,5 +535,100 @@ impl SiteList {
 impl Drop for SiteList {
     fn drop(&mut self) {
         self.state.retire();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eidos::{eidos_ui_layout, Frames, UiSize};
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    unsafe extern "C" fn measure(_: *mut std::ffi::c_void, _: u32, _: f32, _: f32) -> UiSize {
+        UiSize {
+            width: 100.,
+            height: 24.,
+        }
+    }
+
+    #[test]
+    fn platform_order_and_collapsed_empty_list() {
+        let session = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
+        for platform in [Platform::Mac, Platform::Windows] {
+            let windows = platform == Platform::Windows;
+            let mut ui = Ui::new("Sites", "space.aven.component", 720., 600.);
+            let mut pane =
+                SiteList::mount(&mut ui, session, platform, |_, _| false, |_, _| {}).unwrap();
+            ui.on_snapshot(|_| Ok(()));
+            let mut geometry = HashMap::new();
+            for revision in 1..=3 {
+                let empty = revision == 2;
+                let row = json!({"id":"AAAAAAAA-BBBB-CCCC-DDDD-000000000002","host":"example.test","badge":"none"});
+                let body = json!({"version":1,"session":session,"revision":revision,
+                    "platform":if windows{"windows"}else{"mac"},"current":true,"count":3,
+                    "rows":if empty{vec![]}else{vec![row]}});
+                assert!(pane.apply(0, revision, Some(body.to_string().as_bytes())));
+                let mut frames = Frames::default();
+                // SAFETY: copy each frame before making another call on the owned test UI.
+                unsafe {
+                    assert_eq!(
+                        eidos_ui_layout(
+                            &mut ui,
+                            720.,
+                            600.,
+                            Some(measure),
+                            std::ptr::null_mut(),
+                            &mut frames
+                        ),
+                        1
+                    );
+                    for i in 0..frames.len {
+                        let frame = *frames.data.add(i);
+                        geometry.insert(frame.id, frame);
+                    }
+                }
+                let nodes = ui.inspect();
+                let find = |name: &str| {
+                    geometry[&nodes
+                        .iter()
+                        .find(|n| n.label == name || n.text.starts_with(name))
+                        .unwrap()
+                        .id]
+                };
+                let field = find(if windows {
+                    "Search site transparency rules"
+                } else {
+                    "Find a supported or custom site"
+                });
+                let current = find("Edit Current Site");
+                let add = find("Add Site");
+                assert!(current.x < add.x);
+                if windows {
+                    assert!(field.y < current.y);
+                } else {
+                    assert!(field.x < current.x);
+                    assert!(
+                        field.y < current.y + current.height && current.y < field.y + field.height
+                    );
+                }
+                let count = find("3 supported sites");
+                let content = find(if empty {
+                    "No sites found"
+                } else {
+                    "Sites and custom transparency rules"
+                });
+                if windows {
+                    assert!(content.y < count.y);
+                } else {
+                    assert!(count.y < content.y);
+                }
+                if empty {
+                    assert!(content.y < 200. && count.y < 200.);
+                } else {
+                    assert!(content.height > 0.);
+                }
+            }
+        }
     }
 }
