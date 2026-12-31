@@ -445,3 +445,29 @@ and shadow, keeping the trailing edge fixed. Clearing restores the
 original width. The collector checks both native frames and requires zero
 remaining overflow before and after capture. The window and comparison
 crop stay fixed, so the leading part can fall outside the captured area.
+
+### Mounted gap isolation · QUI-548
+
+Use the verified #23 collector and the same disposable hidden guest as
+above. Only in the guest, run `FindMounted --guest-gap-check NEW-DIRECTORY`
+twice into fresh destinations. This separate diagnostic requires 1× scale.
+It writes four ordinary empty-panel RGBA files and four JSON reports,
+without generating a paired manifest. Compare the full-frame hashes with
+the corresponding pinned fresh captures before interpreting any samples.
+Never substitute these outputs for required comparisons.
+
+[GapCheck](GapCheck.swift) samples two adjacent center scan lines (19 and
+20) at x = width − 74 and width − 41, inside the two gaps verified against
+the mounted buttons. The normal AppKit composite uses straight sRGB RGBA.
+The isolated host layer renders into cleared premultiplied sRGB RGBA.
+Check the alpha channel first. A nonzero pixel count elsewhere confirms
+the layer rendered content. The report lists view geometry, opacity,
+layer backgrounds where present and color spaces without text or class names.
+
+After the full capture, the check hides visible children of the common
+button row, then hides the host root inside its existing container. It
+rechecks the crop and button frames and restores visibility before teardown.
+These controls preserve a mounted hierarchy. Neither constructs a new
+empty Eidos application. Hiding the field can change focus. Layer drawing
+and AppKit view caching are different rendering paths, so these observations
+alone cannot establish a cause or justify a tolerance.

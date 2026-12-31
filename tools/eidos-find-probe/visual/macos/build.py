@@ -128,6 +128,7 @@ def link(args):
     ]
     mounted = [
         SOURCE / "PressCheck.swift",
+        SOURCE / "GapCheck.swift",
         "-D",
         "AVEN_FIND_APPLE_TEMPLATES",
         "-I",

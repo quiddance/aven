@@ -121,6 +121,10 @@ struct Visual {
                     return
                 }
             #endif
+            if args.count == 3, args[1] == "--guest-gap-check" {
+                start(app, destination: args[2], run: nil, gap: true)
+                return
+            }
             if args.count == 3, args[1] == "--guest-button-check" {
                 start(app, destination: args[2], run: nil)
                 return
@@ -137,14 +141,15 @@ struct Visual {
     }
 
     static func start(
-        _ app: NSApplication, destination: String, run: String?, retained: Bool = false, cold: Bool = false
+        _ app: NSApplication, destination: String, run: String?, retained: Bool = false, cold: Bool = false,
+        gap: Bool = false
     ) {
         app.setActivationPolicy(.regular)
         Task {
             do {
                 let dest = URL(fileURLWithPath: destination, isDirectory: true)
                 try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
-                try await collect(dest, run: run, retained: retained, cold: cold)
+                try await collect(dest, run: run, retained: retained, cold: cold, gap: gap)
                 exit(0)
             } catch {
                 log("Capture failed: " + ((error as? Issue).map { String(describing: $0) } ?? "I/O"))
@@ -154,7 +159,7 @@ struct Visual {
         app.run()
     }
 
-    static func collect(_ dest: URL, run: String?, retained: Bool, cold: Bool) async throws {
+    static func collect(_ dest: URL, run: String?, retained: Bool, cold: Bool, gap: Bool) async throws {
         guard let exe = Bundle.main.executableURL else { throw Issue.resources }
         let build = sha256(try Data(contentsOf: exe, options: .mappedIfSafe))
         #if REFERENCE
@@ -194,6 +199,17 @@ struct Visual {
                 _ = try await measure(cases, 360, false, dest, checkAX: true)
                 print("PASS reference Find accessibility checks")
             #else
+                if gap {
+                    guard let empty = cases.first, empty.name == "empty" else { throw Issue.state }
+                    for dark in [false, true] {
+                        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                        for width: CGFloat in [360, 276] {
+                            _ = try await measure([empty], width, dark, dest, checkGap: true)
+                        }
+                    }
+                    print("PASS mounted Find gap checks")
+                    return
+                }
                 if retained {
                     guard let last = cases.firstIndex(where: { $0.name == "long" }) else { throw Issue.state }
                     for dark in [false, true] {
@@ -324,7 +340,7 @@ struct Visual {
 
     static func measure(
         _ scenes: [Scene], _ width: CGFloat, _ dark: Bool, _ dest: URL, checkButton: Bool = false,
-        checkAX: Bool = false, checkClose: Bool = false
+        checkAX: Bool = false, checkClose: Bool = false, checkGap: Bool = false
     )
         async throws -> [[String: Any]]
     {
@@ -591,6 +607,13 @@ struct Visual {
                             images.first?.superview?.alphaValue ?? -1)
                         throw Issue.image
                     }
+                }
+                if checkGap {
+                    try GapCheck.run(
+                        host: host.root, panel: root, crop: crop, buttons: buttons,
+                        composite: dest.appendingPathComponent(filename + ".raw"),
+                        report: dest.appendingPathComponent(filename + ".json"))
+                    guard !unexpected else { throw Issue.submission }
                 }
                 if checkClose && index == scenes.count - 1 {
                     guard scene.name == "long", metadata["theme"] as? String == theme,
