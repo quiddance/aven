@@ -38,6 +38,11 @@ final class DesktopSiteCatalog {
         }
     }
 
+    enum Refresh: Equatable {
+        case ignored, denied
+        case frame(Data)
+    }
+
     enum Request: Equatable {
         case add
         case current(String)
@@ -83,6 +88,7 @@ final class DesktopSiteCatalog {
     let session = UUID()
     private(set) var revision: UInt64 = 0
     private let navigation: Navigation
+    private let source: UUID
     private let scope: Navigation.Scope
     private var identities = [String: UUID]()
     private var selected: String?
@@ -90,7 +96,8 @@ final class DesktopSiteCatalog {
     private var displayed: Frame?
     private var retired = false
 
-    init(navigation: Navigation) {
+    init(navigation: Navigation, source: UUID) {
+        self.source = source
         self.navigation = navigation
         scope = navigation.snapshot.scope
     }
@@ -104,7 +111,7 @@ final class DesktopSiteCatalog {
     }
 
     private func accepts(_ live: Live) -> Bool {
-        !retired && live.scope == scope && navigation.snapshot.pane == .siteTransparency
+        !retired && live.source == source && live.scope == scope && navigation.snapshot.pane == .siteTransparency
             && navigation.accepts(scope, current: live.current, admitted: live.admitted)
             && !live.query.utf8.contains(0) && (!live.windows || live.query.utf8.count <= 16_384)
     }
@@ -113,27 +120,35 @@ final class DesktopSiteCatalog {
         live.preferences.transparencyHosts(catalog: live.catalog.hosts, matching: live.query)
     }
 
-    func refresh(_ live: Live) -> Data? {
-        guard accepts(live), revision < UInt64.max else {
-            retire()
-            return nil
+    private func deny() -> Refresh {
+        retire()
+        return .denied
+    }
+
+    func refresh(_ live: Live) -> Refresh {
+        // Navigation admission can update capabilities. Never consult it with delayed facts.
+        if let last, live.source == source,
+            live.generation < last.generation || live.revision < last.revision
+        {
+            return .ignored
         }
+        guard accepts(live), revision < UInt64.max else { return deny() }
         if let last {
-            guard live.source == last.source else {
-                retire()
-                return nil
-            }
-            guard live.generation >= last.generation, live.revision >= last.revision else { return nil }
-            guard live.generation != last.generation || live.query.utf8.elementsEqual(last.query.utf8) else {
-                retire()
-                return nil
-            }
+            guard live.generation != last.generation || live.query.utf8.elementsEqual(last.query.utf8),
+                live.revision != last.revision
+                    || (live.page == last.page && live.catalog == last.catalog && live.preferences == last.preferences)
+            else { return deny() }
+        } else if live.generation != 0 || !live.query.isEmpty {
+            return deny()
         }
         let visible = hosts(live)
-        guard visible.allSatisfy({ SiteTransparencyRule.normalizedHost($0) == $0 }) else {
-            retire()
-            return nil
-        }
+        // Core strips one www. prefix. A stored rule can still start with www.
+        guard
+            visible.allSatisfy({ host in
+                guard let normalized = SiteTransparencyRule.normalizedHost(host) else { return false }
+                return normalized == host || "www." + normalized == host
+            })
+        else { return deny() }
         if let selected, !visible.contains(selected) { self.selected = nil }
         let rows = visible.map { host in
             let id = identities[host] ?? UUID()
@@ -145,25 +160,22 @@ final class DesktopSiteCatalog {
             session: session, revision: revision, platform: live.windows ? "windows" : "mac",
             count: live.catalog.hosts.count, current: live.currentHost != nil,
             selected: selected.flatMap { identities[$0] }, rows: rows)
-        guard let data = try? JSONEncoder().encode(frame) else {
-            retire()
-            return nil
-        }
+        guard let data = try? JSONEncoder().encode(frame) else { return deny() }
         last = live
         displayed = frame
-        return data
+        return .frame(data)
     }
 
     func resolve(_ bytes: Data, live: Live) -> Request? {
         guard let frame = displayed, let last else { return nil }
         let prefix = "1|\(session.uuidString)|\(revision)|"
-        guard bytes.count <= prefix.utf8.count + 43, bytes.starts(with: prefix.utf8) else { return nil }
+        guard bytes.starts(with: prefix.utf8) else { return nil }
         displayed = nil
-        guard accepts(live), live.source == last.source else {
+        guard accepts(live) else {
             retire()
             return nil
         }
-        guard live == last, live.query.utf8.elementsEqual(last.query.utf8),
+        guard bytes.count <= prefix.utf8.count + 43, live == last, live.query.utf8.elementsEqual(last.query.utf8),
             hosts(live) == frame.rows.map(\.host)
         else { return nil }
         let suffix = bytes.dropFirst(prefix.utf8.count)

@@ -50,11 +50,14 @@ final class DesktopSiteCatalogTests: XCTestCase {
             source: UUID(), revision: 1, generation: 0, query: "",
             page: URL(string: "https://www.current.invalid/private-path"), preferences: prefs,
             catalog: SiteStyleCatalog(styles: ["a.invalid": "private-bundle"], cleanup: ["e.invalid": []]))
-        return (navigation, Catalog(navigation: navigation), live)
+        return (navigation, Catalog(navigation: navigation, source: live.source), live)
     }
 
     private func show(_ catalog: Catalog, _ live: Catalog.Live) throws -> Frame {
-        let data = try XCTUnwrap(catalog.refresh(live))
+        guard case .frame(let data) = catalog.refresh(live) else {
+            XCTFail("Expected a catalog frame")
+            throw WorkspaceStatus.invalid
+        }
         let body = String(decoding: data, as: UTF8.self)
         for secret in ["private", "current.invalid", "nth-child", live.source.uuidString, live.scope.window.uuidString]
         {
@@ -85,6 +88,7 @@ final class DesktopSiteCatalogTests: XCTestCase {
         XCTAssertNil(catalog.resolve(select, live: live))
         XCTAssertEqual(
             catalog.resolve(try show(catalog, live).action("current"), live: live), .current("current.invalid"))
+        live.revision += 1
         live.page = URL(string: "file:///tmp/test")
         let unavailable = try show(catalog, live)
         XCTAssertFalse(unavailable.current)
@@ -111,7 +115,7 @@ final class DesktopSiteCatalogTests: XCTestCase {
         let filtered = try show(catalog, live)
         XCTAssertEqual(filtered.rows.map(\.id), [row.id])
         XCTAssertEqual(filtered.selected, row.id)
-        XCTAssertNil(catalog.refresh(initial))
+        XCTAssertEqual(catalog.refresh(initial), .ignored)
         XCTAssertNil(catalog.resolve(frame.action("add"), live: initial))
         XCTAssertEqual(catalog.resolve(filtered.action("edit|\(id)"), live: live), .edit(row.host))
         live.generation = 2
@@ -147,7 +151,88 @@ final class DesktopSiteCatalogTests: XCTestCase {
         let bytes = try show(catalog, live).action("current")
         XCTAssertTrue(navigation.perform(.backToGeneral, from: live.scope, current: live.current, admitted: true))
         XCTAssertNil(catalog.resolve(bytes, live: live))
-        XCTAssertNil(catalog.refresh(live))
+        XCTAssertEqual(catalog.refresh(live), .denied)
+    }
+
+    func testOlderInvalidFactsCannotMutateNavigationOrRevokeRows() throws {
+        let (navigation, catalog, initial) = try fixture(windows: true)
+        var live = initial
+        live.generation += 1
+        live.revision += 1
+        live.query = "a."
+        _ = try show(catalog, initial)
+        let frame = try show(catalog, live)
+        for olderGeneration in [true, false] {
+            var stale = live
+            if olderGeneration { stale.generation -= 1 } else { stale.revision -= 1 }
+            stale.admitted = false
+            stale.current = .windows(siteTransparency: false)
+            stale.query = "\0"
+            XCTAssertEqual(catalog.refresh(stale), .ignored)
+            XCTAssertEqual(navigation.snapshot.scope, live.scope)
+            XCTAssertEqual(navigation.snapshot.pane, .siteTransparency)
+            XCTAssertEqual(catalog.revision, frame.revision)
+        }
+        let row = try XCTUnwrap(frame.rows.first)
+        XCTAssertEqual(catalog.resolve(frame.action("select|\(row.id.uuidString)"), live: live), .select(row.host))
+    }
+
+    func testBoundSourceAndConflictingSourceRevision() throws {
+        let (_, catalog, initial) = try fixture()
+        var foreign = initial
+        foreign.source = UUID()
+        XCTAssertEqual(catalog.refresh(foreign), .denied)
+        XCTAssertEqual(catalog.revision, 0)
+        let changes: [(inout Catalog.Live) -> Void] = [
+            { $0.page = nil }, { $0.preferences.siteTransparencyRules[1].css = "changed" },
+            { $0.catalog = SiteStyleCatalog(styles: ["a.invalid": "changed"], cleanup: ["e.invalid": []]) },
+        ]
+        for change in changes {
+            let (_, owner, live) = try fixture()
+            let action = try show(owner, live).action("add")
+            var conflict = live
+            conflict.generation += 1
+            change(&conflict)
+            XCTAssertEqual(owner.refresh(conflict), .denied)
+            XCTAssertNil(owner.resolve(action, live: live))
+        }
+    }
+
+    func testRepeatedWWWRetainsTheStoredHost() throws {
+        let (_, catalog, initial) = try fixture()
+        var live = initial
+        let host = try XCTUnwrap(SiteTransparencyRule.normalizedHost("https://www.www.example.invalid/path"))
+        XCTAssertEqual(host, "www.example.invalid")
+        live.preferences.siteTransparencyRules.append(SiteTransparencyRule(host: host))
+        let frame = try show(catalog, live)
+        let row = try XCTUnwrap(frame.rows.first { $0.host == host })
+        XCTAssertEqual(catalog.resolve(frame.action("edit|\(row.id.uuidString)"), live: live), .edit(host))
+    }
+
+    func testFirstFrameRequiresEmptyGenerationZero() throws {
+        for (generation, query) in [(UInt64(0), "a"), (1, "")] {
+            let (_, catalog, initial) = try fixture(windows: true)
+            var live = initial
+            live.generation = generation
+            live.query = query
+            XCTAssertEqual(catalog.refresh(live), .denied)
+            XCTAssertEqual(catalog.revision, 0)
+            XCTAssertEqual(catalog.refresh(initial), .denied)
+        }
+    }
+
+    func testOversizedCurrentActionConsumesBeforeAdmissionAndLengthChecks() throws {
+        for admitted in [true, false] {
+            let (_, catalog, live) = try fixture(windows: true)
+            let frame = try show(catalog, live)
+            let row = try XCTUnwrap(frame.rows.first)
+            let valid = frame.action("select|\(row.id.uuidString)")
+            var changed = live
+            changed.admitted = admitted
+            XCTAssertNil(catalog.resolve(valid + Data("x".utf8), live: changed))
+            XCTAssertNil(catalog.resolve(valid, live: live))
+            if !admitted { XCTAssertEqual(catalog.refresh(live), .denied) }
+        }
     }
 
     func testExactBytesAndRetirement() throws {
@@ -161,10 +246,10 @@ final class DesktopSiteCatalogTests: XCTestCase {
         XCTAssertNil(catalog.resolve(edit, live: live))
         var changed = live
         changed.query = "a"
-        XCTAssertNil(catalog.refresh(changed))
-        XCTAssertNil(catalog.refresh(live))
+        XCTAssertEqual(catalog.refresh(changed), .denied)
+        XCTAssertEqual(catalog.refresh(live), .denied)
         peer.retire()
         XCTAssertNil(peer.resolve(foreign, live: other))
-        XCTAssertNil(peer.refresh(other))
+        XCTAssertEqual(peer.refresh(other), .denied)
     }
 }
