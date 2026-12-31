@@ -145,6 +145,11 @@ The suite follows the migration requirements and the paired checker at
 Aven `fb8e375e` (31 December 2026). Run its synthetic checks with
 `python3 -B -m unittest tools.tests.test_desktop_snapshot_suite`.
 
+For a private offline comparison of all groups, add
+[`--html NEW_FILE`](snapshot-report.md). The JSON output and comparison
+threshold remain the same. The report retains the exact masks, and the
+paired evidence command below preserves the raw channel deltas.
+
 ## Retain private review evidence
 
 Append `--evidence review-001` to either comparison command. Use a new
@@ -347,3 +352,25 @@ The dedicated checks for Close and Next passed twice. At 276 points
 the candidate now keeps Close visible but the leading edge of the
 rounded background still starts inside the crop. Keep the same window
 and crop when testing measured overflow.
+
+### Mac measured overflow and offline review
+
+On 31 December 2026 the six-group replay used main
+`b7301222265b934d67a709e79e81441bc461de66`, Mac `b021abe4` with
+[Eidos #23](https://github.com/quiddance/eidos/pull/23) and Windows
+`426af005` with [Eidos #22](https://github.com/quiddance/eidos/pull/22).
+The private plan had SHA-256
+`7a500476ecd6a7046f75e3a9ed15085ca056fa4a8e9e2d644d846b7a360b32cd`.
+The 276-point Mac long-count panel required 54 extra points on the left
+in both appearances. After layout at 330 points no overflow remained.
+Clearing restored 276 points. Close and Next passed twice. Only the two
+narrow long counts changed relative to `ae8f8342`. No pixels were excluded.
+
+Mac retained differed by 10,317 pixels per pair and fresh by 10,678.
+All 40 frames differed by at most two channel levels. Both Mac repeats
+were stable. Windows reused the grouped replay above, including its
+mounted discrepancy. The suite exited 1 both with and without HTML.
+An independent check decoded all 412 embedded preview images and 412
+difference masks against the original frame bytes and verified the six
+sets of manifest digests and run identities. Interactive browser review
+remains open. No baseline was updated.

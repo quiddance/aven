@@ -7,8 +7,10 @@ import sys
 from pathlib import Path
 
 if __package__:
+    from . import desktop_snapshot_report
     from . import desktop_snapshots as snapshots
 else:
+    import desktop_snapshot_report
     import desktop_snapshots as snapshots
 
 CAPTURES = ("baseline", "candidate", "main_repeat", "candidate_repeat")
@@ -70,7 +72,8 @@ def compare(args, group, runs):
 
 def check_groups(args, result):
     names, platforms, runs = set(), set(), set()
-    for index, group in enumerate(load_plan(args), 1):
+    groups = load_plan(args)
+    for index, group in enumerate(groups, 1):
         entry = {"index": index, "status": "invalid"}
         result["groups"].append(entry)
         try:
@@ -88,6 +91,8 @@ def check_groups(args, result):
             entry["error"] = "invalid manifest, frame or file"
     for platform in sorted({"macos", "windows"} - platforms):
         result["errors"].append(f"missing {platform} group")
+    if args.html and not result["errors"] and all(entry["status"] != "invalid" for entry in result["groups"]):
+        desktop_snapshot_report.export(args, groups, result)
 
 
 def main(argv):
@@ -95,6 +100,7 @@ def main(argv):
     parser.add_argument("plan", type=Path)
     parser.add_argument("--plan-sha256", required=True)
     parser.add_argument("--main-revision", required=True)
+    parser.add_argument("--html", type=Path, metavar="NEW_FILE", help="write a private offline HTML report")
     args = parser.parse_args(argv)
     result = {"main_revision": args.main_revision, "plan_sha256": args.plan_sha256, "errors": [], "groups": []}
     try:
