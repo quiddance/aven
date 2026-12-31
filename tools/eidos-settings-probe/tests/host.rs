@@ -572,7 +572,6 @@ fn search_event(root: &mut Root, field: u32, kind: u32, payload: &[u8]) -> Vec<V
     root.drain()
 }
 
-#[cfg(target_os = "windows")]
 fn packet(revision: u64, index: u32) -> Vec<u8> {
     let mut payload = revision.to_le_bytes().to_vec();
     payload.extend(index.to_le_bytes());
@@ -812,5 +811,115 @@ fn about_rejects_bad_identity_platform_and_retires_on_sequence_error() {
         assert!(!about_frame(&mut root, invalid.as_bytes()));
         assert!(about_text(&root).is_empty());
         assert!(!about_frame(&mut root, if first { b"2" } else { b"1" }));
+    }
+}
+
+fn mac_search_root(window: &str, session: &str) -> Option<Root> {
+    // SAFETY: both UUID buffers remain readable, and Root owns a non-null result.
+    let ptr = unsafe {
+        aven_settings_probe::aven_mac_search_probe_create(
+            bytes(window.as_bytes()),
+            bytes(session.as_bytes()),
+        )
+    };
+    (!ptr.is_null()).then(|| Root(ptr))
+}
+
+#[test]
+fn mac_search_keyed_rows_and_bare_submission_are_terminal() {
+    for action in ["pick:0", "pick:1", "enter"] {
+        let mut root = mac_search_root(WINDOW, PEER).unwrap();
+        assert!(root.node("Find a setting").is_none());
+        assert!(search_frame(&mut root, "1").is_none());
+        let field = root.node("Find a setting").unwrap();
+        assert_eq!(search_event(&mut root, field, 1, b"synthetic"), [b"edit:1"]);
+        if action != "enter" {
+            let (_, old) = search_frame(&mut root, "2").unwrap();
+            assert_eq!(
+                search_event(&mut root, field, 10, &packet(old, 1)),
+                [b"visible:2"]
+            );
+            assert!(search_event(&mut root, field, 3, b"").is_empty());
+            assert_eq!(
+                search_event(&mut root, field, 10, &packet(old, 0)),
+                [b"hidden:2"]
+            );
+        }
+        let (id, rev) = search_frame(&mut root, "3").unwrap();
+        assert_eq!(field, id);
+        let events = if action == "enter" {
+            search_event(&mut root, field, 3, b"")
+        } else {
+            let row = packet(rev, u32::from(action == "pick:1"));
+            assert!(search_event(&mut root, field, 8, &row).is_empty());
+            search_event(&mut root, field, 9, &row)
+        };
+        assert_eq!(
+            events,
+            [format!("1|{WINDOW}|{PEER}|3|{action}").into_bytes()]
+        );
+        assert!(root.node("Find a setting").is_none());
+        assert!(search_frame(&mut root, "").is_none());
+    }
+}
+
+#[test]
+fn mac_search_escape_and_back_allow_clear() {
+    let mut root = mac_search_root(WINDOW, PEER).unwrap();
+    search_frame(&mut root, "1");
+    let field = root.node("Find a setting").unwrap();
+    assert_eq!(
+        search_event(&mut root, field, 11, &packet(1, 0)),
+        [b"escape:1"]
+    );
+    assert!(root.node("Find a setting").is_none());
+    search_frame(&mut root, "");
+    let mut root = mac_search_root(WINDOW, PEER).unwrap();
+    search_frame(&mut root, "B");
+    // SAFETY: inspect the live, test-owned root synchronously.
+    let back = unsafe { (*root.0).inspect() }
+        .into_iter()
+        .find(|node| node.text == "Back")
+        .unwrap()
+        .id;
+    assert_eq!(
+        root.click(back),
+        [format!("1|{WINDOW}|{PEER}|1|back").into_bytes()]
+    );
+    assert!(root.click(back).is_empty());
+    search_frame(&mut root, "");
+}
+
+#[test]
+fn mac_search_rejects_foreign_owners_bad_sequences_and_replays() {
+    for (window, session) in [(WINDOW, SESSION), (SESSION, PEER), ("", PEER), (WINDOW, "")] {
+        assert!(mac_search_root(window, session).is_none());
+    }
+    for (prefix, bad) in [
+        ("", ""),
+        ("", "2"),
+        ("", "3"),
+        ("", "1\n"),
+        ("1", "1"),
+        ("1", "B"),
+        ("B", "3"),
+        ("12", "2"),
+        ("13", "3"),
+        ("13", "2"),
+        ("13", "\0"),
+    ] {
+        let mut root = mac_search_root(WINDOW, PEER).unwrap();
+        for step in prefix.as_bytes() {
+            search_frame(&mut root, &char::from(*step).to_string());
+        }
+        for rejected in [bad, "1", ""] {
+            // SAFETY: test-owned root and input live through dispatch.
+            assert_eq!(
+                unsafe { eidos_ui_snapshot(root.0, bytes(rejected.as_bytes())) },
+                0
+            );
+            assert!(root.drain().is_empty());
+            assert!(root.node("Find a setting").is_none());
+        }
     }
 }
