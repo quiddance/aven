@@ -105,6 +105,8 @@ impl Search {
     ) {
         let field = ui.search_field("Find a setting", self.query.clone());
         field.automation_id("SettingsSearch");
+        field.windows_query_icon(super::ICON_FONT, '\u{F132}', 15.);
+        field.windows_max_suggestion_list_height(320.);
         let enabled = self.enabled.clone();
         field.style(move || style! {grow:1,min_width:0,max_width:448,enabled:enabled.get()});
         let edits = self.clone();
@@ -139,6 +141,9 @@ impl WindowsHeader {
         edit: impl Fn(&str) + 'static,
         visibility: impl Fn(u64, bool) + 'static,
     ) -> Option<Self> {
+        if !available("magnifyingglass") {
+            return None;
+        }
         let mut result = None;
         ui.row(style! {align:Align::Center,height:48,gap:10}, |ui| {
             let Some(mut header) = Self::mount(ui, window, session, available, emit) else {
