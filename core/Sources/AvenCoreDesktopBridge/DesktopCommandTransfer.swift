@@ -112,11 +112,26 @@ final class DesktopCommandTransfer {
 
     /// Returns a current typed target only. No selection, submission or navigation is performed.
     func resolve(_ bytes: Data) -> DesktopCommandRows.Target? {
+        selection(bytes)?.target
+    }
+
+    struct VerifiedRow {
+        let target: DesktopCommandRows.Target
+        let index: Int
+
+        fileprivate init(target: DesktopCommandRows.Target, index: Int) {
+            self.target = target
+            self.index = index
+        }
+    }
+
+    private func selection(_ bytes: Data) -> VerifiedRow? {
         guard let bar, let current, let event = Selection.decode(bytes),
             event.session == session, event.revision == revision
         else { return nil }
         let group = event.kind == .result ? current.rows.list : current.rows.frequent
-        guard let row = group.first(where: { handles.handle(for: $0.id) == event.handle }), row.enabled else {
+        guard let index = group.firstIndex(where: { handles.handle(for: $0.id) == event.handle }), group[index].enabled
+        else {
             return nil
         }
         guard bar.projectionStamp == current.stamp,
@@ -126,6 +141,14 @@ final class DesktopCommandTransfer {
             self.current = nil
             return nil
         }
-        return row.id.target
+        let offset = event.kind == .result ? 0 : current.rows.list.count
+        return VerifiedRow(target: group[index].id.target, index: offset + index)
+    }
+
+    /// Called synchronously after admission. A new presentation is required even if the bar declines.
+    func consume(_ bytes: Data, expected: DesktopCommandRows.Target) -> (DesktopCommandSubmission, String)? {
+        guard let bar, let selected = selection(bytes), selected.target == expected else { return nil }
+        current = nil
+        return bar.submitRow(selected)
     }
 }

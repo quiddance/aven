@@ -5,7 +5,7 @@ private enum ResultKind: Int32 {
     case provider, navigation, openTab, closedTab, history, suggestion, action, browse, frequent, folio
 }
 
-private enum Submission: Int32 {
+enum DesktopCommandSubmission: Int32 {
     case none, provider, navigate, selectTab, newDocument, action, browse, navigateNewTab
 }
 
@@ -840,7 +840,19 @@ final class DesktopCommandBar {
             && current() != nil
     }
 
-    fileprivate func submit(index: Int?, providerOnly: Bool) -> (Submission, String?) {
+    func supportsSubmission(of target: DesktopCommandRows.Target) -> Bool {
+        if case .folio = target { return false }
+        return !addingSplit && !isPrivate
+    }
+
+    func submitRow(_ row: DesktopCommandTransfer.VerifiedRow) -> (DesktopCommandSubmission, String)? {
+        guard supportsSubmission(of: row.target) else { return nil }
+        let (kind, value) = submit(index: row.index, providerOnly: false)
+        guard kind != .none, let value else { return nil }
+        return (kind, value)
+    }
+
+    fileprivate func submit(index: Int?, providerOnly: Bool) -> (DesktopCommandSubmission, String?) {
         guard !addingSplit else { return (.none, nil) }
         return resolveSubmission(index: index, providerOnly: providerOnly)
     }
@@ -935,7 +947,7 @@ final class DesktopCommandBar {
 
     private func resolveSubmission(
         index: Int?, providerOnly: Bool, asSplit: Bool = false, preview: Bool = false
-    ) -> (Submission, String?) {
+    ) -> (DesktopCommandSubmission, String?) {
         guard !visiting, let revisions, shownRevision == revisions.rows, let context = current()
         else { return (.none, nil) }
         let explicit = index != nil
@@ -990,7 +1002,7 @@ final class DesktopCommandBar {
                 return (.action, id)
             }
         }
-        let navigation: Submission =
+        let navigation: DesktopCommandSubmission =
             newTabProfile(in: context.workspace, asSplit: asSplit) == nil ? .navigate : .navigateNewTab
         let canNavigate = navigationRow(
             preferences: context.preferences, workspace: context.workspace, asSplit: asSplit
@@ -1328,7 +1340,7 @@ public func submitCommandBar(
     _ session: UnsafeMutableRawPointer?, _ index: Int64, _ providerOnly: Int32, _ kind: UnsafeMutablePointer<Int32>?
 ) -> UnsafeMutablePointer<CChar>? {
     guard let kind else { return nil }
-    kind.pointee = Submission.none.rawValue
+    kind.pointee = DesktopCommandSubmission.none.rawValue
     guard let session, index >= -1, let position = Int(exactly: index) else { return nil }
     let bar = Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue()
     let (result, text) = bar.submit(index: position == -1 ? nil : position, providerOnly: providerOnly != 0)
