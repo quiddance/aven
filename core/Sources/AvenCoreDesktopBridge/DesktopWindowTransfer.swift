@@ -36,7 +36,7 @@ final class DesktopWindowTransfer {
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case sidebar, commands, find, toolbar }
+        enum Kind: String, Codable { case sidebar, commands, find, toolbar, dismiss }
         let version: UInt8
         let window: UUID
         let space: UUID
@@ -218,6 +218,16 @@ final class DesktopWindowTransfer {
         return event
     }
 
+    /// On success the host closes the command presentation in its next frame.
+    func consumeDismissal(_ bytes: Data, state: DesktopSidebarState, bar: DesktopCommandBar) -> Bool {
+        guard !submitting, let event = currentEvent(bytes, state: state), event.kind == .dismiss,
+            let commands, commands.bar === bar,
+            commands.transfer.consumeDismissal(event.payload, opening: commands.opening)
+        else { return false }
+        self.commands = nil
+        return true
+    }
+
     /// Admission may synchronously replace the frame. Recheck both envelopes before changing the workflow.
     func submitCommand(
         _ bytes: Data, state: DesktopSidebarState, bar: DesktopCommandBar,
@@ -271,6 +281,7 @@ final class DesktopWindowTransfer {
         guard let event = currentEvent(bytes, state: state) else { return nil }
         let payload = Data(event.payload.utf8)
         switch event.kind {
+        case .dismiss: return nil
         case .toolbar:
             // Block nested root delivery while native selection evidence is being sampled.
             guard let toolbar else { return nil }

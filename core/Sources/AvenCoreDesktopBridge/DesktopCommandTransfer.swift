@@ -137,6 +137,14 @@ final class DesktopCommandTransfer {
         return current.rows
     }
 
+    /// Backdrop events must still refer to the exact displayed lookup and selection.
+    func consumeDismissal(_ payload: String, opening: UInt64) -> Bool {
+        let expected = "1|\(session.uuidString)|\(opening)|\(revision)"
+        guard payload.utf8.elementsEqual(expected.utf8), validatedRows() != nil else { return false }
+        retire()
+        return true
+    }
+
     struct VerifiedKey {
         let providerOnly: Bool
 
