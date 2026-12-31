@@ -1,6 +1,8 @@
 //! Inactive About presentation. Native owners supply trusted release metadata
 //! and recheck current admission before performing any action.
+mod version;
 use std::rc::Rc;
+pub use version::{CopyDelivery, VersionView};
 
 pub const COPYRIGHT: &str = "Copyright © 2026 Quiddance, LLC. All rights reserved.";
 pub const CHROMIUM_URL: &str = "https://www.chromium.org/";
