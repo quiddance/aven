@@ -2,7 +2,7 @@
 mod commands;
 mod host;
 pub mod switcher;
-pub use host::mount_window;
+pub use host::{mount_window, mount_window_with_toolbar};
 
 use aven_find_ui::{Appearance, FindIntent, FindSnapshot, FindView};
 use aven_sidebar_view::{Intent as SidebarIntent, SidebarView};
