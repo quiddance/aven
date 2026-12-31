@@ -7,7 +7,18 @@ struct PageActions: View {
     @ObservedObject var store: AvenStore
     let confirmPlayback: (PlaybackOption) -> Void
     let dismiss: () -> Void
-    @State private var showingTransparency = false
+    enum Detail: Hashable {
+        case transparency
+        case protection(ObjectIdentifier, String, String)
+    }
+
+    @Observable final class Navigation {
+        var detail: Detail?
+    }
+
+    @State var navigation = Navigation()
+    private var detail: Detail? { navigation.detail }
+    @FocusState private var focus: Detail?
     @State private var contentHeight: CGFloat = 304
     @Environment(\.avenPopoverSizeLimit) private var limit
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -16,7 +27,7 @@ struct PageActions: View {
     var body: some View {
         // Keep the same lookup and approval alive as the prompt or results change height.
         VStack(spacing: 0) {
-            if !showingTransparency {
+            if detail == nil {
                 header
                     .font(.system(size: 13))
                     .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 12)
@@ -32,26 +43,32 @@ struct PageActions: View {
             .frame(maxHeight: min(contentHeight, limit.height))
         }
         .frame(width: 304)
-        .onDisappear { showingTransparency = false }
+        .onDisappear { navigation.detail = nil }
     }
 
     private var controls: some View {
         ZStack(alignment: .topLeading) {
-            if showingTransparency, let host = transparencyHost {
-                SiteAppearanceControls(store: store, host: host, dismiss: dismiss) { showingTransparency = false }
+            if detail == .transparency, let host = transparencyHost {
+                SiteAppearanceControls(store: store, host: host, dismiss: dismiss) { navigation.detail = nil }
                     .id(host)
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+            } else if let detail, detail == protectionDetail {
+                protectionPanel
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
             } else {
                 overview.transition(reduceMotion ? .opacity : .move(edge: .leading))
             }
         }
-        .padding([.horizontal, .bottom], 14).padding(.top, showingTransparency ? 14 : 0).frame(width: 304)
+        .padding([.horizontal, .bottom], 14).padding(.top, detail == nil ? 0 : 14).frame(width: 304)
         .font(.system(size: 13)).foregroundStyle(.primary)
         .clipped()
         .buttonStyle(AvenButtonStyle(layout: .row))
-        .animation(.easeOut(duration: 0.2), value: showingTransparency)
-        .onChange(of: store.selectedTab?.id) { _, _ in showingTransparency = false }
-        .onChange(of: transparencyHost) { _, _ in showingTransparency = false }
+        .animation(.easeOut(duration: 0.2), value: detail)
+        .onChange(of: store.selectedTab?.id) { _, _ in navigation.detail = nil }
+        .onChange(of: transparencyHost) { _, _ in navigation.detail = nil }
+        .onChange(of: protectionDetail) { _, current in
+            if case .protection = detail, detail != current { navigation.detail = nil }
+        }
     }
 
     private var transparencyHost: String? { presentation.transparencyHost }
@@ -72,7 +89,7 @@ struct PageActions: View {
             }
             pageSettings
             if let host = presentation.blockingHost {
-                protection(for: host)
+                protectionSummary(for: host)
             }
         }
     }
@@ -158,8 +175,38 @@ struct PageActions: View {
         }.padding(.horizontal, 6).disabled(!presentation.hasPage)
     }
 
-    @ViewBuilder private func protection(for host: String) -> some View {
-        let _ = store.selectedPageLoad?.protectionDocument
+    var protectionDetail: Detail? {
+        #if AVEN_LORICA
+            let _ = store.selectedPageLoad?.protectionDocument
+            let _ = store.selectedPageLoad?.committedURL
+            guard !store.isPrivate, let host = presentation.blockingHost, let page = store.protectionPage,
+                let token = page.profileDocument, !token.isEmpty,
+                SiteBlockingException.normalizedHost(page.committedURL?.absoluteString ?? "") == host
+            else { return nil }
+            return .protection(ObjectIdentifier(page), token, host)
+        #else
+            return nil
+        #endif
+    }
+
+    @ViewBuilder private var protectionPanel: some View {
+        #if AVEN_LORICA
+            if case .protection(_, let token, let host) = detail, let page = store.protectionPage {
+                LoricaControls(
+                    store: store,
+                    document: .init(page: page, host: host, token: token, dismiss: dismiss) {
+                        let previous = detail
+                        navigation.detail = nil
+                        focus = previous
+                    }
+                )
+                .id(token)
+                .frame(maxWidth: .infinity)
+            }
+        #endif
+    }
+
+    @ViewBuilder private func protectionSummary(for host: String) -> some View {
         let _ = store.selectedPageLoad?.committedURL
         if let page = store.protectionPage,
             SiteBlockingException.normalizedHost(page.committedURL?.absoluteString ?? "") == host
@@ -172,19 +219,10 @@ struct PageActions: View {
                     Text("Ads blocked \(page.blockedAds) · Trackers blocked \(page.blockedTrackers)")
                     Text("Categories can overlap. Change saved settings in a regular window.")
                 }.font(.caption).foregroundStyle(.secondary)
-            } else {
-                #if AVEN_LORICA
-                    if let token = page.profileDocument, !token.isEmpty {
-                        LoricaControls(
-                            store: store, document: .init(page: page, host: host, token: token, dismiss: dismiss)
-                        )
-                        .id(token + "/" + host)
-                        .frame(maxWidth: .infinity)
-                    }
-                #else
-                    nativeProtection(for: host)
-                #endif
             }
+            #if !AVEN_LORICA
+                if !store.isPrivate { nativeProtection(for: host) }
+            #endif
         }
     }
 
@@ -241,22 +279,30 @@ struct PageActions: View {
                         ? "Use the meeting’s own Picture in Picture control, if available."
                         : presentation.pictureInPictureTitle)
             if transparencyHost != nil {
-                Button {
-                    showingTransparency = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(avenSymbol: "circle.lefthalf.filled", size: 14)
-                            .foregroundStyle(.secondary).frame(width: 20)
-                        Text("Transparency and cleanup")
-                        Spacer(minLength: 0)
-                        Image(avenSymbol: "chevron.right", size: 10, weight: .semibold)
-                            .foregroundStyle(.tertiary)
-                    }.padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
-                }
+                disclosure("Transparency and cleanup", symbol: "circle.lefthalf.filled", destination: .transparency)
+            }
+            if let target = protectionDetail {
+                disclosure("Site protection", symbol: "shield.lefthalf.filled", destination: target)
             }
             row("Site Settings", symbol: "gearshape", action: siteSettings)
                 .disabled(presentation.siteSettingsAddress == nil)
         }
+    }
+
+    private func disclosure(_ title: String, symbol: String, destination: Detail) -> some View {
+        Button {
+            navigation.detail = destination
+        } label: {
+            HStack(spacing: 10) {
+                Image(avenSymbol: symbol, size: 14).foregroundStyle(.secondary).frame(width: 20)
+                Text(title)
+                Spacer(minLength: 0)
+                Image(avenSymbol: "chevron.right", size: 10, weight: .semibold)
+                    .foregroundStyle(.tertiary).accessibilityHidden(true)
+            }.padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+        .focused($focus, equals: destination)
     }
 
     private func row(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {

@@ -24,6 +24,7 @@ ENV = {
     "RUNNER_ENVIRONMENT": "github-hosted",
     "RUNNER_OS": "macOS",
     "RUNNER_ARCH": "X64",
+    "MAC_TARGET": "macos-intel",
     "INTEL_STAGE": "notarize",
     "ENGINE_DIGEST": "f" * 64,
     "UNSIGNED_DIGEST": "a" * 64,
@@ -48,6 +49,26 @@ class Rehearsal(unittest.TestCase):
                     worker.guard()
             with patch("subprocess.check_output", return_value=b"1"), self.assertRaises(ValueError):
                 worker.guard()
+
+    def test_native_apple_silicon(self):
+        with (
+            patch.dict(os.environ, MAC_TARGET="macos-arm64", RUNNER_ARCH="ARM64"),
+            patch("platform.system", return_value="Darwin"),
+            patch("platform.machine", return_value="arm64"),
+            patch("subprocess.check_output", side_effect=lambda cmd: b"1" if cmd[-1] == "hw.optional.arm64" else b"0"),
+        ):
+            self.assertEqual(worker.guard(), "notarize")
+            self.assertEqual(worker.key("engine"), "probe/desktop-v1/macos-arm64.zip")
+            self.assertEqual(worker.clean_env()["ENGINE_RUN"], "52804017224")
+            self.assertEqual(worker.clean_env()["MAC_TARGET"], "macos-arm64")
+            for changes in (dict(MAC_TARGET="macos-intel"), dict(RUNNER_ARCH="X64"), dict(MAC_TARGET="other")):
+                with patch.dict(os.environ, changes), self.assertRaises(ValueError):
+                    worker.guard()
+            with patch("platform.machine", return_value="x86_64"), self.assertRaises(ValueError):
+                worker.guard()
+            for result in (b"0", b"1"):
+                with patch("subprocess.check_output", return_value=result), self.assertRaises(ValueError):
+                    worker.guard()
 
     def test_recheck_reads_only_previous_packages_and_writes_only_to_fresh_run(self):
         with (
@@ -83,7 +104,7 @@ class Rehearsal(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=fail):
             (Path(tmp) / "phase").write_text("headed")
             with self.assertRaisesRegex(
-                SystemExit, r"^Intel rehearsal failed during location-prompt after meeting-pip-resize\.$"
+                SystemExit, r"^Mac rehearsal failed during location-prompt after meeting-pip-resize\.$"
             ):
                 worker.execute(Path(tmp), "verify", "work")
         with tempfile.TemporaryFile() as stream:
@@ -203,7 +224,7 @@ class Rehearsal(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as run:
             run.return_value.returncode = 1
             (Path(tmp) / "phase").write_text("private content")
-            with self.assertRaisesRegex(SystemExit, r"^Intel rehearsal failed during startup\.$"):
+            with self.assertRaisesRegex(SystemExit, r"^Mac rehearsal failed during startup\.$"):
                 worker.execute(Path(tmp), "example", "work")
         workflows = Path(worker.__file__).resolve().parents[1] / ".github/workflows"
         caller = (workflows / "intel-rehearsal.yml").read_text()
@@ -219,7 +240,9 @@ class Rehearsal(unittest.TestCase):
             self.assertNotIn(blocked, caller + job)
         self.assertIn("needs: [assemble, example, notarize, verify, upgrade]", caller)
         self.assertIn("needs: [assemble, example]", caller)
-        self.assertIn("runs-on: macos-26-intel", job)
+        self.assertIn("inputs.target == 'macos-arm64' && 'macos-26' || 'macos-26-intel'", job)
+        self.assertEqual(caller.count("target: ${{ inputs.target }}"), 5)
+        self.assertIn("MAC_TARGET: ${{ inputs.target }}", job)
         for name in (
             *worker.integration.SIGNING,
             "HOSTED_SIGNER_REVISION",
