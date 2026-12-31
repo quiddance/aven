@@ -23,7 +23,7 @@ test "$(git rev-parse origin/main)" = "$MAIN"
 test "$(git rev-parse HEAD)" = "$CANDIDATE"
 test "$(git -C ../eidos rev-parse HEAD)" = 7fc24b92ad237326e1a0b33d902c48df57fe4ee2
 test -z "$(git -C ../eidos status --porcelain)"
-git diff --exit-code "$MAIN" -- platforms/windows/WinUI assets/icons
+git diff --exit-code "$MAIN" -- platforms/windows/WinUI assets/icons platforms/desktop/icons platforms/desktop/prototype
 test -z "$(git status --porcelain)"
 export CARGO_TARGET_DIR="$PWD/.local/combined-target"
 probe=tools/eidos-find-probe/combined/Cargo.toml
@@ -47,13 +47,36 @@ lockfile hash and the sibling revision. Cargo does not pin the local Eidos
 checkout. Recheck the revisions and clean trees after building. A dirty
 development run cannot establish a comparison for a committed revision.
 
-Use the linked WinUI Python example. Prepend the absolute path of
-`platforms/windows/WinUI` to `includes`, compile this directory's
-`Capture.cpp` as the client and name the result `FindCapture.exe`. Use
-the #20 backend, headers and scripts together. Stage the matching app-local
-runtime with [font and license](../../presentation/README.md). Verify
-independent files and executable digest on the guest. Record that digest
-as BUILD and retain the source and runtime hashes separately.
+Use the [macOS host builder](build.py) with Python 3.10+ and the same
+[Eidos #22 Arm64 helper](https://github.com/quiddance/eidos/blob/7fc24b92ad237326e1a0b33d902c48df57fe4ee2/scripts/winui.py),
+backend and headers reviewed on 31 December 2026 for QUI-548. Set `EIDOS_LLVM_BIN` to the host LLVM bin directory,
+`EIDOS_MSVC_ROOT` to the extracted MSVC SDK and `EIDOS_WINUI_PROVIDERS` to
+the pinned WinUI providers, all absolute paths. Start from a clean shell
+without global compiler, linker or include overrides. Set ARCHIVE_SHA256
+to the independently recorded lowercase SHA-256 of the verified archive.
+The digest alone cannot verify its source or Cargo flags.
+
+```sh
+python3 -I -B tools/eidos-find-probe/visual/windows/build.py \
+  --main "$MAIN" --candidate "$CANDIDATE" \
+  --archive "$archive" --archive-sha256 "$ARCHIVE_SHA256"
+```
+
+The builder checks local origin/main, HEAD, the clean trees and archive
+before compilation and after linking. The candidate must include fetched
+main and differ from it. The builder compares WinUI, shared desktop
+icons and prototype headers and icon assets with main. It also rejects
+extra files in the checked include directories, including ignored files.
+Use a fresh `.local/visual-windows` slot. A failed build may leave partial
+outputs. Inspect and retire them under the build retention policy before
+retrying. The builder never removes or overwrites a slot.
+
+Retain the JSON receipt for the two Aven revisions, Eidos revision and
+source, lockfile, archive, object and executable digests. Record SDK and
+runtime identities separately. Stage `.local/visual-windows/FindCapture.exe`
+with the matching app-local runtime, [font and license](../../presentation/README.md).
+Verify independent files and the executable digest on the guest. Use the
+verified executable SHA-256 as BUILD. The builder never runs the collector.
 
 ## Capture
 

@@ -1,0 +1,120 @@
+"""Cross-build the hidden Windows ARM64 Find collector on macOS. Never launch it."""
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parent
+ROOT = SOURCE.parents[3]
+EIDOS = ROOT.parent / "eidos"
+REVISION = "7fc24b92ad237326e1a0b33d902c48df57fe4ee2"
+PRODUCT = ("platforms/windows/WinUI", "platforms/desktop/icons", "platforms/desktop/prototype", "assets/icons")
+SDK = ("EIDOS_LLVM_BIN", "EIDOS_MSVC_ROOT", "EIDOS_WINUI_PROVIDERS")
+FLAGS = frozenset(
+    "CL _CL_ LINK _LINK_ LIB LIBPATH INCLUDE CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CC CXX LD SDKROOT "
+    "CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH CCC_OVERRIDE_OPTIONS "
+    "CLANG_CONFIG_FILE_SYSTEM_DIR CLANG_CONFIG_FILE_USER_DIR GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE".split()
+)
+
+
+def environment():
+    if sys.platform != "darwin":
+        raise SystemExit("Requires a macOS host")
+    if any(key.upper() in FLAGS for key in os.environ):
+        raise SystemExit("Remove global compiler, linker, SDK and Git overrides")
+    for key in SDK:
+        path = Path(os.environ.get(key, ""))
+        if not path.is_absolute() or not path.is_dir():
+            raise SystemExit(f"Set {key} to an absolute directory")
+    return {key: os.environ[key] for key in SDK}
+
+
+def digest(path):
+    sha = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "--no-optional-locks", "-C", root, *args], text=True).strip()
+
+
+def verify(args):
+    if git(ROOT, "rev-parse", "origin/main") != args.main or git(ROOT, "rev-parse", "HEAD") != args.candidate:
+        raise SystemExit("Expected full fetched main and candidate HEAD revisions")
+    if args.main == args.candidate or git(ROOT, "merge-base", args.main, args.candidate) != args.main:
+        raise SystemExit("Expected a distinct candidate containing fetched main")
+    if git(EIDOS, "rev-parse", "HEAD") != REVISION:
+        raise SystemExit("Expected Eidos #22")
+    for root, includes in ((ROOT, (*PRODUCT, SOURCE)), (EIDOS, ("backends/windows", "include", "scripts"))):
+        # Include ignored files in the header search paths. They can shadow tracked headers.
+        if git(root, "status", "--porcelain", "--untracked-files=all") or git(
+            root, "ls-files", "--others", "--", *includes
+        ):
+            raise SystemExit(f"Dirty checkout or extra compiler inputs in {root.name}")
+    if git(ROOT, "diff", "--name-only", args.main, args.candidate, "--", *PRODUCT):
+        raise SystemExit("Windows reference inputs differ from main")
+    if (
+        args.archive.name != "aven_combined_probe.lib"
+        or not args.archive.is_file()
+        or digest(args.archive) != args.archive_sha256
+    ):
+        raise SystemExit("Expected the verified combined Windows archive")
+
+
+def reserve(root):
+    local = root / ".local"
+    if local.is_symlink():
+        raise SystemExit("Refusing a linked output directory")
+    out = local / "visual-windows"
+    out.mkdir(mode=0o700, parents=True)
+    return out
+
+
+def build(args):
+    sdk = environment()
+    # This single-purpose process passes only the explicit SDK settings to the cross-builder.
+    os.environ.clear()
+    os.environ.update(sdk, PATH="/usr/bin:/bin")
+    args.archive = args.archive.resolve(strict=True)
+    verify(args)
+    out = reserve(ROOT)
+    os.chdir(out)
+    os.environ["TMPDIR"] = str(out)
+    sibling = EIDOS.resolve(strict=True)
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(sibling / "scripts"))
+    from winui import Arm64
+
+    tool = Arm64()
+    backend = sibling / "backends/windows"
+    includes = [ROOT / PRODUCT[0], backend, sibling / "include", sibling / "scripts"]
+    defines = ["EIDOS_HOST_STATIC", "EIDOS_EXTERNAL_HOST"]
+    client = SOURCE / "Capture.cpp"
+    exe = out / "FindCapture.exe"
+    tool.compile(backend / "main.cpp", out / "backend.obj", includes, defines)
+    tool.compile(client, out / "client.obj", includes, defines)
+    tool.link(exe, [out / "client.obj", out / "backend.obj", args.archive], console=True)
+    verify(args)
+    files = [client, SOURCE.parents[1] / "combined/Cargo.lock", out / "client.obj", out / "backend.obj", exe]
+    hashes = {path.name: digest(path) for path in files}
+    hashes[args.archive.name] = args.archive_sha256
+    print(json.dumps(dict(main=args.main, candidate=args.candidate, eidos=REVISION, sha256=hashes), indent=2))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--main", required=True)
+    parser.add_argument("--candidate", required=True)
+    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--archive-sha256", required=True)
+    try:
+        build(parser.parse_args())
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"Windows capture build failed: {error}") from error
