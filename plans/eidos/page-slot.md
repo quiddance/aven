@@ -18,7 +18,8 @@ Stop input and confirm a newer clear or retire the host before reuse.
 
 Omit `content.focus_page` for ordinary presentation. Only this mount accepts
 that optional field. A request must be a positive UInt64 matching both the
-retained visible key and the new validated navigation key. Initial presentation,
+retained visible key and the new validated navigation key. The Space must
+stay the same and both editors must be absent in the new frame. Initial presentation,
 replacement, hidden pages, explicit null and mismatches reject the request
 and its current frame. After complete acceptance the receiver requests focus
 once on the retained slot. It never implicitly requests focus on a key change.
@@ -31,7 +32,13 @@ owner, changed page, stale revision or still-present editor denies delivery.
 The [paired check](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
 expects one focus command for that exact slot. A subsequent ordinary
 refresh must emit none. This checks issuance. A native callback may run
-later and still needs independent verification across replacement.
+later. Following the 31 December 2026 UTC Eidos consultation, the
+experimental checker and both page probes use [Eidos #55](https://github.com/quiddance/eidos/pull/55)
+at `847322c41277e3c894e9f09cf4c874f2057a10b2`.
+A changed key, Space switch, returning editor or revocation cancels pending
+focus on the wrapper before it can target a replacement child. No other
+control loses focus and a normal same-page refresh does not cancel it.
+This is independent of the shipping SDK pin.
 
 On 31 December 2026 UTC, reviewed Aven `c7d245e4`, the combined frame contract,
 Eidos `677b434` native extension, visibility and focus APIs and the Eidos team's

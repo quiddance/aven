@@ -183,7 +183,7 @@ fn mount(
 impl Window {
     fn clear(&mut self) {
         if let Some(page) = &self.view.page {
-            page.key.set(0);
+            page.publish(0, true);
         }
         if let Some(toolbar) = &mut self.toolbar {
             toolbar.apply(None);
@@ -327,7 +327,12 @@ impl Window {
         let focus = if let Some(raw) = content.focus_page {
             let requested = serde_json::from_str::<NonZeroU64>(raw.get()).ok()?.get();
             let slot = self.view.page.as_ref()?;
-            if slot.key.get() != requested || page_key != Some(requested) {
+            if self.space.as_deref() != Some(space)
+                || find.is_some()
+                || commands.is_some()
+                || slot.key.get() != requested
+                || page_key != Some(requested)
+            {
                 return None;
             }
             Some(slot.element.clone())
@@ -358,7 +363,9 @@ impl Window {
         }
         // Only publish after every component accepted the same window snapshot.
         if let Some(slot) = &self.view.page {
-            slot.key.set(page_key.unwrap_or(0));
+            let interrupt =
+                self.space.as_deref() != Some(space) || scope.is_some() || input.is_some();
+            slot.publish(page_key.unwrap_or(0), interrupt);
         }
         if let Some(target) = focus {
             target.request_focus();

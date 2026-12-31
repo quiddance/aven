@@ -542,6 +542,45 @@ fn page_slot_rejects_input_and_revokes_only_on_current_or_unidentifiable_failure
 }
 
 #[test]
+fn page_replacement_or_interruption_cancels_queued_focus_before_rebinding() {
+    let mut moved = page_frame(3, 7);
+    moved["content"]["space"] = json!(OTHER);
+    moved["content"]["sidebar"]["space"] = json!(OTHER);
+    let mut editing = page_frame(3, 7);
+    editing["content"]["find"] = combined(1)["content"]["find"].take();
+    let mut selecting = page_frame(3, 7);
+    selecting["content"]["commands"] = combined(3)["content"]["commands"].take();
+    selecting["content"]["commands"]["opening"] = json!(3);
+    for next in [moved, editing, selecting, page_frame(3, 8), clear(3)] {
+        for host in [Host::Mac, Host::Windows] {
+            let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+            aven_desktop_view::mount_window_with_page(&mut ui, WINDOW.into(), host).unwrap();
+            let id = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+            assert!(send(&mut ui, &page_frame(1, 7)));
+            page_updates(&mut ui, id);
+            let mut request = page_frame(2, 7);
+            request["content"]["focus_page"] = json!(7);
+            assert!(send(&mut ui, &request));
+            assert!(send(&mut ui, &next));
+            let mut commands = Commands::default();
+            let mut steps = Vec::new();
+            // SAFETY: copy opcodes while this root still owns the command batch.
+            unsafe {
+                assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+                for index in 0..commands.len {
+                    let cmd = &*commands.data.add(index);
+                    if cmd.id == id && matches!(cmd.op, 13 | 65 | 8) {
+                        steps.push(cmd.op);
+                    }
+                }
+            }
+            assert_eq!(&steps[..2], &[13, 65]);
+            assert!(steps[2..].iter().all(|op| *op == 8));
+        }
+    }
+}
+
+#[test]
 fn explicit_focus_is_a_single_request_for_a_retained_visible_page() {
     let request = |n, key, focus: Value| {
         let mut frame = page_frame(n, key);
@@ -577,7 +616,18 @@ fn explicit_focus_is_a_single_request_for_a_retained_visible_page() {
         assert!(send(&mut ui, &clear(4)));
         assert!(!send(&mut ui, &request(5, 7, json!(7))));
         page_updates(&mut ui, id);
+        let mut moved = request(2, 7, json!(7));
+        moved["content"]["space"] = json!(OTHER);
+        moved["content"]["sidebar"]["space"] = json!(OTHER);
+        let mut editing = request(2, 7, json!(7));
+        editing["content"]["find"] = combined(1)["content"]["find"].take();
+        let mut selecting = request(2, 7, json!(7));
+        selecting["content"]["commands"] = combined(2)["content"]["commands"].take();
+        selecting["content"]["commands"]["opening"] = json!(2);
         for bad in [
+            moved,
+            editing,
+            selecting,
             request(1, 7, json!(7)),
             request(2, 8, json!(7)),
             request(2, 8, json!(8)),
@@ -585,6 +635,18 @@ fn explicit_focus_is_a_single_request_for_a_retained_visible_page() {
             request(2, 7, json!(0)),
             request(2, 7, Value::Null),
         ] {
+            // The delivery must be valid in every respect except the focus request.
+            if bad["revision"] == 2 {
+                let mut ordinary = bad.clone();
+                ordinary["content"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("focus_page");
+                let mut peer = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+                aven_desktop_view::mount_window_with_page(&mut peer, WINDOW.into(), host).unwrap();
+                assert!(send(&mut peer, &page_frame(1, 7)));
+                assert!(send(&mut peer, &ordinary));
+            }
             let mut root = Ui::new("Window", "space.aven.synthetic", 900., 700.);
             aven_desktop_view::mount_window_with_page(&mut root, WINDOW.into(), host).unwrap();
             let slot = root.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;

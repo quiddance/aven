@@ -23,6 +23,17 @@ pub(super) struct Slot {
     pub element: Element,
 }
 
+impl Slot {
+    pub fn publish(&self, key: u64, interrupt: bool) {
+        let previous = self.key.get();
+        if previous != 0 && (previous != key || interrupt) {
+            // A delayed native request targets the wrapper, which can outlive its page.
+            self.element.cancel_pending_focus();
+        }
+        self.key.set(key);
+    }
+}
+
 pub(super) fn mount(ui: &mut Ui) -> Slot {
     let key = signal(0);
     let visible = key.clone();
