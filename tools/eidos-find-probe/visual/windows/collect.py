@@ -36,7 +36,11 @@ def cases(setup):
     else:
         states = ("short", "long", "empty")
         widths = (360, 240, 249, 250)
-    for theme in ("light", "dark"):
+    themes = ("light", "dark")
+    if setup == "private":
+        themes = ("dark",)
+        states = ("empty", "short", "long", "no-match")
+    for theme in themes:
         for state in states:
             for width in widths:
                 yield theme, state, width
@@ -111,7 +115,9 @@ if __name__ == "__main__":
         parser = commands.add_parser(role)
         parser.add_argument("stream", type=Path)
         parser.add_argument("output", type=Path)
-        parser.add_argument("--setup", choices=["fresh", "mounted", "initial", "retained", "absent"], required=True)
+        parser.add_argument(
+            "--setup", choices=["fresh", "mounted", "initial", "retained", "absent", "private"], required=True
+        )
         if role != "plan":
             for key in ("revision", "build", "run"):
                 parser.add_argument("--" + key, required=True)

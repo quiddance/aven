@@ -265,15 +265,19 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
     return mode == L"--absent-main" || mode == L"--absent-candidate";
   }
 
+  bool PrivatePalette() const {
+    return mode == L"--private-main" || mode == L"--private-candidate";
+  }
+
   bool Fresh() const {
-    return Initial() || Absent() || mode == L"--fresh-main" ||
-           mode == L"--fresh-candidate";
+    return PrivatePalette() || Initial() || Absent() ||
+           mode == L"--fresh-main" || mode == L"--fresh-candidate";
   }
 
   void CreateSurface() {
     if (mode == L"--main" || mode == L"--fresh-main" ||
         mode == L"--initial-main" || mode == L"--retained-main" ||
-        mode == L"--absent-main") {
+        mode == L"--absent-main" || mode == L"--private-main") {
       bar = std::make_unique<Bar>(
           style, [](const wchar_t*, bool, bool) {}, [] {});
       auto popup = (*bar).*PopupMember(PopupTag{});
@@ -367,7 +371,10 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
         watch = editor.TextChanged(winrt::auto_revoke,
                                    [events](auto&&, auto&&) { ++*events; });
       }
-      for (int pass = 0; pass < (retained ? 3 : 2); ++pass) {
+      const bool privatePalette = PrivatePalette();
+      // The normal-contrast private window uses only the dark pass.
+      for (int pass = privatePalette ? 1 : 0; pass < (retained ? 3 : 2);
+           ++pass) {
         const bool dark = pass == 1;
         if (retained && pass)
           Require(editor.Text() == L"alpha" && *events == 1,
@@ -382,8 +389,9 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
         panel.RequestedTheme(theme);
         if (root)
           root.RequestedTheme(theme);
-        const Color bg =
-            dark ? Color{255, 35, 39, 46} : Color{255, 248, 249, 252};
+        const Color bg = privatePalette ? Color{255, 26, 30, 38}
+                         : dark         ? Color{255, 35, 39, 46}
+                                        : Color{255, 248, 249, 252};
         style.Apply(dark ? Color{255, 245, 247, 250} : Color{255, 26, 32, 43},
                     false);
         if (bar)
@@ -396,6 +404,8 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
         constexpr int kInitialWidths[] = {250, 249, 240, 360};
         std::span<const int> widths =
             (Initial() || Absent()) ? kInitialWidths : kRegularWidths;
+        static constexpr std::string_view kPrivate[] = {"empty", "short",
+                                                        "long", "no-match"};
         static constexpr std::string_view kAbsent[] = {"no-match"};
         static constexpr std::string_view kStandard[] = {"short", "long",
                                                          "empty"};
@@ -406,6 +416,8 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
         static constexpr std::span<const std::string_view> kJourney[] = {
             kSeed, kDark, kReturn};
         std::span<const std::string_view> states = kStandard;
+        if (privatePalette)
+          states = kPrivate;
         if (Absent())
           states = kAbsent;
         if (retained) {
@@ -504,7 +516,18 @@ struct Probe : xaml::ApplicationT<Probe, xaml::Markup::IXamlMetadataProvider> {
                           editor.FocusState() == xaml::FocusState::Unfocused &&
                           !editor.SelectionLength() && editor.Text() == query,
                       "editor state");
-              if (retained || absent)
+              if (privatePalette) {
+                using Solid = xaml::Media::SolidColorBrush;
+                const auto popup = surface.Background().as<Solid>().Color();
+                const auto ink = editor.Foreground().as<Solid>().Color();
+                Require(popup.A == 255 && popup.R == 26 && popup.G == 30 &&
+                            popup.B == 38,
+                        "private popup background");
+                Require(ink.A == 255 && ink.R == 245 && ink.G == 247 &&
+                            ink.B == 250,
+                        "private query foreground");
+              }
+              if (retained || absent || privatePalette)
                 Require(editor.ActualTheme() == theme, "editor theme");
               if (retained) {
                 Require(*events == expectedEvents,
@@ -595,7 +618,8 @@ int wmain(int argc, wchar_t** argv) {
               mode == L"--fresh-candidate" || mode == L"--initial-main" ||
               mode == L"--initial-candidate" || mode == L"--retained-main" ||
               mode == L"--retained-candidate" || mode == L"--absent-main" ||
-              mode == L"--absent-candidate",
+              mode == L"--absent-candidate" || mode == L"--private-main" ||
+              mode == L"--private-candidate",
           "invalid mode");
   OwnedFixtureWatchdog watchdog;
   try {

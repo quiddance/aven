@@ -5,7 +5,7 @@ The main route takes the real [PageFindBar](../../../../platforms/windows/WinUI/
 out of its closed popup by explicit instantiation for this fixture only. It
 uses inert callbacks. The candidate mounts `aven_find_presented_create` inside
 the same kind of outer WinUI border. Only the chosen side is constructed.
-Both use the ordinary [browser palette](../../../../platforms/windows/WinUI/BrowserBackground.h#L308-L342).
+Both default to the ordinary [browser palette](../../../../platforms/windows/WinUI/BrowserBackground.h#L308-L342).
 No browser, native activation, desktop capture or real input is involved.
 
 ## Host build
@@ -94,7 +94,7 @@ Declare the required sets **before** collecting pixels. Include the
 initial-empty comparison for first presentation.
 
 ```sh
-for setup in initial fresh mounted retained absent; do
+for setup in initial fresh mounted retained absent private; do
   python3 -B "$PACK" plan environment.bin "$setup.json" --setup "$setup"
 done
 ```
@@ -107,6 +107,7 @@ a different file for each invocation. Keep the setups separate.
 | fresh | `--fresh-main` | `--fresh-candidate` | Create the controls for each theme, then apply colors before mounting. |
 | mounted | `--main` | `--candidate` | Mount first, then apply light and dark colors to the same controls. |
 | initial | `--initial-main` | `--initial-candidate` | As in fresh, with the query empty from the start. |
+| private | `--private-main` | `--private-candidate` | Apply the normal-contrast private palette before mounting once in dark mode. |
 | absent | `--absent-main` | `--absent-candidate` | As in fresh, with a nonempty query and zero matches. |
 | retained | `--retained-main` | `--retained-candidate` | Apply light before mounting, then switch to dark and back to light on the same editor. |
 
@@ -149,7 +150,7 @@ Check a subsequent clear and restore separately. Keep **mounted** as an
 additional diagnostic. It attaches the Find panel before its first palette
 and clears the query before dark. This sequence cannot isolate recoloring
 of a retained query in an open popup. Preserve all existing comparisons and failures. The hidden
-fixture cannot qualify popup opening, focus, private or high-contrast states.
+fixture cannot qualify popup opening, focus, private window behavior or high contrast.
 
 For a changed native query the collector observes `TextChanged` before
 supplying the synthetic count. The [native handler](../../../../platforms/windows/WinUI/PageFindBar.h#L82-L85)
@@ -162,7 +163,7 @@ trimming separately before and after rendering. A late reset could explain
 the earlier #19 failure, but that run did not identify the failed predicate.
 The cause remains unconfirmed.
 
-For each setup, set prefix to `fresh`, `mounted`, `initial`, `absent` or `retained` and use the following file names.
+For each setup, set prefix to `fresh`, `mounted`, `initial`, `absent`, `retained` or `private` and use the following file names.
 
 ```sh
 set -e
@@ -211,7 +212,8 @@ private windows, screen reader and keyboard checks remain separate.
 ## Control checks across all setups
 
 For each side the collector checks the same controls before and after
-rendering all 71 panels (24 fresh, 24 mounted, 8 initial, 8 absent and 7 retained).
+rendering all 87 panels (24 fresh, 24 mounted, 8 initial, 8 absent, 7 retained
+and 16 private).
 The editor must be visible, enabled and named “Find in page”. Find Previous
 and Find Next must be enabled exactly when the query is nonempty. Close
 Find must remain enabled. All three buttons must be loaded, visible and
@@ -252,6 +254,26 @@ selection and event count before and after rendering. The paired comparison
 checks all pixels, including the query. This synthetic sequence keeps the
 query intact for the full round trip. Earlier scratch captures that also
 cleared the dark query cannot qualify it.
+
+## Synthetic private palette
+
+Use `--setup private` for a separate group of 16 static panels. Following
+[PrivateWindow::ApplyTheme](../../../../platforms/windows/WinUI/PrivateWindow.h#L2545-L2580)
+at Aven `79e9e855`, reviewed 31 December 2026 for QUI-548, apply the dark
+palette once before attaching the panel. Before and after each bitmap,
+check the panel and editor themes, opaque popup background `#1a1e26` and
+editor foreground `#f5f7fa` alongside the regular control assertions.
+The paired comparison checks painted pixels independently of these brush
+readbacks.
+
+Start at `private-dark-empty-360`. On the same controls sample 360, 240,
+249 and 250 DIP in that order for each state. Start empty with disabled
+arrows, then use `alpha` with short and trimmed long counts, followed by
+`absent` with a visible `0 of 0` and enabled arrows. The
+[packager tests](../../../tests/test_find_private_capture.py) check both
+streams, including order and group identity. This fixture never creates
+a private window, profile or browser session. It cannot establish privacy
+isolation, high contrast behavior, physical input or live search results.
 
 ## Nonempty query with zero matches
 
