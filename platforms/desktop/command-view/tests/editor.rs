@@ -174,3 +174,119 @@ fn submit_cannot_be_replayed_by_delayed_edit() {
     send(&mut ui, id, 1, "late", 0);
     assert_eq!(events.borrow().len(), 3);
 }
+
+#[cfg(any(target_os = "macos", windows))]
+mod keys {
+    use super::*;
+    use aven_command_view::EditorPlatform::{Mac, Windows};
+    use std::cell::Cell;
+
+    fn tab(ui: &mut Ui, id: u32) -> bool {
+        let mut handled = 0;
+        // SAFETY: the test owns both the live root and the result byte during the call.
+        assert_eq!(
+            unsafe { eidos::eidos_ui_plain_tab(ui, id, &mut handled) },
+            1
+        );
+        handled == 1
+    }
+
+    #[test]
+    fn owner_decides_plain_tab_only_on_current_committed_rows() {
+        for platform in [Mac, Windows] {
+            let mut ui = Ui::new("Commands", "space.aven.component", 640., 360.);
+            let requests = Rc::new(RefCell::new(Vec::new()));
+            let observed = requests.clone();
+            let completion = Rc::new(Cell::new(true));
+            let pending = completion.clone();
+            let mut view = CommandEditor::mount_with_keys(
+                &mut ui,
+                SESSION,
+                LABEL,
+                String::new(),
+                platform,
+                |event| assert!(matches!(event.input, EditorInput::Edit(_))),
+                move |request| {
+                    observed.borrow_mut().push(request);
+                    !pending.get()
+                },
+            )
+            .unwrap();
+            assert!(view.apply(0, 1, Some(&frame(1))));
+            let id = node(&ui, LABEL);
+            send(&mut ui, id, 1, "に", 1);
+            assert!(!tab(&mut ui, id));
+            send(&mut ui, id, 1, "日本", 2);
+            assert!(!tab(&mut ui, id));
+            assert!(requests.borrow().is_empty());
+            assert!(view.apply(1, 2, Some(&frame(2))));
+            assert!(!tab(&mut ui, id));
+            assert!(ui.inspect().iter().any(|n| n.label == "New Document"));
+            completion.set(false);
+            assert!(tab(&mut ui, id));
+            assert!(!tab(&mut ui, id));
+            send(&mut ui, id, 3, "", 0);
+            assert!(ui.inspect().iter().all(|n| n.label != "New Document"));
+            assert_eq!(requests.borrow().len(), 2);
+            for request in requests.borrow().iter() {
+                assert_eq!(&*request.session, SESSION);
+                assert_eq!((request.revision, request.generation), (2, 1));
+            }
+            assert!(view.apply(1, 3, Some(&frame(3))));
+            batch(|| {
+                view.retire();
+                assert!(!tab(&mut ui, id));
+            });
+            assert_eq!(requests.borrow().len(), 2);
+        }
+    }
+
+    #[test]
+    fn windows_requests_once_and_mac_keeps_ordinary_return() {
+        for platform in [None, Some(Mac), Some(Windows)] {
+            let mut ui = Ui::new("Commands", "space.aven.component", 640., 360.);
+            let delivered = Rc::new(Cell::new(false));
+            let output = delivered.clone();
+            let emit = move |event: EditorEvent| {
+                assert!(matches!(event.input,EditorInput::Submit(m) if m.alt));
+                output.set(true);
+            };
+            let mut view = match platform {
+                None => CommandEditor::mount(&mut ui, SESSION, LABEL, String::new(), emit),
+                Some(p) => CommandEditor::mount_with_keys(
+                    &mut ui,
+                    SESSION,
+                    LABEL,
+                    String::new(),
+                    p,
+                    emit,
+                    |_| false,
+                ),
+            }
+            .unwrap();
+            assert!(view.apply(0, 1, Some(&frame(1))));
+            let id = node(&ui, LABEL);
+            let mut cmds = Commands::default();
+            let mut mode = None;
+            let mut bound = false;
+            // SAFETY: read the owned UI's command batch before dispatching further input.
+            unsafe {
+                assert_eq!(eidos_ui_updates(&mut ui, &mut cmds), 1);
+                for i in 0..cmds.len {
+                    let c = &*cmds.data.add(i);
+                    if c.id == id && c.op == 31 {
+                        mode = Some(c.index);
+                    }
+                    if c.id == id && c.op == 62 {
+                        bound = true;
+                    }
+                }
+            }
+            assert_eq!(mode, Some(if platform == Some(Windows) { 3 } else { 1 }));
+            assert_eq!(bound, platform.is_some());
+            assert!(!tab(&mut ui, id));
+            send(&mut ui, id, 3, "", 4);
+            assert!(delivered.get());
+        }
+    }
+}
