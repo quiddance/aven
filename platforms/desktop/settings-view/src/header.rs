@@ -1,8 +1,10 @@
 //! Shared Settings results and the Windows header. The Swift owner supplies search results and Back availability.
 //! The native search adapter must retain the exact suggestions shown for each event.
+mod mac;
+pub use mac::{MacEvent, MacSearch};
 mod search;
 use aven_desktop_identity::Id;
-use eidos::{signal, style, Align, ButtonVariant, Justify, Signal, Ui};
+use eidos::{signal, style, Align, ButtonVariant, Justify, SearchSuggestions, Signal, Ui};
 use serde::{Deserialize, Deserializer};
 use std::rc::Rc;
 
@@ -78,7 +80,42 @@ struct Gate {
     emit: Emit,
 }
 
+fn popup(revision: u64, shown: Option<&Suggestions>) -> SearchSuggestions {
+    shown.map_or_else(SearchSuggestions::default, |list| SearchSuggestions {
+        items: list
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, label)| eidos::Choice {
+                key: format!("{revision}:{index}"),
+                label: label.clone(),
+            })
+            .collect(),
+        empty_label: list.empty.clone(),
+        open: true,
+    })
+}
+
 impl Gate {
+    fn submit(&self, revision: u64, popup: &Signal<SearchSuggestions>, key: Option<&str>) {
+        let action = popup.with(|results| {
+            if !results.open || results.items.is_empty() {
+                return None;
+            }
+            match key {
+                None => Some("enter".to_owned()),
+                Some(key) => results
+                    .items
+                    .iter()
+                    .position(|item| item.key == key)
+                    .map(|index| format!("pick:{index}")),
+            }
+        });
+        if let Some(action) = action {
+            self.send(revision, &action);
+        }
+    }
+
     fn send(&self, revision: u64, action: &str) -> bool {
         if self.active.get() != Some(revision) {
             return false;

@@ -1,6 +1,6 @@
 //! WinUI owns editing, focus and popup navigation. Swift owns all filtering.
 use super::{Gate, Suggestions, WindowsHeader};
-use eidos::{signal, style, Align, Choice, Signal, Ui, WindowsSuggestionEvent, WindowsSuggestions};
+use eidos::{signal, style, Align, Signal, Ui, WindowsSuggestionEvent, WindowsSuggestions};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -25,22 +25,7 @@ impl Search {
     pub(super) fn present(&self, revision: u64, shown: Option<&Suggestions>) {
         self.displayed.set(Some(revision));
         self.enabled.set(true);
-        self.results
-            .set(shown.map_or_else(WindowsSuggestions::default, |list| {
-                WindowsSuggestions {
-                    items: list
-                        .rows
-                        .iter()
-                        .enumerate()
-                        .map(|(index, label)| Choice {
-                            key: format!("{revision}:{index}"),
-                            label: label.clone(),
-                        })
-                        .collect(),
-                    empty_label: list.empty.clone(),
-                    open: true,
-                }
-            }));
+        self.results.set(super::popup(revision, shown));
     }
 
     fn live(&self) -> Option<u64> {
@@ -60,22 +45,7 @@ impl Search {
 
     fn submit(&self, key: Option<&str>) {
         let Some(revision) = self.live() else { return };
-        let action = self.results.with(|results| {
-            if !results.open || results.items.is_empty() {
-                return None;
-            }
-            match key {
-                None => Some("enter".to_owned()),
-                Some(key) => results
-                    .items
-                    .iter()
-                    .position(|item| item.key == key)
-                    .map(|index| format!("pick:{index}")),
-            }
-        });
-        if let Some(action) = action {
-            self.gate.send(revision, &action);
-        }
+        self.gate.submit(revision, &self.results, key);
     }
 
     fn event(&self, event: WindowsSuggestionEvent, visibility: &impl Fn(u64, bool)) {
