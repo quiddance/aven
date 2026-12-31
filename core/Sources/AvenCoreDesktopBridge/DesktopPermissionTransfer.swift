@@ -11,10 +11,14 @@ final class DesktopPermissionTransfer {
         var once: String?
 
         var valid: Bool {
-            [origin, embedding, message, allow, block, once].compactMap { $0 }.allSatisfy {
-                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && !$0.unicodeScalars.contains { $0.properties.generalCategory == .control }
+            func validText(_ text: String, multiline: Bool) -> Bool {
+                !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && text.unicodeScalars.allSatisfy {
+                        $0.properties.generalCategory != .control || (multiline && $0 == "\n")
+                    }
             }
+            return [origin, allow, block, once].compactMap { $0 }.allSatisfy { validText($0, multiline: false) }
+                && [message, embedding].compactMap { $0 }.allSatisfy { validText($0, multiline: true) }
         }
     }
 
@@ -24,6 +28,7 @@ final class DesktopPermissionTransfer {
     }
 
     struct Stamp: Equatable {
+        let transfer: UUID
         let revision, lifetime: UInt64
     }
 
@@ -44,6 +49,7 @@ final class DesktopPermissionTransfer {
         let canDecide: Bool
     }
 
+    private let identity = UUID()
     private let window: UUID
     private let read: () -> Sample?
     private var sample: Sample?
@@ -81,7 +87,8 @@ final class DesktopPermissionTransfer {
         opening = nil
         sample = nil
         lifetime = max(1, lifetime)
-        return Update(stamp: Stamp(revision: revision, lifetime: lifetime), present: false, bytes: Data())
+        return Update(
+            stamp: Stamp(transfer: identity, revision: revision, lifetime: lifetime), present: false, bytes: Data())
     }
 
     func refresh() -> Update? {
@@ -125,7 +132,7 @@ final class DesktopPermissionTransfer {
             lifetime = max(1, lifetime)
             opening = nil
         }
-        let stamp = Stamp(revision: revision, lifetime: lifetime)
+        let stamp = Stamp(transfer: identity, revision: revision, lifetime: lifetime)
         active = (stamp, presentation.token)
         return Update(stamp: stamp, present: presentation.present, bytes: bytes)
     }
@@ -158,7 +165,6 @@ final class DesktopPermissionTransfer {
     private func resolve(_ decision: Prompt.Decision, stamp: Stamp, close: () -> Void) -> Prompt.Target? {
         guard !busy, opening != nil, let current = active, current.stamp == stamp else { return nil }
         active = nil
-        if decision == .dismiss || sample?.request.canDecide == true { opening = nil }
         busy = true
         defer { busy = false }
         return prompt.resolve(decision, token: current.token, close: close)
