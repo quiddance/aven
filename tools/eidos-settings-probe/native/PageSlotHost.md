@@ -143,3 +143,24 @@ a usable editing width or full Find parity.
 | libaven_settings_probe.a | `635ea8c3631a78c864b258e2db7df74c252705fcea2e17df2fac37c22ce9a1e7` |
 | PageSlotHost.swift | `101b8700eba07b1b99d0f47e73f96d3b497093bef242284ae000ff051ea63cda` |
 | Signed executable | `62d7a5a6ed1d60668732ac792f87450001a18f85c4cc424607dbf328e81927fa` |
+
+## QUI-652 and QUI-653 · Modal command results and editor width
+
+The current probe keeps both compact checks above and adds a separate
+modal mount via `aven_command_overlay_probe_create`. It uses the same
+window fixture and AppKit event path. With command results mounted,
+the New Document center must reach the enabled control while a lower
+page point and the Find edit center hit the same blocking view.
+The first window-local click must emit exactly the revision-one
+`dismiss` envelope for the command opening. A second click over Find
+before the owner closes the commands must leave the event count at one,
+the page untouched and the editor unfocused. Revision two retains
+the page and Find without requesting page focus. Both hit targets must
+be restored, the child must receive the next click and the retained
+editor must accept focus.
+
+Aven’s Mac PageFindBar.swift caps the panel at 360 points. For these
+wide roots and short counts the probe checks a separate 100-point
+minimum on the actual editor to catch the earlier 8-point collapse.
+This synthetic regression check does not set a production minimum or
+qualify narrow windows, long counts or physical keyboard input.

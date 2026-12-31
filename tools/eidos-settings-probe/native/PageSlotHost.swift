@@ -72,7 +72,9 @@ private struct Fixtures {
         precondition(frames.count == 3 && toolbar.count == 6)
     }
 
-    func snapshot(_ revision: Int, page: Int, shown: Bool = true, includeFind: Bool = true) throws -> Data {
+    func snapshot(_ revision: Int, page: Int, shown: Bool = true, includeFind: Bool = true, keepEditor: Bool = false)
+        throws -> Data
+    {
         var frame = frames[revision == 2 ? 1 : 0]
         var bar = toolbar[shown ? revision - 1 : 5]
         guard var content = frame["content"] as? Object, var address = bar["address"] as? Object,
@@ -89,12 +91,12 @@ private struct Fixtures {
             bar["navigation"] = navigation
         }
         content["toolbar"] = bar
-        if revision == 2 { content["focus_page"] = 1 }
+        if revision == 2 && !keepEditor { content["focus_page"] = 1 }
         if revision >= 2 { content.removeValue(forKey: "commands") }
         state["generation"] = page
         find["state"] = state
         find["document"] = page
-        content["find"] = shown && includeFind && revision != 2 ? find : nil
+        content["find"] = shown && includeFind && (revision != 2 || keepEditor) ? find : nil
         frame["content"] = content
         return try JSONSerialization.data(withJSONObject: frame)
     }
@@ -143,7 +145,7 @@ private final class PageSlotHost {
     private var mounted = false
     private var requests = 0
 
-    private func mount(_ owner: String) -> EidosHost {
+    private func mount(_ owner: String, modal: Bool) -> EidosHost {
         let registry = EidosNativeRegistry()
         registry.register("space.aven.page", version: 1) { [self] label, initial, _, _ in
             precondition(label.isEmpty && !mounted)
@@ -160,8 +162,8 @@ private final class PageSlotHost {
                 }, dispose: slot.dispose)
         }
         let pointer = Data(owner.utf8).withUnsafeBytes { bytes in
-            aven_page_slot_probe_create(
-                EidosBytes(data: bytes.bindMemory(to: UInt8.self).baseAddress, len: bytes.count), 1)
+            let id = EidosBytes(data: bytes.bindMemory(to: UInt8.self).baseAddress, len: bytes.count)
+            return modal ? aven_command_overlay_probe_create(id, 1) : aven_page_slot_probe_create(id, 1)
         }
         guard let pointer else { fatalError("Missing page factory") }
         let host = EidosHost(application: pointer, registry: registry)
@@ -188,6 +190,12 @@ private final class PageSlotHost {
         requireKey()
         precondition(hit(point, in: root) === child, "Uncovered page intercepted")
         let before = child.clicks
+        click(point, in: root)
+        precondition(child.clicks == before + 1)
+    }
+
+    private func click(_ point: CGPoint, in root: NSView) {
+        requireKey()
         for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             guard
                 let event = NSEvent.mouseEvent(
@@ -198,7 +206,6 @@ private final class PageSlotHost {
             else { fatalError("Missing local click") }
             window.sendEvent(event)
         }
-        precondition(child.clicks == before + 1)
     }
 
     private func center(_ view: NSView, in root: NSView) -> CGPoint {
@@ -214,7 +221,7 @@ private final class PageSlotHost {
         return bounds
     }
 
-    private func measure(_ host: EidosHost, key: UInt64) -> (Page, CGRect) {
+    private func measure(_ host: EidosHost, key: UInt64, blocked: Bool = false) -> (Page, CGRect) {
         requireKey()
         let root = host.root
         root.layoutSubtreeIfNeeded()
@@ -245,7 +252,7 @@ private final class PageSlotHost {
             let bounds = item.convert(item.bounds, to: root)
             precondition(bounds.intersection(rect).isEmpty || rect.contains(bounds), "Control straddles page edge")
         }
-        for x in [rect.minX + 16, rect.maxX - 16] {
+        for x in [rect.minX + 16, rect.maxX - 16] where !blocked {
             precondition(hit(CGPoint(x: x, y: rect.maxY - 16), in: root) === child, "Page intercepted")
         }
         return (child, rect)
@@ -262,6 +269,7 @@ private final class PageSlotHost {
             fatalError("Missing Find Next")
         }
         let query = overlay(field, page: rect, root: host.root)
+        verifyWidth(query)
         let arrow = overlay(next, page: rect, root: host.root)
         precondition(query.minX > rect.midX && query.maxY < rect.midY && arrow.minX >= query.maxX)
         if key == 1 {
@@ -276,7 +284,7 @@ private final class PageSlotHost {
         return (child, field, rect)
     }
 
-    private func run(replaceBeforeDelivery: Bool) async throws {
+    private func run(replaceBeforeDelivery: Bool, modal: Bool = false) async throws {
         Self.requireGuest()
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -285,12 +293,70 @@ private final class PageSlotHost {
         NSApp.activate(ignoringOtherApps: true)
         try await wait { self.keyWindow }
         let fixtures = try Fixtures()
-        let host = mount(fixtures.owner)
-        if replaceBeforeDelivery {
+        let host = mount(fixtures.owner, modal: modal)
+        if modal {
+            try await verifyModal(host, fixtures)
+        } else if replaceBeforeDelivery {
             try await verifyCancellation(host, fixtures)
         } else {
             try await exercise(host, fixtures)
         }
+    }
+
+    private func verifyWidth(_ query: CGRect) {
+        print("Query width in points", query.width)
+        fflush(stdout)
+        precondition(query.width >= 100, "Collapsed Find query")
+    }
+
+    private func verifyModal(_ host: EidosHost, _ fixtures: Fixtures) async throws {
+        let event: [String: Any] = [
+            "kind": "dismiss", "payload": "1|AAAAAAAA-BBBB-CCCC-DDDD-000000000081|1|1",
+            "revision": 1, "window": fixtures.owner, "version": 1,
+            "space": "AAAAAAAA-BBBB-CCCC-DDDD-000000000001",
+        ]
+        let expected = try JSONSerialization.data(withJSONObject: event, options: .sortedKeys)
+        var received = 0
+        host.onIntent = { bytes in
+            precondition(received == 0 && bytes == expected, "Unexpected modal event")
+            received += 1
+        }
+        let first = try fixtures.snapshot(1, page: 1)
+        precondition(host.updateSnapshot(first))
+        try await Task.sleep(for: .milliseconds(100))
+        let root = host.root
+        let (child, page) = measure(host, key: 1, blocked: true)
+        let items = controls(root)
+        guard let field = items.first(where: { $0.accessibilityIdentifier() == "find.query" }) as? NSTextField,
+            let result = items.first(where: { $0.accessibilityLabel() == "New Document" })
+        else { fatalError("Missing modal controls") }
+        let row = overlay(result, page: page, root: root)
+        verifyWidth(field.convert(field.bounds, to: root))
+        let query = center(field, in: root)
+        let exposed = CGPoint(x: page.minX + 16, y: page.maxY - 16)
+        precondition(page.contains(query) && !row.contains(query) && !row.contains(exposed))
+        guard let shield = hit(exposed, in: root), shield !== child, hit(query, in: root) === shield else {
+            fatalError("Backdrop failed to cover both targets")
+        }
+        precondition(received == 0 && window.makeFirstResponder(nil) && field.currentEditor() == nil)
+        click(exposed, in: root)
+        try await wait { received == 1 }
+        click(query, in: root)
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(child.clicks == 0 && field.currentEditor() == nil && received == 1)
+        let closed = try fixtures.snapshot(2, page: 1, keepEditor: true)
+        precondition(host.updateSnapshot(closed))
+        let (retained, bare) = measure(host, key: 1)
+        precondition(retained === child && bare == page && result.window == nil)
+        let restored = overlay(field, page: page, root: root)
+        verifyWidth(restored)
+        precondition(restored.contains(query))
+        clickPage(child, at: exposed, in: root)
+        precondition(window.makeFirstResponder(field) && field.currentEditor() === window.firstResponder)
+        let clear = try fixtures.clear()
+        precondition(host.updateSnapshot(clear) && child.window == nil && field.window == nil)
+        precondition(host.close() == nil && slot.disposed && received == 1 && !host.updateSnapshot(first))
+        print("PASS modal dismissal and restored hit targets")
     }
 
     private func verifyCancellation(_ host: EidosHost, _ fixtures: Fixtures) async throws {
@@ -378,6 +444,7 @@ private final class PageSlotHost {
             do {
                 try await PageSlotHost().run(replaceBeforeDelivery: false)
                 try await PageSlotHost().run(replaceBeforeDelivery: true)
+                try await PageSlotHost().run(replaceBeforeDelivery: false, modal: true)
                 print("PASS AppKit page slot, layout, focus, replacement and retirement")
                 exit(0)
             } catch { exit(1) }
