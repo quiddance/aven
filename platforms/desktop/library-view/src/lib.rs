@@ -1,8 +1,8 @@
 //! Selected-profile archive results for one window, presentation and search lifetime.
 use aven_desktop_identity::Id;
-use eidos::{signal, style, Signal, Ui};
+use eidos::{batch, signal, style, Signal, Ui};
 use serde::Deserialize;
-use std::{cell::Cell, collections::HashSet, rc::Rc};
+use std::{collections::HashSet, rc::Rc};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -63,11 +63,19 @@ struct Item {
     intent: Option<RestoreIntent>,
 }
 
+fn dispatch(active: &Signal<Option<u64>>, intent: RestoreIntent, emit: &impl Fn(RestoreIntent)) {
+    if active.get() == Some(intent.revision) {
+        // The Swift snapshot is single use across all rows, even on rejection.
+        active.set(None);
+        emit(intent);
+    }
+}
+
 pub struct ArchiveView {
     session: Id,
     latest: u64,
     lifetime: u64,
-    active: Rc<Cell<Option<u64>>>,
+    active: Signal<Option<u64>>,
     items: Signal<Vec<Item>>,
 }
 
@@ -81,16 +89,12 @@ impl ArchiveView {
             session: Id::try_from(session.to_owned()).ok()?,
             latest: 0,
             lifetime: 0,
-            active: Rc::new(Cell::new(None)),
+            active: signal(None),
             items: signal(Vec::new()),
         };
         let active = view.active.clone();
         let rows = view.items.clone();
-        let send = Rc::new(move |intent: RestoreIntent| {
-            if active.get() == Some(intent.revision) {
-                emit(intent);
-            }
-        });
+        let emit = Rc::new(emit);
         ui.scroll(style! {grow:1,min_height:0}, |ui| {
             ui.for_each_keyed(
                 move || rows.get(),
@@ -101,7 +105,8 @@ impl ArchiveView {
                         return;
                     }
                     let click = item.clone();
-                    let send = send.clone();
+                    let emit = emit.clone();
+                    let gate = active.clone();
                     let title = item.clone();
                     let detail = item.clone();
                     let button = ui.button_content(
@@ -110,7 +115,7 @@ impl ArchiveView {
                             let action =
                                 click.with(|i| if i.enabled { i.intent.clone() } else { None });
                             if let Some(action) = action {
-                                send(action);
+                                dispatch(&gate, action, emit.as_ref());
                             }
                         },
                         |ui| {
@@ -122,9 +127,15 @@ impl ArchiveView {
                     );
                     let tokens = ui.tokens();
                     let enabled = item.clone();
+                    let current = active.clone();
                     button.style(move || {
                         let mut style = tokens.list_item_style();
-                        style.enabled = Some(enabled.with(|i| i.enabled));
+                        style.enabled = Some(enabled.with(|i| {
+                            i.enabled
+                                && i.intent
+                                    .as_ref()
+                                    .is_some_and(|intent| current.get() == Some(intent.revision))
+                        }));
                         style
                     });
                     button.button_accessible_label(move || item.with(|i| i.label.clone()));
@@ -142,28 +153,34 @@ impl ArchiveView {
         empty: &str,
         age: impl Fn(f64) -> String,
     ) -> bool {
-        let previous = self.active.take();
-        let items = if revision > self.latest {
-            self.latest = revision;
-            if previous.is_none() {
-                self.lifetime = revision;
+        batch(|| {
+            self.active.set(None);
+            let items = if revision > self.latest {
+                self.latest = revision;
+                // A consumed revision does not end a continuous run of keyed rows.
+                if self.lifetime == 0 {
+                    self.lifetime = revision;
+                }
+                bytes
+                    .and_then(|data| serde_json::from_slice::<Frame>(data).ok())
+                    .filter(|f| f.valid(&self.session, revision))
+                    .and_then(|frame| self.render(frame, empty, age))
+            } else {
+                None
+            };
+            let Some(items) = items else {
+                self.lifetime = 0;
+                self.items.set(Vec::new());
+                return false;
+            };
+            if items.first().is_some_and(|i| i.intent.is_some()) {
+                self.active.set(Some(revision));
+            } else {
+                self.lifetime = 0;
             }
-            bytes
-                .and_then(|data| serde_json::from_slice::<Frame>(data).ok())
-                .filter(|f| f.valid(&self.session, revision))
-                .and_then(|frame| self.render(frame, empty, age))
-        } else {
-            None
-        };
-        let Some(items) = items else {
-            self.items.set(Vec::new());
-            return false;
-        };
-        if items.first().is_some_and(|i| i.intent.is_some()) {
-            self.active.set(Some(revision));
-        }
-        self.items.set(items);
-        true
+            self.items.set(items);
+            true
+        })
     }
 
     fn render(&self, frame: Frame, empty: &str, age: impl Fn(f64) -> String) -> Option<Vec<Item>> {
@@ -229,5 +246,29 @@ impl Drop for ArchiveView {
     fn drop(&mut self) {
         self.active.set(None);
         self.items.set(Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reentrant_delivery_cannot_use_a_second_record_or_consume_a_newer_revision() {
+        let active = signal(Some(1));
+        let intent = |revision, record: &str| RestoreIntent {
+            session: "session".into(),
+            revision,
+            record: record.into(),
+        };
+        let reject = |_| panic!("unexpected restore");
+        dispatch(&active, intent(1, "first"), &|_| {
+            dispatch(&active, intent(1, "second"), &reject);
+            active.set(Some(2));
+            dispatch(&active, intent(1, "first"), &reject);
+        });
+        assert_eq!(active.get(), Some(2));
+        dispatch(&active, intent(2, "second"), &|_| {});
+        assert_eq!(active.get(), None);
     }
 }
