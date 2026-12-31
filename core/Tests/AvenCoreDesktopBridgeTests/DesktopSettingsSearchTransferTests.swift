@@ -119,6 +119,42 @@ final class DesktopSettingsSearchTransferTests: XCTestCase {
         XCTAssertFalse(transfer.canReveal(heading, current: host, features: features, admitted: true))
     }
 
+    func testPresentCommittedSidebarAlongsideHeaderKeepsHeadingAndRejectsStaleClicks() throws {
+        let sidebar = DesktopSettingsTransfer(navigation)
+        func click(_ session: UUID) -> Data {
+            Data("1|\(window.uuidString)|\(session.uuidString)|\(sidebar.revision)|1".utf8)
+        }
+        XCTAssertNotNil(sidebar.refresh(current: host, admitted: true))
+        let initial = navigation.snapshot.scope
+        let prior = click(sidebar.session)
+        XCTAssertNotNil(refresh("trackers"))
+        let effects = try XCTUnwrap(perform(event("enter")))
+        guard case .revealAfterLayout(let heading) = effects.last else { return XCTFail() }
+        let committed = navigation.snapshot.scope
+        XCTAssertNotEqual(initial, committed)
+        XCTAssertNotNil(refresh(""))
+        let back = event("back")
+        XCTAssertNotNil(sidebar.presentCurrent(from: committed, current: host, admitted: true))
+        XCTAssertEqual(committed, navigation.snapshot.scope)
+        XCTAssertTrue(transfer.canReveal(heading, current: host, features: features, admitted: true))
+        XCTAssertFalse(sidebar.perform(prior, current: host, admitted: true))
+        XCTAssertFalse(sidebar.perform(click(transfer.session), current: host, admitted: true))
+        let stale = click(sidebar.session)
+        XCTAssertNotNil(sidebar.presentCurrent(from: committed, current: host, admitted: true))
+        XCTAssertFalse(sidebar.perform(stale, current: host, admitted: true))
+        XCTAssertEqual(perform(back), [.clearSearch, .focusSection(.general), .scrollToTop])
+        XCTAssertNil(sidebar.presentCurrent(from: committed, current: host, admitted: true))
+        XCTAssertFalse(sidebar.perform(click(sidebar.session), current: host, admitted: true))
+        let scope = navigation.snapshot.scope
+        XCTAssertNotNil(sidebar.presentCurrent(from: scope, current: host, admitted: true))
+        let revoked = click(sidebar.session)
+        XCTAssertNil(sidebar.presentCurrent(from: scope, current: host, admitted: false))
+        XCTAssertFalse(sidebar.perform(revoked, current: host, admitted: true))
+        XCTAssertFalse(sidebar.perform(click(sidebar.session), current: host, admitted: true))
+        XCTAssertNotNil(sidebar.presentCurrent(from: scope, current: host, admitted: true))
+        XCTAssertTrue(sidebar.perform(click(sidebar.session), current: host, admitted: true))
+    }
+
     func testScopeAdmissionFeaturesAndDismissalRevokeBackAndSubmission() throws {
         XCTAssertTrue(
             navigation.perform(.openSiteTransparency, from: navigation.snapshot.scope, current: host, admitted: true))
