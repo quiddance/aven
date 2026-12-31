@@ -239,6 +239,28 @@
             XCTAssertEqual(actions, ["inspect", "inspect", "back"])
         }
 
+        func testProfileDefaultsFollowTheInvokingWindow() throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let primary = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
+            defer { primary.shutdown() }
+            let first = primary.selectedProfileID
+            let work = try XCTUnwrap(primary.createProfile("Work"))
+            let windows = RegularWindows(primary: primary)
+            let other = primary.makeRegularWindowStore()
+            windows.add(other)
+            defer { other.shutdown() }
+            let window = other.settingsWindowID
+            other.addSpace(name: "Work", profileID: work)
+            XCTAssertEqual(LoricaControls.permissionProfile(primary, browserID: window), work)
+            XCTAssertEqual(LoricaControls.permissionProfile(primary, browserID: primary.settingsWindowID), first)
+            other.addSpace(name: "Personal", profileID: first)
+            XCTAssertEqual(LoricaControls.permissionProfile(primary, browserID: window), first)
+            windows.remove(other)
+            XCTAssertNil(LoricaControls.permissionProfile(primary, browserID: window))
+            XCTAssertNil(LoricaControls.permissionProfile(primary, browserID: nil))
+        }
+
         func testPermissionsRequireCapabilitiesAndHostConfirmation() throws {
             _ = NSApplication.shared
             let view = LoricaSurface.Container(page: true)

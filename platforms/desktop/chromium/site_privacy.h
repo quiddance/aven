@@ -33,9 +33,7 @@ bool Upgrade(Profile* profile, const GURL& url);
 // A committed page holds a visit until it leaves. A provisional navigation
 // reserves the site and waits for a previous removal before sending requests.
 void Recover(Profile* profile);
-base::ScopedClosureRunner Enter(Profile* profile,
-                                const GURL& url,
-                                bool committed);
+base::ScopedClosureRunner Enter(Profile* profile, const GURL& url);
 // Stop counting this page as open, but retain the returned guard until its
 // unload handlers finish and the WebContents has been destroyed.
 base::ScopedClosureRunner Draining(Profile* profile, const GURL& url);

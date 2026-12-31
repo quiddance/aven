@@ -664,6 +664,16 @@ NSWindow* (*show_authentication_prompt_ui)(
     NSWindow*, NSString*, NSString*, void (^)(NSString*, NSString*)) = nullptr;
 void (*fill_authentication_prompt_ui)(NSWindow*, NSString*, NSString*) = nullptr;
 
+// A blob or initial blank popup may share its opener's web storage. Count
+// the actual nonopaque origin without granting those pages site controls.
+GURL VisitOrigin(content::WebContents* contents) {
+  auto* frame = contents->GetPrimaryMainFrame();
+  if (!frame || frame->IsErrorDocument() ||
+      frame->GetLastCommittedOrigin().opaque())
+    return {};
+  return frame->GetLastCommittedOrigin().GetURL();
+}
+
 NSString* DialogOrigin(content::RenderFrameHost* frame) {
   if (!frame || frame->GetLastCommittedOrigin().opaque())
     return @"This page";
@@ -1191,8 +1201,8 @@ class PageDelegate : public content::WebContentsObserver,
       if (!handle->IsSameDocument()) {
         auto* profile =
             Profile::FromBrowserContext(web_contents()->GetBrowserContext());
-        page_->_siteVisit = aven::privacy::Enter(
-            profile, handle->IsErrorPage() ? GURL() : handle->GetURL(), true);
+        page_->_siteVisit =
+            aven::privacy::Enter(profile, VisitOrigin(web_contents()));
       }
       page_->_profileDocument = NSUUID.UUID.UUIDString;
       history_url_ = GURL();
@@ -1705,6 +1715,7 @@ class PageDelegate : public content::WebContentsObserver,
     _profileKeepAlive = ScopedProfileKeepAlive::TryAcquire(
         profile->GetOriginalProfile(), ProfileKeepAliveOrigin::kBrowserWindow);
     CHECK(_profileKeepAlive);
+    _siteVisit = aven::privacy::Enter(profile, VisitOrigin(_contents.get()));
     _delegate = std::make_unique<PageDelegate>(self);
     _contents->SetDelegate(_delegate.get());
     __weak AVPageImpl* weak_page = self;
@@ -5876,7 +5887,7 @@ std::optional<MigrationCookie> ParseMigrationCookie(
     page->_closing = YES;
     page->_siteDrain = aven::privacy::Draining(
         Profile::FromBrowserContext(page->_contents->GetBrowserContext()),
-        page->_contents->GetLastCommittedURL());
+        VisitOrigin(page->_contents.get()));
     page->_siteVisit.RunAndReset();
     [page stopDeviceCapture];
     page->_contents->ClosePage();
@@ -7269,7 +7280,7 @@ class AvenLinkThrottle : public content::NavigationThrottle {
       reservation_.RunAndReset();
       return DEFER;
     }
-    reservation_ = aven::privacy::Enter(profile, url, false);
+    reservation_ = aven::privacy::Enter(profile, url);
     return PROCEED;
   }
 

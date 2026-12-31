@@ -125,6 +125,18 @@ class Fixture(BaseHTTPRequestHandler):
             return self.repair_page(b"""<script>
                 document.title = localStorage.getItem('own') ? 'session-kept' : 'session-lost';
                 </script>""")
+        if self.path == "/navigation-cookie-redirect":
+            self.send_response(302)
+            self.send_header("Location", other + "/navigation-loricachain-final")
+            self.send_header("Set-Cookie", "lorica=1; Path=/; SameSite=Lax")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        if self.path == "/navigation-blob":
+            return self.repair_page(b"""<script>
+                const html = '<title>blob-ready</title>';
+                location.replace(URL.createObjectURL(new Blob([html], { type: 'text/html' })));
+                </script>""")
         if self.path == "/navigation-embed":
             # A loopback origin can set Secure test cookies in the local fixture.
             return self.repair_page(

@@ -204,6 +204,7 @@
 
         @ObservedObject var store: AvenStore
         var document: Document?
+        var browserID: UUID?
         var profileID: UUID?
         @State private var permissions: ProtectionSnapshot.Permissions?
         var openExceptions: () -> Void = {}
@@ -227,7 +228,7 @@
             .frame(height: height)
             .onDisappear { inspection = nil }
             .task {
-                if document == nil, let profileID, store.selectedProfileID == profileID,
+                if document == nil, let profileID, Self.permissionProfile(store, browserID: browserID) == profileID,
                     store.engine?.profilePermissions != nil, permissionState == nil
                 {
                     // A profile without open tabs may not yet have a Chromium context.
@@ -273,6 +274,13 @@
                 site: site, lists: status, error: error, packs: packs, permissions: permissions)
         }
 
+        static func permissionProfile(_ owner: AvenStore, browserID: UUID?) -> UUID? {
+            guard let browserID, let source = owner.browserSettingsSource(browserID), !source.isPrivate,
+                source.isProfileAccessible(source.selectedProfileID)
+            else { return nil }
+            return source.selectedProfileID
+        }
+
         private var permissionState: ProtectionSnapshot.Permissions? {
             guard !store.isPrivate else { return nil }
             if let target = document {
@@ -280,7 +288,7 @@
                 else { return nil }
                 return .init(values)
             }
-            guard let profileID, store.selectedProfileID == profileID, store.isProfileAccessible(profileID),
+            guard let profileID, Self.permissionProfile(store, browserID: browserID) == profileID,
                 let values = store.engine?.profilePermissions?(profileID.uuidString)
             else { return nil }
             return .init(values)

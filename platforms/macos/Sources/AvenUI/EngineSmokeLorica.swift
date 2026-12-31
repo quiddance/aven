@@ -81,9 +81,11 @@ extension EngineSmoke {
     #if AVEN_LORICA
         func checkPermissions(_ page: AVPage, base: URL) async throws {
             let profile = shortcutStore.selectedProfileID.uuidString
-            func open(_ target: AVPage, _ action: String, _ title: String, line: Int = #line) async throws {
+            func open(
+                _ target: AVPage, _ action: String, _ title: String, origin: URL? = nil, line: Int = #line
+            ) async throws {
                 let previous = target.profileDocument
-                target.load(base.appendingPathComponent("navigation-" + action))
+                target.load((origin ?? base).appendingPathComponent("navigation-" + action))
                 guard await waitFor({ target.profileDocument != previous && !target.loading && target.title == title })
                 else {
                     let reason = target.failure ?? "No load error"
@@ -106,6 +108,9 @@ extension EngineSmoke {
                 guard let page else { throw ProtectionFailure("Missing sibling") }
                 return page
             }
+            // A redirect can set cookies before any document commits.
+            try await open(page, "cookie-redirect", "redirected")
+            try await open(page, "read", "stored-10")
             try await open(page, "save", "stored-11")
             guard let originalCookies = engine.profilePermissions?(profile)?["thirdPartyCookies"] as? Bool
             else { throw ProtectionFailure("Missing cookie default") }
@@ -113,6 +118,13 @@ extension EngineSmoke {
                 guard engine.setProfilePermission?("thirdPartyCookies", value: block, profile: profile) == true
                 else { throw ProtectionFailure("Could not change cookie default") }
                 try await open(page, "embed", block ? "embed-off" : "embed-on")
+                if block {
+                    try await open(page, "save", "stored-11", origin: fixture)
+                    try set(page, "siteCookies", true)
+                    try set(page, "siteCookies", false)
+                    try await open(page, "read", "stored-11", origin: fixture)
+                    try await open(page, "embed", "embed-off")
+                }
             }
             let before = page.profileDocument ?? ""
             try set(page, "scripts", true)
@@ -146,6 +158,7 @@ extension EngineSmoke {
             let peer = try await sibling(shortcutStore.selectedProfileID)
             try await open(peer, "read", "stored-11")
             try set(page, "forget", true)
+            try await open(peer, "blob", "blob-ready")
             let token = page.profileDocument
             page.load(fixture.appendingPathComponent("cosmetic-control"))
             guard await waitFor({ page.profileDocument != token && !page.loading }) else {
@@ -155,6 +168,9 @@ extension EngineSmoke {
             engine.closePage(peer.identifier)
             try await open(page, "read", "stored-00")
             try await open(other, "read", "stored-11")
+            try await open(page, "read", "stored-11", origin: fixture)
+            try await open(page, "cookie-redirect", "redirected")
+            try await open(page, "read", "stored-00")
             try set(page, "forget", false)
             guard engine.setProfilePermission?("upgrade", value: true, profile: profile) == true,
                 let url = URL(string: "http://upgrade.aven.test/navigation-read")
@@ -313,7 +329,8 @@ extension EngineSmoke {
             func showPrivacy(height: CGFloat) {
                 let size = NSSize(width: 550, height: height)
                 panel.setContentSize(size)
-                let privacy = ContentBlockingSettings(store: shortcutStore)
+                let privacy = ContentBlockingSettings(
+                    store: shortcutStore, browserID: shortcutStore.settingsWindowID)
                 panel.contentView = NSHostingView(rootView: privacy.background(Color(nsColor: .windowBackgroundColor)))
                 panel.setContentSize(size)
             }

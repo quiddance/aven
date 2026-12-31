@@ -62,12 +62,14 @@ class Visits final : public base::SupportsUserData::Data,
   ~Visits() override;
 
   // Reserve even when forgetting is currently off. A sibling may opt in later.
-  base::ScopedClosureRunner Enter(const GURL& url, bool committed) {
+  base::ScopedClosureRunner Enter(const GURL& url) {
     const auto domain = Domain(url);
     if (domain.empty())
       return {};
     ++live_[domain];
-    if (committed && Enabled(domain))
+    // Even an uncommitted response (redirect, download or 204) can write
+    // cookies. Reserve only after the previous removal has completed.
+    if (Enabled(domain))
       Mark(domain);
     return base::ScopedClosureRunner(
         base::BindOnce(&Visits::Leave, weak_.GetWeakPtr(), domain));
@@ -174,8 +176,23 @@ class Visits final : public base::SupportsUserData::Data,
     if (it == draining_.end() || --it->second)
       return;
     draining_.erase(it);
-    if (closing_.contains(domain))
-      Clear(domain);
+    if (!closing_.contains(domain))
+      return;
+    // An inherited document can arrive without a network request.
+    if (!profile_ || profile_->ShutdownStarted() || live_.contains(domain) ||
+        !Enabled(domain) || !Read("pending:", domain)) {
+      auto done = closing_.extract(domain);
+      if (profile_ && !profile_->ShutdownStarted())
+        Release(done.mapped());
+      return;
+    }
+    Clear(domain);
+  }
+
+  static void Release(std::vector<base::OnceClosure>& waiters) {
+    for (auto& resume : waiters)
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, std::move(resume));
   }
 
   void Clear(const std::string& domain) {
@@ -238,9 +255,7 @@ void Visits::OnBrowsingDataRemoverDone(uint64_t failed) {
     }
   }
   auto done = clearing_.extract(current_);
-  for (auto& resume : done.mapped())
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
-                                                             std::move(resume));
+  Release(done.mapped());
   if (!clearing_.empty())
     StartRemoval();
 }
@@ -288,11 +303,9 @@ void Recover(Profile* profile) {
   Visits::Get(profile);
 }
 
-base::ScopedClosureRunner Enter(Profile* profile,
-                                const GURL& url,
-                                bool committed) {
+base::ScopedClosureRunner Enter(Profile* profile, const GURL& url) {
   if (auto* visits = Visits::Get(profile))
-    return visits->Enter(url, committed);
+    return visits->Enter(url);
   return {};
 }
 
@@ -329,7 +342,8 @@ Permissions Read(Profile* profile, const GURL& url) {
         prefs->GetDict(kSettings).FindBool("upgrade").value_or(false);
   } else {
     if (auto cookies = ReadRule(settings, url, ContentSettingsType::COOKIES)) {
-      result.site_cookies = cookies->blocked;
+      if (!cookies->blocked || cookies->exact)
+        result.site_cookies = cookies->blocked;
       result.custom |= cookies->exact;
     }
     result.domain = Domain(url);
@@ -389,7 +403,13 @@ bool Change(Profile* profile,
     const auto before = ReadRule(settings, url, type);
     if (!before || (reset && !before->exact))
       continue;
-    const auto setting = reset   ? CONTENT_SETTING_DEFAULT
+    // An explicit cookie ALLOW with a wildcard secondary pattern would
+    // exempt this origin when embedded on unrelated sites. Only add or
+    // remove exact blocks. Never relax an inherited block.
+    if (!script && !reset && (!state.site_cookies || before->blocked == value))
+      return state.site_cookies && before->blocked == value;
+    const auto setting = (reset || (!script && !value))
+                             ? CONTENT_SETTING_DEFAULT
                          : value ? CONTENT_SETTING_BLOCK
                                  : CONTENT_SETTING_ALLOW;
     if (url.is_empty())

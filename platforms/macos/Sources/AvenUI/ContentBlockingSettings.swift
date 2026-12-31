@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentBlockingSettings: View {
     @ObservedObject var store: AvenStore
+    var browserID: UUID?
     @State private var exceptionsOpen = false
     @FocusState private var editing: Bool
     @State private var site = ""
@@ -24,11 +25,12 @@ struct ContentBlockingSettings: View {
                         exceptions
                     } else {
                         SettingsGroup("Site protection") {
-                            LoricaControls(
-                                store: store, profileID: store.selectedProfileID,
-                                openExceptions: { exceptionsOpen = true }
-                            )
-                            .id(store.selectedProfileID)
+                            if let browserID, let source = store.browserSettingsSource(browserID) {
+                                ProfileControls(owner: store, source: source) { exceptionsOpen = true }
+                                    .id(source.settingsWindowID)
+                            } else {
+                                LoricaControls(store: store, openExceptions: { exceptionsOpen = true })
+                            }
                         }
                     }
                 #else
@@ -125,3 +127,22 @@ struct SiteBlockingControls: View {
             })
     }
 }
+
+#if AVEN_LORICA
+    // Settings belongs to the primary window. The selected profile belongs
+    // to the invoking window and can change while Settings stays open.
+    private struct ProfileControls: View {
+        let owner: AvenStore
+        @ObservedObject var source: AvenStore
+        let openExceptions: () -> Void
+
+        var body: some View {
+            let browserID = source.settingsWindowID
+            let profileID = LoricaControls.permissionProfile(owner, browserID: browserID)
+            LoricaControls(
+                store: owner, browserID: browserID, profileID: profileID, openExceptions: openExceptions
+            )
+            .id(profileID)
+        }
+    }
+#endif
