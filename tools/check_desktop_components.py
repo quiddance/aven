@@ -80,20 +80,30 @@ def verify_inputs(swift=SCRATCH / "swift", cargo=SCRATCH / "cargo"):
 
 def swift_count(output):
     classes = set()
-    passed = 0
+    passed = set()
+    finished = False
+    total = None
     for line in output.splitlines():
+        if line.startswith("Test Suite 'Selected tests' passed at "):
+            if finished:
+                raise ValueError("Repeated XCTest completion")
+            finished = True
+        if finished and (summary := ci_swift.TOTAL.search(line)):
+            if total is not None or "skipped" in line:
+                raise ValueError("Unexpected XCTest totals")
+            total = tuple(map(int, summary.groups()))
         if match := ci_swift.CASE.search(line):
             name, status = match.groups()
             suite = name.split()[0]
-            if suite not in SWIFT or status != "passed":
+            if finished or name in passed or suite not in SWIFT or status != "passed":
                 raise ValueError(f"Unexpected XCTest result in {suite}")
             classes.add(suite)
-            passed += 1
+            passed.add(name)
     if missing := set(SWIFT) - classes:
         raise ValueError("Missing passing XCTest cases in " + ", ".join(sorted(missing)))
-    if "Test Suite 'Selected tests' passed" not in output:
-        raise ValueError("Missing XCTest completion")
-    return passed
+    if total != (len(passed), 0, 0):
+        raise ValueError("Missing or inconsistent XCTest completion")
+    return len(passed)
 
 
 def rust_count(output):

@@ -14,11 +14,19 @@ class DesktopComponentTests(unittest.TestCase):
     def test_swift_requires_passing_case_in_every_approved_class_and_completion(self):
         lines = [f"Test Case '-[{suite} testExample]' passed (0.01 seconds)." for suite in checks.SWIFT]
         lines.append("Test Suite 'Selected tests' passed at 2026-12-31.")
+        count = len(checks.SWIFT)
+        lines.append(f"Executed {count} tests, with 0 failures (0 unexpected)")
         output = "\n".join(lines)
         self.assertEqual(checks.swift_count(output), len(checks.SWIFT))
         for bad in [
             "\n".join(lines[1:]),
             "\n".join(lines[:-1]),
+            "\n".join(lines[:-2] + lines[-1:]),
+            output.replace(f"{count} tests", f"{count + 1} tests"),
+            output.replace("0 failures", "1 failure"),
+            output.replace("0 unexpected", "1 unexpected"),
+            output.replace("0 failures", "1 test skipped and 0 failures"),
+            lines[0] + "\n" + output,
             output.replace("passed", "skipped", 1),
             lines[0].replace("testExample", "testOther").replace("passed", "skipped") + "\n" + output,
             output.replace("passed", "failed", 1),
