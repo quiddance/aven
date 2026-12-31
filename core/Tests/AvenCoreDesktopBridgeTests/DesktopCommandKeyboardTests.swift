@@ -416,9 +416,11 @@ extension DesktopCommandKeyboardTests {
             }
             for n: UInt64 in [1, 2] {
                 let text = String(n)
+                let nested = try dismissal(first, generation: n - 1)
                 XCTAssertTrue(
                     f.root.commitEdit(edit(f, first, id, n), draft: text, state: f.state, bar: f.bar) {
-                        (id, self.editor(text, generation: n))
+                        XCTAssertFalse(f.root.consumeDismissal(nested, state: f.state, bar: f.bar))
+                        return (id, self.editor(text, generation: n))
                     })
             }
             XCTAssertFalse(try consume(first, nil))
@@ -429,6 +431,56 @@ extension DesktopCommandKeyboardTests {
             if refresh { XCTAssertFalse(try consume(first, 2)) }
             XCTAssertTrue(try consume(current, 2))
             XCTAssertFalse(try consume(current, 2))
+        }
+    }
+}
+
+extension DesktopCommandKeyboardTests {
+    func testSplitOpeningRejectsBoundEditorBeforeSendingButSupportsLegacyRows() throws {
+        let f = try fixture(split: true)
+        f.bar.setEditorQuery("Docs")
+        let original = try f.show()
+        XCTAssertFalse(
+            f.root.present(f.state, find: nil, bar: f.bar, commandEditor: UUID()) { _ in
+                XCTFail("An editor cannot bind to an Add Split bar")
+                return true
+            })
+        let replacement = try f.show()
+        XCTAssertNotEqual(original.session, replacement.session)
+    }
+
+    func testExternalQueryReplacementRequiresFreshBindingBeforeEditingOrRefreshing() throws {
+        for stage in ["initial", "pending", "refreshed"] {
+            let f = try fixture()
+            let id = UUID()
+            var current = try f.show(editorID: id, generation: 0)
+            var generation: UInt64 = 1
+            if stage != "initial" {
+                XCTAssertTrue(
+                    f.root.commitEdit(edit(f, current, id, generation), draft: "A", state: f.state, bar: f.bar) {
+                        (id, self.editor("A"))
+                    })
+                generation += 1
+                if stage == "refreshed" { current = try f.show(editorID: id) }
+            }
+            f.bar.setEditorQuery("B")
+            XCTAssertFalse(
+                f.root.commitEdit(edit(f, current, id, generation), draft: "C", state: f.state, bar: f.bar) {
+                    XCTFail("A replaced lookup must fail preflight")
+                    return nil
+                })
+            XCTAssertFalse(
+                f.root.present(f.state, find: nil, bar: f.bar, commandEditor: id) { _ in
+                    XCTFail("A stale field must not receive a result frame")
+                    return true
+                })
+            let rebound = try f.show(editorID: UUID(), generation: 0)
+            XCTAssertNotEqual(current.session, rebound.session)
+            XCTAssertTrue(
+                f.root.submitKeyboard(
+                    rebound, state: f.state, bar: f.bar, editor: { self.editor("B", generation: 0) },
+                    admit: { $0 == .navigation }
+                ) { _, kind, _ in XCTAssertEqual(kind, .navigate) })
         }
     }
 }

@@ -61,7 +61,15 @@ final class DesktopCommandTransfer {
     private(set) var revision: UInt64 = 0
     let editorID: UUID?
     private(set) var editGeneration: UInt64 = 0
-    private var pendingEdit: UUID?
+    private var editorLookup: UUID
+    private var pendingEdit = false
+
+    var editorIsCurrent: Bool {
+        guard editorID != nil else { return true }
+        guard let bar else { return false }
+        return editorLookup == bar.editorLookup && bar.acceptsEditorInput
+    }
+
     private var bar: DesktopCommandBar?
     private var current: (stamp: DesktopCommandBar.ProjectionStamp, rows: DesktopCommandRows)?
     private let includeFrequent: Bool
@@ -69,24 +77,27 @@ final class DesktopCommandTransfer {
 
     init(bar: DesktopCommandBar, includeFrequent: Bool, editorID: UUID? = nil) {
         self.editorID = editorID
+        editorLookup = bar.editorLookup
         self.bar = bar
         self.includeFrequent = includeFrequent
     }
 
     func retire() {
-        pendingEdit = nil
+        pendingEdit = false
         current = nil
         handles = DesktopCommandHandles()
         bar = nil
     }
 
     func refresh() -> Data? {
-        pendingEdit = nil
+        pendingEdit = false
         current = nil
-        guard let bar, revision < UInt64.max else { return nil }
+        guard let bar, editorIsCurrent, revision < UInt64.max else { return nil }
         revision += 1
         let rows = bar.projectedRows(includeFrequent: includeFrequent)
-        guard let values = handles.replace(rows), let rows, let stamp = bar.projectionStamp else { return nil }
+        guard editorIsCurrent, let values = handles.replace(rows), let rows, let stamp = bar.projectionStamp else {
+            return nil
+        }
         let payload = Payload(
             session: session, revision: revision,
             list: zip(rows.list, values).map(Payload.Row.init),
@@ -132,7 +143,7 @@ final class DesktopCommandTransfer {
     }
 
     private func validatedRows() -> DesktopCommandRows? {
-        guard let bar, let current else { return nil }
+        guard let bar, let current, editorIsCurrent else { return nil }
         guard bar.projectionStamp == current.stamp,
             bar.projectedRows(includeFrequent: includeFrequent) == current.rows,
             bar.projectionStamp == current.stamp
@@ -148,18 +159,14 @@ final class DesktopCommandTransfer {
         let scope = "\(session.uuidString)|\(opening)|\(revision)"
         let expected = editorID == nil ? "1|\(scope)" : "2|\(scope)|\(editGeneration)"
         guard payload.utf8.elementsEqual(expected.utf8) else { return false }
-        if let pendingEdit {
-            // During typing the rows are retired, but the opening remains dismissible.
-            guard bar?.hasCommittedEdit(pendingEdit) == true else { return false }
-        } else {
-            guard validatedRows() != nil else { return false }
-        }
+        // During typing the rows are retired, but the bound lookup remains dismissible.
+        guard editorIsCurrent, pendingEdit || validatedRows() != nil else { return false }
         retire()
         return true
     }
 
     func acceptsEdit(editor: UUID, generation: UInt64) -> Bool {
-        editorID == editor && editGeneration < .max && generation == editGeneration + 1
+        editorID == editor && editorIsCurrent && editGeneration < .max && generation == editGeneration + 1
     }
 
     func commitEdit(editor: UUID, generation: UInt64, draft: String) -> Bool {
@@ -167,7 +174,8 @@ final class DesktopCommandTransfer {
             let marker = bar.commitEditorQuery(draft)
         else { return false }
         // Several edits may share a result revision. Even identical bytes retire its actions.
-        pendingEdit = marker
+        editorLookup = marker
+        pendingEdit = true
         editGeneration = generation
         current = nil
         return true
