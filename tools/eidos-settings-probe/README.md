@@ -1,12 +1,36 @@
-# Named desktop host checks · QUI-573, QUI-575 and QUI-579
+# Named desktop host checks · QUI-573, QUI-575, QUI-579 and QUI-583
 
 This standalone test links [Settings controls](../../plans/eidos/settings-view.md) with the existing [combined probe](../eidos-find-probe/combined/README.md). Folio owns the only default factory. Both Lorica factories and the Find factories remain in the same Rust archive. There is no shipping build change. Never link this test archive alongside a production Eidos runtime.
 
 Use the same archive for the [regular window](Desktop.md) and
 [toolbar](native/Toolbar.md) hosts. The [WinUI toolbar probe](native/windows/toolbar.md)
 uses the same six synthetic frames as AppKit. Build the Rust archive and
-native backends from Eidos #27 together. Earlier results tied to #26 apply
+native backends from Eidos #29 together. Earlier results tied to #26 or #27 apply
 only to the recorded binaries.
+
+## Permission protocol
+
+The [permission factory](native/PermissionProbe.h) takes a canonical window UUID
+and platform 1 for Mac or 2 for Windows. Supply the fixture window separately.
+A null result rejects setup. Each returned UI belongs to one host on its
+creating thread. Destroy it once. Discard the host on any snapshot rejection
+because the native hierarchy may still show the previous frame.
+
+Send the [four synthetic JSON lines](../../platforms/desktop/permission-view/tests/fixtures/permission-v1.jsonl)
+in order, one exact UTF-8 line per snapshot without line terminators. The
+factory assigns revisions 1 through 4 and opening numbers 1, 1, 2, 3.
+A fifth snapshot of zero bytes clears the third opening. Use a new root to
+repeat. Other sequences fail closed. Handle each intent as the exact ASCII
+bytes `1|WINDOW|TOKEN|ACTION` with `allow`, `allow-once` or `block`.
+The fixture supplies the token and controls eligibility. No host permissions
+or actual requests participate.
+
+Reviewed 31 December 2026 against Aven `d45be902`, its
+[permission view](../../plans/eidos/permission-view.md) and Eidos #29.
+The [headless host tests](tests/host.rs) exercise disabled choices, exact
+single-use replies, stale nodes, clear and rejected inputs in the standalone
+Rust archive. Native rendering, accessibility and live grant behavior are
+outside these tests.
 
 ## Settings protocol
 
@@ -18,7 +42,7 @@ Each delivery is a positive, strictly increasing little-endian UInt64 revision f
 
 ## Build on the Mac host
 
-Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `76758d57c160b808f49555ef01517ccea76ea052`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `80230623`. Use an isolated candidate slot.
+Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `6c0430434494c4ecaf0d569187dc5382a9f8a38e`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `80230623`. Use an isolated candidate slot.
 
 ```zsh
 (
@@ -42,7 +66,7 @@ Check native definitions with Xcode LLVM. Expect one strong text definition of e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 for lib in .local/settings-target/aarch64-apple-darwin/debug/libaven_settings_probe.a .local/settings-target/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
   xcrun llvm-nm --no-llvm-bc --defined-only --extern-only "$lib" |
-    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
+    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
 done
 ```
 

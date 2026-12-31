@@ -131,3 +131,54 @@ pub unsafe extern "C" fn aven_toolbar_probe_create(window: Bytes, platform: u32)
         ui
     })
 }
+
+/// Fixed synthetic permission sequence. Drop the root on any rejected snapshot.
+///
+/// # Safety
+/// Supply a readable UUID for this call and transfer or destroy the returned non-null
+/// handle exactly once on its creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_permission_probe_create(window: Bytes, platform: u32) -> *mut Ui {
+    use aven_permission_view::{Host, PermissionView};
+
+    let host = match platform {
+        1 => Host::Mac,
+        2 => Host::Windows,
+        _ => return std::ptr::null_mut(),
+    };
+    let Some(id) = (unsafe { identity(window) }) else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Permission", "space.aven.permissionprobe", 336., 360.);
+        let intents = ui.host_intents();
+        let view = PermissionView::mount(&mut ui, host, id.as_str(), move |_, _, bytes| {
+            intents.send(bytes);
+        })
+        .expect("validated permission identity");
+        let view = RefCell::new(view);
+        let frames = include_str!(
+            "../../../platforms/desktop/permission-view/tests/fixtures/permission-v1.jsonl"
+        );
+        let sequence = RefCell::new(
+            frames
+                .lines()
+                .zip([1, 1, 2, 3])
+                .chain([("", 3)])
+                .enumerate(),
+        );
+        ui.on_snapshot(move |bytes| {
+            if let Some((index, (expected, opening))) = sequence.borrow_mut().next() {
+                if bytes == expected.as_bytes()
+                    && view.borrow_mut().apply(index as u64 + 1, opening, bytes)
+                {
+                    return Ok(());
+                }
+            }
+            // A rejected host update need not flush. Also invalidate Rust-side callbacks.
+            view.borrow_mut().apply(u64::MAX, 3, b"");
+            Err("Invalid permission fixture sequence".into())
+        });
+        ui
+    })
+}

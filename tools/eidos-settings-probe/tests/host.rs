@@ -345,3 +345,100 @@ fn toolbar_rejects_invalid_platform_owner_and_snapshot() {
         }
     }
 }
+
+const PERMISSION: &str =
+    include_str!("../../../platforms/desktop/permission-view/tests/fixtures/permission-v1.jsonl");
+
+fn permission(window: &str, platform: u32) -> Root {
+    // SAFETY: the supplied UUID lives through this call. Root owns the resulting UI.
+    let ptr = unsafe {
+        aven_settings_probe::aven_permission_probe_create(bytes(window.as_bytes()), platform)
+    };
+    assert!(!ptr.is_null());
+    let mut root = Root(ptr);
+    assert!(root.drain().is_empty());
+    root
+}
+
+#[test]
+fn permission_sequences_emit_scoped_single_use_decisions() {
+    assert_eq!(PERMISSION.lines().count(), 4);
+    for platform in [1, 2] {
+        let mut root = permission(WINDOW, platform);
+        let mut previous = None;
+        for (index, line) in PERMISSION.lines().chain([""]).enumerate() {
+            // SAFETY: inspect the owned root synchronously and copy node snapshots.
+            let nodes = unsafe {
+                assert_eq!(eidos_ui_snapshot(root.0, bytes(line.as_bytes())), 1);
+                (*root.0).inspect()
+            };
+            assert!(root.drain().is_empty());
+            if let Some(id) = previous {
+                assert!(root.click(id).is_empty());
+            }
+            let find = |text: &str| {
+                nodes
+                    .iter()
+                    .find(|node| node.text == text)
+                    .map(|node| node.id)
+            };
+            if line.is_empty() {
+                assert!(nodes.iter().all(|node| node.text.is_empty()));
+                continue;
+            }
+            assert_eq!(find("Allow This Time").is_some(), index < 2);
+            let (label, action) = match index {
+                0 => ("Allow", None),
+                1 => ("Allow This Time", Some("allow-once")),
+                2 => ("Don’t Allow", Some("block")),
+                3 => ("Allow", Some("allow")),
+                _ => unreachable!(),
+            };
+            let id = find(label).unwrap();
+            let events = root.click(id);
+            if let Some(action) = action {
+                assert_eq!(
+                    events,
+                    [format!(
+                        "1|{WINDOW}|AAAAAAAA-BBBB-CCCC-DDDD-{:012}|{action}",
+                        11 + index
+                    )
+                    .into_bytes()]
+                );
+            } else {
+                assert!(events.is_empty());
+            }
+            assert!(root.click(id).is_empty());
+            previous = Some(id);
+        }
+    }
+}
+
+#[test]
+fn permission_factory_rejects_invalid_owner_platform_or_sequence() {
+    for (window, platform) in [(WINDOW, 0), (WINDOW, 3), ("bad", 1)] {
+        // SAFETY: inputs are static, and invalid calls must not create a UI.
+        assert!(unsafe {
+            aven_settings_probe::aven_permission_probe_create(bytes(window.as_bytes()), platform)
+        }
+        .is_null());
+    }
+    let first = PERMISSION.lines().next().unwrap();
+    let second = PERMISSION.lines().nth(1).unwrap();
+    for (window, frames) in [
+        (PEER, vec![first]),
+        (WINDOW, vec![second]),
+        (WINDOW, vec![first, ""]),
+        (WINDOW, vec![first, second, second]),
+    ] {
+        let root = permission(window, 2);
+        let last = frames.len() - 1;
+        for (i, line) in frames.into_iter().enumerate() {
+            // SAFETY: the borrowed frame is static and the owned root drops after rejection.
+            assert_eq!(
+                unsafe { eidos_ui_snapshot(root.0, bytes(line.as_bytes())) },
+                i32::from(i != last)
+            );
+        }
+    }
+}
