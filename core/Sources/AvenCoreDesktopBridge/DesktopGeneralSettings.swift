@@ -10,9 +10,11 @@ final class DesktopGeneralSettings {
         let startup, sidebar, switcher: Data
         let defaultBrowser: Data?
         let transparency: Data?
+        let updates: Data?
     }
 
     enum Effect: Equatable {
+        case updates(DesktopUpdateSettings.Request)
         case startup(DesktopStartupSettings.Effect)
         case sidebar(DesktopSidebarSettings.Effect)
         case macSwitcher(TabSwitcherPreferences)
@@ -41,6 +43,7 @@ final class DesktopGeneralSettings {
         let browser: DefaultBrowser?
         let transparency: Transparency?
         let displayed: TransparencyFrame?
+        let updates: DesktopUpdateSettings?
     }
 
     enum DefaultBrowser: Equatable {
@@ -107,6 +110,7 @@ final class DesktopGeneralSettings {
     private let navigation: Navigation
     private weak var owner: DesktopWorkspace?
     private var active: Presentation?
+    let updatesSession = UUID()
     let transparencySession = UUID()
     let defaultBrowserSession = UUID()
 
@@ -141,7 +145,7 @@ final class DesktopGeneralSettings {
 
     func present(
         from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, facts: Facts,
-        defaultBrowser: DefaultBrowser? = nil, transparency: Transparency? = nil
+        defaultBrowser: DefaultBrowser? = nil, transparency: Transparency? = nil, updates: DesktopUpdateSettings? = nil
     ) -> Frame? {
         retire()
         let inputs = facts.inputs
@@ -150,8 +154,11 @@ final class DesktopGeneralSettings {
         let second = sidebar.present(from: scope, current: current, admitted: admitted, availability: inputs.sidebar)
         let third = switcher.present(from: scope, current: current, admitted: admitted, mac: inputs.switcher)
         guard let first, let second, let third, revision == sidebar.revision, revision == switcher.revision,
-            Set([startupSession, sidebarSession, switcherSession, defaultBrowserSession, transparencySession]).count
-                == 5
+            Set([
+                startupSession, sidebarSession, switcherSession, defaultBrowserSession, transparencySession,
+                updatesSession,
+            ]).count
+                == 6
         else {
             retire()
             return nil
@@ -180,21 +187,35 @@ final class DesktopGeneralSettings {
             displayed = frame
             transparencyBytes = encoded
         }
+        var updatesBytes: Data?
+        if let updates {
+            guard
+                let payload = updates.payload(
+                    for: current, window: scope.window, session: updatesSession, revision: revision),
+                let encoded = try? JSONEncoder().encode(payload)
+            else {
+                retire()
+                return nil
+            }
+            updatesBytes = encoded
+        }
         active = Presentation(
-            scope: scope, facts: facts, browser: defaultBrowser, transparency: transparency, displayed: displayed)
+            scope: scope, facts: facts, browser: defaultBrowser, transparency: transparency, displayed: displayed,
+            updates: updates)
         return Frame(
             revision: revision, startup: first, sidebar: second, switcher: third, defaultBrowser: bytes,
-            transparency: transparencyBytes)
+            transparency: transparencyBytes, updates: updatesBytes)
     }
 
     func resolve(
         _ data: Data, current: Navigation.Host, admitted: Bool, facts: Facts, defaultBrowser: DefaultBrowser? = nil,
-        transparency: Transparency? = nil
+        transparency: Transparency? = nil, updates: DesktopUpdateSettings? = nil
     ) throws -> Effect? {
         guard let active else { return nil }
         var sessions = [startupSession, sidebarSession, switcherSession]
         if active.browser != nil { sessions.append(defaultBrowserSession) }
         if active.displayed != nil { sessions.append(transparencySession) }
+        if active.updates != nil { sessions.append(updatesSession) }
         func prefix(_ id: UUID) -> String {
             "1|\(active.scope.window.uuidString)|\(id.uuidString)|\(revision)|"
         }
@@ -207,10 +228,20 @@ final class DesktopGeneralSettings {
         // Consume before validation, including failed or throwing Windows writes.
         self.active = nil
         defer { retire() }
-        guard facts == active.facts, defaultBrowser == active.browser, transparency == active.transparency else {
+        guard facts == active.facts, defaultBrowser == active.browser, transparency == active.transparency,
+            DesktopUpdateSettings.unchanged(active.updates, updates)
+        else {
             return nil
         }
         let inputs = facts.inputs
+        if target == updatesSession {
+            guard data.count <= 128,
+                sidebar.isCurrent(current: current, admitted: admitted, availability: inputs.sidebar),
+                let payload = updates?.payload(
+                    for: current, window: active.scope.window, session: target, revision: revision)
+            else { return nil }
+            return payload.request(data.dropFirst(prefix(target).utf8.count)).map(Effect.updates)
+        }
         if target == transparencySession {
             guard let frame = active.displayed, frame.readable,
                 sidebar.isCurrent(current: current, admitted: admitted, availability: inputs.sidebar)

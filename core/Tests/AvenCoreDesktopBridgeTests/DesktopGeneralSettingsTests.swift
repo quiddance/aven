@@ -358,3 +358,123 @@ extension DesktopGeneralSettingsTests {
                 transparency: .windows(readable: true)))
     }
 }
+
+extension DesktopGeneralSettingsTests {
+    private typealias Updates = DesktopUpdateSettings
+
+    private func verifyUpdates(
+        _ frame: General.Frame, _ group: General, automatic: Bool, enabled: Bool, action: String, canPerform: Bool,
+        status: String
+    ) throws {
+        let expected: [String: Any] = [
+            "version": 1, "window": window.uuidString, "session": group.updatesSession.uuidString,
+            "revision": frame.revision, "automatic": automatic, "canAutomatic": enabled, "action": action,
+            "canPerform": canPerform, "status": status,
+        ]
+        let actual = try JSONSerialization.jsonObject(with: XCTUnwrap(frame.updates))
+        XCTAssertEqual(
+            try JSONSerialization.data(withJSONObject: actual, options: .sortedKeys),
+            try JSONSerialization.data(withJSONObject: expected, options: .sortedKeys))
+    }
+
+    func testMacUpdatesShareGeneralLifetimeWithoutPerformingEffects() throws {
+        let navigation = Navigation(window: window, host: mac)
+        let group = General(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let current = facts(scope)
+        let on = Updates.macOS(automatic: true)
+        func show() throws -> General.Frame {
+            try XCTUnwrap(group.present(from: scope, current: mac, admitted: true, facts: current, updates: on))
+        }
+        func send(_ data: Data, _ updates: Updates?, admitted: Bool = true) throws -> General.Effect? {
+            try group.resolve(data, current: mac, admitted: admitted, facts: current, updates: updates)
+        }
+        let absent = try XCTUnwrap(group.present(from: scope, current: mac, admitted: true, facts: current))
+        XCTAssertNil(absent.updates)
+        XCTAssertNil(try send(event(group.updatesSession, absent.revision, "automatic|0"), nil))
+        XCTAssertEqual(group.activeRevision, absent.revision)
+        let old = try show()
+        let frame = try show()
+        try verifyUpdates(frame, group, automatic: true, enabled: true, action: "none", canPerform: false, status: "")
+        let edit = event(group.updatesSession, frame.revision, "automatic|0")
+        XCTAssertNil(try send(event(group.updatesSession, old.revision, "automatic|0"), on))
+        XCTAssertEqual(try send(edit, on), .updates(.automatic(false)))
+        XCTAssertNil(try send(edit, on))
+        XCTAssertNil(try send(event(group.sidebarSession, frame.revision, "position|right"), on))
+        for suffix in ["automatic|1", "automatic|00", "updates|check", "updates|restart"] {
+            let fresh = try show()
+            XCTAssertNil(try send(event(group.updatesSession, fresh.revision, suffix), on))
+            XCTAssertNil(group.activeRevision)
+        }
+        let denied = try show()
+        XCTAssertNil(try send(event(group.updatesSession, denied.revision, "automatic|0"), on, admitted: false))
+        let changed = try show()
+        XCTAssertNil(try send(event(group.startupSession, changed.revision, "warn|0"), .macOS(automatic: false)))
+        let retired = try show()
+        navigation.refresh(window: window, host: mac)
+        XCTAssertNil(try send(event(group.updatesSession, retired.revision, "automatic|0"), on))
+    }
+
+    func testWindowsUpdatesRevalidateStatusAndCapabilitiesWithoutWriting() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("workspace.json")
+        try JSONEncoder().encode(Workspace()).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        defer { withExtendedLifetime(owner) {} }
+        let navigation = Navigation(window: window, host: windows)
+        let group = General(navigation: navigation, owner: owner)
+        let scope = navigation.snapshot.scope
+        let current = General.Facts.windows(canRestore: true, canWarn: true, canPosition: true, canFullURL: true)
+        let before = owner.revision
+        func input(_ status: String = "", readable: Bool = true, ready: Bool = false, allowed: Bool = true) -> Updates {
+            .windows(
+                readable: readable, automatic: true, canAutomatic: allowed, updateReady: ready,
+                canCheck: allowed, canRestart: allowed, status: status)
+        }
+        func show(_ updates: Updates) -> General.Frame? {
+            group.present(from: scope, current: windows, admitted: true, facts: current, updates: updates)
+        }
+        func send(_ suffix: String, _ updates: Updates?) throws -> General.Effect? {
+            try group.resolve(
+                event(group.updatesSession, group.revision, suffix), current: windows,
+                admitted: true, facts: current, updates: updates)
+        }
+        for bad in [Updates.macOS(automatic: true), input("a\0b"), input(String(repeating: "é", count: 2049))] {
+            XCTAssertNil(show(bad))
+            XCTAssertNil(group.activeRevision)
+        }
+        let waiting = input("ignored", readable: false, ready: true)
+        try verifyUpdates(
+            XCTUnwrap(show(waiting)), group, automatic: false, enabled: false, action: "check",
+            canPerform: false, status: "Waiting for update status…")
+        XCTAssertNil(try send("updates|check", waiting))
+        try verifyUpdates(
+            XCTUnwrap(show(input())), group, automatic: true, enabled: true, action: "check",
+            canPerform: true, status: "Check for a new version of Aven.")
+        XCTAssertEqual(try send("updates|check", input()), .updates(.check))
+        let staged = input("Ready", ready: true)
+        try verifyUpdates(
+            XCTUnwrap(show(staged)), group, automatic: true, enabled: true, action: "restart",
+            canPerform: true, status: "Ready")
+        XCTAssertEqual(try send("updates|restart", staged), .updates(.restart))
+        XCTAssertNil(try send("updates|restart", staged))
+        XCTAssertNotNil(show(input()))
+        XCTAssertEqual(try send("automatic|0", input()), .updates(.automatic(false)))
+        for changed in [nil, input("e\u{301}"), input("é", ready: true), input("é", allowed: false)] {
+            XCTAssertNotNil(show(input("é")))
+            XCTAssertNil(try send("updates|check", changed))
+            XCTAssertNil(group.activeRevision)
+        }
+        for (value, suffix) in [
+            (staged, "updates|check"), (input(), "updates|restart"),
+            (input(ready: true, allowed: false), "updates|restart"), (input(allowed: false), "automatic|0"),
+        ] {
+            XCTAssertNotNil(show(value))
+            XCTAssertNil(try send(suffix, value))
+            XCTAssertNil(group.activeRevision)
+        }
+        XCTAssertEqual(owner.revision, before)
+    }
+}
