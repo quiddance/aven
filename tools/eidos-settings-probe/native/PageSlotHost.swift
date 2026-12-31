@@ -69,7 +69,7 @@ private struct Fixtures {
         precondition(frames.count == 3 && toolbar.count == 6)
     }
 
-    func snapshot(_ revision: Int, page: Int, shown: Bool = true) throws -> Data {
+    func snapshot(_ revision: Int, page: Int, shown: Bool = true, includeFind: Bool = true) throws -> Data {
         var frame = frames[revision == 2 ? 1 : 0]
         var bar = toolbar[shown ? revision - 1 : 5]
         guard var content = frame["content"] as? Object, var address = bar["address"] as? Object,
@@ -87,11 +87,11 @@ private struct Fixtures {
         }
         content["toolbar"] = bar
         if revision == 2 { content["focus_page"] = 1 }
-        if revision > 2 { content.removeValue(forKey: "commands") }
+        if revision >= 2 { content.removeValue(forKey: "commands") }
         state["generation"] = page
         find["state"] = state
         find["document"] = page
-        content["find"] = shown ? find : nil
+        content["find"] = shown && includeFind && revision != 2 ? find : nil
         frame["content"] = content
         return try JSONSerialization.data(withJSONObject: frame)
     }
@@ -176,7 +176,7 @@ private final class PageSlotHost {
         }
     }
 
-    private func check(_ host: EidosHost, key: UInt64) -> (Page, NSTextField, CGRect) {
+    private func measure(_ host: EidosHost, key: UInt64) -> (Page, CGRect) {
         requireKey()
         let root = host.root
         root.layoutSubtreeIfNeeded()
@@ -190,8 +190,7 @@ private final class PageSlotHost {
         let rect = slot.convert(slot.bounds, to: root)
         let items = controls(root)
         guard let address = items.first(where: { $0.accessibilityLabel() == "Address bar" }),
-            let tab = items.first(where: { $0.accessibilityLabel() == "Regular, Active" }),
-            let field = items.first(where: { $0.accessibilityIdentifier() == "find.query" }) as? NSTextField
+            let tab = items.first(where: { $0.accessibilityLabel() == "Regular, Active" })
         else { fatalError("Missing chrome") }
         print("Page \(key) in \(root.bounds.size) at \(rect)")
         fflush(stdout)
@@ -203,10 +202,19 @@ private final class PageSlotHost {
             let overlap = item.convert(item.bounds, to: root).intersection(rect)
             precondition(overlap.isEmpty, "Overlapping control")
         }
+        return (child, rect)
+    }
+
+    private func check(_ host: EidosHost, key: UInt64) -> (Page, NSTextField, CGRect) {
+        let (child, rect) = measure(host, key: key)
+        guard
+            let field = controls(host.root).first(where: { $0.accessibilityIdentifier() == "find.query" })
+                as? NSTextField
+        else { fatalError("Missing Find field") }
         return (child, field, rect)
     }
 
-    private func run() async throws {
+    private func run(replaceBeforeDelivery: Bool) async throws {
         Self.requireGuest()
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -216,7 +224,35 @@ private final class PageSlotHost {
         try await wait { self.keyWindow }
         let fixtures = try Fixtures()
         let host = mount(fixtures.owner)
-        try await exercise(host, fixtures)
+        if replaceBeforeDelivery {
+            try await verifyCancellation(host, fixtures)
+        } else {
+            try await exercise(host, fixtures)
+        }
+    }
+
+    private func verifyCancellation(_ host: EidosHost, _ fixtures: Fixtures) async throws {
+        let first = try fixtures.snapshot(1, page: 1)
+        let request = try fixtures.snapshot(2, page: 1)
+        // No replacement editor or other focus request may mask delivery of the old one.
+        let replace = try fixtures.snapshot(3, page: 2, includeFind: false)
+        precondition(host.updateSnapshot(first))
+        try await Task.sleep(for: .milliseconds(100))
+        let (original, field, _) = check(host, key: 1)
+        precondition(window.makeFirstResponder(field) && field.currentEditor() === window.firstResponder)
+        precondition(host.updateSnapshot(request) && requests == 0 && slot.page === original)
+        precondition(host.updateSnapshot(replace) && requests == 0)
+        let (replacement, _) = measure(host, key: 2)
+        precondition(original !== replacement && original.window == nil && field.window == nil)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        requireKey()
+        precondition(requests == 0 && slot.page === replacement && window.firstResponder !== replacement)
+        precondition(host.close() == nil && slot.disposed && replacement.window == nil)
+        precondition(!slot.focus() && !host.updateSnapshot(request))
+        print("PASS queued focus cancelled before page replacement delivery")
     }
 
     private func exercise(_ host: EidosHost, _ fixtures: Fixtures) async throws {
@@ -238,12 +274,16 @@ private final class PageSlotHost {
             let frame = try fixtures.snapshot(revision, page: page, shown: shown)
             precondition(host.updateSnapshot(frame), "Rejected page revision \(revision)")
         }
-        precondition(window.makeFirstResponder(field) && field.currentEditor() === window.firstResponder)
+        guard let result = controls(host.root).first(where: { $0.accessibilityLabel() == "New Document" }),
+            window.makeFirstResponder(field), let editor = field.currentEditor(), editor === window.firstResponder
+        else { fatalError("Missing command or focused Find editor") }
         try send(2, 1)
         // NativeFocus delivers the request on the next main-queue turn.
         try await wait { self.requests > 0 }
-        let (retained, editor, _) = check(host, key: 1)
-        precondition(retained === original && editor === field && requests == 1 && window.firstResponder === original)
+        let (retained, expanded) = measure(host, key: 1)
+        precondition(expanded.width > larger.width && retained === original)
+        precondition(field.window == nil && field.currentEditor() == nil && result.window == nil)
+        precondition(requests == 1 && window.firstResponder === original)
         try send(3, 2)
         let (replacement, next, _) = check(host, key: 2)
         precondition(replacement !== original && field !== next && original.window == nil && field.window == nil)
@@ -268,7 +308,8 @@ private final class PageSlotHost {
         precondition(app.setActivationPolicy(.regular))
         Task {
             do {
-                try await PageSlotHost().run()
+                try await PageSlotHost().run(replaceBeforeDelivery: false)
+                try await PageSlotHost().run(replaceBeforeDelivery: true)
                 print("PASS AppKit page slot, layout, focus, replacement and retirement")
                 exit(0)
             } catch { exit(1) }

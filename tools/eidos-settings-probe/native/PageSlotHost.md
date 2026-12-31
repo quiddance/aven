@@ -2,8 +2,8 @@
 
 [PageSlotHost.swift](PageSlotHost.swift) is a synthetic guest-only consumer
 of [PageSlotProbe.h](PageSlotProbe.h), platform 1. It uses the registered
-Eidos #53 Apple native component API at
-`677b43421431fb3484bc84537938eb72dab2ed70` and Aven’s desktop and toolbar
+Eidos #55 Apple native component API at
+`847322c41277e3c894e9f09cf4c874f2057a10b2` and Aven’s desktop and toolbar
 [fixture inputs](DesktopToolbar.md). No Chromium instance, live page or
 profile is involved.
 
@@ -24,7 +24,9 @@ actual frames against the sidebar, toolbar, other controls and root.
 
 - Open on page one with Find and command results. Increase the content size
   by 100 × 50 points. Require corresponding page growth and child identity.
-- Place the field editor in Find and refresh the count on the same page.
+- Place the field editor in Find. Remove Find and the command results
+  together while retaining page one. Verify that the focused field and
+  result detach and the page expands into the available space.
   The owner frame requests focus on page one. Check one native focus
   callback and the actual first responder.
 - Replace the page and Find generation. Hide with an address-only toolbar,
@@ -32,13 +34,23 @@ actual frames against the sidebar, toolbar, other controls and root.
 - Reject an older snapshot, clear with null content, close the host and
   reject subsequent focus and snapshot attempts.
 
+A second host on each launch queues the same request and synchronously
+replaces page one with page two before the main queue runs. Leave Find
+and commands absent on replacement to avoid another focus request.
+After draining the main queue, require zero deliveries and verify that
+the new child did not become first responder.
+
 These checks cover the native container contract. Live renderer attachment,
 physical input, VoiceOver traversal and production window routing remain
 unverified.
 
-## Evidence · 1 January 2027
+## Earlier probe with editors still present · 1 January 2027
 
-Aven `3eefb37d`, platform 1, Eidos #53. Two launches on macOS 26.6.2
+The earlier host at `4630ca1a` used Aven `3eefb37d`, platform 1, Eidos
+#53 (`677b43421431fb3484bc84537938eb72dab2ed70`). Its second frame kept
+Find and command results mounted while requesting focus. The revised
+Swift owner disallows this combination. The following historical receipts
+do not qualify that owner. Two launches on macOS 26.6.2
 passed with the same measurements in flipped root coordinates, in points.
 Both used distinct temporary homes in one isolated aven-test session.
 The transfer and guest copy were retired and the guest stopped.
@@ -57,11 +69,11 @@ The verified host waits up to five seconds for that callback and requires
 exactly one delivery and the original child as the actual first responder.
 It issues no compensating focus request.
 
-**Untested race.** This sequence waits for delivery before replacing the
+**Earlier limitation.** This sequence waits for delivery before replacing the
 page. It cannot establish whether a queued request for the old key can
 focus the replacement child if properties change before delivery. The
 stale checks after disposal cover the host closure and snapshot rejection
-only. This remains a separate qualification case.
+only.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -70,3 +82,25 @@ only. This remains a separate qualification case.
 | Initial synchronous probe | `0502e5cc30b82e423d88d374e776a6da32bea59b3dc909c4e620a29211760dff` |
 | Verified PageSlotHost.swift | `472db8586132d77ff75841ef26f15d04cb76aa1d693d9c351cae22ca2a3b19c9` |
 | Verified signed executable | `1a6182a181da67a9951f1be7af3b7e91f276647cc5a2036efc0ff29d9c5e3415` |
+
+## Corrected handoff and replacement · 1 January 2027
+
+Aven `5583f5531cd08270efea22f3f30e848e4c5970a6` with Eidos #55
+supersedes the earlier focus result. Both scenarios passed on each of
+two launches on macOS 26.6.2. The original attachment and resize measurements
+were unchanged. Removing the focused Find field and command results expanded
+the same page from 690 × 794 to 1179 × 794 at (121, 56). Exactly one registered
+callback delivered focus to that child. The fresh Find generations on pages
+two and four occupied the same space as in the earlier run.
+
+In the separate cancellation case the replacement without editors measured
+1079 × 744 at (121, 56) in a 1200 × 800 root. No callback arrived and the
+replacement was not the first responder after the main-queue barrier and
+100 ms observation interval. The guest copy was retired and the owned guest
+stopped. The header and fixture inputs were unchanged.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| libaven_settings_probe.a | `7abf15fbca47cb597b398474d13a82dc5f924ce74063726a1fd805d44c29c708` |
+| PageSlotHost.swift | `4bc398f3073e5d41308f0028c2651072a14a4015f8dc736e6471e3a206e3c76a` |
+| Signed executable | `20df94aac7143de8a3dad5bd7364ea743da22d350fea3daa5c652fbee116262f` |
