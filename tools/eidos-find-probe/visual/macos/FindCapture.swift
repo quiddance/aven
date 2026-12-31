@@ -67,9 +67,10 @@ struct Visual {
     static func main() {
         let args = CommandLine.arguments
         let app = NSApplication.shared
-        if args.count == 3, args[1] == "--guest-required" {
+        let retained = args.count >= 2 && ["--guest-retained-required", "--guest-retained-capture"].contains(args[1])
+        if args.count == 3, ["--guest-required", "--guest-retained-required"].contains(args[1]) {
             do {
-                try Frame.requirements(to: URL(fileURLWithPath: args[2]))
+                try Frame.requirements(to: URL(fileURLWithPath: args[2]), retained: retained)
                 return
             } catch {
                 log("Cannot write new requirements file")
@@ -82,23 +83,23 @@ struct Visual {
                 return
             }
         #endif
-        guard args.count == 4, args[1] == "--guest-capture",
+        guard args.count == 4, ["--guest-capture", "--guest-retained-capture"].contains(args[1]),
             args[3].range(of: #"^[a-zA-Z0-9][a-zA-Z0-9._+-]*$"#, options: .regularExpression) != nil,
             args[3].lowercased() != "unknown"
         else {
             log("Use --guest-required NEW-FILE or --guest-capture NEW-DIRECTORY RUN-ID")
             exit(2)
         }
-        start(app, destination: args[2], run: args[3])
+        start(app, destination: args[2], run: args[3], retained: retained)
     }
 
-    static func start(_ app: NSApplication, destination: String, run: String?) {
+    static func start(_ app: NSApplication, destination: String, run: String?, retained: Bool = false) {
         app.setActivationPolicy(.regular)
         Task {
             do {
                 let dest = URL(fileURLWithPath: destination, isDirectory: true)
                 try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
-                try await collect(dest, run: run)
+                try await collect(dest, run: run, retained: retained)
                 exit(0)
             } catch {
                 log("Capture failed: " + ((error as? Issue).map { String(describing: $0) } ?? "I/O"))
@@ -108,7 +109,7 @@ struct Visual {
         app.run()
     }
 
-    static func collect(_ dest: URL, run: String?) async throws {
+    static func collect(_ dest: URL, run: String?, retained: Bool) async throws {
         guard let exe = Bundle.main.executableURL else { throw Issue.resources }
         let build = sha256(try Data(contentsOf: exe, options: .mappedIfSafe))
         #if REFERENCE
@@ -122,17 +123,26 @@ struct Visual {
             defer { CTFontManagerUnregisterFontsForURL(font, .process, nil) }
         #endif
         let sample = "A🔎日本語"
-        let cases = [
-            Scene(name: "empty", text: "", current: 0, total: 0),
-            Scene(name: "matching", text: sample, current: 1, total: 2),
-            Scene(name: "absent", text: "absent zyx", current: 0, total: 0),
-            Scene(name: "unfocused", text: sample, current: 1, total: 2),
-            Scene(name: "selected", text: sample, current: 1, total: 2),
-        ]
+        let cases =
+            retained
+            ? [
+                Scene(name: "initial", text: "", current: 0, total: 0),
+                Scene(name: "short", text: "alpha", current: 1, total: 2),
+                Scene(name: "long", text: "alpha", current: 123456789, total: 987654321),
+                Scene(name: "cleared", text: "", current: 0, total: 0),
+                Scene(name: "no-match", text: "absent", current: 0, total: 0),
+            ]
+            : [
+                Scene(name: "empty", text: "", current: 0, total: 0),
+                Scene(name: "matching", text: sample, current: 1, total: 2),
+                Scene(name: "absent", text: "absent zyx", current: 0, total: 0),
+                Scene(name: "unfocused", text: sample, current: 1, total: 2),
+                Scene(name: "selected", text: sample, current: 1, total: 2),
+            ]
         guard let run else {
             NSApp.appearance = NSAppearance(named: .aqua)
             for scene in cases where scene.name == "empty" || scene.name == "unfocused" {
-                _ = try await measure(scene, 360, false, dest, checkButton: true)
+                _ = try await measure([scene], 360, false, dest, checkButton: true)
             }
             print("PASS mounted Find Next button checks")
             return
@@ -141,9 +151,8 @@ struct Visual {
         for dark in [false, true] {
             NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             for width: CGFloat in [360, 276] {
-                for scene in cases {
-                    let row = try await measure(scene, width, dark, dest)
-                    manifest.append(row)
+                for sequence in retained ? [cases] : cases.map({ [$0] }) {
+                    manifest += try await measure(sequence, width, dark, dest)
                 }
             }
         }
@@ -153,9 +162,43 @@ struct Visual {
         print("PASS captured \(manifest.count) synthetic native panels")
     }
 
-    static func measure(_ scene: Scene, _ width: CGFloat, _ dark: Bool, _ dest: URL, checkButton: Bool = false)
-        async throws -> [String: Any]
+    #if REFERENCE
+        static func validateReference(_ window: NSWindow, _ scene: Scene) throws {
+            var visited = Set<ObjectIdentifier>()
+            var controls = [String: Bool]()
+            var matches = [String]()
+            func inspect(_ node: AnyObject) throws {
+                guard visited.insert(ObjectIdentifier(node)).inserted, let ax = node as? NSAccessibilityProtocol else {
+                    return
+                }
+                let label = ax.accessibilityLabel() ?? ""
+                if ["Find Previous", "Find Next", "Close Find"].contains(label) {
+                    guard controls.updateValue(ax.isAccessibilityEnabled(), forKey: label) == nil else {
+                        throw Issue.state
+                    }
+                } else if label.hasPrefix("Match ") {
+                    matches.append(label)
+                }
+                for child in NSAccessibility.unignoredChildren(from: ax.accessibilityChildren() ?? []) {
+                    try inspect(child as AnyObject)
+                }
+            }
+            try inspect(window)
+            let enabled = !scene.text.isEmpty
+            guard controls == ["Find Previous": enabled, "Find Next": enabled, "Close Find": true],
+                matches == (enabled ? ["Match " + scene.count] : [])
+            else {
+                print("reference controls", scene.name, controls, matches)
+                throw Issue.state
+            }
+        }
+    #endif
+
+    static func measure(_ scenes: [Scene], _ width: CGFloat, _ dark: Bool, _ dest: URL, checkButton: Bool = false)
+        async throws -> [[String: Any]]
     {
+        guard let scene = scenes.first else { throw Issue.state }
+        let retained = scenes.count > 1
         let theme = dark ? "dark" : "light"
         let filename = "\(theme)-\(Int(width))-\(scene.name)"
         FileHandle.standardError.write(Data("Capturing \(filename)\n".utf8))
@@ -222,15 +265,17 @@ struct Visual {
             try await Task.sleep(for: .milliseconds(10))
         }
         #if !REFERENCE
-            let state: [String: Any] = [
-                "replace_query": scene.text, "count": scene.count,
-                "spoken_count": scene.count.isEmpty ? "" : "Match " + scene.count, "previous": !scene.text.isEmpty,
-                "next": !scene.text.isEmpty, "close": true, "select_all": true,
-            ]
-            guard host.updateSnapshot(try JSONSerialization.data(withJSONObject: state)) else { throw Issue.state }
+            func update(_ scene: Scene, initial: Bool) throws {
+                let state: [String: Any] = [
+                    "replace_query": scene.text, "count": scene.count,
+                    "spoken_count": scene.count.isEmpty ? "" : "Match " + scene.count, "previous": !scene.text.isEmpty,
+                    "next": !scene.text.isEmpty, "close": true, "select_all": initial,
+                ]
+                guard host.updateSnapshot(try JSONSerialization.data(withJSONObject: state)) else { throw Issue.state }
+            }
+            try update(scene, initial: true)
         #endif
         let full = NSRange(location: 0, length: scene.text.utf16.count)
-        let desired = NSRange(location: 0, length: scene.selected ? full.length : 0)
         #if !REFERENCE
             func field(_ view: NSView, _ id: String) -> NSTextField? {
                 if view.accessibilityIdentifier() == id { return view as? NSTextField }
@@ -262,99 +307,118 @@ struct Visual {
         #if !REFERENCE
             guard query.currentEditor() === editor, initial == full else { throw Issue.editor }
         #endif
-        if scene.selected { editor.selectAll(nil) } else { editor.setSelectedRange(desired) }
-        if !scene.focused && !window.makeFirstResponder(nil) { throw Issue.focus }
-        let trigger = ContinuousClock.now
-        try await settle()
-        root.layoutSubtreeIfNeeded()
-        window.displayIfNeeded()
-        func validate() throws {
-            guard window.isKeyWindow, NSApp.isActive else { throw Issue.activation }
-            if scene.focused {
-                guard window.firstResponder === editor, editor.string == scene.text,
-                    editor.selectedRange() == desired, !editor.hasMarkedText()
-                else { throw Issue.focus }
-            } else {
-                guard !(window.firstResponder is NSTextView) else { throw Issue.focus }
-            }
-            #if !REFERENCE
-                let actualCrop = host.root.convert(host.root.bounds, to: root)
-                guard host.root.window === window, host.root.bounds.size == size, actualCrop == crop else {
-                    print("mounted rect", actualCrop, "expected", crop)
-                    throw Issue.image
-                }
-                guard query.stringValue == scene.text,
-                    scene.focused ? query.currentEditor() === editor : query.currentEditor() == nil
+        var rows = [[String: Any]]()
+        for (index, scene) in scenes.enumerated() {
+            if index > 0 {
+                log("Capturing \(theme)-\(Int(width))-\(scene.name)")
+                #if REFERENCE
+                    page.findActiveMatch = scene.current
+                    page.findMatchCount = scene.total
+                    store.findQuery = scene.text
+                #else
+                    try update(scene, initial: false)
+                #endif
+                try await settle()
+                guard window.firstResponder === editor, editor.string == scene.text, !editor.hasMarkedText()
                 else { throw Issue.editor }
-                if !scene.count.isEmpty {
-                    guard let count = field(host.root, "find.count"), !count.isHiddenOrHasHiddenAncestor,
-                        count.stringValue == scene.count
+            }
+            let desired = NSRange(location: 0, length: scene.selected ? full.length : 0)
+            if scene.selected { editor.selectAll(nil) } else { editor.setSelectedRange(desired) }
+            if !scene.focused && !window.makeFirstResponder(nil) { throw Issue.focus }
+            let trigger = ContinuousClock.now
+            try await settle()
+            root.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            func validate() throws {
+                guard window.isKeyWindow, NSApp.isActive else { throw Issue.activation }
+                if scene.focused {
+                    guard window.firstResponder === editor, editor.string == scene.text,
+                        editor.selectedRange() == desired, !editor.hasMarkedText()
+                    else { throw Issue.focus }
+                } else {
+                    guard !(window.firstResponder is NSTextView) else { throw Issue.focus }
+                }
+                #if !REFERENCE
+                    let actualCrop = host.root.convert(host.root.bounds, to: root)
+                    guard host.root.window === window, host.root.bounds.size == size, actualCrop == crop else {
+                        print("mounted rect", actualCrop, "expected", crop)
+                        throw Issue.image
+                    }
+                    guard query.stringValue == scene.text,
+                        scene.focused ? query.currentEditor() === editor : query.currentEditor() == nil
+                    else { throw Issue.editor }
+                    if !scene.count.isEmpty {
+                        guard let count = field(host.root, "find.count"), !count.isHiddenOrHasHiddenAncestor,
+                            count.stringValue == scene.count
+                        else { throw Issue.state }
+                    } else if let count = field(host.root, "find.count"), !count.isHiddenOrHasHiddenAncestor,
+                        !count.stringValue.isEmpty
+                    {
+                        throw Issue.state
+                    }
+                    guard !unexpected else { throw Issue.submission }
+                #else
+                    if retained { try validateReference(window, scene) }
+                    guard store.findQuery == scene.text, store.selectedPage?.findActiveMatch == scene.current,
+                        store.selectedPage?.findMatchCount == scene.total
                     else { throw Issue.state }
-                } else if let count = field(host.root, "find.count"), !count.isHiddenOrHasHiddenAncestor,
-                    !count.stringValue.isEmpty
-                {
-                    throw Issue.state
-                }
-                guard !unexpected else { throw Issue.submission }
-            #else
-                guard store.findQuery == scene.text, store.selectedPage?.findActiveMatch == scene.current,
-                    store.selectedPage?.findMatchCount == scene.total
-                else { throw Issue.state }
-            #endif
-        }
-        try validate()
-        let metadata = try Frame.capture(
-            root, panel: crop, window: window, state: scene.name, dest: dest, trigger: trigger)
-        try validate()
-        #if !REFERENCE
-            func descendants(_ v: NSView) -> [NSView] {
-                [v] + v.subviews.flatMap { descendants($0) }
+                #endif
             }
-            let magnifiers = descendants(host.root).filter { $0.accessibilityIdentifier() == "find.magnifier" }
-            guard magnifiers.count == 1, let magnifier = magnifiers.first,
-                FindTemplates.isDecorativeMagnifier(magnifier)
-            else {
-                print(
-                    "magnifier mismatch", filename, magnifiers.count, magnifiers.first?.alphaValue ?? -1,
-                    magnifiers.first?.acceptsFirstResponder ?? false, magnifiers.first?.canBecomeKeyView ?? false,
-                    magnifiers.first?.isAccessibilityElement() ?? false)
-                throw Issue.image
-            }
-            let buttons = descendants(host.root).compactMap { $0 as? NSButton }
-            guard buttons.count == FindTemplates.actions.count else { throw Issue.state }
-            for action in FindTemplates.actions {
-                let enabled = action.key == "close" || !scene.text.isEmpty
-                guard let button = buttons.first(where: { $0.accessibilityIdentifier() == "find." + action.key }),
-                    button.accessibilityLabel() == action.label,
-                    button.isEnabled == enabled, button.isAccessibilityEnabled() == enabled,
-                    button.bounds.size == CGSize(width: 24, height: 24)
-                else {
-                    print("button semantics", filename, action.key)
-                    throw Issue.state
+            try validate()
+            let metadata = try Frame.capture(
+                root, panel: crop, window: window, state: scene.name, dest: dest, trigger: trigger, retained: retained)
+            try validate()
+            #if !REFERENCE
+                func descendants(_ v: NSView) -> [NSView] {
+                    [v] + v.subviews.flatMap { descendants($0) }
                 }
-                let images = descendants(button).compactMap { $0 as? NSImageView }
-                guard images.count == 1, let glyph = images.first, let image = glyph.image,
-                    image.isTemplate, image.size == CGSize(width: 16, height: 16),
-                    !glyph.isAccessibilityElement(), glyph.superview?.alphaValue == 1,
-                    let expected = AvenIcon.image(action.symbol, size: 16).tiffRepresentation,
-                    image.tiffRepresentation == expected
+                let magnifiers = descendants(host.root).filter { $0.accessibilityIdentifier() == "find.magnifier" }
+                guard magnifiers.count == 1, let magnifier = magnifiers.first,
+                    FindTemplates.isDecorativeMagnifier(magnifier)
                 else {
                     print(
-                        "template mismatch", filename, action.key, images.count,
-                        images.first?.superview?.alphaValue ?? -1)
+                        "magnifier mismatch", filename, magnifiers.count, magnifiers.first?.alphaValue ?? -1,
+                        magnifiers.first?.acceptsFirstResponder ?? false, magnifiers.first?.canBecomeKeyView ?? false,
+                        magnifiers.first?.isAccessibilityElement() ?? false)
                     throw Issue.image
                 }
-            }
-            if checkButton {
-                guard let next = buttons.first(where: { $0.accessibilityIdentifier() == "find.next" }) else {
-                    throw Issue.state
+                let buttons = descendants(host.root).compactMap { $0 as? NSButton }
+                guard buttons.count == FindTemplates.actions.count else { throw Issue.state }
+                for action in FindTemplates.actions {
+                    let enabled = action.key == "close" || !scene.text.isEmpty
+                    guard let button = buttons.first(where: { $0.accessibilityIdentifier() == "find." + action.key }),
+                        button.accessibilityLabel() == action.label,
+                        button.isEnabled == enabled, button.isAccessibilityEnabled() == enabled,
+                        button.bounds.size == CGSize(width: 24, height: 24)
+                    else {
+                        print("button semantics", filename, action.key)
+                        throw Issue.state
+                    }
+                    let images = descendants(button).compactMap { $0 as? NSImageView }
+                    guard images.count == 1, let glyph = images.first, let image = glyph.image,
+                        image.isTemplate, image.size == CGSize(width: 16, height: 16),
+                        !glyph.isAccessibilityElement(), glyph.superview?.alphaValue == 1,
+                        let expected = AvenIcon.image(action.symbol, size: 16).tiffRepresentation,
+                        image.tiffRepresentation == expected
+                    else {
+                        print(
+                            "template mismatch", filename, action.key, images.count,
+                            images.first?.superview?.alphaValue ?? -1)
+                        throw Issue.image
+                    }
                 }
-                let check = PressCheck(
-                    window: window, root: root, panel: crop, button: next, enabled: !scene.text.isEmpty)
-                host.onIntent = { check.receive($0) }
-                try await check.run()
-            }
-        #endif
-        return metadata
+                if checkButton {
+                    guard let next = buttons.first(where: { $0.accessibilityIdentifier() == "find.next" }) else {
+                        throw Issue.state
+                    }
+                    let check = PressCheck(
+                        window: window, root: root, panel: crop, button: next, enabled: !scene.text.isEmpty)
+                    host.onIntent = { check.receive($0) }
+                    try await check.run()
+                }
+            #endif
+            rows.append(metadata)
+        }
+        return rows
     }
 }

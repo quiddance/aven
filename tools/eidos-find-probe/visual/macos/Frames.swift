@@ -28,12 +28,13 @@ struct Frame {
 
     var id: String { "\(theme)-\(width)-\(state)" }
 
-    func metadata(scale: CGFloat) throws -> [String: Any] {
+    func metadata(scale: CGFloat, retained: Bool) throws -> [String: Any] {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let workspace = NSWorkspace.shared
         guard scale > 0, (100 * scale).rounded() == 100 * scale else { throw Issue.environment }
         return [
-            "id": id, "journey": "find-panel", "input": "mount-" + state, "state": state,
+            "id": id, "journey": retained ? "find-retained" : "find-panel",
+            "input": (retained ? "snapshot-" : "mount-") + state, "state": state,
             "os": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)", "theme": theme,
             "contrast": workspace.accessibilityDisplayShouldIncreaseContrast ? "high" : "normal",
             "motion": workspace.accessibilityDisplayShouldReduceMotion ? "reduced" : "normal",
@@ -46,18 +47,26 @@ struct Frame {
     }
 
     // Define required coverage independently of both collectors and their measured output.
-    static func requirements(to url: URL) throws {
+    static func requirements(to url: URL, retained: Bool) throws {
         guard let scale = NSScreen.main?.backingScaleFactor else { throw Issue.environment }
         var frames = [[String: Any]]()
         for theme in ["light", "dark"] {
             for width in [360, 276] {
-                for (state, focus, selection) in [
-                    ("empty", "field", "caret-0"), ("matching", "field", "caret-0"),
-                    ("absent", "field", "caret-0"), ("unfocused", "window", "none"),
-                    ("selected", "field", "range-0-6"),
-                ] {
+                let states =
+                    retained
+                    ? [
+                        ("initial", "field", "caret-0"), ("short", "field", "caret-0"),
+                        ("long", "field", "caret-0"), ("cleared", "field", "caret-0"),
+                        ("no-match", "field", "caret-0"),
+                    ]
+                    : [
+                        ("empty", "field", "caret-0"), ("matching", "field", "caret-0"),
+                        ("absent", "field", "caret-0"), ("unfocused", "window", "none"),
+                        ("selected", "field", "range-0-6"),
+                    ]
+                for (state, focus, selection) in states {
                     let frame = Frame(theme: theme, width: width, state: state, focus: focus, selection: selection)
-                    frames.append(try frame.metadata(scale: scale))
+                    frames.append(try frame.metadata(scale: scale, retained: retained))
                 }
             }
         }
@@ -66,7 +75,7 @@ struct Frame {
 
     static func capture(
         _ root: NSView, panel: CGRect, window: NSWindow, state: String, dest: URL,
-        trigger: ContinuousClock.Instant
+        trigger: ContinuousClock.Instant, retained: Bool
     ) throws -> [String: Any] {
         guard let appearance = root.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]),
             root.window === window, window.isVisible, window.isKeyWindow,
@@ -91,7 +100,7 @@ struct Frame {
         guard CGFloat(bitmap.pixelsWide) == panel.width * scale,
             CGFloat(bitmap.pixelsHigh) == panel.height * scale
         else { throw Issue.image }
-        var row = try frame.metadata(scale: scale)
+        var row = try frame.metadata(scale: scale, retained: retained)
         let elapsed = trigger.duration(to: .now)
         root.cacheDisplay(in: panel, to: bitmap)
         log("\(frame.id) actual elapsed \(elapsed)")
