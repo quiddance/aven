@@ -1,51 +1,17 @@
-#include "WinFixture.h"
-#include "../SearchProbe.h"
-#include "SearchFrames.h"
+#include "SettingsSearchFixture.h"
 
 namespace {
-using AX = xaml::Automation::AutomationProperties;
-using Box = controls::AutoSuggestBox;
-using Button = controls::Button;
-using Item = controls::ListViewItem;
-using Peer = xaml::Automation::Peers::ButtonAutomationPeer;
-using Items = winrt::Windows::Foundation::Collections::IVector<
-    winrt::Windows::Foundation::IInspectable>;
-constexpr std::string_view owner = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
-constexpr std::string_view session = "AAAAAAAA-BBBB-CCCC-DDDD-000000000003";
-static_assert(std::size(frames) == 5);
-
-EidosBytes Bytes(std::string_view value) {
-  return {reinterpret_cast<const uint8_t*>(value.data()), value.size()};
-}
-
-void Locate(const xaml::DependencyObject& node, Button& back) {
-  if (node.try_as<Box>())
-    return;
-  if (auto button = node.try_as<Button>()) {
-    Require(!back && AX::GetName(button) == L"Back",
-            "unexpected header button");
-    back = button;
-    return;
-  }
-  using Tree = xaml::Media::VisualTreeHelper;
-  for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
-    Locate(Tree::GetChild(node, i), back);
-}
-
 bool popupFailure = false;
 
 void CheckPopup(bool ok, const char* reason) {
   if (!ok) {
     popupFailure = true;
-    std::fprintf(stderr, "WinUI missing %s\n", reason);
+    std::fprintf(stderr, "WinUI check failed %s\n", reason);
   }
 }
 
-struct Probe : HiddenHost<Probe> {
-  FindRoot surface;
-  Box field{nullptr};
+struct Probe : HiddenHost<Probe>, SearchSurface {
   Item previous{nullptr};
-  std::string expected;
 
   void Mount() {
     auto* app = aven_search_probe_create(Bytes(owner), Bytes(session));
@@ -74,49 +40,15 @@ struct Probe : HiddenHost<Probe> {
     Verify(0);
   }
 
-  Button Verify(unsigned revision) {
-    Require(field == surface.Control<Box>(L"SettingsSearch") &&
-                field.IsEnabled() == (revision != 0) &&
-                field.PlaceholderText() == L"Find a setting" &&
-                AX::GetName(field) == L"Find a setting" &&
-                !field.UpdateTextOnSelect() && field.Text().empty(),
-            "wrong editor identity, name, state or query");
-    Button back{nullptr};
-    Locate(surface.root, back);
-    if (!revision) {
-      Require(!back, "Back survived clear");
-    } else {
-      Require(back && back.IsEnabled() == (revision != 1),
-              "wrong Back availability");
-      auto content = back.Content().as<controls::Canvas>().Children();
-      Require(content.Size() == 1, "wrong Back content");
-      auto glyph = content.GetAt(0).as<controls::TextBlock>();
-      Require(glyph.Text() == L"\uF018" &&
-                  glyph.FontFamily().Source() ==
-                      L"ms-appx:///AvenIcons.ttf#Aven Interface Icons" &&
-                  AX::GetAccessibilityView(glyph) ==
-                      xaml::Automation::Peers::AccessibilityView::Raw,
-              "wrong decorative Back glyph");
-    }
-    if (revision == 0 || revision == 2 || revision == 5)
-      Closed();
-    return back;
-  }
-
-  void Closed() {
-    Require(!field.IsSuggestionListOpen() && !field.ItemsSource(),
-            "stale suggestions");
-  }
-
   void Observe(const char* step) {
     auto source = field.ItemsSource();
     std::fprintf(stderr,
                  "WinUI %s open=%d source=%d count=%u enabled=%d loaded=%d "
-                 "root=%d xaml=%d\n",
+                 "root=%d xaml=%d focus=%d\n",
                  step, field.IsSuggestionListOpen(), bool(source),
                  source ? source.as<Items>().Size() : 0u, field.IsEnabled(),
                  field.IsLoaded(), surface.root.IsLoaded(),
-                 bool(field.XamlRoot()));
+                 bool(field.XamlRoot()), static_cast<int>(field.FocusState()));
   }
 
   Item Rows(std::initializer_list<const wchar_t*> names, bool enabled) {
@@ -171,11 +103,7 @@ struct Probe : HiddenHost<Probe> {
     Closed();
     surface.Snapshot(frames[1]);
     auto back = Verify(2);
-    expected =
-        "1|" + std::string(owner) + "|" + std::string(session) + "|2|back";
-    Peer(back).Invoke();
-    Require(!expected.empty() && !back.IsEnabled(),
-            "Back was not consumed before callback");
+    InvokeBack(back);
     Later(&Probe::Replace);
   }
 
