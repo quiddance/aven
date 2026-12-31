@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc};
 
 const DATA: &[u8] = include_bytes!("../../sidebar-ui/tests/fixtures/sidebar-v1.json");
+const TOKEN: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000042";
 const W: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000000";
 const S: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
 
@@ -17,7 +18,7 @@ fn mount() -> (Ui, SidebarView, Rc<RefCell<Vec<Intent>>>) {
     let output = events.clone();
     let view = SidebarView::mount(&mut ui, move |intent| output.borrow_mut().push(intent));
     ui.on_snapshot(|_| Ok(()));
-    assert!(view.apply(W, S, Some(DATA)));
+    assert!(view.apply(W, S, Some((TOKEN, DATA))));
     (ui, view, events)
 }
 
@@ -41,6 +42,7 @@ fn click(ui: &mut Ui, id: u32) -> i32 {
 #[test]
 fn independent_controls_emit_scoped_actions() {
     let (mut ui, _view, events) = mount();
+    let mut fixture = include_str!("fixtures/actions-v1.txt").lines();
     for (label, action) in [
         ("Essential Mail", Action::Activate(id(2))),
         ("Pinned", Action::Activate(id(3))),
@@ -69,10 +71,12 @@ fn independent_controls_emit_scoped_actions() {
         let target = node(&ui, label);
         assert_eq!(click(&mut ui, target), 1);
         let event = events.borrow_mut().pop().unwrap();
+        assert_eq!(event.wire(), fixture.next().unwrap().as_bytes());
         assert_eq!(event.window, W);
         assert_eq!(event.space, S);
         assert!(event.action == action);
     }
+    assert!(fixture.next().is_none());
     assert!(events.borrow().is_empty());
 }
 
@@ -90,7 +94,7 @@ fn moving_and_renaming_retains_controls_and_reacts_to_selection() {
     rows[8]["split"]["panes"][0]["active"] = json!(true);
     rows[8]["split"]["panes"].as_array_mut().unwrap().reverse();
     rows.swap(7, 8);
-    assert!(view.apply(W, S, Some(&serde_json::to_vec(&data).unwrap())));
+    assert!(view.apply(W, S, Some((TOKEN, &serde_json::to_vec(&data).unwrap()))));
     assert_eq!(node(&ui, "Renamed"), regular);
     assert_eq!(node(&ui, "Folder Работа › 東京, Expanded"), folder);
     assert_eq!(
@@ -120,7 +124,7 @@ fn rejected_input_clears_rows_and_retires_old_clicks() {
     ] {
         let target = node(&ui, "Regular");
         batch(|| {
-            assert!(!view.apply(window, space, bytes));
+            assert!(!view.apply(window, space, bytes.map(|b| (TOKEN, b))));
             let _ = click(&mut ui, target);
         });
         assert!(ui
@@ -128,7 +132,7 @@ fn rejected_input_clears_rows_and_retires_old_clicks() {
             .iter()
             .all(|n| n.label.is_empty() && n.text.is_empty()));
         assert_eq!(click(&mut ui, target), 0);
-        assert!(view.apply(W, S, Some(DATA)));
+        assert!(view.apply(W, S, Some((TOKEN, DATA))));
         assert_ne!(node(&ui, "Regular"), target);
         assert!(events.borrow().is_empty());
     }
@@ -140,7 +144,11 @@ fn same_ids_in_a_new_scope_cannot_reuse_the_old_target() {
     let old = node(&ui, "New Tab");
     let mut data: Value = serde_json::from_slice(DATA).unwrap();
     data["space"] = json!(id(99));
-    assert!(view.apply(W, &id(99), Some(&serde_json::to_vec(&data).unwrap())));
+    assert!(view.apply(
+        W,
+        &id(99),
+        Some((TOKEN, &serde_json::to_vec(&data).unwrap()))
+    ));
     let new = node(&ui, "New Tab");
     assert_ne!(old, new);
     assert_eq!(click(&mut ui, old), 0);
@@ -155,7 +163,7 @@ fn batched_revocation_and_restore_retires_same_scope_controls() {
     let old = node(&ui, "Regular");
     batch(|| {
         assert!(!view.apply(W, S, None));
-        assert!(view.apply(W, S, Some(DATA)));
+        assert!(view.apply(W, S, Some((TOKEN, DATA))));
         let _ = click(&mut ui, old);
     });
     assert_ne!(node(&ui, "Regular"), old);
@@ -171,7 +179,7 @@ fn duplicates_and_blank_titles_have_independent_named_targets() {
     let pin = node(&ui, "Pinned");
     data["rows"][7]["regular"]["tab"]["title"] = json!("Pinned");
     data["rows"][0]["essential"]["tab"]["title"] = json!("  ");
-    assert!(view.apply(W, S, Some(&serde_json::to_vec(&data).unwrap())));
+    assert!(view.apply(W, S, Some((TOKEN, &serde_json::to_vec(&data).unwrap()))));
     assert_eq!(
         ui.inspect().iter().filter(|n| n.label == "Pinned").count(),
         2
@@ -190,10 +198,30 @@ fn removed_panes_and_a_retired_mount_are_inert() {
     let regular = node(&ui, "Regular");
     let mut data: Value = serde_json::from_slice(DATA).unwrap();
     data["rows"].as_array_mut().unwrap().pop();
-    assert!(view.apply(W, S, Some(&serde_json::to_vec(&data).unwrap())));
+    assert!(view.apply(W, S, Some((TOKEN, &serde_json::to_vec(&data).unwrap()))));
     assert_eq!(click(&mut ui, pane), 0);
     assert_eq!(node(&ui, "Regular"), regular);
     drop(view);
     assert_eq!(click(&mut ui, regular), 0);
     assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn a_new_binding_token_updates_retained_callbacks_and_rejects_old_clicks_in_flight() {
+    let (mut ui, view, events) = mount();
+    let regular = node(&ui, "Regular");
+    batch(|| {
+        assert!(view.apply(W, S, Some((&id(43), DATA))));
+        let _ = click(&mut ui, regular);
+    });
+    assert!(events.borrow().is_empty());
+    assert_eq!(node(&ui, "Regular"), regular);
+    assert_eq!(click(&mut ui, regular), 1);
+    let bytes = events.borrow()[0].wire();
+    assert_eq!(
+        bytes,
+        format!("1|{W}|{S}|{}|tab|{}", id(43), id(7)).as_bytes()
+    );
+    assert!(!view.apply(W, S, Some(("invalid", DATA))));
+    assert_eq!(click(&mut ui, regular), 0);
 }
