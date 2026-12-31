@@ -2,7 +2,7 @@
 mod search;
 use aven_desktop_identity::Id;
 use eidos::{batch, signal, style, Signal, Ui};
-pub use search::ArchiveSearch;
+pub use search::{ArchiveSearch, SearchFrame};
 use serde::Deserialize;
 use std::{collections::HashSet, rc::Rc};
 

@@ -9,20 +9,26 @@ use the existing projection and recorded restore profile.
 
 1. On the workspace owner loop, start one DesktopArchiveSearch per regular
    opening with a fresh scope presentation and editor UUID. Start empty at
-   generation zero. Capture that owner and identity in the local callbacks.
+   generation zero. Supply scope.presentation independently at Rust mount
+   as the trusted opening UUID. Capture that owner and identity in the local callbacks.
    Read Live independently from the current opening and mounted editor.
 2. Deliver committed edits synchronously with the exact next generation
    and UTF-8 text. Never deliver composition as a committed edit. Typing
-   requires focus. Clear Search requires a nonempty prior query and an empty
-   post-action editor. The button can still have focus while the field's
-   focus request is pending. Clearing by ordinary deletion is also valid.
-3. Ignore replayed generations. On acceptance discard old targets immediately
+   and ordinary deletion require a focused field and post-edit Live facts.
+   The explicit Clear Search callback runs inside the Eidos batch before
+   native mutation. Pass the next generation and empty text in Action.
+   Read Live at the prior generation with the exact nonempty committed
+   draft. The button may have focus. After the batch, refresh with the
+   new generation and empty field. No rows can resolve before this check.
+   A mismatched post-clear read permanently retires the opening.
+3. Ignore older and replayed actions without invalidating newer results. On acceptance discard old targets immediately
    and rotate the internal presentation and results session while keeping
    the opening fixed. Check the regular window and selected Space on edit.
    Refresh once for the full archive eligibility and matching pass. Forward
-   generation, session, revision and the unmodified v1 body separately.
+   the fixed Frame.opening, generation, session, revision and unmodified
+   v1 body separately, including the opening UUID on denial.
    A successful empty list differs from a denied read. On a failed current
-   edit or nil body retire the pair, including the native field. Drop both
+   edit (including a skipped generation or NUL text) or nil body retire the pair, including the native field. Drop both
    owners on dismissal or delivery failure. Never log or persist their data.
 4. Pass the issuing generation and v1 row action to resolve with fresh Live
    facts. A previous generation cannot consume a newer selection. Within

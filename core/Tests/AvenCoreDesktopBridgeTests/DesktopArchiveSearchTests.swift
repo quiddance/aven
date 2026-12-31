@@ -42,6 +42,7 @@ final class DesktopArchiveSearchTests: XCTestCase {
             let (owner, search, initial, record) = try fixture(mode)
             let revision = owner.revision
             let first = search.refresh(live: initial)
+            XCTAssertEqual(first.opening, initial.scope.presentation)
             XCTAssertEqual(first.generation, 0)
             XCTAssertNotNil(first.body)
             var live = initial
@@ -58,12 +59,17 @@ final class DesktopArchiveSearchTests: XCTestCase {
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
             XCTAssertEqual((json["rows"] as? [Any])?.count, 0)
             live.focused = false
+            let clear = Search.Action(editor: live.editor, generation: 2, text: "", clear: true)
+            XCTAssertTrue(search.commit(clear, live: live))
+            XCTAssertFalse(search.commit(clear, live: live))
+            XCTAssertNil(search.resolve(intent(empty, record), generation: 1, live: live))
             live.generation = 2
             live.text = ""
-            XCTAssertTrue(search.commit(.init(editor: live.editor, generation: 2, text: "", clear: true), live: live))
+            XCTAssertNil(search.resolve(intent(first, record), generation: 2, live: live))
             let cleared = search.refresh(live: live)
             XCTAssertNotEqual(empty.session, cleared.session)
             XCTAssertNotEqual(first.session, cleared.session)
+            XCTAssertEqual(cleared.opening, first.opening)
             XCTAssertEqual(cleared.generation, 2)
             XCTAssertNil(search.resolve(intent(first, record), generation: 2, live: live))
             let next = search.refresh(live: live)
@@ -77,6 +83,43 @@ final class DesktopArchiveSearchTests: XCTestCase {
             XCTAssertNil(search.resolve(action, generation: 2, live: live))
             XCTAssertEqual(owner.revision, revision)
         }
+    }
+
+    func testClearRequiresCurrentDraftAndAppliedEmptyEditor() throws {
+        let (owner, _, initial, record) = try fixture()
+        var live = initial
+        live.generation = 1
+        live.text = "Café"
+        let edit = Search.Action(editor: live.editor, generation: 1, text: live.text, clear: false)
+        let clear = Search.Action(editor: live.editor, generation: 2, text: "", clear: true)
+        func opened() -> Search {
+            let search = Search(owner: owner, scope: initial.scope, editor: live.editor)
+            XCTAssertTrue(search.commit(edit, live: live))
+            return search
+        }
+        let changes: [(inout Search.Live) -> Void] = [
+            { $0.editor = UUID() }, { $0.generation = 2 }, { $0.text = "Cafe\u{301}" },
+            { $0.marked = true }, { $0.restoring = true }, { $0.scope.profiles = .allEligible },
+            {
+                $0.generation = 2; $0.text = ""
+            },
+        ]
+        for change in changes {
+            let search = opened()
+            var stale = live
+            change(&stale)
+            XCTAssertFalse(search.commit(clear, live: stale))
+            XCTAssertNil(search.refresh(live: live).body)
+        }
+        let search = opened()
+        let frame = search.refresh(live: live)
+        XCTAssertTrue(search.commit(clear, live: live))
+        XCTAssertNil(search.resolve(intent(frame, record), generation: 1, live: live))
+        var applied = live
+        applied.generation = 2
+        XCTAssertNil(search.refresh(live: applied).body)
+        applied.text = ""
+        XCTAssertNil(search.refresh(live: applied).body)
     }
 
     func testRejectedCurrentEditsRetireTheOpening() throws {
