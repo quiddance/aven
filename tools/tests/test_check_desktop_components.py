@@ -127,7 +127,13 @@ class DesktopComponentTests(unittest.TestCase):
             patch.object(checks, "exchange") as exchange,
         ):
             checks.check_find(Path("swift"), Path("cargo"))
-        build.assert_called_once_with(Path("swift"), Path("cargo"), "desktop", "find_exchange")
+        build.assert_called_once_with(
+            Path("swift"),
+            Path("cargo"),
+            "desktop",
+            "find_exchange",
+            "core/Tests/AvenCoreDesktopBridgeTests/ToolbarFixture.swift",
+        )
         exchange.assert_called_once_with("owner", "root")
 
     def test_sidebar_pairs_scoped_owner_and_retained_controls(self):
