@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
+aven-find-wire = { path = "../../platforms/desktop/find-wire" }
 aven-find-ui = { path = "../../platforms/desktop/find-ui" }
 eidos = { path = "../../../eidos/crates/eidos" }
 serde = { version = "1", features = ["derive"] }
@@ -23,4 +24,4 @@ apple-submit-selection = ["apple-templates", "aven-find-ui/apple-submit-selectio
 button-feedback = ["aven-find-ui/button-feedback"]
 windows-accelerator = ["aven-find-ui/windows-accelerator"]
 windows-palette = ["aven-find-ui/windows-palette"]
-localized-counts = ["aven-find-ui/localized-counts"]
+localized-counts = ["aven-find-ui/localized-counts", "aven-find-wire/localized-counts"]

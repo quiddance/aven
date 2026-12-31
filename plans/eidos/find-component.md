@@ -60,3 +60,9 @@ accessibility, rendering, motion or end-to-end behavior. Keep the existing
 and the open [Mac](../../tools/eidos-find-probe/visual/macos/README.md)
 and [Windows](../../tools/eidos-find-probe/visual/windows/README.md)
 visual differences.
+
+## Shared transport · QUI-574
+
+The [Find wire crate](../../platforms/desktop/find-wire/src/lib.rs) extracts the existing probe snapshot schema, transition checks, count decoding and event encoding. Its `prepare` method validates the next delivery without modifying the live generation or query revision. Commit that delivery only with the accepted view state. The existing [probe](../../tools/eidos-find-probe/src/lib.rs) keeps its factories, legacy unversioned support and feature choices. No native route or C entry point changes.
+
+The 31 December 2026 review used Aven draft `e12f6107`, the probe’s [generation tests](../../tools/eidos-find-probe/src/generation_tests.rs), [Find intent ownership](find-intents.md) and [Eidos #25](https://github.com/quiddance/eidos/tree/75139a99879b82c9dc2425cd019a1764b37e2025). Count decoding tests moved with the implementation. Run the standalone wire and probe suites with default and all features, using their locked dependencies. The isolated desktop composition uses its own Eidos pin.
