@@ -101,6 +101,31 @@ private struct Fixtures {
         return try JSONSerialization.data(withJSONObject: frame)
     }
 
+    func commandFrame(_ revision: Int) throws -> Data {
+        let base = try snapshot(revision, page: 1, includeFind: false, keepEditor: true)
+        guard var frame = try JSONSerialization.jsonObject(with: base) as? Object,
+            var content = frame["content"] as? Object,
+            let original = frames[revision == 2 ? 1 : 0]["content"] as? Object,
+            var commands = original["commands"] as? Object, var state = commands["state"] as? Object
+        else { fatalError("Invalid command fixture") }
+        commands["generation"] = revision == 2 ? 1 : 0
+        if revision == 4 {
+            commands["opening"] = 4
+            let fresh = "AAAAAAAA-BBBB-CCCC-DDDD-000000000082"
+            commands["session"] = fresh
+            state["session"] = fresh
+            commands["state"] = state
+        }
+        if revision == 3 {
+            content.removeValue(forKey: "commands")
+            content["focus_page"] = 1
+        } else {
+            content["commands"] = commands
+        }
+        frame["content"] = content
+        return try JSONSerialization.data(withJSONObject: frame)
+    }
+
     func clear() throws -> Data {
         var frame = frames[2]
         frame["revision"] = 6
@@ -145,7 +170,9 @@ private final class PageSlotHost {
     private var mounted = false
     private var requests = 0
 
-    private func mount(_ owner: String, modal: Bool) -> EidosHost {
+    private enum Scenario { case standard, cancellation, modal, editor }
+
+    private func mount(_ owner: String, scenario: Scenario) -> EidosHost {
         let registry = EidosNativeRegistry()
         registry.register("space.aven.page", version: 1) { [self] label, initial, _, _ in
             precondition(label.isEmpty && !mounted)
@@ -163,7 +190,11 @@ private final class PageSlotHost {
         }
         let pointer = Data(owner.utf8).withUnsafeBytes { bytes in
             let id = EidosBytes(data: bytes.bindMemory(to: UInt8.self).baseAddress, len: bytes.count)
-            return modal ? aven_command_overlay_probe_create(id, 1) : aven_page_slot_probe_create(id, 1)
+            switch scenario {
+            case .editor: return aven_command_editor_probe_create(id, 1)
+            case .modal: return aven_command_overlay_probe_create(id, 1)
+            case .standard, .cancellation: return aven_page_slot_probe_create(id, 1)
+            }
         }
         guard let pointer else { fatalError("Missing page factory") }
         let host = EidosHost(application: pointer, registry: registry)
@@ -286,7 +317,7 @@ private final class PageSlotHost {
         return (child, field, rect)
     }
 
-    private func run(replaceBeforeDelivery: Bool, modal: Bool = false) async throws {
+    private func run(_ scenario: Scenario) async throws {
         Self.requireGuest()
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -295,13 +326,12 @@ private final class PageSlotHost {
         NSApp.activate(ignoringOtherApps: true)
         try await wait { self.keyWindow }
         let fixtures = try Fixtures()
-        let host = mount(fixtures.owner, modal: modal)
-        if modal {
-            try await verifyModal(host, fixtures)
-        } else if replaceBeforeDelivery {
-            try await verifyCancellation(host, fixtures)
-        } else {
-            try await exercise(host, fixtures)
+        let host = mount(fixtures.owner, scenario: scenario)
+        switch scenario {
+        case .standard: try await exercise(host, fixtures)
+        case .cancellation: try await verifyCancellation(host, fixtures)
+        case .modal: try await verifyModal(host, fixtures)
+        case .editor: try await verifyEditor(host, fixtures)
         }
     }
 
@@ -445,13 +475,106 @@ private final class PageSlotHost {
         precondition(app.setActivationPolicy(.regular))
         Task {
             do {
-                try await PageSlotHost().run(replaceBeforeDelivery: false)
-                try await PageSlotHost().run(replaceBeforeDelivery: true)
-                try await PageSlotHost().run(replaceBeforeDelivery: false, modal: true)
+                try await PageSlotHost().run(.standard)
+                try await PageSlotHost().run(.cancellation)
+                try await PageSlotHost().run(.modal)
+                try await PageSlotHost().run(.editor)
                 print("PASS AppKit page slot, layout, focus, replacement and retirement")
                 exit(0)
             } catch { exit(1) }
         }
         app.run()
+    }
+}
+
+extension PageSlotHost {
+    private func commandField(_ root: NSView) -> NSTextField {
+        let fields = controls(root).filter { $0.accessibilityIdentifier() == "CommandBarInput" }
+        guard fields.count == 1, let field = fields.first as? NSTextField,
+            field.accessibilityLabel() == "Command query", field.window === window,
+            field.isEnabled, !field.isHiddenOrHasHiddenAncestor
+        else { fatalError("Missing unique command field") }
+        return field
+    }
+
+    private func commandEditor(_ field: NSTextField) -> NSTextView {
+        requireKey()
+        guard let editor = field.currentEditor() as? NSTextView, editor === window.firstResponder,
+            editor.isEditable, !editor.hasMarkedText()
+        else { fatalError("Command lost focus") }
+        return editor
+    }
+
+    private func verifyEditor(_ host: EidosHost, _ fixtures: Fixtures) async throws {
+        let root = host.root
+        let session = "AAAAAAAA-BBBB-CCCC-DDDD-000000000081"
+        var events: [Data] = []
+        host.onIntent = { events.append($0) }
+        func receive(_ revision: Int, _ kind: String, _ payload: String) async throws {
+            let expected: [String: Any] = [
+                "kind": kind, "payload": payload, "revision": revision, "window": fixtures.owner,
+                "version": 1, "space": "AAAAAAAA-BBBB-CCCC-DDDD-000000000001",
+            ]
+            let bytes = try JSONSerialization.data(withJSONObject: expected, options: .sortedKeys)
+            try await wait { !events.isEmpty }
+            precondition(events == [bytes], "Unexpected command route")
+            events.removeAll()
+        }
+        func send(_ revision: Int) throws {
+            requireKey()
+            let frame = try fixtures.commandFrame(revision)
+            precondition(host.updateSnapshot(frame))
+        }
+        func result() -> NSButton? {
+            controls(root).first(where: { $0.accessibilityLabel() == "New Document" }) as? NSButton
+        }
+        func requireResult(_ page: CGRect) {
+            guard let row = result(),
+                row.isAccessibilitySelected()
+            else { fatalError("Missing selected command result") }
+            _ = overlay(row, page: page, root: root)
+        }
+        try send(1)
+        let field = commandField(root)
+        try await wait { field.currentEditor() != nil }
+        let editor = commandEditor(field)
+        let (child, page) = measure(host, key: 1, blocked: true)
+        precondition(editor.string == "initial" && events.isEmpty)
+        requireResult(page)
+        editor.insertText("local", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        try await receive(1, "editor", "1|\(session)|1|1|1|edit")
+        precondition(result() == nil && commandEditor(field) === editor && editor.string == "local")
+        let selection = NSRange(location: 1, length: 3)
+        editor.setSelectedRange(selection)
+        precondition(editor.selectedRange() == selection)
+        try send(2)
+        let (same, refreshed) = measure(host, key: 1, blocked: true)
+        precondition(child === same && refreshed == page && commandField(root) === field)
+        precondition(commandEditor(field) === editor && editor.string == "local" && editor.selectedRange() == selection)
+        requireResult(page)
+        editor.insertText("2", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        try await receive(2, "editor", "1|\(session)|1|2|2|edit")
+        precondition(result() == nil && commandEditor(field) === editor && editor.string == "local2")
+        let outside = CGPoint(x: page.minX + 16, y: page.maxY - 16)
+        guard let target = hit(outside, in: root), target !== child else { fatalError("Missing command shield") }
+        click(outside, in: root)
+        try await receive(2, "dismiss", "2|\(session)|1|2|2")
+        precondition(child.clicks == 0 && requests == 0)
+        try send(3)
+        try await wait { self.requests == 1 }
+        let (retained, bare) = measure(host, key: 1)
+        precondition(child === retained && bare == page && window.firstResponder === child)
+        precondition(field.window == nil && field.currentEditor() == nil && child.clicks == 0)
+        clickPage(child, at: outside, in: root)
+        try send(4)
+        let fresh = commandField(root)
+        try await wait { fresh.currentEditor() != nil }
+        precondition(fresh !== field && commandEditor(fresh).string == "initial")
+        precondition(slot.page === child && child.clicks == 1)
+        requireResult(page)
+        let clear = try fixtures.clear()
+        precondition(host.updateSnapshot(clear) && fresh.window == nil && child.window == nil)
+        precondition(host.close() == nil && slot.disposed && requests == 1 && events.isEmpty)
+        print("PASS AppKit command editor, pending dismissal, restoration and reopening")
     }
 }
