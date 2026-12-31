@@ -200,3 +200,148 @@ fn named_desktop_factory_matches_swift_fixture_bytes() {
         assert!(root.click(id).is_empty());
     }
 }
+
+// QUI-579, 31 December 2026: Aven b45c8a84 toolbar fixtures and host placements,
+// with Eidos 76758d57 EIDOS_SET_BUTTON_HINT (52) on the retained address control.
+const TOOLBAR: &str = include_str!("fixtures/toolbar-native-v1.jsonl");
+
+fn toolbar(platform: u32) -> Root {
+    // SAFETY: the UUID is static, and Root owns the returned UI on this thread.
+    let ptr = unsafe {
+        aven_settings_probe::aven_toolbar_probe_create(bytes(WINDOW.as_bytes()), platform)
+    };
+    assert!(!ptr.is_null());
+    let mut root = Root(ptr);
+    assert!(root.drain().is_empty());
+    root
+}
+
+#[test]
+fn toolbar_native_fixture_changes_only_the_second_warning() {
+    let common =
+        include_str!("../../../platforms/desktop/toolbar-view/tests/fixtures/toolbar-v1.jsonl");
+    assert_eq!(TOOLBAR.lines().count(), 6);
+    assert_eq!(common.lines().count(), 6);
+    for (i, (source, native)) in common.lines().zip(TOOLBAR.lines()).enumerate() {
+        let mut expected: Value = serde_json::from_str(source).unwrap();
+        if i == 1 {
+            expected["address"]["hint"] = json!("Connection is not secure");
+        }
+        assert_eq!(expected, serde_json::from_str::<Value>(native).unwrap());
+    }
+}
+
+#[test]
+fn both_toolbar_styles_refresh_hints_route_actions_and_revoke() {
+    for platform in [1, 2] {
+        let mut root = toolbar(platform);
+        let mut retained = None;
+        for (i, frame) in TOOLBAR.lines().enumerate() {
+            // SAFETY: the static frame and root remain live throughout the call.
+            assert_eq!(
+                unsafe { eidos_ui_snapshot(root.0, bytes(frame.as_bytes())) },
+                1
+            );
+            let data: Value = serde_json::from_str(frame).unwrap();
+            let label = match (platform, i) {
+                (1, _) => "Address bar",
+                (_, 1) => "Not secure, example.test",
+                _ => data["address"]["label"].as_str().unwrap(),
+            };
+            let address = root.node(label).unwrap();
+            if i < 5 {
+                assert_eq!(*retained.get_or_insert(address), address);
+            } else {
+                assert_ne!(retained, Some(address));
+            }
+            let mut commands = Commands::default();
+            let mut hint = None;
+            // SAFETY: inspect the owned batch synchronously, copying bytes before another call.
+            unsafe {
+                assert_eq!(eidos_ui_updates(root.0, &mut commands), 1);
+                for j in 0..commands.len {
+                    let cmd = &*commands.data.add(j);
+                    assert_ne!(cmd.op, 30);
+                    if cmd.op == 52 && cmd.id == address {
+                        let text = if cmd.text.len == 0 {
+                            vec![]
+                        } else {
+                            std::slice::from_raw_parts(cmd.text.data, cmd.text.len).to_vec()
+                        };
+                        assert!(hint.replace(text).is_none());
+                    }
+                }
+            }
+            if i == 1 || i == 2 {
+                let expected = match (platform, i) {
+                    (_, 1) => "Connection is not secure",
+                    (1, _) => "",
+                    _ => "Open Location",
+                };
+                assert_eq!(hint.as_deref(), Some(expected.as_bytes()));
+            }
+            if i == 5 {
+                assert!(root.click(retained.unwrap()).is_empty());
+            }
+            let (id, key, action) = match i {
+                0 | 5 => (address, "address", "edit-current"),
+                _ => {
+                    let (title, action) = [
+                        ("Back", "back"),
+                        ("Forward", "forward"),
+                        ("Stop", "stop"),
+                        ("Reload", "reload"),
+                    ][i - 1];
+                    // SAFETY: copy the matching control ID on the creating thread.
+                    let node = unsafe { (*root.0).inspect() }
+                        .into_iter()
+                        .find(|n| n.text == title)
+                        .unwrap();
+                    (node.id, "navigation", action)
+                }
+            };
+            let token = data[key]["token"].as_str().unwrap();
+            assert_eq!(
+                root.click(id),
+                [format!("1|{WINDOW}|{token}|{action}").into_bytes()]
+            );
+            assert!(root.click(address).is_empty());
+        }
+        // SAFETY: the empty slice is valid for the entire synchronous clear.
+        assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(&[])) }, 1);
+        assert!(root.drain().is_empty());
+        assert!(unsafe { (*root.0).inspect() }
+            .iter()
+            .all(|n| n.label.is_empty() && n.text.is_empty()));
+    }
+}
+
+#[test]
+fn toolbar_rejects_invalid_platform_owner_and_snapshot() {
+    for (window, platform) in [
+        (WINDOW, 0),
+        (WINDOW, 3),
+        (WINDOW, u32::MAX),
+        ("bad", 1),
+        ("", 2),
+    ] {
+        // SAFETY: inputs are static, and invalid calls must not create a UI.
+        assert!(unsafe {
+            aven_settings_probe::aven_toolbar_probe_create(bytes(window.as_bytes()), platform)
+        }
+        .is_null());
+    }
+    let first = TOOLBAR.lines().next().unwrap();
+    for invalid in [
+        first.to_string(),
+        first.replace(WINDOW, PEER),
+        "{".to_owned(),
+    ] {
+        let root = toolbar(1);
+        // SAFETY: both inputs remain live; drop this root immediately after rejection.
+        unsafe {
+            assert_eq!(eidos_ui_snapshot(root.0, bytes(first.as_bytes())), 1);
+            assert_eq!(eidos_ui_snapshot(root.0, bytes(invalid.as_bytes())), 0);
+        }
+    }
+}
