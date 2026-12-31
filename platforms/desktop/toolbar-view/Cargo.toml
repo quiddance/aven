@@ -1,0 +1,15 @@
+[package]
+name = "aven-toolbar-view"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+aven-nav-view = { path = "../nav-view" }
+aven-address-view = { path = "../address-view" }
+aven-desktop-identity = { path = "../identity" }
+eidos = { path = "../../../../eidos/crates/eidos" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
