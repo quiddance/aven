@@ -213,3 +213,41 @@ failure unresolved. The strict [evidence export](../../../../plans/eidos/desktop
 retained each raw frame and all channel deltas. None became a stable
 baseline. See the [button state diagnostic](../../presentation/WindowsInput.md#accelerator-and-feedback-readback-with-eidos-19)
 for separate forced template comparisons.
+
+## Repeated snapshots after navigation privacy landed
+
+On 31 December 2026 QUI-548 used main `b7301222`, Eidos #20 at
+`1db4784a` and the shared archive with Lorica `acbdeaa6`. The Windows
+collector at `aa0e4b15` had SHA-256
+`70c9cbd169e0a3469ee7fe59e4aa98ed6766b1c4e334bc4836f6794dde8a0ff4`.
+The WinUI and icon sources matched main. The macOS collector at
+`399de71c` used the same Aven product and probe inputs. The additional
+Windows change affected the synthetic collector only.
+
+Both guests used ARM64, 100% scale, en-US, normal motion and contrast.
+The Windows guest reported SDR on all active paths. Its eight hidden
+runs returned all 24 frames each, without retries. No count assertion
+failed this time. Keep the earlier count failure on record.
+
+| Capture | First comparison, frames / pixels changed | Second comparison | Main repeat | Candidate repeat |
+| --- | ---: | ---: | ---: | ---: |
+| Windows fresh | 0 / 0 | 2 / 2 | 1 / 1 | 1 / 1 |
+| Windows mounted | 15 / 2367 | 16 / 2368 | 1 / 1 | 0 / 0 |
+| macOS | 20 / 10678 | 20 / 10678 | 0 / 0 | 0 / 0 |
+
+The main manifest hashes, in table order, were
+
+- `ea8cf59b54a9f07cb047e776f3ba5f0caca2de6c74d6f1b15db761b9310a01e8`
+- `a25d8bd95a96d0dcd28b31dfedbbfa9f86a5b84aed49cadb84abcd95723fbda9`
+- `84066f59525c72f51c22251ba679a8324fc910e3cada49971a24d0dcccbf7afe`
+
+All three strict comparisons exited 1. Each Windows repeat difference
+was at (126, 11) on the curved edge of an empty 250 DIP query field.
+Only those three samples differed from their corresponding #19 buffers.
+The mounted query color discrepancy persisted. Repeat variation occurred
+on both sides, so the cause of that edge change is unresolved. On macOS
+the largest channel difference remained 2. Both separate Find Next
+tracking runs passed on the mounted Mac collector, including cancellation,
+reentry and disabled input. All guest copies were retired. No comparison
+was promoted and no pixel was excluded. Real browser popup focus, native
+input and transitions still require separate checks.
