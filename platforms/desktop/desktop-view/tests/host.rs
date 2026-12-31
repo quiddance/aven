@@ -309,6 +309,43 @@ fn both_toolbar_placements_preserve_editor_and_commands_across_refresh() {
 }
 
 #[test]
+fn a_continuing_editor_requires_the_same_navigation_page() {
+    for host in [Host::Mac, Host::Windows] {
+        for address_only in [false, true] {
+            let mut ui = integrated(host);
+            assert!(send(&mut ui, &combined(1)));
+            let field = node(&ui, "Find in page").id;
+            let mut next = combined(2);
+            next["content"]["toolbar"]["page"] = json!(8);
+            if address_only {
+                next["content"]["toolbar"]["navigation"] = Value::Null;
+            }
+            assert!(!send(&mut ui, &next));
+            assert_eq!(event(&mut ui, field, 1, "stale"), 0);
+            assert!(drain(&mut ui).is_empty());
+            assert!(send(&mut ui, &clear(3)));
+        }
+        let mut ui = integrated(host);
+        let mut first = combined(1);
+        first["content"]["toolbar"]["navigation"] = Value::Null;
+        assert!(!send(&mut ui, &first));
+
+        let mut ui = integrated(host);
+        assert!(send(&mut ui, &combined(1)));
+        let old = node(&ui, "Find in page").id;
+        let mut next = combined(2);
+        next["content"]["toolbar"]["page"] = json!(8);
+        next["content"]["find"]["document"] = json!(2);
+        next["content"]["find"]["state"]["generation"] = json!(2);
+        next["content"]["find"]["state"]["replace_query"] = json!("replacement");
+        assert!(send(&mut ui, &next));
+        let field = node(&ui, "Find in page");
+        assert_ne!(field.id, old);
+        assert_eq!(field.text, "replacement");
+    }
+}
+
+#[test]
 fn toolbar_is_required_only_when_mounted_and_rejection_retires_all_targets() {
     let mut legacy = mount(WINDOW);
     assert!(!send(&mut legacy, &combined(1)));

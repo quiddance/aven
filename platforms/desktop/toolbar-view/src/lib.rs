@@ -105,6 +105,13 @@ impl ToolbarView {
         })
     }
 
+    /// The last accepted navigation page, even after a click consumed its actions.
+    /// Address-only presentations have no page to host Find.
+    pub fn last_navigation_page(&self) -> Option<u64> {
+        self.accepted_mode
+            .and_then(|(page, navigation)| navigation.then_some(page))
+    }
+
     /// Every failure revokes both slots. Explicit null navigation keeps the address available.
     pub fn apply(&mut self, bytes: Option<&[u8]>) -> bool {
         self.active.set(false);

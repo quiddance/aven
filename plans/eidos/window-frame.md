@@ -49,6 +49,14 @@ outer revision. A toolbar action uses the same desktop event envelope with
 kind `toolbar` and the original ASCII action as its payload. The owner still
 validates access, selection and targets.
 
+On this mount, Find needs a navigation page. A continuing Find generation
+must keep the last accepted toolbar page, including when the address text
+does not change. Replacing a document requires a fresh generation and its
+own initial query. The [paired exchange](../../tools/eidos-desktop-check/main.swift)
+also keeps Find and the command opening alive through address, Back,
+Forward, Stop and Reload requests, resolves New Document without executing
+it, then revokes the root. These checks use synthetic selections only.
+
 Decoded foreign, older and duplicate outer frames leave the root alone.
 Explicit null content retires every group. Invalid current content also
 retires every group on the opt-in mount and consumes its outer revision.
