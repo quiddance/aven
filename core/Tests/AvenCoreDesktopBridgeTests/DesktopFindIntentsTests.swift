@@ -183,3 +183,90 @@ final class DesktopFindIntentsTests: XCTestCase {
         XCTAssertTrue(adapter.session.query.isEmpty)
     }
 }
+
+extension DesktopFindIntentsTests {
+    private func resolve(_ command: BrowserCommand, open: Bool = true) -> BrowserCommandIntent {
+        Workspace().commandIntent(command, context: .init(selectedTab: nil, findOpen: open), isPrivate: false)
+    }
+
+    private func runCommand(
+        _ intent: BrowserCommandIntent, source: Adapter.Root? = nil, generation: UInt64 = 2,
+        revision: UInt64 = 2, page: Int = 1, admitted: Bool = true, composing: Bool = false
+    ) -> [Adapter.Effect]? {
+        adapter.perform(
+            intent, from: source ?? root, generation: generation, revision: revision, on: page,
+            admitted: admitted, composing: composing)
+    }
+
+    func testOpeningCommandsUseRetainedTextWithoutContinuing() throws {
+        for command in [BrowserCommand.find, .findNext, .findPrevious] {
+            adapter = Adapter(host: .macOS)
+            _ = adapter.bind(root, generation: 2, revision: 1, on: 1)
+            _ = try search(ingest(edit))
+            _ = adapter.retire()
+            let effects = try XCTUnwrap(
+                adapter.bind(
+                    Adapter.Root(), generation: 3, revision: 1, on: 1, opening: resolve(command, open: false),
+                    admitted: true, composing: false))
+            guard case .search(1, _, "changed", let forward, false) = effects.first else { return XCTFail() }
+            XCTAssertEqual(forward, command != .findPrevious)
+            XCTAssertEqual(effects.count, command == .find ? 2 : 1)
+            if command == .find {
+                guard case .focusField(let field) = effects.last else { return XCTFail() }
+                XCTAssertTrue(field === adapter.session.presentation)
+            }
+        }
+    }
+
+    func testRefocusAndContinuationUseCurrentPresentation() throws {
+        for host in [Adapter.Session.Host.macOS, .windows] {
+            adapter = Adapter(host: host)
+            _ = adapter.bind(root, generation: 2, revision: 1, on: 1)
+            let field = try XCTUnwrap(adapter.session.presentation)
+            let token = try search(ingest(edit))
+            let effects = try XCTUnwrap(runCommand(resolve(.find)))
+            guard case .focusField(let focused) = effects.last else { return XCTFail() }
+            XCTAssertTrue(field === focused)
+            XCTAssertEqual(adapter.receive(token, on: 1, total: 3, ordinal: 1, final: true), host == .windows)
+            if host == .macOS {
+                _ = try search(.apply(Array(effects.dropLast())))
+            } else {
+                XCTAssertEqual(effects.count, 1)
+            }
+            _ = try search(.apply(XCTUnwrap(runCommand(resolve(.findPrevious)))), forward: false, next: true)
+            _ = try search(.apply(XCTUnwrap(runCommand(resolve(.findNext)))), next: true)
+            XCTAssertTrue(field === adapter.session.presentation)
+        }
+    }
+
+    func testCommandAdmissionAndMissingEdits() throws {
+        func open(_ intent: BrowserCommandIntent, admitted: Bool = true, composing: Bool = false) -> [Adapter.Effect]? {
+            adapter.bind(
+                root, generation: 2, revision: 1, on: 1, opening: intent, admitted: admitted, composing: composing)
+        }
+        let find = resolve(.find, open: false)
+        let advance = resolve(.findNext)
+        XCTAssertNil(open(advance))
+        XCTAssertNil(open(.none))
+        XCTAssertNil(open(find, admitted: false))
+        XCTAssertNil(open(find, composing: true))
+        XCTAssertNil(adapter.session.presentation)
+        XCTAssertNotNil(open(find))
+        let token = try search(ingest(edit))
+        XCTAssertNil(runCommand(.none))
+        XCTAssertNil(runCommand(resolve(.findNext, open: false)))
+        XCTAssertNil(runCommand(advance, source: Adapter.Root()))
+        XCTAssertNil(runCommand(advance, page: 2))
+        XCTAssertNil(runCommand(advance, generation: 1))
+        XCTAssertNil(runCommand(advance, revision: 1))
+        XCTAssertNil(runCommand(advance, admitted: false))
+        XCTAssertNil(runCommand(find, composing: true))
+        XCTAssertTrue(adapter.receive(token, on: 1, total: 3, ordinal: 1, final: true))
+        _ = ingest(#"{"generation":2,"query_revision":3,"action":"find.next"}"#)
+        XCTAssertEqual(adapter.revision, 3)
+        XCTAssertNil(runCommand(advance, revision: 3))
+        XCTAssertNil(runCommand(find, revision: 3))
+        _ = adapter.retire()
+        XCTAssertNil(runCommand(find, revision: 3))
+    }
+}
