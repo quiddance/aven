@@ -1,0 +1,264 @@
+#include "WinFixture.h"
+#include "../PageSlotProbe.h"
+#include "DesktopFrames.h"
+
+#include "PageFrames.h"
+
+#include <deque>
+
+namespace {
+using Button = controls::Button;
+
+void Locate(const xaml::DependencyObject& node,
+            const wchar_t* name,
+            Button& found) {
+  if (auto button = node.try_as<Button>()) {
+    if (xaml::Automation::AutomationProperties::GetName(button) == name) {
+      Require(!found, "duplicate action in desktop root");
+      found = button;
+    }
+    return;
+  }
+  using Tree = xaml::Media::VisualTreeHelper;
+  for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
+    Locate(Tree::GetChild(node, i), name, found);
+}
+
+struct Slot {
+  controls::Grid wrapper{nullptr}, child{nullptr};
+  uint64_t key{};
+  bool disposed{};
+  xaml::FrameworkElement::SizeChanged_revoker resize;
+
+  static bool Update(void* context, EidosBytes bytes) {
+    auto& slot = *static_cast<Slot*>(context);
+    Require(!slot.disposed && bytes.len == 8 && bytes.data, "bad page key");
+    uint64_t next = 0;
+    for (unsigned i = 0; i < 8; ++i)
+      next |= uint64_t(bytes.data[i]) << (8 * i);
+    if (next != slot.key) {
+      slot.wrapper.Children().Clear();
+      slot.child = nullptr;
+      slot.key = next;
+      if (next) {
+        slot.child = controls::Grid();
+        slot.wrapper.Children().Append(slot.child);
+      }
+    }
+    return true;
+  }
+
+  static bool Create(void* context,
+                     EidosBytes,
+                     EidosBytes properties,
+                     EidosNativeCallbacks,
+                     EidosNativeView* out) {
+    auto& slot = *static_cast<Slot*>(context);
+    Require(!slot.wrapper && !slot.disposed, "page wrapper recreated");
+    slot.wrapper = controls::Grid();
+    xaml::Media::RectangleGeometry clip;
+    slot.wrapper.Clip(clip);
+    slot.resize = slot.wrapper.SizeChanged(
+        winrt::auto_revoke, [clip](auto const&, auto const& args) {
+          auto size = args.NewSize();
+          clip.Rect({0, 0, size.Width, size.Height});
+        });
+    out->view = slot.wrapper;
+    out->state = context;
+    out->update = Update;
+    out->measure = [](void*, float, float) { return EidosUiSize{0, 0}; };
+    out->dispose = [](void* state) {
+      auto& slot = *static_cast<Slot*>(state);
+      Require(!slot.disposed && !slot.key && !slot.child,
+              "unexpected page disposal");
+      slot.resize.revoke();
+      slot.wrapper = nullptr;
+      slot.disposed = true;
+    };
+    return Update(context, properties);
+  }
+};
+
+struct Probe : HiddenHost<Probe> {
+  Slot slot;
+  FindRoot surface;
+  std::deque<std::string_view> pending;
+  controls::TextBox editor{nullptr};
+  Button address{nullptr}, back{nullptr}, command{nullptr};
+  controls::Grid page{nullptr};
+  double width{}, height{};
+
+  void Mount() {
+    EidosNativeRegistry registry;
+    Require(registry.add("space.aven.page", 1, Slot::Create, &slot),
+            "page registration");
+    constexpr std::string_view id(firstOwner);
+    auto* app = aven_page_slot_probe_create(
+        {reinterpret_cast<const uint8_t*>(id.data()), id.size()}, 2);
+    Require(app != nullptr, "missing page factory");
+    surface.host = eidos_windows_host_create(nullptr, app, &registry);
+    Check(surface.host != nullptr);
+    surface.root = eidos_windows_root(surface.host);
+    Require(surface.root != nullptr, "missing page root");
+    Check(eidos_windows_host_callbacks(
+        surface.host, this, nullptr, [](void* context, EidosBytes bytes) {
+          auto& expected = static_cast<Probe*>(context)->pending;
+          Require(
+              !expected.empty() && bytes.data &&
+                  std::string_view(reinterpret_cast<const char*>(bytes.data),
+                                   bytes.len) == expected.front(),
+              "unexpected window event");
+          expected.pop_front();
+        }));
+    Check(eidos_windows_host_lifecycle(surface.host, EIDOS_LAUNCH));
+    Check(eidos_windows_host_resize(surface.host, 1200, 800));
+    panel.Children().Append(surface.root);
+  }
+
+  Button Action(const wchar_t* name) const {
+    Button found{nullptr};
+    Locate(surface.root, name, found);
+    return found;
+  }
+
+  void Invoke(const Button& button, std::string_view event) {
+    Require(button && button.IsEnabled() &&
+                button.Visibility() == xaml::Visibility::Visible,
+            "missing page action");
+    pending.push_back(event);
+    auto count = pending.size();
+    unsigned clicks = 0;
+    auto revoke = button.Click(
+        winrt::auto_revoke, [&clicks](auto const&, auto const&) { ++clicks; });
+    xaml::Automation::Peers::ButtonAutomationPeer(button).Invoke();
+    Require(clicks == 1 && pending.size() == count,
+            "expected deferred window event");
+  }
+
+  void Hidden() {
+    xaml::DependencyObject field{nullptr};
+    Find(surface.root, L"find.query", field);
+    Require(slot.wrapper && !slot.disposed && slot.key == 0 && !slot.child &&
+                slot.wrapper.Children().Size() == 0 &&
+                slot.wrapper.Visibility() == xaml::Visibility::Collapsed &&
+                !field && !Action(L"Back") && !Action(L"New Document"),
+            "page not retired");
+  }
+
+  void Geometry(uint64_t expected) {
+    surface.root.UpdateLayout();
+    auto view = slot.wrapper;
+    Require(view && view.IsLoaded() && !slot.disposed && slot.key == expected &&
+                view.Visibility() == xaml::Visibility::Visible && slot.child &&
+                slot.child.IsLoaded() && view.Children().Size() == 1 &&
+                view.Children().GetAt(0) == slot.child,
+            "wrong native child");
+    auto origin = view.TransformToVisual(surface.root).TransformPoint({0, 0});
+    auto clip = view.Clip().as<xaml::Media::RectangleGeometry>().Rect();
+    auto w = view.ActualWidth(), h = view.ActualHeight();
+    Require(w > 0 && h > 0 && origin.X > 0 && origin.Y > 0 &&
+                origin.X + w <= surface.root.ActualWidth() &&
+                origin.Y + h <= surface.root.ActualHeight() && clip.X == 0 &&
+                clip.Y == 0 && clip.Width == w && clip.Height == h &&
+                slot.child.ActualWidth() == w && slot.child.ActualHeight() == h,
+            "page geometry");
+  }
+
+  void Exercise() {
+    phase = "initial page";
+    Hidden();
+    surface.Snapshot(frame1);
+    Later(&Probe::First);
+  }
+
+  void First() {
+    Geometry(1);
+    width = slot.wrapper.ActualWidth();
+    height = slot.wrapper.ActualHeight();
+    page = slot.child;
+    editor = surface.Control<controls::TextBox>(L"find.query");
+    Require(editor.Text() == L"seed" &&
+                surface.Control<controls::TextBlock>(L"find.count").Text() ==
+                    L"1 of 2",
+            "initial Find");
+    address = Action(L"example.test");
+    back = Action(L"Back");
+    command = Action(L"New Document");
+    Require(back && command, "missing navigation or command");
+    Invoke(address, action1);
+    Invoke(Action(L"Regular, Active"), firstTab);
+    Later(&Probe::Refresh);
+  }
+
+  void Refresh() {
+    phase = "same page refresh";
+    Require(pending.empty(), "initial events missing");
+    surface.Snapshot(frame2);
+    Check(eidos_windows_host_resize(surface.host, 1300, 850));
+    Later(&Probe::Resized);
+  }
+
+  void Resized() {
+    Geometry(1);
+    Require(slot.child == page && slot.wrapper.ActualWidth() > width &&
+                slot.wrapper.ActualHeight() > height,
+            "page did not resize in place");
+    Require(address == Action(L"example.test") && back == Action(L"Back") &&
+                command == Action(L"New Document") &&
+                editor == surface.Control<controls::TextBox>(L"find.query") &&
+                editor.Text() == L"seed" &&
+                surface.Control<controls::TextBlock>(L"find.count").Text() ==
+                    L"2 of 2",
+            "controls replaced during refresh");
+    Invoke(back, action2);
+    Invoke(command, refreshedCommand);
+    Invoke(Action(L"Find Next"), refreshedNext);
+    Later(&Probe::Replace);
+  }
+
+  void Replace() {
+    phase = "replacement page";
+    Require(pending.empty(), "refresh events missing");
+    surface.Snapshot(frame3);
+    Later(&Probe::Replaced);
+  }
+
+  void Replaced() {
+    Geometry(2);
+    auto next = surface.Control<controls::TextBox>(L"find.query");
+    Require(page != slot.child && !page.Parent() && next != editor &&
+                next.Text() == L"second",
+            "page or editor incorrectly retained");
+    surface.Snapshot(frame4);
+    Later(&Probe::Clear);
+  }
+
+  void Clear() {
+    phase = "address only";
+    Hidden();
+    Require(Action(L"Search or Enter URL\u2026") != nullptr,
+            "missing empty address");
+    surface.Snapshot(clearPage);
+    Later(&Probe::Done);
+  }
+
+  void Done() {
+    phase = "page disposal";
+    Hidden();
+    Require(!Action(L"Search or Enter URL\u2026") && !Action(L"New Tab") &&
+                pending.empty(),
+            "incomplete clear");
+    panel.Children().Clear();
+    surface.Dispose();
+    Require(slot.disposed && !slot.wrapper, "page not disposed");
+    Shutdown();
+  }
+};
+}  // namespace
+
+int wmain() {
+  RunHidden<Probe>();
+  std::fputs("PASS: WinUI synthetic page, controls, replacement and clear\n",
+             stderr);
+  return 0;
+}
