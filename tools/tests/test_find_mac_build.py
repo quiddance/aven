@@ -60,3 +60,20 @@ class MacReferenceTests(unittest.TestCase):
         del self.commands["AvenKit"]
         with self.assertRaisesRegex(SystemExit, "module"):
             self.check()
+
+
+class CompositionTests(unittest.TestCase):
+    def test_local_projection_uses_ordinary_backend(self):
+        self.assertEqual(build.EIDOS["mac-composition"], "1480c27978bf5123f335c45a55200d7fb4dd0450")
+        flags = build.composition_flags("mac-composition", False)
+        self.assertEqual(flags[1::2], ["AVEN_FIND_PROJECTED", "AVEN_FIND_COMPOSITION", "AVEN_FIND_RETAINED_INPUT"])
+        with self.assertRaises(ValueError):
+            build.composition_flags("mac-composition", True)
+
+    def test_diagnostics_stay_opt_in(self):
+        for version in ("40", "42", "44", "45", "46", "49", "52"):
+            self.assertEqual(build.composition_flags(version, False), [])
+            flags = build.composition_flags(version, True)
+            self.assertIn("EIDOS_COMPOSITION_PROBE", flags)
+            self.assertNotIn("AVEN_FIND_PROJECTED", flags)
+            self.assertEqual("AVEN_FIND_INITIAL_FOCUS" in flags, version == "52")
