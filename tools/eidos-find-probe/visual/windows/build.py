@@ -126,12 +126,19 @@ def build(args):
     includes = [ROOT / PRODUCT[0], backend, sibling / "include", sibling / "scripts"]
     defines = ["EIDOS_HOST_STATIC", "EIDOS_EXTERNAL_HOST"]
     client = SOURCE / "Capture.cpp"
+    if args.attached:
+        from attached import generate
+
+        client = generate(out)
+        includes.append(SOURCE)
     exe = out / "FindCapture.exe"
     tool.compile(backend / "main.cpp", out / "backend.obj", includes, defines)
     tool.compile(client, out / "client.obj", includes, defines)
     tool.link(exe, [out / "client.obj", out / "backend.obj", args.archive], console=True)
     verify(args)
     files = [client, SOURCE.parents[1] / "combined/Cargo.lock", out / "client.obj", out / "backend.obj", exe]
+    if args.attached:
+        files.extend(SOURCE / name for name in ("Capture.cpp", "Attached.h", "attached.py"))
     hashes = {path.name: digest(path) for path in files}
     hashes[args.archive.name] = args.archive_sha256
     print(
@@ -141,6 +148,7 @@ def build(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--attached", action="store_true", help="Build only the separate QUI-642 popup diagnostic")
     parser.add_argument("--eidos", choices=REVISIONS, default="22")
     parser.add_argument("--main", required=True)
     parser.add_argument("--candidate", required=True)
