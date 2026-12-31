@@ -882,3 +882,51 @@ pub unsafe extern "C" fn aven_reveal_probe_create(window: Bytes, session: Bytes)
         ui
     })
 }
+
+/// Synthetic General controls with a temporary loss of both capabilities.
+///
+/// # Safety
+/// Both identity buffers must be readable until return. Transfer or destroy a non-null
+/// UI once, on the thread that created it.
+#[no_mangle]
+pub unsafe extern "C" fn aven_sidebar_settings_probe_create(
+    window: Bytes,
+    session: Bytes,
+) -> *mut Ui {
+    use aven_settings_view::sidebar::SidebarSettings;
+    // SAFETY: the caller lends both buffers through construction.
+    let Some((window, session)) = (unsafe { chooser_scope(window, session) }) else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let mut ui = Ui::new("General", "space.aven.sidebarsettingsprobe", 480., 300.);
+        let intents = ui.host_intents();
+        let mut view =
+            SidebarSettings::mount(&mut ui, window.as_str(), session.as_str(), move |event| {
+                intents.send(event);
+            })
+            .expect("validated sidebar settings identities");
+        // Only these static fields enter the frame. Native input is a step byte.
+        const STEPS: &str = r#""position":"left","fullURL":false
+clear
+"fullURL":false
+"position":"right"
+"position":"left","fullURL":true"#;
+        chooser_sequence(&mut ui, STEPS, move |revision, fields| {
+            let Some(fields) = fields else {
+                return view.apply(revision, None);
+            };
+            if fields == b"clear" {
+                return !view.apply(revision, None);
+            }
+            let fields = std::str::from_utf8(fields).expect("static fields");
+            let frame = format!(
+                r#"{{"version":1,"window":"{}","session":"{}","revision":{revision},{fields}}}"#,
+                window.as_str(),
+                session.as_str()
+            );
+            view.apply(revision, Some(frame.as_bytes()))
+        });
+        ui
+    })
+}

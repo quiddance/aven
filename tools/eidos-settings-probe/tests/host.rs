@@ -1335,3 +1335,84 @@ fn reveal_targets_only_current_headings_and_emits_no_preference_changes() {
     assert!(root.node("Warn before quitting").is_none());
     assert!(!probe_step(&mut root, b"1"));
 }
+
+fn sidebar_settings_root(window: &str, session: &str) -> Option<Root> {
+    // SAFETY: both identities outlive this call and Root owns a non-null result.
+    let ui = unsafe {
+        aven_settings_probe::aven_sidebar_settings_probe_create(
+            bytes(window.as_bytes()),
+            bytes(session.as_bytes()),
+        )
+    };
+    (!ui.is_null()).then(|| Root(ui))
+}
+
+#[test]
+fn sidebar_settings_require_exact_scope_and_order() {
+    assert!(sidebar_settings_root(SESSION, WINDOW).is_none());
+    assert!(sidebar_settings_root(WINDOW, PEER).is_none());
+    assert!(sidebar_settings_root("", SESSION).is_none());
+    for bad in [b"".as_slice(), b"1", b"3", b"2\0"] {
+        let mut root = sidebar_settings_root(WINDOW, SESSION).unwrap();
+        assert!(probe_step(&mut root, b"1"));
+        assert!(!probe_step(&mut root, bad));
+        assert!(root.node("Sidebar position").is_none());
+        assert!(root.node("Show full URL in the address bar").is_none());
+        assert!(!probe_step(&mut root, b"2"));
+    }
+}
+
+#[test]
+fn sidebar_settings_revoke_missing_controls_and_emit_one_current_edit() {
+    let mut root = sidebar_settings_root(WINDOW, SESSION).unwrap();
+    let position = "Sidebar position";
+    let url = "Show full URL in the address bar";
+    let pick = |root: &mut Root, id, index: u32| {
+        let payload = [1u64.to_le_bytes().as_slice(), &index.to_le_bytes()].concat();
+        // SAFETY: the owned UI and choice v1 payload outlive synchronous dispatch.
+        unsafe { eidos::eidos_ui_extension_event(root.0, id, bytes(&payload)) };
+        root.drain()
+    };
+    let toggle = |root: &mut Root, id| {
+        // SAFETY: the live UI accepts this synchronous switch event without text.
+        unsafe { eidos_ui_event(root.0, id, 2, bytes(&[]), 1) };
+        root.drain()
+    };
+    let blank = |root: &Root| root.node(position).is_none() && root.node(url).is_none();
+    assert!(blank(&root));
+    assert!(probe_step(&mut root, b"1"));
+    let first = root.node(position).unwrap();
+    let other = root.node(url).unwrap();
+    assert_eq!(
+        pick(&mut root, first, 1),
+        [format!("1|{WINDOW}|{SESSION}|1|position|right").into_bytes()]
+    );
+    assert!(toggle(&mut root, other).is_empty());
+    assert!(probe_step(&mut root, b"2"));
+    assert!(blank(&root));
+    assert!(pick(&mut root, first, 0).is_empty());
+    assert!(probe_step(&mut root, b"3"));
+    assert!(root.node(position).is_none());
+    assert!(toggle(&mut root, other).is_empty());
+    let address = root.node(url).unwrap();
+    assert_eq!(
+        toggle(&mut root, address),
+        [format!("1|{WINDOW}|{SESSION}|3|fullURL|1").into_bytes()]
+    );
+    assert!(probe_step(&mut root, b"4"));
+    assert!(root.node(url).is_none());
+    let menu = root.node(position).unwrap();
+    assert_eq!(
+        pick(&mut root, menu, 0),
+        [format!("1|{WINDOW}|{SESSION}|4|position|left").into_bytes()]
+    );
+    assert!(probe_step(&mut root, b"5"));
+    assert!(toggle(&mut root, address).is_empty());
+    assert!(pick(&mut root, menu, 1).is_empty());
+    let final_menu = root.node(position).unwrap();
+    assert!(root.node(url).is_some());
+    assert!(probe_step(&mut root, b""));
+    assert!(blank(&root));
+    assert!(pick(&mut root, final_menu, 1).is_empty());
+    assert!(!probe_step(&mut root, b"1"));
+}
