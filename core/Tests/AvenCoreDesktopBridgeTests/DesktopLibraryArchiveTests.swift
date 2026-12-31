@@ -30,6 +30,33 @@ final class DesktopLibraryArchiveTests: XCTestCase {
             query: query, revision: revision, accessRevision: access)
     }
 
+    func testFilteredArchiveProjectionSample() throws {
+        guard ProcessInfo.processInfo.environment["AVEN_ARCHIVE_SAMPLE"] == "1" else {
+            throw XCTSkip("Set AVEN_ARCHIVE_SAMPLE=1 for the synthetic projection sample")
+        }
+        let url = try XCTUnwrap(URL(string: "https://archive.invalid/path"))
+        let live = (0..<2000).map { AvenTab(url: url, title: "Live \($0)") }
+        state.spaces[0].tabs = live
+        state.spaces[0].selectedTabID = live[0].id
+        state.archivedTabs = try (0..<2000).map { try record($0.isMultiple(of: 100) ? "Needle" : "Other") }
+        for mode in [Archive.Profiles.selected, .allEligible] {
+            let scope = Archive.Scope(
+                window: window, space: space, profile: profile, isPrivate: false,
+                presentation: presentation, profiles: mode)
+            func count() -> Int? {
+                Archive(workspace: state, scope: scope, query: "needle", revision: 1, accessRevision: 0)?.rows.count
+            }
+            XCTAssertEqual(count(), 20)
+            for _ in 0..<5 {
+                let start = DispatchTime.now().uptimeNanoseconds
+                let matches = count()
+                let elapsed = DispatchTime.now().uptimeNanoseconds - start
+                XCTAssertEqual(matches, 20)
+                print("Archive projection \(mode) 2000 live 2000 archived 20 matches \(elapsed) ns")
+            }
+        }
+    }
+
     func testLiveChildRejectsInvisibleEditsAndRetirement() throws {
         let item = try record("Example")
         state.archivedTabs = [item]
