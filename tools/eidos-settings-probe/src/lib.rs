@@ -930,3 +930,97 @@ clear
         ui
     })
 }
+
+/// Synthetic General pane. Never bind this test protocol to application preferences.
+///
+/// # Safety
+/// All four identity buffers must be readable through construction. Transfer or
+/// destroy a non-null result exactly once on its creating thread.
+#[no_mangle]
+pub unsafe extern "C" fn aven_general_pane_create(
+    window: Bytes,
+    startup: Bytes,
+    sidebar: Bytes,
+    switcher: Bytes,
+) -> *mut Ui {
+    use aven_settings_view::general::{GeneralPane, Sessions};
+    use eidos::{signal, style};
+    // SAFETY: the caller lends these buffers until return.
+    let (Some(window), Some(startup), Some(sidebar), Some(switcher)) = (unsafe {
+        (
+            identity(window),
+            identity(startup),
+            identity(sidebar),
+            identity(switcher),
+        )
+    }) else {
+        return std::ptr::null_mut();
+    };
+    let Some(sessions) = Sessions::new(startup, sidebar, switcher) else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(|| {
+        let mut ui = Ui::new("General", "space.aven.generalpaneprobe", 480., 300.);
+        let intents = ui.host_intents();
+        let mounted = signal(false);
+        let visible = mounted.clone();
+        let pane = GeneralPane::mount(
+            &mut ui,
+            &window,
+            sessions,
+            |ui| {
+                ui.column(style! {}, |_| {}).style(move || {
+                    let height = if visible.get() { 500. } else { 0. };
+                    style! {height:height,shrink:0}
+                });
+            },
+            move |event| {
+                intents.send(event);
+            },
+        );
+        let active = RefCell::new(Some(pane));
+        ui.on_snapshot(move |data| {
+            let mut slot = active.borrow_mut();
+            let pane = slot.as_mut().ok_or("Retired General pane")?;
+            if !data.is_empty() && general_step(pane, data) {
+                mounted.set(true);
+                return Ok(());
+            }
+            slot.take();
+            mounted.set(false);
+            if data.is_empty() {
+                Ok(())
+            } else {
+                Err("Invalid General step".into())
+            }
+        });
+        ui
+    })
+}
+
+fn general_step(pane: &mut aven_settings_view::general::GeneralPane, data: &[u8]) -> bool {
+    use aven_settings_view::general::Heading;
+    let Some((header, payload)) = data.split_first_chunk::<9>() else {
+        return false;
+    };
+    let revision = u64::from_le_bytes(header[1..].try_into().expect("eight revision bytes"));
+    match (header[0], payload) {
+        (1, frames) if frames.len() <= 3 * 4096 + 2 && !frames.contains(&b'\r') => {
+            let mut lines = frames.split(|&b| b == b'\n');
+            let (Some(a), Some(b), Some(c), None) =
+                (lines.next(), lines.next(), lines.next(), lines.next())
+            else {
+                return false;
+            };
+            let groups = [a, b, c];
+            groups
+                .iter()
+                .all(|line| line.starts_with(b"{") && line.ends_with(b"}"))
+                && pane.apply(revision, groups)
+        }
+        (2, [0]) => pane.reveal(revision, Heading::Startup),
+        (2, [1]) => pane.reveal(revision, Heading::Sidebar),
+        (2, [2]) => pane.reveal(revision, Heading::Switcher),
+        _ => false,
+    }
+}
