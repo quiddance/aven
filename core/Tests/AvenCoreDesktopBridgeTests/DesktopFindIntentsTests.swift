@@ -7,10 +7,11 @@ import XCTest
 final class DesktopFindIntentsTests: XCTestCase {
     private typealias Adapter = DesktopFindIntents<Int>
     private let root = Adapter.Root()
+    private let buttons = Adapter.Buttons(previous: true, next: true, close: true)
     private var adapter = Adapter(host: .windows)
 
     private func ingest(_ json: String, page: Int = 1) -> Adapter.Delivery {
-        adapter.ingest(Data(json.utf8), from: root, on: page)
+        adapter.ingest(Data(json.utf8), from: root, on: page, buttons: buttons)
     }
 
     private func search(_ delivery: Adapter.Delivery, forward: Bool = true, next: Bool = false) throws
@@ -88,7 +89,7 @@ final class DesktopFindIntentsTests: XCTestCase {
         XCTAssertFalse(adapter.receive(token, on: 1, total: 4, ordinal: 2, final: true))
         XCTAssertTrue(adapter.dispatch(old, on: 1, eligible: true).isEmpty)
         guard case .ignored = ingest(edit), case .ignored = ingest(close, page: 2),
-            case .ignored = adapter.ingest(Data(close.utf8), from: Adapter.Root(), on: 1),
+            case .ignored = adapter.ingest(Data(close.utf8), from: Adapter.Root(), on: 1, buttons: buttons),
             case .deferred(let back) = ingest(#"{"generation":2,"query_revision":5,"action":"find.previous"}"#)
         else { return XCTFail() }
         let request = try search(.apply(adapter.dispatch(back, on: 1, eligible: true)), forward: false, next: true)
@@ -176,7 +177,7 @@ final class DesktopFindIntentsTests: XCTestCase {
                 #"{"generation":2,"query_revision":\#($0),"edit":"x"}"#
             }
         for data in invalid.map({ Data($0.utf8) }) + [Data([255]), Data(repeating: 32, count: 1048577)] {
-            guard case .ignored = adapter.ingest(data, from: root, on: 1) else { return XCTFail() }
+            guard case .ignored = adapter.ingest(data, from: root, on: 1, buttons: buttons) else { return XCTFail() }
         }
         XCTAssertEqual(adapter.revision, 1)
         XCTAssertTrue(adapter.session.query.isEmpty)
