@@ -67,3 +67,9 @@ replacement in the same local slot verified as an ARM64 console executable.
 This was a build check only. The Windows guest and probe were never
 launched for this check. The frames still omit focus requests, so this
 build supplies no evidence of native focus handling.
+
+Separately, the integration driver replayed the exact PageFrames.h bytes
+on Mac at the same Aven and Eidos revisions using the platform 2 factory
+in Rust archive `7abf15fbca47cb597b398474d13a82dc5f924ce74063726a1fd805d44c29c708`.
+All five frames were accepted headlessly with keys 1, 1, 2, 0 and 0,
+zero focus requests and zero intents. This checks the shared receiver only.
