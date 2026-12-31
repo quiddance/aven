@@ -162,6 +162,39 @@ fn identifiers_are_external_and_invalid_deliveries_cannot_rebind() {
 }
 
 #[test]
+fn page_factory_requires_a_known_platform_and_a_bound_window() {
+    use aven_settings_probe::aven_page_slot_probe_create;
+    // SAFETY: static byte slices and synchronous creation. Each valid root
+    // is destroyed by Root on this thread.
+    unsafe {
+        let window = WINDOW.as_bytes();
+        assert!(aven_page_slot_probe_create(bytes(b"bad"), 1).is_null());
+        for invalid in [0, 3, u8::MAX] {
+            assert!(aven_page_slot_probe_create(bytes(window), invalid).is_null());
+        }
+        for platform in [1, 2] {
+            let ptr = aven_page_slot_probe_create(bytes(window), platform);
+            assert!(!ptr.is_null());
+            let mut root = Root(ptr);
+            let mut slots = Vec::new();
+            let intents = root.updates(|command| {
+                let ext = command.native_extension;
+                if ext.version == 1
+                    && ext.name.len > 0
+                    && std::slice::from_raw_parts(ext.name.data, ext.name.len) == b"space.aven.page"
+                {
+                    assert_eq!(ext.properties.len, 8);
+                    assert_eq!(std::slice::from_raw_parts(ext.properties.data, 8), [0; 8]);
+                    slots.push(command.id);
+                }
+            });
+            assert_eq!(slots.len(), 1);
+            assert!(intents.is_empty());
+        }
+    }
+}
+
+#[test]
 fn named_desktop_factory_matches_swift_fixture_bytes() {
     use aven_settings_probe::aven_desktop_probe_create;
     let window = b"AAAAAAAA-BBBB-CCCC-DDDD-000000000000";
