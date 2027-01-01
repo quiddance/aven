@@ -46,7 +46,15 @@ private func exchange() throws -> Bool {
     // A delayed click and timer cannot act on the same text in a replacement.
     guard try show(opened()), let stale = action(), let first = binding.pending,
         try show(opened()), binding.expire(first) == nil, binding.resolve(stale) == nil,
+        let initial = binding.pending, let token = binding.displayedToken,
+        let enter = action(), binding.resolve(enter) == nil, binding.pending == nil,
+        let focus = action(), binding.resolve(focus) == nil, binding.pending == nil,
+        let leave = action(), binding.resolve(leave) == nil, binding.pending == nil,
+        binding.expire(initial) == nil, binding.displayedToken == token,
+        let blur = action(), binding.resolve(blur) == nil, let resumed = binding.pending,
+        resumed.delay == .seconds(3), resumed != initial, binding.expire(initial) == nil,
         let current = action(), binding.resolve(current) == .activate(tab.id), binding.resolve(current) == nil,
+        binding.expire(resumed) == nil,
         try show(opened()), let late = action(), let timer = binding.pending,
         timer.delay == .seconds(3), binding.expire(timer) == .dismiss, binding.resolve(late) == nil
     else { return false }

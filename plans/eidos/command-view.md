@@ -26,11 +26,14 @@ Both place the strip before the results. The Mac result stack and
 on 43-unit rows, 3 between rows and 8 around the results.
 
 Use the same keyed controls and platform placement for both layouts.
-A single logical unit reserves space for the Eidos separator above the
-strip on Windows and below it on Mac. The #58 preview reserved the slot
-without drawing a line. Eidos #59 supplies a standalone hairline for
-QUI-782. The [scrolling preview](#scrolling) now limits both lists and
-suppresses the Windows strip on short windows.
+QUI-782 replaces the empty slot with Eidos #59’s horizontal separator.
+It takes one logical unit above the strip on Windows and below it on Mac
+and adds no focus stop. The [scrolling preview](#scrolling) suppresses
+the Windows strip on short windows. Keep the separator when results exist,
+even when their viewport collapses to zero. Hide it when neither a strip
+nor results remain. Verified against the layout and visibility paths in
+the Aven sources linked above at `627508e3` on 2 January 2027. Native
+hairline rendering and contrast remain unverified.
 
 [Layout tests](../../platforms/desktop/command-view/tests/layout.rs)
 inspect Eidos frames through reordering, removal, notices, restoration

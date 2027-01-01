@@ -1,7 +1,7 @@
 //! Synthetic regular notifications. Forward only the actual action emitted by Eidos.
 use aven_desktop_view::toast::ToastView;
 use aven_toolbar_view::Host;
-use eidos::{eidos_ui_event, Bytes, Ui};
+use eidos::{eidos_ui_event, eidos_ui_focus, Bytes, Ui};
 use std::{
     cell::RefCell,
     io::{self, BufRead, Read, Write},
@@ -24,6 +24,19 @@ fn click(ui: &mut Ui, id: u32) -> i32 {
     unsafe { eidos_ui_event(ui, id, 0, Bytes::default(), 0) }
 }
 
+fn focus(ui: &mut Ui, id: u32) {
+    let data = [1u32, 0, id]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let bytes = Bytes {
+        data: data.as_ptr(),
+        len: data.len(),
+    };
+    // SAFETY: The complete focus snapshot lives through the synchronous call.
+    assert_eq!(unsafe { eidos_ui_focus(ui, bytes) }, 1);
+}
+
 fn main() {
     let (host, open) = if std::env::args().nth(1).as_deref() == Some("--windows") {
         (Host::Windows, "Switch to new tab")
@@ -41,6 +54,7 @@ fn main() {
     ui.on_snapshot(|_| Ok(()));
     let mut last = None;
     let mut latest = 0;
+    let mut opened = 0;
     for actionable in [
         Some(false),
         None,
@@ -87,14 +101,40 @@ fn main() {
             "Dismiss notification"
         };
         let id = nodes.iter().find(|n| n.label == target).unwrap().id;
+        if actionable {
+            opened += 1;
+        }
+        // Hold the second actionable notification across a pointer exit,
+        // then release keyboard focus before activating the original button.
+        let check_presence = actionable && opened == 2;
+        if check_presence {
+            let panel = nodes
+                .iter()
+                .find(|n| n.label == "Dismiss notification")
+                .unwrap()
+                .parent
+                .unwrap();
+            let hover = |ui: &mut Ui, inside: bool| {
+                // SAFETY: Synchronous event on this root with an empty payload.
+                let ok =
+                    unsafe { eidos_ui_event(ui, panel, 13, Bytes::default(), u8::from(inside)) };
+                assert_eq!(ok, 1);
+            };
+            hover(&mut ui, true);
+            focus(&mut ui, id);
+            hover(&mut ui, false);
+            focus(&mut ui, 0);
+        }
         assert_eq!(click(&mut ui, id), 1);
         click(&mut ui, id);
         let payloads = events.take();
-        assert_eq!(payloads.len(), 1);
-        assert!(!payloads[0].contains(&b'\n'));
+        assert_eq!(payloads.len(), if check_presence { 5 } else { 1 });
         let mut out = io::stdout().lock();
-        out.write_all(&payloads[0]).unwrap();
-        out.write_all(b"\n").unwrap();
+        for payload in payloads {
+            assert!(!payload.contains(&b'\n'));
+            out.write_all(&payload).unwrap();
+            out.write_all(b"\n").unwrap();
+        }
         out.flush().unwrap();
         last = Some(id);
     }
