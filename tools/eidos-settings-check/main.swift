@@ -330,8 +330,9 @@ private func checkTraffic(
         owner == nil
         ? .init(scope: scope, source: source, revision: 1, workspace: workspace, locked: []) : nil
     try send(Data(sheet.session.uuidString.utf8))
-    struct Preview: Decodable {
+    struct TrafficInput: Decodable {
         let revision: UInt64
+        let row: Int?
         let text: String
     }
     for step in 1...7 {
@@ -343,10 +344,16 @@ private func checkTraffic(
                 event = Data(input.utf8)
                 break
             }
-            let preview = try JSONDecoder().decode(Preview.self, from: Data(input.utf8))
-            let target = sheet.preview(
-                preview.text, revision: preview.revision, current: host, admitted: true, mac: mac)
-            try send(JSONEncoder().encode(target))
+            let edit = try JSONDecoder().decode(TrafficInput.self, from: Data(input.utf8))
+            if let row = edit.row {
+                let state = sheet.editPattern(
+                    edit.text, row: row, revision: edit.revision, current: host, admitted: true, mac: mac)
+                try send(JSONEncoder().encode(state.map { [$0.canSave, $0.canAdd] }))
+            } else {
+                let target = sheet.preview(
+                    edit.text, revision: edit.revision, current: host, admitted: true, mac: mac)
+                try send(JSONEncoder().encode(target))
+            }
         }
         guard let result = sheet.resolve(event, current: host, admitted: true, mac: mac),
             sheet.resolve(event, current: host, admitted: true, mac: mac) == nil,
@@ -358,6 +365,7 @@ private func checkTraffic(
             moved.match = .host
             var redirected = first
             redirected.spaceID = other.id
+            redirected.pattern = "updated.example"
             guard case .save(let proposed) = result, proposed.trafficRules == [moved, redirected],
                 !proposed.externalLinksInGlance, proposed.defaultLinkSpaceID == nil
             else { return false }

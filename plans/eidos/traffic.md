@@ -7,8 +7,8 @@ The owner keeps one [TrafficRulesDraft](../../core/Sources/AvenCore/SettingsPres
 for the lifetime of the sheet. No OS routing changes occur in the preview.
 
 The list preserves priority order. Match changes the condition type and
-Space changes the destination of one rule. The pattern and enabled state
-are still shown as text.
+Space changes the destination of one rule. Pattern edits update the current draft in place.
+The enabled state is still shown as text.
 An empty list explains that the default destination is used. Add Rule
 appends a blank rule targeting the current accessible Space. Move Rule
 Up and Move Rule Down swap neighboring rules. Remove Rule deletes one
@@ -36,8 +36,9 @@ Use `match|row:index` and `space|row:index` for the two row pickers.
 Match follows the shared TrafficMatch order. The per-row destination menu
 contains only eligible Spaces. Unlike the fallback menu it has no Glance
 or Current Space entry. Labels may repeat. Indices are zero-based and
-scoped to a single revision. The first
-matching command consumes the presentation. Check the authoritative
+scoped to a single revision. The first admitted matching command
+consumes the presentation. While a pattern is rejected, only Cancel
+can consume it. Check the authoritative
 workspace and access before each dispatch. Retire on dismissal. Between edits and the next frame, keep observing
 lock changes on freshness checks and replay attempts. Once the draft
 loses a referenced Space, unlocking it cannot revive that draft.
@@ -71,6 +72,22 @@ Closing, losing the available frame or clearing the sheet discards the
 draft URL. Input under composition does not request a preview. Refreshing
 the result must not consume an edit or alter rule order.
 
+## Pattern edits · QUI-746
+
+On 1 January 2027 we checked the native sources below at Aven `9e3a0e14`
+and the same Eidos revision. Each row uses the shared Eidos input.
+Committed changes identify the current revision and row. The owner
+checks access and the draft against the workspace, applies the text
+without replacing the editor and returns Save and Add availability.
+The current test URL is evaluated again against the updated rules.
+
+A blank pattern is a draft value. It disables Save until corrected or
+removed. A rejected edit must instead leave the field available for
+correction. While visible patterns differ from accepted values, suppress
+the result and prevent other rule actions. Cancel can still discard
+the entire sheet. The pinned SDK cannot distinguish composition that
+exactly matches the accepted value from unchanged input.
+
 ## Evidence
 
 On 1 January 2027 we used the [Mac sheet](../../platforms/macos/Sources/AvenUI/ProfileSettings.swift),
@@ -83,6 +100,7 @@ draft actions, unavailable state and invalid deliveries. The paired
 checks moves, blank-rule validation, removal, fallback and proposed Save
 through both hosts. On 1 January 2027 the peers also checked a matching
 URL, invalid text and a retained unmatched URL while switching from Glance
-to Current Space. Pattern input and enabled checkboxes remain outside
-this preview. Native focus, keyboard behavior, motion, screenshots, persistence
+to Current Space. The pattern exercise clears and replaces a matching
+rule and checks Save availability, the resulting destination and editor
+identity. Enabled checkboxes remain outside this preview. Native focus, keyboard behavior, motion, screenshots, persistence
 and external link dispatch still require verification.

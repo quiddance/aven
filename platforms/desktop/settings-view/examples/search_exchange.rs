@@ -29,6 +29,15 @@ fn click(ui: &mut Ui, id: u32) -> bool {
     unsafe { eidos_ui_event(ui, id, 0, Bytes::default(), 0) == 1 }
 }
 
+fn edit(ui: &mut Ui, field: u32, text: &str) {
+    let bytes = Bytes {
+        data: text.as_ptr(),
+        len: text.len(),
+    };
+    // SAFETY: the synthetic input and text are live throughout synchronous dispatch.
+    assert_eq!(unsafe { eidos_ui_event(ui, field, 1, bytes, 0) }, 1);
+}
+
 fn sites(windows: bool) {
     let mut ui = Ui::new("Site Transparency", "space.aven.component", 640., 480.);
     let platform = if windows {
@@ -334,27 +343,20 @@ fn website_rules(window: &Id) {
             let add = id(&ui, "Add");
             let profile = id(&ui, "Profile");
             assert!(!click(&mut ui, add));
-            let edit = |ui: &mut Ui, text: &str| {
-                let bytes = Bytes {
-                    data: text.as_ptr(),
-                    len: text.len(),
-                };
-                // SAFETY: the synthetic input and text are live throughout dispatch.
-                assert_eq!(unsafe { eidos_ui_event(ui, field, 1, bytes, 0) }, 1);
-            };
+
             if revision == 4 {
                 assert!(ui
                     .inspect()
                     .iter()
                     .any(|n| n.text == "No website profiles assigned"));
-                edit(&mut ui, "chromewebstore.google.com");
+                edit(&mut ui, field, "chromewebstore.google.com");
                 assert!(!click(&mut ui, add));
-                edit(&mut ui, "https://NEW.example/path");
+                edit(&mut ui, field, "https://NEW.example/path");
                 assert!(menus::pick(&mut ui, profile, 1));
                 assert_eq!(field, id(&ui, "Website host"));
                 assert!(click(&mut ui, add));
             } else {
-                edit(&mut ui, "new.example");
+                edit(&mut ui, field, "new.example");
                 assert!(menus::pick(&mut ui, profile, 0));
                 // SAFETY: submit carries no text and targets the same live field.
                 assert_eq!(
@@ -406,7 +408,16 @@ fn traffic(window: &Id) {
         );
         serde_json::from_str::<Option<String>>(&line()).unwrap()
     };
-    let mut view = TrafficControl::mount(&mut ui, window.as_str(), &line(), preview, emit).unwrap();
+    let pattern = |revision: u64, row: usize, text: &str| {
+        emit(
+            serde_json::json!({"revision": revision, "row": row, "text": text})
+                .to_string()
+                .as_bytes(),
+        );
+        serde_json::from_str::<Option<(bool, bool)>>(&line()).unwrap()
+    };
+    let mut view =
+        TrafficControl::mount(&mut ui, window.as_str(), &line(), preview, pattern, emit).unwrap();
     ui.on_snapshot(|_| Ok(()));
     let mut retired = None;
     for revision in 1..=7 {
@@ -424,21 +435,25 @@ fn traffic(window: &Id) {
                 .id
         };
         let test = id("Test a URL…", 0);
-        let edit = |ui: &mut Ui, text: &str| {
-            let bytes = Bytes {
-                data: text.as_ptr(),
-                len: text.len(),
-            };
-            // SAFETY: only a synchronous synthetic input, without opening any URL.
-            assert_eq!(unsafe { eidos_ui_event(ui, test, 1, bytes, 0) }, 1);
-        };
+
         let shows = |ui: &Ui, text: &str| ui.inspect().iter().any(|n| n.text == text);
         if revision == 1 {
-            edit(&mut ui, "https://first.example/path");
+            edit(&mut ui, test, "https://first.example/path");
             assert!(shows(&ui, "Opens in Personal"));
-            edit(&mut ui, "invalid");
+            let pattern = id("Pattern", 0);
+            edit(&mut ui, pattern, "");
+            assert!(!click(&mut ui, id("Save", 0)));
+            assert!(shows(&ui, "Opens in Glance"));
+            edit(&mut ui, pattern, "updated.example");
+            edit(&mut ui, test, "https://updated.example/path");
+            assert!(shows(&ui, "Opens in Personal"));
+            assert!(ui
+                .inspect()
+                .iter()
+                .any(|n| n.id == pattern && n.label == "Pattern"));
+            edit(&mut ui, test, "invalid");
             assert!(!ui.inspect().iter().any(|n| n.text.starts_with("Opens in ")));
-            edit(&mut ui, "https://unmatched.invalid/");
+            edit(&mut ui, test, "https://unmatched.invalid/");
             assert!(ui
                 .inspect()
                 .iter()
