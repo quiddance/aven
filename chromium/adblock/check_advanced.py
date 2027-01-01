@@ -2,9 +2,11 @@
 
 import ctypes as c
 import json
+import os
 import resource
 import statistics
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -32,8 +34,9 @@ def main(path):
     if sys.platform != "darwin":
         raise RuntimeError("This probe reports macOS RSS units")
     lib = c.CDLL(str(Path(path).resolve(strict=True)))
-    normal = lib.aven_adblock_matches
-    aliases = lib.aven_adblock_aliases
+    lib.aven_adblock_initialize()
+    normal = lib.lorica_matches
+    aliases = lib.lorica_aliases
     normal.argtypes = [c.c_char_p] * 4 + [c.c_bool] * 2
     aliases.argtypes = [c.c_char_p] * 5 + [c.c_bool] * 2 + [c.POINTER(c.c_char_p), c.c_size_t]
     normal.restype = aliases.restype = c.c_uint8
@@ -62,4 +65,6 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    with tempfile.TemporaryDirectory() as home:
+        os.environ["HOME"] = home
+        main(sys.argv[1])

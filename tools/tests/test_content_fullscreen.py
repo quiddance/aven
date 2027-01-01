@@ -23,6 +23,7 @@ class ContentFullscreenTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as root,
             patch.object(build.subprocess, "check_output", return_value=revision),
+            patch.object(build, "windows_blocker", autospec=True) as blocker,
             patch.dict("sys.modules", {"platform_codecs": platform_codecs}),
             patch.object(platform_codecs, "stage_windows_ffmpeg") as ffmpeg,
             patch.object(build, "apply_patch_series") as apply,
@@ -30,6 +31,7 @@ class ContentFullscreenTests(unittest.TestCase):
         ):
             with self.assertRaises(InterruptedError):
                 build.stage(Path(root), "windows", "arm64")
+            blocker.assert_called_once_with(ROOT, "arm64")
             ffmpeg.assert_called_once_with(Path(root) / "third_party/ffmpeg", ROOT / engine.FFMPEG_ADTS)
             apply.assert_any_call(
                 Path(root),

@@ -302,7 +302,7 @@ class AvenDownloads;
   NSString* _identifier;
   NSString* _profileID;
   NSString* _profileDocument;
-  aven::NavigationPrivacy _navigationPrivacy;
+  lorica::NavigationPrivacy _navigationPrivacy;
   base::ScopedClosureRunner _siteVisit;
   base::ScopedClosureRunner _siteDrain;
   NSString* _sitePreviewToken;
@@ -1207,7 +1207,7 @@ class PageDelegate : public content::WebContentsObserver,
         auto* profile =
             Profile::FromBrowserContext(web_contents()->GetBrowserContext());
         page_->_siteVisit =
-            aven::privacy::Enter(profile, VisitOrigin(web_contents()));
+            lorica::privacy::Enter(profile, VisitOrigin(web_contents()));
       }
       page_->_profileDocument = NSUUID.UUID.UUIDString;
       history_url_ = GURL();
@@ -1720,7 +1720,7 @@ class PageDelegate : public content::WebContentsObserver,
     _profileKeepAlive = ScopedProfileKeepAlive::TryAcquire(
         profile->GetOriginalProfile(), ProfileKeepAliveOrigin::kBrowserWindow);
     CHECK(_profileKeepAlive);
-    _siteVisit = aven::privacy::Enter(profile, VisitOrigin(_contents.get()));
+    _siteVisit = lorica::privacy::Enter(profile, VisitOrigin(_contents.get()));
     _delegate = std::make_unique<PageDelegate>(self);
     _contents->SetDelegate(_delegate.get());
     __weak AVPageImpl* weak_page = self;
@@ -1775,7 +1775,7 @@ class PageDelegate : public content::WebContentsObserver,
 }
 static NSDictionary<NSString*, id>* PermissionSnapshot(Profile* profile,
                                                        const GURL& url) {
-  const auto state = aven::privacy::Read(profile, url);
+  const auto state = lorica::privacy::Read(profile, url);
   NSMutableDictionary* result = [NSMutableDictionary dictionary];
   if (state.scripts)
     result[@"scripts"] = @(*state.scripts);
@@ -1807,7 +1807,7 @@ static NSDictionary<NSString*, id>* PermissionSnapshot(Profile* profile,
                  document:(NSString*)document {
   if (![self canUseSiteControls] || ![_profileDocument isEqual:document])
     return NO;
-  return aven::privacy::Change(
+  return lorica::privacy::Change(
       Profile::FromBrowserContext(_contents->GetBrowserContext()),
       _contents->GetLastCommittedURL(), base::SysNSStringToUTF8(action), value);
 }
@@ -5394,8 +5394,8 @@ std::optional<MigrationCookie> ParseMigrationCookie(
                      profile:(NSString*)identifier {
   auto* profile = [self permissionsProfile:identifier];
   return profile &&
-         aven::privacy::Change(profile, GURL(), base::SysNSStringToUTF8(action),
-                               value);
+         lorica::privacy::Change(profile, GURL(),
+                                 base::SysNSStringToUTF8(action), value);
 }
 - (void)profileSettings:(NSString*)identifier
                 changes:(NSDictionary<NSString*, id>*)changes
@@ -5819,7 +5819,7 @@ std::optional<MigrationCookie> ParseMigrationCookie(
             return;
           }
           owner->_profiles.emplace(key, std::move(keep_alive));
-          aven::privacy::Recover(profile);
+          lorica::privacy::Recover(profile);
         }
         ready(profile, nil);
       }));
@@ -5890,7 +5890,7 @@ std::optional<MigrationCookie> ParseMigrationCookie(
     return;
   if (!page->_closing) {
     page->_closing = YES;
-    page->_siteDrain = aven::privacy::Draining(
+    page->_siteDrain = lorica::privacy::Draining(
         Profile::FromBrowserContext(page->_contents->GetBrowserContext()),
         VisitOrigin(page->_contents.get()));
     page->_siteVisit.RunAndReset();
@@ -7215,7 +7215,7 @@ AvenLinkRequest(content::WebContents* contents, int64_t id, const GURL& url) {
     return nullptr;
   auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
   return page->_navigationPrivacy.CreateThrottle(
-      id, url, aven::privacy::Upgrade(profile, url));
+      id, url, lorica::privacy::Upgrade(profile, url));
 }
 
 namespace {
@@ -7279,13 +7279,13 @@ class AvenLinkThrottle : public content::NavigationThrottle {
     auto* profile = Profile::FromBrowserContext(
         navigation_handle()->GetWebContents()->GetBrowserContext());
     const auto& url = navigation_handle()->GetURL();
-    if (aven::privacy::Wait(
+    if (lorica::privacy::Wait(
             profile, url,
             base::BindOnce(&AvenLinkThrottle::Continue, weak_.GetWeakPtr()))) {
       reservation_.RunAndReset();
       return DEFER;
     }
-    reservation_ = aven::privacy::Enter(profile, url);
+    reservation_ = lorica::privacy::Enter(profile, url);
     return PROCEED;
   }
 

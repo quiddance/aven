@@ -6,7 +6,7 @@
 #include <utility>
 
 #include "aven_desktop/site_style.mojom.h"
-#include "aven_desktop/aven_youtube_player.h"
+#include "aven_desktop/lorica_youtube_player.h"
 #include "aven_desktop/site_tint.h"
 #include "aven_desktop/cosmetic_renderer.h"
 #include "base/functional/bind.h"
@@ -28,7 +28,7 @@ namespace aven {
 namespace {
 
 constexpr char kYouTubePlayerScript[] =
-#include "aven_desktop/aven_youtube_player_script.inc"
+#include "aven_desktop/lorica_youtube_player_script.inc"
     ;
 
 class SiteStyleObserver final
@@ -49,7 +49,7 @@ class SiteStyleObserver final
     if (!std::exchange(filter_next_player_ads_, false) || !render_frame()->IsMainFrame())
       return;
     auto* frame = render_frame()->GetWebFrame();
-    if (AvenIsYouTubePlayerPage(GURL(frame->GetDocument().Url())))
+    if (LoricaIsYouTubePlayerPage(GURL(frame->GetDocument().Url())))
       frame->ExecuteScript(blink::WebScriptSource(blink::WebString::FromUtf8(kYouTubePlayerScript)));
   }
 
@@ -125,7 +125,7 @@ class SiteStyleObserver final
   }
   void OnDestruct() override { delete this; }
 
-  aven::cosmetic::Renderer cosmetic_;
+  lorica::cosmetic::Renderer cosmetic_;
   bool filter_next_player_ads_ = false;
   std::string css_;
   std::optional<std::string> next_css_;

@@ -1,9 +1,11 @@
 #include "aven_desktop/content_blocking.h"
 
 #include <limits>
-#include "aven_desktop/aven_youtube_player.h"
+#include "aven_desktop/lorica_youtube_player.h"
 #include "aven_desktop/site_style.mojom.h"
 #include "aven_desktop/cosmetic_page.h"
+#include "aven_desktop/lorica_sdk.h"
+#include "aven_desktop/lorica_request.h"
 #include "base/base_paths.h"
 #include "base/path_service.h"
 #include "base/scoped_native_library.h"
@@ -49,9 +51,10 @@ struct Engine {
                             bool);
   using AutomaticUpdates = void (*)(bool);
   AutomaticUpdates automatic_updates = nullptr;
+  decltype(&lorica_site_policy) policy = nullptr;
   Initialize initialize = nullptr;
   Match match = nullptr;
-  cosmetic::Stylesheet stylesheet = nullptr;
+  lorica::cosmetic::Stylesheet stylesheet = nullptr;
   Engine() {
     base::FilePath directory;
     if (!base::PathService::Get(base::DIR_EXE, &directory))
@@ -61,12 +64,14 @@ struct Engine {
     initialize = reinterpret_cast<Initialize>(
         library.GetFunctionPointer("aven_adblock_initialize"));
     match = reinterpret_cast<Match>(
-        library.GetFunctionPointer("aven_adblock_matches"));
-    stylesheet = reinterpret_cast<cosmetic::Stylesheet>(
-        library.GetFunctionPointer("aven_adblock_stylesheet"));
+        library.GetFunctionPointer("lorica_matches"));
+    stylesheet = reinterpret_cast<lorica::cosmetic::Stylesheet>(
+        library.GetFunctionPointer("lorica_stylesheet"));
     automatic_updates = reinterpret_cast<AutomaticUpdates>(
-        library.GetFunctionPointer("aven_adblock_automatic_updates"));
-    if (initialize && match)
+        library.GetFunctionPointer("lorica_automatic_updates"));
+    policy = reinterpret_cast<decltype(policy)>(
+        library.GetFunctionPointer("lorica_site_policy"));
+    if (initialize && match && policy)
       initialize();
   }
 };
@@ -86,56 +91,23 @@ BlockingSettings& Settings() {
   return *settings;
 }
 
-std::string Host(const GURL& url) {
-  std::string host(url.host());
-  if (host.ends_with('.'))
-    host.pop_back();
-  return host;
+LoricaSitePolicy SitePolicy(const GURL& url) {
+  if (!Rules().policy)
+    return {};
+  const auto& settings = Settings();
+  return Rules().policy(settings.ads, settings.trackers,
+                        lorica::AllowedCategories(url, settings.exceptions),
+                        false);
 }
 
-int AllowedCategories(const GURL& url) {
-  const auto& exceptions = Settings().exceptions;
-  const auto exception = exceptions.find(Host(url));
-  return exception == exceptions.end() ? 0 : exception->second;
-}
+using lorica::RequestType;
 
-const char* RequestType(network::mojom::RequestDestination destination) {
-  using Destination = network::mojom::RequestDestination;
-  switch (destination) {
-    case Destination::kScript:
-    case Destination::kWorker:
-    case Destination::kSharedWorker:
-    case Destination::kServiceWorker:
-      return "script";
-    case Destination::kStyle:
-      return "stylesheet";
-    case Destination::kImage:
-      return "image";
-    case Destination::kFont:
-      return "font";
-    case Destination::kAudio:
-    case Destination::kVideo:
-      return "media";
-    case Destination::kFrame:
-    case Destination::kIframe:
-      return "subdocument";
-    case Destination::kObject:
-    case Destination::kEmbed:
-      return "object";
-    case Destination::kEmpty:
-      return "xmlhttprequest";
-    default:
-      return "other";
-  }
-}
+using CosmeticPage = lorica::cosmetic::Page<windows::mojom::SiteStyle>;
 
-using CosmeticPage = aven::cosmetic::Page<windows::mojom::SiteStyle>;
-
-aven::cosmetic::Policy CosmeticPolicy(const GURL& top) {
-  const int allowed = AllowedCategories(top);
+lorica::cosmetic::Policy CosmeticPolicy(const GURL& top) {
+  const auto policy = SitePolicy(top);
   return {ContentBlockingAvailable() ? Rules().stylesheet : nullptr,
-          Settings().ads && !(allowed & 1),
-          Settings().trackers && !(allowed & 2)};
+          policy.ads, policy.trackers};
 }
 
 // Keep only totals on the page that initiated the request. A late redirect
@@ -170,10 +142,9 @@ struct RequestPolicy {
       return;
     if (source_page)
       document = source_page->GetMainDocument().GetWeakDocumentPtr();
-    const auto& settings = Settings();
-    const int allowed = AllowedCategories(top);
-    ads = settings.ads && !(allowed & 1);
-    trackers = settings.trackers && !(allowed & 2);
+    const auto policy = SitePolicy(top);
+    ads = policy.ads;
+    trackers = policy.trackers;
     source = request.request_initiator && !request.request_initiator->opaque()
                  ? request.request_initiator->GetURL().spec()
                  : top.spec();
@@ -376,8 +347,7 @@ class BlockingPage final : public content::WebContentsObserver,
     frame->GetRemoteAssociatedInterfaces()->GetInterface(&remote);
     remote->SetPlayerAdFilteringForNextDocument(
         !navigation->IsErrorPage() && ContentBlockingAvailable() &&
-        AvenIsYouTubePlayerPage(url) && Settings().ads &&
-        !(AllowedCategories(url) & 1));
+        LoricaIsYouTubePlayerPage(url) && SitePolicy(url).player_ads);
   }
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
@@ -392,7 +362,7 @@ PageBlockCounts BlockCounts(content::WebContents* page) {
 
 bool ContentBlockingAvailable() {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  return Rules().initialize && Rules().match;
+  return Rules().initialize && Rules().match && Rules().policy;
 }
 
 void ConfigureContentBlockingPage(content::WebContents* page) {

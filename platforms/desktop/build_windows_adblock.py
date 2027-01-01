@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from build import blocker_id
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -39,6 +41,8 @@ def main():
         ),
     )
     env["CARGO_TARGET_" + target.upper().replace("-", "_") + "_LINKER"] = str(args.linker.resolve())
+    lock = ROOT / "chromium/adblock/Cargo.lock"
+    before = lock.read_bytes()
     subprocess.run(
         [
             "cargo",
@@ -55,6 +59,11 @@ def main():
         env=env,
         check=True,
     )
+    library = Path(env["CARGO_TARGET_DIR"]) / target / "release/aven_adblock.dll"
+    identity = blocker_id(ROOT, args.arch, library)
+    if before != lock.read_bytes():
+        raise ValueError("Lorica dependencies changed during the Windows build")
+    library.with_suffix(".sdk").write_text(identity)
 
 
 if __name__ == "__main__":

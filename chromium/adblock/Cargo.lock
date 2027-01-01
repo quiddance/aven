@@ -57,11 +57,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 name = "aven-adblock"
 version = "0.1.0"
 dependencies = [
- "ed25519-dalek",
- "lorica",
- "serde_json",
- "tempfile",
- "ureq",
+ "lorica-sdk",
 ]
 
 [[package]]
@@ -92,6 +88,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -115,6 +112,18 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "cmov"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
+name = "const-oid"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "core-foundation"
@@ -171,6 +180,15 @@ checksum = "13b588ba4ac1a99f7f2964d24b3d896ddc6bf847ee3855dbd4366f058cfcd331"
 dependencies = [
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "ctutils"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
+dependencies = [
+ "cmov",
 ]
 
 [[package]]
@@ -238,7 +256,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer",
+ "const-oid",
  "crypto-common",
+ "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -366,6 +387,15 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+]
+
+[[package]]
+name = "hmac"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
+dependencies = [
+ "digest",
 ]
 
 [[package]]
@@ -539,7 +569,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lorica"
 version = "0.1.0"
-source = "git+https://github.com/quiddance/lorica?rev=0e0310de75b5685eac5534b71e47cd75c35b8cdd#0e0310de75b5685eac5534b71e47cd75c35b8cdd"
+source = "git+https://github.com/quiddance/lorica?rev=8327788f08eb1d3527efad686f638bbf44ff7b3a#8327788f08eb1d3527efad686f638bbf44ff7b3a"
 dependencies = [
  "adblock",
  "addr",
@@ -549,6 +579,19 @@ dependencies = [
  "sha2",
  "thiserror 2.0.27",
  "url",
+]
+
+[[package]]
+name = "lorica-sdk"
+version = "0.1.0"
+source = "git+https://github.com/quiddance/lorica?rev=8327788f08eb1d3527efad686f638bbf44ff7b3a#8327788f08eb1d3527efad686f638bbf44ff7b3a"
+dependencies = [
+ "getrandom",
+ "hmac",
+ "lorica",
+ "sha2",
+ "ureq",
+ "zeroize",
 ]
 
 [[package]]

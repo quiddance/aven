@@ -23,13 +23,6 @@ SHARED_EMBEDDER_FILES = (
     Path("platforms/desktop/chromium/aven_essential_preview_script.inc"),
     Path("platforms/desktop/chromium/command_history.h"),
     Path("platforms/desktop/chromium/content_fullscreen.h"),
-    Path("platforms/desktop/chromium/cosmetic_matches.h"),
-    Path("platforms/desktop/chromium/cosmetic_page.h"),
-    Path("platforms/desktop/chromium/cosmetic_renderer.h"),
-    Path("platforms/desktop/chromium/navigation_privacy.cc"),
-    Path("platforms/desktop/chromium/navigation_privacy.h"),
-    Path("platforms/desktop/chromium/site_privacy.h"),
-    Path("platforms/desktop/chromium/site_privacy.cc"),
     Path("platforms/desktop/chromium/debugging_consent.h"),
     Path("platforms/desktop/chromium/extension_panel_url.h"),
     Path("platforms/desktop/chromium/full_page_capture.inc"),
@@ -503,6 +496,13 @@ def prepare(lock):
     src = work / "src"
     require_head(src, lock["commit"])
     build_adblock()
+    sdk = Path(
+        subprocess.check_output(
+            [sys.executable, ROOT / "chromium/adblock/sdk.py"],
+            env=dict(os.environ, CARGO_HOME=str(LOCAL / "cargo-home")),
+            text=True,
+        ).strip()
+    )
     state_path = work / "prepared.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else None
     difference = run("git", "diff", "HEAD", "--binary", cwd=src, capture=True)
@@ -532,6 +532,20 @@ def prepare(lock):
             raise ValueError("Engine overlay has local edits; refusing to replace it")
         shutil.rmtree(overlay)
     shutil.copytree(ROOT / MAC_CHROMIUM / "embedder", overlay)
+    for name in (
+        "lorica_sdk.h",
+        "lorica_request.h",
+        "lorica_youtube_player.h",
+        "lorica_youtube_player_script.inc",
+        "cosmetic_matches.h",
+        "cosmetic_page.h",
+        "cosmetic_renderer.h",
+        "navigation_privacy.cc",
+        "navigation_privacy.h",
+        "site_privacy.cc",
+        "site_privacy.h",
+    ):
+        shutil.copy2(sdk / name, overlay / name)
     for path in SHARED_EMBEDDER_FILES:
         shutil.copy2(ROOT / path, overlay / path.name)
     shutil.copy2(ROOT / MAC_CHROMIUM / "bridge/include/AvenBridge.h", overlay / "AvenBridge.h")
