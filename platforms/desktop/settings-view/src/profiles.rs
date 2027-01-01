@@ -1,8 +1,11 @@
 //! The owner binds this presentation to one profile. No profile ID, path or URL is sent back.
 use crate::preferences::{present, ActionTitle, Binding, Group, Menu, Object, PageStyle};
 use aven_desktop_identity::Id;
-use eidos::{style, Align, Choice, Ui};
+use eidos::{effect, signal, style, untrack, Align, Choice, Ui};
 use serde::Deserialize;
+use std::rc::Rc;
+
+pub(super) type ValidateProvider = dyn Fn(u64, &str, &str) -> Option<(u64, bool)>;
 
 const PROVIDERS: &str = "Command bar search providers";
 
@@ -46,6 +49,7 @@ struct Frame {
 
 #[derive(Clone, PartialEq)]
 struct Controls {
+    revision: u64,
     mac: bool,
     engines: Option<(Vec<String>, usize)>,
     suggestions: Option<bool>,
@@ -113,6 +117,121 @@ fn provider_rows(ui: &mut Ui, mac: bool, binding: &Binding, providers: Vec<Provi
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Validation {
+    Pending,
+    Duplicate,
+    Invalid,
+    Unavailable,
+    Approved(u64),
+}
+
+impl Validation {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Duplicate => "A provider with this name already exists.",
+            Self::Invalid => {
+                "Enter a name and an HTTP or HTTPS query URL with {query} in its path or query."
+            }
+            Self::Unavailable => "Could not validate this provider. Select its profile again.",
+            Self::Pending | Self::Approved(_) => "",
+        }
+    }
+}
+
+fn provider_form(
+    ui: &mut Ui,
+    mac: bool,
+    binding: &Binding,
+    revision: u64,
+    validate: Rc<ValidateProvider>,
+) {
+    let fields = [signal(String::new()), signal(String::new())];
+    let committed = signal(None::<[String; 2]>);
+    let result = signal(Validation::Pending);
+    for (index, label) in ["Provider name", "Provider query URL"]
+        .into_iter()
+        .enumerate()
+    {
+        let field = ui.input(label, fields[index].clone());
+        let live = binding.clone();
+        field.style(move || style! {min_width:0,enabled:live.enabled()});
+        let pending = result.clone();
+        let edits = committed.clone();
+        field.on_committed_edit(move |value| {
+            // Invalidate synchronously before a queued click in the same batch.
+            pending.set(Validation::Pending);
+            edits.update(|pair| pair.get_or_insert_with(Default::default)[index] = value);
+        });
+    }
+    let draft = committed.clone();
+    let live = binding.clone();
+    let checked = result.clone();
+    effect(move || {
+        let Some([name, query]) = draft.get() else {
+            return;
+        };
+        untrack(|| {
+            if live.enabled() {
+                checked.set(match validate(revision, &name, &query) {
+                    None => Validation::Unavailable,
+                    Some((_, true)) => Validation::Duplicate,
+                    Some((0, false)) if !query.is_empty() => Validation::Invalid,
+                    Some((0, false)) => Validation::Pending,
+                    Some((token, false)) => Validation::Approved(token),
+                });
+            }
+        });
+    });
+
+    // Eidos exposes marked text in the live signals, separately from commits.
+    // A changing preedit must neither revalidate nor use a previous decision.
+    let live = binding.clone();
+    let current = move || {
+        if live.enabled()
+            && committed.with(|draft| {
+                draft.as_ref().is_some_and(|[name, query]| {
+                    fields[0].with(|v| v == name) && fields[1].with(|v| v == query)
+                })
+            })
+        {
+            result.get()
+        } else {
+            Validation::Pending
+        }
+    };
+    ui.text(|| "Use {query} or %s where the search text goes, for example https://www.youtube.com/results?search_query={query}.".into())
+        .style(move || style! {secondary_text:mac,font_size:if mac {12.} else {13.}});
+    let read = current.clone();
+    let show = current.clone();
+    let feedback = ui.text(move || read().message().into());
+    feedback.visible(move || !show().message().is_empty());
+    if mac {
+        let status = current.clone();
+        feedback.style(move || {
+            let invalid = status() == Validation::Invalid;
+            style! {font_size:12,secondary_text:invalid,error_text:!invalid}
+        });
+    } else {
+        feedback.style(|| style! {font_size:13});
+        feedback.windows_live_polite();
+    }
+    let approved = current.clone();
+    let action = binding.clone();
+    ui.button_content(
+        "Add Provider",
+        move || {
+            if let Validation::Approved(token) = approved() {
+                action.send("addProvider", &token.to_string());
+            }
+        },
+        |ui| {
+            ui.decorative_text(|| "Add Provider".into());
+        },
+    )
+    .style(move || style! {enabled:matches!(current(), Validation::Approved(_))});
+}
+
 fn page_rows(ui: &mut Ui, mac: bool, binding: &Binding) {
     let pages = [
         ("privacy", "Privacy and Security", "lock.fill"),
@@ -152,7 +271,12 @@ fn page_rows(ui: &mut Ui, mac: bool, binding: &Binding) {
     }
 }
 
-fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> bool {
+fn render(
+    ui: &mut Ui,
+    controls: Controls,
+    binding: Binding,
+    validate: Option<Rc<ValidateProvider>>,
+) -> impl Fn() -> bool {
     let search = controls.search();
     let before_downloads = search || controls.custom_providers.is_some();
     let download_heading =
@@ -200,6 +324,9 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
             ui.text(|| PROVIDERS.into()).accessibility_heading(2);
         }
         provider_rows(ui, controls.mac, &binding, providers);
+        if let Some(validate) = validate {
+            provider_form(ui, controls.mac, &binding, controls.revision, validate);
+        }
     }
     if let Some(title) = download_heading {
         ui.text(move || title.into()).accessibility_heading(2);
@@ -234,7 +361,25 @@ impl ProfileControls {
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Group::mount(ui, window, session, emit, Controls::heading, render).map(Self)
+        Self::mount_inner(ui, window, session, None, emit)
+    }
+
+    pub(super) fn mount_inner(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        validate: Option<Rc<ValidateProvider>>,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Group::mount(
+            ui,
+            window,
+            session,
+            emit,
+            Controls::heading,
+            move |ui, controls, binding| render(ui, controls, binding, validate.clone()),
+        )
+        .map(Self)
     }
 
     pub fn reveal(&self, revision: u64) -> bool {
@@ -283,6 +428,7 @@ impl ProfileControls {
                     _ => return None,
                 };
                 let controls = Controls {
+                    revision,
                     custom_providers,
                     engines,
                     suggestions: f.suggestions,

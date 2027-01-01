@@ -782,3 +782,146 @@ fn malformed_diagnostics_revoke_the_whole_privacy_frame() {
         toggle(&mut ui, old, false);
     }
 }
+
+fn input(ui: &mut Ui, id: u32, text: &str, phase: u8) {
+    // SAFETY: the buffer and the synthetic UI outlive this synchronous dispatch.
+    unsafe {
+        eidos_ui_event(
+            ui,
+            id,
+            1,
+            Bytes {
+                data: text.as_ptr(),
+                len: text.len(),
+            },
+            phase,
+        );
+    }
+}
+
+#[test]
+fn provider_form_requires_current_committed_owner_approval() {
+    use aven_settings_view::panes::{Pane, PaneSessions, SettingsPanes};
+    use general::{id, sessions};
+    for style in ["mac", "windows"] {
+        let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let output = events.clone();
+        let mut view = SettingsPanes::mount_with_provider_validation(
+            &mut ui,
+            &id(1),
+            PaneSessions {
+                navigation: id(2),
+                general: sessions(),
+                links: id(6),
+                profiles: id(7),
+                autofill: id(8),
+                shortcuts: id(9),
+                protection: id(10),
+            },
+            move |revision, name, query| {
+                log.borrow_mut()
+                    .push((revision, name.to_owned(), query.to_owned()));
+                match (name, query) {
+                    ("Duplicate", _) => Some((71, true)),
+                    ("Unavailable", _) => None,
+                    ("One", "approved") => Some((81, false)),
+                    ("Two", "approved") => Some((82, false)),
+                    _ => Some((0, false)),
+                }
+            },
+            move |wire| {
+                output
+                    .borrow_mut()
+                    .push(String::from_utf8(wire.to_vec()).unwrap())
+            },
+        )
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let publish = |view: &mut SettingsPanes, revision: u64, providers: bool| {
+            let mut nav = fixtures()[0]["frame"].take();
+            nav.as_object_mut().unwrap().remove("back");
+            nav["selected"] = json!(4);
+            nav["revision"] = json!(revision);
+            let mut frame = json!({"version":1,"window":WINDOW,"session":id(7).as_str(),"revision":revision,"style":style,"ask":true});
+            if providers {
+                frame["customProviders"] = json!([]);
+            }
+            view.present(
+                revision,
+                nav.to_string().as_bytes(),
+                Pane::Profiles {
+                    revision,
+                    frame: frame.to_string().as_bytes(),
+                },
+            )
+        };
+        let has = |ui: &Ui, text: &str| ui.inspect().iter().any(|n| n.text == text);
+        assert!(publish(&mut view, 1, true));
+        let name = node(&ui, "Provider name");
+        let query = node(&ui, "Provider query URL");
+        let add = node(&ui, "Add Provider");
+        assert!(has(&ui,"Use {query} or %s where the search text goes, for example https://www.youtube.com/results?search_query={query}."));
+        click(&mut ui, add);
+        input(&mut ui, name, "One", 1);
+        assert!(calls.borrow().is_empty());
+        input(&mut ui, name, "One", 2);
+        assert_eq!(calls.take(), [(1, "One".to_owned(), String::new())]);
+        let invalid =
+            "Enter a name and an HTTP or HTTPS query URL with {query} in its path or query.";
+        assert!(!has(&ui, invalid));
+        input(&mut ui, query, "invalid", 0);
+        assert!(has(&ui, invalid));
+        click(&mut ui, add);
+        input(&mut ui, name, "Duplicate", 0);
+        assert!(has(&ui, "A provider with this name already exists."));
+        assert!(!has(&ui, invalid));
+        click(&mut ui, add);
+        input(&mut ui, name, "Unavailable", 0);
+        assert!(has(
+            &ui,
+            "Could not validate this provider. Select its profile again."
+        ));
+        click(&mut ui, add);
+        input(&mut ui, name, "One", 0);
+        calls.take();
+        input(&mut ui, query, "approved", 0);
+        assert_eq!(calls.take(), [(1, "One".to_owned(), "approved".to_owned())]);
+        input(&mut ui, query, "marked", 1);
+        click(&mut ui, add);
+        assert!(calls.borrow().is_empty());
+        input(&mut ui, query, "approved", 2);
+        batch(|| {
+            input(&mut ui, name, "Two", 0);
+            click(&mut ui, add);
+        });
+        assert!(events.borrow().is_empty());
+        assert_eq!(calls.take(), [(1, "Two".to_owned(), "approved".to_owned())]);
+        assert_eq!(node(&ui, "Provider name"), name);
+        assert_eq!(node(&ui, "Provider query URL"), query);
+        click(&mut ui, add);
+        click(&mut ui, add);
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{}|1|addProvider|82", id(7).as_str())]
+        );
+        assert!(publish(&mut view, 2, true));
+        let next = node(&ui, "Add Provider");
+        click(&mut ui, next);
+        let fresh = node(&ui, "Provider name");
+        let address = node(&ui, "Provider query URL");
+        input(&mut ui, fresh, "One", 0);
+        input(&mut ui, address, "approved", 0);
+        calls.take();
+        batch(|| {
+            assert!(publish(&mut view, 3, false));
+            click(&mut ui, next);
+            input(&mut ui, fresh, "Two", 0);
+        });
+        assert!(!ui.inspect().iter().any(|n| n.label == "Add Provider"));
+        assert!(events.borrow().is_empty());
+        assert!(calls.borrow().is_empty());
+    }
+}
