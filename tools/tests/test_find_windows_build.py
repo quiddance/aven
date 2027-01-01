@@ -65,7 +65,11 @@ class WindowsBuildTests(unittest.TestCase):
         ):
             process = nm.return_value.__enter__.return_value
             process.wait.return_value = 0
-            for host, valid, mixed in [("22", factory, factory + marker), ("25", factory + marker, factory)]:
+            for host, valid, mixed in [
+                ("22", factory, factory + marker),
+                ("25", factory + marker, factory),
+                ("58", factory + marker, factory),
+            ]:
                 self.args.eidos = host
                 process.stdout = [b"client.obj:\n", *valid.splitlines(keepends=True)]
                 build.verify_palette(self.args)
@@ -92,6 +96,11 @@ class WindowsBuildTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 build.verify_palette(self.args)
 
+    def test_attached_diagnostic_remains_exclusive_to_54(self):
+        for host, attached in [("58", True), ("54", False)]:
+            with self.subTest(host=host, attached=attached), self.assertRaisesRegex(SystemExit, "--attached"):
+                build.build(SimpleNamespace(eidos=host, attached=attached))
+
     def test_provenance_and_archive_rechecked(self):
         answers = {
             (build.ROOT, "rev-parse", "origin/main"): self.args.main,
@@ -116,6 +125,13 @@ class WindowsBuildTests(unittest.TestCase):
                     build.verify(self.args)
                 with patch.dict(
                     answers, {(build.EIDOS, "rev-parse", "HEAD"): "75139a99879b82c9dc2425cd019a1764b37e2025"}
+                ):
+                    build.verify(self.args)
+            with patch.object(self.args, "eidos", "58"):
+                with self.assertRaises(SystemExit):
+                    build.verify(self.args)
+                with patch.dict(
+                    answers, {(build.EIDOS, "rev-parse", "HEAD"): "b27be02597a8a21a4121d8069963acea2cf392b8"}
                 ):
                     build.verify(self.args)
             for key in [
