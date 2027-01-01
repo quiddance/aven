@@ -4,8 +4,8 @@
 previews **Edit Pinned Page → Edit…** for an authorized pin. A fresh opening
 binds the owner to the original saved address, row and Space. The owner
 must withdraw the form if that value changes elsewhere, the row disappears
-or edit access ends. Keep the same revision during unrelated refreshes so
-typing survives. This preview cannot navigate, write data or replace the
+or edit access ends. Keep the view revision only while the owner confirms the same
+authority. An authority revision change retires the opening. This preview cannot navigate, write data or replace the
 saved address with the current page.
 
 ## Presentation and submission
@@ -18,7 +18,7 @@ at 350 logical units wide. It adds no animation.
 
 | Style | Field | Invalid submission |
 | --- | --- | --- |
-| Mac | Name or URL | Blank text disables Save. Other invalid attempts show “Enter a valid browser address.” |
+| Mac | Name or URL | Blank text disables Save. Invalid attempts, including Return on blank text, show “Enter a valid browser address.” |
 | Windows | Saved URL, with a visible header | An invalid attempt, including a blank one, shows “Enter a full address, such as https://example.com.” |
 
 The owner validates the initial value and each committed edit. Save and

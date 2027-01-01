@@ -240,6 +240,8 @@ after a profile change applies the latest saved mute state before playback.
 Private audio stays with its live page. The regular workspace menu and saved
 pin edits are unavailable in private windows.
 
+**Shared address editor preview, 1 January 2027 UTC.** The inactive [Edit Pinned Page form](../plans/eidos/pinned-url.md) opens with the original saved address for an ordinary pin, even when the pin is displaying another page. Save keeps invalid text available for correction. Cancel dismisses the form. The [owner](../plans/eidos/pinned-url-owner.md) checks the addressed Space, pin and access before returning a proposal. The paired component check covers correction in an inactive Space, Mac submission and a failed Windows save followed by cancellation. The live row menu, navigation, persistence, native focus and visual comparison remain separate.
+
 **Edit Pinned Page → Edit…** changes the saved web address and leaves the
 current page in place. Invalid input stays in the dialog. Locking the Space
 or withdrawing the edited row closes the URL or icon editor and discards

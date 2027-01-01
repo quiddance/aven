@@ -523,6 +523,7 @@ fn space_profile(windows: bool) {
         }
     }
     name_editor(windows, NameForm::Folder);
+    name_editor(windows, NameForm::PinnedUrl);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -532,14 +533,16 @@ enum NameForm {
     Space,
     AssignedProfile,
     Folder,
+    PinnedUrl,
 }
 
 fn name_editor(windows: bool, purpose: NameForm) {
     use aven_settings_view::profile_editor::ProfileEditor;
     let space = purpose == NameForm::Space;
+    let pin = purpose == NameForm::PinnedUrl;
     let primary = match purpose {
         NameForm::Profile => "Create Profile",
-        NameForm::EditProfile => "Save",
+        NameForm::EditProfile | NameForm::PinnedUrl => "Save",
         _ => "Create",
     };
     let mut ui = Ui::new("Name", "space.aven.component", 460., 400.);
@@ -564,6 +567,8 @@ fn name_editor(windows: bool, purpose: NameForm) {
             },
             emit,
         )
+    } else if pin {
+        ProfileEditor::mount_pinned_url(&mut ui, &line(), validate, emit)
     } else if purpose == NameForm::Folder {
         ProfileEditor::mount_new_folder(&mut ui, &line(), validate, emit)
     } else if purpose == NameForm::AssignedProfile {
@@ -573,7 +578,13 @@ fn name_editor(windows: bool, purpose: NameForm) {
     }
     .unwrap();
     ui.on_snapshot(|_| Ok(()));
-    let field = if windows && matches!(purpose, NameForm::Profile | NameForm::EditProfile) {
+    let field = if pin {
+        if windows {
+            "Saved URL"
+        } else {
+            "Name or URL"
+        }
+    } else if windows && matches!(purpose, NameForm::Profile | NameForm::EditProfile) {
         "Profile name"
     } else {
         "Name"
@@ -589,9 +600,23 @@ fn name_editor(windows: bool, purpose: NameForm) {
     let original = button(&ui, primary);
     let name = ui.inspect().into_iter().find(|n| n.label == field).unwrap();
     assert_eq!(name.text.is_empty(), primary != "Save");
-    edit(&mut ui, name.id, "  ");
-    assert!(!click(&mut ui, original));
-    edit(&mut ui, name.id, " Atlas ");
+    let draft = if pin {
+        assert_eq!(name.text, "https://saved.invalid/start");
+        edit(&mut ui, name.id, "not an address");
+        assert!(click(&mut ui, original));
+        let error = if windows {
+            "Enter a full address, such as https://example.com."
+        } else {
+            "Enter a valid browser address."
+        };
+        assert!(ui.inspect().iter().any(|n| n.text == error));
+        " https://edited.invalid/path "
+    } else {
+        edit(&mut ui, name.id, "  ");
+        assert!(!click(&mut ui, original));
+        " Atlas "
+    };
+    edit(&mut ui, name.id, draft);
     let control = |ui: &Ui, label: &str| {
         ui.inspect()
             .into_iter()
@@ -608,7 +633,7 @@ fn name_editor(windows: bool, purpose: NameForm) {
         assert!(menus::pick(&mut ui, profile, 1));
     }
     assert!(click(&mut ui, original));
-    if !windows && matches!(purpose, NameForm::AssignedProfile | NameForm::Folder) {
+    if !windows && (pin || matches!(purpose, NameForm::AssignedProfile | NameForm::Folder)) {
         drop(editor);
         assert!(!click(&mut ui, original));
         assert!(!ui.inspect().iter().any(|n| n.label == field));
@@ -619,7 +644,7 @@ fn name_editor(windows: bool, purpose: NameForm) {
     assert!(ui
         .inspect()
         .iter()
-        .any(|n| n.label == field && n.text == " Atlas "));
+        .any(|n| n.label == field && n.text == draft));
     if space {
         let profile = control(&ui, "Profile");
         assert!(menus::pick(&mut ui, profile, 2));
@@ -638,7 +663,7 @@ fn name_editor(windows: bool, purpose: NameForm) {
     }
     let cancel = button(&ui, "Cancel");
     let retry = button(&ui, primary);
-    if primary == "Save" {
+    if purpose == NameForm::EditProfile {
         emit(b"withdraw");
         assert_eq!(line(), "retired");
     } else {
@@ -648,7 +673,7 @@ fn name_editor(windows: bool, purpose: NameForm) {
     assert!(!ui
         .inspect()
         .iter()
-        .any(|n| n.label == field || n.text == " Atlas "));
+        .any(|n| n.label == field || n.text == draft));
     assert!(!click(&mut ui, retry));
     assert!(!click(&mut ui, cancel));
 }

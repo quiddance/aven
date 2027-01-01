@@ -751,12 +751,13 @@ fn pinned_url_only_accepts_edit_and_honors_blank_submission_and_cancel() {
         let save = id(&ui, "Save");
         let cancel = id(&ui, "Cancel");
         event(&mut ui, field, 1, "  ", 0);
-        event(&mut ui, field, 3, "", 0);
         event(&mut ui, save, 0, "", 0);
         assert_eq!(
             ui.inspect().iter().any(|n| n.text.starts_with("Enter a ")),
             style == "windows"
         );
+        event(&mut ui, field, 3, "", 0);
+        assert!(ui.inspect().iter().any(|n| n.text.starts_with("Enter a ")));
         event(&mut ui, cancel, 0, "", 0);
         event(&mut ui, field, 1, "late", 0);
         assert_eq!(events.take(), [format!("1|{SESSION}|3|cancel")]);

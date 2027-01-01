@@ -375,13 +375,16 @@ impl Form {
                 && self.selection() == Some(draft.selected)
                 && self.text[0].with(|value| value == &draft.names[0])
                 && (!self.inline() || self.text[1].with(|value| value == &draft.names[1]))
-                && if self.owner.target == Target::PinnedUrl {
-                    // The native Windows TextForm permits even an empty attempt.
-                    !self.mac || !draft.names[0].trim().is_empty()
-                } else {
-                    self.ticket.get().is_some()
-                }
+                && (self.owner.target == Target::PinnedUrl || self.ticket.get().is_some())
         })
+    }
+
+    fn save_enabled(&self) -> bool {
+        // Mac disables the blank button, but Return still validates the field.
+        self.can_submit()
+            && (!self.mac
+                || self.owner.target != Target::PinnedUrl
+                || self.text[0].with(|value| !value.trim().is_empty()))
     }
 
     fn save(&self) {
@@ -554,7 +557,7 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                 let saver = form.clone();
                 ui.button(primary, move || saver.save()).style(move || {
                     style! {
-                        button_variant:ButtonVariant::Prominent,enabled:form.can_submit()
+                        button_variant:ButtonVariant::Prominent,enabled:form.save_enabled()
                     }
                 });
             });

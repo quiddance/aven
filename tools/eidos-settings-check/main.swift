@@ -317,7 +317,11 @@ private func checkTraffic(
     let second = TrafficRule(pattern: "second.example", spaceID: workspace.selectedSpaceID)
     let other = AvenSpace(name: workspace.spaces[0].name, profileID: workspace.profiles[0].id)
     func prepare(_ model: inout Workspace) {
-        model.spaces.append(other)
+        var destination = other
+        var pin = AvenTab(url: URL(string: "https://saved.invalid/start")!, title: "Saved", pinned: true)
+        pin.url = URL(string: "https://current.invalid/away")!
+        destination.tabs.append(pin)
+        model.spaces.append(destination)
         model.preferences?.trafficRules = [first, second]
     }
     if let owner {
@@ -523,8 +527,27 @@ private func checkSpaceProfile(
         }
     }
     guard try checkSpaceItem(owner, source, freshSource(), .folder) else { return false }
+    guard let pin = space.tabs.first, try checkPinEditor(owner, source, freshSource(), pin.id) else { return false }
     let after = owner?.snapshot ?? workspace
     return after.selectedSpaceID == workspace.selectedSpaceID && after.spaces.last?.profileID == space.profileID
+        && after.spaces.last?.tabs == space.tabs
+}
+
+private func checkPinEditor(
+    _ owner: DesktopWorkspace?, _ source: UUID, _ current: DesktopSpaceAccess.Source, _ tab: UUID
+) throws -> Bool {
+    typealias Editor = DesktopPinnedURLEditor
+    let editor =
+        owner.map { Editor(scope: current.scope, owner: $0, tab: tab) }
+        ?? Editor(scope: current.scope, macSource: source, tab: tab)
+    defer { editor.retire() }
+    let save = Editor.Effect.save(space: current.scope.space, tab: tab, address: "https://edited.invalid/path")
+    try send(Data(editor.session.uuidString.utf8))
+    return try checkNameForm(
+        saves: [save], cancel: .cancel, retry: owner != nil,
+        present: { editor.present(current, failedSave: $0) },
+        validate: { editor.validate(revision: $0.revision, name: $0.name, current: current) },
+        resolve: { editor.resolve($0, current: current) }, withdraw: { false })
 }
 
 private func checkSpaceItem(
