@@ -398,3 +398,103 @@ fn collapsed_results_cannot_emit_or_validate_an_earlier_click() {
     assert_eq!(click(&mut ui, target), 1);
     assert!(view.is_current(&events.borrow()[0]));
 }
+
+fn horizontal_separator(ui: &mut Ui) -> u32 {
+    let input = node(ui, INPUT);
+    let nodes = ui.inspect();
+    let mut controls = nodes.iter().filter(|n| n.kind == 9);
+    let line = controls.next().unwrap();
+    assert!(controls.next().is_none());
+    assert!(line.text.is_empty() && line.label.is_empty());
+    let mut commands = Commands::default();
+    // SAFETY: Inspect borrowed commands and extension data before the next UI mutation.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
+        assert!(commands.len > 0 && !commands.data.is_null());
+        let updates = std::slice::from_raw_parts(commands.data, commands.len);
+        let focus: Vec<_> = updates
+            .iter()
+            .filter(|c| c.op == 13)
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(focus, [input]);
+        let create = updates
+            .iter()
+            .find(|c| c.op == 0 && c.id == line.id)
+            .unwrap();
+        let ext = create.native_extension;
+        assert_eq!(ext.version, 1);
+        assert!(!ext.name.data.is_null() && !ext.properties.data.is_null());
+        assert_eq!(
+            std::slice::from_raw_parts(ext.name.data, ext.name.len),
+            b"dev.eidos.separator"
+        );
+        assert_eq!(
+            std::slice::from_raw_parts(ext.properties.data, ext.properties.len),
+            0u32.to_le_bytes()
+        );
+    }
+    line.id
+}
+
+#[test]
+fn passive_separator_follows_the_visible_strip_and_results() {
+    for platform in [EditorPlatform::Mac, EditorPlatform::Windows] {
+        let mut ui = Ui::new("Commands", "space.aven.component", WIDTH, HEIGHT);
+        let mut editor = CommandEditor::mount_with_keys(
+            &mut ui,
+            SESSION,
+            INPUT,
+            String::new(),
+            platform,
+            |_| panic!("separator emitted an action"),
+            |_| false,
+        )
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let mut data = json!({
+            "version":1, "session":SESSION, "revision":1,
+            "frequent":[row(2,"Site")], "list":[]
+        });
+        assert!(editor.apply(0, 1, Some(&serde_json::to_vec(&data).unwrap())));
+        let line = horizontal_separator(&mut ui);
+        let group = parent(&ui, line);
+        let input = node(&ui, INPUT);
+        let mut layout = HashMap::new();
+        let mac = platform == EditorPlatform::Mac;
+        // Hidden nodes retain their previous Eidos frame. Check the containing
+        // column's occupied height to detect any reserved space on collapse.
+        for height in [HEIGHT, 100., HEIGHT] {
+            resize(&mut ui, &mut layout, WIDTH, height);
+            if !mac && height == 100. {
+                assert_eq!(layout[&group].height, 0.);
+                continue;
+            }
+            let hairline = layout[&line];
+            let top = layout[&input].y + layout[&input].height;
+            assert_eq!(
+                (hairline.x, hairline.y, hairline.width, hairline.height),
+                (0., top + if mac { 64. } else { 0. }, WIDTH, 1.)
+            );
+            assert_eq!(layout[&group].height, if mac { 65. } else { 61. });
+        }
+        data["revision"] = json!(2);
+        data["frequent"] = json!([]);
+        apply(&mut ui, &mut editor, &data, &mut layout);
+        assert_eq!(layout[&group].height, 0.);
+
+        data["revision"] = json!(3);
+        data["list"] = json!([row(1, "Result")]);
+        apply(&mut ui, &mut editor, &data, &mut layout);
+        let result = node(&ui, "Result");
+        assert_eq!(layout[&line].y, layout[&input].y + layout[&input].height);
+        ranked(layout[&result], layout[&line].y + 9.);
+        if !mac {
+            // WinUI ResizeResults clips the viewport independently of the divider.
+            resize(&mut ui, &mut layout, WIDTH, 100.);
+            assert_eq!(layout[&scroll_ancestor(&ui, result).unwrap()].height, 0.);
+            assert_eq!(layout[&group].height, 1. + 2. * 8.);
+        }
+        assert_eq!(node(&ui, INPUT), input);
+    }
+}

@@ -3,8 +3,8 @@ mod editor;
 use aven_command_ui::{CommandRows, Empty, Handle, Row, Status};
 pub use editor::{CommandEditor, EditorEvent, EditorInput, EditorPlatform, TabRequest};
 use eidos::{
-    batch, memo, signal, style, Element, GridFlow, GridTrack, Justify, Layout, Memo, Signal, Ui,
-    Viewport,
+    batch, memo, signal, style, Element, GridFlow, GridTrack, Justify, Layout, Memo, Orientation,
+    Signal, Ui, Viewport,
 };
 use std::{
     cell::{Cell, OnceCell},
@@ -329,17 +329,16 @@ impl CommandView {
                 emit(intent);
             }
         });
-        // Reserve only the layout slot until the pinned Eidos includes its system hairline.
-        let separator_slot = |ui: &mut Ui| {
+        let separator = |ui: &mut Ui| {
             let shown = geometry.clone();
-            ui.row(style! {height:1,shrink:0}, |_| {}).visible(move || {
+            ui.separator(Orientation::Horizontal).visible(move || {
                 let layout = shown.get();
                 layout.results || layout.tiles
             });
         };
         ui.column(style! {}, |ui| {
             if platform == EditorPlatform::Windows {
-                separator_slot(ui);
+                separator(ui);
             }
             let shown = geometry.clone();
             controls(
@@ -350,7 +349,7 @@ impl CommandView {
             )
             .visible(move || shown.get().tiles);
             if platform == EditorPlatform::Mac {
-                separator_slot(ui);
+                separator(ui);
             }
             // Windows keeps the inset fixed. Mac scrolls it with the rows.
             let (outer, inner) = match platform {
