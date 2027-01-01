@@ -1,4 +1,4 @@
-use aven_settings_view::confirmation::{ProfileRemoval, ProviderRemoval};
+use aven_settings_view::confirmation::{ProfileRemoval, ProviderRemoval, ShortcutReset};
 use eidos::{batch, eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
 use serde_json::json;
 use std::{cell::RefCell, rc::Rc};
@@ -212,25 +212,14 @@ fn provider_title_is_display_only_and_dismissal_is_safe() {
             assert!(!nodes
                 .iter()
                 .any(|n| n.text.starts_with("Browsing profile:")));
-            match action {
-                "confirm" => event(&mut ui, remove, 0),
-                "cancel" => event(&mut ui, cancel, 0),
-                "dismiss" => event(&mut ui, panel, 5),
-                _ => drop(dialog),
-            }
-            assert_eq!(ui.inspect().len(), baseline);
-            event(&mut ui, remove, 0);
-            event(&mut ui, panel, 5);
-            if action == "withdraw" {
-                assert!(events.borrow().is_empty());
-            } else {
-                let reply = if action == "confirm" {
-                    "confirm"
-                } else {
-                    "cancel"
-                };
-                assert_eq!(events.take(), [format!("1|{SESSION}|{reply}")]);
-            }
+            answer(
+                &mut ui,
+                dialog,
+                [panel, cancel, remove],
+                action,
+                baseline,
+                &events,
+            );
         }
     }
 }
@@ -262,5 +251,83 @@ fn provider_rejects_blank_oversize_or_unexpected_data() {
             .is_none());
             assert_eq!(ui.inspect().len(), baseline);
         }
+    }
+}
+
+fn answer(
+    ui: &mut Ui,
+    dialog: impl Sized,
+    [panel, cancel, accept]: [u32; 3],
+    action: &str,
+    baseline: usize,
+    events: &Events,
+) {
+    match action {
+        "confirm" => event(ui, accept, 0),
+        "cancel" => event(ui, cancel, 0),
+        "dismiss" => event(ui, panel, 5),
+        _ => drop(dialog),
+    }
+    assert_eq!(ui.inspect().len(), baseline);
+    event(ui, accept, 0);
+    event(ui, panel, 5);
+    if action == "withdraw" {
+        assert!(events.borrow().is_empty());
+    } else {
+        let reply = if action == "confirm" {
+            "confirm"
+        } else {
+            "cancel"
+        };
+        assert_eq!(events.take(), [format!("1|{SESSION}|{reply}")]);
+    }
+}
+
+#[test]
+fn reset_all_shortcuts_requires_explicit_confirmation_on_both_platforms() {
+    for style in ["mac", "windows"] {
+        for action in ["confirm", "cancel", "dismiss", "withdraw"] {
+            let mut ui = ui();
+            let baseline = ui.inspect().len();
+            let events = Events::default();
+            let data = json!({"version":1,"session":SESSION,"style":style,"name":""});
+            let dialog = ShortcutReset::mount(
+                &mut ui,
+                SESSION,
+                data.to_string().as_bytes(),
+                record(&events),
+            )
+            .unwrap();
+            let title = "Reset all shortcuts?";
+            let controls = presentation(&mut ui, title, "Reset Shortcuts");
+            assert!(ui.inspect().iter().any(|n| n.text == title));
+            assert!(ui.inspect().iter().any(|n| n.text
+                == "Your custom keyboard bindings will be replaced with Aven’s defaults."));
+            answer(&mut ui, dialog, controls, action, baseline, &events);
+        }
+    }
+}
+
+#[test]
+fn shortcut_reset_rejects_foreign_frames_and_named_targets() {
+    let mut ui = ui();
+    let baseline = ui.inspect().len();
+    let good = json!({"version":1,"session":SESSION,"style":"mac","name":""});
+    for (key, bad) in [
+        ("version", json!(2)),
+        ("session", json!("AAAAAAAA-BBBB-CCCC-DDDD-000000000001")),
+        ("style", json!("unknown")),
+        ("name", json!(" ")),
+        ("name", json!("Work")),
+        ("name", json!(null)),
+        ("command", json!("New Tab")),
+    ] {
+        let mut frame = good.clone();
+        frame[key] = bad;
+        assert!(
+            ShortcutReset::mount(&mut ui, SESSION, frame.to_string().as_bytes(), |_| panic!())
+                .is_none()
+        );
+        assert_eq!(ui.inspect().len(), baseline);
     }
 }
