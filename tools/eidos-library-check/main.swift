@@ -85,6 +85,7 @@ private func exchange() throws -> Bool {
         guard try search(owner, in: opening, record: other, host: host) else { return false }
     }
     guard try history(workspace, earlier: true), try history(workspace, earlier: false),
+        try historySearch(workspace, earlier: true), try historySearch(workspace, earlier: false),
         owner.revision == startingRevision
     else { return false }
     return try Data(contentsOf: file) == original
@@ -207,6 +208,62 @@ private func history(_ workspace: Workspace, earlier: Bool) throws -> Bool {
         else { return false }
     }
     return true
+}
+
+// Peers use the same synthetic edits. Only sequence numbers cross the pipe.
+private func historySearch(_ workspace: Workspace, earlier: Bool) throws -> Bool {
+    typealias H = DesktopHistoryPresentation
+    let scope = H.Scope(window: UUID(), profile: workspace.spaces[0].profileID, generation: UUID())
+    let owner = H(scope: scope, search: true)
+    guard let first = owner.lookup(historyRevision: UUID()),
+        let match = HistoryMatch(snapshot: ["title": "First", "url": "https://visits.invalid/start", "visited": 123.0])
+    else { return false }
+    let rows = [H.Visit(match: match, visited: "Today")]
+    var current = H.Source(
+        lookup: first, workspace: workspace, isPrivate: false, available: true, earlier: earlier,
+        page: .ready(first, rows))
+    func publish() throws -> Bool {
+        guard let frame = owner.present(current: current, admitted: true),
+            frame.range(of: Data("missing".utf8)) == nil
+        else { return false }
+        try send(frame)
+        return true
+    }
+    try send(Data(owner.session.uuidString.utf8))
+    guard try publish() else { return false }
+    for (index, text) in ["missing", ""].enumerated() {
+        let generation = UInt64(index + 1)
+        guard readLine() == "edit|\(generation)",
+            let next = owner.commit(
+                .init(session: owner.session, generation: generation, text: text),
+                live: .init(session: owner.session, generation: generation, text: text, focused: true, marked: false),
+                current: current, admitted: true),
+            next.offset == 0, next.query == text
+        else { return false }
+        current.lookup = next
+        // Even when the field returns to empty, the first empty lookup is stale.
+        current.page = .ready(first, rows)
+        try send(Data("accepted".utf8))
+        guard try publish() else { return false }
+        current.page = .ready(next, text.isEmpty ? rows : [])
+        guard try publish() else { return false }
+    }
+    if !earlier {
+        current.available = false
+        guard readLine() == "edit|3",
+            owner.commit(
+                .init(session: owner.session, generation: 3, text: "gone"),
+                live: .init(session: owner.session, generation: 3, text: "gone", focused: true, marked: false),
+                current: current, admitted: true) == nil
+        else { return false }
+        try send(Data("denied".utf8))
+        guard try publish(), try publish() else { return false }
+    }
+    guard let action = readLine() else { return false }
+    let bytes = Data(action.utf8)
+    let expected: H.Effect = earlier ? .open(scope.profile, match.url) : .done
+    return owner.resolve(bytes, current: current, admitted: true) == expected
+        && owner.resolve(bytes, current: current, admitted: true) == nil
 }
 
 exit((try? exchange()) == true ? 0 : 1)

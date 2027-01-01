@@ -237,6 +237,101 @@ fn history(earlier: bool) {
     }
 }
 
+fn history_search(earlier: bool) {
+    let mut ui = Ui::new("History", "space.aven.component", 660., 520.);
+    let session = line();
+    let expected = session.clone();
+    let mut view = aven_library_view::HistoryView::mount_with_search(
+        &mut ui,
+        &session,
+        move |id, generation, text| {
+            assert_eq!(id, expected);
+            assert!(matches!(
+                (generation, text.as_str()),
+                (1, "missing") | (2, "") | (3, "gone")
+            ));
+            println!("edit|{generation}");
+            io::stdout().flush().unwrap();
+            line() == "accepted"
+        },
+        |event| {
+            let mut out = io::stdout().lock();
+            out.write_all(event).unwrap();
+            out.write_all(b"\n").unwrap();
+            out.flush().unwrap();
+        },
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let mut field = None;
+    for revision in 1..=5 {
+        let frame = line();
+        assert!(view.apply(revision, Some(frame.as_bytes())));
+        let nodes = ui.inspect();
+        assert_eq!(nodes.iter().any(|n| n.label == "Earlier History"), earlier);
+        let editor = nodes.iter().find(|n| n.label == "Search history").unwrap();
+        assert_eq!(*field.get_or_insert(editor.id), editor.id);
+        assert_eq!(
+            editor.text,
+            if matches!(revision, 2 | 3) {
+                "missing"
+            } else {
+                ""
+            }
+        );
+        let visit = nodes.iter().find(|n| n.label.starts_with("First,"));
+        assert_eq!(visit.is_some(), matches!(revision, 1 | 5));
+        assert_eq!(
+            nodes.iter().any(|n| n.text == "Loading History"),
+            matches!(revision, 2 | 4)
+        );
+        assert_eq!(
+            nodes
+                .iter()
+                .any(|n| n.text == "No matching visits in the past 90 days."),
+            revision == 3
+        );
+        if revision == 5 && earlier {
+            click(&mut ui, visit.unwrap().id);
+        } else if matches!(revision, 1 | 3 | 5) {
+            let text = match revision {
+                1 => "missing",
+                3 => "",
+                _ => "gone",
+            };
+            let bytes = Bytes {
+                data: text.as_ptr(),
+                len: text.len(),
+            };
+            // SAFETY: this peer owns the local synthetic UI and text throughout dispatch.
+            assert_eq!(
+                unsafe { eidos_ui_event(&mut ui, editor.id, 1, bytes, 0) },
+                1
+            );
+            if let Some(visit) = visit {
+                click(&mut ui, visit.id);
+            }
+        }
+    }
+    if !earlier {
+        for revision in [6, 7] {
+            let frame = line();
+            assert!(view.apply(revision, Some(frame.as_bytes())));
+            let nodes = ui.inspect();
+            assert!(nodes.iter().any(|n| n.text == "Profile unavailable"));
+            assert!(!nodes
+                .iter()
+                .any(|n| n.label == "Search history" || n.label.starts_with("First,")));
+            if revision == 7 {
+                click(
+                    &mut ui,
+                    nodes.iter().find(|n| n.label == "Done").unwrap().id,
+                );
+            }
+        }
+    }
+}
+
 fn main() {
     let session = line();
     let mut ui = Ui::new("Archive", "space.aven.component", 480., 600.);
@@ -296,4 +391,6 @@ fn main() {
     search("Search Archived Tabs", true, "No Matches");
     history(true);
     history(false);
+    history_search(true);
+    history_search(false);
 }
