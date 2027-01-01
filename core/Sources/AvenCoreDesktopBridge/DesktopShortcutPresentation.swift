@@ -117,7 +117,7 @@ final class DesktopShortcutPresentation {
         var workspace: Workspace
         let sourceRevision: UInt64
         let access: UInt64?
-        var bindings: [BrowserCommand: [ShortcutBinding]]
+        let bindings: [BrowserCommand: [ShortcutBinding]]
         let available: (BrowserCommand) -> Bool
         let display: (ShortcutBinding) -> String
         switch (host, mac) {
@@ -138,9 +138,7 @@ final class DesktopShortcutPresentation {
             workspace = snapshot
             sourceRevision = owner.revision
             access = owner.protectedAccessRevision
-            let overrides = workspace.shortcutOverrides(for: .windows)
-            bindings = desktopWindowsShortcuts(overrides, scope: .regular)
-            bindings[.closeRecentTab] = desktopWindowsShortcuts(overrides, scope: .recentTabs)[.closeRecentTab]
+            bindings = desktopWindowsCatalogBindings(workspace.shortcutOverrides(for: .windows))
             available = desktopWindowsShortcutImplemented
             display = desktopShortcutDisplay
         default: return nil

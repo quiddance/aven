@@ -77,6 +77,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopSettingsSearchTests",
     "AvenCoreDesktopBridgeTests.DesktopSettingsSearchTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopSettingsTransferTests",
+    "AvenCoreDesktopBridgeTests.DesktopShortcutPresentationTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarIntentTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSettingsTests",
@@ -333,7 +334,7 @@ def check_startup(swift, cargo):
 def check_settings(swift, cargo):
     exchange(*build_peers(swift, cargo, "settings", "search_exchange"))
     print(
-        "Settings: verified search, General, site rules, updates, Links, Profiles and Autofill",
+        "Settings: verified search, General, site rules, updates, Links, Profiles, Autofill and Shortcuts",
         flush=True,
     )
 

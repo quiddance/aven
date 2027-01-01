@@ -320,6 +320,7 @@ fn preferences_window(window: &Id, windows: bool) {
             links: id(),
             profiles: id(),
             autofill: id(),
+            shortcuts: id(),
         },
         emit,
     )
@@ -543,9 +544,54 @@ fn preferences_window(window: &Id, windows: bool) {
     assert!(click(&mut ui, back));
     general(&mut view, 3, 20);
     assert!(!ui.inspect().iter().any(|n| n.label == title));
-    view.clear(21);
-    assert!(!click(&mut ui, links));
     emit(b"profiles verified");
+    let section = node(&ui, "Shortcuts");
+    assert!(click(&mut ui, section));
+    let record = if windows {
+        "Shortcut: New Tab…, Ctrl+T"
+    } else {
+        "Shortcut: ⌘T"
+    };
+    let all = if windows {
+        "Reset all shortcuts"
+    } else {
+        "Reset All Shortcuts…"
+    };
+    let mut retired = None;
+    for revision in 1..=5 {
+        let nav = line();
+        let frame = line();
+        assert!(view.present(
+            revision + 20,
+            nav.as_bytes(),
+            Pane::Shortcuts {
+                revision,
+                frame: frame.as_bytes()
+            }
+        ));
+        if let Some(id) = retired {
+            assert!(!click(&mut ui, id));
+        }
+        assert_eq!(section, node(&ui, "Shortcuts"));
+        let target = match revision {
+            1 => record,
+            2 => "Disable New Tab…",
+            3 => "Reset New Tab…",
+            4 => all,
+            _ => {
+                assert!(!ui.inspect().iter().any(|n| n.text == "New Tab…"));
+                "General"
+            }
+        };
+        let button = node(&ui, target);
+        assert!(click(&mut ui, button));
+        retired = Some(button);
+    }
+    general(&mut view, 4, 26);
+    assert!(!ui.inspect().iter().any(|n| n.label == all));
+    view.clear(27);
+    assert!(!click(&mut ui, links));
+    emit(b"shortcuts verified");
 }
 
 fn mac() {

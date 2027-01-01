@@ -120,6 +120,7 @@ pub extern "C" fn aven_links_probe_create() -> *mut Ui {
                 links: id(6),
                 profiles: id(7),
                 autofill: id(8),
+                shortcuts: id(9),
             },
             move |wire| {
                 let expected = match actions.replace(Step::Retired) {

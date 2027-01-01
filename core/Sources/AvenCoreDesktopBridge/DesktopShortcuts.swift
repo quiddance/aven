@@ -76,6 +76,12 @@ func desktopWindowsShortcutController(
     )
 }
 
+func desktopWindowsCatalogBindings(_ overrides: [String: ShortcutOverride]?) -> [BrowserCommand: [ShortcutBinding]] {
+    var bindings = desktopWindowsShortcuts(overrides, scope: .regular)
+    bindings[.closeRecentTab] = desktopWindowsShortcuts(overrides, scope: .recentTabs)[.closeRecentTab]
+    return bindings
+}
+
 func desktopWindowsShortcuts(
     _ overrides: [String: ShortcutOverride]?, scope: DesktopShortcutScope
 ) -> [BrowserCommand: [ShortcutBinding]] {
@@ -133,10 +139,7 @@ public func desktopShortcutCatalog(
         workspace = owner.snapshot
     }
     guard let workspace else { return nil }
-    let regular = desktopWindowsShortcuts(workspace.shortcutOverrides(for: .windows), scope: .regular)
-    let recent = desktopWindowsShortcuts(workspace.shortcutOverrides(for: .windows), scope: .recentTabs)
-    var bindings = regular
-    bindings[.closeRecentTab] = recent[.closeRecentTab]
+    let bindings = desktopWindowsCatalogBindings(workspace.shortcutOverrides(for: .windows))
     func title(_ command: BrowserCommand) -> String { workspace.shortcutTitle(command, on: .windows) }
     let commands = workspace.matchingShortcuts(query, on: .windows, bindings: bindings, display: desktopShortcutDisplay)
         .filter(desktopWindowsShortcutImplemented)

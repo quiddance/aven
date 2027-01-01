@@ -233,6 +233,7 @@ private func checkPanes(
     typealias Links = DesktopLinksPresentation
     typealias Profiles = DesktopProfilePresentation
     typealias Autofill = DesktopAutofillPresentation
+    typealias Shortcuts = DesktopShortcutPresentation
     let sidebar = DesktopSettingsTransfer(navigation)
     let general =
         owner.map { General(navigation: navigation, owner: $0) }
@@ -246,7 +247,11 @@ private func checkPanes(
     let autofill =
         owner.map { Autofill(navigation: navigation, owner: $0) }
         ?? Autofill(navigation: navigation, macSource: source)
+    let shortcuts =
+        owner.map { Shortcuts(navigation: navigation, owner: $0) }
+        ?? Shortcuts(navigation: navigation, macSource: source)
     defer {
+        shortcuts.retire()
         autofill.retire()
         profiles.retire()
         sidebar.retire()
@@ -255,7 +260,7 @@ private func checkPanes(
     }
     for id in [
         sidebar.session, general.startupSession, general.sidebarSession, general.switcherSession, links.session,
-        profiles.session, autofill.session,
+        profiles.session, autofill.session, shortcuts.session,
     ] {
         try send(Data(id.uuidString.utf8))
     }
@@ -416,7 +421,49 @@ private func checkPanes(
         return false
     }
     autofill.retire()
-    return try publishGeneral() && readLine() == "profiles verified"
+    guard try publishGeneral(), readLine() == "profiles verified", select(.shortcuts) else { return false }
+    general.retire()
+    let scopeKeys = navigation.snapshot.scope
+    let title = "New Tab…"
+    let key = ShortcutBinding("t", modifiers: ShortcutBinding.command)
+    let effects: [Shortcuts.Effect] = [.record(.newTab), .disable(.newTab), .reset(.newTab), .resetAll]
+    for (index, expected) in effects.enumerated() {
+        // Demonstrate a disabled override in disposable data. Never capture input or edit a host preference.
+        if index == 2 {
+            let disabled = [BrowserCommand.newTab.rawValue: ShortcutOverride(binding: nil)]
+            if let owner {
+                try owner.mutate { $0.setShortcutOverrides(disabled, for: .windows) }
+            } else {
+                workspace.setShortcutOverrides(disabled, for: .macOS)
+            }
+        }
+        let mac: Shortcuts.Mac? =
+            owner != nil
+            ? nil
+            : .init(
+                scope: scopeKeys, source: source, revision: UInt64(index + 1), workspace: workspace,
+                bindings: [.newTab: index < 2 ? [key] : []], available: [.newTab], display: [key: "⌘T"])
+        try rows()
+        try send(shortcuts.present(from: scopeKeys, current: host, admitted: true, query: title, mac: mac))
+        guard let reply = readLine() else { return false }
+        let request = Data(reply.utf8)
+        guard shortcuts.resolve(request, current: host, admitted: true, query: title, mac: mac) == expected,
+            shortcuts.resolve(request, current: host, admitted: true, query: title, mac: mac) == nil
+        else { return false }
+    }
+    let mac: Shortcuts.Mac? =
+        owner != nil
+        ? nil
+        : .init(
+            scope: scopeKeys, source: source, revision: 5, workspace: workspace,
+            bindings: [.newTab: []], available: [.newTab], display: [:])
+    let missing = "unmatched-shortcut-fixture"
+    try rows()
+    try send(shortcuts.present(from: scopeKeys, current: host, admitted: true, query: missing, mac: mac))
+    guard select(.general), !shortcuts.isCurrent(current: host, admitted: true, query: missing, mac: mac)
+    else { return false }
+    shortcuts.retire()
+    return try publishGeneral() && readLine() == "shortcuts verified"
 }
 
 private func mac() throws -> Bool {
