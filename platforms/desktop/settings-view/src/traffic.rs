@@ -198,6 +198,7 @@ struct Permissions {
 }
 
 struct Patterns {
+    actions: Binding,
     revision: u64,
     edit: Rc<EditPattern>,
     fields: Rc<Vec<Pattern>>,
@@ -206,7 +207,7 @@ struct Patterns {
 }
 
 impl Patterns {
-    fn new(controls: &Controls, edit: Rc<EditPattern>) -> Self {
+    fn new(controls: &Controls, binding: &Binding, edit: Rc<EditPattern>) -> Self {
         let fields: Rc<Vec<_>> = Rc::new(
             controls
                 .rules
@@ -236,7 +237,9 @@ impl Patterns {
                 })
                 .then(|| current.get())
         });
+        let clean = ready.clone();
         Self {
+            actions: binding.when(memo(move || clean.get().is_some())),
             revision: controls.revision,
             edit,
             fields,
@@ -284,7 +287,7 @@ fn render(
     preview: Rc<Preview>,
     edit_pattern: Rc<EditPattern>,
 ) -> impl Fn() -> bool {
-    let patterns = Patterns::new(&controls, edit_pattern);
+    let patterns = Patterns::new(&controls, &binding, edit_pattern);
     let ready_to_add = patterns.ready.clone();
     let ready_to_save = patterns.ready.clone();
     let can_add = move || ready_to_add.get().is_some_and(|p| p.can_add);
@@ -358,7 +361,7 @@ fn render(
                 if !mac {
                     label.style(|| style! {width:148, shrink:0});
                 }
-                ready = Some(binding.picker(
+                ready = Some(patterns.actions.picker(
                     ui,
                     "fallback",
                     "Default destination",
@@ -435,22 +438,42 @@ fn preview_field(
     let live = binding.clone();
     let revision = patterns.revision;
     let ready = patterns.ready.clone();
-    let hint = signal(None);
-    let update = hint.clone();
+    let resolved = signal(None);
+    let update = resolved.clone();
+    let available = ready.clone();
+    let active = live.clone();
+    let mut previous = None;
     effect(move || {
-        let text = committed.get();
-        let answer = if live.enabled()
-            && ready.get().is_some()
-            && !text.is_empty()
-            && input.with(|current| current == &text)
-        {
-            untrack(|| preview(revision, &text))
-                .filter(|name| label(name))
-                .map(|name| format!("Opens in {name}"))
-        } else {
-            None
+        let Some(status) = available.get() else {
+            return;
         };
+        if !active.enabled() {
+            return;
+        }
+        let request = (status.changes, committed.get());
+        if previous.as_ref() == Some(&request) {
+            return;
+        }
+        let text = &request.1;
+        let answer = if text.is_empty() {
+            None
+        } else {
+            untrack(|| preview(revision, text))
+                .filter(|name| label(name))
+                .map(|name| (text.clone(), format!("Opens in {name}")))
+        };
+        previous = Some(request);
         update.set(answer);
+    });
+
+    // Eidos exposes marked text through the input signal, without an
+    // independent composition flag. Never let it trigger owner requests.
+    let hint = memo(move || {
+        resolved.with(|answer| {
+            let (draft, text) = answer.as_ref()?;
+            (live.enabled() && ready.get().is_some() && input.with(|value| value == draft))
+                .then(|| text.clone())
+        })
     });
     let read = hint.clone();
     let caption = ui.text(move || read.get().unwrap_or_default());
@@ -527,7 +550,7 @@ fn rule_row(
     ui.row(layout, |ui| {
         let enabled = if rule.enabled { "Enabled" } else { "Disabled" };
         ui.text(move || enabled.into());
-        pickers.push(binding.picker(
+        pickers.push(patterns.actions.picker(
             ui,
             "match",
             "Match",
@@ -536,7 +559,7 @@ fn rule_row(
         ));
         patterns.mount(ui, binding, row);
         ui.template_icon("arrow.right", Icon::Forward);
-        pickers.push(binding.picker(
+        pickers.push(patterns.actions.picker(
             ui,
             "space",
             "Space",
@@ -548,8 +571,8 @@ fn rule_row(
                       title: &'static str,
                       glyph: &'static str,
                       allowed: bool| {
-            let action = binding.clone();
-            let live = binding.clone();
+            let action = patterns.actions.clone();
+            let live = patterns.actions.clone();
             let side = if !mac {
                 28.
             } else if field == "remove" {
