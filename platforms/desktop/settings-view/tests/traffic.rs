@@ -21,10 +21,17 @@ fn mount() -> (Ui, TrafficControl, Events) {
 fn with_preview(
     preview: impl Fn(u64, &str) -> Option<String> + 'static,
 ) -> (Ui, TrafficControl, Events) {
+    with_edit(preview, |_, _, _| panic!("unexpected pattern edit"))
+}
+
+fn with_edit(
+    preview: impl Fn(u64, &str) -> Option<String> + 'static,
+    edit: impl Fn(u64, usize, &str) -> Option<(bool, bool)> + 'static,
+) -> (Ui, TrafficControl, Events) {
     let mut ui = Ui::new("Settings", "space.aven.component", 760., 530.);
     let events = Events::default();
     let output = events.clone();
-    let view = TrafficControl::mount(&mut ui, WINDOW, SESSION, preview, move |bytes| {
+    let view = TrafficControl::mount(&mut ui, WINDOW, SESSION, preview, edit, move |bytes| {
         output
             .borrow_mut()
             .push(String::from_utf8(bytes.to_vec()).unwrap());
@@ -529,4 +536,129 @@ fn invalid_replayed_unavailable_cleared_and_closed_sheets_forget_test_input() {
             .any(|n| n.label == TEST_URL && n.text.is_empty()));
         assert_eq!(hint(&ui), None);
     }
+}
+
+#[test]
+fn pattern_edits_keep_fields_and_wait_for_every_row_before_preview_and_save() {
+    for style in ["mac", "windows"] {
+        let calls = Events::default();
+        let previews = calls.clone();
+        let edits = calls.clone();
+        let (mut ui, mut view, events) = with_edit(
+            move |revision, url| {
+                previews
+                    .borrow_mut()
+                    .push(format!("preview {revision} {url}"));
+                Some("Work".into())
+            },
+            move |revision, row, text| {
+                edits
+                    .borrow_mut()
+                    .push(format!("edit {revision} {row} {text}"));
+                if text == "reject" {
+                    None
+                } else {
+                    Some((!text.is_empty(), false))
+                }
+            },
+        );
+        assert!(view.apply(1, Some(frame(1, style).to_string().as_bytes())));
+        let test = id(&ui, TEST_URL, 0);
+        let first = id(&ui, "Pattern", 0);
+        let second = id(&ui, "Pattern", 1);
+        let save = id(&ui, "Save", 0);
+        let add = id(&ui, "Add Rule", 0);
+        input(&mut ui, test, "draft", 0);
+        assert_eq!(calls.take(), ["preview 1 draft"]);
+
+        input(&mut ui, first, "composing", 1);
+        click(&mut ui, save);
+        assert_eq!(hint(&ui), None);
+        assert!(calls.borrow().is_empty());
+        input(&mut ui, second, "two changed", 0);
+        click(&mut ui, save);
+        assert_eq!(calls.take(), ["edit 1 1 two changed"]);
+        assert_eq!(hint(&ui), None);
+        input(&mut ui, first, "reject", 2);
+        input(&mut ui, second, "reject", 0);
+        input(&mut ui, first, "accepted", 0);
+        click(&mut ui, save);
+        assert_eq!(
+            calls.take(),
+            ["edit 1 0 reject", "edit 1 1 reject", "edit 1 0 accepted"]
+        );
+        assert_eq!(hint(&ui), None);
+        assert!(!view.reveal(1));
+        input(&mut ui, second, "corrected", 0);
+        assert_eq!(calls.take(), ["edit 1 1 corrected", "preview 1 draft"]);
+        assert_eq!(hint(&ui).as_deref(), Some("Opens in Work"));
+
+        input(&mut ui, first, "", 0);
+        click(&mut ui, save);
+        assert_eq!(calls.take(), ["edit 1 0 ", "preview 1 draft"]);
+        input(&mut ui, first, "final", 0);
+        assert_eq!(calls.take(), ["edit 1 0 final", "preview 1 draft"]);
+        assert_eq!(first, id(&ui, "Pattern", 0));
+        assert_eq!(second, id(&ui, "Pattern", 1));
+        assert_eq!(test, id(&ui, TEST_URL, 0));
+        click(&mut ui, add);
+        assert!(events.borrow().is_empty());
+        click(&mut ui, save);
+        assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|1|save|1")]);
+        input(&mut ui, first, "late", 0);
+        assert!(calls.borrow().is_empty());
+    }
+}
+
+#[test]
+fn owner_rejections_reach_cancel_and_stale_patterns_cannot_edit_a_new_frame() {
+    let calls = Events::default();
+    let edits = calls.clone();
+    let (mut ui, mut view, events) = with_edit(
+        |_, _| None,
+        move |revision, row, text| {
+            assert_eq!((revision, row), (1, 0));
+            edits.borrow_mut().push(text.to_owned());
+            None
+        },
+    );
+    assert!(view.apply(1, Some(frame(1, "mac").to_string().as_bytes())));
+    let first = id(&ui, "Pattern", 0);
+    let save = id(&ui, "Save", 0);
+    let cancel = id(&ui, "Cancel", 0);
+    let oversized = "é".repeat(2049);
+    eidos::batch(|| {
+        input(&mut ui, first, &oversized, 0);
+        click(&mut ui, save);
+    });
+    input(&mut ui, first, "a\nb", 0);
+    assert_eq!(calls.take(), [oversized, "a\nb".into()]);
+    click(&mut ui, save);
+    click(&mut ui, cancel);
+    assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|1|cancel|1")]);
+    assert!(view.apply(2, Some(frame(2, "mac").to_string().as_bytes())));
+    input(&mut ui, first, "stale", 0);
+    let second = id(&ui, "Pattern", 1);
+    eidos::batch(|| {
+        assert!(view.apply(3, Some(unavailable(3, "mac").to_string().as_bytes())));
+        input(&mut ui, second, "unavailable", 0);
+    });
+    assert!(calls.borrow().is_empty());
+    assert!(!ui.inspect().iter().any(|n| n.label == "Pattern"));
+}
+
+#[test]
+fn owner_can_enable_add_and_withdraw_save_without_replacing_the_frame() {
+    let (mut ui, mut view, events) = with_edit(|_, _| None, |_, _, _| Some((false, true)));
+    let mut f = frame(1, "windows");
+    f["canAdd"] = json!(false);
+    assert!(view.apply(1, Some(f.to_string().as_bytes())));
+    let add = id(&ui, "Add Rule", 0);
+    let save = id(&ui, "Save", 0);
+    let pattern = id(&ui, "Pattern", 1);
+    click(&mut ui, add);
+    input(&mut ui, pattern, "", 0);
+    click(&mut ui, save);
+    click(&mut ui, add);
+    assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|1|add|1")]);
 }
