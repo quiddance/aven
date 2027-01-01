@@ -80,6 +80,21 @@ struct DesktopSpaceAccess {
         return (snapshot, space)
     }
 
+    func regularTarget(_ source: Source, scope: Scope, session: UUID) -> (Snapshot, AvenSpace)? {
+        guard let (snapshot, space) = target(source, scope: scope, session: session),
+            space.protection == nil, snapshot.workspace.protectedSpace(forProfile: space.profileID) == nil,
+            snapshot.macGrants?.contains(space.profileID) ?? true
+        else { return nil }
+        return (snapshot, space)
+    }
+
+    func canManageTab(_ tab: UUID, in space: UUID, snapshot: Snapshot) -> Bool {
+        switch snapshot.evidence {
+        case .macOS: return true
+        case .windows: return owner?.canManageTab(tab, in: space, workspace: snapshot.workspace) == true
+        }
+    }
+
     func read(_ availability: Availability, window: UUID, openingProfile: UUID? = nil) -> Snapshot? {
         switch availability {
         case .macOS(let store, let revision, let workspace, let isPrivate, let grants):

@@ -225,7 +225,7 @@ extension DesktopWorkspace {
 
 // The shared editor also accepts native destinations such as file URLs.
 // Desktop saved pins must be returnable through the web navigation adapter.
-private func desktopPinnedAddressValid(_ text: String) -> Bool {
+func desktopPinnedAddressValid(_ text: String) -> Bool {
     BrowserEditorInput.pinnedURL(text).map(isDesktopPage) ?? false
 }
 
