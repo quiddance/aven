@@ -1,6 +1,9 @@
 name: Unsigned desktop rehearsal worker
 on:
   workflow_call:
+    secrets:
+      WINDOWS_TRANSFER: {required: true}
+      CLIENT_BUCKET: {required: true}
     inputs:
       target: {type: string, required: true}
       stage: {type: string, required: true}

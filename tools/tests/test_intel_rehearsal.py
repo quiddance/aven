@@ -302,6 +302,23 @@ class Rehearsal(unittest.TestCase):
                 worker.store(root, "verify")
                 self.assertEqual(output.read_text(), "handoff=" + hashlib.sha256(b"fixture").hexdigest() + "\n")
 
+    def test_unsigned_worker_receives_only_explicit_transfer_settings(self):
+        workflows = Path(worker.__file__).resolve().parents[1] / ".github/workflows"
+        caller = (workflows / "intel-rehearsal.yml").read_text()
+        router = (workflows / "intel-worker.yml").read_text()
+        unsigned = (workflows / "desktop-worker.yml").read_text()
+        forwarded = router.split("  unsigned:\n", 1)[1].split("  worker:\n", 1)[0]
+        self.assertEqual(forwarded.count("secrets."), 2)
+        self.assertEqual(caller.count("secrets.WINDOWS_TRANSFER"), 2)
+        for key in ("WINDOWS_TRANSFER", "CLIENT_BUCKET"):
+            mapping = key + ": ${{ secrets." + key + " }}"
+            self.assertIn(key + ": {required: true}", unsigned)
+            self.assertIn(mapping, forwarded)
+            self.assertIn(key + ":", router.split("jobs:")[0])
+            for stage, following in (("assemble", "example"), ("verify", "upgrade")):
+                section = caller.split(f"  {stage}:\n", 1)[1].split(f"  {following}:\n", 1)[0]
+                self.assertIn(mapping, section)
+
     def test_fixed_messages_and_stages(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as run:
             run.return_value.returncode = 1

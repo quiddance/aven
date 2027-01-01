@@ -16,6 +16,7 @@ on:
       receipt:
         value: ${{ jobs.worker.outputs.receipt || jobs.unsigned.outputs.receipt }}
     secrets:
+      WINDOWS_TRANSFER: {}
       INTEL_TRANSFER: {required: true}
       CLIENT_BUCKET: {required: true}
       SIGNER_REPOSITORY: {}
@@ -36,6 +37,10 @@ jobs:
   unsigned:
     if: inputs.target == 'windows-x64' && (inputs.stage == 'assemble' || inputs.stage == 'verify')
     uses: ./.github/workflows/desktop-worker.yml
+    # Forward only these two names for the main-only worker environment.
+    secrets:
+      WINDOWS_TRANSFER: ${{ secrets.WINDOWS_TRANSFER }}
+      CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
     with:
       target: ${{ inputs.target }}
       stage: ${{ inputs.stage }}
