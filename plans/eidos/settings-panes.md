@@ -116,3 +116,24 @@ cover the header and scroll viewport placement, profile changes, provider
 drafts, session collisions, mixed or invalid presentations and stale events.
 Actual native scrolling, focus, speech, menus and visual equivalence remain
 unverified. This composition does not change live preferences.
+
+## Isolated Profiles checks
+
+QUI-761 on 1 January 2027 UTC used Aven `0a9501ac` and Eidos `b27be025`.
+The [shared fixture](../../tools/eidos-settings-probe/src/links.rs) presents
+the same two Test entries in one Settings window. Selecting the second entry
+changes the displayed count from two Spaces to zero, changes the folder
+caption and enables the download prompt. Turn the prompt off, return to the
+original profile and choose General. Retired controls must no longer act.
+
+Both ARM64 executables were built on the Mac. The
+[AppKit host](../../tools/eidos-settings-probe/native/ProfileHost.swift)
+ran twice with `--guest-profiles` inside the isolated Mac guest. It invoked
+popup item targets and checked native labels, counts and switch state.
+The [WinUI host](../../tools/eidos-settings-probe/native/windows/ProfileHost.cpp)
+changed the selected index of a closed ComboBox in a hidden window. The
+first transport exited 255 without a result. A separate check confirmed
+no remaining probe process or guest directory. Two fresh runs passed
+including runtime verification and cleanup. These are synthetic interactions.
+Popup presentation, keyboard navigation, real storage, pixel comparison,
+animation and assistive technology remain open.
