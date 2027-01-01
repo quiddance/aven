@@ -63,6 +63,22 @@ class MacReferenceTests(unittest.TestCase):
 
 
 class CompositionTests(unittest.TestCase):
+    def test_merged_sdk_uses_plain_host_and_full_fixture(self):
+        self.assertEqual(build.EIDOS["58"], "b27be02597a8a21a4121d8069963acea2cf392b8")
+        self.assertEqual(build.composition_flags("58", False), [])
+        with self.assertRaises(ValueError):
+            build.composition_flags("58", True)
+        self.assertEqual(
+            build.capture_flags("58"), ["-D", "AVEN_FIND_STRUCTURED_COUNT", "-D", "AVEN_FIND_HORIZONTAL_OVERFLOW"]
+        )
+
+    def test_historical_fixture_boundaries(self):
+        for version in ("16", "17", "19", "20"):
+            self.assertEqual(build.capture_flags(version), [])
+        self.assertEqual(build.capture_flags("22"), ["-D", "AVEN_FIND_STRUCTURED_COUNT"])
+        for version in ("23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52", "mac-composition"):
+            self.assertEqual(build.capture_flags(version), build.capture_flags("58"))
+
     def test_local_projection_uses_ordinary_backend(self):
         self.assertEqual(build.EIDOS["mac-composition"], "1480c27978bf5123f335c45a55200d7fb4dd0450")
         flags = build.composition_flags("mac-composition", False)

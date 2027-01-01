@@ -9,11 +9,30 @@ AppKit root in the same ordinary-page SwiftUI chrome and checks root bounds,
 template images, labels, enabled states and the decorative magnifier.
 Neither executable starts Aven or changes a shipping dependency.
 
+## Ordinary AppKit host on merged Eidos #58 · QUI-751
+
+For the current shared [Find view](../../../../platforms/desktop/find-ui/src/presentation.rs)
+use a clean sibling Eidos checkout at
+`b27be02597a8a21a4121d8069963acea2cf392b8` throughout the host build
+below, including the header and Swift module. Pass `--eidos 58` to the
+linker and use the four Cargo features shown below. Build without
+`EIDOS_COMPOSITION_PROBE`, omit `--template-probe` and leave
+`AVEN_TEMPLATE_MODE` unset. Use a separate clean `--reference-root`
+at fetched main and its own Swift scratch directory for `--reference`.
+
+Run the fresh and retained plans separately in the hidden guest with
+graphics, clipboard and audio sharing disabled. Both collectors use
+structured counts and measured overflow. The candidate mounts
+`FindView` with desktop appearance in the synthetic host. This exercises
+the ordinary control and count rendering. The [projected input comparison](../../../../plans/eidos/mac-find-projected.md)
+used a separate SDK and the optional SwiftUI count feature. Keep its
+receipts separate. Neither comparison exercises a live browser route.
+
 ## Host build
 
 Use an Apple silicon Mac with Xcode. Fetch and verify main independently.
 Record the intended candidate revision and build inputs before linking.
-Use clean, pinned Eidos #22 `7fc24b92ad237326e1a0b33d902c48df57fe4ee2`
+Unless a section specifies another SDK, use clean, pinned Eidos #22 `7fc24b92ad237326e1a0b33d902c48df57fe4ee2`
 beside the Aven worktree for **all** steps here, including those adapted
 from earlier probes. Keep the existing production pin.
 
