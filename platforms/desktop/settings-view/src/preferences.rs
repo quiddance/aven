@@ -1,7 +1,7 @@
 //! One independently scoped, single-use presentation of a Settings group.
 use aven_desktop_identity::Id;
 use eidos::{
-    effect, on_cleanup, signal, style, untrack, Align, Choice, ChoiceState, Element, Justify,
+    effect, on_cleanup, signal, style, untrack, Align, Choice, ChoiceState, Element, Icon, Justify,
     Signal, Ui,
 };
 use serde::{Deserialize, Deserializer};
@@ -224,7 +224,57 @@ impl Menu {
         move || original.with(|s| s.selected.as_ref() == Some(&selected))
     }
 }
+#[derive(Clone, Copy)]
+pub(super) enum PageStyle {
+    Plain,
+    Link(&'static str),
+    Open,
+}
+
 impl Binding {
+    pub fn page(
+        &self,
+        ui: &mut Ui,
+        key: &'static str,
+        title: &'static str,
+        presentation: PageStyle,
+        available: bool,
+    ) {
+        let action = self.clone();
+        let live = self.clone();
+        let open = move || {
+            if available {
+                action.send("page", key);
+            }
+        };
+        ui.row(
+            style! {align: Align::Center, justify: Justify::SpaceBetween},
+            |ui| {
+                let button = match presentation {
+                    PageStyle::Plain => ui.button(title, open),
+                    PageStyle::Link(symbol) => ui.button_content(title, open, |ui| {
+                        ui.template_icon(symbol, Icon::Link);
+                        ui.decorative_text(move || title.into())
+                            .style(|| style! {grow: 1});
+                        ui.template_icon("arrow.right", Icon::Forward);
+                    }),
+                    PageStyle::Open => {
+                        ui.decorative_text(move || title.into());
+                        ui.button_content(title, open, |ui| {
+                            ui.decorative_text(|| "Open".into());
+                        })
+                    }
+                };
+                let expand = matches!(presentation, PageStyle::Link(_));
+                button.style(move || {
+                    style! {
+                        grow: if expand {1} else {0}, enabled: available && live.enabled()
+                    }
+                });
+            },
+        );
+    }
+
     pub fn toggle(
         &self,
         ui: &mut Ui,
