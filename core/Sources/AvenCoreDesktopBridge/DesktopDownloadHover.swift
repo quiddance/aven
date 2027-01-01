@@ -1,7 +1,7 @@
 /// Inactive Recent Downloads owner. Keep one per mounted footer. Deliver each
 /// timer once to that owner, replacing the scheduled callback only on token change.
-public struct DesktopDownloadHover {
-    public enum Event {
+struct DesktopDownloadHover {
+    enum Event {
         case button(Bool)
         case popup(Bool)
         case timer(UInt64)
@@ -11,16 +11,16 @@ public struct DesktopDownloadHover {
         case reset
     }
 
-    public struct Timer: Equatable {
-        public let token: UInt64
-        public let delayMilliseconds: Int
+    struct Timer: Equatable {
+        let token: UInt64
+        let delayMilliseconds: Int
     }
 
-    public struct Snapshot: Equatable {
-        public let isPresented: Bool
-        public let pending: Timer?
+    struct Snapshot: Equatable {
+        let isPresented: Bool
+        let pending: Timer?
         /// Applies only to the visibility change produced by this event.
-        public let animationMilliseconds: Int
+        let animationMilliseconds: Int
     }
 
     private var overButton = false
@@ -29,12 +29,10 @@ public struct DesktopDownloadHover {
     private var generation: UInt64 = 0
     private var pending: Timer?
 
-    public init() {}
-
     /// Windows supplies the native download drag status at expiry. Other hosts
     /// leave it false. Reduced motion changes the animation, never the dwell.
     @discardableResult
-    public mutating func send(_ event: Event, reduceMotion: Bool = false, dragActive: Bool = false) -> Snapshot {
+    mutating func send(_ event: Event, reduceMotion: Bool = false, dragActive: Bool = false) -> Snapshot {
         let wasPresented = presented
         var animate = !reduceMotion
         switch event {

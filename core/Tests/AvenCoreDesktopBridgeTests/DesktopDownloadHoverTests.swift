@@ -1,4 +1,4 @@
-import AvenCoreDesktopBridge
+@testable import AvenCoreDesktopBridge
 import XCTest
 
 final class DesktopDownloadHoverTests: XCTestCase {
