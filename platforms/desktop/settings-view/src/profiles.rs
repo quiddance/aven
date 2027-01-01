@@ -400,21 +400,23 @@ impl ProfileControls {
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_inner(ui, window, session, None, emit)
+        Self::mount_inner(ui, window, session, signal(None), None, emit)
     }
 
     pub(super) fn mount_inner(
         ui: &mut Ui,
         window: &str,
         session: &str,
+        active: eidos::Signal<Option<u64>>,
         validate: Option<Rc<ValidateProvider>>,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
         let can_validate = validate.is_some();
-        let group = Group::mount(
+        let group = Group::mount_with_active(
             ui,
             window,
             session,
+            active,
             emit,
             Controls::heading,
             move |ui, controls, binding| render(ui, controls, binding, validate.clone()),
@@ -432,7 +434,7 @@ impl ProfileControls {
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
         let previous = self.take_editor();
-        self.apply_with_previous(revision, bytes, previous)
+        self.apply_with_previous(revision, bytes, previous, None)
     }
 
     pub(super) fn take_editor(&mut self) -> Option<ProviderEditor> {
@@ -444,6 +446,7 @@ impl ProfileControls {
         revision: u64,
         bytes: Option<&[u8]>,
         previous: Option<ProviderEditor>,
+        expected_mac: Option<bool>,
     ) -> bool {
         self.group
             .apply_bounded(revision, bytes, 128 * 1024, |owner, data| {
@@ -493,6 +496,9 @@ impl ProfileControls {
                     "windows" => false,
                     _ => return None,
                 };
+                if expected_mac.is_some_and(|expected| mac != expected) {
+                    return None;
+                }
                 self.editor = (self.can_validate && custom_providers.is_some()).then(|| {
                     let initial = previous
                         .filter(|editor| {

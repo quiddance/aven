@@ -77,3 +77,39 @@ were `6e6e339de31b` on Mac and `6773063d2475` on Windows. Each run used
 a fresh guest directory. No live preferences, reporting or network actions
 were involved. These checks cover native controls and events. They do not
 certify pixels, physical input or assistive technology.
+
+## Fixed Profiles header · QUI-760
+
+The inactive [Settings composition](../../platforms/desktop/settings-view/src/panes.rs)
+can mount a [profile picker](profile-picker.md) above the scrolling
+[profile controls](profile-controls.md). Both clients reuse their existing
+labels, count, Manage Profiles menu, provider form and accessibility behavior.
+Only the profile controls scroll. The header stays in the same pane, separate
+from the sidebar. There is no additional keyboard shortcut, focus request,
+transition or animation.
+
+Use `mount_with_profile_picker` with a dedicated picker session distinct
+from every existing Settings session. This mount requires
+`Pane::ManagedProfiles` for section 4. Existing mounts still require
+`Pane::Profiles` and retain their original layout. Supply navigation plus a
+header and body from the same window, profile snapshot, platform style and
+positive section revision. The navigation revision remains independent.
+
+A single batch replaces the full presentation. A stale, malformed, mismatched
+or missing half retires both groups and navigation. Any request from either
+group consumes the pair. The owner must recheck access and selection, then
+refresh both together or clear the view. On switching profiles, deliver the
+new count and controls without a draft resumption hint. Only the owner can
+identify the underlying profile across reordered or duplicate names. An
+explicit `resumeProviderDraft` can carry committed text through an authorized
+same-profile refresh, with fresh validation. Losing access, clearing the pane,
+an invalid delivery or navigating away discards that text.
+
+Reviewed Aven `1b9f27c5` on 2 January 2027 against the Profiles sections of
+[UI behavior](../../docs/UI_BEHAVIOR.md), macOS `ProfileSettings.swift`
+and Windows `WinUI/ProfileSettings.h`. The
+[synthetic checks](../../platforms/desktop/settings-view/tests/controls.rs)
+cover the header and scroll viewport placement, profile changes, provider
+drafts, session collisions, mixed or invalid presentations and stale events.
+Actual native scrolling, focus, speech, menus and visual equivalence remain
+unverified. This composition does not change live preferences.

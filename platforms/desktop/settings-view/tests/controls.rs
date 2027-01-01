@@ -1,3 +1,7 @@
+#[path = "support/menus.rs"]
+pub mod menus;
+#[path = "support/profile_menu.rs"]
+mod profile_menu;
 #[path = "support/startup.rs"]
 pub mod startup;
 use aven_settings_view::panes::{Pane, PaneSessions, SettingsPanes};
@@ -802,41 +806,63 @@ type ProviderCalls = Rc<RefCell<Vec<(u64, String, String)>>>;
 type ProviderEvents = Rc<RefCell<Vec<String>>>;
 
 fn provider_pane() -> (Ui, SettingsPanes, ProviderCalls, ProviderEvents) {
+    provider_pane_with_picker(false)
+}
+
+fn pane_sessions() -> PaneSessions {
     use general::{id, sessions};
+    PaneSessions {
+        navigation: id(2),
+        general: sessions(),
+        links: id(6),
+        profiles: id(7),
+        autofill: id(8),
+        shortcuts: id(9),
+        protection: id(10),
+    }
+}
+
+fn provider_pane_with_picker(managed: bool) -> (Ui, SettingsPanes, ProviderCalls, ProviderEvents) {
+    use general::id;
     let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
     let calls = Rc::new(RefCell::new(Vec::new()));
     let log = calls.clone();
     let events = Rc::new(RefCell::new(Vec::new()));
     let output = events.clone();
-    let view = SettingsPanes::mount_with_provider_validation(
-        &mut ui,
-        &id(1),
-        PaneSessions {
-            navigation: id(2),
-            general: sessions(),
-            links: id(6),
-            profiles: id(7),
-            autofill: id(8),
-            shortcuts: id(9),
-            protection: id(10),
-        },
-        move |revision, name, query| {
-            log.borrow_mut()
-                .push((revision, name.to_owned(), query.to_owned()));
-            match (name, query) {
-                ("Duplicate", _) => Some((71, true)),
-                ("Unavailable", _) => None,
-                ("One", "approved") => Some((80 + revision, false)),
-                ("Two", "approved") => Some((82, false)),
-                _ => Some((0, false)),
-            }
-        },
-        move |wire| {
-            output
-                .borrow_mut()
-                .push(String::from_utf8(wire.to_vec()).unwrap())
-        },
-    )
+    let validate = move |revision: u64, name: &str, query: &str| {
+        log.borrow_mut()
+            .push((revision, name.to_owned(), query.to_owned()));
+        match (name, query) {
+            ("Duplicate", _) => Some((71, true)),
+            ("Unavailable", _) => None,
+            ("One", "approved") => Some((80 + revision, false)),
+            ("Two", "approved") => Some((82, false)),
+            _ => Some((0, false)),
+        }
+    };
+    let emit = move |wire: &[u8]| {
+        output
+            .borrow_mut()
+            .push(String::from_utf8(wire.to_vec()).unwrap())
+    };
+    let view = if managed {
+        SettingsPanes::mount_with_profile_picker(
+            &mut ui,
+            &id(1),
+            pane_sessions(),
+            &id(11),
+            validate,
+            emit,
+        )
+    } else {
+        SettingsPanes::mount_with_provider_validation(
+            &mut ui,
+            &id(1),
+            pane_sessions(),
+            validate,
+            emit,
+        )
+    }
     .unwrap();
     ui.on_snapshot(|_| Ok(()));
 
@@ -1137,4 +1163,251 @@ fn list_only_mount_accepts_a_valid_continuation_without_an_editor() {
         .iter()
         .any(|n| n.text == "Command bar search providers"));
     assert!(!nodes.iter().any(|n| n.label == "Provider name"));
+}
+
+fn managed_frames(revision: u64, style: &str, selected: usize) -> [Value; 2] {
+    use general::id;
+    [
+        json!({"version":1,"window":WINDOW,"session":id(11).as_str(),"revision":revision,"style":style,
+        "profiles":["Work","Work"],"selected":selected,"spaces":selected+1,"canRemove":selected==0}),
+        json!({"version":1,"window":WINDOW,"session":id(7).as_str(),"revision":revision,"style":style,
+        "folder":if selected==0 {"First"} else {"Second"},"customProviders":[]}),
+    ]
+}
+
+fn managed(view: &mut SettingsPanes, n: u64, revision: u64, [header, frame]: [Value; 2]) -> bool {
+    view.present(
+        n,
+        &provider_nav(n, 4),
+        Pane::ManagedProfiles {
+            revision,
+            header: header.to_string().as_bytes(),
+            frame: frame.to_string().as_bytes(),
+        },
+    )
+}
+
+fn scroll_parent(ui: &Ui, id: u32) -> Option<u32> {
+    let nodes = ui.inspect();
+    let mut current = Some(id);
+    while let Some(id) = current {
+        let node = nodes.iter().find(|n| n.id == id).unwrap();
+        if node.kind == 6 {
+            return Some(id);
+        }
+        current = node.parent;
+    }
+    None
+}
+
+fn assert_profile_layout(ui: &mut Ui, picker: u32, name: u32) {
+    unsafe extern "C" fn measure(
+        _: *mut std::ffi::c_void,
+        _: u32,
+        _: f32,
+        _: f32,
+    ) -> eidos::UiSize {
+        eidos::UiSize {
+            width: 96.,
+            height: 18.,
+        }
+    }
+    let body = scroll_parent(ui, name).unwrap();
+    assert_eq!(scroll_parent(ui, picker), None);
+    let mut layout = eidos::Frames::default();
+    // SAFETY: Inspect the synthetic UI's frames before its next operation.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut Commands::default()), 1);
+        assert_eq!(
+            eidos::eidos_ui_layout(
+                ui,
+                880.,
+                360.,
+                Some(measure),
+                std::ptr::null_mut(),
+                &mut layout
+            ),
+            1
+        );
+        assert!(layout.len > 0 && !layout.data.is_null());
+        let frames = std::slice::from_raw_parts(layout.data, layout.len);
+        let header = frames.iter().find(|f| f.id == picker).unwrap();
+        let viewport = frames.iter().find(|f| f.id == body).unwrap();
+        assert!(header.height > 0. && header.width > 0. && viewport.height > 0.);
+        assert!(header.y + header.height <= viewport.y);
+    }
+}
+
+#[test]
+fn managed_profiles_switches_the_scrolling_body_and_consumes_both_groups() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, calls, events) = provider_pane_with_picker(true);
+        assert!(managed(&mut view, 1, 1, managed_frames(1, style, 0)));
+        let picker = node(&ui, "Browsing profile");
+        let name = node(&ui, "Provider name");
+        assert_profile_layout(&mut ui, picker, name);
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == "First" || n.label == "First"));
+        input(&mut ui, name, "Private draft", 0);
+        calls.take();
+        let menu = profile_menu::open(&mut ui);
+        assert!(menus::pick(&mut ui, picker, 1));
+        profile_menu::invoke(&mut ui, &menu, 3);
+        input(&mut ui, name, "queued", 0);
+        assert!(calls.borrow().is_empty());
+        assert_eq!(
+            events.take(),
+            [format!(
+                "1|{WINDOW}|{}|1|select|1",
+                general::id(11).as_str()
+            )]
+        );
+
+        assert!(managed(&mut view, 2, 2, managed_frames(2, style, 1)));
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == "Spaces using this profile: 2"));
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == "Second" || n.label == "Second"));
+        assert!(!ui.inspect().iter().any(|n| n.text == "Private draft"));
+        let editor = node(&ui, "Provider name");
+        input(&mut ui, editor, "One", 0);
+        let query = node(&ui, "Provider query URL");
+        input(&mut ui, query, "approved", 0);
+        calls.take();
+        let mut next = managed_frames(3, style, 1);
+        next[1]["resumeProviderDraft"] = json!(2);
+        assert!(managed(&mut view, 3, 3, next));
+        assert_eq!(calls.take(), [(3, "One".to_owned(), "approved".to_owned())]);
+        let add = node(&ui, "Add Provider");
+        let menu = profile_menu::open(&mut ui);
+        let picker = node(&ui, "Browsing profile");
+        click(&mut ui, add);
+        profile_menu::invoke(&mut ui, &menu, 2);
+        menus::pick(&mut ui, picker, 0);
+        assert_eq!(
+            events.take(),
+            [format!(
+                "1|{WINDOW}|{}|3|addProvider|83",
+                general::id(7).as_str()
+            )]
+        );
+
+        assert!(managed(&mut view, 4, 4, managed_frames(4, style, 1)));
+        let menu = profile_menu::open(&mut ui);
+        let name = node(&ui, "Provider name");
+        profile_menu::invoke(&mut ui, &menu, 2);
+        input(&mut ui, name, "late", 0);
+        assert!(calls.borrow().is_empty());
+        assert_eq!(
+            events.take(),
+            [format!(
+                "1|{WINDOW}|{}|4|manage|edit",
+                general::id(11).as_str()
+            )]
+        );
+    }
+}
+
+#[test]
+fn managed_profiles_rejects_duplicate_sessions_before_mounting() {
+    use general::id;
+    let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
+    let initial = ui.inspect().len();
+    for number in 2..=10 {
+        assert!(SettingsPanes::mount_with_profile_picker(
+            &mut ui,
+            &id(1),
+            pane_sessions(),
+            &id(number),
+            |_, _, _| panic!(),
+            |_| panic!()
+        )
+        .is_none());
+        assert_eq!(ui.inspect().len(), initial);
+    }
+}
+
+#[test]
+fn managed_delivery_is_atomic_and_cannot_downgrade_to_an_unmanaged_body() {
+    for (side, key, bad) in [
+        (0, "style", json!("windows")),
+        (1, "style", json!("windows")),
+        (0, "session", json!(general::id(7).as_str())),
+        (1, "session", json!(general::id(11).as_str())),
+        (0, "revision", json!(1)),
+        (1, "revision", json!(1)),
+        (0, "profiles", json!([])),
+        (1, "customProviders", Value::Null),
+    ] {
+        let (mut ui, mut view, calls, events) = provider_pane_with_picker(true);
+        assert!(managed(&mut view, 1, 1, managed_frames(1, "mac", 0)));
+        let menu = profile_menu::open(&mut ui);
+        let field = node(&ui, "Provider name");
+        input(&mut ui, field, "One", 0);
+        calls.take();
+        let mut pair = managed_frames(2, "mac", 0);
+        pair[1]["resumeProviderDraft"] = json!(1);
+        pair[side][key] = bad;
+        assert!(!managed(&mut view, 2, 2, pair));
+        assert!(!ui.inspect().iter().any(|n| matches!(
+            n.label.as_str(),
+            "Browsing profile" | "Provider name" | "Profiles"
+        )));
+        profile_menu::invoke(&mut ui, &menu, 1);
+        input(&mut ui, field, "late", 0);
+        assert!(!managed(&mut view, 3, 2, managed_frames(2, "mac", 0)));
+        let mut recovered = managed_frames(3, "mac", 0);
+        recovered[1]["resumeProviderDraft"] = json!(1);
+        assert!(managed(&mut view, 4, 3, recovered));
+        assert!(calls.borrow().is_empty());
+        assert!(events.borrow().is_empty());
+        assert!(!publish_profiles(&mut view, 5, "mac", json!({})));
+    }
+    let (_ui, mut legacy, _, _) = provider_pane();
+    assert!(!managed(&mut legacy, 1, 1, managed_frames(1, "mac", 0)));
+}
+
+#[test]
+fn changing_section_or_losing_permission_retires_both_profile_surfaces() {
+    for clear in [true, false] {
+        let (mut ui, mut view, calls, events) = provider_pane_with_picker(true);
+        assert!(managed(&mut view, 1, 1, managed_frames(1, "windows", 0)));
+        let picker = node(&ui, "Browsing profile");
+        let field = node(&ui, "Provider name");
+        input(&mut ui, field, "One", 0);
+        calls.take();
+        let menu = profile_menu::open(&mut ui);
+        if clear {
+            view.clear(2);
+        } else {
+            let groups = general::groups(1);
+            assert!(view.present(
+                2,
+                &provider_nav(2, 1),
+                Pane::General {
+                    revision: 1,
+                    groups: groups.each_ref().map(Vec::as_slice),
+                    extra: Default::default()
+                }
+            ));
+        }
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| matches!(n.label.as_str(), "Browsing profile" | "Provider name")));
+        let mut back = managed_frames(2, "windows", 0);
+        back[1]["resumeProviderDraft"] = json!(1);
+        assert!(managed(&mut view, 3, 2, back));
+        menus::pick(&mut ui, picker, 1);
+        profile_menu::invoke(&mut ui, &menu, 1);
+        input(&mut ui, field, "stale", 0);
+        assert!(calls.borrow().is_empty());
+        assert!(events.borrow().is_empty());
+    }
 }

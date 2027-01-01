@@ -38,10 +38,25 @@ impl ProfilePicker {
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Group::mount_with_target(ui, window, session, emit, render).map(Self)
+        Self::mount_inner(ui, window, session, eidos::signal(None), emit)
+    }
+
+    pub(super) fn mount_inner(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        active: eidos::Signal<Option<u64>>,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Group::mount_with_target(ui, window, session, active, emit, render).map(Self)
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
+        self.apply_header(revision, bytes).is_some()
+    }
+
+    pub(super) fn apply_header(&mut self, revision: u64, bytes: Option<&[u8]>) -> Option<bool> {
+        let mut style = None;
         self.0
             .apply_bounded(revision, bytes, 64 * 1024, |owner, data| {
                 let frame: Frame = serde_json::from_slice(data).ok()?;
@@ -63,13 +78,15 @@ impl ProfilePicker {
                 };
                 let profiles = choices(&frame.profiles, None, frame.selected);
                 profiles.validate().ok()?;
+                style = Some(mac);
                 Some(Header {
                     profiles,
                     mac,
                     spaces: frame.spaces,
                     can_remove: frame.can_remove,
                 })
-            })
+            });
+        style
     }
 }
 
