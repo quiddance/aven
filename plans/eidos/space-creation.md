@@ -79,3 +79,44 @@ option is selected. This slice omits menu icons and dividers, icon selection,
 private Spaces, VPN controls and moving tabs. Native focus, assistive
 technology, dialog integration and the composition limitations described
 in the profile editor notes remain unverified. No live Space is created.
+
+## Native controls · QUI-772
+
+On 1 January 2027 UTC the [AppKit](../../tools/eidos-settings-probe/native/SpaceCreationHost.swift)
+and [WinUI](../../tools/eidos-settings-probe/native/windows/SpaceCreationHost.cpp)
+guests ran the same [scripted form](../../tools/eidos-settings-probe/src/space_creation.rs)
+twice each. The fixture mounts the actual view. It accepts one sequence
+of edits and proposals without a browser, account, profile or persistent store.
+
+1. Start with an empty Space name, the first of two Work profiles selected,
+   Create disabled and Cancel available. Mac also checks initial field focus.
+2. Enter Atlas and choose the second Work entry. The fixture checks the
+   selected index even though the names match.
+3. Choose New Profile… and check that Create is disabled. Enter Studio,
+   switch to the first Work entry and return. Verify both names.
+4. Create once. Simulate failure and verify both fields, selection,
+   platform message and button availability. Retained controls must be inert.
+5. Cancel with the new button. Clear the view and reject extra actions.
+
+Build both ARM64 drivers on the Mac against Eidos
+`b27be02597a8a21a4121d8069963acea2cf392b8`. Import
+[SpaceCreationProbe.h](../../tools/eidos-settings-probe/native/SpaceCreationProbe.h)
+and link the matching backend and settings probe archive. Keep Swift
+preconditions enabled. Run the signed Mac executable with
+`--guest-space-creation` in a dedicated hidden VirtualMac with temporary
+homes. Use the hidden Windows fixture with its normal watchdog and focus
+guards. Each Windows run verified the 53 runtime files, font, license
+and executable and confirmed process exit. Both guests retired test copies.
+
+| Host | Aven revision | Archive SHA-256 | Executable SHA-256 |
+| --- | --- | --- | --- |
+| AppKit | `18941800` | `fb2ef63bc3d1ebd8905a7fe53441cb08124b9190cea0fe88b3fa8d0acca5212d` | `4722b2d267220475d0eaa9b68697e37133de1ec5daeb5170cfabedff439f4f0f` |
+| WinUI | `2198abd2` | `d067c81c7f586afba4c539ebfda6859301c458077c4a15a3a6b166957a729ab7` | `ab9a9fe91a5c39af23ed2513818e401b3786b41f61439794cae44837e937c5a1` |
+
+The first Windows run at `18941800` reached the watchdog deadline
+(exit 124). The probe had looked up ordinary buttons by an explicit
+automation property. Eidos supplies their captions through Button.Content.
+The corrected probe also checks the automation peer names. Only the
+Windows driver changed between the two revisions. Physical keyboard
+input, popup tracking, composition, screen readers, pixel and motion
+comparisons and live browser effects remain open.
