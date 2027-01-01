@@ -1,0 +1,56 @@
+# Profile name editor · QUI-758
+
+This inactive Settings preview handles the name in New Profile and Edit Profile.
+It proposes a change without saving it. Icon selection, native presentation,
+persistence, profile selection after a save and focus return remain with the
+existing clients.
+
+## Host contract
+
+Create one [DesktopProfileEditor](../../core/Sources/AvenCoreDesktopBridge/DesktopProfileEditor.swift)
+for each dialog. Pass the current Profiles navigation scope, admission and
+[profile selection](../../core/Sources/AvenCoreDesktopBridge/DesktopProfileAccess.swift)
+on opening. Sample them again for each edit, refresh and action. Both modes
+require an accessible selection for this preview. Give every selection a
+fresh generation, even when returning to the same profile.
+
+Windows reads the live workspace and protection revision. Mac must provide
+the same store identity, its current workspace and revision, and access for
+the selected profile. Advance the revision on lock and unlock as well as
+workspace changes. A changed scope, owner revision, profile, generation or
+grant invalidates the dialog permanently. Retire the view and owner together
+when authority ends or the host closes the dialog.
+
+The first frame contains an empty name for creation or the raw existing
+name for editing. The only other fields are version 1, session UUID, positive
+revision, style, mode and failure flag. Each fresh frame replaces the field
+and invalidates previous tickets. Frames are limited to 64 KiB. The field
+accepts up to 16,384 UTF-8 bytes without control characters. Windows also
+limits it to 4,096 UTF-16 units.
+
+Validate the initial value and every committed edit synchronously against
+the displayed revision. Keep marked text in the input method. Even invalid
+edits must reach the owner to revoke the last ticket. The owner tries the
+shared workspace command on a copy. It keeps the existing icon or supplies
+the native default, Person on Mac and no explicit icon on Windows. A blank
+trimmed name or invalid icon cannot earn a ticket.
+
+Only the latest valid ticket can submit. Save and Cancel carry the session
+and revision. Save adds the ticket. Neither sends a name or profile ID.
+Cancel ends the session. Save returns a typed proposal with the trimmed
+name and suspends actions. Retire on success. For a recoverable failure
+under unchanged authority, present the failure to restore the exact
+submitted text at a new revision and validate it again.
+
+## Basis and verification
+
+First-party source review on 1 January 2027 at Aven bdc34b08 covered the
+[Mac editor](../../platforms/macos/Sources/AvenUI/ProfileEditor.swift),
+[Windows dialog](../../platforms/windows/WinUI/ProfileSettings.h),
+[Windows profile draft](../../core/Sources/AvenCoreDesktopBridge/DesktopProfileSettings.swift),
+[shared workspace commands](../../core/Sources/AvenCore/WorkspaceCommands.swift)
+and [Settings behavior](../../docs/UI_BEHAVIOR.md#settings).
+[Owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopProfileEditorTests.swift)
+cover synthetic edits, payloads, bounds, retry, cancellation, access changes
+and replay. These checks do not establish native focus, composition,
+appearance or persistence.

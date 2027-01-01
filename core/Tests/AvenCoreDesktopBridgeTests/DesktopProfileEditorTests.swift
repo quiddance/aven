@@ -1,0 +1,248 @@
+import AvenCore
+import Foundation
+import XCTest
+
+@testable import AvenCoreDesktopBridge
+
+final class DesktopProfileEditorTests: XCTestCase {
+    private typealias Editor = DesktopProfileEditor
+    private typealias Navigation = DesktopSettingsNavigation
+    private let window = UUID()
+    private let source = UUID()
+    private let generation = UUID()
+    private let mac = Navigation.Host.macOS(
+        account: .excluded, accountTitle: nil, profileAccessible: true, browserSource: true)
+    private let windows = Navigation.Host.windows(siteTransparency: true)
+    private let workspace: Workspace = {
+        var workspace = Workspace()
+        workspace.profiles[0].name = " Test "
+        workspace.profiles[0].icon = "circle.fill"
+        return workspace
+    }()
+
+    private var selected: Editor.Selection {
+        .init(profile: workspace.profiles[0].id, generation: generation)
+    }
+
+    private func navigation(_ host: Navigation.Host) -> Navigation {
+        let navigation = Navigation(window: window, host: host)
+        XCTAssertTrue(
+            navigation.perform(.select(.profiles), from: navigation.snapshot.scope, current: host, admitted: true))
+        return navigation
+    }
+
+    private func facts(
+        _ scope: Navigation.Scope, store: UUID? = nil, revision: UInt64 = 1, accessible: Bool = true,
+        selection: Editor.Selection? = nil, sample: Workspace? = nil
+    ) -> Editor.Availability {
+        let current = selection ?? selected
+        return .macOS(
+            .init(
+                scope: scope, source: store ?? source, revision: revision, workspace: sample ?? workspace,
+                profile: current.profile, accessible: accessible), selection: current)
+    }
+
+    private func command(_ editor: Editor, _ suffix: String) -> Data {
+        Data("1|\(editor.session.uuidString)|\(editor.revision)|\(suffix)".utf8)
+    }
+
+    func testInitialEditAndFailedRetryPreserveRawNameAndPrivateIcon() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let current = facts(scope)
+        let editor = Editor(navigation: navigation, macSource: source, mode: .edit)
+        func present(failed: Bool = false) throws -> NSDictionary {
+            let data = editor.present(from: scope, current: mac, admitted: true, availability: current, failed: failed)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(data)) as? NSDictionary)
+        }
+        func resolve(_ event: Data) -> Editor.Effect? {
+            editor.resolve(event, current: mac, admitted: true, availability: current)
+        }
+        XCTAssertEqual(
+            try present(),
+            [
+                "version": 1, "session": editor.session.uuidString, "revision": 1, "style": "mac", "mode": "edit",
+                "name": " Test ", "failed": false,
+            ])
+        XCTAssertNil(resolve(command(editor, "save|1")))
+        let initial = try XCTUnwrap(
+            editor.validate(revision: 1, name: " Test ", current: mac, admitted: true, availability: current))
+        let name = "  Renamed 🐛  "
+        let ticket = try XCTUnwrap(
+            editor.validate(revision: 1, name: name, current: mac, admitted: true, availability: current))
+        XCTAssertGreaterThan(ticket, initial)
+        for suffix in ["save|\(initial)", "save|0\(ticket)", "save|+\(ticket)", "save|\(ticket)\n", "cancel|1"] {
+            XCTAssertNil(resolve(command(editor, suffix)))
+        }
+        let save = command(editor, "save|\(ticket)")
+        let cancel = command(editor, "cancel")
+        let effect = Editor.Effect.edit(selected.profile, name: "Renamed 🐛", icon: "circle.fill")
+        XCTAssertEqual(resolve(save), effect)
+        XCTAssertNil(resolve(save))
+        XCTAssertNil(resolve(cancel))
+        XCTAssertNil(editor.present(from: scope, current: mac, admitted: true, availability: current))
+        XCTAssertEqual(
+            try present(failed: true),
+            [
+                "version": 1, "session": editor.session.uuidString, "revision": 2, "style": "mac", "mode": "edit",
+                "name": name, "failed": true,
+            ])
+        XCTAssertNil(resolve(command(editor, "save|\(ticket)")))
+        let retry = try XCTUnwrap(
+            editor.validate(revision: 2, name: name, current: mac, admitted: true, availability: current))
+        XCTAssertGreaterThan(retry, ticket)
+        XCTAssertNil(resolve(save))
+        XCTAssertNil(resolve(cancel))
+        XCTAssertNil(editor.validate(revision: 1, name: "late", current: mac, admitted: true, availability: current))
+        XCTAssertEqual(resolve(command(editor, "save|\(retry)")), effect)
+        XCTAssertEqual(workspace.profiles[0].name, " Test ")
+    }
+
+    func testCreateInvalidEditsRevokeTicketAndMacUsesDefaultIcon() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let current = facts(scope)
+        let editor = Editor(navigation: navigation, macSource: source, mode: .create)
+        let data = try XCTUnwrap(editor.present(from: scope, current: mac, admitted: true, availability: current))
+        XCTAssertEqual(
+            try JSONSerialization.jsonObject(with: data) as? NSDictionary,
+            [
+                "version": 1, "session": editor.session.uuidString, "revision": 1, "style": "mac", "mode": "create",
+                "name": "", "failed": false,
+            ])
+        func validate(_ name: String) -> UInt64? {
+            editor.validate(revision: 1, name: name, current: mac, admitted: true, availability: current)
+        }
+        func save(_ token: UInt64) -> Editor.Effect? {
+            editor.resolve(command(editor, "save|\(token)"), current: mac, admitted: true, availability: current)
+        }
+        XCTAssertNil(validate(""))
+        let limit = String(repeating: "é", count: 8192)
+        for invalid in ["", " \u{2003}", "a\n", "x\0y", "a\u{7F}", limit + "x"] {
+            let previous = try XCTUnwrap(validate(limit))
+            XCTAssertNil(validate(invalid))
+            XCTAssertNil(save(previous))
+        }
+        let valid = try XCTUnwrap(validate("  New  "))
+        XCTAssertEqual(save(valid), .create(name: "New", icon: "person.crop.circle.fill"))
+    }
+
+    func testRefreshInvalidatesActionsAndCancelIsTerminal() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let current = facts(scope)
+        let editor = Editor(navigation: navigation, macSource: source, mode: .edit)
+        func present() -> Data? {
+            editor.present(from: scope, current: mac, admitted: true, availability: current)
+        }
+        func resolve(_ event: Data) -> Editor.Effect? {
+            editor.resolve(event, current: mac, admitted: true, availability: current)
+        }
+        XCTAssertNotNil(present())
+        let token = try XCTUnwrap(
+            editor.validate(revision: 1, name: "next", current: mac, admitted: true, availability: current))
+        let old = command(editor, "cancel")
+        XCTAssertNotNil(present())
+        XCTAssertNil(resolve(command(editor, "save|\(token)")))
+        XCTAssertNil(resolve(old))
+        XCTAssertNil(resolve(Data("1|\(UUID().uuidString)|2|cancel".utf8)))
+        let cancel = command(editor, "cancel")
+        XCTAssertEqual(resolve(cancel), .cancel)
+        XCTAssertNil(resolve(cancel))
+        XCTAssertNil(present())
+        XCTAssertNil(editor.validate(revision: 2, name: "late", current: mac, admitted: true, availability: current))
+    }
+
+    func testAuthorityLossCannotReviveOpeningOrTicket() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let current = facts(scope)
+        var renamed = workspace
+        renamed.profiles[0].name = "Other"
+        var changed = workspace
+        changed.profiles[0].icon = nil
+        var duplicate = workspace
+        duplicate.profiles.append(workspace.profiles[0])
+        var missing = workspace
+        missing.profiles.removeAll()
+        for stale in [
+            facts(scope, store: UUID()), facts(scope, revision: 2), facts(scope, accessible: false),
+            facts(scope, selection: .init(profile: selected.profile, generation: UUID())),
+            facts(scope, sample: renamed), facts(scope, sample: changed), facts(scope, sample: duplicate),
+            facts(scope, sample: missing), facts(self.navigation(mac).snapshot.scope), .windows(selection: selected),
+        ] {
+            let editor = Editor(navigation: navigation, macSource: source, mode: .edit)
+            func present() -> Data? {
+                editor.present(from: scope, current: mac, admitted: true, availability: current)
+            }
+            XCTAssertNotNil(present())
+            let token = try XCTUnwrap(
+                editor.validate(revision: 1, name: "X", current: mac, admitted: true, availability: current))
+            XCTAssertNil(
+                editor.resolve(command(editor, "save|\(token)"), current: mac, admitted: true, availability: stale))
+            XCTAssertNil(editor.resolve(command(editor, "cancel"), current: mac, admitted: true, availability: current))
+            XCTAssertNil(present())
+        }
+        let editor = Editor(navigation: navigation, macSource: source, mode: .create)
+        XCTAssertNotNil(editor.present(from: scope, current: mac, admitted: true, availability: current))
+        XCTAssertNil(editor.validate(revision: 0, name: "late", current: mac, admitted: false, availability: current))
+        XCTAssertFalse(editor.isCurrent(current: mac, admitted: true, availability: current))
+    }
+
+    func testInitialUnsafeNamesAndInvalidRetainedIconCannotBeSubmitted() {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        var sample = workspace
+        for name in ["invalid\nname", String(repeating: "é", count: 8193)] {
+            sample.profiles[0].name = name
+            let editor = Editor(navigation: navigation, macSource: source, mode: .edit)
+            XCTAssertNil(
+                editor.present(from: scope, current: mac, admitted: true, availability: facts(scope, sample: sample)))
+        }
+        sample.profiles[0].name = "Good"
+        sample.profiles[0].icon = "unknown-icon"
+        let current = facts(scope, sample: sample)
+        let editor = Editor(navigation: navigation, macSource: source, mode: .edit)
+        XCTAssertNotNil(editor.present(from: scope, current: mac, admitted: true, availability: current))
+        XCTAssertNil(editor.validate(revision: 1, name: "Good", current: mac, admitted: true, availability: current))
+        XCTAssertEqual(
+            editor.resolve(command(editor, "cancel"), current: mac, admitted: true, availability: current), .cancel)
+    }
+
+    func testWindowsLimitsAndProtectedAccessWithoutWrites() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let locked = AvenProfile(name: "Locked")
+        let owner = try settingsProfileFixture(workspace, locked: locked, file: file)
+        let navigation = navigation(windows)
+        let scope = navigation.snapshot.scope
+        let current = Editor.Availability.windows(selection: selected)
+        let blocked = Editor(navigation: navigation, owner: owner, mode: .edit)
+        XCTAssertNil(
+            blocked.present(
+                from: scope, current: windows, admitted: true,
+                availability: .windows(selection: .init(profile: locked.id, generation: UUID()))))
+        let before = owner.revision
+        let editor = Editor(navigation: navigation, owner: owner, mode: .create)
+        let data = try XCTUnwrap(editor.present(from: scope, current: windows, admitted: true, availability: current))
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: data) as? NSDictionary)?["style"] as? String, "windows")
+        func validate(_ name: String) -> UInt64? {
+            editor.validate(
+                revision: editor.revision, name: name, current: windows, admitted: true, availability: current)
+        }
+        let limit = String(repeating: "🐛", count: 2048)
+        XCTAssertNil(validate(limit + "x"))
+        let token = try XCTUnwrap(validate(limit))
+        XCTAssertEqual(
+            editor.resolve(command(editor, "save|\(token)"), current: windows, admitted: true, availability: current),
+            .create(name: limit, icon: nil))
+        XCTAssertEqual(owner.revision, before)
+        XCTAssertNotNil(
+            editor.present(from: scope, current: windows, admitted: true, availability: current, failed: true))
+        let retry = try XCTUnwrap(validate("Retry"))
+        owner.protectedAccessChanged()
+        XCTAssertNil(
+            editor.resolve(command(editor, "save|\(retry)"), current: windows, admitted: true, availability: current))
+        XCTAssertNil(editor.present(from: scope, current: windows, admitted: true, availability: current))
+    }
+}
