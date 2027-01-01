@@ -141,7 +141,7 @@ final class DesktopAutofillPresentation {
             automaticSignIn: toggle(.automaticSignIn), fillAddresses: toggle(.fillAddresses),
             fillPaymentMethods: toggle(.fillPaymentMethods),
             managers: engine.hasEngine ? engine.canOpenPages && !engine.pending : nil)
-        guard (engine.hasEngine && engine.canOpenPages) || Field.allCases.contains(where: { frame[$0] != nil })
+        guard frame.managers != nil || Field.allCases.contains(where: { frame[$0] != nil })
         else { return nil }
         return Presentation(access: evidence, engine: engine, frame: frame)
     }

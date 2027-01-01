@@ -380,7 +380,7 @@ private func checkPanes(
                 "passwordSuggestions": step == 1, "offerToSavePasswords": false,
                 "automaticSignIn": true, "fillAddresses": false, "fillPaymentMethods": false,
                 "managedAutofillSettings": ["fillAddresses"],
-            ]), hasEngine: true, pending: false)
+            ]), hasEngine: true, pending: false, canOpenPages: true)
         if owner != nil { return .windows(selection: chosen, engine: engine) }
         return .macOS(
             .init(
@@ -396,7 +396,20 @@ private func checkPanes(
     guard autofill.resolve(action, current: host, admitted: true, availability: form) == change,
         autofill.resolve(action, current: host, admitted: true, availability: form) == nil
     else { return false }
-    let updated = formState(2)
+    let pages: [DesktopProfileSettingsPage] = [.passwords, .addresses, .payments]
+    for (offset, page) in pages.enumerated() {
+        let revision = UInt64(offset + 2)
+        let state = formState(revision)
+        try rows()
+        try send(autofill.present(from: formScope, current: host, admitted: true, availability: state))
+        guard let request = readLine() else { return false }
+        let wire = Data(request.utf8)
+        let target = Autofill.Target(selection: chosen, engineRevision: revision)
+        guard autofill.resolve(wire, current: host, admitted: true, availability: state) == .page(target, page),
+            autofill.resolve(wire, current: host, admitted: true, availability: state) == nil
+        else { return false }
+    }
+    let updated = formState(5)
     try rows()
     try send(autofill.present(from: formScope, current: host, admitted: true, availability: updated))
     guard select(.general), !autofill.isCurrent(current: host, admitted: true, availability: updated) else {

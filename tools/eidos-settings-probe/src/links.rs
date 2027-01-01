@@ -17,7 +17,7 @@ const NAVIGATION: &str =
 
 fn present(view: &mut SettingsPanes, revision: u64) -> bool {
     let links = matches!(revision, 2 | 3);
-    let autofill = matches!(revision, 12 | 13);
+    let autofill = matches!(revision, 12..=16);
     let profile = matches!(revision, 5..=11);
     let mut fixture: Value = serde_json::from_str(NAVIGATION).unwrap();
     let frame = &mut fixture[0]["frame"];
@@ -71,7 +71,7 @@ fn present(view: &mut SettingsPanes, revision: u64) -> bool {
             "offerToSavePasswords":{"checked":false,"enabled":true},
             "automaticSignIn":{"checked":true,"enabled":true},
             "fillAddresses":{"checked":false,"enabled":false},
-            "fillPaymentMethods":{"checked":false,"enabled":true}
+            "fillPaymentMethods":{"checked":false,"enabled":true}, "managers":true
         }))
         .unwrap();
         view.present(
@@ -135,7 +135,10 @@ pub extern "C" fn aven_links_probe_create() -> *mut Ui {
                     Step::Action(10) => Some((7, "10|manage|open", "manage", 11)),
                     Step::Action(11) => Some((2, "11|5", "autofill", 12)),
                     Step::Action(12) => Some((8, "12|passwordSuggestions|0", "suggestionsOff", 13)),
-                    Step::Action(13) => Some((2, "13|1", "general", 14)),
+                    Step::Action(13) => Some((8, "13|page|passwords", "passwords", 14)),
+                    Step::Action(14) => Some((8, "14|page|addresses", "addresses", 15)),
+                    Step::Action(15) => Some((8, "15|page|payments", "payments", 16)),
+                    Step::Action(16) => Some((2, "16|1", "general", 17)),
                     _ => None,
                 };
                 if let Some((session, suffix, marker, next)) = expected {
@@ -159,7 +162,7 @@ pub extern "C" fn aven_links_probe_create() -> *mut Ui {
             if bytes != n.to_string().as_bytes() || !present(&mut view.borrow_mut(), u64::from(n)) {
                 return Err("Invalid Settings step".into());
             }
-            if n < 14 {
+            if n < 17 {
                 step.set(Step::Action(n));
             }
             Ok(())

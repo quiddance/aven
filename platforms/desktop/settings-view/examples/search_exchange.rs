@@ -328,7 +328,7 @@ fn preferences_window(window: &Id, windows: bool) {
     let node = |ui: &Ui, name: &str| {
         ui.inspect()
             .into_iter()
-            .find(|n| n.label == name || (name == "Open Glance" && n.text == name))
+            .find(|n| n.label == name || (n.kind == 3 && n.text == name))
             .unwrap_or_else(|| panic!("Missing {name}"))
             .id
     };
@@ -510,11 +510,40 @@ fn preferences_window(window: &Id, windows: bool) {
         unsafe { eidos_ui_event(&mut ui, toggle, 2, Bytes::default(), 1) },
         0
     );
+    let managers = if windows {
+        [
+            "Manage Saved Passwords",
+            "Manage Addresses",
+            "Manage Payment Methods",
+        ]
+    } else {
+        [
+            "Open Password Manager…",
+            "More Addresses…",
+            "More Payment Methods…",
+        ]
+    };
+    for (offset, name) in managers.into_iter().enumerate() {
+        let button = node(&ui, name);
+        assert!(click(&mut ui, button));
+        let nav = line();
+        let controls = line();
+        let revision = offset as u64 + 3;
+        assert!(view.present(
+            revision + 14,
+            nav.as_bytes(),
+            Pane::Autofill {
+                revision,
+                frame: controls.as_bytes()
+            }
+        ));
+        assert!(!click(&mut ui, button));
+    }
     let back = node(&ui, "General");
     assert!(click(&mut ui, back));
-    general(&mut view, 3, 17);
+    general(&mut view, 3, 20);
     assert!(!ui.inspect().iter().any(|n| n.label == title));
-    view.clear(18);
+    view.clear(21);
     assert!(!click(&mut ui, links));
     emit(b"profiles verified");
 }

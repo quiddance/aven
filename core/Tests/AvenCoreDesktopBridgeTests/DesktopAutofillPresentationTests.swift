@@ -186,7 +186,11 @@ final class DesktopAutofillPresentationTests: XCTestCase {
         func present(_ facts: Autofill.Engine) -> Data? {
             pane.present(from: scope, current: mac, admitted: true, availability: observation(scope, facts))
         }
-        XCTAssertNil(present(engine(["ignored": true, "fillAddresses": "yes"])))
+        let invalid = engine(["ignored": true, "fillAddresses": "yes"])
+        let data = try XCTUnwrap(present(invalid))
+        let unavailable = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        XCTAssertNil(unavailable["fillAddresses"])
+        XCTAssertEqual(unavailable["managers"] as? Bool, false)
         XCTAssertNil(present(engine(["automaticSignIn": true], hasEngine: false)))
         let managed = engine([
             "fillAddresses": true, "managedAutofillSettings": ["fillAddresses"],
@@ -269,6 +273,13 @@ final class DesktopAutofillPresentationTests: XCTestCase {
         }
         XCTAssertNil(present(engine(settings, selection: .init(profile: locked.id, generation: UUID()))))
         XCTAssertNil(present(engine(settings, hasEngine: false)))
+        let loading = engine([:], pending: true)
+        let disabled = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present(loading))) as? NSDictionary)
+        XCTAssertEqual(disabled["managers"] as? Bool, false)
+        XCTAssertNil(
+            pane.resolve(
+                event(pane, "page|passwords"), current: windows, admitted: true,
+                availability: .windows(selection: selected, engine: loading)))
         let before = owner?.revision
         let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present(facts))) as? NSDictionary)
         XCTAssertEqual(frame["style"] as? String, "windows")
