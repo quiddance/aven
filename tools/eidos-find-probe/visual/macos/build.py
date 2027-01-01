@@ -31,6 +31,7 @@ EIDOS = {
     "46": "ceb7f58ee5122bb400901ec3f8e30b71be22b748",
     "49": "9fa663ccb6de04ea0e7721f664c6a8294d2a5bda",
     "52": "dc2bf2e6f597f4e6baba2b611804eeb566628351",
+    "58": "b27be02597a8a21a4121d8069963acea2cf392b8",
 }
 
 
@@ -80,10 +81,19 @@ def check_reference_objects(root, debug, commands):
             raise SystemExit(f"Unexpected reference objects for {name}")
 
 
+def capture_flags(eidos):
+    """Both collectors use the same count and overflow fixtures."""
+    if eidos == "22":
+        return ["-D", "AVEN_FIND_STRUCTURED_COUNT"]
+    if eidos in {COMPOSITION, "23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52", "58"}:
+        return ["-D", "AVEN_FIND_STRUCTURED_COUNT", "-D", "AVEN_FIND_HORIZONTAL_OVERFLOW"]
+    return []
+
+
 def composition_flags(eidos, template_probe):
+    if eidos in {COMPOSITION, "58"} and template_probe:
+        raise ValueError("The supported API requires an ordinary host")
     if eidos == COMPOSITION:
-        if template_probe:
-            raise ValueError("The supported API requires an ordinary host")
         return ["-D", "AVEN_FIND_PROJECTED", "-D", "AVEN_FIND_COMPOSITION", "-D", "AVEN_FIND_RETAINED_INPUT"]
     if not template_probe:
         return []
@@ -197,17 +207,7 @@ def link(args):
                     "-parse-as-library",
                     "-I",
                     debug / "Modules",
-                    *(
-                        ["-D", "AVEN_FIND_STRUCTURED_COUNT"]
-                        if args.eidos
-                        in {COMPOSITION, "22", "23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52"}
-                        else []
-                    ),
-                    *(
-                        ["-D", "AVEN_FIND_HORIZONTAL_OVERFLOW"]
-                        if args.eidos in {COMPOSITION, "23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52"}
-                        else []
-                    ),
+                    *capture_flags(args.eidos),
                     *maps,
                     "-module-cache-path",
                     OUT / "cache",
