@@ -1,6 +1,9 @@
+#[path = "support/startup.rs"]
+pub mod startup;
 use aven_settings_view::{Action, Intent, SettingsView};
 use eidos::{batch, eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
 use serde_json::{json, Value};
+use startup::{named_switches, toggle};
 use std::{cell::RefCell, rc::Rc};
 
 const WINDOW: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
@@ -352,7 +355,7 @@ fn disabled_mismatched_and_replayed_sections_retire_controls() {
     let reset = node(&ui, "Reset Close");
     assert!(!view.present(11, &nav(11, 6, true), shortcuts()));
     click(&mut ui, reset);
-    let bytes = protection(1, "windows", true).to_string();
+    let bytes = protection(1, "windows", [false, true], true).to_string();
     let privacy = || Pane::Protection {
         revision: 1,
         frame: bytes.as_bytes(),
@@ -361,7 +364,7 @@ fn disabled_mismatched_and_replayed_sections_retire_controls() {
     let ads = node(&ui, "Block ads");
     assert!(!view.present(13, &nav(13, 9, true), privacy()));
     assert!(!ui.inspect().iter().any(|n| n.id == ads));
-    switch_value(&mut ui, ads, true);
+    toggle(&mut ui, ads, true);
     drop(view);
     assert_eq!(Rc::strong_count(&received), 1);
     click(&mut ui, final_open);
@@ -482,16 +485,9 @@ fn shortcuts_reject_malformed_rows_and_oversized_frames() {
     }
 }
 
-fn protection(revision: u64, style: &str, enabled: bool) -> Value {
+fn protection(revision: u64, style: &str, [ads, trackers]: [bool; 2], enabled: bool) -> Value {
     json!({"version":1,"window":WINDOW,"session":general::id(10).as_str(),
-        "revision":revision,"style":style,"ads":false,"trackers":true,"enabled":enabled})
-}
-
-fn switch_value(ui: &mut Ui, id: u32, value: bool) {
-    // SAFETY: synchronous switch event with an empty payload on this test's UI.
-    unsafe {
-        eidos_ui_event(ui, id, 2, Bytes::default(), u8::from(value));
-    }
+        "revision":revision,"style":style,"ads":ads,"trackers":trackers,"enabled":enabled})
 }
 
 #[test]
@@ -509,49 +505,51 @@ fn independent_privacy_switches_consume_one_presentation() {
         })
         .unwrap();
         ui.on_snapshot(|_| Ok(()));
-        let apply = |view: &mut ProtectionControls, n, enabled| {
-            view.apply(
-                n,
-                Some(protection(n, style, enabled).to_string().as_bytes()),
-            )
+        let apply = |view: &mut ProtectionControls, n, values: [bool; 2], enabled| {
+            let frame = protection(n, style, values, enabled);
+            view.apply(n, Some(frame.to_string().as_bytes()))
         };
-        assert!(apply(&mut view, 1, true));
-        for text in [
-            heading,
-            "Block ads",
-            "Block trackers",
-            "Ads and trackers can overlap. Reload open pages after changing these settings.",
-        ] {
-            assert!(ui.inspect().iter().any(|n| n.text == text));
+        let labels = ["Block ads", "Block trackers"];
+        assert!(apply(&mut view, 1, [true, true], true));
+        let [ads, trackers] = named_switches(&mut ui, heading, labels, [true, true], [true, true]);
+        assert!(ui.inspect().iter().any(|n| n.text
+            == "Ads and trackers can overlap. Reload open pages after changing these settings."));
+        assert!(toggle(&mut ui, ads, false));
+        toggle(&mut ui, trackers, false);
+        assert_eq!(
+            received.take(),
+            [format!("1|{WINDOW}|{}|1|ads|0", session.as_str())]
+        );
+
+        assert!(apply(&mut view, 2, [false, true], true));
+        let [_, trackers] = named_switches(&mut ui, heading, labels, [false, true], [true, true]);
+        assert!(toggle(&mut ui, trackers, false));
+        assert_eq!(
+            received.take(),
+            [format!("1|{WINDOW}|{}|2|trackers|0", session.as_str())]
+        );
+
+        assert!(apply(&mut view, 3, [false, false], false));
+        let disabled = named_switches(&mut ui, heading, labels, [false, false], [false, false]);
+        for id in disabled {
+            assert!(!toggle(&mut ui, id, true));
         }
-        let ads = node(&ui, "Block ads");
-        let trackers = node(&ui, "Block trackers");
-        switch_value(&mut ui, ads, true);
-        switch_value(&mut ui, trackers, false);
-        assert_eq!(
-            received.take(),
-            [format!("1|{WINDOW}|{}|1|ads|1", session.as_str())]
-        );
-        assert!(apply(&mut view, 2, false));
-        let disabled = node(&ui, "Block ads");
-        switch_value(&mut ui, disabled, true);
-        batch(|| {
-            assert!(apply(&mut view, 3, true));
-            switch_value(&mut ui, disabled, true);
-        });
-        let trackers = node(&ui, "Block trackers");
-        switch_value(&mut ui, trackers, false);
-        assert_eq!(
-            received.take(),
-            [format!("1|{WINDOW}|{}|3|trackers|0", session.as_str())]
-        );
-        assert!(apply(&mut view, 4, true));
+        assert!(received.borrow().is_empty());
+
+        assert!(apply(&mut view, 4, [false, false], true));
         let stale = node(&ui, "Block ads");
         batch(|| {
-            assert!(apply(&mut view, 5, true));
-            switch_value(&mut ui, stale, true);
+            assert!(apply(&mut view, 5, [false, false], true));
+            toggle(&mut ui, stale, true);
         });
-        assert!(!apply(&mut view, 5, true));
+        assert!(received.borrow().is_empty());
+        let fresh = node(&ui, "Block ads");
+        assert!(toggle(&mut ui, fresh, true));
+        assert_eq!(
+            received.take(),
+            [format!("1|{WINDOW}|{}|5|ads|1", session.as_str())]
+        );
+        assert!(!apply(&mut view, 5, [false, false], true));
         assert!(!ui.inspect().iter().any(|n| n.label == "Block ads"));
         assert!(received.borrow().is_empty());
     }
@@ -580,15 +578,22 @@ fn malformed_privacy_frames_revoke_both_switches() {
     .enumerate()
     {
         let n = i as u64 * 2 + 1;
-        assert!(view.apply(n, Some(protection(n, "mac", true).to_string().as_bytes())));
+        assert!(view.apply(
+            n,
+            Some(
+                protection(n, "mac", [false, true], true)
+                    .to_string()
+                    .as_bytes()
+            )
+        ));
         let old = node(&ui, "Block trackers");
-        let mut bad = protection(n + 1, "mac", true);
+        let mut bad = protection(n + 1, "mac", [false, true], true);
         bad[key] = value;
         assert!(!view.apply(n + 1, Some(bad.to_string().as_bytes())));
         assert!(!ui
             .inspect()
             .iter()
             .any(|n| n.label == "Block ads" || n.label == "Block trackers"));
-        switch_value(&mut ui, old, false);
+        toggle(&mut ui, old, false);
     }
 }
