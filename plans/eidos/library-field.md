@@ -5,3 +5,15 @@ Reviewed Aven `7dc7a608` on 1 January 2027. [Mac LibrarySearchField](../../platf
 [LibraryField](../../platforms/desktop/library-view/src/field.rs) owns one Eidos input, commit handling and clear admission on both platforms. Bind a fresh opening UUID, prompt and owner-provided single-line seed. Seed installation emits nothing. Edits advance the generation after synchronous acceptance. The owner must check opening, exact live draft and composition before approving explicit clear. Only approval clears and requests focus. Refusal, dismissal or drop revokes input. Keep text local and discard it on retirement. The [Archive adapter](../../platforms/desktop/library-view/src/search.rs) invalidates old results before forwarding changes. Its existing probe uses the original text button for compatibility. Composed headers use the same editor with the icon appearance.
 
 [Component tests](../../platforms/desktop/library-view/tests/support/search.rs) exercise marked and committed events, seeded input, clear, refusal, reopening and stale results. The field is retained within a section. Cross-section editor identity, prompt changes and composition continuity remain pending Eidos relabeling and integration. Native IME, Windows focus-before-clear, placeholder punctuation, high contrast, geometry and screen reader checks remain open. No production activation.
+
+
+## History sheet · QUI-754
+
+The [shared History sheet](history-view.md) uses the same commit handling
+with a plain **Search history** input and no separate clear button. This
+follows [ProfileHistorySheet](../../platforms/macos/Sources/AvenUI/ProfileHistorySheet.swift)
+at Aven `69d71e76`, reviewed on 2 January 2027. The field requests focus
+only on first authorized display. Deletion commits an empty query through
+the same callback. Results and the footer retire before owner validation.
+The owner decides whether to accept the edit. The history editor retires on
+refusal, an invalid current delivery, loss of access or dismissal.
