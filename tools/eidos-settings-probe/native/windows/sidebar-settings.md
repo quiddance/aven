@@ -43,5 +43,30 @@ The builder checked its digest and the archive before and after linking.
 | Archive | `dc909734741c605e3190b2194f86e85815dd27f128834d6f669d2adaf0725c5a` |
 | SidebarSettingsHost.exe | `fa252873d8d3e3b0c587101c5599533bf6326332fe5d7996b5323470415fff65` |
 
-**Build only.** Windows guest access paused during QUI-642. No native
-actions, accessibility behavior, focus or teardown have been verified.
+That build was compile-only. Windows guest access paused during QUI-642.
+
+## Guest verification · 1 January 2027 UTC
+
+The Mac host linked the Windows ARM64 console probe from the following
+inputs. It checked the pinned archive and backend before and after linking.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Aven host and factory | `9d481cfe2d44bccd042f53c11779218b609beb7a` |
+| Eidos #58 | `b27be02597a8a21a4121d8069963acea2cf392b8` |
+| Archive | `1b41a1e542e0104c8e88bda17a45f7da5b2ca5c47a29df4b18436373324489e5` |
+| SidebarSettingsHost.exe | `a6d27d78054f3084c27ebc7630a091125d645a7181ce68a080940f9a4ca7c9a4` |
+
+Before each launch the driver held the guest test mutex and confirmed
+that FindCapture and the other probes were absent. The original QUI-642
+slot remained untouched. Both hidden runs verified 53 app-local runtime
+files, the icon font, its license and the executable. Both passed all five
+steps and the final clear above, emitted the expected success line on
+stderr after dispatcher shutdown, left stdout empty and exited with
+status 0. The driver confirmed process exit before retiring each guest
+copy and removed the host transfer after both runs.
+
+These checks cover native control state, automation names, deferred
+events and retirement in the synthetic fixture. They leave keyboard
+focus, popup interaction, Narrator, visual parity and live preference
+changes unverified.
