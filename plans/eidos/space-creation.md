@@ -41,9 +41,17 @@ display, selection changes and each committed edit. Both names travel
 together even when the inline field is hidden. The owner resolves the
 index against the original ordered identities and checks authorization
 and retry size before issuing a ticket. Only the ticket travels in a save
-request. Both live text values and the live choice must still match the
+request. Visible text and the live choice must still match the
 approved draft. Changed preedit in either field blocks submission from
-both fields and the button.
+both fields and the button. The form reads the live choice before checking
+an edit or submitting, even when several events arrive together. A late edit
+or Return from a hidden field cannot change the draft or submit the form.
+
+The owner still checks draft bounds for the hidden inline name. If that
+name exceeds the limits, select **New Profile…** again to correct it.
+A valid new name can exceed the 4,096-byte choice limit. As with the
+[Profiles picker](profile-picker.md), keep the native route available for
+subsequent openings with an overlong label. Never truncate the name.
 
 The view rejects edit frames before validation. A positive ticket for
 the current draft enables Create and Return. Cancel or Escape discards

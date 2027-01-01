@@ -1,5 +1,6 @@
 //! Inactive name editor. The owner holds the icon, draft and save tickets.
 use crate::preferences::{choices, Object};
+use crate::profile_picker::valid_profile_labels;
 use aven_desktop_identity::Id;
 use eidos::{
     batch, effect, signal, style, untrack, ButtonVariant, ChoiceState, Justify, Shortcut,
@@ -60,14 +61,9 @@ impl Frame {
                 (Target::Profile, None) => true,
                 (Target::NewSpace, Some(p)) => {
                     self.mode == Mode::Create
-                        && (1..=256).contains(&p.labels.len())
+                        && valid_profile_labels(&p.labels)
                         && p.selected <= p.labels.len()
                         && bounded(&p.new_name)
-                        && p.labels.iter().all(|label| {
-                            label.len() <= 4096
-                                && !label.trim().is_empty()
-                                && !label.contains(char::is_control)
-                        })
                 }
                 _ => false,
             }
@@ -283,22 +279,56 @@ impl Form {
         }
     }
 
+    fn inline(&self) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| self.selection() == Some(menu.with(|state| state.items.len() - 1)))
+    }
+
+    // Choice effects can run after edits and Return in the same batch. Sample
+    // the live selection on each path and validate the resulting tuple once.
+    fn sync(&self, change: Option<(usize, String)>) {
+        let Some(selected) = self.selection() else {
+            return;
+        };
+        untrack(|| {
+            if !self.active() {
+                return;
+            }
+            let mut draft = self.committed.get();
+            let switched = selected != draft.selected;
+            // A queued inline edit can update its live signal after switching
+            // away. Keep the hidden draft at the last committed value.
+            match change {
+                Some((1, _)) if !self.inline() => {
+                    self.text[1].set(draft.names[1].clone());
+                    if !switched {
+                        return;
+                    }
+                }
+                Some((field, value)) => draft.names[field] = value,
+                None if !switched => return,
+                None => {}
+            }
+            draft.selected = selected;
+            self.validate(draft);
+        });
+    }
+
     fn ready(&self) -> Option<u64> {
         let token = self.ticket.get()?;
         // Live signals include preedit. Only committed values acquire tickets.
         self.committed.with(|draft| {
             (self.active()
                 && self.selection() == Some(draft.selected)
-                && self
-                    .text
-                    .iter()
-                    .zip(&draft.names)
-                    .all(|(field, name)| field.with(|text| text == name)))
+                && self.text[0].with(|value| value == &draft.names[0])
+                && (!self.inline() || self.text[1].with(|value| value == &draft.names[1])))
             .then_some(token)
         })
     }
 
     fn save(&self) {
+        self.sync(None);
         if let Some(ticket) = self.ready() {
             if self.windows_profile {
                 self.feedback.set("Saving changes…");
@@ -317,13 +347,13 @@ impl Form {
         let live = self.clone();
         field.style(move || style! {enabled:live.active(),min_width:0});
         let edits = self.clone();
-        field.on_committed_edit(move |value| {
-            let mut draft = edits.committed.get();
-            draft.names[index] = value;
-            edits.validate(draft);
-        });
+        field.on_committed_edit(move |value| edits.sync(Some((index, value))));
         let form = self.clone();
-        field.on_submit(move || form.save());
+        field.on_submit(move || {
+            if index == 0 || form.inline() {
+                form.save();
+            }
+        });
         if index == 0 {
             field.request_focus();
         }
@@ -333,35 +363,22 @@ impl Form {
         let Some(menu) = &self.menu else {
             return;
         };
-        let last = menu.with(|state| state.items.len() - 1);
         let live = self.clone();
         ui.decorative_text(|| "Profile".into())
             .style(move || style! {secondary_text:mac});
         ui.choice("Profile", menu.clone())
             .style(move || style! {min_width:0,enabled:live.active()});
         let edits = self.clone();
-        effect(move || {
-            let Some(index) = edits.selection() else {
-                return;
-            };
-            untrack(|| {
-                let mut draft = edits.committed.get();
-                if edits.active() && draft.selected != index {
-                    // A hidden field keeps its committed name, never its preedit.
-                    edits.text[1].set(draft.names[1].clone());
-                    draft.selected = index;
-                    edits.validate(draft);
-                }
-            });
-        });
+        effect(move || edits.sync(None));
         let selected = self.clone();
         let form = self.clone();
         ui.show_when(
-            move || selected.selection() == Some(last),
+            move || selected.inline(),
             move |ui| {
                 ui.style(|| style! {gap:6});
                 ui.decorative_text(|| "Profile name".into())
                     .style(move || style! {secondary_text:mac});
+                form.text[1].set(form.committed.with(|draft| draft.names[1].clone()));
                 form.field(ui, 1);
                 if mac {
                     ui.text(|| "Created together with this Space.".into())
