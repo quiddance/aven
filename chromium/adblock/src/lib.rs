@@ -1,3 +1,4 @@
+mod advanced;
 mod cosmetic;
 mod navigation;
 mod packs;

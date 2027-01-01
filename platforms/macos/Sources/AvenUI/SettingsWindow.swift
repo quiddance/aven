@@ -611,10 +611,12 @@ struct SettingsBackdrop: View {
 
 struct SettingsGroup<Content: View>: View {
     let title: String?
+    let verticalInset: CGFloat
     let content: Content
 
-    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String? = nil, verticalInset: CGFloat = 12, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.verticalInset = verticalInset
         self.content = content()
     }
 
@@ -628,7 +630,7 @@ struct SettingsGroup<Content: View>: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(.vertical, verticalInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .settingsSurface()
         }

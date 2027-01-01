@@ -323,12 +323,26 @@ extension EngineSmoke {
                     try await Task.sleep(for: .milliseconds(100))
                     root.layoutSubtreeIfNeeded()
                 }
-                guard let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) else {
-                    throw ProtectionFailure("Missing bitmap")
+                func render(_ bounds: NSRect, as filename: String) throws {
+                    guard let bitmap = root.bitmapImageRepForCachingDisplay(in: bounds) else {
+                        throw ProtectionFailure("Missing bitmap")
+                    }
+                    root.cacheDisplay(in: bounds, to: bitmap)
+                    let url = URL(fileURLWithPath: folder).appendingPathComponent(filename + ".png")
+                    guard let png = bitmap.representation(using: .png, properties: [:]) else {
+                        throw ProtectionFailure("Missing PNG data")
+                    }
+                    try png.write(to: url, options: .withoutOverwriting)
                 }
-                root.cacheDisplay(in: root.bounds, to: bitmap)
-                let url = URL(fileURLWithPath: folder).appendingPathComponent(name + ".png")
-                try bitmap.representation(using: .png, properties: [:])?.write(to: url, options: .withoutOverwriting)
+                try render(root.bounds, as: name)
+                if root !== view, let controls = descendants(root).first(where: { $0 is LoricaSurface.Container }) {
+                    // Include the native SettingsGroup title and card around the live Eidos view.
+                    let frame = root.convert(controls.bounds, from: controls)
+                    let group = NSRect(
+                        x: root.bounds.minX, y: frame.minY - (root.isFlipped ? 44 : 20),
+                        width: root.bounds.width, height: frame.height + 64)
+                    try render(group.integral.intersection(root.bounds), as: name + "-group")
+                }
             }
             func showPrivacy(height: CGFloat) {
                 let size = NSSize(width: 550, height: height)

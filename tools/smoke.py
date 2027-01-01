@@ -223,6 +223,14 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_GET(self):
+        if mode := getattr(self.server, "lorica_mode", ""):
+            if self.path in {"/cosmetic-control", "/lorica-frame"}:
+                page = Path(__file__).resolve().parent / "fixtures" / "lorica-graphics.html"
+                reduced = mode in {"webgl", "both"}
+                return self.repair_page(page.read_bytes().replace(b"window.REDUCED", json.dumps(reduced).encode()))
+            if self.path == "/lorica-graphics-passed":
+                self.server.graphics_passed = True
+                return self.repair_page(b"")
         if self.path.startswith("/navigation-"):
             return self.navigation_fixture()
         if self.path in {"/cosmetic-16", "/cosmetic-17"}:
@@ -885,7 +893,12 @@ def main(
             and b"aven-local-headless-glance-colors-v1" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes()
         ):
             raise RuntimeError("This build cannot run hidden Glance color checks; no app was launched.")
+    mode = os.environ.get("AVEN_SMOKE_LORICA_ADVANCED", "") if cosmetic_only else ""
+    if mode not in {"", "control", "webgl", "aliases", "both"}:
+        raise ValueError("Unknown Lorica experiment")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    server.lorica_mode = mode
+    server.graphics_passed = False
     server.website_profile_requests = 0
     server.folio_redirects = 0
     server.folio_external = 0
@@ -1034,6 +1047,10 @@ def main(
                 disabled = '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><false/></plist>'
                 args.extend(["--aven-smoke-cosmetic-only", "-AvenAutomaticallyUpdates", disabled])
                 args.append("--no-proxy-server")
+                if mode in {"aliases", "both"}:
+                    args.append("--aven-dns-aliases")
+                if mode in {"webgl", "both"}:
+                    args.append("--aven-reduce-webgl")
                 resolver = next(i for i, arg in enumerate(args) if arg.startswith("--host-resolver-rules="))
                 args[resolver] += (
                     ", MAP cosmetic.aven.test 127.0.0.1, MAP shop.destination.test 127.0.0.1, MAP via.bounce.test 127.0.0.1"
@@ -1447,6 +1464,10 @@ def main(
                         f"Fullscreen fixture events: {server.fullscreen_events}\n"
                         f"Pending popup resources: {server.extension_popup_pending_requests}\n{log.read()[-8000:]}"
                     )
+                if mode:
+                    if not server.graphics_passed:
+                        raise RuntimeError("Missing WebGL document, frame or worker results")
+                    report["loricaGraphics"] = mode
                 if "native-extension-actions" in expected and server.extension_popup_pending_requests != 2:
                     raise RuntimeError("The popup sizing check did not hold its first load pending")
                 if tls_server.requests:

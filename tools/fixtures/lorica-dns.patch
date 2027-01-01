@@ -1,0 +1,17 @@
+--- a/services/network/url_loader_util.cc
++++ b/services/network/url_loader_util.cc
+@@ -790,3 +790,14 @@
+   response->dns_aliases =
+       base::ToVector(url_request.response_info().dns_aliases);
++  if (url_request.url().host() == "cosmetic.aven.test") {
++    if (url_request.url().path() == "/phase7-redirect" ||
++        url_request.url().path() == "/phase7-hit") {
++      response->dns_aliases = {"cosmetic.aven.test", "shared.cdn.test",
++                               "www.google-analytics.com"};
++    } else if (url_request.url().path() == "/phase7-shared") {
++      response->dns_aliases = {"shared.cdn.test", "cosmetic.aven.test"};
++    } else if (url_request.url().path() == "/phase7-missing") {
++      response->dns_aliases.clear();
++    }
++  }
+   // [spec]: https://fetch.spec.whatwg.org/#http-network-or-cache-fetch
