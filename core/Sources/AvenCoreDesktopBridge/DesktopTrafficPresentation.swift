@@ -202,7 +202,11 @@ final class DesktopTrafficPresentation {
     func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Effect? {
         guard checkAdmission(admitted) else { return nil }
         let latest = sheet.flatMap { refreshDraft($0, current, admitted, mac) }
-        return delivery.resolve(data, read: { scope in latest.flatMap { read(scope, $0) } }) { presentation, bytes in
+        // While a field needs correction, only Cancel may consume this frame.
+        return delivery.resolve(
+            data, accepts: { rejectedRows.isEmpty || $0.elementsEqual("cancel|1".utf8) },
+            read: { scope in latest.flatMap { read(scope, $0) } }
+        ) { presentation, bytes in
             guard let latest, let action = String(data: bytes, encoding: .ascii) else { return nil }
             return apply(action, presentation, latest)
         }
@@ -300,7 +304,7 @@ final class DesktopTrafficPresentation {
             retire()
             return .cancel
         }
-        guard rejectedRows.isEmpty, var next = draft, next.unavailable == nil else { return nil }
+        guard var next = draft, next.unavailable == nil else { return nil }
         if action == "save|1" {
             guard presentation.frame.canSave,
                 let preferences = next.applying(in: source.workspace, locked: source.locked)
