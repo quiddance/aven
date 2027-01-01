@@ -1,3 +1,6 @@
+#[path = "support/menus.rs"]
+pub mod menus;
+
 use aven_settings_view::profile_editor::ProfileEditor;
 use eidos::{eidos_ui_event, eidos_ui_shortcut, eidos_ui_updates, Bytes, Commands, Ui};
 use serde_json::{json, Value};
@@ -16,9 +19,16 @@ fn mount_editor(space: bool) -> (Ui, ProfileEditor, Log, Log) {
     let output = Log::default();
     let validations = calls.clone();
     let messages = output.clone();
-    let validate = move |revision: u64, name: &str| {
+    let validate = move |revision: u64, name: &str, selected: usize, new_name: &str| {
         let mut log = validations.borrow_mut();
-        log.push(format!("{revision}:{name}"));
+        log.push(if space {
+            format!("{revision}:{name}:{selected}:{new_name}")
+        } else {
+            format!("{revision}:{name}")
+        });
+        if selected == 2 && new_name.is_empty() {
+            return None;
+        }
         match name {
             "" => None,
             "zero" => Some(0),
@@ -33,7 +43,12 @@ fn mount_editor(space: bool) -> (Ui, ProfileEditor, Log, Log) {
     let view = if space {
         ProfileEditor::mount_new_space(&mut ui, SESSION, validate, emit)
     } else {
-        ProfileEditor::mount(&mut ui, SESSION, validate, emit)
+        ProfileEditor::mount(
+            &mut ui,
+            SESSION,
+            move |rev, name| validate(rev, name, 0, ""),
+            emit,
+        )
     }
     .unwrap();
     ui.on_snapshot(|_| Ok(()));
@@ -240,11 +255,17 @@ fn invalid_clear_and_drop_retire_queued_actions_and_validation() {
     assert!(events.borrow().is_empty());
 }
 
+fn space_frame(revision: u64, style: &str, name: &str, failed: bool) -> Value {
+    let mut page = frame(revision, style, "create", name, failed);
+    page["profiles"] = json!({"labels":["Work","Work"],"selected":0,"newName":""});
+    page
+}
+
 #[test]
 fn new_space_requests_name_focus_and_uses_only_committed_create_tickets() {
     for style in ["mac", "windows"] {
         let (mut ui, mut view, calls, events) = mount_editor(true);
-        let first = frame(1, style, "create", "", false);
+        let first = space_frame(1, style, "", false);
         assert!(view.apply(1, Some(first.to_string().as_bytes())));
         let field = id(&ui, "Name");
         let create = id(&ui, "Create");
@@ -258,7 +279,7 @@ fn new_space_requests_name_focus_and_uses_only_committed_create_tickets() {
         );
         assert!(!nodes
             .iter()
-            .any(|n| n.text.contains("Profile") || n.text.starts_with("Enter a name.")));
+            .any(|n| n.text == "New Profile" || n.text.starts_with("Enter a name.")));
         let mut commands = Commands::default();
         // SAFETY: Inspect the borrowed buffer before the next dispatch on this owned UI.
         unsafe {
@@ -286,10 +307,13 @@ fn new_space_requests_name_focus_and_uses_only_committed_create_tickets() {
         event(&mut ui, field, 3, "", 0);
         event(&mut ui, create, 0, "", 0);
         assert_eq!(events.take(), [format!("1|{SESSION}|1|save|4")]);
-        assert_eq!(calls.take(), ["1:", "1:Work", "1:zero", "1:Studio"]);
+        assert_eq!(
+            calls.take(),
+            ["1::0:", "1:Work:0:", "1:zero:0:", "1:Studio:0:"]
+        );
         assert!(!ui.inspect().iter().any(|n| n.text == "Saving changes…"));
 
-        let retry = frame(2, style, "create", "Studio", true);
+        let retry = space_frame(2, style, "Studio", true);
         assert!(view.apply(2, Some(retry.to_string().as_bytes())));
         let failed = if style == "mac" {
             "The Space was not created. Check the profile and VPN connection, then try again."
@@ -301,14 +325,145 @@ fn new_space_requests_name_focus_and_uses_only_committed_create_tickets() {
         let key = escape_invocation(&mut ui);
         escape(&mut ui, &key);
         assert_eq!(events.take(), [format!("1|{SESSION}|2|cancel")]);
-        let next = frame(3, style, "create", "Studio", false);
+        let next = space_frame(3, style, "Studio", false);
         assert!(view.apply(3, Some(next.to_string().as_bytes())));
         let button = id(&ui, "Create");
-        let edit = frame(4, style, "edit", "Other", false);
+        let mut edit = space_frame(4, style, "Other", false);
+        edit["mode"] = json!("edit");
         assert!(!view.apply(4, Some(edit.to_string().as_bytes())));
         assert!(!ui.inspect().iter().any(|n| n.label == "Name"));
         event(&mut ui, button, 0, "", 0);
         assert!(events.borrow().is_empty());
-        assert_eq!(calls.take(), ["2:Studio", "3:Studio"]);
+        assert_eq!(calls.take(), ["2:Studio:0:", "3:Studio:0:"]);
     }
+}
+
+#[test]
+fn profile_changes_preserve_commits_and_retry_replaces_both_fields() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, calls, events) = mount_editor(true);
+        let page = space_frame(1, style, "Studio", false);
+        assert!(view.apply(1, Some(page.to_string().as_bytes())));
+        let menu = id(&ui, "Profile");
+        let name = id(&ui, "Name");
+        let create = id(&ui, "Create");
+        menus::assert_options(
+            &mut ui,
+            [menu],
+            [&[("0", "Work"), ("1", "Work"), ("2", "New Profile…")]],
+            [0],
+        );
+        assert!(menus::pick(&mut ui, menu, 1));
+        assert!(menus::pick(&mut ui, menu, 2));
+        let profile = id(&ui, "Profile name");
+        assert_eq!(
+            ui.inspect()
+                .iter()
+                .any(|n| n.text == "Created together with this Space."),
+            style == "mac"
+        );
+        event(&mut ui, create, 0, "", 0);
+        event(&mut ui, profile, 1, "Team", 0);
+        event(&mut ui, profile, 1, "marked", 1);
+        event(&mut ui, name, 1, "Office", 0);
+        event(&mut ui, name, 3, "", 0);
+        event(&mut ui, create, 0, "", 0);
+        assert!(events.borrow().is_empty());
+        assert!(menus::pick(&mut ui, menu, 0));
+        assert!(!ui.inspect().iter().any(|n| n.label == "Profile name"));
+        event(&mut ui, profile, 1, "removed", 0);
+        event(&mut ui, profile, 3, "", 0);
+        assert!(menus::pick(&mut ui, menu, 2));
+        let restored = id(&ui, "Profile name");
+        assert_ne!(profile, restored);
+        assert_eq!(name, id(&ui, "Name"));
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.id == restored && n.text == "Team"));
+        event(&mut ui, name, 1, "marked", 1);
+        event(&mut ui, restored, 1, "Team|2", 0);
+        event(&mut ui, restored, 3, "", 0);
+        assert!(events.borrow().is_empty());
+        event(&mut ui, name, 1, "New", 2);
+        event(&mut ui, restored, 3, "", 0);
+        event(&mut ui, create, 0, "", 0);
+        assert_eq!(events.take(), [format!("1|{SESSION}|1|save|9")]);
+        assert_eq!(
+            calls.take(),
+            [
+                "1:Studio:0:",
+                "1:Studio:1:",
+                "1:Studio:2:",
+                "1:Studio:2:Team",
+                "1:Office:2:Team",
+                "1:Office:0:Team",
+                "1:Office:2:Team",
+                "1:Office:2:Team|2",
+                "1:New:2:Team|2"
+            ]
+        );
+        let mut retry = space_frame(2, style, "New", true);
+        retry["profiles"]["selected"] = json!(2);
+        retry["profiles"]["newName"] = json!("Team|2");
+        assert!(view.apply(2, Some(retry.to_string().as_bytes())));
+        let current = id(&ui, "Profile name");
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.id == current && n.text == "Team|2"));
+        let _ = menus::pick(&mut ui, menu, 1);
+        event(&mut ui, restored, 3, "", 0);
+        event(&mut ui, create, 0, "", 0);
+        assert!(events.borrow().is_empty());
+        assert_eq!(calls.take(), ["2:New:2:Team|2"]);
+        event(&mut ui, current, 3, "", 0);
+        assert_eq!(events.take(), [format!("1|{SESSION}|2|save|1")]);
+    }
+}
+
+#[test]
+fn only_space_creation_accepts_bounded_named_profile_choices() {
+    let (_, mut profile, _, _) = mount();
+    let page = space_frame(1, "mac", "Studio", false);
+    assert!(!profile.apply(1, Some(page.to_string().as_bytes())));
+    let (mut ui, mut view, calls, events) = mount_editor(true);
+    assert!(!view.apply(
+        1,
+        Some(
+            frame(1, "mac", "create", "Studio", false)
+                .to_string()
+                .as_bytes()
+        )
+    ));
+    let mut rev = 1;
+    for choices in [
+        Value::Null,
+        json!([["Work"], 0, ""]),
+        json!({"labels":["Work"],"selected":0}),
+        json!({"labels":["Work"],"selected":0,"newName":"","id":"private"}),
+        json!({"labels":[],"selected":0,"newName":""}),
+        json!({"labels":["Work"],"selected":2,"newName":""}),
+        json!({"labels":["  "],"selected":0,"newName":""}),
+        json!({"labels":["Bad\n"],"selected":0,"newName":""}),
+        json!({"labels":["é".repeat(2049)],"selected":0,"newName":""}),
+        json!({"labels":vec!["A";257],"selected":0,"newName":""}),
+        json!({"labels":vec!["A".repeat(4096);16],"selected":0,"newName":""}),
+        json!({"labels":["Work"],"selected":0,"newName":"Bad\n"}),
+        json!({"labels":["Work"],"selected":1,"newName":"😀".repeat(2049)}),
+    ] {
+        rev += 1;
+        let mut good = space_frame(rev, "windows", "Studio", false);
+        good["profiles"]["labels"] = json!(vec!["A"; 256]);
+        assert!(view.apply(rev, Some(good.to_string().as_bytes())));
+        let old = id(&ui, "Create");
+        rev += 1;
+        let mut bad = space_frame(rev, "windows", "Studio", false);
+        bad["profiles"] = choices;
+        assert!(!view.apply(rev, Some(bad.to_string().as_bytes())));
+        assert!(!ui.inspect().iter().any(|n| n.label == "Profile"));
+        event(&mut ui, old, 0, "", 0);
+        assert_eq!(calls.take(), [format!("{}:Studio:0:", rev - 1)]);
+    }
+    assert!(events.borrow().is_empty());
 }

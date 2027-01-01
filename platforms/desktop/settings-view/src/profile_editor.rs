@@ -1,9 +1,9 @@
 //! Inactive name editor. The owner holds the icon, draft and save tickets.
-use crate::preferences::Object;
+use crate::preferences::{choices, Object};
 use aven_desktop_identity::Id;
 use eidos::{
-    batch, signal, style, untrack, ButtonVariant, Justify, Shortcut, ShortcutEditing, ShortcutKey,
-    ShortcutModifiers, Signal, Ui,
+    batch, effect, signal, style, untrack, ButtonVariant, ChoiceState, Justify, Shortcut,
+    ShortcutEditing, ShortcutKey, ShortcutModifiers, Signal, Ui,
 };
 use serde::Deserialize;
 use std::rc::Rc;
@@ -23,6 +23,18 @@ enum Mode {
 }
 
 #[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Profiles {
+    labels: Vec<String>,
+    selected: usize,
+    new_name: String,
+}
+
+fn profiles<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Option<Profiles>, D::Error> {
+    Object::deserialize(data).map(|Object(value)| Some(value))
+}
+
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Frame {
     version: u8,
@@ -32,9 +44,37 @@ struct Frame {
     mode: Mode,
     name: String,
     failed: bool,
+    #[serde(default, deserialize_with = "profiles")]
+    profiles: Option<Profiles>,
 }
 
-type Validate = dyn Fn(u64, &str) -> Option<u64>;
+impl Frame {
+    fn valid(&self, target: Target) -> bool {
+        let bounded = |name: &str| {
+            name.len() <= 16384
+                && !name.contains(char::is_control)
+                && (self.style != Style::Windows || name.encode_utf16().count() <= 4096)
+        };
+        bounded(&self.name)
+            && match (target, &self.profiles) {
+                (Target::Profile, None) => true,
+                (Target::NewSpace, Some(p)) => {
+                    self.mode == Mode::Create
+                        && (1..=256).contains(&p.labels.len())
+                        && p.selected <= p.labels.len()
+                        && bounded(&p.new_name)
+                        && p.labels.iter().all(|label| {
+                            label.len() <= 4096
+                                && !label.trim().is_empty()
+                                && !label.contains(char::is_control)
+                        })
+                }
+                _ => false,
+            }
+    }
+}
+
+type Validate = dyn Fn(u64, &str, usize, &str) -> Option<u64>;
 type Emit = dyn Fn(&[u8]);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -73,14 +113,20 @@ impl ProfileEditor {
         validate: impl Fn(u64, &str) -> Option<u64> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_for(ui, session, Target::Profile, validate, emit)
+        Self::mount_for(
+            ui,
+            session,
+            Target::Profile,
+            move |rev, name, _, _| validate(rev, name),
+            emit,
+        )
     }
 
-    /// A separate opening with an owner-selected regular profile and Space symbol.
+    /// A separate opening with regular profile choices and an owner-selected symbol.
     pub fn mount_new_space(
         ui: &mut Ui,
         session: &str,
-        validate: impl Fn(u64, &str) -> Option<u64> + 'static,
+        validate: impl Fn(u64, &str, usize, &str) -> Option<u64> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
         Self::mount_for(ui, session, Target::NewSpace, validate, emit)
@@ -90,7 +136,7 @@ impl ProfileEditor {
         ui: &mut Ui,
         session: &str,
         target: Target,
-        validate: impl Fn(u64, &str) -> Option<u64> + 'static,
+        validate: impl Fn(u64, &str, usize, &str) -> Option<u64> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
         let owner = Rc::new(Owner {
@@ -135,10 +181,7 @@ impl ProfileEditor {
                 frame.version == 1
                     && frame.session == self.owner.session
                     && frame.revision == revision
-                    && (self.owner.target == Target::Profile || frame.mode == Mode::Create)
-                    && frame.name.len() <= 16384
-                    && !frame.name.contains(char::is_control)
-                    && (frame.style != Style::Windows || frame.name.encode_utf16().count() <= 4096)
+                    && frame.valid(self.owner.target)
             });
         let valid = next.is_some();
         batch(|| {
@@ -162,11 +205,178 @@ const INVALID: &str = "Enter a name. The optional icon can be a preset or one em
 const FAILED: &str =
     "The profile changed or could not be saved. Cancel and reopen this dialog to try again.";
 
+#[derive(Clone, PartialEq)]
+struct Draft {
+    names: [String; 2],
+    selected: usize,
+}
+
+struct Form {
+    owner: Rc<Owner>,
+    revision: u64,
+    windows_profile: bool,
+    menu: Option<Signal<ChoiceState>>,
+    text: [Signal<String>; 2],
+    committed: Signal<Draft>,
+    ticket: Signal<Option<u64>>,
+    feedback: Signal<&'static str>,
+}
+
+impl Form {
+    fn new(page: &Frame, owner: Rc<Owner>) -> Rc<Self> {
+        let mut draft = Draft {
+            names: [page.name.clone(), String::new()],
+            selected: 0,
+        };
+        let menu = page.profiles.as_ref().map(|profiles| {
+            draft.selected = profiles.selected;
+            draft.names[1] = profiles.new_name.clone();
+            let mut labels = profiles.labels.clone();
+            labels.push("New Profile…".into());
+            signal(choices(&labels, None, draft.selected))
+        });
+        let form = Rc::new(Self {
+            windows_profile: page.style == Style::Windows && owner.target == Target::Profile,
+            owner,
+            revision: page.revision,
+            menu,
+            text: draft.names.clone().map(signal),
+            committed: signal(draft.clone()),
+            ticket: signal(None),
+            feedback: signal(""),
+        });
+        form.validate(draft);
+        form
+    }
+
+    fn active(&self) -> bool {
+        self.owner.active.get() == Some(self.revision)
+    }
+
+    fn selection(&self) -> Option<usize> {
+        match &self.menu {
+            None => Some(0),
+            Some(menu) => menu.with(|s| s.selected.as_deref()?.parse().ok()),
+        }
+    }
+
+    fn validate(&self, draft: Draft) {
+        if !self.active() {
+            return;
+        }
+        // Revoke synchronously before a queued submit in the same dispatch.
+        self.ticket.set(None);
+        self.committed.set(draft.clone());
+        let token = (self.owner.validate)(
+            self.revision,
+            &draft.names[0],
+            draft.selected,
+            &draft.names[1],
+        )
+        .filter(|t| *t != 0);
+        if self.active() {
+            if self.windows_profile {
+                self.feedback
+                    .set(if token.is_some() { "" } else { INVALID });
+            }
+            self.ticket.set(token);
+        }
+    }
+
+    fn ready(&self) -> Option<u64> {
+        let token = self.ticket.get()?;
+        // Live signals include preedit. Only committed values acquire tickets.
+        self.committed.with(|draft| {
+            (self.active()
+                && self.selection() == Some(draft.selected)
+                && self
+                    .text
+                    .iter()
+                    .zip(&draft.names)
+                    .all(|(field, name)| field.with(|text| text == name)))
+            .then_some(token)
+        })
+    }
+
+    fn save(&self) {
+        if let Some(ticket) = self.ready() {
+            if self.windows_profile {
+                self.feedback.set("Saving changes…");
+            }
+            self.owner.send(self.revision, &format!("save|{ticket}"));
+        }
+    }
+
+    fn field(self: &Rc<Self>, ui: &mut Ui, index: usize) {
+        let label = if index == 1 || self.windows_profile {
+            "Profile name"
+        } else {
+            "Name"
+        };
+        let field = ui.input(label, self.text[index].clone());
+        let live = self.clone();
+        field.style(move || style! {enabled:live.active(),min_width:0});
+        let edits = self.clone();
+        field.on_committed_edit(move |value| {
+            let mut draft = edits.committed.get();
+            draft.names[index] = value;
+            edits.validate(draft);
+        });
+        let form = self.clone();
+        field.on_submit(move || form.save());
+        if index == 0 {
+            field.request_focus();
+        }
+    }
+
+    fn profiles(self: &Rc<Self>, ui: &mut Ui, mac: bool) {
+        let Some(menu) = &self.menu else {
+            return;
+        };
+        let last = menu.with(|state| state.items.len() - 1);
+        let live = self.clone();
+        ui.decorative_text(|| "Profile".into())
+            .style(move || style! {secondary_text:mac});
+        ui.choice("Profile", menu.clone())
+            .style(move || style! {min_width:0,enabled:live.active()});
+        let edits = self.clone();
+        effect(move || {
+            let Some(index) = edits.selection() else {
+                return;
+            };
+            untrack(|| {
+                let mut draft = edits.committed.get();
+                if edits.active() && draft.selected != index {
+                    // A hidden field keeps its committed name, never its preedit.
+                    edits.text[1].set(draft.names[1].clone());
+                    draft.selected = index;
+                    edits.validate(draft);
+                }
+            });
+        });
+        let selected = self.clone();
+        let form = self.clone();
+        ui.show_when(
+            move || selected.selection() == Some(last),
+            move |ui| {
+                ui.style(|| style! {gap:6});
+                ui.decorative_text(|| "Profile name".into())
+                    .style(move || style! {secondary_text:mac});
+                form.field(ui, 1);
+                if mac {
+                    ui.text(|| "Created together with this Space.".into())
+                        .style(|| style! {secondary_text:true,font_size:12});
+                }
+            },
+        );
+    }
+}
+
 fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
     let revision = page.revision;
     let mac = page.style == Style::Mac;
     let space = owner.target == Target::NewSpace;
-    let windows_profile = !mac && !space;
+
     let (title, primary) = match page.mode {
         Mode::Create if space => ("New Space", "Create"),
         Mode::Create => ("New Profile", "Create Profile"),
@@ -191,27 +401,8 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                         .style(|| style! {secondary_text:true,font_size:13});
                 }
             });
-            let text = signal(page.name.clone());
-            let feedback = signal("");
-            let status = feedback.clone();
-            let approval = signal(None);
-            let ticket = approval.clone();
-            let active = enabled.clone();
-            let validator = owner.clone();
-            let check = move |name: String| {
-                if active() {
-                    // Revoke before owner validation, even inside a dispatch batch.
-                    ticket.set(None);
-                    let token = (validator.validate)(revision, &name).filter(|t| *t != 0);
-                    if active() {
-                        if windows_profile {
-                            status.set(if token.is_some() { "" } else { INVALID });
-                        }
-                        ticket.set(token.map(|t| (name, t)));
-                    }
-                }
-            };
-            check(page.name.clone());
+            let form = Form::new(page, owner.clone());
+            let feedback = form.feedback.clone();
             if page.failed {
                 feedback.set(match (owner.target, mac) {
                     (Target::Profile, true) => "The profile could not be saved. Try again.",
@@ -220,38 +411,14 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                     (Target::NewSpace, false) => "The change was not applied. Please try again.",
                 });
             }
-            let current = enabled.clone();
-            let input = text.clone();
-            // The live signal follows preedit, the ticket only follows committed edits.
-            let ready = move || {
-                approval.with(|result| {
-                    let (name, token) = result.as_ref()?;
-                    (current() && text.with(|value| value == name)).then_some(*token)
-                })
-            };
-            let token = ready.clone();
-            let sender = owner.clone();
-            let saving = feedback.clone();
-            let save = move || {
-                if let Some(ticket) = token() {
-                    if windows_profile {
-                        saving.set("Saving changes…");
-                    }
-                    sender.send(revision, &format!("save|{ticket}"));
-                }
-            };
             ui.scroll(style! {grow:1,shrink:1,min_height:0}, |ui| {
                 ui.column(style! {gap:6}, |ui| {
                     if mac || !space {
                         ui.decorative_text(|| "Name".into())
                             .style(move || style! {secondary_text:mac});
                     }
-                    let field = ui.input(if windows_profile { "Profile name" } else { "Name" }, input);
-                    let active = enabled.clone();
-                    field.style(move || style! {enabled:active(),min_width:0});
-                    field.on_committed_edit(check);
-                    field.on_submit(save.clone());
-                    field.request_focus();
+                    form.field(ui, 0);
+                    form.profiles(ui, mac);
                     let visible = feedback.clone();
                     let message = ui.text(move || feedback.get().into());
                     message.visible(move || !visible.get().is_empty());
@@ -277,9 +444,10 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
             ui.row(style! {justify:Justify::End,gap:8}, |ui| {
                 ui.button("Cancel", cancel)
                     .style(move || style! {enabled:enabled()});
-                ui.button(primary, save).style(move || {
+                let saver = form.clone();
+                ui.button(primary, move || saver.save()).style(move || {
                     style! {
-                        button_variant:ButtonVariant::Prominent,enabled:ready().is_some()
+                        button_variant:ButtonVariant::Prominent,enabled:form.ready().is_some()
                     }
                 });
             });
