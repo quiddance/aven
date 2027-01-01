@@ -2,6 +2,7 @@
 pub mod default_browser;
 pub mod general;
 pub mod header;
+pub mod links;
 mod preferences;
 pub mod sidebar;
 pub mod site_list;

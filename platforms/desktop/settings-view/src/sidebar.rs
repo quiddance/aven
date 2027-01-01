@@ -1,19 +1,14 @@
 //! General settings supported by the current window. Absent fields omit controls.
-use crate::preferences::{Group, Menu};
+use crate::preferences::{present, Group, Menu};
 use aven_desktop_identity::Id;
 use eidos::Ui;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 
 const POSITION: Menu = Menu {
     field: "position",
     title: "Sidebar position",
     options: &[("left", "Left"), ("right", "Right")],
 };
-
-// An unsupported control must be omitted. Explicit null is not an option.
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(data: D) -> Result<Option<T>, D::Error> {
-    T::deserialize(data).map(Some)
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

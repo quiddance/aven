@@ -3,9 +3,10 @@
 mod mac;
 pub use mac::{MacEvent, MacSearch};
 mod search;
+use crate::preferences::present;
 use aven_desktop_identity::Id;
 use eidos::{signal, style, Align, ButtonVariant, Justify, SearchSuggestions, Signal, Ui};
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use std::rc::Rc;
 
 const ICON_FONT: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
@@ -21,10 +22,6 @@ struct Frame {
     rows: Vec<String>,
     #[serde(default, deserialize_with = "present")]
     empty: Option<String>,
-}
-
-fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(d).map(Some)
 }
 
 impl Frame {
