@@ -1,7 +1,7 @@
 //! Website Profiles. The owner resolves exact hosts and eligible profiles.
 use crate::preferences::{choices, within_menu_budget, Binding, Group, Object};
 use aven_desktop_identity::Id;
-use eidos::{effect, signal, style, untrack, Align, ButtonVariant, ChoiceState, Icon, Justify, Ui};
+use eidos::{effect, signal, style, untrack, Align, ChoiceState, Justify, Ui};
 use serde::Deserialize;
 use std::rc::Rc;
 
@@ -181,7 +181,7 @@ fn render(
                     choices(&profiles, Some(row), rule.selected),
                     Some(160.),
                 ));
-                remove_button(ui, &binding, row, remove, mac);
+                binding.remove_button(ui, "remove", row, remove, mac);
             });
         }
     });
@@ -197,33 +197,6 @@ fn render(
         .style(move || style! {enabled:binding.enabled()});
     });
     move || selections.iter().all(|ready| ready())
-}
-
-fn remove_button(ui: &mut Ui, binding: &Binding, row: usize, remove: String, mac: bool) {
-    let action = binding.clone();
-    let button = ui.button_content(
-        remove.clone(),
-        move || action.send("remove", &row.to_string()),
-        |ui| {
-            if mac {
-                ui.template_icon("minus.circle", Icon::Remove);
-            } else {
-                ui.template_icon("trash", Icon::Delete);
-            }
-        },
-    );
-    let live = binding.clone();
-    if mac {
-        button.style(move || {
-            style! {
-                width:28,height:28,padding_x:0,padding_y:0,align:Align::Center,
-                justify:Justify::Center,button_variant:ButtonVariant::Plain,enabled:live.enabled()
-            }
-        });
-    } else {
-        button.tooltip(move || remove.clone());
-        button.style(move || style! {enabled:live.enabled()});
-    }
 }
 
 fn draft(
