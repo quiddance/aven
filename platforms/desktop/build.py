@@ -45,6 +45,25 @@ def copy_if_changed(source: Path, destination: Path) -> None:
     shutil.copyfile(source, destination)
 
 
+def blocker_id(root: Path, arch: str, library: Path) -> str:
+    """Bind an independently cross-built DLL to the same SDK as the Chromium headers."""
+    digest = hashlib.sha256(arch.encode())
+    digest.update((root / "chromium/adblock/Cargo.lock").read_bytes())
+    digest.update(library.read_bytes())
+    return digest.hexdigest()
+
+
+def windows_blocker(root: Path, arch: str) -> Path:
+    target = "aarch64-pc-windows-msvc" if arch == "arm64" else "x86_64-pc-windows-msvc"
+    library = root / ".local/adblock-target" / target / "release/aven_adblock.dll"
+    receipt = library.with_suffix(".sdk")
+    if not library.is_file() or not receipt.is_file() or receipt.read_text() != blocker_id(root, arch, library):
+        raise ValueError(
+            "Rebuild the Windows content blocker with the pinned Lorica SDK. See platforms/windows/README.md"
+        )
+    return library
+
+
 def stage_windows_channel(client: Path, overlay: Path, *, nightly: bool) -> None:
     source = client / "chromium"
     if nightly:
@@ -115,6 +134,8 @@ def stage(
         msg = f"Expected Chromium {lock['commit']}, found {head}"
         raise ValueError(msg)
 
+    if platform == "windows":
+        blocker = windows_blocker(PLATFORMS.parent, arch)
     overlay = chromium / "aven_desktop"
     marker = overlay / ".aven-platform"
     if overlay.exists() and (not marker.is_file() or marker.read_text(encoding="utf-8").strip() != platform):
@@ -279,12 +300,23 @@ def stage(
         copy_if_changed(
             DESKTOP / "prototype/content_blocking_core_bridge.h", overlay / "content_blocking_core_bridge.h"
         )
-        for name in ("aven_error_page.h", "aven_youtube_player.h", "aven_youtube_player_script.inc"):
-            copy_if_changed(PLATFORMS / "macos/chromium/embedder" / name, overlay / name)
-        target = "aarch64-pc-windows-msvc" if arch == "arm64" else "x86_64-pc-windows-msvc"
-        blocker = PLATFORMS.parent / ".local/adblock-target" / target / "release/aven_adblock.dll"
-        if not blocker.is_file():
-            raise ValueError("Build the Windows content blocker on the host first; see platforms/windows/README.md")
+        copy_if_changed(PLATFORMS / "macos/chromium/embedder/aven_error_page.h", overlay / "aven_error_page.h")
+        sdk = Path(
+            subprocess.check_output(
+                [sys.executable, PLATFORMS.parent / "chromium/adblock/sdk.py"],
+                env=dict(os.environ, CARGO_HOME=str(PLATFORMS.parent / ".local/cargo-home")),
+                text=True,
+            ).strip()
+        )
+        for name in (
+            "lorica_sdk.h",
+            "lorica_request.h",
+            "lorica_youtube_player.h",
+            "lorica_youtube_player_script.inc",
+            "cosmetic_page.h",
+            "cosmetic_renderer.h",
+        ):
+            copy_if_changed(sdk / name, overlay / name)
         copy_if_changed(blocker, chromium / output / "aven_adblock.dll")
         for source, name in (
             ("THIRD_PARTY_NOTICES.txt", "ContentBlockingNotices.txt"),

@@ -2,7 +2,7 @@
 #include "aven_embedder/aven_engine.h"
 #include "aven_embedder/aven_transparency.mojom.h"
 #include "aven_embedder/cosmetic_page.h"
-#include "aven_embedder/aven_youtube_player.h"
+#include "aven_embedder/lorica_youtube_player.h"
 
 #include <array>
 #include <map>
@@ -32,45 +32,10 @@
 
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
 
-extern "C" void aven_adblock_stylesheet(const char*,
-                                        const char*,
-                                        bool,
-                                        bool,
-                                        bool,
-                                        void*,
-                                        void (*)(void*,
-                                                 const uint8_t*,
-                                                 size_t));
-struct AvenListStatus {
-  uint64_t ready, automatic, checking, failed, last_success, next_attempt;
-  uint64_t extra_lists;
-};
-extern "C" AvenListStatus aven_adblock_list_status();
-extern "C" bool aven_adblock_check_now();
-extern "C" bool aven_adblock_packs_supported();
-extern "C" uint8_t aven_adblock_suggest_pack(const char*);
-extern "C" uint64_t aven_adblock_pack_revision(uint8_t);
-extern "C" void aven_adblock_select_packs(uint8_t, bool, void (*)());
-extern "C" uint64_t aven_adblock_revision();
-extern "C" void aven_adblock_initialize();
-extern "C" void aven_adblock_automatic_updates(bool enabled);
-extern "C" uint8_t aven_adblock_matches(const char* url,
-                                        const char* source,
-                                        const char* kind,
-                                        const char* method,
-                                        bool ads,
-                                        bool trackers);
+#include "aven_embedder/lorica_sdk.h"
+#include "aven_embedder/lorica_request.h"
 
-extern "C" bool aven_hide_debug_renderer_info(bool requested);
-extern "C" uint8_t aven_adblock_aliases(const char* url,
-                                        const char* top,
-                                        const char* source,
-                                        const char* kind,
-                                        const char* method,
-                                        bool ads,
-                                        bool trackers,
-                                        const char* const* names,
-                                        size_t count);
+extern "C" void aven_adblock_initialize();
 
 namespace {
 bool LaunchOption(const char* name) {
@@ -84,12 +49,11 @@ bool AvenDNSAliasesEnabled() {
 }
 
 bool AvenHideWebGLDebugInfo() {
-  // Freeze before exposing settings or launching a renderer. A new renderer
-  // must never reveal a different surface from another in this session.
-  static const bool hidden = aven_hide_debug_renderer_info(
+  // This Chromium build gates both document and worker WebGL at startup.
+  return lorica_webgl_startup(
       LaunchOption("aven-reduce-webgl") ||
-      [NSUserDefaults.standardUserDefaults boolForKey:@"AvenReduceWebGL"]);
-  return hidden;
+          [NSUserDefaults.standardUserDefaults boolForKey:@"AvenReduceWebGL"],
+      true, true);
 }
 
 namespace {
@@ -141,7 +105,6 @@ struct BlockingSettings {
   uint64_t generation = 0;
   bool aliases = false;
   bool hiding = true;
-  bool banners = false;
   bool ads = true;
   bool trackers = true;
   std::map<std::string, int> exceptions;
@@ -152,57 +115,22 @@ BlockingSettings& Settings() {
   return *settings;
 }
 
-std::string Host(const GURL& url) {
-  std::string host(url.host());
-  if (host.ends_with('.'))
-    host.pop_back();
-  return host;
+LoricaSitePolicy SitePolicy(const GURL& url, bool paused = false) {
+  const auto& settings = Settings();
+  return lorica_site_policy(settings.ads, settings.trackers,
+                            lorica::AllowedCategories(url, settings.exceptions),
+                            paused);
 }
 
-int AllowedCategories(const GURL& url) {
-  const auto& exceptions = Settings().exceptions;
-  const auto exception = exceptions.find(Host(url));
-  return exception == exceptions.end() ? 0 : exception->second;
+using CosmeticPage = lorica::cosmetic::Page<aven::mojom::Transparency>;
+
+lorica::cosmetic::Policy CosmeticPolicy(const GURL& top) {
+  const auto policy = SitePolicy(top);
+  return {Settings().hiding ? lorica_stylesheet : nullptr, policy.ads,
+          policy.trackers, policy.player_ads};
 }
 
-using CosmeticPage = aven::cosmetic::Page<aven::mojom::Transparency>;
-
-aven::cosmetic::Policy CosmeticPolicy(const GURL& top) {
-  const int allowed = AllowedCategories(top);
-  return {Settings().hiding ? aven_adblock_stylesheet : nullptr,
-          (Settings().ads || Settings().banners) && !(allowed & 1),
-          Settings().trackers && !(allowed & 2), Settings().ads};
-}
-
-const char* RequestType(network::mojom::RequestDestination destination) {
-  using Destination = network::mojom::RequestDestination;
-  switch (destination) {
-    case Destination::kScript:
-    case Destination::kWorker:
-    case Destination::kSharedWorker:
-    case Destination::kServiceWorker:
-      return "script";
-    case Destination::kStyle:
-      return "stylesheet";
-    case Destination::kImage:
-      return "image";
-    case Destination::kFont:
-      return "font";
-    case Destination::kAudio:
-    case Destination::kVideo:
-      return "media";
-    case Destination::kFrame:
-    case Destination::kIframe:
-      return "subdocument";
-    case Destination::kObject:
-    case Destination::kEmbed:
-      return "object";
-    case Destination::kEmpty:
-      return "xmlhttprequest";
-    default:
-      return "other";
-  }
-}
+using lorica::RequestType;
 
 struct RequestPolicy {
   bool ads = false;
@@ -229,12 +157,12 @@ struct RequestPolicy {
     if (main_navigation || !top.SchemeIsHTTPOrHTTPS())
       return;
     const auto& settings = Settings();
-    const int allowed = AllowedCategories(top);
     auto* state = CosmeticPage::FromWebContents(contents);
     const bool paused =
         state && state->ads_paused() && source_page && source_page->IsPrimary();
-    ads = (settings.ads || settings.banners) && !(allowed & 1) && !paused;
-    trackers = settings.trackers && !(allowed & 2);
+    const auto policy = SitePolicy(top, paused);
+    ads = policy.ads;
+    trackers = policy.trackers;
     source = request.request_initiator && !request.request_initiator->opaque()
                  ? request.request_initiator->GetURL().spec()
                  : top.spec();
@@ -255,8 +183,8 @@ struct RequestPolicy {
     if ((!ads && !trackers) || !url.SchemeIsHTTPOrHTTPS())
       return false;
     const uint8_t categories =
-        aven_adblock_matches(url.spec().c_str(), source.c_str(), kind,
-                             method.c_str(), ads, trackers);
+        lorica_matches(url.spec().c_str(), source.c_str(), kind, method.c_str(),
+                       ads, trackers);
     return Record(categories, url);
   }
 
@@ -266,26 +194,28 @@ struct RequestPolicy {
                       const std::string& method,
                       const network::mojom::URLResponseHead& head) const {
     const auto& aliases = head.dns_aliases;
-    std::array<const char*, 8> names;
-    // Never newly apply a category, remove an exception or reinterpret
-    // banner-only eligibility because settings changed while awaiting a hop.
-    if (alias_top.empty() || alias_generation != Settings().generation ||
-        !page || !url.SchemeIsHTTPOrHTTPS() || !head.network_accessed ||
-        head.was_fetched_via_cache || head.was_fetched_via_service_worker ||
-        head.was_in_prefetch_cache || aliases.size() < 2 ||
-        aliases.size() > names.size()) {
+    const LoricaResponse facts{
+        !alias_top.empty() && alias_generation == Settings().generation,
+        !!page,
+        url.SchemeIsHTTPOrHTTPS(),
+        head.network_accessed,
+        head.was_fetched_via_cache,
+        head.was_fetched_via_service_worker,
+        head.was_in_prefetch_cache};
+    if (!lorica_accept_aliases(facts, aliases.size()))
       return false;
-    }
+    std::array<const char*, kLoricaMaxAliases> names;
+    if (aliases.size() > names.size())
+      return false;
     for (size_t i = 0; i < aliases.size(); ++i) {
       if (aliases[i].size() > 254 || aliases[i].find('\0') != std::string::npos)
         return false;
       names[i] = aliases[i].c_str();
     }
-    return Record(
-        aven_adblock_aliases(url.spec().c_str(), alias_top.c_str(),
-                             source.c_str(), kind, method.c_str(), ads,
-                             trackers, names.data(), aliases.size()),
-        url);
+    return Record(lorica_aliases(url.spec().c_str(), alias_top.c_str(),
+                                 source.c_str(), kind, method.c_str(), ads,
+                                 trackers, names.data(), aliases.size()),
+                  url);
   }
 
   bool Record(uint8_t categories, const GURL& url) const {
@@ -470,8 +400,7 @@ class BlockingFactory : public network::SelfDeletingURLLoaderFactory {
 }  // namespace
 
 bool AvenProtectNavigation(const GURL& url) {
-  return url.SchemeIsHTTPOrHTTPS() && Settings().trackers &&
-         !(AllowedCategories(url) & 2);
+  return url.SchemeIsHTTPOrHTTPS() && SitePolicy(url).trackers;
 }
 
 void AvenObserveCosmeticFiltering(content::WebContents* contents) {
@@ -484,8 +413,7 @@ bool AvenShouldFilterYouTubePlayerAds(content::NavigationHandle* handle) {
   if (state && state->AppliesTo(handle))
     return false;
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  return AvenIsYouTubePlayerPage(url) && Settings().ads &&
-         !(AllowedCategories(url) & 1);
+  return LoricaIsYouTubePlayerPage(url) && SitePolicy(url).player_ads;
 }
 
 AvenBlockedCounts AvenGetBlockedCounts(content::WebContents* contents) {
@@ -556,22 +484,22 @@ void AvenProxyContentBlockingFactory(
 }
 
 NSDictionary<NSString*, NSNumber*>* AvenFilterListStatus() {
-  const auto status = aven_adblock_list_status();
+  const auto status = lorica_list_status();
   return @{
     @"dnsAliases" : @(AvenDNSAliasesEnabled()),
     @"dnsForced" : @(LaunchOption("aven-dns-aliases")),
     @"webGLActive" : @(AvenHideWebGLDebugInfo()),
     @"webGLForced" : @(LaunchOption("aven-reduce-webgl")),
-    @"revision" : @(aven_adblock_revision()),
-    @"supportsPacks" : @(aven_adblock_packs_supported()),
-    @"germany" : @(aven_adblock_pack_revision(1)),
-    @"italy" : @(aven_adblock_pack_revision(8)),
-    @"china" : @(aven_adblock_pack_revision(16)),
-    @"dutch" : @(aven_adblock_pack_revision(32)),
-    @"portuguese" : @(aven_adblock_pack_revision(64)),
-    @"spanish" : @(aven_adblock_pack_revision(128)),
-    @"cookie" : @(aven_adblock_pack_revision(2)),
-    @"suggested" : @(aven_adblock_suggest_pack(
+    @"revision" : @(lorica_revision()),
+    @"supportsPacks" : @(lorica_packs_supported()),
+    @"germany" : @(lorica_pack_revision(1)),
+    @"italy" : @(lorica_pack_revision(8)),
+    @"china" : @(lorica_pack_revision(16)),
+    @"dutch" : @(lorica_pack_revision(32)),
+    @"portuguese" : @(lorica_pack_revision(64)),
+    @"spanish" : @(lorica_pack_revision(128)),
+    @"cookie" : @(lorica_pack_revision(2)),
+    @"suggested" : @(lorica_suggest_pack(
         NSLocale.preferredLanguages.firstObject.UTF8String)),
     @"extraLists" : @(status.extra_lists),
     @"ready" : @(status.ready),
@@ -584,7 +512,7 @@ NSDictionary<NSString*, NSNumber*>* AvenFilterListStatus() {
 }
 
 bool AvenCheckFilterLists() {
-  return aven_adblock_check_now();
+  return lorica_check_now();
 }
 
 void AvenSetAutomaticHiding(bool enabled) {
@@ -611,8 +539,8 @@ void AvenSetContentBlocking(BOOL ads,
       }
       id preference = [NSUserDefaults.standardUserDefaults
           objectForKey:@"AvenAutomaticallyUpdates"];
-      aven_adblock_automatic_updates(
-          ![preference isKindOfClass:NSNumber.class] || [preference boolValue]);
+      lorica_automatic_updates(![preference isKindOfClass:NSNumber.class] ||
+                               [preference boolValue]);
     };
     [NSNotificationCenter.defaultCenter
         addObserverForName:NSUserDefaultsDidChangeNotification
@@ -626,10 +554,9 @@ void AvenSetContentBlocking(BOOL ads,
   next.aliases = AvenDNSAliasesEnabled();
   next.hiding = Settings().hiding;
   next.ads = ads;
-  next.banners = aven_adblock_packs_supported() && (packs & 2);
   // The Rust worker never touches a WebContents. Re-resolve the open
   // documents with the current selection when a verified sheet arrives.
-  aven_adblock_select_packs(packs, ads, [] {
+  lorica_select_packs(packs, ads, [] {
     dispatch_async(dispatch_get_main_queue(), ^{
       CosmeticPage::PolicyChanged();
     });
@@ -642,8 +569,8 @@ void AvenSetContentBlocking(BOOL ads,
     const std::string host = base::SysNSStringToUTF8(key);
     const GURL url("https://" + host + "/");
     const int value = [exceptions[key] intValue];
-    if (url.is_valid() && Host(url) == host && value >= 1 && value <= 3 &&
-        [exceptions[key] doubleValue] == value)
+    if (url.is_valid() && lorica::Host(url) == host && value >= 1 &&
+        value <= 3 && [exceptions[key] doubleValue] == value)
       next.exceptions[host] = value;
   }
   Settings() = std::move(next);

@@ -21,7 +21,7 @@ def method(text, signature):
 
 
 class LinksSettingsTests(unittest.TestCase):
-    def compile_run(self, source, headers=None):
+    def compile_run(self, source, headers=None, libraries=()):
         compiler = os.environ.get("CXX") or shutil.which("clang++")
         self.assertIsNotNone(compiler)
         with tempfile.TemporaryDirectory(prefix="aven-links-check-") as temporary:
@@ -45,6 +45,7 @@ class LinksSettingsTests(unittest.TestCase):
                     f"-I{stage}",
                     f"-I{ROOT}",
                     str(fixture),
+                    *libraries,
                     "-o",
                     str(executable),
                 ],
