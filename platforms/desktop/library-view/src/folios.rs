@@ -1,7 +1,7 @@
 //! Authorized active Folios only. The Library owner filters and orders entries,
 //! checks capabilities and revalidates the opening and revision before acting.
 use super::Id;
-use eidos::{batch, signal, style, Color, ColorScheme, Icon, Layout, Signal, Ui};
+use eidos::{batch, signal, style, Color, ColorScheme, Icon, Signal, Ui};
 use std::{collections::HashSet, rc::Rc};
 
 pub struct FolioFrame<'a> {
@@ -59,20 +59,27 @@ impl FolioList {
             emit: Box::new(emit),
         });
         let content = signal(None::<Rc<Content>>);
-        let source = content.clone();
         let visible = content.clone();
-        let weak = Rc::downgrade(&owner);
-        ui.for_each_keyed_layout(
-            Layout::Column,
-            style! {grow:1,min_height:0},
-            move || source.get().into_iter().collect(),
-            |item| item.revision,
-            move |ui, item| {
-                if let Some(owner) = weak.upgrade() {
-                    item.with(|p| p.render(ui, &owner));
-                }
-            },
-        )
+        let section = |ui: &mut Ui, render: fn(&Content, &mut Ui, &Rc<Owner>)| {
+            let source = content.clone();
+            let weak = Rc::downgrade(&owner);
+            ui.for_each_keyed(
+                move || source.get().into_iter().collect(),
+                |item| item.revision,
+                move |ui, item| {
+                    if let Some(owner) = weak.upgrade() {
+                        item.with(|p| render(p, ui, &owner));
+                    }
+                },
+            );
+        };
+        // Retire revision-bound controls without replacing the scroll viewport.
+        ui.column(style! {grow:1,min_height:0,gap:12}, |ui| {
+            section(ui, Content::header);
+            ui.scroll(style! {grow:1,min_height:0}, |ui| {
+                section(ui, Content::results)
+            });
+        })
         .visible(move || visible.with(Option::is_some));
         Some(Self {
             opening,
@@ -130,20 +137,20 @@ impl Drop for FolioList {
 }
 
 impl Content {
-    fn render(&self, ui: &mut Ui, owner: &Rc<Owner>) {
-        ui.style(|| style! {grow:1,min_height:0,gap:12});
+    fn header(&self, ui: &mut Ui, owner: &Rc<Owner>) {
+        ui.style(|| style! {gap:12});
         self.button(ui, owner, None);
         if self.filtered && self.rows.is_empty() {
             ui.text(|| "No matching Folios".into())
                 .style(|| style! {secondary_text:true});
         }
-        ui.scroll(style! {grow:1,min_height:0}, |ui| {
-            ui.column(style! {gap:3}, |ui| {
-                for row in &self.rows {
-                    self.button(ui, owner, Some(row));
-                }
-            });
-        });
+    }
+
+    fn results(&self, ui: &mut Ui, owner: &Rc<Owner>) {
+        ui.style(|| style! {gap:3});
+        for row in &self.rows {
+            self.button(ui, owner, Some(row));
+        }
     }
 
     fn button(&self, ui: &mut Ui, owner: &Rc<Owner>, row: Option<&FolioRow>) {
