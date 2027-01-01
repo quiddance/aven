@@ -210,11 +210,17 @@ fn stale_malformed_or_cleared_frames_revoke_every_row() {
         ("archive", json!(2)),
         ("hover", json!("alt")),
         ("openGlance", json!(false)),
+        ("websites", json!(false)),
+        ("traffic", json!(false)),
+        ("websites", json!(1)),
+        ("traffic", json!("true")),
         ("global", json!(1)),
     ];
     invalid.extend(
         [
             "openGlance",
+            "websites",
+            "traffic",
             "global",
             "shortcut",
             "modifier",
@@ -310,4 +316,121 @@ fn unavailable_global_registration_keeps_the_off_switch_visible_but_inert() {
     let current = id(&ui, "Open Glance with Custom ⌘G in any app");
     assert!(startup::toggle(&mut ui, current, false));
     assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|3|global|0")]);
+}
+
+#[test]
+fn routing_launchers_follow_the_available_destinations_and_share_one_action() {
+    for (style, websites, traffic) in [
+        ("mac", "Website Profiles…", "Traffic Control…"),
+        ("windows", "Website Profiles", "Manage Traffic Control"),
+    ] {
+        let mac = style == "mac";
+        let (mut ui, mut group, events) = mount();
+        let mut both = frame(1, style);
+        both["websites"] = json!(true);
+        both["traffic"] = json!(true);
+        assert!(group.apply(1, Some(both.to_string().as_bytes())));
+        let nodes = ui.inspect();
+        let headings = nodes
+            .iter()
+            .map(|n| n.text.as_str())
+            .filter(|text| {
+                matches!(
+                    *text,
+                    "Glance"
+                        | "Quick View"
+                        | "Website Profiles"
+                        | "Traffic Control"
+                        | "Link routing"
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            headings,
+            if mac {
+                vec!["Glance", "Quick View", "Link routing"]
+            } else {
+                vec![
+                    "Glance",
+                    "Quick View",
+                    "Website Profiles",
+                    "Traffic Control",
+                ]
+            }
+        );
+        assert_eq!(
+            nodes.iter().filter(|n| n.text == "Manage").count(),
+            if mac { 0 } else { 2 }
+        );
+        assert!(nodes.iter().any(|n| n.text
+            == if mac {
+                "Choose which profile opens each website."
+            } else {
+                "Open websites with a specific browsing profile"
+            }));
+        assert!(nodes.iter().any(|n| n.text
+            == if mac {
+                "Choose which Space receives links from other apps."
+            } else {
+                "Route links from other apps to Spaces"
+            }));
+        assert_eq!(
+            nodes
+                .iter()
+                .any(|n| n.text.starts_with("Traffic Control rules take priority")),
+            mac
+        );
+        assert_eq!(
+            nodes
+                .iter()
+                .any(|n| n.text.starts_with("Rules match the exact website host")),
+            !mac
+        );
+        let site = id(&ui, websites);
+        let route = id(&ui, traffic);
+        let open = id(&ui, OPEN);
+        assert_eq!(click(&mut ui, site), 1);
+        click(&mut ui, route);
+        click(&mut ui, open);
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{SESSION}|1|routing|websites")]
+        );
+
+        let only = |revision: u64, key: &str| {
+            let mut data = json!({"version":1,"window":WINDOW,"session":SESSION,"revision":revision,"style":style});
+            data[key] = json!(true);
+            data.to_string()
+        };
+        assert!(group.apply(2, Some(only(2, "websites").as_bytes())));
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == traffic || n.text.starts_with("Traffic Control rules")));
+        let stale = id(&ui, websites);
+        eidos::batch(|| {
+            assert!(group.apply(3, Some(only(3, "traffic").as_bytes())));
+            click(&mut ui, stale);
+        });
+        assert!(events.borrow().is_empty());
+        assert!(!ui.inspect().iter().any(
+            |n| n.label == websites || n.text.starts_with("Rules match the exact website host")
+        ));
+        let target = reveal::target(
+            &ui,
+            if mac {
+                "Link routing"
+            } else {
+                "Traffic Control"
+            },
+        );
+        assert!(group.reveal(3));
+        assert_eq!(reveal::requests(&mut ui), [target]);
+        let current = id(&ui, traffic);
+        assert_eq!(click(&mut ui, current), 1);
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{SESSION}|3|routing|traffic")]
+        );
+    }
 }

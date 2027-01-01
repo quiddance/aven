@@ -1,4 +1,4 @@
-//! Glance and Quick View share a single, owner-scoped Settings revision.
+//! Glance, Quick View and link routing share a single, owner-scoped Settings revision.
 use crate::preferences::{present, Binding, Group, Menu};
 use eidos::{style, Align, Icon, Justify, Ui, Wrap};
 use serde::Deserialize;
@@ -69,6 +69,10 @@ struct Frame {
     shift: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     pinned: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    websites: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    traffic: Option<bool>,
 }
 
 impl Frame {
@@ -84,9 +88,28 @@ impl Frame {
         self.hover.is_some() || self.shift.is_some() || self.pinned.is_some()
     }
 
+    fn first_heading(&self) -> &'static str {
+        if self.glance() {
+            "Glance"
+        } else if self.quick_view() {
+            "Quick View"
+        } else if self.style == "mac" {
+            "Link routing"
+        } else if self.websites.is_some() {
+            "Website Profiles"
+        } else {
+            "Traffic Control"
+        }
+    }
+
     fn valid(&self) -> bool {
         matches!(self.style.as_str(), "mac" | "windows")
-            && (self.glance() || self.quick_view())
+            && (self.glance()
+                || self.quick_view()
+                || self.websites.is_some()
+                || self.traffic.is_some())
+            && self.websites != Some(false)
+            && self.traffic != Some(false)
             && self.open_glance != Some(false)
             && self
                 .global_disabled
@@ -113,6 +136,7 @@ impl Frame {
 fn render(ui: &mut Ui, frame: Frame, binding: Binding) -> impl Fn() -> bool {
     let mac = frame.style == "mac";
     let second_heading = frame.glance() && frame.quick_view();
+    let first = frame.first_heading();
     if frame.open_glance == Some(true) {
         ui.row(style! {align: Align::Center, justify: Justify::SpaceBetween, gap: 12, wrap: Wrap::Wrap}, |ui| {
             if mac {
@@ -201,9 +225,93 @@ fn render(ui: &mut Ui, frame: Frame, binding: Binding) -> impl Fn() -> bool {
             true,
         );
     }
+    let heading = |ui: &mut Ui, name: &'static str| {
+        // Group mounted the first available heading as its reveal target.
+        if name != first {
+            ui.text(move || name.into()).accessibility_heading(2);
+        }
+    };
+    if mac && (frame.websites.is_some() || frame.traffic.is_some()) {
+        heading(ui, "Link routing");
+    }
+    if frame.websites.is_some() {
+        if !mac {
+            heading(ui, "Website Profiles");
+            ui.text(|| "Rules match the exact website host and apply in every Space. Private browsing keeps its own profile.".into())
+                .style(|| style! {font_size:12, secondary_text:true});
+        }
+        launcher(
+            ui,
+            &binding,
+            "websites",
+            mac,
+            (
+                "Choose which profile opens each website.",
+                "Website Profiles…",
+            ),
+            (
+                "Open websites with a specific browsing profile",
+                "Website Profiles",
+            ),
+        );
+    }
+    if frame.traffic.is_some() {
+        if !mac {
+            heading(ui, "Traffic Control");
+        }
+        launcher(
+            ui,
+            &binding,
+            "traffic",
+            mac,
+            (
+                "Choose which Space receives links from other apps.",
+                "Traffic Control…",
+            ),
+            (
+                "Route links from other apps to Spaces",
+                "Manage Traffic Control",
+            ),
+        );
+        if mac {
+            ui.text(|| concat!(
+                "Traffic Control rules take priority over the default external-link behavior. ",
+                "Aven receives external web links when it is your default browser, or when another app explicitly opens them in Aven."
+            ).into()).style(|| style! {font_size:12, secondary_text:true});
+        }
+    }
     move || {
         archive.as_ref().is_none_or(|ready| ready()) && hover.as_ref().is_none_or(|ready| ready())
     }
+}
+
+fn launcher(
+    ui: &mut Ui,
+    binding: &Binding,
+    target: &'static str,
+    mac: bool,
+    mac_labels: (&'static str, &'static str),
+    windows_labels: (&'static str, &'static str),
+) {
+    let (description, name) = if mac { mac_labels } else { windows_labels };
+    let title = if mac { name } else { "Manage" };
+    let action = binding.clone();
+    let live = binding.clone();
+    ui.row(
+        style! {align:Align::Center, justify:Justify::SpaceBetween, gap:16, wrap:Wrap::Wrap},
+        |ui| {
+            ui.text(move || description.into())
+                .style(|| style! {grow:1, min_width:0, shrink:1});
+            ui.button_content(
+                name,
+                move || action.send("routing", target),
+                |ui| {
+                    ui.decorative_text(move || title.into());
+                },
+            )
+            .style(move || style! {enabled:live.enabled()});
+        },
+    );
 }
 
 pub struct LinksSettings(Group<Frame>);
@@ -215,15 +323,7 @@ impl LinksSettings {
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Group::<Frame>::mount(
-            ui,
-            window,
-            session,
-            emit,
-            |f| if f.glance() { "Glance" } else { "Quick View" },
-            render,
-        )
-        .map(Self)
+        Group::<Frame>::mount(ui, window, session, emit, Frame::first_heading, render).map(Self)
     }
 
     pub fn reveal(&self, revision: u64) -> bool {
