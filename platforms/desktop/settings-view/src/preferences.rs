@@ -2,7 +2,7 @@
 use aven_desktop_identity::Id;
 use eidos::{
     effect, on_cleanup, signal, style, untrack, Align, Choice, ChoiceState, Element, Icon, Justify,
-    Signal, Ui, Wrap,
+    Memo, Signal, Ui, Wrap,
 };
 use serde::{Deserialize, Deserializer};
 use std::cell::RefCell;
@@ -43,14 +43,23 @@ type Sink = dyn Fn(&[u8]);
 #[derive(Clone)]
 pub(super) struct Binding {
     active: Signal<Option<u64>>,
+    ready: Option<Memo<bool>>,
     revision: u64,
     prefix: Rc<str>,
     sink: Weak<Sink>,
 }
 
 impl Binding {
+    pub fn when(&self, ready: Memo<bool>) -> Self {
+        Self {
+            ready: Some(ready),
+            ..self.clone()
+        }
+    }
+
     pub fn enabled(&self) -> bool {
         self.active.get() == Some(self.revision)
+            && self.ready.as_ref().is_none_or(|ready| ready.get())
     }
     pub fn send(&self, field: &str, value: &str) {
         if self.enabled() {
@@ -116,6 +125,7 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
                     values,
                     Binding {
                         active: active.clone(),
+                        ready: None,
                         revision,
                         prefix: format!("{prefix}|{revision}").into(),
                         sink: sink.clone(),
@@ -309,6 +319,18 @@ impl Binding {
         let initial = choices.selected.clone();
         let state = self.local_picker(ui, name, choices, width);
 
+        // A selection queued in the same batch as a draft edit can arrive
+        // before native disabling takes effect. Restore the owner selection
+        // on suspension without observing or replaying the attempted change.
+        if let Some(ready) = self.ready.clone() {
+            let menu = state.clone();
+            let saved = initial.clone();
+            effect(move || {
+                if !ready.get() && untrack(|| menu.with(|s| s.selected != saved)) {
+                    menu.update(|s| s.selected = saved.clone());
+                }
+            });
+        }
         let action = self.clone();
         let original = state.clone();
         let selected = initial.clone();

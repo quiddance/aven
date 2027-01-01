@@ -662,3 +662,93 @@ fn owner_can_enable_add_and_withdraw_save_without_replacing_the_frame() {
     click(&mut ui, add);
     assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|1|add|1")]);
 }
+
+#[test]
+fn pending_patterns_suspend_all_rule_actions_until_correction() {
+    for style in ["mac", "windows"] {
+        for phase in [0, 1] {
+            for (title, row, index, suffix) in [
+                ("Match", 0, Some(2), "match|0:2"),
+                ("Space", 1, Some(1), "space|1:1"),
+                (MENU, 0, Some(0), "fallback|0"),
+                (DOWN, 0, None, "down|0"),
+                (UP, 1, None, "up|1"),
+                (REMOVE, 1, None, "remove|1"),
+                ("Cancel", 0, None, "cancel|1"),
+            ] {
+                let (mut ui, mut view, events) = with_edit(
+                    |_, _| None,
+                    |revision, row, text| {
+                        assert_eq!((revision, row), (1, 0));
+                        (text == "fixed").then_some((true, true))
+                    },
+                );
+                assert!(view.apply(1, Some(frame(1, style).to_string().as_bytes())));
+                let field = id(&ui, "Pattern", 0);
+                let control = id(&ui, title, row);
+                let buttons = [
+                    id(&ui, UP, 1),
+                    id(&ui, DOWN, 0),
+                    id(&ui, REMOVE, 1),
+                    id(&ui, "Save", 0),
+                    id(&ui, "Add Rule", 0),
+                ];
+                let menus = [
+                    (id(&ui, "Match", 0), 2),
+                    (id(&ui, "Space", 1), 1),
+                    (id(&ui, MENU, 0), 0),
+                ];
+                let attempt = |ui: &mut Ui| {
+                    for button in buttons {
+                        click(ui, button);
+                    }
+                    for (menu, index) in menus {
+                        menus::pick(ui, menu, index);
+                    }
+                };
+                // Exercise both queued edits before native disabling and
+                // input against the disabled controls after the batch.
+                eidos::batch(|| {
+                    input(&mut ui, field, "pending", phase);
+                    attempt(&mut ui);
+                });
+                attempt(&mut ui);
+                assert!(events.borrow().is_empty());
+                assert!(!view.reveal(1));
+                if title != "Cancel" {
+                    input(&mut ui, field, "fixed", if phase == 1 { 2 } else { 0 });
+                    assert_eq!(field, id(&ui, "Pattern", 0));
+                    assert!(events.borrow().is_empty());
+                    assert!(view.reveal(1));
+                }
+                if let Some(index) = index {
+                    assert!(menus::pick(&mut ui, control, index));
+                } else {
+                    click(&mut ui, control);
+                }
+                assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|1|{suffix}")]);
+            }
+        }
+    }
+}
+
+#[test]
+fn marked_url_returning_to_committed_text_does_not_repeat_owner_lookup() {
+    let calls = Events::default();
+    let previews = calls.clone();
+    let (mut ui, mut view, events) = with_preview(move |_, url| {
+        previews.borrow_mut().push(url.to_owned());
+        Some("Home".into())
+    });
+    assert!(view.apply(1, Some(frame(1, "mac").to_string().as_bytes())));
+    let field = id(&ui, TEST_URL, 0);
+    input(&mut ui, field, "A", 0);
+    assert_eq!(calls.take(), ["A"]);
+    input(&mut ui, field, "B", 1);
+    assert_eq!(hint(&ui), None);
+    input(&mut ui, field, "A", 1);
+    assert!(calls.borrow().is_empty());
+    input(&mut ui, field, "C", 2);
+    assert_eq!(calls.take(), ["C"]);
+    assert!(events.borrow().is_empty());
+}
