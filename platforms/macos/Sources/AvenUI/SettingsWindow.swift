@@ -234,7 +234,7 @@ private struct AvenSettings: View {
                                 .foregroundStyle(.secondary)
                         }
                     case .shortcuts: ShortcutSettings(store: store)
-                    case .icon: IconSettings(store: store)
+                    case .icon: IconSettings(store: store).id(navigation.isPresented)
                     case .advanced: ScrollView { advanced }
                     }
                 }

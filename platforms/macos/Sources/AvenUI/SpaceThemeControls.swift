@@ -214,7 +214,7 @@ struct SpaceThemeControls: View {
     }
 }
 
-private struct GradientWheel: View {
+struct GradientWheel: View {
     let gradient: SpaceGradient
     let active: Bool
     let solidColor: Color
