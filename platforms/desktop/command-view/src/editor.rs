@@ -25,6 +25,16 @@ pub enum EditorPlatform {
     Windows,
 }
 
+impl EditorPlatform {
+    pub(super) fn native() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Mac
+        }
+    }
+}
+
 /// A synchronous plain Tab request. The owner supplies external focus, completion
 /// and scope checks. No editor text is included.
 pub struct TabRequest {
@@ -251,8 +261,12 @@ impl CommandEditor {
             return false;
         }
         batch(|| {
+            let platform = state
+                .keys
+                .as_ref()
+                .map_or_else(EditorPlatform::native, |keys| keys.platform);
             if generation != state.generation.get()
-                || !state.view.borrow_mut().apply(revision, bytes)
+                || !state.view.borrow_mut().apply_for(platform, revision, bytes)
             {
                 state.close();
                 return false;

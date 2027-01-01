@@ -315,3 +315,143 @@ mod keys {
         }
     }
 }
+
+fn status_frame(revision: u64, empty: bool, status: serde_json::Value) -> Vec<u8> {
+    let mut data: serde_json::Value = serde_json::from_slice(&frame(revision)).unwrap();
+    if empty {
+        data["list"] = serde_json::json!([]);
+    }
+    data["status"] = status;
+    serde_json::to_vec(&data).unwrap()
+}
+
+#[test]
+fn status_refresh_preserves_input_and_live_results_on_both_hosts() {
+    use aven_command_view::EditorPlatform::{Mac, Windows};
+    use serde_json::json;
+    const START: &str = "Enter a web address or search.";
+    const HISTORY: &str = "Browsing history is temporarily unavailable.";
+    const COMMANDS: &str = "No matching commands.";
+    const PROVIDER: &str = "Enter a search for 東京.";
+    const NONE: &str = "No matches.";
+    let shown = |ui: &Ui, text: &str| ui.inspect().iter().any(|n| n.text == text);
+    for platform in [Mac, Windows] {
+        let mut ui = Ui::new("Commands", "space.aven.component", 640., 360.);
+        let mut view = CommandEditor::mount_with_keys(
+            &mut ui,
+            SESSION,
+            LABEL,
+            String::new(),
+            platform,
+            |_| panic!("hint emitted an event"),
+            |_| false,
+        )
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        assert!(view.apply(0, 1, Some(&frame(1))));
+        let input = node(&ui, LABEL);
+        let result = node(&ui, "New Document");
+        let warning = status_frame(2, false, json!({"historyUnavailable":true}));
+        assert!(view.apply(0, 2, Some(&warning)));
+        assert!(shown(&ui, HISTORY));
+        assert_eq!(node(&ui, "New Document"), result);
+        assert!(view.apply(0, 3, Some(&frame(3))));
+        assert!(!shown(&ui, HISTORY));
+        assert_eq!(node(&ui, "New Document"), result);
+        let mac = platform == Mac;
+        for (i, (status, expected, history)) in [
+            (
+                json!({"historyUnavailable":false,"empty":"start"}),
+                START,
+                false,
+            ),
+            (
+                json!({"historyUnavailable":false,"empty":"query"}),
+                if mac { START } else { NONE },
+                false,
+            ),
+            (
+                json!({"historyUnavailable":false,"empty":"commands"}),
+                if mac { COMMANDS } else { NONE },
+                false,
+            ),
+            (
+                json!({"historyUnavailable":true,"empty":"commands"}),
+                if mac { COMMANDS } else { START },
+                true,
+            ),
+            (
+                json!({"historyUnavailable":true,"empty":"start"}),
+                START,
+                true,
+            ),
+            (
+                json!({"historyUnavailable":true,"empty":"provider","provider":"東京"}),
+                PROVIDER,
+                true,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let revision = i as u64 + 4;
+            assert!(view.apply(0, revision, Some(&status_frame(revision, true, status))));
+            assert_eq!(node(&ui, LABEL), input);
+            assert_eq!(shown(&ui, HISTORY), history);
+            for hint in [START, NONE, COMMANDS, PROVIDER] {
+                assert_eq!(shown(&ui, hint), hint == expected);
+            }
+            let text = ui
+                .inspect()
+                .into_iter()
+                .find(|n| n.text == expected)
+                .unwrap();
+            send(&mut ui, text.id, 0, "", 0);
+        }
+        view.retire();
+        assert!(!shown(&ui, HISTORY) && !shown(&ui, PROVIDER));
+        assert!(!ui.inspect().iter().any(|n| n.label == LABEL));
+    }
+}
+
+#[test]
+fn edits_and_invalid_current_frames_remove_status_without_stale_revival() {
+    use serde_json::json;
+    let (mut ui, mut view, events) = mount();
+    let warning = status_frame(1, true, json!({"historyUnavailable":true,"empty":"start"}));
+    assert!(view.apply(0, 1, Some(&warning)));
+    let id = node(&ui, LABEL);
+    let has_hint = |ui: &Ui| {
+        ui.inspect().iter().any(|n| {
+            matches!(
+                n.text.as_str(),
+                "Browsing history is temporarily unavailable." | "Enter a web address or search."
+            )
+        })
+    };
+    assert!(has_hint(&ui));
+    send(&mut ui, id, 1, "edit", 0);
+    assert_eq!(events.borrow().len(), 1);
+    assert!(!view.apply(0, 1, Some(&warning)));
+    assert!(!has_hint(&ui));
+    assert!(view.apply(
+        1,
+        2,
+        Some(&status_frame(2, false, json!({"historyUnavailable":true})))
+    ));
+    assert!(has_hint(&ui));
+    assert!(!view.apply(
+        1,
+        3,
+        Some(&status_frame(
+            3,
+            false,
+            json!({"historyUnavailable":true,"empty":"start"})
+        ))
+    ));
+    assert!(!has_hint(&ui));
+    assert!(!ui
+        .inspect()
+        .iter()
+        .any(|n| n.label == LABEL || n.label == "New Document"));
+}

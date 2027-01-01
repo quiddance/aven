@@ -1,6 +1,6 @@
 //! Passive command presentation. Only the owning Swift session knows the targets.
 use aven_desktop_identity::Id;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::collections::HashSet;
 use std::num::NonZeroU64;
 
@@ -19,6 +19,66 @@ pub struct Row {
     pub selected: bool,
 }
 
+/// The owner classifies the current query without sending its text or mode.
+pub enum Empty {
+    Start,
+    Query,
+    Commands,
+    Provider(String),
+}
+
+pub struct Status {
+    pub history_unavailable: bool,
+    pub empty: Option<Empty>,
+}
+
+fn present<'de, D: Deserializer<'de>>(data: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(data).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct StatusFields {
+    history_unavailable: bool,
+    #[serde(default, deserialize_with = "present")]
+    empty: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    provider: Option<String>,
+}
+
+// Require an object, not null or the positional form accepted by derived structs.
+fn status<'de, D: Deserializer<'de>>(data: D) -> Result<Option<Status>, D::Error> {
+    struct Named;
+    impl<'de> serde::de::Visitor<'de> for Named {
+        type Value = Status;
+        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("a command status object")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Status, M::Error> {
+            let fields =
+                StatusFields::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+            let history_unavailable = fields.history_unavailable;
+            let empty = match (fields.empty.as_deref(), fields.provider) {
+                (None, None) if history_unavailable => None,
+                (Some("start"), None) => Some(Empty::Start),
+                (Some("query"), None) if !history_unavailable => Some(Empty::Query),
+                (Some("commands"), None) => Some(Empty::Commands),
+                (Some("provider"), Some(name))
+                    if !name.trim().is_empty() && !name.chars().any(char::is_control) =>
+                {
+                    Some(Empty::Provider(name))
+                }
+                _ => return Err(serde::de::Error::custom("invalid command status")),
+            };
+            Ok(Status {
+                history_unavailable,
+                empty,
+            })
+        }
+    }
+    data.deserialize_map(Named).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Frame {
@@ -27,6 +87,8 @@ struct Frame {
     revision: u64,
     list: Vec<Row>,
     frequent: Vec<Row>,
+    #[serde(default, deserialize_with = "status")]
+    status: Option<Status>,
 }
 
 impl Frame {
@@ -35,6 +97,10 @@ impl Frame {
         self.version == 1
             && &self.session == session
             && self.revision == revision
+            && self
+                .status
+                .as_ref()
+                .is_none_or(|s| s.empty.is_some() == self.list.is_empty())
             && self.list.iter().filter(|row| row.selected).count()
                 == usize::from(!self.list.is_empty())
             && self.frequent.iter().all(|row| !row.selected)
@@ -71,6 +137,7 @@ impl CommandRows {
         }
         self.revision = revision;
         self.frame = bytes
+            .filter(|data| data.trim_ascii_start().starts_with(b"{"))
             .and_then(|data| serde_json::from_slice::<Frame>(data).ok())
             .filter(|frame| frame.valid(&self.session, revision));
         self.frame.is_some()
@@ -80,6 +147,7 @@ impl CommandRows {
         self.frame.as_ref().map(|frame| Rows {
             list: &frame.list,
             frequent: &frame.frequent,
+            status: frame.status.as_ref(),
         })
     }
 }
@@ -87,4 +155,5 @@ impl CommandRows {
 pub struct Rows<'a> {
     pub list: &'a [Row],
     pub frequent: &'a [Row],
+    pub status: Option<&'a Status>,
 }
