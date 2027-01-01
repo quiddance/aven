@@ -1,7 +1,11 @@
+#[path = "support/menu_model.rs"]
+mod menu_model;
 #[path = "support/profile_menu.rs"]
 pub mod profile_menu;
+
 use aven_settings_view::space_profile::SpaceProfile;
-use eidos::{batch, eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
+use eidos::{batch, eidos_ui_event, Bytes, Ui};
+use menu_model::assert_menu;
 use profile_menu::{invoke, open_named};
 use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc};
@@ -40,32 +44,6 @@ fn button(ui: &Ui) -> Option<u32> {
         .iter()
         .find(|n| n.kind == 3 && n.text == TITLE)
         .map(|n| n.id)
-}
-
-fn assert_menu(ui: &mut Ui, rows: &[(u32, u32, &str)]) {
-    let mut expected = 1u64.to_le_bytes().to_vec();
-    expected.extend((rows.len() as u32).to_le_bytes());
-    for &(action, flags, label) in rows {
-        for word in [u32::from(action == 0), action, 0, flags, label.len() as u32] {
-            expected.extend(word.to_le_bytes());
-        }
-        expected.extend(label.as_bytes());
-    }
-    let mut commands = Commands::default();
-    // SAFETY: Inspect the borrowed menu bytes before any other UI operation.
-    unsafe {
-        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
-        assert!(commands.len > 0 && !commands.data.is_null());
-        let cmd = std::slice::from_raw_parts(commands.data, commands.len)
-            .iter()
-            .find(|c| c.op == 17 && c.index == 1)
-            .unwrap();
-        assert!(!cmd.text.data.is_null());
-        assert_eq!(
-            std::slice::from_raw_parts(cmd.text.data, cmd.text.len),
-            expected
-        );
-    }
 }
 
 #[test]
