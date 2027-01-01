@@ -151,6 +151,8 @@ def build(tests):
         pin(repo, ref)
     archive = CUSTOS / "target/release/libcustos.a"
     custos_hash = sha(archive)
+    record = SLOT / "receipt.json"
+    record.unlink(missing_ok=True)
     host, combined = dependencies()
     with tempfile.TemporaryDirectory(dir=SLOT) as tmp:
         package = Path(tmp) / "aven"
@@ -193,7 +195,12 @@ def build(tests):
         "image": sha(image),
         "compiled_tests": tests,
     }
-    (SLOT / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    if tests:
+        receipt["xctest"] = sha(image.parent / "AvenPackageTests.xctest/Contents/MacOS/AvenPackageTests")
+    with tempfile.NamedTemporaryFile(mode="w", dir=SLOT, delete=False) as output:
+        json.dump(receipt, output, indent=2)
+        output.write("\n")
+    Path(output.name).replace(record)
     print("Linked isolated AvenUI", receipt["image"])
 
 

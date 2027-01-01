@@ -63,6 +63,13 @@ final class MacFindBinding: ObservableObject {
         failed?()
     }
 
+    private func lostEdit() {
+        guard current else { return }
+        retire()
+        store.findQuery = ""
+        failed?()
+    }
+
     private var current: Bool {
         guard store.findPresented, let page, page === store.selectedPage else { return false }
         return tab == store.selectedTab?.id && document == page.profileDocument && !replacing
@@ -75,13 +82,13 @@ final class MacFindBinding: ObservableObject {
     private func publish(retry: Bool) -> Bool {
         guard let host, store.findPresented else { return false }
         guard let selected = store.selectedPage, let id = store.selectedTab?.id,
-            !selected.profileDocument.isEmpty
+            let token = selected.profileDocument, !token.isEmpty
         else {
             fail()
             return false
         }
-        let opening = page !== selected || tab != id || document != selected.profileDocument
-        let seed = opening || replacing
+        let opening = page == nil
+        let seed = page !== selected || tab != id || document != token || replacing
         if seed {
             // A new generation outranks even an editor revision still in flight.
             guard generation < UInt64.max else {
@@ -135,7 +142,7 @@ final class MacFindBinding: ObservableObject {
         }
         page = selected
         tab = id
-        document = selected.profileDocument
+        document = token
         replacing = false
         focusRequest = focus
         didUpdate?()
@@ -153,7 +160,7 @@ final class MacFindBinding: ObservableObject {
         guard let tag = event.queryRevision, tag >= revision else { return }
         if event.error != nil {
             guard tag > revision || tag == .max else { return }
-            fail()
+            lostEdit()
             return
         }
         if let edit = event.edit {
@@ -177,7 +184,7 @@ final class MacFindBinding: ObservableObject {
             return
         }
         guard tag == revision else {
-            fail()
+            lostEdit()
             return
         }
         // Drain same-turn edits before navigation. A display-only update also

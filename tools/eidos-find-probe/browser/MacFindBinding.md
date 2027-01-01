@@ -23,8 +23,9 @@ including same-URL reloads. An absent token prevents binding.
 The [wire](../../../platforms/desktop/find-wire/src/lib.rs) advances its
 revision before queued callbacks. A rejected display update gets one
 retry after pending edits, provided the binding and revision still match.
-Retiring or falling back leaves the last accepted store text intact.
-An undelivered edit cannot be reconstructed. Navigation rejected during
+An explicit lost edit or navigation ahead of the accepted revision retires
+the binding and clears the stale search on the matching document. Other
+presentation failures preserve the query. Navigation rejected during
 a pending edit is discarded. These guards cannot detect silent loss
 without a subsequent revision or retract a command already sent.
 

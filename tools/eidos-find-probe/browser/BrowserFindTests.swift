@@ -122,9 +122,13 @@ final class BrowserFindTests: XCTestCase {
         XCTAssertEqual(query.stringValue, "external")
         XCTAssertTrue(store.findPresented)
         let second = Data(#"{"generation":2,"action":"find.close"}"#.utf8)
+        let caret = NSRange(location: 2, length: 0)
+        editor.setSelectedRange(caret)
         page.profileDocument = "new-document"
         send(second)
         binding.refresh()
+        await drain()
+        XCTAssertEqual(editor.selectedRange(), caret)
         send(second)
         XCTAssertTrue(store.findPresented)
         store.dismissFind()
@@ -134,12 +138,14 @@ final class BrowserFindTests: XCTestCase {
         XCTAssertTrue(store.findPresented)
         XCTAssertFalse(failed)
         let before = page.findRequests.count
+        let stops = page.stoppedFind
         send(Data(#"{"generation":4,"query_revision":2,"error":"edit-undelivered"}"#.utf8))
         XCTAssertTrue(failed)
         XCTAssertNil(host.onIntent)
         send(Data(#"{"generation":4,"action":"find.close"}"#.utf8))
         XCTAssertTrue(store.findPresented)
-        XCTAssertEqual(store.findQuery, "external")
+        XCTAssertEqual(store.findQuery, "")
+        XCTAssertEqual(page.stoppedFind, stops + 1)
         XCTAssertEqual(page.findRequests.count, before)
     }
 }
