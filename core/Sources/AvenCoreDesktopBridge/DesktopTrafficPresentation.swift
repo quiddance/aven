@@ -314,20 +314,23 @@ final class DesktopTrafficPresentation {
         let parts = action.split(separator: "|", omittingEmptySubsequences: false)
         guard parts.count == 2, revision < .max else { return nil }
         let indices = parts[1].split(separator: ":", omittingEmptySubsequences: false)
-        let picker = parts[0] == "match" || parts[0] == "space"
-        guard indices.count == (picker ? 2 : 1), let index = Int(indices[0]),
+        let rowEdit = parts[0] == "match" || parts[0] == "space" || parts[0] == "enabled"
+        guard indices.count == (rowEdit ? 2 : 1), let index = Int(indices[0]),
             index >= 0, String(index) == indices[0]
         else { return nil }
         var frame = presentation.frame
         frame.revision += 1
         frame.canAdd = false
         switch parts[0] {
-        case "match", "space":
+        case "match", "space", "enabled":
             guard next.rules.indices.contains(index), let choice = Int(indices[1]),
                 String(choice) == indices[1]
             else { return nil }
             var space = frame.rules[index].space
-            if parts[0] == "match" {
+            if parts[0] == "enabled" {
+                guard (0...1).contains(choice), next.rules[index].enabled != (choice == 1) else { return nil }
+                next.rules[index].enabled = choice == 1
+            } else if parts[0] == "match" {
                 let matches = TrafficMatch.allCases
                 guard matches.indices.contains(choice), next.rules[index].match != matches[choice] else { return nil }
                 next.rules[index].match = matches[choice]
