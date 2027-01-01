@@ -33,30 +33,42 @@ impl Frame {
     }
 }
 
-type Emit = dyn Fn(&[u8]) -> bool;
+type Action = dyn Fn(&[u8]) -> bool;
+type Presence = dyn Fn(&[u8]);
+struct Sink {
+    action: Box<Action>,
+    presence: Box<Presence>,
+}
 type Current = Signal<Option<Rc<Frame>>>;
 
 pub struct ToastView {
     window: Id,
     latest: u64,
     current: Current,
-    _emit: Rc<Emit>,
+    _sink: Rc<Sink>,
 }
 
 impl ToastView {
+    /// Buttons can retry a rejected delivery. Presence is an ordered,
+    /// synchronous update: the owner must apply it before returning or
+    /// retire the frame if its transport is lost.
     pub fn mount(
         ui: &mut Ui,
         window: &str,
         host: Host,
-        emit: impl Fn(&[u8]) -> bool + 'static,
+        action: impl Fn(&[u8]) -> bool + 'static,
+        presence: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
         let window = Id::try_from(window.to_owned()).ok()?;
         let current = signal(None::<Rc<Frame>>);
         let source = current.clone();
         let live = current.clone();
         let visible = current.clone();
-        let emit: Rc<Emit> = Rc::new(emit);
-        let sink = Rc::downgrade(&emit);
+        let callbacks = Rc::new(Sink {
+            action: Box::new(action),
+            presence: Box::new(presence),
+        });
+        let sink = Rc::downgrade(&callbacks);
         let holder = ui.for_each_keyed(
             move || source.get().into_iter().collect(),
             |frame| frame.revision,
@@ -67,7 +79,7 @@ impl ToastView {
             window,
             latest: 0,
             current,
-            _emit: emit,
+            _sink: callbacks,
         })
     }
 
@@ -111,7 +123,7 @@ impl Drop for ToastView {
     }
 }
 
-fn render(ui: &mut Ui, host: Host, frame: Rc<Frame>, current: Current, sink: Weak<Emit>) {
+fn render(ui: &mut Ui, host: Host, frame: Rc<Frame>, current: Current, sink: Weak<Sink>) {
     let prefix = format!(
         "1|{}|{}|{}",
         frame.window.as_str(),
@@ -131,7 +143,10 @@ fn render(ui: &mut Ui, host: Host, frame: Rc<Frame>, current: Current, sink: Wea
             if !live() || gate.replace(true) {
                 return;
             }
-            if !send.upgrade().is_some_and(|emit| emit(payload.as_bytes())) {
+            if !send
+                .upgrade()
+                .is_some_and(|sink| (sink.action)(payload.as_bytes()))
+            {
                 gate.set(false);
             }
         }
@@ -195,8 +210,8 @@ fn render(ui: &mut Ui, host: Host, frame: Rc<Frame>, current: Current, sink: Wea
         previous = next;
         untrack(|| {
             if !used.get() && is_current() {
-                if let Some(emit) = sink.upgrade() {
-                    emit(
+                if let Some(sink) = sink.upgrade() {
+                    (sink.presence)(
                         format!("{prefix}|hold|{}|{}", u8::from(next.0), u8::from(next.1))
                             .as_bytes(),
                     );

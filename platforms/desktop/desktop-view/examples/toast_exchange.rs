@@ -46,10 +46,17 @@ fn main() {
     let mut ui = Ui::new("Notifications", "space.aven.component", 440., 120.);
     let events = Rc::new(RefCell::new(Vec::new()));
     let output = events.clone();
-    let mut view = ToastView::mount(&mut ui, &line(), host, move |event| {
-        output.borrow_mut().push(event.to_vec());
-        true
-    })
+    let presence = events.clone();
+    let mut view = ToastView::mount(
+        &mut ui,
+        &line(),
+        host,
+        move |event| {
+            output.borrow_mut().push(event.to_vec());
+            true
+        },
+        move |event| presence.borrow_mut().push(event.to_vec()),
+    )
     .unwrap();
     ui.on_snapshot(|_| Ok(()));
     let mut last = None;
@@ -129,6 +136,16 @@ fn main() {
         click(&mut ui, id);
         let payloads = events.take();
         assert_eq!(payloads.len(), if check_presence { 5 } else { 1 });
+        if check_presence {
+            let window = frame["window"].as_str().unwrap();
+            let token = frame["token"].as_str().unwrap();
+            for (payload, flags) in payloads.iter().zip(["1|0", "1|1", "0|1", "0|0"]) {
+                assert_eq!(
+                    payload,
+                    format!("1|{window}|{revision}|{token}|hold|{flags}").as_bytes()
+                );
+            }
+        }
         let mut out = io::stdout().lock();
         for payload in payloads {
             assert!(!payload.contains(&b'\n'));

@@ -7,10 +7,12 @@ rest on the message, a button or the padding. Focus on either the action or
 them keeps the hold. A passive message still has a dismiss button. Observing
 the row adds no tab stop, focus request, animation or change to layout.
 
-The same window callback carries
+A dedicated callback for this window carries
 `1|WINDOW|REVISION|TOKEN|hold|HOVERED|FOCUSED`. Each flag is exactly `0` or
 `1`. The row reports the pair when it changes, including a final `0|0`
-when both have left. An idle new panel sends nothing. A hold leaves both
+when both have left. Apply reports synchronously in order. The owner
+must retire and clear the panel if it loses the transport. Only the
+separate button callback can reject an event for retry. An idle new panel sends nothing. A hold leaves both
 activation and dismissal available. A successful click consumes the panel.
 A retired panel cannot send a hold, even if a refresh or dismissal happens
 while a callback is queued.

@@ -15,12 +15,23 @@ fn mount(host: Host, retry: bool) -> (Ui, ToastView, Log) {
     let mut ui = Ui::new("Toast", "space.aven.component", 440., 100.);
     let events = Log::default();
     let log = events.clone();
+    let presence = events.clone();
     let retry = std::cell::Cell::new(retry);
-    let view = ToastView::mount(&mut ui, WINDOW, host, move |wire| {
-        log.borrow_mut()
-            .push(String::from_utf8(wire.to_vec()).unwrap());
-        !retry.take()
-    })
+    let view = ToastView::mount(
+        &mut ui,
+        WINDOW,
+        host,
+        move |wire| {
+            log.borrow_mut()
+                .push(String::from_utf8(wire.to_vec()).unwrap());
+            !retry.take()
+        },
+        move |wire| {
+            presence
+                .borrow_mut()
+                .push(String::from_utf8(wire.to_vec()).unwrap())
+        },
+    )
     .unwrap();
     ui.on_snapshot(|_| Ok(()));
     (ui, view, events)
@@ -131,7 +142,9 @@ fn invalid_current_input_fails_closed() {
         assert!(events.borrow().is_empty());
     }
     let (mut ui, mut view, _) = mount(Host::Mac, false);
-    assert!(ToastView::mount(&mut ui, &WINDOW.to_lowercase(), Host::Mac, |_| true).is_none());
+    assert!(
+        ToastView::mount(&mut ui, &WINDOW.to_lowercase(), Host::Mac, |_| true, |_| {}).is_none()
+    );
     let mut raw = frame(1, false).to_string();
     raw.extend(std::iter::repeat_n(' ', (1 << 20) - raw.len()));
     assert!(view.apply(1, Some(raw.as_bytes())));
@@ -207,6 +220,25 @@ fn panel_reports_changes_without_consuming_activation_or_dismissal() {
                 format!("1|{WINDOW}|2|{TOKEN}|hold|0|1"),
                 format!("1|{WINDOW}|2|{TOKEN}|dismiss")
             ]
+        );
+    }
+}
+
+#[test]
+fn a_rejected_click_cannot_drop_the_final_presence_update() {
+    for (host, label) in [(Host::Mac, MAC), (Host::Windows, WIN)] {
+        let (mut ui, mut view, events) = mount(host, true);
+        assert!(apply(&mut view, 1, frame(1, true)));
+        let row = panel(&ui);
+        let open = button(&ui, label);
+        assert_eq!(hover(&mut ui, row, true), 1);
+        click(&mut ui, open);
+        assert_eq!(hover(&mut ui, row, false), 1);
+        click(&mut ui, open);
+        assert_eq!(
+            events.take(),
+            ["hold|1|0", "activate", "hold|0|0", "activate"]
+                .map(|action| format!("1|{WINDOW}|1|{TOKEN}|{action}"))
         );
     }
 }
