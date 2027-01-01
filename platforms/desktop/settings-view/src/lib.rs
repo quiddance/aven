@@ -6,6 +6,7 @@ pub mod header;
 pub mod links;
 pub mod panes;
 mod preferences;
+pub mod profile_picker;
 pub mod profiles;
 pub mod protection;
 pub mod shortcuts;
