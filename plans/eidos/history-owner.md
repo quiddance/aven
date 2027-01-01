@@ -7,10 +7,11 @@ Reviewed on 2 January 2027 at Aven revision `9239b240`. The
 and [profile data adapter](../../platforms/macos/Sources/AvenKit/ProfileData.swift)
 supply the behavior in [Profile History](../../docs/UI_BEHAVIOR.md#aven-profile-history-on-macos).
 The [history store](../../core/Sources/AvenCore/ProfileHistory.swift)
-owns matching, retention and destination sanitization on Mac. The inactive
+owns matching and retention on Mac. Its destination filter lives in
+[HistoryMatch](../../core/Sources/AvenCore/HistoryMatch.swift) so imports,
+recording, store reads and both desktop clients use one policy. The inactive
 [desktop presentation](../../core/Sources/AvenCoreDesktopBridge/DesktopHistoryPresentation.swift)
-uses the shared [HistoryMatch](../../core/Sources/AvenCore/HistoryMatch.swift)
-and navigation policy for both desktop styles. This synthetic path does
+uses the shared navigation policy for both desktop styles. This synthetic path does
 not read a history database or change the browser's History command.
 
 ## Host contract
@@ -34,6 +35,12 @@ read. Loading hides old results until the lookup matches. A matching failure
 shows the error and a successful empty page shows the empty state. Private,
 protected, missing and unavailable profiles show no details and allow only
 Done. Denied admission or a foreign scope invalidates the presentation.
+
+The store strips sensitive query fields and fragments and suppresses
+the original title when it sanitizes a destination. The sheet requires
+an already approved address at display and dispatch, including the
+lookahead row. It rejects a page containing a file URL or a destination
+the store would change. This leaves other history sources unchanged.
 
 The owner accepts up to 101 visits and displays the first 100 in source
 order. Only the extra visit enables Older. Newer moves back 100 from a

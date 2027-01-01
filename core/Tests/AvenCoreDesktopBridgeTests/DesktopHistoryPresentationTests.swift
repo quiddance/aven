@@ -265,3 +265,55 @@ extension DesktopHistoryPresentationTests {
         XCTAssertFalse(pane.isCurrent(current: oversized, admitted: true))
     }
 }
+
+extension DesktopHistoryPresentationTests {
+    func testSheetRequiresAnUnchangedProfileHistoryAddress() throws {
+        let pane = History(scope: scope)
+        let address = "https://example.test/results?q=red%20fox&lang=en"
+        let item = try visit(address: address)
+        let current = source([item])
+        let page = try frame(pane, current)
+        XCTAssertEqual((page["rows"] as? [[String: String]])?.first?["address"], address)
+        XCTAssertEqual(
+            pane.resolve(action(pane, "open|0"), current: current, admitted: true),
+            .open(scope.profile, item.match.url))
+
+        for invalid in [
+            "file:///synthetic/document.txt", address + "#section", address + "&token=test",
+            address + "&%61pi-key=test", address + "&custom_token=test", address + "&Custom-Signature=test",
+        ] {
+            let changed = try visit(address: invalid)
+            let unsafe = source([changed])
+            XCTAssertNotNil(pane.present(current: current, admitted: true))
+            XCTAssertNil(pane.resolve(action(pane, "open|0"), current: unsafe, admitted: true))
+            XCTAssertNil(pane.present(current: unsafe, admitted: true))
+            XCTAssertNil(pane.present(current: source(Array(repeating: item, count: 100) + [changed]), admitted: true))
+        }
+    }
+
+    func testStoreDestinationKeepsPublicFieldsAndSignalsTitleSuppression() throws {
+        let safe = try XCTUnwrap(URL(string: "https://example.test/?q=red%20fox&lang=en"))
+        let clean = try XCTUnwrap(HistoryMatch.profileDestination(for: safe))
+        XCTAssertEqual(clean.url, safe)
+        XCTAssertFalse(clean.hasSensitiveFields)
+        for address in [
+            safe.absoluteString + "#section", safe.absoluteString + "&access_token=test",
+            "https://example.test/?q=red%20fox&%63ode=test&lang=en#fragment",
+        ] {
+            let url = try XCTUnwrap(URL(string: address))
+            let filtered = try XCTUnwrap(HistoryMatch.profileDestination(for: url))
+            XCTAssertEqual(filtered.url, safe)
+            XCTAssertTrue(filtered.hasSensitiveFields)
+            #if canImport(SQLite3) && canImport(ObjectiveC)
+                XCTAssertEqual(ProfileHistory.historyAddress(url), filtered.url)
+            #endif
+        }
+        for address in ["file:///synthetic/document.txt", "https://user:pass@example.test/"] {
+            let url = try XCTUnwrap(URL(string: address))
+            XCTAssertNil(HistoryMatch.profileDestination(for: url))
+            #if canImport(SQLite3) && canImport(ObjectiveC)
+                XCTAssertNil(ProfileHistory.historyAddress(url))
+            #endif
+        }
+    }
+}
