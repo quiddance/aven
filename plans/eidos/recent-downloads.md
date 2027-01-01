@@ -1,0 +1,46 @@
+# Recent Downloads · QUI-700, QUI-701 and QUI-704
+
+Reviewed Aven `531cc3be` and Eidos `b27be025` on 1 January 2027.
+[Mac footer](../../platforms/macos/Sources/AvenUI/AvenView.swift),
+[compact rows](../../platforms/macos/Sources/AvenUI/DownloadViews.swift),
+[Mac index](../../platforms/macos/Sources/AvenKit/DownloadIndex.swift),
+[Windows popup](../../platforms/windows/WinUI/DownloadViews.h) and
+[Windows ordering](../../platforms/windows/chromium/pinned_downloads.h)
+are Aven sources. The inactive preview reuses the [download controls](download-view.md).
+
+## Contract
+
+Keep a [presentation](../../core/Sources/AvenCoreDesktopBridge/DesktopRecentDownloads.swift)
+for each mounted regular footer. Bind events to this instance on the owning
+loop. Schedule the [pending timer](../../core/Sources/AvenCoreDesktopBridge/DesktopDownloadHover.swift)
+only when its token changes. Entering the button schedules opening after 240 ms.
+Leaving both regions schedules dismissal after 180 ms. Crossing between them
+preserves the rows. Ignore stale timers. A Windows download drag at dismissal
+restarts that delay. Reduced motion suppresses the 180 ms transition and
+preserves dwell. Reset immediately when Library takes over or the footer disappears.
+
+Only read the live, admitted selection. Mac supplies at most five recent
+records in index display order. Reject larger Mac deliveries on refresh and
+dispatch. Windows supplies every admitted transfer before ordering and limiting
+to twelve. This check covers one regular profile. Other accessible profiles
+in the Mac index and Windows private windows still need qualification.
+
+Use [DownloadView::mount_recent](../../platforms/desktop/download-view/src/lib.rs)
+once. Forward updates including revision and lifetime. No update keeps the
+current rows. Only a valid empty list displays “No recent downloads”. A clear
+removes the message and actions. Discard a rejected view and retire its owner.
+Disconnect popup callbacks before a new opening. Retire the owner on footer
+destruction. Each action consumes one scoped delivery. Recheck the transfer
+before any actual native effect.
+
+## Evidence
+
+The [Swift peer](../../tools/eidos-download-check/main.swift) and
+[Rust peer](../../platforms/desktop/download-view/examples/recent_downloads_exchange.rs)
+exercise dwell, crossing, pause, queued resume, dismissal, empty reopening and
+access loss without touching any files. The [hover tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopDownloadHoverTests.swift)
+cover timing inputs. [Selection tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopDownloadRowsTests.swift)
+cover oversized Mac input and stale actions. [Row tests](../../platforms/desktop/download-view/tests/controls.rs)
+cover both configurations. These checks use simulated events. Live focus,
+Escape, hit testing, native motion, artwork, file verification, completed-row
+age and host text, reveal, drag, menus and paired visuals remain open.

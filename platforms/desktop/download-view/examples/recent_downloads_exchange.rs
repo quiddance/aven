@@ -1,0 +1,102 @@
+//! Two synthetic owner configurations drive one compact list. No native transfer or file access.
+use aven_download_view::{DownloadView, Host};
+use eidos::{eidos_ui_event, signal, Bytes, Ui};
+use std::{
+    cell::RefCell,
+    io::{self, Write},
+    rc::Rc,
+};
+
+fn read() -> (u64, u64, String) {
+    let mut line = String::new();
+    assert!(io::stdin().read_line(&mut line).unwrap() > 0);
+    let mut parts = line.strip_suffix('\n').unwrap().splitn(3, ' ');
+    (
+        parts.next().unwrap().parse().unwrap(),
+        parts.next().unwrap().parse().unwrap(),
+        parts.next().unwrap().into(),
+    )
+}
+
+fn click(ui: &mut Ui, id: u32) -> bool {
+    // SAFETY: Empty synchronous event on this thread's synthetic root.
+    unsafe { eidos_ui_event(ui, id, 0, Bytes::default(), 0) == 1 }
+}
+
+fn main() {
+    let first = read();
+    let frame: serde_json::Value = serde_json::from_str(&first.2).unwrap();
+    let window = frame["window"].as_str().unwrap();
+    let row = frame["rows"][0]["id"].as_str().unwrap();
+    let windows = std::env::args().any(|argument| argument == "--windows");
+    let host = if windows {
+        Host::Windows {
+            animations_enabled: signal(true),
+        }
+    } else {
+        #[cfg(target_vendor = "apple")]
+        {
+            Host::Mac
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        {
+            panic!("Use --windows outside Apple hosts")
+        }
+    };
+    let mut ui = Ui::new("Recent Downloads", "space.aven.component", 360., 400.);
+    let sent = Rc::new(RefCell::new(None));
+    let result = sent.clone();
+    let mut panel = DownloadView::mount_recent(
+        &mut ui,
+        host,
+        window,
+        |_| true,
+        move |revision, lifetime, bytes| {
+            assert!(result
+                .replace(Some((revision, lifetime, bytes.to_vec())))
+                .is_none());
+        },
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let mut last = None;
+    let mut next = Some(first);
+    for action in ["Pause", "Resume"] {
+        let (revision, lifetime, bytes) = next.take().unwrap_or_else(read);
+        assert!(panel.apply(revision, lifetime, bytes.as_bytes()));
+        if !windows {
+            panel.hover(lifetime, Some(row));
+        }
+        if let Some(id) = last {
+            assert!(!click(&mut ui, id));
+        }
+        let label = format!(
+            "{action} {}",
+            if windows { "Example.txt" } else { "Download" }
+        );
+        let button = ui.inspect().into_iter().find(|n| n.label == label).unwrap();
+        assert!(click(&mut ui, button.id));
+        let live: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+        let token = live["token"].as_str().unwrap();
+        let expected = format!("1|{window}|{token}|{row}|{}", action.to_lowercase());
+        let (rev, life, data) = sent.take().unwrap();
+        assert_eq!((rev, life), (revision, lifetime));
+        assert_eq!(data, expected.as_bytes());
+        let mut out = io::stdout().lock();
+        out.write_all(&data).unwrap();
+        out.write_all(b"\n").unwrap();
+        out.flush().unwrap();
+        last = Some(button.id);
+    }
+    for empty in [false, true, false] {
+        let (revision, lifetime, bytes) = read();
+        assert_eq!(bytes.is_empty(), !empty);
+        assert!(panel.apply(revision, lifetime, bytes.as_bytes()));
+        let nodes = ui.inspect();
+        assert_eq!(nodes.iter().any(|n| n.text == "No recent downloads"), empty);
+        assert!(!nodes.iter().any(|n| n.text == "Example.txt"));
+        assert!(!click(&mut ui, last.unwrap()));
+    }
+    assert!(sent.take().is_none());
+    println!("dismissed");
+}

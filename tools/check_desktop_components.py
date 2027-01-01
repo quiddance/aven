@@ -13,7 +13,7 @@ import folio_build
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ROOT / ".local/desktop-components"
-EIDOS = "d3d5f3b38a009711ffdf2fec6dcfb950bcfa9108"
+EIDOS = "b27be02597a8a21a4121d8069963acea2cf392b8"
 WINDOWS = "aarch64-pc-windows-msvc"
 CRATES = (
     "platforms/desktop/identity",
@@ -56,6 +56,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopCommandSubmissionTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopConnectionBindingTests",
+    "AvenCoreDesktopBridgeTests.DesktopDownloadHoverTests",
     "AvenCoreDesktopBridgeTests.DesktopDownloadRowsTests",
     "AvenCoreDesktopBridgeTests.DesktopFindIntentsTests",
     "AvenCoreDesktopBridgeTests.DesktopLibraryArchiveTests",
@@ -300,6 +301,13 @@ def check_recent(swift, cargo):
     print("Recent Tabs: both owners resolved duplicate labels once without activation", flush=True)
 
 
+def check_downloads(swift, cargo):
+    pair = build_peers(swift, cargo, "download", "recent_downloads_exchange")
+    exchange(*pair)
+    exchange(*pair, "--windows", owner_flags=("--windows",))
+    print("Recent Downloads: both owners rejected queued playback after dismissal", flush=True)
+
+
 def check_startup(swift, cargo):
     pair = build_peers(swift, cargo, "settings", "startup_exchange", owner_name="startup")
     exchange(*pair)
@@ -345,6 +353,7 @@ def main():
         check_switcher(swift, cargo)
         check_recent(swift, cargo)
         check_startup(swift, cargo)
+        check_downloads(swift, cargo)
         verify_inputs(swift, cargo)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(f"Desktop component check failed: {error}") from error

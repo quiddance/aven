@@ -1,0 +1,72 @@
+import AvenCore
+import Foundation
+
+@testable import AvenCoreDesktopBridge
+
+private typealias Rows = DesktopDownloadRows
+
+private func publish(_ update: Rows.Update) throws {
+    var line = Data("\(update.stamp.revision) \(update.stamp.lifetime) ".utf8)
+    line.append(update.bytes)
+    line.append(10)
+    try FileHandle.standardOutput.write(contentsOf: line)
+}
+
+private func exchange(_ host: Rows.Host) throws -> Bool {
+    let workspace = Workspace()
+    let space = workspace.spaces[0]
+    let window = UUID()
+    let profile = space.profileID
+    let item = Rows.Item(
+        record: DownloadRecord(
+            id: "example", profile: profile, name: "Example.txt", path: "", source: "", mime: "",
+            state: .running, started: Date(timeIntervalSince1970: 100)),
+        generation: UUID(), fileType: "Document", windowsPercent: 25, externallyRemoved: false)
+    var selected = Rows.Selection(
+        scope: .init(window: window, space: space.id, profile: profile, isPrivate: false, presentation: UUID()),
+        workspace: workspace, accessRevision: 1, items: [item])
+    let panel = DesktopRecentDownloads(host: host, window: window) { selected }
+    defer { panel.retire() }
+    func open() -> Rows.Update? {
+        guard let show = panel.send(.button(true))?.hover.pending, show.delayMilliseconds == 240,
+            let opened = panel.send(.timer(show.token)), opened.hover.isPresented
+        else { return nil }
+        return opened.update
+    }
+
+    guard let first = open(), let crossing = panel.send(.button(false))?.hover.pending,
+        crossing.delayMilliseconds == 180, panel.send(.popup(true))?.update == nil,
+        let held = panel.send(.timer(crossing.token)), held.hover.isPresented, held.update == nil
+    else { return false }
+    try publish(first)
+    guard let pause = readLine() else { return false }
+    let expected = Rows.Target(
+        scope: selected.scope, record: item.record.id, generation: item.generation, action: .pause)
+    guard panel.resolve(Data(pause.utf8), from: first.stamp) == expected,
+        panel.resolve(Data(pause.utf8), from: first.stamp) == nil
+    else { return false }
+
+    selected.items[0].record.paused = true
+    selected.items[0].record.canResume = true
+    guard let paused = panel.refresh()?.update else { return false }
+    try publish(paused)
+    guard let queued = readLine(), let leave = panel.send(.popup(false))?.hover.pending,
+        let clear = panel.send(.timer(leave.token))?.update, clear.bytes.isEmpty,
+        panel.resolve(Data(queued.utf8), from: paused.stamp) == nil
+    else { return false }
+    try publish(clear)
+    selected.items = []
+    guard let empty = open(), empty.stamp.lifetime > paused.stamp.lifetime,
+        panel.resolve(Data(queued.utf8), from: paused.stamp) == nil
+    else { return false }
+    try publish(empty)
+    selected.accessRevision += 1
+    selected.scope = .init(window: window, space: space.id, profile: profile, isPrivate: true, presentation: UUID())
+    guard let denied = panel.refresh(), !denied.hover.isPresented, let withdrawn = denied.update,
+        withdrawn.bytes.isEmpty
+    else { return false }
+    try publish(withdrawn)
+    return readLine() == "dismissed"
+}
+
+exit((try? exchange(CommandLine.arguments.contains("--windows") ? .windows : .mac)) == true ? 0 : 1)

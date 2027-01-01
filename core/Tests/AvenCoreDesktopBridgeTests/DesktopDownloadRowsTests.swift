@@ -48,6 +48,28 @@ final class DesktopDownloadRowsTests: XCTestCase {
         return Data("1|\(window.uuidString)|\(frame.token.uuidString)|\(id.uuidString)|\(action)".utf8)
     }
 
+    func testOversizedMacRecentInputRevokesActionsAndClosesThePanel() throws {
+        var selected = selection((0..<5).map { item("Example.txt", .running, $0) })
+        let panel = DesktopRecentDownloads(host: .mac, window: window) { selected }
+        let token = try XCTUnwrap(panel.send(.button(true))?.hover.pending?.token)
+        let first = try XCTUnwrap(panel.send(.timer(token))?.update)
+        let frame = try JSONDecoder().decode(Frame.self, from: first.bytes)
+        XCTAssertEqual(frame.rows.count, 5)
+        let queued = try event(frame, "pause")
+        selected.items.append(item("Extra.txt", .running, 5))
+        XCTAssertNil(panel.resolve(queued, from: first.stamp))
+        let closed = try XCTUnwrap(panel.refresh())
+        XCTAssertFalse(closed.hover.isPresented)
+        XCTAssertTrue(try XCTUnwrap(closed.update).bytes.isEmpty)
+        selected.items.removeLast()
+        let fresh = try XCTUnwrap(panel.send(.button(true))?.hover.pending?.token)
+        let reopened = try XCTUnwrap(panel.send(.timer(fresh))?.update)
+        XCTAssertGreaterThan(reopened.stamp.lifetime, first.stamp.lifetime)
+        XCTAssertNil(panel.resolve(queued, from: first.stamp))
+        panel.retire()
+        XCTAssertNil(panel.send(.button(true)))
+    }
+
     func testSharedFixturesAndNoNativeIdentifiers() throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()

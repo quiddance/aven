@@ -29,6 +29,10 @@ struct DesktopDownloadHover {
     private var generation: UInt64 = 0
     private var pending: Timer?
 
+    var snapshot: Snapshot {
+        Snapshot(isPresented: presented, pending: pending, animationMilliseconds: 0)
+    }
+
     /// Windows supplies the native download drag status at expiry. Other hosts
     /// leave it false. Reduced motion changes the animation, never the dwell.
     @discardableResult

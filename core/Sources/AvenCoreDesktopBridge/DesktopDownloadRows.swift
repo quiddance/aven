@@ -202,13 +202,14 @@ final class DesktopDownloadRows {
         return Update(stamp: stamp, bytes: Data())
     }
 
-    func refresh() -> Update? {
+    func refresh(presenting: Bool = true) -> Update? {
         guard !busy, !retired else { return nil }
         busy = true
         defer { busy = false }
         active = nil
         guard revision < .max else { retire(); return nil }
         revision += 1
+        guard presenting else { return withdrawn() }
         guard let (scope, items, count) = visible() else { return retired ? nil : withdrawn() }
         if identity != scope {
             guard lifetime < .max else { retire(); return nil }
