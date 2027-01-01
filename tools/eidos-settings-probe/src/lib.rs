@@ -4,7 +4,9 @@ pub use aven_combined_probe::{
 };
 mod archive_search;
 mod history;
+mod profile_capture;
 pub use history::aven_history_probe_create;
+pub use profile_capture::aven_profile_capture_create;
 mod links;
 pub use links::{aven_links_probe_create, aven_shortcuts_probe_create};
 mod workspace;
