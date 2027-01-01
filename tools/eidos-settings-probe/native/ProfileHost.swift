@@ -108,17 +108,21 @@ private final class ProfileHost {
             let menus = views.compactMap { $0 as? NSPopUpButton }.filter { $0.accessibilityLabel() == picker }
             let switches = views.compactMap { $0 as? NSSwitch }.filter { $0.accessibilityLabel() == ask }
             let counts = views.compactMap { $0 as? NSTextField }.filter { $0.stringValue.hasPrefix(count) }
+            let management = views.compactMap { $0 as? NSButton }.filter {
+                $0.title == "Manage Profiles" || $0.accessibilityLabel() == "Manage Profiles"
+            }
             if step == 5 {
-                precondition(menus.isEmpty && switches.isEmpty && counts.isEmpty)
+                precondition(menus.isEmpty && switches.isEmpty && counts.isEmpty && management.isEmpty)
                 precondition(
                     !views.compactMap { $0 as? NSButton }.contains {
-                        $0.accessibilityLabel() == folder || $0.accessibilityLabel() == "Manage Profiles"
+                        $0.accessibilityLabel() == folder
                     })
                 break
             }
 
             let other = step == 2 || step == 3
-            guard menus.count == 1, let menu = menus.first, visible(menu), menu.isEnabled,
+            guard management.count == 1, let manage = management.first, visible(manage), manage.isEnabled,
+                menus.count == 1, let menu = menus.first, visible(menu), menu.isEnabled,
                 menu.itemTitles == ["Test", "Test"], menu.indexOfSelectedItem == (other ? 1 : 0),
                 menu.itemArray.allSatisfy({ $0.isEnabled && $0.target != nil && $0.action != nil }),
                 switches.count == 1, let toggle = switches.first, visible(toggle), toggle.isEnabled,

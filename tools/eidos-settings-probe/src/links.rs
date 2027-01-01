@@ -191,6 +191,7 @@ pub extern "C" fn aven_links_probe_create() -> *mut Ui {
             (2, "16|1", "general"),
         ],
         present,
+        false,
     )
 }
 
@@ -208,6 +209,7 @@ pub extern "C" fn aven_shortcuts_probe_create(platform: u32) -> *mut Ui {
             &MAC_JOURNEY
         },
         move |view, n| present_shortcuts(view, n, platform == 2),
+        false,
     )
 }
 
@@ -231,42 +233,98 @@ const fn shortcut_journey(diagnostics: &'static str) -> [StepAction; 11] {
     ]
 }
 
+/// Synthetic profile selection and preference changes in the same Settings root.
+#[no_mangle]
+pub extern "C" fn aven_profiles_probe_create(platform: u32) -> *mut Ui {
+    if !matches!(platform, 1 | 2) {
+        return std::ptr::null_mut();
+    }
+    create(
+        "space.aven.profilesprobe",
+        &[
+            (11, "1|select|1", "other"),
+            (7, "2|ask|0", "ask"),
+            (11, "3|select|0", "original"),
+            (2, "4|1", "general"),
+        ],
+        move |view, n| present_profiles(view, n, platform == 2),
+        true,
+    )
+}
+
+fn present_profiles(view: &mut SettingsPanes, revision: u64, windows: bool) -> bool {
+    if revision == 5 {
+        return present_general(view, revision, &navigation(windows, revision, 1));
+    }
+    let second = matches!(revision, 2 | 3);
+    let style = if windows { "windows" } else { "mac" };
+    let header = serde_json::to_vec(&json!({
+        "version":1,"window":WINDOW,"session":id(11).as_str(),"revision":revision,"style":style,
+        "profiles":["Test","Test"],"selected":u8::from(second),
+        "spaces":if second {0} else {2},"canRemove":true
+    }))
+    .unwrap();
+    let body = serde_json::to_vec(&json!({
+        "version":1,"window":WINDOW,"session":id(7).as_str(),"revision":revision,"style":style,
+        "ask":revision == 2,"folder":if second {"Second folder"} else {"First folder"}
+    }))
+    .unwrap();
+    view.present(
+        revision,
+        &navigation(windows, revision, 4),
+        Pane::ManagedProfiles {
+            revision,
+            header: &header,
+            frame: &body,
+        },
+    )
+}
+
 fn create(
     name: &'static str,
     journey: &'static [StepAction],
     present: impl Fn(&mut SettingsPanes, u64) -> bool + 'static,
+    profiles: bool,
 ) -> *mut Ui {
     eidos::create_app(move || {
         let mut ui = Ui::new("Settings", name, 880., 720.);
         let step = Rc::new(Cell::new(Step::Snapshot(1)));
         let actions = step.clone();
         let sink = ui.host_intents();
-        let view = SettingsPanes::mount(
-            &mut ui,
-            &id(1),
-            PaneSessions {
-                navigation: id(2),
-                general: general::sessions(),
-                links: id(6),
-                profiles: id(7),
-                autofill: id(8),
-                shortcuts: id(9),
-                protection: id(10),
-            },
-            move |wire| {
-                if let Step::Action(n) = actions.replace(Step::Retired) {
-                    let (session, suffix, marker) = journey[usize::from(n - 1)];
-                    if wire == format!("1|{WINDOW}|{}|{suffix}", id(session).as_str()).as_bytes() {
-                        if sink.send(marker) {
-                            actions.set(Step::Snapshot(n + 1));
-                        }
-                        return;
+        let sessions = PaneSessions {
+            navigation: id(2),
+            general: general::sessions(),
+            links: id(6),
+            profiles: id(7),
+            autofill: id(8),
+            shortcuts: id(9),
+            protection: id(10),
+        };
+        let emit = move |wire: &[u8]| {
+            if let Step::Action(n) = actions.replace(Step::Retired) {
+                let (session, suffix, marker) = journey[usize::from(n - 1)];
+                if wire == format!("1|{WINDOW}|{}|{suffix}", id(session).as_str()).as_bytes() {
+                    if sink.send(marker) {
+                        actions.set(Step::Snapshot(n + 1));
                     }
+                    return;
                 }
-                // A stale or malformed emission must also fail the final silence check.
-                sink.send("unexpected");
-            },
-        )
+            }
+            // A stale or malformed emission must also fail the final silence check.
+            sink.send("unexpected");
+        };
+        let view = if profiles {
+            SettingsPanes::mount_with_profile_picker(
+                &mut ui,
+                &id(1),
+                sessions,
+                &id(11),
+                |_, _, _| None,
+                emit,
+            )
+        } else {
+            SettingsPanes::mount(&mut ui, &id(1), sessions, emit)
+        }
         .expect("fixed synthetic Settings sessions");
         let view = RefCell::new(view);
         ui.on_snapshot(move |bytes| {
