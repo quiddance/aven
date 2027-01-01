@@ -27,11 +27,10 @@ on 43-unit rows, 3 between rows and 8 around the results.
 
 Use the same keyed controls and platform placement for both layouts.
 A single logical unit reserves space for the Eidos separator above the
-strip on Windows and below it on Mac. The pinned SDK has no standalone
-hairline. Replace the slot when the framework control is available.
-No custom divider is drawn. Windows still needs strip suppression on narrow
-or short windows and in empty search. Both layouts need their native
-height caps and scrolling for long lists.
+strip on Windows and below it on Mac. The #58 preview reserved the slot
+without drawing a line. Eidos #59 supplies a standalone hairline for
+QUI-782. The [scrolling preview](#scrolling) now limits both lists and
+suppresses the Windows strip on short windows.
 
 [Layout tests](../../platforms/desktop/command-view/tests/layout.rs)
 inspect Eidos frames through reordering, removal, notices, restoration
@@ -76,4 +75,12 @@ twice on Eidos `b27be025`. The [WinUI host](../../tools/eidos-settings-probe/nat
 failed its initial command check because the scroll template had not loaded.
 Two isolated diagnostic runs after a native layout pass succeeded.
 On Eidos `cc5dce81` the original Windows host passed twice without any
-host changes. Keep the failing pinned run on record pending SDK adoption.
+host changes.
+
+On 1 January 2027 UTC, both native hosts exercised the public Eidos #59
+candidate `20a63952`. The WinUI host passed twice unchanged. The Mac probe
+[waits for intent delivery](../../tools/eidos-settings-probe/native/Command.md#intent-delivery--qui-736)
+and passed six times after an intermittent Shift-Return failure. The
+[component pin](component-check.md) uses the identical merged source.
+Keep the original #58 failure as a baseline. These checks cover startup,
+input and retirement. They do not establish pixel or scrolling parity.

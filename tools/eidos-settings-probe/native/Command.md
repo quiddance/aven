@@ -42,6 +42,17 @@ Apple host dispatches its intent callback asynchronously. The corrected
 probe passed six consecutive runs in the hidden guest. This exercises
 a component in isolation. Browser E2Es and visual parity remain separate.
 
+The public candidate and [merged Eidos #59](https://github.com/quiddance/eidos/pull/59)
+have tree `251258e3cca2d8303c5f7a77d90fcfdbc8b61123`. The Windows host built
+on the Mac at `2c87d3c9` passed twice in the Windows guest without host
+changes. Each run verified the executable, icon font, license and 53
+runtime files. The Mac-only delivery check at `27c1a5a7` used the same SDK.
+
+| Guest executable | SHA-256 |
+| --- | --- |
+| AppKit | `ecc063ae4172247abe67508486f01e9776c3b7378c1fa83687f72a98647027e5` |
+| WinUI | `75624794b1bd39134ddc9ba78772b7da5a5fc6d65ed926136bc6bcaff75fe868` |
+
 ## Host build and isolation
 
 Build the [combined probe](../README.md) and EidosHost static Apple
