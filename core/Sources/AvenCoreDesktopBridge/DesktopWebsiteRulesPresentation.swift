@@ -35,10 +35,6 @@ final class DesktopWebsiteRulesPresentation {
         var rules: [Rule]
 
         static let byteLimit = 1 << 20
-
-        static func fits(ruleCount: Int, pickerBytes: Int) -> Bool {
-            ruleCount <= 4096 && pickerBytes > 0 && pickerBytes <= byteLimit && ruleCount + 1 <= (8 << 20) / pickerBytes
-        }
     }
 
     private struct Presentation: DesktopSettingsEvidence {
@@ -48,7 +44,7 @@ final class DesktopWebsiteRulesPresentation {
         let access: UInt64?
         let space, profile: UUID
         let ids: [UUID]
-        let pickerBytes: Int
+        let budget: DesktopSettingsPickerBudget
 
         // Only one assignment changes. Reuse the already validated labels and
         // sorted rows instead of parsing every host again on each keystroke.
@@ -57,7 +53,7 @@ final class DesktopWebsiteRulesPresentation {
             guard frame.revision < .max,
                 candidate.setWebsiteProfile(ids[profile], for: host, isPrivate: false),
                 let assignments = candidate.websiteProfiles, assignments[host] == ids[profile],
-                Frame.fits(ruleCount: assignments.count, pickerBytes: pickerBytes)
+                budget.fits(ruleCount: assignments.count)
             else { return false }
             var next = frame
             next.revision += 1
@@ -219,16 +215,15 @@ final class DesktopWebsiteRulesPresentation {
         let assignments = workspace.websiteProfiles ?? [:]
         guard profiles.count <= 4096 else { return nil }
         var positions: [UUID: Int] = [:]
-        // Each row's picker materializes its own copy of the complete option list.
-        var pickerBytes = 0
         for (index, profile) in profiles.enumerated() {
             guard positions.updateValue(index, forKey: profile.id) == nil,
                 owner?.profileIsAccessible(profile.id) != false, Self.validLabel(profile.name)
             else { return nil }
-            pickerBytes += profile.name.utf8.count + 64
         }
+        let labels = profiles.map(\.name)
+        let budget = DesktopSettingsPickerBudget(labels: labels)
         guard let active = positions[space.profileID],
-            Frame.fits(ruleCount: assignments.count, pickerBytes: pickerBytes)
+            budget.fits(ruleCount: assignments.count)
         else { return nil }
         var rules: [Rule] = []
         for (host, id) in assignments.sorted(by: { $0.key < $1.key }) {
@@ -239,10 +234,10 @@ final class DesktopWebsiteRulesPresentation {
         }
         let frame = Frame(
             window: scope.window, session: session, revision: revision, style: style,
-            profiles: profiles.map(\.name), draftProfile: draftProfile.flatMap { positions[$0] } ?? active, rules: rules
+            profiles: labels, draftProfile: draftProfile.flatMap { positions[$0] } ?? active, rules: rules
         )
         return Presentation(
             scope: scope, frame: frame, sourceRevision: sourceRevision, access: owner?.protectedAccessRevision,
-            space: space.id, profile: space.profileID, ids: profiles.map(\.id), pickerBytes: pickerBytes)
+            space: space.id, profile: space.profileID, ids: profiles.map(\.id), budget: budget)
     }
 }

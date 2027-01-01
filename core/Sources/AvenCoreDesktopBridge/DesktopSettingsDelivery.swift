@@ -1,5 +1,20 @@
 import Foundation
 
+/// Each rule mounts a picker with its own copy of the labels. The sheet
+/// also mounts one picker for the draft profile or fallback destination.
+struct DesktopSettingsPickerBudget: Equatable {
+    private let bytes: Int
+
+    init(labels: [String], overhead: Int = 0) {
+        bytes = labels.reduce(overhead) { $0 + $1.utf8.count + 64 }
+    }
+
+    func fits(ruleCount: Int) -> Bool {
+        (0...4096).contains(ruleCount) && (1...(1 << 20)).contains(bytes)
+            && ruleCount + 1 <= (8 << 20) / bytes
+    }
+}
+
 protocol DesktopSettingsEvidence: Equatable {
     associatedtype Frame: Encodable
     var scope: DesktopSettingsNavigation.Scope { get }
