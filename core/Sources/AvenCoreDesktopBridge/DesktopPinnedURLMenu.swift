@@ -18,17 +18,17 @@ final class DesktopPinnedURLMenu {
         let canReplace: Bool
     }
 
-    private struct Opening: Equatable {
-        let authority: DesktopPinnedURLAccess.Authority
-        let canReplace: Bool
-        let pending: Bool
+    private enum State {
+        case initial
+        case active(DesktopPinnedURLAccess.MenuOpening)
+        case editing(DesktopPinnedURLAccess.MenuOpening)
+        case retired
     }
 
     let session = UUID()
     private(set) var revision: UInt64 = 0
     private let target: DesktopPinnedURLAccess
-    private var active: Opening?
-    private var retired = false
+    private var state = State.initial
 
     init(scope: Scope, macSource: UUID, tab: UUID) {
         target = .init(scope: scope, tab: tab, access: .init(macSource: macSource))
@@ -38,24 +38,22 @@ final class DesktopPinnedURLMenu {
         target = .init(scope: scope, tab: tab, access: .init(owner: owner))
     }
 
-    func retire() {
-        active = nil
-        retired = true
-    }
+    func retire() { state = .retired }
 
-    private func read(_ current: Source) -> Opening? {
-        guard let snapshot = target.read(current, session: session) else { return nil }
-        let pin = snapshot.pin
-        let replace: Bool
-        switch snapshot.authority.source {
-        case .macOS: replace = pin.canReplacePinnedURL
-        case .windows: replace = pin.canReplaceDesktopPinnedAddress
-        }
-        return Opening(authority: snapshot.authority, canReplace: replace, pending: pin.pendingWebNavigation == true)
+    /// Transfer once. The same window and Space must present under a new generation.
+    func takeEditor(_ current: Source) -> DesktopPinnedURLEditor? {
+        guard case .editing(let original) = state else { return nil }
+        retire()
+        let scope = current.scope
+        guard scope.window == target.scope.window, scope.space == target.scope.space,
+            scope.generation != target.scope.generation
+        else { return nil }
+        let next = DesktopPinnedURLAccess(scope: scope, tab: target.tab, access: target.access)
+        return DesktopPinnedURLEditor(target: next, original: original, current: current)
     }
 
     func present(_ current: Source) -> Data? {
-        guard !retired, active == nil, let opening = read(current) else {
+        guard case .initial = state, let opening = target.read(current, session: session)?.menuOpening else {
             retire()
             return nil
         }
@@ -65,12 +63,12 @@ final class DesktopPinnedURLMenu {
             retire()
             return nil
         }
-        active = opening
+        state = .active(opening)
         return bytes
     }
 
     func isCurrent(_ current: Source) -> Bool {
-        guard let active, read(current) == active else {
+        guard case .active(let active) = state, target.read(current, session: session)?.menuOpening == active else {
             retire()
             return false
         }
@@ -78,10 +76,10 @@ final class DesktopPinnedURLMenu {
     }
 
     func resolve(_ bytes: Data, current: Source) -> Effect? {
-        guard isCurrent(current), let active else { return nil }
+        guard isCurrent(current), case .active(let active) = state else { return nil }
         let prefix = "1|\(session.uuidString)|\(revision)|"
         if bytes.elementsEqual((prefix + "edit").utf8) {
-            retire()
+            state = .editing(active)
             return .edit(space: target.scope.space, tab: target.tab, address: active.authority.address)
         }
         guard active.canReplace, bytes.elementsEqual((prefix + "replace").utf8) else { return nil }

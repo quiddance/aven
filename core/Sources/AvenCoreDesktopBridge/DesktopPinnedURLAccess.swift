@@ -14,11 +14,26 @@ struct DesktopPinnedURLAccess {
         var address: String { saved ?? current }
     }
 
+    struct MenuOpening: Equatable {
+        let authority: Authority
+        let canReplace: Bool
+        let pending: Bool
+    }
+
     struct Snapshot {
         let workspace: Workspace
         let authority: Authority
         let profile: UUID
         let pin: AvenTab
+
+        var menuOpening: MenuOpening {
+            let replace: Bool
+            switch authority.source {
+            case .macOS: replace = pin.canReplacePinnedURL
+            case .windows: replace = pin.canReplaceDesktopPinnedAddress
+            }
+            return MenuOpening(authority: authority, canReplace: replace, pending: pin.pendingWebNavigation == true)
+        }
     }
 
     let scope: DesktopSpaceAccess.Scope

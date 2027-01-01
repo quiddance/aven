@@ -77,10 +77,63 @@ final class DesktopPinnedURLMenuTests: XCTestCase {
         try check(menu, fallback, canReplace: false)
         let edit = command(menu, "edit")
         XCTAssertEqual(menu.resolve(edit, current: fallback), .edit(space: space.id, tab: tab, address: current))
-        let editor = DesktopPinnedURLEditor(scope: scope, macSource: store, tab: tab)
-        XCTAssertNotNil(editor.present(fallback))
+        let next = mac(model, .init(window: scope.window, space: space.id, generation: UUID()))
+        let editor = try XCTUnwrap(menu.takeEditor(next))
+        XCTAssertNil(menu.takeEditor(next))
+        XCTAssertNotNil(editor.present(next))
         XCTAssertNotEqual(editor.session, menu.session)
-        XCTAssertNil(editor.resolve(edit, current: fallback))
+        XCTAssertNil(editor.resolve(edit, current: next))
+        XCTAssertNil(menu.resolve(edit, current: fallback))
+    }
+
+    func testEditTransferBindsOriginalPinUntilFirstFrame() throws {
+        let model = try fixture()
+        let space = model.spaces[1]
+        let scope = Menu.Scope(window: UUID(), space: space.id, generation: UUID())
+        let original = mac(model, scope)
+        let next = Menu.Scope(window: scope.window, space: space.id, generation: UUID())
+        let valid = mac(model, next)
+        func select() throws -> Menu {
+            let menu = Menu(scope: scope, macSource: store, tab: space.tabs[0].id)
+            try check(menu, original, canReplace: true)
+            XCTAssertNotNil(menu.resolve(command(menu, "edit"), current: original))
+            return menu
+        }
+
+        let dismissed = try select()
+        dismissed.retire()
+        XCTAssertNil(dismissed.takeEditor(valid))
+        var denied = valid
+        denied.availability = .macOS(source: store, revision: 1, workspace: model, isPrivate: false, accessible: [])
+        var revised = valid
+        revised.availability = .macOS(
+            source: store, revision: 2, workspace: model, isPrivate: false,
+            accessible: [model.profiles[0].id])
+        var removed = model
+        removed.spaces[1].tabs.removeFirst()
+        var moved = model
+        moved.spaces[1].tabs[0].folderID = UUID()
+        var savedChanged = model
+        savedChanged.spaces[1].tabs[0].pinnedURL = try XCTUnwrap(URL(string: "https://another.invalid/"))
+        var currentChanged = model
+        currentChanged.spaces[1].tabs[0].url = try XCTUnwrap(URL(string: "https://changed.invalid/"))
+        var pending = model
+        pending.spaces[1].tabs[0].pendingWebNavigation = true
+        for change in [
+            original, denied, revised, mac(removed, next), mac(moved, next), mac(savedChanged, next),
+            mac(currentChanged, next), mac(pending, next),
+            mac(model, .init(window: UUID(), space: space.id, generation: UUID())),
+            mac(model, .init(window: scope.window, space: model.spaces[0].id, generation: UUID())),
+        ] {
+            let rejected = try select()
+            XCTAssertNil(rejected.takeEditor(change))
+            XCTAssertNil(rejected.takeEditor(valid))
+            let menu = try select()
+            let editor = try XCTUnwrap(menu.takeEditor(valid))
+            XCTAssertNil(editor.present(change))
+            XCTAssertNil(editor.present(valid))
+            XCTAssertNil(menu.takeEditor(valid))
+        }
     }
 
     func testLateCallbacksAndDismissalAreTerminal() throws {
@@ -129,7 +182,15 @@ final class DesktopPinnedURLMenuTests: XCTestCase {
         }
         let menu = Menu(scope: scope, owner: owner, tab: space.tabs[0].id)
         try check(menu, source, canReplace: true)
+        let editing = Menu(scope: scope, owner: owner, tab: space.tabs[0].id)
+        try check(editing, source, canReplace: true)
+        XCTAssertNotNil(editing.resolve(command(editing, "edit"), current: source))
+        var next = source
+        next.scope = .init(window: scope.window, space: space.id, generation: UUID())
+        let editor = try XCTUnwrap(editing.takeEditor(next))
         owner.protectedAccessChanged()
+        XCTAssertNil(editor.present(next))
+        XCTAssertNil(editing.takeEditor(next))
         XCTAssertNil(menu.resolve(command(menu, "replace"), current: source))
         XCTAssertEqual(owner.rawSnapshot, before)
     }

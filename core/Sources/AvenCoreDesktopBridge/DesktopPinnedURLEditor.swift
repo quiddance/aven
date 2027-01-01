@@ -13,6 +13,7 @@ final class DesktopPinnedURLEditor {
 
     private let editor = DesktopNameEditor<DesktopPinnedURLAccess.Authority, Effect>()
     private let target: DesktopPinnedURLAccess
+    private var handoff: DesktopPinnedURLAccess.MenuOpening?
 
     var session: UUID { editor.session }
     var revision: UInt64 { editor.revision }
@@ -25,10 +26,20 @@ final class DesktopPinnedURLEditor {
         target = .init(scope: scope, tab: tab, access: .init(owner: owner))
     }
 
-    func retire() { editor.retire() }
+    init?(target: DesktopPinnedURLAccess, original: DesktopPinnedURLAccess.MenuOpening, current: Source) {
+        self.target = target
+        handoff = original
+        guard read(current) != nil else { return nil }
+    }
+
+    func retire() {
+        handoff = nil
+        editor.retire()
+    }
 
     private func read(_ current: Source) -> Workspace? {
         guard !editor.retired, let snapshot = target.read(current, session: session),
+            handoff == nil || handoff == snapshot.menuOpening,
             editor.bind(
                 snapshot.authority, profile: snapshot.profile, in: snapshot.workspace,
                 style: snapshot.authority.source.style,
@@ -42,7 +53,9 @@ final class DesktopPinnedURLEditor {
 
     func present(_ current: Source, failedSave: Data? = nil) -> Data? {
         guard read(current) != nil else { return nil }
-        return editor.present(failedSave: failedSave)
+        guard let frame = editor.present(failedSave: failedSave) else { return nil }
+        handoff = nil
+        return frame
     }
 
     func isCurrent(_ current: Source) -> Bool {
