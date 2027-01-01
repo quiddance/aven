@@ -376,6 +376,73 @@ private func checkTraffic(
     return readLine() == "traffic verified"
 }
 
+private func checkProfileEditor(
+    _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
+    workspace: Workspace, selected: DesktopProfilePresentation.Selection
+) throws -> Bool {
+    typealias Editor = DesktopProfileEditor
+    struct Edit: Decodable {
+        let revision: UInt64
+        let name: String
+    }
+    let scope = navigation.snapshot.scope
+    let availability: Editor.Availability =
+        owner != nil
+        ? .windows(selection: selected)
+        : .macOS(
+            .init(
+                scope: scope, source: source, revision: 1, workspace: workspace,
+                profile: selected.profile, accessible: true), selection: selected)
+    guard let original = workspace.profiles.first(where: { $0.id == selected.profile }) else { return false }
+    let fallback = owner == nil ? "person.crop.circle.fill" : nil
+    for mode in [Editor.Mode.create, .edit] {
+        let editor =
+            owner.map { Editor(navigation: navigation, owner: $0, mode: mode) }
+            ?? Editor(navigation: navigation, macSource: source, mode: mode)
+        defer { editor.retire() }
+        try send(Data(editor.session.uuidString.utf8))
+        let save: Editor.Effect =
+            mode == .create
+            ? .create(name: "Atlas", icon: fallback)
+            : .edit(selected.profile, name: "Atlas", icon: original.icon ?? fallback)
+        var submission: Data?
+        attempts: for expected in [save, .cancel] {
+            try send(
+                editor.present(
+                    from: scope, current: host, admitted: true, availability: availability,
+                    failedSave: submission))
+            while true {
+                guard let line = readLine() else { return false }
+                if line == "withdraw" {
+                    guard mode == .edit, expected == .cancel,
+                        editor.isCurrent(current: host, admitted: true, availability: availability),
+                        !editor.isCurrent(current: host, admitted: false, availability: availability),
+                        !editor.isCurrent(current: host, admitted: true, availability: availability)
+                    else { return false }
+                    try send(Data("retired".utf8))
+                    break attempts
+                }
+                let bytes = Data(line.utf8)
+                if line.hasPrefix("{") {
+                    let input = try JSONDecoder().decode(Edit.self, from: bytes)
+                    let ticket = editor.validate(
+                        revision: input.revision, name: input.name, current: host,
+                        admitted: true, availability: availability)
+                    try send(JSONEncoder().encode(ticket))
+                    continue
+                }
+                guard
+                    editor.resolve(bytes, current: host, admitted: true, availability: availability) == expected,
+                    editor.resolve(bytes, current: host, admitted: true, availability: availability) == nil
+                else { return false }
+                submission = bytes
+                break
+            }
+        }
+    }
+    return true
+}
+
 // Reuse the same Settings window and synthetic stores. OS commands stop at typed effects.
 private func checkPanes(
     _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
@@ -586,6 +653,10 @@ private func checkPanes(
     let state = profileState(10)
     try send(
         profiles.present(from: target, current: host, admitted: true, availability: state, resetProviderDraft: true))
+    guard
+        try checkProfileEditor(
+            navigation, host, owner: owner, source: source, workspace: workspace, selected: selected)
+    else { return false }
     guard select(.autofill), !profiles.isCurrent(current: host, admitted: true, availability: state) else {
         return false
     }

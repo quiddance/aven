@@ -2,7 +2,7 @@
 
 [ProfileEditor](../../platforms/desktop/settings-view/src/profile_editor.rs) is
 one inactive Settings preview for macOS and Windows. Mount once per authorized
-opening with a fresh session. The owner retains the profile identity, existing
+opening with a fresh session. The [owner](profile-editor-owner.md) retains the profile identity, existing
 or default icon, validation, persistence and dismissal. This preview has no
 icon picker or production Settings connection.
 
@@ -40,7 +40,8 @@ no name. The owner must verify authorization and ticket freshness at save.
 
 Windows shows the native invalid-draft guidance, including its optional
 icon reference, and reports saving while awaiting replacement. On failure,
-send a fresh revision with the latest draft and `failed` set. The card shows
+return the original Save action to the owner. Only a matching failure gets
+a fresh revision with the latest draft and `failed` set. The card shows
 platform-specific failure text and obtains a fresh validation decision.
 Windows uses a polite live region. macOS uses error text. There is no added
 animation or motion preference dependency.

@@ -50,6 +50,7 @@ final class DesktopProfileEditor {
     private var draft: String?
     private var ticket: UInt64 = 0
     private var pending: Effect?
+    private var submission: Data?
 
     init(navigation: Navigation, owner: DesktopWorkspace, mode: Mode) {
         access = Access(.profiles, navigation: navigation, owner: owner)
@@ -67,6 +68,7 @@ final class DesktopProfileEditor {
         opening = nil
         draft = nil
         pending = nil
+        submission = nil
     }
 
     private func read(
@@ -116,11 +118,12 @@ final class DesktopProfileEditor {
 
     func present(
         from scope: Navigation.Scope, current host: Navigation.Host, admitted: Bool,
-        availability: Availability, failed: Bool = false
+        availability: Availability, failedSave: Data? = nil
     ) -> Data? {
         guard read(scope, host, admitted, availability) != nil, let opening,
-            failed == (phase == .submitted)
+            failedSave == submission
         else { return nil }
+        submission = nil
         pending = nil
         guard revision < .max, let draft, opening.accepts(draft) else {
             retire()
@@ -129,7 +132,7 @@ final class DesktopProfileEditor {
         revision += 1
         let frame = Frame(
             session: session, revision: revision, style: opening.evidence.style, mode: mode.rawValue,
-            name: draft, failed: failed)
+            name: draft, failed: failedSave != nil)
         guard let data = try? JSONEncoder().encode(frame), data.count <= 64 * 1024 else {
             retire()
             return nil
@@ -181,6 +184,7 @@ final class DesktopProfileEditor {
         }
         guard let effect = pending, bytes.elementsEqual((prefix + "save|\(ticket)").utf8) else { return nil }
         pending = nil
+        submission = bytes
         phase = .submitted
         return effect
     }

@@ -491,6 +491,65 @@ fn traffic(window: &Id) {
     emit(b"traffic verified");
 }
 
+fn profile_editor(windows: bool) {
+    use aven_settings_view::profile_editor::ProfileEditor;
+    for primary in ["Create Profile", "Save"] {
+        let mut ui = Ui::new("Profiles", "space.aven.component", 460., 400.);
+        let mut editor = ProfileEditor::mount(
+            &mut ui,
+            &line(),
+            |revision, name| {
+                emit(
+                    serde_json::json!({"revision": revision, "name": name})
+                        .to_string()
+                        .as_bytes(),
+                );
+                serde_json::from_str(&line()).unwrap()
+            },
+            emit,
+        )
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let field = if windows { "Profile name" } else { "Name" };
+        let button = |ui: &Ui, text: &str| {
+            ui.inspect()
+                .into_iter()
+                .find(|n| n.kind == 3 && n.text == text)
+                .unwrap()
+                .id
+        };
+        assert!(editor.apply(1, Some(line().as_bytes())));
+        let original = button(&ui, primary);
+        let name = ui.inspect().into_iter().find(|n| n.label == field).unwrap();
+        assert_eq!(name.text.is_empty(), primary == "Create Profile");
+        edit(&mut ui, name.id, "  ");
+        assert!(!click(&mut ui, original));
+        edit(&mut ui, name.id, " Atlas ");
+        assert!(click(&mut ui, original));
+        assert!(editor.apply(2, Some(line().as_bytes())));
+        assert!(!click(&mut ui, original));
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == field && n.text == " Atlas "));
+        let cancel = button(&ui, "Cancel");
+        let retry = button(&ui, primary);
+        if primary == "Save" {
+            emit(b"withdraw");
+            assert_eq!(line(), "retired");
+        } else {
+            assert!(click(&mut ui, cancel));
+        }
+        drop(editor);
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == field || n.text == " Atlas "));
+        assert!(!click(&mut ui, retry));
+        assert!(!click(&mut ui, cancel));
+    }
+}
+
 fn preferences_window(window: &Id, windows: bool) {
     use aven_settings_view::panes::{Pane, PaneSessions, SettingsPanes};
     let id = || Id::try_from(line()).unwrap();
@@ -756,6 +815,7 @@ fn preferences_window(window: &Id, windows: bool) {
                 assert!(!ui.inspect().iter().any(|n| n.label == "Remove Atlas"));
                 assert!(!click(&mut ui, old_remove.unwrap()));
                 let remove = node(&ui, "Remove Index");
+                profile_editor(windows);
                 let section = node(&ui, "Passwords & Autofill");
                 assert!(click(&mut ui, section));
                 let nav = line();

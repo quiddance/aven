@@ -51,8 +51,9 @@ final class DesktopProfileEditorTests: XCTestCase {
         let scope = navigation.snapshot.scope
         let current = facts(scope)
         let editor = Editor(navigation: navigation, macSource: source, mode: .edit)
-        func present(failed: Bool = false) throws -> NSDictionary {
-            let data = editor.present(from: scope, current: mac, admitted: true, availability: current, failed: failed)
+        func present(failedSave: Data? = nil) throws -> NSDictionary {
+            let data = editor.present(
+                from: scope, current: mac, admitted: true, availability: current, failedSave: failedSave)
             return try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(data)) as? NSDictionary)
         }
         func resolve(_ event: Data) -> Editor.Effect? {
@@ -82,7 +83,7 @@ final class DesktopProfileEditorTests: XCTestCase {
         XCTAssertNil(resolve(cancel))
         XCTAssertNil(editor.present(from: scope, current: mac, admitted: true, availability: current))
         XCTAssertEqual(
-            try present(failed: true),
+            try present(failedSave: save),
             [
                 "version": 1, "session": editor.session.uuidString, "revision": 2, "style": "mac", "mode": "edit",
                 "name": name, "failed": true,
@@ -94,7 +95,12 @@ final class DesktopProfileEditorTests: XCTestCase {
         XCTAssertNil(resolve(save))
         XCTAssertNil(resolve(cancel))
         XCTAssertNil(editor.validate(revision: 1, name: "late", current: mac, admitted: true, availability: current))
-        XCTAssertEqual(resolve(command(editor, "save|\(retry)")), effect)
+        let second = command(editor, "save|\(retry)")
+        XCTAssertEqual(resolve(second), effect)
+        XCTAssertNil(editor.present(from: scope, current: mac, admitted: true, availability: current, failedSave: save))
+        XCTAssertNil(editor.validate(revision: 2, name: "late", current: mac, admitted: true, availability: current))
+        XCTAssertNil(resolve(second))
+        XCTAssertEqual(try present(failedSave: second)["revision"] as? Int, 3)
         XCTAssertEqual(workspace.profiles[0].name, " Test ")
     }
 
@@ -238,7 +244,9 @@ final class DesktopProfileEditorTests: XCTestCase {
             .create(name: limit, icon: nil))
         XCTAssertEqual(owner.revision, before)
         XCTAssertNotNil(
-            editor.present(from: scope, current: windows, admitted: true, availability: current, failed: true))
+            editor.present(
+                from: scope, current: windows, admitted: true, availability: current,
+                failedSave: command(editor, "save|\(token)")))
         let retry = try XCTUnwrap(validate("Retry"))
         owner.protectedAccessChanged()
         XCTAssertNil(

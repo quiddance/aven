@@ -19,7 +19,9 @@ the same store identity, its current workspace and revision, and access for
 the selected profile. Advance the revision on lock and unlock as well as
 workspace changes. A changed scope, owner revision, profile, generation or
 grant invalidates the dialog permanently. Retire the view and owner together
-when authority ends or the host closes the dialog.
+when authority ends or the host closes the dialog. Check `isCurrent` after
+validation, including a nil result. On denial, drop the view immediately.
+A clear at the current revision is ignored by design.
 
 The first frame contains an empty name for creation or the raw existing
 name for editing. The only other fields are version 1, session UUID, positive
@@ -39,8 +41,10 @@ Only the latest valid ticket can submit. Save and Cancel carry the session
 and revision. Save adds the ticket. Neither sends a name or profile ID.
 Cancel ends the session. Save returns a typed proposal with the trimmed
 name and suspends actions. Retire on success. For a recoverable failure
-under unchanged authority, present the failure to restore the exact
-submitted text at a new revision and validate it again.
+under unchanged authority, return the accepted action bytes as `failedSave`.
+Only a match for the pending session, revision and ticket restores the exact
+submitted text at a new revision. Validate it again. A delayed failure for
+a previous attempt cannot reopen a later submission.
 
 ## Basis and verification
 
