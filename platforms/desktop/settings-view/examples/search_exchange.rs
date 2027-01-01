@@ -644,7 +644,7 @@ fn preferences_window(window: &Id, windows: bool) {
     let mut old_engine = None;
     let mut old_remove = None;
     let mut old_add = None;
-    for revision in 1..=9 {
+    for revision in 1..=10 {
         let nav = line();
         let frame = line();
         assert!(view.present(
@@ -727,11 +727,32 @@ fn preferences_window(window: &Id, windows: bool) {
                 edit(&mut ui, address, "https://atlas.invalid/?q=%s");
                 assert_eq!(name, node(&ui, "Provider name"));
                 assert_eq!(address, node(&ui, "Provider query URL"));
+                old_add = Some(add);
+                emit(b"refresh provider");
+            }
+            9 => {
+                assert!(!click(&mut ui, old_add.unwrap()));
+                let fields = ui.inspect();
+                for (label, value) in [
+                    ("Provider name", "Atlas"),
+                    ("Provider query URL", "https://atlas.invalid/?q=%s"),
+                ] {
+                    assert!(fields.iter().any(|n| n.label == label && n.text == value));
+                }
+                let add = node(&ui, "Add Provider");
                 assert!(click(&mut ui, add));
                 old_add = Some(add);
             }
             _ => {
                 assert!(!click(&mut ui, old_add.unwrap()));
+                let add = node(&ui, "Add Provider");
+                assert!(!click(&mut ui, add));
+                for label in ["Provider name", "Provider query URL"] {
+                    assert!(ui
+                        .inspect()
+                        .iter()
+                        .any(|n| n.label == label && n.text.is_empty()));
+                }
                 assert!(!ui.inspect().iter().any(|n| n.label == "Remove Atlas"));
                 assert!(!click(&mut ui, old_remove.unwrap()));
                 let remove = node(&ui, "Remove Index");

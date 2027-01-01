@@ -545,7 +545,7 @@ private func checkPanes(
         else { return false }
     }
     try rows()
-    let entry = profileState(UInt64(requests.count + 1))
+    var entry = profileState(UInt64(requests.count + 1))
     try send(profiles.present(from: target, current: host, admitted: true, availability: entry))
     struct ProviderInput: Decodable {
         let revision: UInt64
@@ -558,6 +558,13 @@ private func checkPanes(
     while true {
         guard let line = readLine() else { return false }
         let data = Data(line.utf8)
+        if line == "refresh provider" {
+            guard profiles.revision == 8 else { return false }
+            try rows()
+            entry = profileState(9)
+            try send(profiles.present(from: target, current: host, admitted: true, availability: entry))
+            continue
+        }
         if line.hasPrefix("{") {
             let input = try JSONDecoder().decode(ProviderInput.self, from: data)
             let result = profiles.validateProvider(
@@ -569,15 +576,16 @@ private func checkPanes(
         guard
             case .addProvider(let target, let provider) = profiles.resolve(
                 data, current: host, admitted: true, availability: entry),
-            target == destination(8), provider.name == "Atlas",
+            target == destination(9), provider.name == "Atlas",
             provider.queryURL == "https://atlas.invalid/?q={query}",
             profiles.resolve(data, current: host, admitted: true, availability: entry) == nil
         else { return false }
         break
     }
     try rows()
-    let state = profileState(UInt64(requests.count + 2))
-    try send(profiles.present(from: target, current: host, admitted: true, availability: state))
+    let state = profileState(10)
+    try send(
+        profiles.present(from: target, current: host, admitted: true, availability: state, resetProviderDraft: true))
     guard select(.autofill), !profiles.isCurrent(current: host, admitted: true, availability: state) else {
         return false
     }
