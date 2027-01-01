@@ -53,10 +53,14 @@ final class DesktopProtectionPresentation {
         func effect(_ bytes: Data) -> Effect? {
             if let diagnostics {
                 if diagnostics.retry, bytes.elementsEqual("retry|1".utf8) { return .retryDiagnostics }
-                if !diagnostics.paused, !diagnostics.retry,
-                    bytes.elementsEqual((diagnostics.enabled ? "diagnostics|0" : "diagnostics|1").utf8)
-                {
-                    return .diagnostics(!diagnostics.enabled)
+                if !diagnostics.paused, !diagnostics.retry {
+                    let value = diagnostics.enabled ? "0" : "1"
+                    switch style {
+                    case "mac" where bytes.elementsEqual("shareDiagnostics|\(value)".utf8),
+                        "windows" where bytes.elementsEqual("localDiagnostics|\(value)".utf8):
+                        return .diagnostics(!diagnostics.enabled)
+                    default: break
+                    }
                 }
             }
             guard enabled else { return nil }

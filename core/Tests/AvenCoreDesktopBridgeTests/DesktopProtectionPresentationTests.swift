@@ -89,13 +89,15 @@ final class DesktopProtectionPresentationTests: XCTestCase {
         let plain = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present(off))) as? NSDictionary)
         XCTAssertEqual(plain["diagnostics"] as? NSDictionary, ["enabled": false, "paused": false, "retry": false])
         let requests: [(Protection.Diagnostics?, String, Protection.Effect?)] = [
-            (off, "diagnostics|1", .diagnostics(true)), (on, "diagnostics|0", .diagnostics(false)),
-            (off, "diagnostics|0", nil), (on, "diagnostics|1", nil), (on, "retry|1", nil),
-            (paused, "diagnostics|1", nil), (paused, "retry|1", nil), (retry, "diagnostics|1", nil),
+            (off, "shareDiagnostics|1", .diagnostics(true)), (on, "shareDiagnostics|0", .diagnostics(false)),
+            (off, "shareDiagnostics|0", nil), (on, "shareDiagnostics|1", nil), (on, "retry|1", nil),
+            (paused, "shareDiagnostics|1", nil), (paused, "retry|1", nil), (retry, "shareDiagnostics|1", nil),
             (retry, "retry|1", .retryDiagnostics), (both, "retry|1", .retryDiagnostics),
-            (both, "diagnostics|1", nil), (off, "ads|0", nil), (off, "diagnostics|01", nil),
-            (off, "diagnostics|1|", nil), (retry, "retry|0", nil), (retry, "retry|1\n", nil),
-            (nil, "diagnostics|1", nil), (nil, "retry|1", nil),
+            (both, "shareDiagnostics|1", nil), (off, "ads|0", nil), (off, "shareDiagnostics|01", nil),
+            (off, "shareDiagnostics|1|", nil), (retry, "retry|0", nil), (retry, "retry|1\n", nil),
+            (nil, "shareDiagnostics|1", nil), (nil, "retry|1", nil),
+            (off, "diagnostics|1", nil), (on, "diagnostics|0", nil),
+            (off, "localDiagnostics|1", nil), (on, "localDiagnostics|0", nil),
         ]
         for (state, suffix, expected) in requests {
             XCTAssertNotNil(present(state))
@@ -140,7 +142,8 @@ final class DesktopProtectionPresentationTests: XCTestCase {
             XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: values, diagnostics: state))
             XCTAssertNil(
                 pane.resolve(
-                    event(pane, "diagnostics|1"), current: mac, admitted: true, availability: values, diagnostics: state
+                    event(pane, "shareDiagnostics|1"), current: mac, admitted: true, availability: values,
+                    diagnostics: state
                 ))
         }
     }
@@ -214,6 +217,21 @@ final class DesktopProtectionPresentationTests: XCTestCase {
         owner.protectedAccessChanged()
         XCTAssertNil(resolve(event(pane, "ads|1")))
         let before = try Data(contentsOf: path)
+        for enabled in [false, true] {
+            let state = diagnostics(scope, source: owner.primaryWindowID, style: windows, enabled: enabled)
+            let value = enabled ? "0" : "1"
+            for command in ["diagnostics", "shareDiagnostics", "localDiagnostics"] {
+                XCTAssertNotNil(
+                    pane.present(
+                        from: scope, current: windows, admitted: true, availability: values, diagnostics: state))
+                let request = event(pane, "\(command)|\(value)")
+                let effect = pane.resolve(
+                    request, current: windows, admitted: true, availability: values, diagnostics: state)
+                XCTAssertEqual(effect, command == "localDiagnostics" ? .diagnostics(!enabled) : nil)
+                XCTAssertNil(
+                    pane.resolve(request, current: windows, admitted: true, availability: values, diagnostics: state))
+            }
+        }
         let local = diagnostics(scope, source: owner.primaryWindowID, style: windows, paused: true, retry: true)
         XCTAssertNil(
             pane.present(
