@@ -10,8 +10,9 @@ this header.
 
 The [paired check](../../tools/eidos-settings-check/main.swift) switches between
 two profiles with the same name and opens both editor modes from the
-management menu. The picker uses a separate test root. Refreshing the
-preferences pane after each choice is tracked in QUI-760.
+management menu. Since QUI-760 the [combined pane](profile-pane-owner.md)
+refreshes the picker and preferences in one Settings root. The paired
+exercise checks the folder and custom provider list after each switch.
 
 ## Host responsibilities
 

@@ -67,6 +67,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopLinksPresentationTests",
     "AvenCoreDesktopBridgeTests.DesktopLinksSettingsTests",
     "AvenCoreDesktopBridgeTests.DesktopProfileEditorTests",
+    "AvenCoreDesktopBridgeTests.DesktopProfilePaneTests",
     "AvenCoreDesktopBridgeTests.DesktopProfilePickerTests",
     "AvenCoreDesktopBridgeTests.DesktopProfilePresentationTests",
     "AvenCoreDesktopBridgeTests.DesktopProtectionPresentationTests",

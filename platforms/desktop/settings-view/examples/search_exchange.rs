@@ -494,37 +494,6 @@ fn traffic(window: &Id) {
 #[path = "../tests/support/profile_menu.rs"]
 mod profile_menu;
 
-fn profile_picker(window: &Id, windows: bool) {
-    use aven_settings_view::profile_picker::ProfilePicker;
-    let mut ui = Ui::new("Profiles", "space.aven.component", 620., 300.);
-    let mut picker = ProfilePicker::mount(&mut ui, window.as_str(), &line(), emit).unwrap();
-    ui.on_snapshot(|_| Ok(()));
-    for (revision, index) in [(1, 1), (2, 0)] {
-        assert!(picker.apply(revision, Some(line().as_bytes())));
-        let field = ui
-            .inspect()
-            .into_iter()
-            .find(|n| n.label == "Browsing profile")
-            .unwrap();
-        assert!(menus::pick(&mut ui, field.id, index));
-    }
-    for (revision, action) in [(3, 3), (4, 1), (5, 2)] {
-        assert!(picker.apply(revision, Some(line().as_bytes())));
-        let menu = profile_menu::open(&mut ui);
-        profile_menu::invoke(&mut ui, &menu, action);
-        if action != 3 {
-            profile_editor(
-                windows,
-                if action == 1 {
-                    "Create Profile"
-                } else {
-                    "Save"
-                },
-            );
-        }
-    }
-}
-
 fn profile_editor(windows: bool, primary: &str) {
     use aven_settings_view::profile_editor::ProfileEditor;
     let mut ui = Ui::new("Profiles", "space.aven.component", 460., 400.);
@@ -597,7 +566,7 @@ fn preferences_window(window: &Id, windows: bool) {
         let result: serde_json::Value = serde_json::from_str(&line()).unwrap();
         Some((result["token"].as_u64()?, result["duplicate"].as_bool()?))
     };
-    let mut view = SettingsPanes::mount_with_provider_validation(
+    let mut view = SettingsPanes::mount_with_profile_picker(
         &mut ui,
         window,
         PaneSessions {
@@ -609,6 +578,7 @@ fn preferences_window(window: &Id, windows: bool) {
             shortcuts: id(),
             protection: id(),
         },
+        &id(),
         validate,
         emit,
     )
@@ -735,18 +705,25 @@ fn preferences_window(window: &Id, windows: bool) {
     let mut old_engine = None;
     let mut old_remove = None;
     let mut old_add = None;
-    for revision in 1..=10 {
+    let mut last_picker = None;
+    for revision in 1..=15 {
         let nav = line();
+        let header = line();
         let frame = line();
         assert!(view.present(
             next_delivery(),
             nav.as_bytes(),
-            Pane::Profiles {
+            Pane::ManagedProfiles {
                 revision,
+                header: header.as_bytes(),
                 frame: frame.as_bytes()
             }
         ));
         assert_eq!(profiles, node(&ui, "Profiles"));
+        let picker = node(&ui, "Browsing profile");
+        if let Some(stale) = last_picker.replace(picker) {
+            assert!(!menus::pick(&mut ui, stale, 1));
+        }
         let folder = node(&ui, "Choose download location");
         if let Some(stale) = old_folder {
             assert!(!click(&mut ui, stale));
@@ -834,7 +811,7 @@ fn preferences_window(window: &Id, windows: bool) {
                 assert!(click(&mut ui, add));
                 old_add = Some(add);
             }
-            _ => {
+            10 => {
                 assert!(!click(&mut ui, old_add.unwrap()));
                 let add = node(&ui, "Add Provider");
                 assert!(!click(&mut ui, add));
@@ -846,8 +823,36 @@ fn preferences_window(window: &Id, windows: bool) {
                 }
                 assert!(!ui.inspect().iter().any(|n| n.label == "Remove Atlas"));
                 assert!(!click(&mut ui, old_remove.unwrap()));
+                assert!(menus::pick(&mut ui, picker, 1));
+            }
+            11 => {
+                assert!(ui.inspect().iter().any(|n| n.text == "Other location"));
+                assert!(!ui.inspect().iter().any(|n| n.label == "Remove Index"));
+                assert!(menus::pick(&mut ui, picker, 0));
+            }
+            12..=14 => {
+                assert!(!ui.inspect().iter().any(|n| n.text == "Other location"));
+                node(&ui, "Remove Index");
+                let menu = profile_menu::open(&mut ui);
+                let action = if revision == 12 {
+                    3
+                } else {
+                    revision as u32 - 12
+                };
+                profile_menu::invoke(&mut ui, &menu, action);
+                if action != 3 {
+                    profile_editor(
+                        windows,
+                        if action == 1 {
+                            "Create Profile"
+                        } else {
+                            "Save"
+                        },
+                    );
+                }
+            }
+            _ => {
                 let remove = node(&ui, "Remove Index");
-                profile_picker(window, windows);
                 let section = node(&ui, "Passwords & Autofill");
                 assert!(click(&mut ui, section));
                 let nav = line();
@@ -861,6 +866,7 @@ fn preferences_window(window: &Id, windows: bool) {
                     }
                 ));
                 assert!(!click(&mut ui, remove));
+                assert!(!menus::pick(&mut ui, picker, 1));
                 assert!(!menus::pick(&mut ui, engine, 0));
                 assert!(!click(&mut ui, folder));
                 assert!(!ui

@@ -376,51 +376,6 @@ private func checkTraffic(
     return readLine() == "traffic verified"
 }
 
-private func checkProfilePicker(
-    _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
-    workspace: Workspace, selected: DesktopProfilePresentation.Selection
-) throws -> Bool {
-    typealias Picker = DesktopProfilePicker
-    let picker =
-        owner.map { Picker(navigation: navigation, owner: $0) }
-        ?? Picker(navigation: navigation, macSource: source)
-    defer { picker.retire() }
-    let scope = navigation.snapshot.scope
-    let model = owner?.snapshot ?? workspace
-    guard model.profiles.count == 2, model.profiles[0].name == model.profiles[1].name else { return false }
-    try send(Data(picker.session.uuidString.utf8))
-    func request(_ active: Picker.Selection) throws -> Picker.Effect? {
-        let facts: Picker.Availability =
-            owner != nil
-            ? .windows(selection: active)
-            : .macOS(
-                .init(
-                    scope: scope, source: source, revision: 1, workspace: model,
-                    profile: active.profile, accessible: true),
-                selection: active, accessible: Set(model.profiles.map(\.id)))
-        try send(picker.present(from: scope, current: host, admitted: true, availability: facts))
-        guard let line = readLine() else { return nil }
-        let bytes = Data(line.utf8)
-        let effect = picker.resolve(bytes, current: host, admitted: true, availability: facts)
-        guard picker.resolve(bytes, current: host, admitted: true, availability: facts) == nil else { return nil }
-        return effect
-    }
-    guard case .select(let other) = try request(selected), other.profile == model.profiles[1].id,
-        other.generation != selected.generation,
-        case .select(let restored) = try request(other), restored.profile == selected.profile,
-        restored.generation != selected.generation, restored.generation != other.generation,
-        try request(restored) == .confirmRemove(restored)
-    else { return false }
-    for mode in [DesktopProfileEditor.Mode.create, .edit] {
-        let expected: Picker.Effect = mode == .create ? .create(restored) : .edit(restored)
-        guard try request(restored) == expected,
-            try checkProfileEditor(
-                navigation, host, owner: owner, source: source, workspace: model, selected: restored, mode: mode)
-        else { return false }
-    }
-    return true
-}
-
 private func checkProfileEditor(
     _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
     workspace: Workspace, selected: DesktopProfilePresentation.Selection, mode: DesktopProfileEditor.Mode
@@ -494,6 +449,7 @@ private func checkPanes(
     var workspace = initial
     typealias Links = DesktopLinksPresentation
     typealias Profiles = DesktopProfilePresentation
+    typealias ProfilePane = DesktopProfilePane
     typealias Autofill = DesktopAutofillPresentation
     typealias Shortcuts = DesktopShortcutPresentation
     typealias Protection = DesktopProtectionPresentation
@@ -505,8 +461,8 @@ private func checkPanes(
         owner.map { Links(navigation: navigation, owner: $0) }
         ?? Links(navigation: navigation, macSource: source)
     let profiles =
-        owner.map { Profiles(navigation: navigation, owner: $0) }
-        ?? Profiles(navigation: navigation, macSource: source)
+        owner.map { ProfilePane(navigation: navigation, owner: $0) }
+        ?? ProfilePane(navigation: navigation, macSource: source)
     let autofill =
         owner.map { Autofill(navigation: navigation, owner: $0) }
         ?? Autofill(navigation: navigation, macSource: source)
@@ -527,7 +483,7 @@ private func checkPanes(
     }
     for id in [
         sidebar.session, general.startupSession, general.sidebarSession, general.switcherSession, links.session,
-        profiles.session, autofill.session, shortcuts.session, protection.session,
+        profiles.session, autofill.session, shortcuts.session, protection.session, profiles.pickerSession,
     ] {
         try send(Data(id.uuidString.utf8))
     }
@@ -619,22 +575,37 @@ private func checkPanes(
         precondition(value.updateProfilePreferences(profile) { $0.searchProviders = [catalog, index] })
     }
     if let owner { try owner.mutate { seed(&$0) } } else { seed(&workspace) }
-    let selected = Profiles.Selection(profile: profile, generation: UUID())
+    let model = owner?.snapshot ?? workspace
+    guard model.profiles.count == 2, model.profiles[0].name == model.profiles[1].name else { return false }
+    var selected = Profiles.Selection(profile: profile, generation: UUID())
     let target = navigation.snapshot.scope
     let first = UUID()
     let second = UUID()
-    func profileState(_ step: UInt64) -> Profiles.Availability {
+    func profileState(_ step: UInt64) -> ProfilePane.Availability {
         let engine = Profiles.Engine(
-            selection: selected, revision: step, ask: step > 2, folder: "Downloads", pages: true,
+            selection: selected, revision: step, ask: step > 2,
+            folder: selected.profile == profile ? "Downloads" : "Other location", pages: true,
             search: .init(
                 selection: selected, revision: 100 + step,
                 providers: [.init(key: first, name: "Local"), .init(key: second, name: "Reference")],
                 selected: step > 4 ? second : first, suggestions: step > 5, manage: true), customProviders: step >= 7)
-        if owner != nil { return .windows(selection: selected, engine: engine) }
-        return .macOS(
-            .init(
-                scope: target, source: source, revision: step, workspace: workspace,
-                profile: profile, accessible: true), selection: selected, engine: engine)
+        let body: Profiles.Availability =
+            owner != nil
+            ? .windows(selection: selected, engine: engine)
+            : .macOS(
+                .init(
+                    scope: target, source: source, revision: step, workspace: model,
+                    profile: selected.profile, accessible: true), selection: selected, engine: engine)
+        return .init(body: body, accessible: Set(model.profiles.map(\.id)))
+    }
+    func publishProfiles(_ state: ProfilePane.Availability, reset: Bool = false) throws {
+        try rows()
+        guard
+            let pair = profiles.present(
+                from: target, current: host, admitted: true, availability: state, resetProviderDraft: reset)
+        else { throw CocoaError(.fileWriteUnknown) }
+        try send(pair.picker)
+        try send(pair.body)
     }
     func destination(_ step: UInt64) -> Profiles.Target {
         .init(selection: selected, engineRevision: step)
@@ -645,18 +616,16 @@ private func checkPanes(
         .confirmRemoveProvider(destination(7), index.id),
     ]
     for (index, request) in requests.enumerated() {
-        try rows()
         let state = profileState(UInt64(index + 1))
-        try send(profiles.present(from: target, current: host, admitted: true, availability: state))
+        try publishProfiles(state)
         guard let line = readLine() else { return false }
         let bytes = Data(line.utf8)
-        guard profiles.resolve(bytes, current: host, admitted: true, availability: state) == request,
+        guard profiles.resolve(bytes, current: host, admitted: true, availability: state) == .body(request),
             profiles.resolve(bytes, current: host, admitted: true, availability: state) == nil
         else { return false }
     }
-    try rows()
     var entry = profileState(UInt64(requests.count + 1))
-    try send(profiles.present(from: target, current: host, admitted: true, availability: entry))
+    try publishProfiles(entry)
     struct ProviderInput: Decodable {
         let revision: UInt64
         let name, queryURL: String
@@ -670,9 +639,8 @@ private func checkPanes(
         let data = Data(line.utf8)
         if line == "refresh provider" {
             guard profiles.revision == 8 else { return false }
-            try rows()
             entry = profileState(9)
-            try send(profiles.present(from: target, current: host, admitted: true, availability: entry))
+            try publishProfiles(entry)
             continue
         }
         if line.hasPrefix("{") {
@@ -684,7 +652,7 @@ private func checkPanes(
             continue
         }
         guard
-            case .addProvider(let target, let provider) = profiles.resolve(
+            case .body(.addProvider(let target, let provider)) = profiles.resolve(
                 data, current: host, admitted: true, availability: entry),
             target == destination(9), provider.name == "Atlas",
             provider.queryURL == "https://atlas.invalid/?q={query}",
@@ -692,14 +660,35 @@ private func checkPanes(
         else { return false }
         break
     }
-    try rows()
-    let state = profileState(10)
-    try send(
-        profiles.present(from: target, current: host, admitted: true, availability: state, resetProviderDraft: true))
-    guard
-        try checkProfilePicker(
-            navigation, host, owner: owner, source: source, workspace: workspace, selected: selected)
-    else { return false }
+    func headerRequest(_ revision: UInt64) throws -> DesktopProfilePicker.Effect? {
+        let state = profileState(revision)
+        try publishProfiles(state, reset: revision == 10)
+        guard let line = readLine() else { return nil }
+        let bytes = Data(line.utf8)
+        guard
+            case .picker(let action) = profiles.resolve(
+                bytes, current: host, admitted: true, availability: state),
+            profiles.resolve(bytes, current: host, admitted: true, availability: state) == nil
+        else { return nil }
+        return action
+    }
+    let initialGeneration = selected.generation
+    for (revision, expected) in [(10, model.profiles[1].id), (11, profile)] {
+        guard case .select(let next) = try headerRequest(UInt64(revision)),
+            next.profile == expected, next.generation != selected.generation, next.generation != initialGeneration
+        else { return false }
+        selected = next
+    }
+    guard try headerRequest(12) == .confirmRemove(selected) else { return false }
+    for (revision, mode) in [(13, DesktopProfileEditor.Mode.create), (14, .edit)] {
+        let expected: DesktopProfilePicker.Effect = mode == .create ? .create(selected) : .edit(selected)
+        guard try headerRequest(UInt64(revision)) == expected,
+            try checkProfileEditor(
+                navigation, host, owner: owner, source: source, workspace: model, selected: selected, mode: mode)
+        else { return false }
+    }
+    let state = profileState(15)
+    try publishProfiles(state)
     guard select(.autofill), !profiles.isCurrent(current: host, admitted: true, availability: state) else {
         return false
     }
