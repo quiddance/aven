@@ -5,6 +5,7 @@ use crate::{
     general::{GeneralPane, OptionalGroups, Sessions},
     links::LinksSettings,
     profiles::ProfileControls,
+    protection::ProtectionControls,
     shortcuts::ShortcutControls,
     SettingsView,
 };
@@ -17,6 +18,10 @@ pub enum Pane<'a> {
         revision: u64,
         groups: [&'a [u8]; 3],
         extra: OptionalGroups<'a>,
+    },
+    Protection {
+        revision: u64,
+        frame: &'a [u8],
     },
     Shortcuts {
         revision: u64,
@@ -41,6 +46,7 @@ pub struct PaneSessions {
     pub general: Sessions,
     pub links: Id,
     pub profiles: Id,
+    pub protection: Id,
     pub autofill: Id,
     pub shortcuts: Id,
 }
@@ -65,6 +71,7 @@ pub struct SettingsPanes {
     general: GeneralPane,
     links: LinksSettings,
     profiles: ProfileControls,
+    protection: ProtectionControls,
     autofill: AutofillControls,
     shortcuts: ShortcutControls,
     visible: Signal<Option<u8>>,
@@ -84,10 +91,18 @@ impl SettingsPanes {
             general,
             links,
             profiles,
+            protection,
             autofill,
             shortcuts,
         } = sessions;
-        let ids = [&navigation, &links, &profiles, &autofill, &shortcuts];
+        let ids = [
+            &navigation,
+            &links,
+            &profiles,
+            &protection,
+            &autofill,
+            &shortcuts,
+        ];
         if ids
             .iter()
             .enumerate()
@@ -102,6 +117,7 @@ impl SettingsPanes {
         let show_general = visible.clone();
         let mut shortcut_controls = None;
         let mut autofill_controls = None;
+        let mut protection_controls = None;
         let mut profile_controls = None;
         let mut sidebar = None;
         let mut pane = None;
@@ -131,6 +147,12 @@ impl SettingsPanes {
                     let emit = emit.clone();
                     LinksSettings::mount(ui, window.as_str(), links.as_str(), move |e| emit(e))
                 });
+                protection_controls = scroll_section(ui, &visible, 3, |ui| {
+                    let emit = emit.clone();
+                    ProtectionControls::mount(ui, window.as_str(), protection.as_str(), move |e| {
+                        emit(e)
+                    })
+                });
                 profile_controls = scroll_section(ui, &visible, 4, |ui| {
                     let emit = emit.clone();
                     ProfileControls::mount(ui, window.as_str(), profiles.as_str(), move |e| emit(e))
@@ -155,6 +177,7 @@ impl SettingsPanes {
             autofill: autofill_controls?,
             shortcuts: shortcut_controls?,
             profiles: profile_controls?,
+            protection: protection_controls?,
             visible,
         })
     }
@@ -182,6 +205,9 @@ impl SettingsPanes {
                 (Some(6), Pane::Links { revision, frame }) => {
                     self.links.apply(revision, Some(frame))
                 }
+                (Some(3), Pane::Protection { revision, frame }) => {
+                    self.protection.apply(revision, Some(frame))
+                }
                 (Some(4), Pane::Profiles { revision, frame }) => {
                     self.profiles.apply(revision, Some(frame))
                 }
@@ -208,6 +234,7 @@ impl SettingsPanes {
         self.general.clear(0);
         self.links.apply(0, None);
         self.profiles.apply(0, None);
+        self.protection.apply(0, None);
         self.autofill.apply(0, None);
         self.shortcuts.apply(0, None);
         self.visible.set(None);

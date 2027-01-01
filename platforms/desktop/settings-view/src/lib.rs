@@ -7,6 +7,7 @@ pub mod links;
 pub mod panes;
 mod preferences;
 pub mod profiles;
+pub mod protection;
 pub mod shortcuts;
 pub mod sidebar;
 pub mod site_list;
