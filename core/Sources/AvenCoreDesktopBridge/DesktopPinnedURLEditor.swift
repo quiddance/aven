@@ -11,64 +11,33 @@ final class DesktopPinnedURLEditor {
         case cancel
     }
 
-    private struct Authority: Equatable {
-        let source: DesktopSpaceAccess.Evidence
-        let spaceProfile: UUID
-        let explicitProfile: UUID?
-        let folder: UUID?
-        let saved: String?
-        let current: String
-    }
-
-    private let editor = DesktopNameEditor<Authority, Effect>()
-    private let access: DesktopSpaceAccess
-    private let scope: Scope
-    private let tab: UUID
+    private let editor = DesktopNameEditor<DesktopPinnedURLAccess.Authority, Effect>()
+    private let target: DesktopPinnedURLAccess
 
     var session: UUID { editor.session }
     var revision: UInt64 { editor.revision }
 
     init(scope: Scope, macSource: UUID, tab: UUID) {
-        self.scope = scope
-        self.tab = tab
-        access = DesktopSpaceAccess(macSource: macSource)
+        target = .init(scope: scope, tab: tab, access: .init(macSource: macSource))
     }
 
     init(scope: Scope, owner: DesktopWorkspace, tab: UUID) {
-        self.scope = scope
-        self.tab = tab
-        access = DesktopSpaceAccess(owner: owner)
+        target = .init(scope: scope, tab: tab, access: .init(owner: owner))
     }
 
     func retire() { editor.retire() }
 
     private func read(_ current: Source) -> Workspace? {
-        guard !editor.retired, tab != scope.space, tab != session, tab != scope.window,
-            let (snapshot, space) = access.regularTarget(current, scope: scope, session: session),
-            let pin = space.tabs.first(where: { $0.id == tab }), pin.desktopPinnedAddressFlags != 0,
-            !pin.isEssential, pin.folioID == nil
-        else {
-            retire()
-            return nil
-        }
-        let workspace = snapshot.workspace
-        let authority = Authority(
-            source: snapshot.evidence, spaceProfile: space.profileID,
-            explicitProfile: pin.profileID, folder: pin.folderID,
-            saved: pin.pinnedURL?.absoluteString, current: pin.url.absoluteString)
-        guard workspace.spaces.lazy.flatMap(\.tabs).filter({ $0.id == self.tab }).prefix(2).count == 1,
-            workspace.profiles.contains(where: { $0.id == space.profileID }),
-            let profile = workspace.profile(forTab: tab), profile != tab,
-            workspace.protectedSpace(forProfile: profile) == nil, snapshot.macGrants?.contains(profile) ?? true,
-            access.canManageTab(tab, in: space.id, snapshot: snapshot),
+        guard !editor.retired, let snapshot = target.read(current, session: session),
             editor.bind(
-                authority, profile: profile, in: workspace, style: snapshot.evidence.style,
-                editing: true, initialText: authority.saved ?? authority.current)
+                snapshot.authority, profile: snapshot.profile, in: snapshot.workspace,
+                style: snapshot.authority.source.style,
+                editing: true, initialText: snapshot.authority.address)
         else {
             retire()
             return nil
         }
-        return workspace
+        return snapshot.workspace
     }
 
     func present(_ current: Source, failedSave: Data? = nil) -> Data? {
@@ -84,10 +53,10 @@ final class DesktopPinnedURLEditor {
         guard var copy = read(current) else { return nil }
         return editor.validate(revision: revision, name: name) { draft, _ in
             if case .windows = current.availability, !desktopPinnedAddressValid(draft) { return nil }
-            guard copy.editPinnedURL(tab, address: draft), let position = copy.tabLocation(tab),
+            guard copy.editPinnedURL(target.tab, address: draft), let position = copy.tabLocation(target.tab),
                 let address = copy.spaces[position.space].tabs[position.tab].pinnedURL
             else { return nil }
-            return .save(space: scope.space, tab: tab, address: address.absoluteString)
+            return .save(space: target.scope.space, tab: target.tab, address: address.absoluteString)
         }
     }
 
