@@ -118,6 +118,12 @@ struct Probe : HiddenHost<Probe> {
     const auto loading = Named<Label>(L"Loading History");
     const auto empty = Named<Label>(L"No matching visits in the past 90 days.");
     const auto unavailable = Named<Label>(L"Profile unavailable");
+    const auto clear = Named(L"Clear Recent History\u2026");
+    const auto newer = Named(L"Newer");
+    const auto older = Named(L"Older");
+    if (step >= 5)
+      Require(!clear && !newer && !older,
+              "History footer survived access loss");
     if (step == 7) {
       Require(!done && !row && !input && !heading && !plain && !loading &&
                   !empty && !unavailable,
@@ -159,6 +165,12 @@ struct Probe : HiddenHost<Probe> {
                 AX::GetName(input) == L"Search history" &&
                 AX::GetAutomationId(input) == L"library.search",
             "missing authorized History controls");
+    Require(clear && newer && older && clear.IsEnabled() &&
+                !newer.IsEnabled() && !older.IsEnabled(),
+            "unexpected History footer");
+    RequireVisible(clear);
+    RequireVisible(newer);
+    RequireVisible(older);
     RequireVisible(heading);
     RequireVisible(input);
     if (step == 1)
