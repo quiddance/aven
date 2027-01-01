@@ -409,10 +409,6 @@ private func checkProfileEditor(
     workspace: Workspace, selected: DesktopProfilePresentation.Selection, mode: DesktopProfileEditor.Mode
 ) throws -> Bool {
     typealias Editor = DesktopProfileEditor
-    struct Edit: Decodable {
-        let revision: UInt64
-        let name: String
-    }
     let scope = navigation.snapshot.scope
     let availability: Editor.Availability =
         owner != nil
@@ -432,36 +428,73 @@ private func checkProfileEditor(
         mode == .create
         ? .create(name: "Atlas", icon: fallback)
         : .edit(selected.profile, name: "Atlas", icon: original.icon ?? fallback)
+    return try checkNameForm(
+        save: save, cancel: .cancel,
+        present: {
+            editor.present(from: scope, current: host, admitted: true, availability: availability, failedSave: $0)
+        },
+        validate: {
+            editor.validate(revision: $0, name: $1, current: host, admitted: true, availability: availability)
+        },
+        resolve: { editor.resolve($0, current: host, admitted: true, availability: availability) },
+        withdraw: {
+            mode == .edit && editor.isCurrent(current: host, admitted: true, availability: availability)
+                && !editor.isCurrent(current: host, admitted: false, availability: availability)
+                && !editor.isCurrent(current: host, admitted: true, availability: availability)
+        })
+}
+
+private func checkSpaceCreation(
+    window: UUID, owner: DesktopWorkspace?, source: UUID, workspace: Workspace,
+    selected: DesktopProfilePresentation.Selection
+) throws -> Bool {
+    typealias Editor = DesktopSpaceCreation
+    let scope = Editor.Scope(
+        window: owner?.primaryWindowID ?? window, profile: selected.profile, generation: selected.generation)
+    let symbol = "circle.fill"
+    let editor =
+        owner.map { Editor(scope: scope, owner: $0, symbol: symbol) }
+        ?? Editor(scope: scope, macSource: source, symbol: symbol)
+    defer { editor.retire() }
+    let current = Editor.Source(
+        scope: scope, admitted: true,
+        availability: owner == nil
+            ? .macOS(source: source, revision: 1, workspace: workspace, isPrivate: false, accessible: true)
+            : .windows)
+    try send(Data(editor.session.uuidString.utf8))
+    return try checkNameForm(
+        save: Editor.Effect.create(name: "Atlas", symbol: symbol, profile: selected.profile), cancel: .cancel,
+        present: { editor.present(current, failedSave: $0) },
+        validate: { editor.validate(revision: $0, name: $1, current: current) },
+        resolve: { editor.resolve($0, current: current) }, withdraw: { false })
+}
+
+private struct NameEdit: Decodable {
+    let revision: UInt64
+    let name: String
+}
+
+private func checkNameForm<Effect: Equatable>(
+    save: Effect, cancel: Effect, present: (Data?) -> Data?, validate: (UInt64, String) -> UInt64?,
+    resolve: (Data) -> Effect?, withdraw: () -> Bool
+) throws -> Bool {
     var submission: Data?
-    attempts: for expected in [save, .cancel] {
-        try send(
-            editor.present(
-                from: scope, current: host, admitted: true, availability: availability,
-                failedSave: submission))
+    for expected in [save, cancel] {
+        try send(present(submission))
         while true {
             guard let line = readLine() else { return false }
             if line == "withdraw" {
-                guard mode == .edit, expected == .cancel,
-                    editor.isCurrent(current: host, admitted: true, availability: availability),
-                    !editor.isCurrent(current: host, admitted: false, availability: availability),
-                    !editor.isCurrent(current: host, admitted: true, availability: availability)
-                else { return false }
+                guard expected == cancel, withdraw() else { return false }
                 try send(Data("retired".utf8))
-                break attempts
+                return true
             }
             let bytes = Data(line.utf8)
             if line.hasPrefix("{") {
-                let input = try JSONDecoder().decode(Edit.self, from: bytes)
-                let ticket = editor.validate(
-                    revision: input.revision, name: input.name, current: host,
-                    admitted: true, availability: availability)
-                try send(JSONEncoder().encode(ticket))
+                let input = try JSONDecoder().decode(NameEdit.self, from: bytes)
+                try send(JSONEncoder().encode(validate(input.revision, input.name)))
                 continue
             }
-            guard
-                editor.resolve(bytes, current: host, admitted: true, availability: availability) == expected,
-                editor.resolve(bytes, current: host, admitted: true, availability: availability) == nil
-            else { return false }
+            guard resolve(bytes) == expected, resolve(bytes) == nil else { return false }
             submission = bytes
             break
         }
@@ -730,6 +763,10 @@ private func checkPanes(
                 navigation, host, owner: owner, source: source, workspace: model, selected: selected, mode: mode)
         else { return false }
     }
+    guard
+        try checkSpaceCreation(
+            window: target.window, owner: owner, source: source, workspace: model, selected: selected)
+    else { return false }
     let state = profileState(15)
     try publishProfiles(state)
     guard select(.autofill), !profiles.isCurrent(current: host, admitted: true, availability: state) else {

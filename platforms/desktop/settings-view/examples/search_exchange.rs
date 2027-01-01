@@ -509,25 +509,30 @@ fn accept_confirmation(ui: &mut Ui, prompt: impl Sized, action: &str) {
     assert!(!click(ui, button));
 }
 
-fn profile_editor(windows: bool, primary: &str) {
+fn name_editor(windows: bool, primary: &str) {
     use aven_settings_view::profile_editor::ProfileEditor;
-    let mut ui = Ui::new("Profiles", "space.aven.component", 460., 400.);
-    let mut editor = ProfileEditor::mount(
-        &mut ui,
-        &line(),
-        |revision, name| {
-            emit(
-                serde_json::json!({"revision": revision, "name": name})
-                    .to_string()
-                    .as_bytes(),
-            );
-            serde_json::from_str(&line()).unwrap()
-        },
-        emit,
-    )
+    let space = primary == "Create";
+    let mut ui = Ui::new("Name", "space.aven.component", 460., 400.);
+    let validate = |revision: u64, name: &str| {
+        emit(
+            serde_json::json!({"revision": revision, "name": name})
+                .to_string()
+                .as_bytes(),
+        );
+        serde_json::from_str(&line()).unwrap()
+    };
+    let mut editor = if space {
+        ProfileEditor::mount_new_space(&mut ui, &line(), validate, emit)
+    } else {
+        ProfileEditor::mount(&mut ui, &line(), validate, emit)
+    }
     .unwrap();
     ui.on_snapshot(|_| Ok(()));
-    let field = if windows { "Profile name" } else { "Name" };
+    let field = if windows && !space {
+        "Profile name"
+    } else {
+        "Name"
+    };
     let button = |ui: &Ui, text: &str| {
         ui.inspect()
             .into_iter()
@@ -538,7 +543,7 @@ fn profile_editor(windows: bool, primary: &str) {
     assert!(editor.apply(1, Some(line().as_bytes())));
     let original = button(&ui, primary);
     let name = ui.inspect().into_iter().find(|n| n.label == field).unwrap();
-    assert_eq!(name.text.is_empty(), primary == "Create Profile");
+    assert_eq!(name.text.is_empty(), primary != "Save");
     edit(&mut ui, name.id, "  ");
     assert!(!click(&mut ui, original));
     edit(&mut ui, name.id, " Atlas ");
@@ -877,7 +882,7 @@ fn preferences_window(window: &Id, windows: bool) {
                     .unwrap();
                     accept_confirmation(&mut ui, prompt, "Remove Profile");
                 } else {
-                    profile_editor(
+                    name_editor(
                         windows,
                         if action == 1 {
                             "Create Profile"
@@ -885,6 +890,9 @@ fn preferences_window(window: &Id, windows: bool) {
                             "Save"
                         },
                     );
+                    if revision == 14 {
+                        name_editor(windows, "Create");
+                    }
                 }
             }
             _ => {
