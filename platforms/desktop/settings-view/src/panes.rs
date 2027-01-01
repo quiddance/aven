@@ -5,6 +5,7 @@ use crate::{
     general::{GeneralPane, OptionalGroups, Sessions},
     links::LinksSettings,
     profiles::ProfileControls,
+    shortcuts::ShortcutControls,
     SettingsView,
 };
 use aven_desktop_identity::Id;
@@ -16,6 +17,10 @@ pub enum Pane<'a> {
         revision: u64,
         groups: [&'a [u8]; 3],
         extra: OptionalGroups<'a>,
+    },
+    Shortcuts {
+        revision: u64,
+        frame: &'a [u8],
     },
     Autofill {
         revision: u64,
@@ -37,6 +42,7 @@ pub struct PaneSessions {
     pub links: Id,
     pub profiles: Id,
     pub autofill: Id,
+    pub shortcuts: Id,
 }
 
 fn scroll_section<T>(
@@ -60,6 +66,7 @@ pub struct SettingsPanes {
     links: LinksSettings,
     profiles: ProfileControls,
     autofill: AutofillControls,
+    shortcuts: ShortcutControls,
     visible: Signal<Option<u8>>,
 }
 
@@ -78,8 +85,9 @@ impl SettingsPanes {
             links,
             profiles,
             autofill,
+            shortcuts,
         } = sessions;
-        let ids = [&navigation, &links, &profiles, &autofill];
+        let ids = [&navigation, &links, &profiles, &autofill, &shortcuts];
         if ids
             .iter()
             .enumerate()
@@ -92,6 +100,7 @@ impl SettingsPanes {
         let prefs = emit.clone();
         let visible = signal(None);
         let show_general = visible.clone();
+        let mut shortcut_controls = None;
         let mut autofill_controls = None;
         let mut profile_controls = None;
         let mut sidebar = None;
@@ -126,6 +135,12 @@ impl SettingsPanes {
                     let emit = emit.clone();
                     ProfileControls::mount(ui, window.as_str(), profiles.as_str(), move |e| emit(e))
                 });
+                shortcut_controls = scroll_section(ui, &visible, 9, |ui| {
+                    let emit = emit.clone();
+                    ShortcutControls::mount(ui, window.as_str(), shortcuts.as_str(), move |e| {
+                        emit(e)
+                    })
+                });
                 autofill_controls = scroll_section(ui, &visible, 5, |ui| {
                     AutofillControls::mount(ui, window.as_str(), autofill.as_str(), move |e| {
                         emit(e)
@@ -138,6 +153,7 @@ impl SettingsPanes {
             general: pane?,
             links: link_controls?,
             autofill: autofill_controls?,
+            shortcuts: shortcut_controls?,
             profiles: profile_controls?,
             visible,
         })
@@ -172,6 +188,9 @@ impl SettingsPanes {
                 (Some(5), Pane::Autofill { revision, frame }) => {
                     self.autofill.apply(revision, Some(frame))
                 }
+                (Some(9), Pane::Shortcuts { revision, frame }) => {
+                    self.shortcuts.apply(revision, Some(frame))
+                }
                 _ => false,
             };
             if valid {
@@ -190,6 +209,7 @@ impl SettingsPanes {
         self.links.apply(0, None);
         self.profiles.apply(0, None);
         self.autofill.apply(0, None);
+        self.shortcuts.apply(0, None);
         self.visible.set(None);
     }
 
