@@ -2,6 +2,12 @@
 
 Aven's [project policy](../AGENTS.md) governs research, implementation, and publication. The project retains earlier research sources and exposure details in private provenance records. The current UI reference links to Aven source and tests. The [Chromium lock](../platforms/macos/chromium/lock.json) identifies the upstream source used by the embedder and patch.
 
+## Privacy settings layout — 31 December 2026
+
+**Behavior.** [QUI-587](https://linear.app/quiddance/issue/QUI-587) requests a compact Privacy group consistent with Aven’s Page Actions. The starting reference is the first-party Site protection panel in Aven f7c1719f and Lorica 77a1862. Its leading Back icon and aligned disclosure rows replace the centered text control and uneven row insets in Settings. Follow-up feedback on the isolated QUI-587 overview requested less space above the first row and below the last. Aven reduces only the surrounding card inset. The [UI guide](UI_BEHAVIOR.md#privacy) describes the result.
+
+**Implementation.** [Lorica f24b8ce](https://github.com/quiddance/lorica/tree/f24b8ce337545bb1115d0eb5aec068247bf17843/ui) owns the shared Eidos header, disclosure rows and contextual switch descriptions. Aven mounts the component through the [existing Eidos host](../tools/folio-eidos/README.md) and provides the surrounding Settings group. [Headless fixtures](../platforms/macos/Sources/AvenUI/EngineSmokeLorica.swift) render that group with synthetic profiles. No new artwork or policy changes.
+
 ## Profile permissions and forgetting — 31 December 2026
 
 **Behavior.** [QUI-550](https://linear.app/quiddance/issue/QUI-550), [QUI-423](https://linear.app/quiddance/issue/QUI-423), [QUI-425](https://linear.app/quiddance/issue/QUI-425) and [QUI-427](https://linear.app/quiddance/issue/QUI-427) request native enforcement, explicit site scope, reversible permission overrides and opt-in last-page deletion. Aven 8c70288d already presents the Lorica panel and profile settings. [Site features](SITE_FEATURES.md#profile-and-site-privacy) records the scope and limitations. Fixtures use disposable profiles, synthetic content and loopback endpoints.
