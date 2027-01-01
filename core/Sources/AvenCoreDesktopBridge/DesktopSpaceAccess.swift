@@ -51,6 +51,10 @@ struct DesktopSpaceAccess {
         let workspace: Workspace
         let evidence: Evidence
         let macGrants: Set<UUID>?
+
+        func profileRows(in space: UUID) -> [BrowserMenuRow] {
+            workspace.profileMenuRows(inSpace: space).filter { macGrants?.contains($0.id) ?? true }
+        }
     }
 
     private let macSource: UUID?
@@ -88,7 +92,23 @@ struct DesktopSpaceAccess {
         return (snapshot, space)
     }
 
-    func canManageTab(_ tab: UUID, in space: UUID, snapshot: Snapshot) -> Bool {
+    func regularTab(_ id: UUID, source: Source, scope: Scope, session: UUID) -> (Snapshot, AvenSpace, AvenTab, UUID)? {
+        guard id != scope.space, id != session, id != scope.window,
+            let (snapshot, space) = regularTarget(source, scope: scope, session: session),
+            let tab = space.tabs.first(where: { $0.id == id }), !tab.isEssential, tab.folioID == nil
+        else { return nil }
+        let workspace = snapshot.workspace
+        guard workspace.spaces.lazy.flatMap(\.tabs).filter({ $0.id == id }).prefix(2).count == 1,
+            workspace.profiles.contains(where: { $0.id == space.profileID }),
+            let profile = workspace.profile(forTab: id), profile != id,
+            workspace.profiles.contains(where: { $0.id == profile }),
+            workspace.protectedSpace(forProfile: profile) == nil, snapshot.macGrants?.contains(profile) ?? true,
+            canManageTab(id, in: space.id, snapshot: snapshot)
+        else { return nil }
+        return (snapshot, space, tab, profile)
+    }
+
+    private func canManageTab(_ tab: UUID, in space: UUID, snapshot: Snapshot) -> Bool {
         switch snapshot.evidence {
         case .macOS: return true
         case .windows: return owner?.canManageTab(tab, in: space, workspace: snapshot.workspace) == true
