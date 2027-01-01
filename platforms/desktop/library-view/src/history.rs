@@ -6,7 +6,7 @@ use eidos::{
     ShortcutModifiers, Signal, Ui,
 };
 use serde::{Deserialize, Deserializer};
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -201,6 +201,8 @@ type Emit = dyn Fn(&[u8]);
 struct Owner {
     session: Id,
     active: Signal<Option<u64>>,
+    // After access loss only a newer, detail-free status can replace Done.
+    unavailable_generation: Cell<Option<u64>>,
     emit: Box<Emit>,
     header: Signal<Option<(u64, String)>>,
     page: Signal<Option<Rc<Page>>>,
@@ -255,7 +257,7 @@ impl HistoryView {
     }
 
     /// Bind committed text directly to this opening's local owner. A refusal
-    /// retires the opening. Supply the new page after the callback returns.
+    /// retires the editor. Supply the new page after the callback returns.
     pub fn mount_with_search(
         ui: &mut Ui,
         session: &str,
@@ -274,6 +276,7 @@ impl HistoryView {
         let owner = Rc::new(Owner {
             session: Id::try_from(session.to_owned()).ok()?,
             active: signal(None),
+            unavailable_generation: Cell::new(None),
             emit: Box::new(emit),
             header: signal(None),
             page: signal(None),
@@ -312,8 +315,13 @@ impl HistoryView {
                             // editor stays mounted for consecutive commits while waiting.
                             owner.active.set(None);
                             owner.page.set(None);
+                            // A refused edit never advances the generation. Record
+                            // that boundary first so a synchronous dismissal wins.
+                            owner.unavailable_generation.set(generation.checked_sub(1));
                             let accepted = edit(owner.session.as_str(), generation, text);
-                            if !accepted {
+                            if accepted {
+                                owner.unavailable_generation.set(None);
+                            } else {
                                 owner.header.set(None);
                             }
                             accepted
@@ -349,8 +357,15 @@ impl HistoryView {
         let mut next = bytes.and_then(|data| Page::decode(data, &self.owner.session, revision));
         match (&self.field, &next) {
             (Some(field), Some(page)) => {
-                let Some(current) = field.generation() else {
-                    return false;
+                let current = match field.generation() {
+                    Some(generation) => generation,
+                    None if page.state == "unavailable" => {
+                        let Some(generation) = self.owner.unavailable_generation.get() else {
+                            return false;
+                        };
+                        generation
+                    }
+                    None => return false,
                 };
                 if field.admitting()
                     || page.generation.is_some_and(|g| g < current)
@@ -382,6 +397,9 @@ impl HistoryView {
                 {
                     field.show();
                 } else {
+                    self.owner
+                        .unavailable_generation
+                        .set(next.as_ref().and_then(|page| page.generation));
                     field.retire();
                 }
             }
