@@ -15,6 +15,7 @@ sets, malformed values, wrong scope or replay retire the presentation.
 | Key | Presentation | Intent suffix |
 | --- | --- | --- |
 | engines and selected | Search engine menu with display names and a zero-based selected index | `engine\|index` |
+| customProviders | Saved command bar providers in profile order, each with `name` and `queryURL` | `removeProvider\|index` |
 | manage | Only true exposes Search Settings… | `manage\|open` |
 | suggestions | Include search engine suggestions, boolean | `suggestions\|0` or `suggestions\|1` |
 | folder | Download location button with a basename or Choose… | `folder\|choose` |
@@ -23,11 +24,27 @@ sets, malformed values, wrong scope or replay retire the presentation.
 
 The [Settings menu](../../platforms/desktop/settings-view/src/preferences.rs)
 uses the same Eidos choice control for fixed preferences and search engines.
-The provider list accepts 1 to 256 nonblank names of at most 255 UTF-8 bytes
+The engine menu accepts 1 to 256 nonblank names of at most 255 UTF-8 bytes
 each, without controls. Names can repeat. The owner maps the selected index
 to an opaque provider identity. Send both menu fields together or omit both.
 The Profiles frame is limited to 128 KiB. These bounds apply to the draft
 exchange and still need verification against real custom provider lists.
+
+QUI-749 adds a separate list of up to 256 custom providers. An absent
+key hides the section. An empty list still shows the heading and Tab
+guidance. A row shows a nonblank name up to 255 UTF-8 bytes and its
+saved query template up to 16 KiB. The overall frame limit still applies.
+The shared Remove button also serves Website Profiles. It requests
+confirmation for one zero-based row and never sends a URL in an event.
+See the [owner contract](profile-owner.md) for the privacy boundary.
+
+On 1 January 2027 we used Aven `598be8f0` and Eidos `b27be025`.
+The [Mac group](../../platforms/macos/Sources/AvenUI/SearchProviderSettings.swift)
+and [Windows list](../../platforms/windows/WinUI/SettingsWindow.h)
+supply the behavior and wording. The paired exercise requests removal
+of the second provider, rejects replay and shows the same row on refresh.
+The native confirmation, add form, narrow layouts, duplicate-name
+accessibility and Mac dividers remain open.
 
 Folder text must be nonblank and at most 255 UTF-8 bytes. Reject dot,
 double dot, controls, slash, backslash and colon. Supply no full paths.

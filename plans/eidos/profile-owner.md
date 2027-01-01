@@ -30,7 +30,7 @@ supplies a fresh store snapshot with the result of
 for the exact Settings profile. Advance the store revision on changes including
 lock and unlock. A missing profile invalidates the action without fallback.
 
-For search, provide approved display names and unique provider identities.
+For the search engine menu, provide approved display names and unique provider identities.
 Keep a stable identity for each provider and change it on replacement even
 when the displayed name stays the same. Never send a keyword or URL in place
 of a display name. The view receives only display names and the selected
@@ -55,6 +55,15 @@ effects carry the captured selection generation, profile and corresponding
 search or download revision. Revalidate selection,
 authorization and revision on picker completion even after returning to the
 original profile.
+
+The optional custom command bar list is separate from that engine menu.
+Only a host admitting the list for a unique, accessible selected profile
+may supply the saved names and query templates to the view. Never log
+templates or substitute them for engine display names. Resolve the
+requested row against the same ordered providers and selection generation.
+The typed request carries the selected target and provider identity.
+Presenting the prompt and rechecking access before removal are host
+responsibilities outside this preview.
 
 The browsing-data links can request only their six destinations. Clear Data
 opens Chromium controls without deleting anything. No picker, page, preference
