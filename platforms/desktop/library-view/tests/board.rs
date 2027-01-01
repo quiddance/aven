@@ -201,6 +201,7 @@ fn malformed_foreign_stale_and_dismissed_presentations_cannot_dispatch() {
     let mut duplicate = frame(2);
     duplicate.cards[1].id = WORK.into();
     assert!(!board.apply(duplicate));
+    assert!(!ui.inspect().iter().any(|n| n.text == "Draft"));
     assert!(!board.apply(frame(2)));
     assert!(!click(&mut ui, tab));
     let mut foreign = frame(4);
@@ -209,6 +210,7 @@ fn malformed_foreign_stale_and_dismissed_presentations_cannot_dispatch() {
     assert!(board.apply(frame(3)));
     let create = id(&ui, "New Space");
     board.clear();
+    assert!(!ui.inspect().iter().any(|n| n.text == "Draft"));
     assert!(!click(&mut ui, create));
     assert!(log.borrow().is_empty());
 }
@@ -231,4 +233,29 @@ fn layout_gives_both_cards_equal_height_and_their_own_column() {
         assert_eq!(a.height, b.height);
         assert!(a.height >= 380., "{}", a.height);
     }
+}
+
+#[test]
+fn stale_and_foreign_frames_preserve_live_buttons_and_single_use_gate() {
+    let (mut ui, mut board, log) = mount();
+    assert!(board.apply(frame(2)));
+    let tab = id(&ui, "Selected tab Draft in Work");
+    let mut foreign = frame(99);
+    foreign.session = OTHER.into();
+    assert!(!board.apply(foreign));
+    assert!(!board.apply(frame(1)));
+    assert!(!board.apply(frame(2)));
+    assert!(click(&mut ui, tab));
+    assert!(!board.apply(frame(2)));
+    assert!(!click(&mut ui, tab));
+    assert_eq!(
+        log.take(),
+        [BoardIntent {
+            session: SESSION.into(),
+            revision: 2,
+            space: Some(WORK.into()),
+            action: BoardAction::Tab(TAB.into()),
+        }]
+    );
+    assert!(board.apply(frame(3)));
 }

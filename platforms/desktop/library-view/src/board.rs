@@ -229,17 +229,15 @@ impl SpacesBoard {
         })
     }
 
-    /// Supply a fresh projection even after a rejected command. Invalid frames revoke the UI.
+    /// Supply a fresh projection even after a rejected command. Only malformed newer
+    /// projections for this opening revoke the UI. Call clear on access loss.
     pub fn apply(&mut self, frame: BoardFrame) -> bool {
-        let newer = frame.revision > self.latest;
-        let same = frame.session == self.dispatch.session;
-        if same && newer {
-            self.latest = frame.revision;
+        if frame.session != self.dispatch.session || frame.revision <= self.latest {
+            return false;
         }
+        self.latest = frame.revision;
         let mut seen = HashSet::new();
-        if !same
-            || !newer
-            || frame.cards.iter().filter(|c| c.active).count() > 1
+        if frame.cards.iter().filter(|c| c.active).count() > 1
             || !frame
                 .cards
                 .iter()
