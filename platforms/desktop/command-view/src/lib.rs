@@ -2,8 +2,14 @@
 mod editor;
 use aven_command_ui::{CommandRows, Empty, Handle, Row, Status};
 pub use editor::{CommandEditor, EditorEvent, EditorInput, EditorPlatform, TabRequest};
-use eidos::{batch, signal, style, GridFlow, GridTrack, Justify, Layout, Signal, Ui};
-use std::{cell::Cell, rc::Rc};
+use eidos::{
+    batch, memo, signal, style, Element, GridFlow, GridTrack, Justify, Layout, Memo, Signal, Ui,
+    Viewport,
+};
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -63,19 +69,88 @@ impl Item {
 const TILE_HEIGHT: f32 = 52.;
 const ROW_HEIGHT: f32 = 43.;
 const ROW_GAP: f32 = 3.;
+const INSET: f32 = 8.;
+const MAC_TILE_INSET: f32 = 12.;
+const WINDOWS_TILE_INSET: f32 = 8.;
+const WINDOWS_TILE_GAP: f32 = 6.;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Geometry {
+    tiles: bool,
+    results: bool,
+    scroll_height: f32,
+}
+
+impl Geometry {
+    fn allows(self, action: Action) -> bool {
+        match action {
+            Action::Result(_) => self.results && self.scroll_height.round() > 0.,
+            Action::Frequent(_) => self.tiles,
+        }
+    }
+
+    fn new(platform: EditorPlatform, viewport: Viewport, tile_count: usize, rows: usize) -> Self {
+        let natural =
+            rows as f32 * ROW_HEIGHT + rows.saturating_sub(1) as f32 * ROW_GAP + 2. * INSET;
+        let limit = natural.min(384.);
+        let budget = viewport.height * 0.54;
+        let tiles = tile_count != 0;
+        match platform {
+            EditorPlatform::Mac => {
+                let strip = if tiles {
+                    TILE_HEIGHT + MAC_TILE_INSET
+                } else {
+                    0.
+                };
+                Self {
+                    tiles,
+                    results: rows != 0,
+                    scroll_height: limit.min((budget - strip).max(0.)),
+                }
+            }
+            EditorPlatform::Windows => {
+                // The regular command panel follows CommandBarWidth. The separate
+                // empty-search anchor isn't part of this presentation.
+                let panel = (viewport.width - 32.)
+                    .max(0.)
+                    .min((viewport.width * 0.64).clamp(600., 740.));
+                let top = (viewport.height * 0.24).max(32.);
+                let available = budget.min(viewport.height - top - 66. - 2.);
+                let strip = TILE_HEIGHT + WINDOWS_TILE_INSET;
+                let padding = 2. * INSET;
+                let tiles = tiles
+                    && panel
+                        >= 2. * WINDOWS_TILE_INSET
+                            + tile_count as f32 * (TILE_HEIGHT + WINDOWS_TILE_GAP)
+                    && available >= strip + padding + ROW_HEIGHT;
+                let remaining = available - if tiles { strip } else { 0. };
+                Self {
+                    tiles,
+                    results: rows != 0,
+                    scroll_height: (limit.min(remaining) - padding).max(0.),
+                }
+            }
+        }
+    }
+}
 
 enum Group {
     Frequent(EditorPlatform),
     Ranked,
 }
 
-fn controls(ui: &mut Ui, group: Group, rows: Signal<Vec<Item>>, emit: Rc<dyn Fn(Intent)>) {
+fn controls(
+    ui: &mut Ui,
+    group: Group,
+    rows: Signal<Vec<Item>>,
+    emit: Rc<dyn Fn(Intent)>,
+) -> Element {
     let (layout, container, height) = match group {
         Group::Frequent(platform) => {
             // The fixed track leaves breathing room below the tiles on Mac and above on Windows.
             let (inset, gap, align) = match platform {
-                EditorPlatform::Mac => (12., 8., Justify::Start),
-                EditorPlatform::Windows => (8., 6., Justify::End),
+                EditorPlatform::Mac => (MAC_TILE_INSET, 8., Justify::Start),
+                EditorPlatform::Windows => (WINDOWS_TILE_INSET, WINDOWS_TILE_GAP, Justify::End),
             };
             let strip = style! {
                 height:TILE_HEIGHT + inset, shrink:0, padding_x:inset, gap_x:gap,
@@ -86,7 +161,6 @@ fn controls(ui: &mut Ui, group: Group, rows: Signal<Vec<Item>>, emit: Rc<dyn Fn(
         }
         Group::Ranked => (Layout::Column, style! {gap:ROW_GAP}, ROW_HEIGHT),
     };
-    let visible = rows.clone();
     ui.for_each_keyed_layout(
         layout,
         container,
@@ -128,7 +202,6 @@ fn controls(ui: &mut Ui, group: Group, rows: Signal<Vec<Item>>, emit: Rc<dyn Fn(
             button.button_accessible_label(move || label.with(|row| row.label.clone()));
         },
     )
-    .visible(move || visible.with(|items| !items.is_empty()));
 }
 
 #[derive(Clone, PartialEq)]
@@ -190,6 +263,7 @@ fn status_rows(ui: &mut Ui, hints: Signal<Vec<Hint>>) {
 
 pub struct CommandView {
     platform: EditorPlatform,
+    geometry: OnceCell<Memo<Geometry>>,
     session: Rc<str>,
     model: CommandRows,
     current: Rc<Cell<Option<u64>>>,
@@ -219,6 +293,7 @@ impl CommandView {
         let frequent = signal(Vec::new());
         Some(Self {
             platform,
+            geometry: OnceCell::new(),
             session: session.into(),
             model,
             current,
@@ -231,46 +306,71 @@ impl CommandView {
 
     /// Attach once, on the UI thread. Previously accepted rows populate the initial controls.
     pub fn attach(&self, ui: &mut Ui, emit: impl Fn(Intent) + 'static) {
+        let platform = self.platform;
+        let viewport = ui.viewport();
+        let list = self.list.clone();
+        let hints = self.hints.clone();
+        let frequent = self.frequent.clone();
+        let geometry = self.geometry.get_or_init(|| {
+            memo(move || {
+                Geometry::new(
+                    platform,
+                    viewport.get(),
+                    frequent.with(Vec::len),
+                    list.with(Vec::len) + hints.with(Vec::len),
+                )
+            })
+        });
         let active = self.current.clone();
+        let shown = geometry.clone();
         // During an Eidos batch, callbacks from the previous revision may still exist.
         let send: Rc<dyn Fn(Intent)> = Rc::new(move |intent| {
-            if active.get() == Some(intent.revision) {
+            if active.get() == Some(intent.revision) && shown.get().allows(intent.action) {
                 emit(intent);
             }
         });
         // Reserve only the layout slot until the pinned Eidos includes its system hairline.
         let separator_slot = |ui: &mut Ui| {
-            let list = self.list.clone();
-            let hints = self.hints.clone();
-            let frequent = self.frequent.clone();
+            let shown = geometry.clone();
             ui.row(style! {height:1,shrink:0}, |_| {}).visible(move || {
-                list.with(|items| !items.is_empty())
-                    || hints.with(|items| !items.is_empty())
-                    || frequent.with(|items| !items.is_empty())
+                let layout = shown.get();
+                layout.results || layout.tiles
             });
         };
         ui.column(style! {}, |ui| {
-            if self.platform == EditorPlatform::Windows {
+            if platform == EditorPlatform::Windows {
                 separator_slot(ui);
             }
+            let shown = geometry.clone();
             controls(
                 ui,
-                Group::Frequent(self.platform),
+                Group::Frequent(platform),
                 self.frequent.clone(),
                 send.clone(),
-            );
-            if self.platform == EditorPlatform::Mac {
+            )
+            .visible(move || shown.get().tiles);
+            if platform == EditorPlatform::Mac {
                 separator_slot(ui);
             }
-            let list = self.list.clone();
-            let hints = self.hints.clone();
-            ui.column(style! {padding:8, gap:ROW_GAP}, |ui| {
-                controls(ui, Group::Ranked, self.list.clone(), send);
-                status_rows(ui, self.hints.clone());
+            // Windows keeps the inset fixed. Mac scrolls it with the rows.
+            let (outer, inner) = match platform {
+                EditorPlatform::Mac => (0., INSET),
+                EditorPlatform::Windows => (INSET, 0.),
+            };
+            let size = geometry.clone();
+            let results = geometry.clone();
+            ui.column(style! {padding:outer}, |ui| {
+                ui.scroll(style! {}, |ui| {
+                    ui.column(style! {padding:inner,gap:ROW_GAP}, |ui| {
+                        let rows = self.list.clone();
+                        controls(ui, Group::Ranked, self.list.clone(), send)
+                            .visible(move || rows.with(|items| !items.is_empty()));
+                        status_rows(ui, self.hints.clone());
+                    });
+                })
+                .style(move || style! {height:size.get().scroll_height,min_height:0,min_width:0});
             })
-            .visible(move || {
-                list.with(|items| !items.is_empty()) || hints.with(|items| !items.is_empty())
-            });
+            .visible(move || results.get().results);
         });
     }
 
@@ -324,6 +424,10 @@ impl CommandView {
             Action::Frequent(_) => &self.frequent,
         };
         self.current.get() == Some(intent.revision)
+            && self
+                .geometry
+                .get()
+                .is_some_and(|layout| layout.get().allows(intent.action))
             && group.with(|items| {
                 items
                     .iter()

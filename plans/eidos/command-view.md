@@ -59,3 +59,21 @@ cargo check --offline --locked --target aarch64-pc-windows-msvc
 ```
 
 The Windows ARM64 check covers Rust compilation. Live input delivery, rendering, browser integration and [E2E qualification](../eidos-desktop.md#implementation-and-activation) remain open.
+
+## Scrolling
+
+QUI-736 compared the regular Mac and Windows command bars at `886f9286`
+on 1 January 2027 using the sources above. Both cap results at 384 logical
+units and use the existing 54% viewport budget. Mac scrolls the padding
+with the content. Windows keeps padding fixed and uses the regular panel
+width and top inset to decide when to suppress the strip. The separate
+empty-search anchor, scroll to selection and native pixel checks are open.
+The [layout tests](../../platforms/desktop/command-view/tests/layout.rs)
+cover 20 results, notices, hidden tiles and clicks while collapsed.
+
+Aven `1b77d64a` passed the [AppKit editor](../../tools/eidos-settings-probe/native/CommandHost.swift)
+twice on Eidos `b27be025`. The [WinUI host](../../tools/eidos-settings-probe/native/windows/CommandHost.cpp)
+failed its initial command check because the scroll template had not loaded.
+Two isolated diagnostic runs after a native layout pass succeeded.
+On Eidos `cc5dce81` the original Windows host passed twice without any
+host changes. Keep the failing pinned run on record pending SDK adoption.
