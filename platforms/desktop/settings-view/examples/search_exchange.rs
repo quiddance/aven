@@ -494,6 +494,20 @@ fn traffic(window: &Id) {
 #[path = "../tests/support/profile_menu.rs"]
 mod profile_menu;
 
+fn profile_removal(ui: &mut Ui) {
+    use aven_settings_view::confirmation::ProfileRemoval;
+    let prompt = ProfileRemoval::mount(ui, &line(), line().as_bytes(), emit).unwrap();
+    let remove = ui
+        .inspect()
+        .into_iter()
+        .find(|n| n.kind == 3 && n.text == "Remove Profile")
+        .unwrap()
+        .id;
+    assert!(click(ui, remove));
+    drop(prompt);
+    assert!(!click(ui, remove));
+}
+
 fn profile_editor(windows: bool, primary: &str) {
     use aven_settings_view::profile_editor::ProfileEditor;
     let mut ui = Ui::new("Profiles", "space.aven.component", 460., 400.);
@@ -840,7 +854,9 @@ fn preferences_window(window: &Id, windows: bool) {
                     revision as u32 - 12
                 };
                 profile_menu::invoke(&mut ui, &menu, action);
-                if action != 3 {
+                if action == 3 {
+                    profile_removal(&mut ui);
+                } else {
                     profile_editor(
                         windows,
                         if action == 1 {

@@ -8,7 +8,7 @@ const TITLE: &str = "Remove this profile from Aven?";
 type Events = Rc<RefCell<Vec<String>>>;
 
 fn ui() -> Ui {
-    let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
+    let ui = Ui::new("Settings", "space.aven.component", 880., 720.);
     ui.on_snapshot(|_| Ok(()));
     ui
 }

@@ -376,6 +376,34 @@ private func checkTraffic(
     return readLine() == "traffic verified"
 }
 
+private func checkProfileRemoval(
+    _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
+    workspace: Workspace, selected: DesktopProfilePresentation.Selection
+) throws -> Bool {
+    typealias Removal = DesktopProfileRemoval
+    let scope = navigation.snapshot.scope
+    let facts: DesktopProfilePicker.Availability =
+        owner != nil
+        ? .windows(selection: selected)
+        : .macOS(
+            .init(
+                scope: scope, source: source, revision: 1, workspace: workspace,
+                profile: selected.profile, accessible: true),
+            selection: selected, accessible: Set(workspace.profiles.map(\.id)))
+    let prompt =
+        owner.map { Removal(navigation: navigation, owner: $0, target: selected) }
+        ?? Removal(navigation: navigation, macSource: source, target: selected)
+    defer { prompt.retire() }
+    try send(Data(prompt.session.uuidString.utf8))
+    try send(prompt.present(from: scope, current: host, admitted: true, availability: facts))
+    guard let line = readLine() else { return false }
+    let bytes = Data(line.utf8)
+    // This profile still owns Spaces. Confirming cannot produce a removal proposal.
+    return prompt.resolve(bytes, current: host, admitted: true, availability: facts, isImporting: false)
+        == .blocked(selected)
+        && prompt.resolve(bytes, current: host, admitted: true, availability: facts, isImporting: false) == nil
+}
+
 private func checkProfileEditor(
     _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
     workspace: Workspace, selected: DesktopProfilePresentation.Selection, mode: DesktopProfileEditor.Mode
@@ -679,7 +707,10 @@ private func checkPanes(
         else { return false }
         selected = next
     }
-    guard try headerRequest(12) == .confirmRemove(selected) else { return false }
+    guard try headerRequest(12) == .confirmRemove(selected),
+        try checkProfileRemoval(
+            navigation, host, owner: owner, source: source, workspace: model, selected: selected)
+    else { return false }
     for (revision, mode) in [(13, DesktopProfileEditor.Mode.create), (14, .edit)] {
         let expected: DesktopProfilePicker.Effect = mode == .create ? .create(selected) : .edit(selected)
         guard try headerRequest(UInt64(revision)) == expected,
