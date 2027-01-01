@@ -1,7 +1,7 @@
 //! The owner binds this presentation to one profile. No profile ID, path or URL is sent back.
-use crate::preferences::{present, Binding, Group, Menu, PageStyle};
+use crate::preferences::{present, ActionTitle, Binding, Group, Menu, PageStyle};
 use aven_desktop_identity::Id;
-use eidos::{style, Align, Choice, Justify, Ui};
+use eidos::{Choice, Ui};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -106,33 +106,6 @@ fn page_rows(ui: &mut Ui, mac: bool, binding: &Binding) {
     }
 }
 
-fn action_row(
-    ui: &mut Ui,
-    binding: &Binding,
-    title: &'static str,
-    label: &'static str,
-    caption: String,
-    request: (&'static str, &'static str),
-) {
-    let action = binding.clone();
-    let live = binding.clone();
-    ui.row(
-        style! {align: Align::Center, justify: Justify::SpaceBetween},
-        |ui| {
-            ui.decorative_text(move || title.into());
-            ui.button_content(
-                label,
-                move || action.send(request.0, request.1),
-                |ui| {
-                    ui.decorative_text(move || caption.clone())
-                        .style(|| style! {shrink: 1, min_width: 0, character_ellipsis: true});
-                },
-            )
-            .style(move || style! {max_width: 240, enabled: live.enabled()});
-        },
-    );
-}
-
 fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> bool {
     let download_heading =
         (controls.search() && controls.downloads()).then(|| controls.download_heading());
@@ -157,10 +130,9 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
         )
     });
     if controls.manage {
-        action_row(
+        binding.action_row(
             ui,
-            &binding,
-            "Manage search engines",
+            ActionTitle::Label("Manage search engines"),
             "Manage search engines",
             "Search Settings…".into(),
             ("manage", "open"),
@@ -179,10 +151,9 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
         ui.text(move || title.into()).accessibility_heading(2);
     }
     if let Some(name) = controls.folder {
-        action_row(
+        binding.action_row(
             ui,
-            &binding,
-            "Download location",
+            ActionTitle::Label("Download location"),
             "Choose download location",
             name,
             ("folder", "choose"),

@@ -37,7 +37,11 @@ scope and visible values before returning a typed effect.
 Future hosts must apply an accepted effect immediately through the original
 owner, preserving expected-value checks, external routing reset and failure
 feedback. Refresh from authoritative state after an attempt. No effect is
-executed here. Website Profiles and Traffic Control keep their existing routes.
+executed here. The host opts into Website Profiles and Traffic Control separately.
+For QUI-737 the [Links view](links-view.md) can request either destination.
+A host offering only the original preference set receives neither action.
+Admission, the navigation snapshot and current capabilities must still match
+at dispatch. Only the typed request leaves this owner.
 
 [DesktopLinksPresentationTests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopLinksPresentationTests.swift)
 covers both input paths, restricted capabilities, malformed requests, replay,

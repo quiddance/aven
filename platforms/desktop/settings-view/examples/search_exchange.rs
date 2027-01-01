@@ -347,7 +347,12 @@ fn preferences_window(window: &Id, windows: bool) {
             }
         ));
     };
-    general(&mut view, 1, 1);
+    let mut delivery = 0u64;
+    let mut next_delivery = || {
+        delivery += 1;
+        delivery
+    };
+    general(&mut view, 1, next_delivery());
     let old = node(&ui, "View");
     let links = node(&ui, "Links");
     assert!(click(&mut ui, links));
@@ -357,11 +362,11 @@ fn preferences_window(window: &Id, windows: bool) {
         "Open Quick View when clicking links with Shift held"
     };
     let mut retired = None;
-    for revision in 1..=5 {
+    for revision in 1..=7 {
         let nav = line();
         let frame = line();
         assert!(view.present(
-            revision + 1,
+            next_delivery(),
             nav.as_bytes(),
             Pane::Links {
                 revision,
@@ -395,14 +400,32 @@ fn preferences_window(window: &Id, windows: bool) {
                     1
                 );
             }
+            5 | 6 => {
+                let name = match (windows, revision) {
+                    (true, 5) => "Website Profiles",
+                    (true, _) => "Manage Traffic Control",
+                    (false, 5) => "Website Profiles…",
+                    _ => "Traffic Control…",
+                };
+                let button = node(&ui, name);
+                assert!(click(&mut ui, button));
+                retired = Some(button);
+            }
             _ => {
+                assert!(!ui.inspect().iter().any(|n| matches!(
+                    n.label.as_str(),
+                    "Website Profiles"
+                        | "Manage Traffic Control"
+                        | "Website Profiles…"
+                        | "Traffic Control…"
+                )));
                 assert!(!ui
                     .inspect()
                     .iter()
                     .any(|n| n.label == "Open Glance" || n.text == "Open Glance"));
                 let back = node(&ui, "General");
                 assert!(click(&mut ui, back));
-                general(&mut view, 2, 7);
+                general(&mut view, 2, next_delivery());
                 assert!(ui.inspect().iter().any(|n| n.text == "Startup"));
                 assert!(!ui.inspect().iter().any(|n| n.label == shift));
                 // SAFETY: a stale switch ID can be dispatched to this still-live root.
@@ -422,7 +445,7 @@ fn preferences_window(window: &Id, windows: bool) {
         let nav = line();
         let frame = line();
         assert!(view.present(
-            7 + revision,
+            next_delivery(),
             nav.as_bytes(),
             Pane::Profiles {
                 revision,
@@ -472,7 +495,7 @@ fn preferences_window(window: &Id, windows: bool) {
                 let nav = line();
                 let controls = line();
                 assert!(view.present(
-                    15,
+                    next_delivery(),
                     nav.as_bytes(),
                     Pane::Autofill {
                         revision: 1,
@@ -499,7 +522,7 @@ fn preferences_window(window: &Id, windows: bool) {
     let nav = line();
     let controls = line();
     assert!(view.present(
-        16,
+        next_delivery(),
         nav.as_bytes(),
         Pane::Autofill {
             revision: 2,
@@ -532,7 +555,7 @@ fn preferences_window(window: &Id, windows: bool) {
         let controls = line();
         let revision = offset as u64 + 3;
         assert!(view.present(
-            revision + 14,
+            next_delivery(),
             nav.as_bytes(),
             Pane::Autofill {
                 revision,
@@ -543,7 +566,7 @@ fn preferences_window(window: &Id, windows: bool) {
     }
     let back = node(&ui, "General");
     assert!(click(&mut ui, back));
-    general(&mut view, 3, 20);
+    general(&mut view, 3, next_delivery());
     assert!(!ui.inspect().iter().any(|n| n.label == title));
     emit(b"profiles verified");
     let section = node(&ui, "Shortcuts");
@@ -563,7 +586,7 @@ fn preferences_window(window: &Id, windows: bool) {
         let nav = line();
         let frame = line();
         assert!(view.present(
-            revision + 20,
+            next_delivery(),
             nav.as_bytes(),
             Pane::Shortcuts {
                 revision,
@@ -588,7 +611,7 @@ fn preferences_window(window: &Id, windows: bool) {
         assert!(click(&mut ui, button));
         retired = Some(button);
     }
-    general(&mut view, 4, 26);
+    general(&mut view, 4, next_delivery());
     assert!(!ui.inspect().iter().any(|n| n.label == all));
     emit(b"shortcuts verified");
     let privacy = node(&ui, "Privacy");
@@ -598,7 +621,7 @@ fn preferences_window(window: &Id, windows: bool) {
         let nav = line();
         let frame = line();
         assert!(view.present(
-            revision + 26,
+            next_delivery(),
             nav.as_bytes(),
             Pane::Protection {
                 revision,
@@ -627,9 +650,9 @@ fn preferences_window(window: &Id, windows: bool) {
     }
     let back = node(&ui, "General");
     assert!(click(&mut ui, back));
-    general(&mut view, 5, 30);
+    general(&mut view, 5, next_delivery());
     assert!(!ui.inspect().iter().any(|n| n.label == "Block ads"));
-    view.clear(31);
+    view.clear(next_delivery());
     assert!(!click(&mut ui, links));
     emit(b"protection verified");
 }

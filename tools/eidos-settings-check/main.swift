@@ -293,17 +293,17 @@ private func checkPanes(
     guard try publishGeneral(), select(.links) else { return false }
     general.retire()
     let scope = navigation.snapshot.scope
-    let actions: [Links.Effect] = [.openGlance, .archive(24), .hover(.option), .shift(false)]
+    let actions: [Links.Effect] = [.openGlance, .archive(24), .hover(.option), .shift(false), .websites, .traffic]
     for (index, expected) in actions.enumerated() {
         try rows()
         let availability: Links.Availability =
             owner != nil
-            ? .windows(capabilities: .all, shortcut: "Ctrl+G", canEnableGlobal: true)
+            ? .windows(capabilities: [.all, .websites, .traffic], shortcut: "Ctrl+G", canEnableGlobal: true)
             : .macOS(
                 .init(
                     scope: scope, source: source, revision: UInt64(index + 1),
                     preferences: workspace.preferences ?? .init()),
-                capabilities: .all, shortcut: "⌘G")
+                capabilities: [.all, .websites, .traffic], shortcut: "⌘G")
         try send(links.present(from: scope, current: host, admitted: true, availability: availability))
         guard let line = readLine() else { return false }
         let bytes = Data(line.utf8)
@@ -329,7 +329,9 @@ private func checkPanes(
         owner != nil
         ? .windows(capabilities: .shift, shortcut: nil, canEnableGlobal: false)
         : .macOS(
-            .init(scope: scope, source: source, revision: 5, preferences: workspace.preferences ?? .init()),
+            .init(
+                scope: scope, source: source, revision: UInt64(actions.count + 1),
+                preferences: workspace.preferences ?? .init()),
             capabilities: .shift, shortcut: nil)
     try send(links.present(from: scope, current: host, admitted: true, availability: availability))
     guard (owner?.snapshot?.preferences ?? workspace.preferences)?.quickViewShiftClick == false,

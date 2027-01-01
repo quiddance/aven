@@ -1,5 +1,5 @@
 //! Glance, Quick View and link routing share a single, owner-scoped Settings revision.
-use crate::preferences::{present, Binding, Group, Menu};
+use crate::preferences::{present, ActionTitle, Binding, Group, Menu};
 use eidos::{style, Align, Icon, Justify, Ui, Wrap};
 use serde::Deserialize;
 
@@ -295,22 +295,12 @@ fn launcher(
 ) {
     let (description, name) = if mac { mac_labels } else { windows_labels };
     let title = if mac { name } else { "Manage" };
-    let action = binding.clone();
-    let live = binding.clone();
-    ui.row(
-        style! {align:Align::Center, justify:Justify::SpaceBetween, gap:16, wrap:Wrap::Wrap},
-        |ui| {
-            ui.text(move || description.into())
-                .style(|| style! {grow:1, min_width:0, shrink:1});
-            ui.button_content(
-                name,
-                move || action.send("routing", target),
-                |ui| {
-                    ui.decorative_text(move || title.into());
-                },
-            )
-            .style(move || style! {enabled:live.enabled()});
-        },
+    binding.action_row(
+        ui,
+        ActionTitle::Description(description),
+        name,
+        title.into(),
+        ("routing", target),
     );
 }
 

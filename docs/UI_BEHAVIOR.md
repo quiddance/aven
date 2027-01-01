@@ -3163,6 +3163,8 @@ Implementation/provenance (6 December 2026): explicit user request to stop Chrom
 
 ### Links, Website Profiles, and Traffic Control
 
+The [shared Links preview](../plans/eidos/links-view.md) also presents the two routing actions when the host offers them. Mac groups them under Link routing. Windows keeps its separate headings and Manage buttons. A click requests one destination and disables further requests until refresh. Removing a capability removes that row, and a stale control cannot open an editor. The [paired check](../tools/eidos-settings-check/main.swift) exercises both layouts without opening a sheet, moving focus or changing link rules. Live window behavior and motion remain with the existing clients.
+
 **Shared Links pilot, 1 January 2027.** The [inactive Settings window](../plans/eidos/settings-panes.md) reuses the same General and Links controls for both hosts. Selecting Links exposes the supported Glance and Quick View actions. Windows can prevent a new global shortcut while leaving an existing one available to turn off. Returning to General retires prior inputs. A rejected pane clears the sidebar and its contents together. The [owner](../plans/eidos/links-owner.md) rechecks access before returning an effect. Existing application routes, keyboard behavior, focus and motion are unchanged.
 
 **Glance** provides an icon, short explanation, and **Open Glance**. Options enable a global shortcut (off by default, label reflects the current binding), Option-Command link click (on), links from other apps into Glance (on), and archival after Never, 1, 6 (default), 12, or 24 hours, 7 days, or 30 days. Changing the external-links toggle clears a specific default destination set via Traffic Control.

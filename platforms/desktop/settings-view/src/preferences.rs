@@ -2,7 +2,7 @@
 use aven_desktop_identity::Id;
 use eidos::{
     effect, on_cleanup, signal, style, untrack, Align, Choice, ChoiceState, Element, Icon, Justify,
-    Signal, Ui,
+    Signal, Ui, Wrap,
 };
 use serde::{Deserialize, Deserializer};
 use std::cell::RefCell;
@@ -231,7 +231,60 @@ pub(super) enum PageStyle {
     Open,
 }
 
+pub(super) enum ActionTitle {
+    // The control's own label already names this setting.
+    Label(&'static str),
+    // The explanation adds information to the button's accessible name.
+    Description(&'static str),
+}
+
 impl Binding {
+    pub fn action_row(
+        &self,
+        ui: &mut Ui,
+        title: ActionTitle,
+        label: &'static str,
+        caption: String,
+        request: (&'static str, &'static str),
+    ) {
+        let action = self.clone();
+        let live = self.clone();
+        let compact = matches!(title, ActionTitle::Label(_));
+        let row = if compact {
+            style! {align: Align::Center, justify: Justify::SpaceBetween}
+        } else {
+            style! {align: Align::Center, justify: Justify::SpaceBetween, gap: 16, wrap: Wrap::Wrap}
+        };
+        ui.row(row, |ui| {
+            match title {
+                ActionTitle::Label(name) => {
+                    ui.decorative_text(move || name.into());
+                }
+                ActionTitle::Description(description) => {
+                    ui.text(move || description.into())
+                        .style(|| style! {grow: 1, min_width: 0, shrink: 1});
+                }
+            }
+            ui.button_content(
+                label,
+                move || action.send(request.0, request.1),
+                |ui| {
+                    let text = ui.decorative_text(move || caption.clone());
+                    if compact {
+                        text.style(|| style! {shrink: 1, min_width: 0, character_ellipsis: true});
+                    }
+                },
+            )
+            .style(move || {
+                if compact {
+                    style! {max_width: 240, enabled: live.enabled()}
+                } else {
+                    style! {enabled: live.enabled()}
+                }
+            });
+        });
+    }
+
     pub fn page(
         &self,
         ui: &mut Ui,
