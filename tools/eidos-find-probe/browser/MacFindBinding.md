@@ -37,3 +37,16 @@ or request tracking runs in the binding.
 
 This opt-in adapter does not qualify live IME, browser shortcut races,
 focus, accessibility announcements, Chromium replies or pixel parity.
+
+## Focused guest check
+
+In the disposable browser build include [BrowserFindTests.swift](BrowserFindTests.swift)
+in AvenUITests alongside QuickViewTestPage. Use the candidate's EidosHost
+module, registered templates and linked presentation factory. Compile on
+the Mac host. Run only `BrowserFindTests/testBrowserBinding` in the isolated
+Mac guest, with a disposable home and a window session. The test opens a
+key window. It binds the host directly to exercise a real field editor,
+two commits before callback delivery, count and accessible label updates,
+malformed packets, deferred actions, external replacement, document
+replacement, reopen and failure retirement. Synthetic packets enter the
+host callback. The projected SwiftUI mount needs separate browser checks.

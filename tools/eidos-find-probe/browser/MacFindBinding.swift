@@ -165,19 +165,20 @@ final class MacFindBinding: ObservableObject {
             refresh()
             return
         }
+        let forward: Bool
+        switch event.navigation {
+        case .submit(let keys):
+            guard !keys.command, !keys.alt, !keys.control else { return }
+            forward = !keys.shift
+        case .previous, .next:
+            guard !store.findQuery.isEmpty else { return }
+            forward = event.navigation == .next
+        case nil:
+            return
+        }
         guard tag == revision else {
             fail()
             return
-        }
-        let forward: Bool
-        if let keys = event.submit {
-            guard !keys.command, !keys.alt, !keys.control else { return }
-            forward = !keys.shift
-        } else {
-            guard event.action == "find.next" || event.action == "find.previous",
-                !store.findQuery.isEmpty
-            else { return }
-            forward = event.action == "find.next"
         }
         // Drain same-turn edits before navigation. A display-only update also
         // checks the emitter's revision in case its next callback is still queued.
