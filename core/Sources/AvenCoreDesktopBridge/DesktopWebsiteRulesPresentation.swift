@@ -1,0 +1,163 @@
+import AvenCore
+import Foundation
+
+/// Inactive Website Profiles sheet. The host admits only its current Links
+/// sheet and remains responsible for comparing the expected assignment on save.
+final class DesktopWebsiteRulesPresentation {
+    typealias Navigation = DesktopSettingsNavigation
+
+    /// Supply a fresh presentation workspace and rotate revision on store or access changes.
+    struct Mac {
+        let scope: Navigation.Scope
+        let source: UUID
+        let revision: UInt64
+        let workspace: Workspace
+    }
+
+    enum Effect: Equatable {
+        case assign(host: String, expected: UUID, requested: UUID?)
+        case done
+    }
+
+    private struct Rule: Encodable, Equatable {
+        let host: String
+        let selected: Int
+    }
+
+    private struct Frame: Encodable, Equatable {
+        let version = 1
+        let window, session: UUID
+        let revision: UInt64
+        let style: String
+        let profiles: [String]
+        let rules: [Rule]
+    }
+
+    private struct Presentation: DesktopSettingsEvidence {
+        let scope: Navigation.Scope
+        let frame: Frame
+        let sourceRevision: UInt64
+        let access: UInt64?
+        let space, profile: UUID
+        let ids: [UUID]
+
+        func effect(_ bytes: Data) -> Effect? {
+            guard let action = String(data: bytes, encoding: .ascii) else { return nil }
+            if action == "done|1" { return .done }
+            let parts = action.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count == 2 else { return nil }
+            let indices = parts[1].split(separator: ":", omittingEmptySubsequences: false)
+            guard let first = indices.first, let row = Int(first), String(row) == first,
+                frame.rules.indices.contains(row)
+            else { return nil }
+            let rule = frame.rules[row]
+            let expected = ids[rule.selected]
+            if parts[0] == "remove", indices.count == 1 {
+                return .assign(host: rule.host, expected: expected, requested: nil)
+            }
+            guard parts[0] == "profile", indices.count == 2,
+                let index = Int(indices[1]), String(index) == indices[1],
+                ids.indices.contains(index), index != rule.selected
+            else { return nil }
+            return .assign(host: rule.host, expected: expected, requested: ids[index])
+        }
+    }
+
+    private let delivery = DesktopSettingsDelivery<Presentation>()
+    var session: UUID { delivery.session }
+    var revision: UInt64 { delivery.revision }
+    private let navigation: Navigation
+    private weak var owner: DesktopWorkspace?
+    private let macSource: UUID?
+
+    init(navigation: Navigation, owner: DesktopWorkspace) {
+        self.navigation = navigation
+        self.owner = owner
+        macSource = nil
+    }
+
+    init(navigation: Navigation, macSource: UUID) {
+        self.navigation = navigation
+        self.macSource = macSource
+    }
+
+    func retire() { delivery.retire() }
+
+    func present(from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Data? {
+        guard let data = delivery.present({ read(scope, current, admitted, mac) }), data.count <= 1 << 20 else {
+            retire()
+            return nil
+        }
+        return data
+    }
+
+    func isCurrent(current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Bool {
+        delivery.isCurrent { read($0, current, admitted, mac) }
+    }
+
+    func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Effect? {
+        delivery.resolve(data, read: { read($0, current, admitted, mac) }) { $0.effect($1) }
+    }
+
+    private func read(
+        _ scope: Navigation.Scope, _ host: Navigation.Host, _ admitted: Bool, _ mac: Mac?
+    ) -> Presentation? {
+        guard navigation.accepts(scope, current: host, admitted: admitted),
+            navigation.snapshot.pane == .section(.links)
+        else { return nil }
+        let workspace: Workspace
+        let style: String
+        let sourceRevision: UInt64
+        switch (host, mac) {
+        case (.macOS(_, _, _, true), let mac?):
+            guard mac.scope == scope, mac.source == macSource else { return nil }
+            workspace = mac.workspace
+            style = "mac"
+            sourceRevision = mac.revision
+        case (.windows, nil):
+            guard let owner, !owner.visiting, let snapshot = owner.snapshot,
+                owner.spaceIsAccessible(snapshot.selectedSpaceID)
+            else { return nil }
+            workspace = snapshot
+            style = "windows"
+            sourceRevision = owner.revision
+        default: return nil
+        }
+
+        guard let space = workspace.spaces.first(where: { $0.id == workspace.selectedSpaceID }),
+            space.protection == nil
+        else { return nil }
+        let profiles = workspace.profilesAvailable(toSpace: space.id)
+        let assignments = workspace.websiteProfiles ?? [:]
+        guard profiles.count <= 4096, assignments.count <= 4096 else { return nil }
+        func validLabel(_ value: String) -> Bool {
+            value.utf8.count <= 4096 && value.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
+                && !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+        }
+        var positions: [UUID: Int] = [:]
+        // Each row's picker materializes its own copy of the complete option list.
+        var pickerBytes = 0
+        for (index, profile) in profiles.enumerated() {
+            guard positions.updateValue(index, forKey: profile.id) == nil,
+                owner?.profileIsAccessible(profile.id) != false, validLabel(profile.name)
+            else { return nil }
+            pickerBytes += profile.name.utf8.count + 64
+        }
+        guard positions[space.profileID] != nil, pickerBytes <= 1 << 20,
+            assignments.count <= (8 << 20) / pickerBytes
+        else { return nil }
+        var rules: [Rule] = []
+        for (host, id) in assignments.sorted(by: { $0.key < $1.key }) {
+            guard let index = positions[id], validLabel(host), WebsiteProfile.host(from: host) == host,
+                WebsiteProfile.allowsAssignment(for: host)
+            else { return nil }
+            rules.append(Rule(host: host, selected: index))
+        }
+        let frame = Frame(
+            window: scope.window, session: session, revision: revision, style: style,
+            profiles: profiles.map(\.name), rules: rules)
+        return Presentation(
+            scope: scope, frame: frame, sourceRevision: sourceRevision, access: owner?.protectedAccessRevision,
+            space: space.id, profile: space.profileID, ids: profiles.map(\.id))
+    }
+}
