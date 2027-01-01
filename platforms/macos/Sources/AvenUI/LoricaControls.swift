@@ -157,6 +157,26 @@
         let error: String?
         var packs: Packs?
         var permissions: Permissions?
+        var advanced: Advanced?
+
+        struct Advanced: Encodable, Equatable {
+            let dnsAliases: Bool
+            let dnsForced: Bool
+            let reduceWebgl: Bool
+            let webglActive: Bool
+            let webglForced: Bool
+
+            init?(_ status: [String: NSNumber], defaults: UserDefaults = .standard) {
+                guard let dns = status["dnsAliases"], let dnsLock = status["dnsForced"],
+                    let active = status["webGLActive"], let graphicsLock = status["webGLForced"]
+                else { return nil }
+                dnsAliases = dns.boolValue
+                dnsForced = dnsLock.boolValue || defaults.objectIsForced(forKey: "AvenDNSAliases")
+                webglActive = active.boolValue
+                webglForced = graphicsLock.boolValue || defaults.objectIsForced(forKey: "AvenReduceWebGL")
+                reduceWebgl = graphicsLock.boolValue || defaults.bool(forKey: "AvenReduceWebGL")
+            }
+        }
 
         struct Permissions: Encodable, Equatable {
             let thirdPartyCookies: Bool?
@@ -192,7 +212,7 @@
 
         private struct Intent: Decodable {
             enum Operation: String, Decodable {
-                case ads, trackers, hiding, standard, update, exceptions
+                case ads, trackers, hiding, standard, update, exceptions, dnsAliases, reduceWebgl
                 case thirdPartyCookies, siteCookies, scripts, upgrade, forget, inherit
                 case germany, italy, china, dutch, portuguese, spanish, cookie
                 case back, protect, allowAds, allowTrackers, reset, reload, privacy, reveal, reloadOnce, inspect,
@@ -209,6 +229,7 @@
         @State private var permissions: ProtectionSnapshot.Permissions?
         var openExceptions: () -> Void = {}
         @State private var packs: ProtectionSnapshot.Packs?
+        @State private var advanced: ProtectionSnapshot.Advanced?
         @State private var status: ProtectionSnapshot.Lists?
         @State private var error: String?
         @State private var repair: ProtectionSnapshot.Repair?
@@ -271,7 +292,7 @@
             return ProtectionSnapshot(
                 ads: prefs.blockAds, trackers: prefs.blockTrackers,
                 hiding: canHide ? prefs.hideElements : nil, exceptionCount: site == nil ? prefs.exceptions.count : 0,
-                site: site, lists: status, error: error, packs: packs, permissions: permissions)
+                site: site, lists: status, error: error, packs: packs, permissions: permissions, advanced: advanced)
         }
 
         static func permissionProfile(_ owner: AvenStore, browserID: UUID?) -> UUID? {
@@ -319,6 +340,8 @@
             let values = permissionState
             if values != permissions { permissions = values }
             let data = store.engine?.filterListStatus
+            let protection = data.flatMap { ProtectionSnapshot.Advanced($0) }
+            if protection != advanced { advanced = protection }
             let selection = data.flatMap { ProtectionSnapshot.Packs($0, prefs: store.preferences.contentBlocking) }
             if packs != selection { packs = selection }
             let next = data.map { ProtectionSnapshot.Lists($0, packs: selection) }
@@ -349,6 +372,15 @@
             guard let intent = try? JSONDecoder().decode(Intent.self, from: data), !store.isPrivate else { return }
             error = nil
             switch intent.op {
+            case .dnsAliases, .reduceWebgl:
+                guard document.map(current) ?? true, let value = intent.value,
+                    let data = store.engine?.filterListStatus, let settings = ProtectionSnapshot.Advanced(data),
+                    settings == advanced, intent.op == .dnsAliases ? !settings.dnsForced : !settings.webglForced
+                else { refresh(); return }
+                UserDefaults.standard.set(
+                    value, forKey: intent.op == .dnsAliases ? "AvenDNSAliases" : "AvenReduceWebGL")
+                refresh()
+                return
             case .thirdPartyCookies, .siteCookies, .scripts, .upgrade, .forget, .inherit:
                 changePermission(intent)
                 return

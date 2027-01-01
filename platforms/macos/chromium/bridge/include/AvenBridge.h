@@ -311,6 +311,14 @@ NS_SWIFT_UI_ACTOR
                         completion:
                             (void (^)(NSArray<NSString*>* addresses))completion
     NS_SWIFT_NAME(resolveNetworkHost(space:generation:host:completion:));
+- (void)resolveNetworkHostForSpace:(NSString*)space
+                        generation:(uint64_t)generation
+                              host:(NSString*)host
+                  includingAliases:(BOOL)includingAliases
+                        completion:
+                            (void (^)(NSArray<NSString*>* addresses,
+                                      NSArray<NSString*>* aliases))completion
+    NS_SWIFT_NAME(resolveNetworkHost(space:generation:host:includingAliases:completion:));
 @end
 
 NS_SWIFT_UI_ACTOR

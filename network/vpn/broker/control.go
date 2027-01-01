@@ -27,6 +27,7 @@ const (
 
 // One helper serves one Space/generation; profile selection is not a route key.
 type Request struct {
+	Aliases    bool   `json:"aliases,omitempty"`
 	Version    int    `json:"version"`
 	Generation uint64 `json:"generation"`
 	Operation  string `json:"operation"`
@@ -35,6 +36,7 @@ type Request struct {
 }
 
 type Response struct {
+	Aliases   []string     `json:"aliases,omitempty"`
 	Error     string       `json:"error,omitempty"`
 	Local     string       `json:"local,omitempty"`
 	Addresses []netip.Addr `json:"addresses,omitempty"`
@@ -124,6 +126,10 @@ func writeResponse(conn interface {
 	SetWriteDeadline(time.Time) error
 }, response Response) error {
 	data, err := json.Marshal(response)
+	if len(data) > maxRequest && len(response.Aliases) != 0 {
+		response.Aliases = nil
+		data, err = json.Marshal(response)
+	}
 	if err != nil {
 		return err
 	}
@@ -143,12 +149,12 @@ func serveFlow(ctx context.Context, client Stream, tunnel *transport.Stack, requ
 		}
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		addresses, err := tunnel.Lookup(ctx, request.Host)
+		addresses, aliases, err := tunnel.LookupHost(ctx, request.Host, request.Aliases)
 		if err != nil {
 			writeResponse(client, Response{Error: "VPN DNS unavailable"})
 			return
 		}
-		writeResponse(client, Response{Addresses: addresses})
+		writeResponse(client, Response{Addresses: addresses, Aliases: aliases})
 		return
 	}
 	endpoint, err := netip.ParseAddrPort(request.Endpoint)

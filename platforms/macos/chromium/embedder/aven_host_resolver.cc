@@ -111,11 +111,18 @@ class Request final : public ResolveRequest {
       endpoints_.push_back(std::move(endpoint));
     }
   }
-  void Resolved(int result, const std::vector<net::IPAddress>& ips) {
-    if (result == net::OK)
+  void Resolved(int result,
+                const std::vector<net::IPAddress>& ips,
+                const std::vector<std::string>& aliases) {
+    if (result == net::OK) {
       Fill(ips);
-    else
+      if (error_ == net::OK && aliases.size() <= 8 && !aliases.empty() &&
+          aliases.front() == host_.host()) {
+        aliases_.insert(aliases.begin(), aliases.end());
+      }
+    } else {
       error_ = result;
+    }
     Completed(error_);
   }
   void Completed(int result) {
@@ -128,6 +135,7 @@ class Request final : public ResolveRequest {
     direct_.reset();
     addresses_ = net::AddressList();
     endpoints_.clear();
+    aliases_.clear();
     Completed(net::ERR_NETWORK_CHANGED);
   }
   const scoped_refptr<NetworkState> state_;
@@ -240,6 +248,7 @@ class ServiceRequest final
     direct_.reset();
     tunnel_.reset();
     endpoints_.clear();
+    aliases_.clear();
     error_ = net::ERR_NETWORK_CHANGED;
     OnServiceEndpointRequestFinished(error_);
   }

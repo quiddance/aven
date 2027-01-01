@@ -1047,10 +1047,14 @@ def main(
                 disabled = '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><false/></plist>'
                 args.extend(["--aven-smoke-cosmetic-only", "-AvenAutomaticallyUpdates", disabled])
                 args.append("--no-proxy-server")
-                if mode in {"aliases", "both"}:
-                    args.append("--aven-dns-aliases")
-                if mode in {"webgl", "both"}:
-                    args.append("--aven-reduce-webgl")
+                if mode == "both" and os.environ.get("AVEN_SMOKE_LORICA_DEFAULTS") == "1":
+                    enabled = disabled.replace("<false/>", "<true/>")
+                    args.extend(["-AvenDNSAliases", enabled, "-AvenReduceWebGL", enabled])
+                else:
+                    if mode in {"aliases", "both"}:
+                        args.append("--aven-dns-aliases")
+                    if mode in {"webgl", "both"}:
+                        args.append("--aven-reduce-webgl")
                 resolver = next(i for i, arg in enumerate(args) if arg.startswith("--host-resolver-rules="))
                 args[resolver] += (
                     ", MAP cosmetic.aven.test 127.0.0.1, MAP shop.destination.test 127.0.0.1, MAP via.bounce.test 127.0.0.1"
@@ -1335,6 +1339,10 @@ def main(
                                 targets.add("upgrade.aven.test")
                             if report.get("passed") and navigation_hosts != targets:
                                 raise RuntimeError("Unexpected navigation TLS hosts")
+                    if mode and b"lorica-private" in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
+                        expected.add("lorica-private")
+                        if os.environ.get("AVEN_SMOKE_LORICA_LIVE") == "1":
+                            expected.add("lorica-live-https")
                     if os.environ.get("AVEN_SMOKE_LORICA_PACKS") == "1":
                         expected.add("aven-lorica-packs-v1")
                 if full_page_only:

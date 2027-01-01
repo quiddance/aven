@@ -140,6 +140,10 @@ def check_report(report, version):
 
 def check_routing_counts(before, after, routing):
     expected = {"public:/probe": 12, "private:/probe": 6, "direct-public:/probe": 8 if routing == "full" else 12}
+    if mode := os.environ.get("AVEN_SMOKE_LORICA_VPN"):
+        expected.update(
+            {"private:/alias-body": 2, "private:/alias-redirect": 2, "private:/alias-final": 0 if mode == "both" else 2}
+        )
     if any(after.get(key, 0) - before.get(key, 0) != count for key, count in expected.items()):
         raise RuntimeError(f"VPN {routing} matrix used an unexpected origin or route")
 
@@ -216,10 +220,18 @@ def run_browser(app, version, temporary, config, observe):
         "--aven-smoke-headless",
         "about:blank",
     ]
+    if os.environ.get("AVEN_SMOKE_LORICA_VPN") == "both":
+        enabled = '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><true/></plist>'
+        args.extend(["-AvenDNSAliases", enabled, "-AvenReduceWebGL", enabled])
     with (OUTPUT / "browser.log").open("w") as log:
         process = subprocess.Popen(
             args,
-            env=dict(os.environ, AVEN_WORKSPACE_PATH=str(temporary / "workspace.json")),
+            env=dict(
+                os.environ,
+                AVEN_WORKSPACE_PATH=str(temporary / "workspace.json"),
+                HOME=str(temporary),
+                CFFIXED_USER_HOME=str(temporary),
+            ),
             stdout=log,
             stderr=log,
             start_new_session=True,
