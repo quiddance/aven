@@ -107,6 +107,23 @@ The capture groups below exercise ordinary contrast only. The packager
 rejects high-contrast streams. A dedicated guest with high contrast
 enabled is still needed for rendered and live notification checks.
 
+### Ordinary capture with the merged Eidos stack · QUI-751
+
+For the merged stack through Eidos #58, use the clean sibling at
+`b27be02597a8a21a4121d8069963acea2cf392b8` in all host checks above.
+Keep the palette feature from the #25 procedure, build the combined archive
+and pass `--eidos 58` to the builder. The separate `--attached` popup
+diagnostic still requires #54. Rebuild the WinUI backend and collector
+together and record fresh reference pins for all six setups.
+
+The reference inputs were checked against Aven
+`dbcc41058644399a277b1ed6dd0a672e1af7a5a9` on 2 January 2027.
+[CreateSurface](Capture.cpp) constructs the native PageFindBar for main.
+The candidate [presented factory](../../src/presentation.rs) mounts the
+[shared Find view](../../src/lib.rs) with desktop appearance. Verify the
+same source paths and clean inputs again for the exact revisions in each run.
+These synthetic panel captures do not exercise a live browser or popup shadow.
+
 ## Capture
 
 Use disposable private storage outside the checkout. From a hidden guest
