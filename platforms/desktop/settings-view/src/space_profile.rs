@@ -1,13 +1,15 @@
 //! Inactive Set Profile submenu. The owner resolves positions and checks access.
-use crate::{preferences::Object, profiles::valid_text};
+use crate::{
+    profiles::valid_text,
+    session_menu::{MenuFrame, SessionMenu},
+};
 use aven_desktop_identity::Id;
-use eidos::{signal, style, MenuItem, Signal, Ui};
+use eidos::{MenuItem, Ui};
 use serde::Deserialize;
-use std::rc::Rc;
 
 const NEW: &str = "New Profile…";
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Frame {
     version: u8,
@@ -39,7 +41,7 @@ impl Frame {
                 <= 64 * 1024
     }
 
-    fn items(&self) -> Vec<MenuItem<Option<usize>>> {
+    fn items(&self) -> Vec<MenuItem<Option<String>>> {
         if !self.enabled {
             return Vec::new();
         }
@@ -48,7 +50,7 @@ impl Frame {
             .iter()
             .enumerate()
             .map(|(index, label)| MenuItem::Action {
-                key: Some(index),
+                key: (index != self.selected).then(|| format!("assign|{index}")),
                 label: label.clone(),
                 enabled: true,
                 checked: Some(index == self.selected),
@@ -56,7 +58,7 @@ impl Frame {
             .collect();
         items.push(MenuItem::Separator);
         items.push(MenuItem::Action {
-            key: None,
+            key: Some("new".into()),
             label: NEW.into(),
             enabled: true,
             checked: None,
@@ -65,86 +67,21 @@ impl Frame {
     }
 }
 
-pub struct SpaceProfile {
-    session: Id,
-    latest: u64,
-    current: Signal<Option<Rc<Frame>>>,
-}
+pub struct SpaceProfile(SessionMenu);
 
 impl SpaceProfile {
     pub fn mount(ui: &mut Ui, session: &str, emit: impl Fn(&[u8]) + 'static) -> Option<Self> {
-        let session = Id::try_from(session.to_owned()).ok()?;
-        let current = signal(None::<Rc<Frame>>);
-        let pages = current.clone();
-        let live = current.clone();
-        let emit = Rc::new(emit);
-        ui.for_each_keyed(
-            move || pages.get().into_iter().collect(),
-            |frame| frame.revision,
-            move |ui, item| {
-                let frame = item.get();
-                let enabled = frame.enabled;
-                let menu = frame.clone();
-                let active = live.clone();
-                let send = emit.clone();
-                ui.menu_button(
-                    "Set Profile",
-                    move || menu.items(),
-                    move |key| {
-                        // The old native menu can respond before a batched refresh
-                        // removes its button, even when the labels are identical.
-                        if !enabled
-                            || key == Some(frame.selected)
-                            || !active.with(|page| {
-                                page.as_ref().is_some_and(|page| Rc::ptr_eq(page, &frame))
-                            })
-                        {
-                            return;
-                        }
-                        active.set(None);
-                        let action = match key {
-                            Some(index) => format!("assign|{index}"),
-                            None => "new".into(),
-                        };
-                        send(
-                            format!("1|{}|{}|{action}", frame.session.as_str(), frame.revision)
-                                .as_bytes(),
-                        );
-                    },
-                )
-                .style(move || style! {enabled:enabled});
-            },
-        );
-        Some(Self {
-            session,
-            latest: 0,
-            current,
-        })
+        SessionMenu::mount(ui, "Set Profile", session, emit).map(Self)
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
-        if revision <= self.latest {
-            return false;
-        }
-        self.latest = revision;
-        let next = bytes
-            .filter(|data| data.len() <= 128 * 1024)
-            .and_then(|data| serde_json::from_slice::<Object<Frame>>(data).ok())
-            .map(|Object(frame)| frame)
-            .filter(|frame| {
-                frame.version == 1
-                    && frame.session == self.session
-                    && frame.revision == revision
-                    && frame.valid_menu()
-            });
-        let accepted = next.is_some();
-        self.current.set(next.map(Rc::new));
-        accepted
-    }
-}
-
-impl Drop for SpaceProfile {
-    fn drop(&mut self) {
-        self.current.set(None);
+        self.0.apply(revision, bytes, 128 * 1024, |frame: Frame| {
+            frame.valid_menu().then(|| MenuFrame {
+                version: frame.version,
+                items: frame.items(),
+                session: frame.session,
+                revision: frame.revision,
+            })
+        })
     }
 }
