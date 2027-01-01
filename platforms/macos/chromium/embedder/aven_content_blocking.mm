@@ -72,9 +72,24 @@ extern "C" uint8_t aven_adblock_aliases(const char* url,
                                         const char* const* names,
                                         size_t count);
 
+namespace {
+bool LaunchOption(const char* name) {
+  return base::CommandLine::ForCurrentProcess()->HasSwitch(name);
+}
+}  // namespace
+
+bool AvenDNSAliasesEnabled() {
+  return LaunchOption("aven-dns-aliases") ||
+         [NSUserDefaults.standardUserDefaults boolForKey:@"AvenDNSAliases"];
+}
+
 bool AvenHideWebGLDebugInfo() {
-  return aven_hide_debug_renderer_info(
-      base::CommandLine::ForCurrentProcess()->HasSwitch("aven-reduce-webgl"));
+  // Freeze before exposing settings or launching a renderer. A new renderer
+  // must never reveal a different surface from another in this session.
+  static const bool hidden = aven_hide_debug_renderer_info(
+      LaunchOption("aven-reduce-webgl") ||
+      [NSUserDefaults.standardUserDefaults boolForKey:@"AvenReduceWebGL"]);
+  return hidden;
 }
 
 namespace {
@@ -124,6 +139,7 @@ PAGE_USER_DATA_KEY_IMPL(BlockingCounts);
 
 struct BlockingSettings {
   uint64_t generation = 0;
+  bool aliases = false;
   bool hiding = true;
   bool banners = false;
   bool ads = true;
@@ -223,8 +239,7 @@ struct RequestPolicy {
                  ? request.request_initiator->GetURL().spec()
                  : top.spec();
     if (source_page && request.request_initiator &&
-        !request.request_initiator->opaque() &&
-        base::CommandLine::ForCurrentProcess()->HasSwitch("aven-dns-aliases")) {
+        !request.request_initiator->opaque() && settings.aliases) {
       alias_generation = settings.generation;
       alias_top = url::Origin::Create(top).GetURL().spec();
     }
@@ -543,6 +558,10 @@ void AvenProxyContentBlockingFactory(
 NSDictionary<NSString*, NSNumber*>* AvenFilterListStatus() {
   const auto status = aven_adblock_list_status();
   return @{
+    @"dnsAliases" : @(AvenDNSAliasesEnabled()),
+    @"dnsForced" : @(LaunchOption("aven-dns-aliases")),
+    @"webGLActive" : @(AvenHideWebGLDebugInfo()),
+    @"webGLForced" : @(LaunchOption("aven-reduce-webgl")),
     @"revision" : @(aven_adblock_revision()),
     @"supportsPacks" : @(aven_adblock_packs_supported()),
     @"germany" : @(aven_adblock_pack_revision(1)),
@@ -586,6 +605,10 @@ void AvenSetContentBlocking(BOOL ads,
   static dispatch_once_t observe_updates;
   dispatch_once(&observe_updates, ^{
     void (^apply)(NSNotification*) = ^(NSNotification*) {
+      if (Settings().aliases != AvenDNSAliasesEnabled()) {
+        Settings().aliases = AvenDNSAliasesEnabled();
+        ++Settings().generation;
+      }
       id preference = [NSUserDefaults.standardUserDefaults
           objectForKey:@"AvenAutomaticallyUpdates"];
       aven_adblock_automatic_updates(
@@ -600,6 +623,7 @@ void AvenSetContentBlocking(BOOL ads,
   });
   BlockingSettings next;
   next.generation = Settings().generation + 1;
+  next.aliases = AvenDNSAliasesEnabled();
   next.hiding = Settings().hiding;
   next.ads = ads;
   next.banners = aven_adblock_packs_supported() && (packs & 2);

@@ -74,6 +74,22 @@ extension EngineSmoke {
             }
             guard await matrix("vpn-connected-\(fallback)-both-origins", publicAllowed: true, privateAllowed: true)
             else { return }
+            if let mode = ProcessInfo.processInfo.environment["AVEN_SMOKE_LORICA_VPN"],
+                ["control", "both"].contains(mode)
+            {
+                engine.setContentBlockingAds(true, trackers: true, exceptions: [:])
+                store.navigate("https://private.aven.test/advanced?" + mode)
+                guard await waitFor({ store.selectedPage?.title == "advanced-ready" }, iterations: 180),
+                    store.selectedPage?.blockedRequests == (mode == "both" ? 2 : 0)
+                else {
+                    finish(
+                        error:
+                            "VPN protection: \(store.selectedPage?.title ?? "missing"), \(store.selectedPage?.blockedRequests ?? 0) blocked"
+                    )
+                    return
+                }
+                checks.append("vpn-lorica-" + mode)
+            }
             store.navigate("https://private.aven.test/page")
             guard await waitFor({ store.selectedPage?.title == "private-ready" }, iterations: 180) else {
                 finish(error: "Connected private HTTPS page did not load"); return

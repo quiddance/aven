@@ -283,3 +283,11 @@ seeds. The Windows [helper tests](../network/vpn/internal/helper/channel_windows
 exercised the shared broker through the pipe adapter. After the guest tests
 exited, the host removed the four verified executables and kept the checksums
 and test receipts.
+
+## Advanced protection
+
+Run the same signed hidden matrix with `AVEN_SMOKE_LORICA_VPN=control`, then `AVEN_SMOKE_LORICA_VPN=both`. The second launch sets the two advanced preferences in the temporary process. The loopback OpenConnect peer answers the private test name with a synthetic cross-site CNAME and a tunnel address. It never contacts the canonical host. The page checks WebGL 1 and 2 extension visibility and a green pixel, then requests a body and a redirect. Use an inline icon to keep the blocked count independent of favicon loading.
+
+On 1 January 2027 the macOS Chromium 159.0.8154.113 candidate passed full and split routing, both disconnection policies and the ordinary auxiliary page and retirement checks. Each route saw two initial bodies and two redirects per mode. Two final requests arrived with protections off and zero with them on. Neither browser was visible or activated. An earlier auxiliary page run failed once while still connected. The repeated matrices passed. These results cover Aven’s local tunnel peer. No corporate account or production VPN was used.
+
+[The transport](../network/vpn/transport/aliases.go) observes a single lookup’s UDP answers only when requested. It checks question, identity, chain and returned addresses. Ambiguous, truncated, unsupported and TCP-only results keep ordinary address resolution. No alias cache or secondary resolver is introduced. The [browser broker](../platforms/macos/chromium/embedder/aven_network_browser.mm) rechecks the route and generation. Chromium receives at most eight names including the question. The Go parser is listed in the [VPN inventory](../network/vpn/THIRD_PARTY.md).

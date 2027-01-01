@@ -50,6 +50,10 @@ func TestAuthenticatedTunnelCarriesPageTraffic(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
+			ips, names, err := tunnel.LookupHost(ctx, "private.aven.test", true)
+			if err != nil || len(ips) != 1 || ips[0].String() != "10.98.0.1" || len(names) != 2 || names[0] != "private.aven.test" || names[1] != "www.google-analytics.com" {
+				t.Fatalf("unexpected tunnel CNAME: %v %v %v", ips, names, err)
+			}
 			roots := x509.NewCertPool()
 			roots.AddCert(server.PublicTLS.Certificate())
 			tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "example.com"}, DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {

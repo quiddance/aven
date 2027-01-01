@@ -223,21 +223,37 @@ func (s *Stack) ListenUDP(local netip.AddrPort) (*UDPConn, error) {
 
 // Lookup uses only VPN-supplied resolvers, including TCP retry for truncated DNS.
 func (s *Stack) Lookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	ips, _, err := s.LookupHost(ctx, host, false)
+	return ips, err
+}
+
+// LookupHost optionally reports the CNAME chain from the same UDP response.
+// Truncation, TCP fallback and ambiguous answers retain ordinary resolution.
+func (s *Stack) LookupHost(ctx context.Context, host string, aliases bool) ([]netip.Addr, []string, error) {
 	if s.ctx.Err() != nil {
-		return nil, ErrClosed
+		return nil, nil, ErrClosed
 	}
 	if len(s.dns) == 0 {
-		return nil, ErrNoDNS
+		return nil, nil, ErrNoDNS
 	}
+	var answer aliasAnswer
 	resolver := net.Resolver{PreferGo: true, StrictErrors: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 		server := s.dns[(s.nextDNS.Add(1)-1)%uint64(len(s.dns))]
 		remote := netip.AddrPortFrom(server, 53)
 		if network == "tcp" || network == "tcp4" || network == "tcp6" {
 			return s.DialTCP(ctx, remote)
 		}
-		return s.DialUDP(remote)
+		conn, err := s.DialUDP(remote)
+		if packet, ok := conn.(packetConn); aliases && ok && err == nil {
+			return &observedDNS{packetConn: packet, host: host, answer: &answer}, nil
+		}
+		return conn, err
 	}}
-	return resolver.LookupNetIP(ctx, "ip", host)
+	ips, err := resolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || !aliases {
+		return ips, nil, err
+	}
+	return ips, answer.forAddresses(ips), nil
 }
 
 // ReadPacket returns an owned IP packet to send through OpenConnect.

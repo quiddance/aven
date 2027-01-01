@@ -240,7 +240,7 @@ TEST_F(VPNNetworkStateTest,
   EXPECT_EQ(spy->created, 0);
   ASSERT_TRUE(Update(2, 102));
   EXPECT_EQ(result.Get(), net::ERR_NETWORK_CHANGED);
-  std::move(dns_callback_).Run(net::OK, {IP()});
+  std::move(dns_callback_).Run(net::OK, {IP()}, {});
   environment_.RunUntilIdle();
   EXPECT_TRUE(request->GetAddressResults().empty());
   EXPECT_EQ(spy->created, 0);
@@ -260,9 +260,11 @@ TEST_F(VPNNetworkStateTest,
   ASSERT_EQ(request->Start(result.GetCallback()), net::ERR_IO_PENDING);
   environment_.RunUntilIdle();
   ASSERT_TRUE(dns_callback_);
-  std::move(dns_callback_).Run(net::OK, {IP(), IP("fd00::1")});
+  std::move(dns_callback_)
+      .Run(net::OK, {IP(), IP("fd00::1")}, {"inside.invalid", "alias.test"});
   ASSERT_EQ(result.Get(), net::OK);
   ASSERT_EQ(request->GetAddressResults().size(), 1u);
+  EXPECT_TRUE(request->GetDnsAliasResults().contains("alias.test"));
   EXPECT_EQ(request->GetAddressResults()[0].ToString(), "[fd00::1]:8443");
   ASSERT_EQ(request->GetEndpointResults().size(), 1u);
   EXPECT_EQ(spy->created, 0);
