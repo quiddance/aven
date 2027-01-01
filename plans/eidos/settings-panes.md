@@ -97,8 +97,11 @@ positive section revision. The navigation revision remains independent.
 
 A single batch replaces the full presentation. A stale, malformed, mismatched
 or missing half retires both groups and navigation. Any request from either
-group consumes the pair. The owner must recheck access and selection, then
-refresh both together or clear the view. On switching profiles, deliver the
+group consumes the pair. A changed choice immediately blocks the previous
+profile’s controls and provider edits, including actions queued before the
+selection callback runs in the same batch. If the owner declines a switch,
+only the previously committed draft can resume. The owner must recheck access
+and selection, then refresh both together or clear the view. On switching profiles, deliver the
 new count and controls without a draft resumption hint. Only the owner can
 identify the underlying profile across reordered or duplicate names. An
 explicit `resumeProviderDraft` can carry committed text through an authorized

@@ -21,10 +21,31 @@ struct Frame {
     can_remove: bool,
 }
 
+// One live choice per delivery. A body action can run before the picker
+// observer flushes, so both groups must read the very same selected key.
+#[derive(Clone)]
+pub(super) struct Selection {
+    pub mac: bool,
+    state: Rc<eidos::Signal<ChoiceState>>,
+    initial: String,
+}
+
+impl PartialEq for Selection {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.state, &other.state)
+    }
+}
+
+impl Selection {
+    pub fn unchanged(&self) -> bool {
+        self.state
+            .with(|s| s.selected.as_ref() == Some(&self.initial))
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct Header {
-    profiles: ChoiceState,
-    mac: bool,
+    selection: Selection,
     spaces: u32,
     can_remove: bool,
 }
@@ -55,8 +76,12 @@ impl ProfilePicker {
         self.apply_header(revision, bytes).is_some()
     }
 
-    pub(super) fn apply_header(&mut self, revision: u64, bytes: Option<&[u8]>) -> Option<bool> {
-        let mut style = None;
+    pub(super) fn apply_header(
+        &mut self,
+        revision: u64,
+        bytes: Option<&[u8]>,
+    ) -> Option<Selection> {
+        let mut selected = None;
         self.0
             .apply_bounded(revision, bytes, 64 * 1024, |owner, data| {
                 let frame: Frame = serde_json::from_slice(data).ok()?;
@@ -78,48 +103,47 @@ impl ProfilePicker {
                 };
                 let profiles = choices(&frame.profiles, None, frame.selected);
                 profiles.validate().ok()?;
-                style = Some(mac);
-                Some(Header {
-                    profiles,
+                let selection = Selection {
                     mac,
+                    initial: profiles.selected.clone()?,
+                    state: Rc::new(eidos::signal(profiles)),
+                };
+                selected = Some(selection.clone());
+                Some(Header {
+                    selection,
                     spaces: frame.spaces,
                     can_remove: frame.can_remove,
                 })
             });
-        style
+        selected
     }
 }
 
 fn render(ui: &mut Ui, header: Header, binding: Binding) -> (Element, impl Fn() -> bool) {
     let Header {
-        profiles,
-        mac,
+        selection,
         spaces,
         can_remove,
     } = header;
-    let mut ready = None;
-    let picker = |ui: &mut Ui| -> Rc<dyn Fn() -> bool> {
-        Rc::new(binding.picker(ui, "select", TITLE, profiles, None))
+    let mac = selection.mac;
+    let picker = |ui: &mut Ui| {
+        binding.picker_with_state(ui, "select", TITLE, (*selection.state).clone(), None);
     };
-    let mut menu = |ui: &mut Ui, original: Rc<dyn Fn() -> bool>| {
-        manage(ui, binding.clone(), can_remove, original.clone());
-        ready = Some(original);
-    };
+    let menu = |ui: &mut Ui| manage(ui, binding.clone(), can_remove, selection.clone());
     // Mac groups the caption and picker. Windows keeps the picker and menu
     // together when the caption wraps above them.
     let row = if mac {
         ui.row(
             style! {align:Align::Center,gap:12,justify:Justify::SpaceBetween},
             |ui| {
-                let mut current = None;
                 ui.row(
                     style! {align:Align::Center,gap:12,max_width:260,grow:1,shrink:1,min_width:0},
                     |ui| {
                         ui.decorative_text(|| TITLE.into());
-                        current = Some(picker(ui));
+                        picker(ui);
                     },
                 );
-                menu(ui, current.expect("synchronous picker"));
+                menu(ui);
             },
         )
     } else {
@@ -131,8 +155,8 @@ fn render(ui: &mut Ui, header: Header, binding: Binding) -> (Element, impl Fn() 
                 ui.row(
                     style! {grow:1,shrink:1,width:340,min_width:0,align:Align::Center,gap:12},
                     |ui| {
-                        let current = picker(ui);
-                        menu(ui, current);
+                        picker(ui);
+                        menu(ui);
                     },
                 );
             },
@@ -140,15 +164,14 @@ fn render(ui: &mut Ui, header: Header, binding: Binding) -> (Element, impl Fn() 
     };
     ui.text(move || format!("Spaces using this profile: {spaces}"))
         .style(|| style! {secondary_text:true,font_size:12});
-    let original = ready.expect("the row mounts its picker synchronously");
-    (row, move || original())
+    (row, move || selection.unchanged())
 }
 
-fn manage(ui: &mut Ui, binding: Binding, can_remove: bool, original: Rc<dyn Fn() -> bool>) {
+fn manage(ui: &mut Ui, binding: Binding, can_remove: bool, selection: Selection) {
     // A choice event can precede its observer in the same batch. Recheck
     // the actual selected index before accepting a tracked menu action.
     let active = binding.clone();
-    let enabled = move || active.enabled() && original();
+    let enabled = move || active.enabled() && selection.unchanged();
     let available = enabled.clone();
     let allowed = enabled.clone();
     ui.menu_button(
