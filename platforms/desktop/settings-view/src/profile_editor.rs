@@ -1,4 +1,4 @@
-//! Inactive name editor. The owner holds the icon, draft and save tickets.
+//! Inactive text editor. The owner holds the target, draft and save tickets.
 use crate::preferences::{choices, Object};
 use crate::profile_picker::valid_profile_labels;
 use aven_desktop_identity::Id;
@@ -59,6 +59,9 @@ impl Frame {
         bounded(&self.name)
             && match (target, &self.profiles) {
                 (Target::Profile, None) => true,
+                (Target::PinnedUrl, None) => {
+                    self.mode == Mode::Edit && (!self.failed || self.style == Style::Windows)
+                }
                 (Target::NewFolder | Target::AssignedProfile, None) => {
                     // The Mac sheet closes after submission. Only Windows retries.
                     self.mode == Mode::Create && (!self.failed || self.style == Style::Windows)
@@ -83,6 +86,7 @@ enum Target {
     NewSpace,
     NewFolder,
     AssignedProfile,
+    PinnedUrl,
 }
 
 struct Owner {
@@ -135,6 +139,16 @@ impl ProfileEditor {
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
         Self::mount_name(ui, session, Target::AssignedProfile, validate, emit)
+    }
+
+    /// Edit the saved address of the pin bound to this opening.
+    pub fn mount_pinned_url(
+        ui: &mut Ui,
+        session: &str,
+        validate: impl Fn(u64, &str) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::mount_name(ui, session, Target::PinnedUrl, validate, emit)
     }
 
     fn mount_name(
@@ -245,7 +259,7 @@ struct Draft {
 struct Form {
     owner: Rc<Owner>,
     revision: u64,
-    windows_profile: bool,
+    mac: bool,
     menu: Option<Signal<ChoiceState>>,
     text: [Signal<String>; 2],
     committed: Signal<Draft>,
@@ -267,7 +281,7 @@ impl Form {
             signal(choices(&labels, None, draft.selected))
         });
         let form = Rc::new(Self {
-            windows_profile: page.style == Style::Windows && owner.target == Target::Profile,
+            mac: page.style == Style::Mac,
             owner,
             revision: page.revision,
             menu,
@@ -278,6 +292,10 @@ impl Form {
         });
         form.validate(draft);
         form
+    }
+
+    fn windows_profile(&self) -> bool {
+        !self.mac && self.owner.target == Target::Profile
     }
 
     fn active(&self) -> bool {
@@ -306,7 +324,7 @@ impl Form {
         )
         .filter(|t| *t != 0);
         if self.active() {
-            if self.windows_profile {
+            if self.windows_profile() {
                 self.feedback
                     .set(if token.is_some() { "" } else { INVALID });
             }
@@ -350,33 +368,47 @@ impl Form {
         });
     }
 
-    fn ready(&self) -> Option<u64> {
-        let token = self.ticket.get()?;
+    fn can_submit(&self) -> bool {
         // Live signals include preedit. Only committed values acquire tickets.
         self.committed.with(|draft| {
-            (self.active()
+            self.active()
                 && self.selection() == Some(draft.selected)
                 && self.text[0].with(|value| value == &draft.names[0])
-                && (!self.inline() || self.text[1].with(|value| value == &draft.names[1])))
-            .then_some(token)
+                && (!self.inline() || self.text[1].with(|value| value == &draft.names[1]))
+                && if self.owner.target == Target::PinnedUrl {
+                    // The native Windows TextForm permits even an empty attempt.
+                    !self.mac || !draft.names[0].trim().is_empty()
+                } else {
+                    self.ticket.get().is_some()
+                }
         })
     }
 
     fn save(&self) {
         self.sync(None);
-        if let Some(ticket) = self.ready() {
-            if self.windows_profile {
+        if !self.can_submit() {
+            return;
+        }
+        if let Some(ticket) = self.ticket.get() {
+            if self.windows_profile() {
                 self.feedback.set("Saving changes…");
             }
             self.owner.send(self.revision, &format!("save|{ticket}"));
+        } else if self.owner.target == Target::PinnedUrl {
+            self.feedback.set(if self.mac {
+                "Enter a valid browser address."
+            } else {
+                "Enter a full address, such as https://example.com."
+            });
         }
     }
 
     fn field(self: &Rc<Self>, ui: &mut Ui, index: usize) {
-        let label = if index == 1 || self.windows_profile {
-            "Profile name"
-        } else {
-            "Name"
+        let label = match self.owner.target {
+            Target::PinnedUrl if self.mac => "Name or URL",
+            Target::PinnedUrl => "Saved URL",
+            _ if index == 1 || self.windows_profile() => "Profile name",
+            _ => "Name",
         };
         let field = ui.input(label, self.text[index].clone());
         let live = self.clone();
@@ -429,12 +461,16 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
     let mac = page.style == Style::Mac;
     let target = owner.target;
     let (title, primary) = match target {
+        Target::PinnedUrl => ("Edit Pinned Page", "Save"),
         Target::NewSpace => ("New Space", "Create"),
         Target::NewFolder => ("New Folder", "Create"),
         Target::AssignedProfile => ("New Profile", "Create"),
         Target::Profile if page.mode == Mode::Edit => ("Edit Profile", "Save"),
         Target::Profile => ("New Profile", "Create Profile"),
     };
+    let pinned = target == Target::PinnedUrl;
+    let width = if pinned { 350 } else { 460 };
+    let (padding, gap) = if pinned && mac { (26, 18) } else { (24, 20) };
     let height = match (target, mac) {
         (Target::NewFolder, true) => 260,
         (Target::NewSpace, true) => 620,
@@ -443,19 +479,20 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
     let live = owner.active.clone();
     let enabled = move || live.get() == Some(revision);
     ui.column(
-        style! {padding:24,gap:20,max_width:460,max_height:height,grow:1,shrink:1,min_height:0},
+        style! {padding:padding,gap:gap,max_width:width,max_height:height,grow:1,shrink:1,min_height:0},
         |ui| {
             ui.column(style! {gap:6}, |ui| {
                 let heading = ui.text(move || title.into());
                 heading.accessibility_heading(1);
                 heading.style(|| style! {font_size:22,font_weight:600});
-                if mac {
-                    let subtitle = match target {
-                        Target::NewFolder => "Keep related pins together.",
-                        Target::AssignedProfile => "This Space’s tabs will reopen with separate cookies and sign-ins.",
-                        Target::NewSpace => "A place for your tabs, pins, and folders.",
-                        Target::Profile => "Keep sign-ins, history, and extensions separate.",
-                    };
+                let subtitle = match target {
+                    Target::NewFolder => Some("Keep related pins together."),
+                    Target::AssignedProfile => Some("This Space’s tabs will reopen with separate cookies and sign-ins."),
+                    Target::NewSpace => Some("A place for your tabs, pins, and folders."),
+                    Target::Profile => Some("Keep sign-ins, history, and extensions separate."),
+                    Target::PinnedUrl => None,
+                };
+                if let Some(subtitle) = subtitle.filter(|_| mac) {
                     ui.text(move || subtitle.into())
                         .style(|| style! {secondary_text:true,font_size:13});
                 }
@@ -467,14 +504,20 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                     (Target::Profile, true) => "The profile could not be saved. Try again.",
                     (Target::Profile, false) => FAILED,
                     (Target::NewSpace, true) => "The Space was not created. Check the profile and VPN connection, then try again.",
-                    (Target::NewFolder | Target::AssignedProfile, true) => unreachable!(),
+                    (Target::NewFolder | Target::AssignedProfile | Target::PinnedUrl, true) => unreachable!(),
                     (_, false) => "The change was not applied. Please try again.",
                 });
             }
             ui.scroll(style! {grow:1,shrink:1,min_height:0}, |ui| {
                 ui.column(style! {gap:6}, |ui| {
-                    if mac || target == Target::Profile {
-                        ui.decorative_text(|| "Name".into())
+                    let caption = match (target, mac) {
+                        (Target::PinnedUrl, false) => Some("Saved URL"),
+                        (Target::PinnedUrl, true) => None,
+                        (Target::Profile, _) | (_, true) => Some("Name"),
+                        _ => None,
+                    };
+                    if let Some(caption) = caption {
+                        ui.decorative_text(move || caption.into())
                             .style(move || style! {secondary_text:mac});
                     }
                     form.field(ui, 0);
@@ -511,7 +554,7 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                 let saver = form.clone();
                 ui.button(primary, move || saver.save()).style(move || {
                     style! {
-                        button_variant:ButtonVariant::Prominent,enabled:form.ready().is_some()
+                        button_variant:ButtonVariant::Prominent,enabled:form.can_submit()
                     }
                 });
             });

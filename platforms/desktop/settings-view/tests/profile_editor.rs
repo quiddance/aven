@@ -15,6 +15,7 @@ enum Editor {
     Space,
     Folder,
     Assigned,
+    PinnedUrl,
 }
 
 fn mount() -> (Ui, ProfileEditor, Log, Log) {
@@ -40,6 +41,7 @@ fn mount_editor(editor: Editor) -> (Ui, ProfileEditor, Log, Log) {
         }
         match name {
             "" => None,
+            "  " | "bad address" if matches!(editor, Editor::PinnedUrl) => None,
             "zero" => Some(0),
             _ => Some(log.len() as u64),
         }
@@ -53,6 +55,7 @@ fn mount_editor(editor: Editor) -> (Ui, ProfileEditor, Log, Log) {
     let single = move |rev: u64, name: &str| check(rev, name, 0, "");
     let view = match editor {
         Editor::Space => ProfileEditor::mount_new_space(&mut ui, SESSION, validate, emit),
+        Editor::PinnedUrl => ProfileEditor::mount_pinned_url(&mut ui, SESSION, single, emit),
         Editor::Profile => ProfileEditor::mount(&mut ui, SESSION, single, emit),
         Editor::Folder => ProfileEditor::mount_new_folder(&mut ui, SESSION, single, emit),
         Editor::Assigned => ProfileEditor::mount_assigned_profile(&mut ui, SESSION, single, emit),
@@ -642,5 +645,121 @@ fn addressed_space_items_reject_edits_and_picker_data_and_allow_cancel() {
         event(&mut ui, cancel, 0, "", 0);
         escape(&mut ui, &key);
         assert_eq!(events.take(), [format!("1|{SESSION}|3|cancel")]);
+    }
+}
+
+#[test]
+fn pinned_url_attempts_report_invalid_input_without_emitting_and_accept_correction() {
+    for (style, label, error) in [
+        ("mac", "Name or URL", "Enter a valid browser address."),
+        (
+            "windows",
+            "Saved URL",
+            "Enter a full address, such as https://example.com.",
+        ),
+    ] {
+        let (mut ui, mut view, calls, events) = mount_editor(Editor::PinnedUrl);
+        let initial = frame(1, style, "edit", "https://pin.invalid/", false);
+        assert!(view.apply(1, Some(initial.to_string().as_bytes())));
+        let field = id(&ui, label);
+        let save = id(&ui, "Save");
+        assert_focus(&mut ui, field);
+        let nodes = ui.inspect();
+        assert!(nodes.iter().any(|n| n.text == "Edit Pinned Page"));
+        assert!(nodes
+            .iter()
+            .any(|n| n.id == field && n.text == "https://pin.invalid/"));
+        assert_eq!(
+            nodes.iter().any(|n| n.text == "Saved URL"),
+            style == "windows"
+        );
+        assert!(!nodes
+            .iter()
+            .any(|n| n.text == "Name"
+                || n.text == "Keep sign-ins, history, and extensions separate."));
+        event(&mut ui, field, 1, "marked", 1);
+        event(&mut ui, save, 0, "", 0);
+        event(&mut ui, field, 1, "bad address", 2);
+        assert!(!ui.inspect().iter().any(|n| n.text == error));
+        event(&mut ui, field, 1, "pending", 1);
+        event(&mut ui, field, 3, "", 0);
+        event(&mut ui, save, 0, "", 0);
+        assert!(!ui.inspect().iter().any(|n| n.text == error));
+        event(&mut ui, field, 1, "bad address", 2);
+        event(&mut ui, save, 0, "", 0);
+        assert!(ui.inspect().iter().any(|n| n.text == error));
+        event(&mut ui, field, 1, "zero", 0);
+        event(&mut ui, field, 3, "", 0);
+        assert!(events.borrow().is_empty());
+        assert_eq!(id(&ui, label), field);
+        event(&mut ui, field, 1, "https://next.invalid/", 0);
+        event(&mut ui, field, 3, "", 0);
+        event(&mut ui, save, 0, "", 0);
+        assert_eq!(events.take(), [format!("1|{SESSION}|1|save|4")]);
+        assert_eq!(
+            calls.take(),
+            [
+                "1:https://pin.invalid/",
+                "1:bad address",
+                "1:zero",
+                "1:https://next.invalid/"
+            ]
+        );
+        let retry = frame(2, style, "edit", "https://next.invalid/", true);
+        assert_eq!(
+            view.apply(2, Some(retry.to_string().as_bytes())),
+            style == "windows"
+        );
+        event(&mut ui, field, 1, "stale", 0);
+        event(&mut ui, save, 0, "", 0);
+        assert!(events.borrow().is_empty());
+        if style == "windows" {
+            let current = id(&ui, label);
+            assert_ne!(current, field);
+            assert!(ui
+                .inspect()
+                .iter()
+                .any(|n| n.id == current && n.text == "https://next.invalid/"));
+            assert!(ui
+                .inspect()
+                .iter()
+                .any(|n| n.text == "The change was not applied. Please try again."));
+            let retry = id(&ui, "Save");
+            event(&mut ui, retry, 0, "", 0);
+            assert_eq!(events.take(), [format!("1|{SESSION}|2|save|1")]);
+            assert_eq!(calls.take(), ["2:https://next.invalid/"]);
+        } else {
+            assert!(!ui.inspect().iter().any(|n| n.label == label));
+            assert!(calls.borrow().is_empty());
+        }
+    }
+}
+
+#[test]
+fn pinned_url_only_accepts_edit_and_honors_blank_submission_and_cancel() {
+    for (style, label) in [("mac", "Name or URL"), ("windows", "Saved URL")] {
+        let (mut ui, mut view, calls, events) = mount_editor(Editor::PinnedUrl);
+        let create = frame(1, style, "create", "", false);
+        assert!(!view.apply(1, Some(create.to_string().as_bytes())));
+        let mut extra = space_frame(2, style, "", false);
+        extra["mode"] = json!("edit");
+        assert!(!view.apply(2, Some(extra.to_string().as_bytes())));
+        assert!(calls.borrow().is_empty());
+        let page = frame(3, style, "edit", "https://pin.invalid/", false);
+        assert!(view.apply(3, Some(page.to_string().as_bytes())));
+        let field = id(&ui, label);
+        let save = id(&ui, "Save");
+        let cancel = id(&ui, "Cancel");
+        event(&mut ui, field, 1, "  ", 0);
+        event(&mut ui, field, 3, "", 0);
+        event(&mut ui, save, 0, "", 0);
+        assert_eq!(
+            ui.inspect().iter().any(|n| n.text.starts_with("Enter a ")),
+            style == "windows"
+        );
+        event(&mut ui, cancel, 0, "", 0);
+        event(&mut ui, field, 1, "late", 0);
+        assert_eq!(events.take(), [format!("1|{SESSION}|3|cancel")]);
+        assert_eq!(calls.take(), ["3:https://pin.invalid/", "3:  "]);
     }
 }
