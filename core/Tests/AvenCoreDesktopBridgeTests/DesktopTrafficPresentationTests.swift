@@ -90,6 +90,65 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         XCTAssertEqual(submit("save|1"), .save(expected))
     }
 
+    func testPreviewUsesDraftPriorityAndFallbackWithoutConsumingEdits() throws {
+        let navigation = navigation(mac)
+        let traffic = Traffic(navigation: navigation, macSource: source)
+        var workspace = model()
+        workspace.preferences?.trafficRules[1].enabled = true
+        let sample = Traffic.Mac(
+            scope: navigation.snapshot.scope, source: source, revision: 1, workspace: workspace, locked: [])
+        func preview(_ text: String, revision: UInt64? = nil) -> String? {
+            traffic.preview(text, revision: revision ?? traffic.revision, current: mac, admitted: true, mac: sample)
+        }
+        let both = "https://sub.example.com/secret"
+        let other = "https://unmatched.example/"
+        XCTAssertNil(preview(both))
+        _ = try frame(traffic, sample)
+        let first = traffic.revision
+        XCTAssertEqual(preview(both), "Personal")
+        XCTAssertEqual(preview(other), "Glance")
+        XCTAssertEqual(traffic.resolve(event(traffic, "down|0"), current: mac, admitted: true, mac: sample), .edited)
+        XCTAssertNil(preview(both))
+        _ = try frame(traffic, sample)
+        XCTAssertNil(preview(both, revision: first))
+        XCTAssertEqual(preview(both), "Other")
+        XCTAssertEqual(
+            traffic.resolve(event(traffic, "fallback|2"), current: mac, admitted: true, mac: sample), .edited)
+        let next = try frame(traffic, sample)
+        XCTAssertFalse(next.description.contains("sub.example.com"))
+        XCTAssertEqual(preview(other), "Personal")
+        XCTAssertEqual(preview(both), "Other")
+        XCTAssertEqual(traffic.resolve(event(traffic, "add|1"), current: mac, admitted: true, mac: sample), .edited)
+        XCTAssertEqual(try frame(traffic, sample)["canSave"] as? Bool, false)
+        XCTAssertEqual(preview(both), "Other")
+        XCTAssertEqual(traffic.resolve(event(traffic, "cancel|1"), current: mac, admitted: true, mac: sample), .cancel)
+        XCTAssertNil(preview(both))
+    }
+
+    func testPreviewRejectsInvalidURLsStaleObservationsAndDenial() throws {
+        let navigation = navigation(mac)
+        let traffic = Traffic(navigation: navigation, macSource: source)
+        let workspace = model()
+        let scope = navigation.snapshot.scope
+        let sample = Traffic.Mac(scope: scope, source: source, revision: 1, workspace: workspace, locked: [])
+        _ = try frame(traffic, sample)
+        let prefix = "https://example.com/"
+        let limit = prefix + String(repeating: "x", count: 16_384 - prefix.utf8.count)
+        for text in ["", "https:", "http:missing-host", "file:///example", "https:///path", limit + "x"] {
+            XCTAssertNil(traffic.preview(text, revision: traffic.revision, current: mac, admitted: true, mac: sample))
+        }
+        for stale in [
+            Traffic.Mac(scope: scope, source: UUID(), revision: 1, workspace: workspace, locked: []),
+            Traffic.Mac(scope: scope, source: source, revision: 2, workspace: workspace, locked: []),
+        ] {
+            XCTAssertNil(traffic.preview(prefix, revision: traffic.revision, current: mac, admitted: true, mac: stale))
+        }
+        XCTAssertEqual(
+            traffic.preview(limit, revision: traffic.revision, current: mac, admitted: true, mac: sample), "Personal")
+        XCTAssertNil(traffic.preview(prefix, revision: traffic.revision, current: mac, admitted: false, mac: sample))
+        XCTAssertNil(traffic.preview(prefix, revision: traffic.revision, current: mac, admitted: true, mac: sample))
+    }
+
     func testRulePickersFollowVisibleIdentitiesAndPreserveDraftOrder() throws {
         let navigation = navigation(mac)
         let traffic = Traffic(navigation: navigation, macSource: source)
@@ -158,18 +217,28 @@ final class DesktopTrafficPresentationTests: XCTestCase {
                 scope: navigation.snapshot.scope, source: source, revision: 1, workspace: workspace,
                 locked: locked ? [workspace.spaces[1].id] : [])
         }
-        for replay in [false, true] {
+        for observation in ["replay", "preview", "freshness"] {
             let traffic = Traffic(navigation: navigation, macSource: source)
             _ = try frame(traffic, sample(false))
             let edit = event(traffic, "space|0:1")
             XCTAssertEqual(traffic.resolve(edit, current: mac, admitted: true, mac: sample(false)), .edited)
-            if replay {
+            switch observation {
+            case "replay":
                 XCTAssertNil(traffic.resolve(edit, current: mac, admitted: true, mac: sample(true)))
-            } else {
+            case "preview":
+                XCTAssertNil(
+                    traffic.preview(
+                        "https://example.com", revision: traffic.revision - 1, current: mac, admitted: true,
+                        mac: sample(true)))
+            default:
                 XCTAssertFalse(traffic.isCurrent(current: mac, admitted: true, mac: sample(true)))
             }
             let hidden = try frame(traffic, sample(false))
             XCTAssertNotNil(hidden["unavailable"])
+            XCTAssertNil(
+                traffic.preview(
+                    "https://example.com", revision: traffic.revision, current: mac, admitted: true, mac: sample(false))
+            )
             XCTAssertEqual(hidden["rules"] as? [NSDictionary], [])
             XCTAssertEqual(hidden["spaces"] as? [String], [])
             XCTAssertNil(traffic.resolve(event(traffic, "save|1"), current: mac, admitted: true, mac: sample(false)))
@@ -195,6 +264,10 @@ final class DesktopTrafficPresentationTests: XCTestCase {
                     .edited)
                 _ = try frame(traffic, sample(false))
             }
+            XCTAssertNil(
+                traffic.preview(
+                    "https://unmatched.example/", revision: traffic.revision, current: mac, admitted: true,
+                    mac: sample(true)))
             XCTAssertFalse(traffic.isCurrent(current: mac, admitted: true, mac: sample(true)))
             XCTAssertNil(traffic.resolve(event(traffic, "save|1"), current: mac, admitted: true, mac: sample(false)))
             for action in ["remove|0", "fallback|1", "save|1", "add|1", "cancel|1"] {
@@ -409,7 +482,11 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         XCTAssertNotNil(present())
         XCTAssertEqual(traffic.resolve(event(traffic, "fallback|1"), current: windows, admitted: true), .edited)
         XCTAssertNotNil(present())
+        let url = "https://unmatched.example/"
+        XCTAssertEqual(
+            traffic.preview(url, revision: traffic.revision, current: windows, admitted: true), "Current Space")
         owner.protectedAccessChanged()
+        XCTAssertNil(traffic.preview(url, revision: traffic.revision, current: windows, admitted: true))
         XCTAssertNil(traffic.resolve(event(traffic, "save|1"), current: windows, admitted: true))
         XCTAssertNotNil(present())
         var expected = try XCTUnwrap(workspace.preferences)

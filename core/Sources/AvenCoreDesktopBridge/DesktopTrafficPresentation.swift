@@ -123,9 +123,28 @@ final class DesktopTrafficPresentation {
     }
 
     func isCurrent(current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Bool {
-        guard checkAdmission(admitted) else { return false }
-        guard let sheet, let latest = refreshDraft(sheet, current, admitted, mac) else { return false }
-        return delivery.isCurrent { read($0, latest) }
+        currentSource(revision, current, admitted, mac) != nil
+    }
+
+    /// URL input belongs to the editor. Preview against the currently displayed
+    /// draft without retaining the URL or consuming an edit.
+    func preview(
+        _ text: String, revision: UInt64, current: Navigation.Host, admitted: Bool, mac: Mac? = nil
+    ) -> String? {
+        guard let latest = currentSource(revision, current, admitted, mac),
+            text.utf8.count <= 16_384, var copy = draft
+        else { return nil }
+        copy.testURL = text
+        return copy.preview(in: latest.workspace)
+    }
+
+    private func currentSource(
+        _ revision: UInt64, _ current: Navigation.Host, _ admitted: Bool, _ mac: Mac?
+    ) -> Source? {
+        guard checkAdmission(admitted), let sheet, let latest = refreshDraft(sheet, current, admitted, mac),
+            revision == self.revision, delivery.isCurrent({ read($0, latest) })
+        else { return nil }
+        return latest
     }
 
     func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Effect? {
