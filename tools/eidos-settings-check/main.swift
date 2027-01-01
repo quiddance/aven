@@ -657,6 +657,7 @@ private func checkPanes(
                     switch expected {
                     case .ads(let value): $0.contentBlocking.blockAds = value
                     case .trackers(let value): $0.contentBlocking.blockTrackers = value
+                    case .diagnostics, .retryDiagnostics: preconditionFailure("Unexpected protection request")
                     }
                 } != nil)
         }
@@ -667,6 +668,24 @@ private func checkPanes(
         }
     }
     let unavailable = protectionState(3, enabled: false)
+    // Diagnostics has its own admission and never changes the synthetic workspace.
+    for (index, expected) in [Protection.Effect.diagnostics(true), .retryDiagnostics].enumerated() {
+        let retry = index == 1
+        let diagnostics = Protection.Diagnostics(
+            scope: privacy, source: owner?.primaryWindowID ?? source, revision: UInt64(index + 1), style: host,
+            enabled: retry, paused: false, retry: retry, warning: retry ? "Try again" : nil)
+        try rows()
+        try send(
+            protection.present(
+                from: privacy, current: host, admitted: true, availability: unavailable, diagnostics: diagnostics))
+        guard let reply = readLine() else { return false }
+        let request = Data(reply.utf8)
+        func resolve() -> Protection.Effect? {
+            protection.resolve(
+                request, current: host, admitted: true, availability: unavailable, diagnostics: diagnostics)
+        }
+        guard resolve() == expected, resolve() == nil else { return false }
+    }
     try rows()
     try send(protection.present(from: privacy, current: host, admitted: true, availability: unavailable))
     guard select(.general), !protection.isCurrent(current: host, admitted: true, availability: unavailable)

@@ -167,17 +167,8 @@ fn diagnostics(ui: &mut Ui, binding: Binding, mac: bool, state: Diagnostics) {
         }
     }
     if state.retry {
-        const RETRY: &str = "Retry Turning Off";
-        let action = binding.clone();
         ui.row(style! {}, |ui| {
-            ui.button_content(
-                RETRY,
-                move || action.send("retry", "1"),
-                |ui| {
-                    ui.decorative_text(|| RETRY.into());
-                },
-            )
-            .style(move || style! {enabled:binding.enabled()});
+            binding.action(ui, "retry", "Retry Turning Off", || true, || {});
         });
     }
 }

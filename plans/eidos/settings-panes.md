@@ -34,3 +34,26 @@ select Privacy, change Block ads and then Block trackers, refresh
 with both disabled and return to General. The [synthetic owner](../../tools/eidos-settings-check/main.swift)
 rejects replay. Site exceptions, filter lists, browser effects, native
 navigation and a visual comparison against main remain open.
+
+## Diagnostics controls
+
+QUI-747 uses the [Mac summary](../../platforms/macos/Sources/AvenUI/DiagnosticsSettings.swift)
+and [Windows local log settings](../../platforms/windows/WinUI/DiagnosticsSettings.h)
+at Aven `2ebe0f9d`, reviewed on 1 January 2027 with Eidos `b27be025`.
+When the Privacy owner supplies a Diagnostics snapshot the same group
+renders a switch, an explanation of the data involved and any warning.
+No snapshot means no section. Each snapshot carries an independent
+revision, scope, host and source for checking by the owner. It contains
+no log entries. Pass only sanitized display copy for warnings.
+
+The Mac sharing label sends `shareDiagnostics`. The Windows local log
+label sends `localDiagnostics`. Neither accepts the other's request.
+Only the opposite switch value is valid. A paused log or pending
+revocation disables the switch. Retry Turning Off is available only
+during revocation and sends `retry|1`. These requests are independent of
+the availability of the two content blocking switches.
+
+The synthetic peers request enabling, reject replay, then check the
+warning, retry and removal of the optional group. No reporter is invoked.
+The log, Mac Lorica composition, native focus and speech, narrow layouts,
+motion and visual comparison with main remain open.

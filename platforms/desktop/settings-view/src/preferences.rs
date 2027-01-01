@@ -361,6 +361,35 @@ pub(super) enum ActionTitle {
 }
 
 impl Binding {
+    pub fn action(
+        &self,
+        ui: &mut Ui,
+        field: &'static str,
+        title: &'static str,
+        allowed: impl Fn() -> bool + Clone + 'static,
+        before_send: impl Fn() + 'static,
+    ) {
+        let action = self.clone();
+        let check = allowed.clone();
+        let live = self.clone();
+        ui.button_content(
+            title,
+            move || {
+                if check() && action.enabled() {
+                    before_send();
+                    action.send(field, "1");
+                }
+            },
+            |ui| {
+                if field == "add" {
+                    ui.template_icon("plus", Icon::Add);
+                }
+                ui.decorative_text(move || title.into());
+            },
+        )
+        .style(move || style! {enabled:allowed() && live.enabled()});
+    }
+
     pub fn action_row(
         &self,
         ui: &mut Ui,

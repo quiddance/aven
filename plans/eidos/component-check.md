@@ -12,6 +12,8 @@ The default reuses `.local/desktop-components/swift` and `.local/desktop-compone
 
 ## Coverage
 
+In Privacy the peers exercise the optional [Diagnostics switch](settings-panes.md#diagnostics-controls) while both protection switches are unavailable. The Mac request concerns sharing and the Windows request concerns local storage. The exercise never opens a log or sends a report.
+
 The [Traffic Control exchange](traffic.md) checks rule order, blank rule validation, fallback and edits to distinct rows with same-named destinations. It enters a test URL and checks its destination after changing a pattern and the fallback. Clearing the pattern disables Save without replacing the input. The synthetic store remains unchanged through Save.
 
 The [Website Profiles exchange](website-rules.md) follows a Links request on each host. It reassigns a rule between identically named profiles, removes both rules, checks the empty state, creates a rule by click and replaces it using Return. It then removes that rule, dismisses the sheet and rejects stale input.

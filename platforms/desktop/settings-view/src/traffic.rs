@@ -326,7 +326,7 @@ fn render(
                     ui.text(|| "Links from other apps use the first matching rule.".into())
                         .style(|| style! {secondary_text:true,shrink:1,min_width:0});
                 }
-                action(ui, &binding, "add", "Add Rule", can_add, || {});
+                binding.action(ui, "add", "Add Rule", can_add, || {});
             },
         );
         let viewport = if mac {
@@ -384,20 +384,12 @@ fn render(
         input.set(String::new());
     };
     ui.row(style! {justify:Justify::End,gap:8}, |ui| {
-        let save = |ui: &mut Ui| {
-            action(
-                ui,
-                &binding,
-                "save",
-                "Save",
-                can_save.clone(),
-                close.clone(),
-            )
-        };
+        let save =
+            |ui: &mut Ui| binding.action(ui, "save", "Save", can_save.clone(), close.clone());
         if available && !mac {
             save(ui);
         }
-        action(ui, &binding, "cancel", "Cancel", || true, close.clone());
+        binding.action(ui, "cancel", "Cancel", || true, close.clone());
         if available && mac {
             save(ui);
         }
@@ -479,35 +471,6 @@ fn preview_field(
     let caption = ui.text(move || read.get().unwrap_or_default());
     caption.style(|| style! {secondary_text:true});
     caption.visible(move || hint.with(Option::is_some));
-}
-
-fn action(
-    ui: &mut Ui,
-    binding: &Binding,
-    field: &'static str,
-    title: &'static str,
-    allowed: impl Fn() -> bool + Clone + 'static,
-    before_send: impl Fn() + 'static,
-) {
-    let action = binding.clone();
-    let check = allowed.clone();
-    let live = binding.clone();
-    ui.button_content(
-        title,
-        move || {
-            if check() && action.enabled() {
-                before_send();
-                action.send(field, "1");
-            }
-        },
-        |ui| {
-            if field == "add" {
-                ui.template_icon("plus", Icon::Add);
-            }
-            ui.decorative_text(move || title.into());
-        },
-    )
-    .style(move || style! {enabled:allowed() && live.enabled()});
 }
 
 fn empty(ui: &mut Ui, mac: bool) {
