@@ -12,26 +12,12 @@ final class DesktopSpaceProfileMenu {
         case newProfile(space: UUID)
     }
 
-    private struct Frame: Encodable {
-        let version = 1
-        let session: UUID
-        let revision: UInt64
-        let enabled: Bool
-        let profiles: [String]
-        let selected: Int
-    }
-
-    private struct Opening: Equatable {
-        let profiles: DesktopSpaceAccess.Profiles
-        let selected: Int
-    }
-
-    let session = UUID()
-    private(set) var revision: UInt64 = 0
+    private typealias Delivery = DesktopProfileMenuDelivery<UUID>
+    private let delivery = Delivery(.space)
+    var session: UUID { delivery.session }
+    var revision: UInt64 { delivery.revision }
     private let scope: Scope
     private let access: DesktopSpaceAccess
-    private var active: Opening?
-    private var retired = false
 
     init(scope: Scope, macSource: UUID) {
         self.scope = scope
@@ -43,75 +29,28 @@ final class DesktopSpaceProfileMenu {
         access = DesktopSpaceAccess(owner: owner)
     }
 
-    func retire() {
-        retired = true
-        active = nil
-    }
+    func retire() { delivery.retire() }
 
-    private func read(_ source: Source) -> Opening? {
+    private func read(_ source: Source) -> Delivery.Opening? {
         guard let (snapshot, space) = access.target(source, scope: scope, session: session) else { return nil }
         if space.protection != nil {
-            return Opening(profiles: .init(source: snapshot.evidence, ids: [], labels: []), selected: 0)
+            return .init(
+                profiles: .init(source: snapshot.evidence, ids: [], labels: []), selected: 0, context: space.id)
         }
-        let rows = snapshot.workspace.profileMenuRows(inSpace: scope.space).filter {
-            snapshot.macGrants?.contains($0.id) ?? true
-        }
-        guard rows.count <= 254, let selected = rows.firstIndex(where: \.selected) else { return nil }
-        // Eidos encodes a count, five words per record, labels and eight envelope bytes.
-        // Reserve the separator and New Profile action before admitting profile labels.
-        var bytes = 4 + 20 * (rows.count + 2) + "New Profile…".utf8.count + 8
-        for row in rows {
-            let label = row.title
-            guard label.utf8.count <= 256, DesktopProfilePicker.validLabel(label),
-                !label.unicodeScalars.contains(where: { $0 == "\u{2028}" || $0 == "\u{2029}" })
-            else { return nil }
-            bytes += label.utf8.count
-        }
-        guard bytes <= 65536 else { return nil }
-        return Opening(
+        let rows = snapshot.profileRows(in: space.id)
+        guard let selected = rows.firstIndex(where: \.selected) else { return nil }
+        return .init(
             profiles: .init(source: snapshot.evidence, ids: rows.map(\.id), labels: rows.map(\.title)),
-            selected: selected)
+            selected: selected, context: space.id)
     }
 
-    func present(_ current: Source) -> Data? {
-        guard !retired, active == nil, let opening = read(current) else {
-            retire()
-            return nil
-        }
-        revision = 1
-        let frame = Frame(
-            session: session, revision: revision, enabled: !opening.profiles.ids.isEmpty,
-            profiles: opening.profiles.labels, selected: opening.selected)
-        guard let data = try? JSONEncoder().encode(frame), data.count <= 128 * 1024 else {
-            retire()
-            return nil
-        }
-        active = opening
-        return data
-    }
+    func present(_ current: Source) -> Data? { delivery.present(read(current)) }
 
-    func isCurrent(_ current: Source) -> Bool {
-        guard let active, read(current) == active else {
-            retire()
-            return false
-        }
-        return true
-    }
+    func isCurrent(_ current: Source) -> Bool { delivery.isCurrent(read(current)) }
 
     func resolve(_ bytes: Data, current: Source) -> Effect? {
-        guard isCurrent(current), let active, !active.profiles.ids.isEmpty else { return nil }
-        let prefix = "1|\(session.uuidString)|\(revision)|"
-        if bytes.elementsEqual((prefix + "new").utf8) {
-            retire()
-            return .newProfile(space: scope.space)
-        }
-        let assign = (prefix + "assign|").utf8
-        guard bytes.count <= assign.count + 3, bytes.starts(with: assign),
-            let index = Int(String(decoding: bytes.dropFirst(assign.count), as: UTF8.self)),
-            active.profiles.ids.indices.contains(index), bytes.dropFirst(assign.count).elementsEqual(String(index).utf8)
-        else { return nil }
-        retire()
-        guard index != active.selected else { return nil }
-        return .assign(space: scope.space, profile: active.profiles.ids[index])
+        guard let (space, profile) = delivery.resolve(bytes, current: read(current)) else { return nil }
+        if let profile { return .assign(space: space, profile: profile) }
+        return .newProfile(space: space)
     }
 }
