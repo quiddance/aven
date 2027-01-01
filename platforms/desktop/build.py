@@ -279,8 +279,23 @@ def stage(
         copy_if_changed(
             DESKTOP / "prototype/content_blocking_core_bridge.h", overlay / "content_blocking_core_bridge.h"
         )
-        for name in ("aven_error_page.h", "aven_youtube_player.h", "aven_youtube_player_script.inc"):
-            copy_if_changed(PLATFORMS / "macos/chromium/embedder" / name, overlay / name)
+        copy_if_changed(PLATFORMS / "macos/chromium/embedder/aven_error_page.h", overlay / "aven_error_page.h")
+        sdk = Path(
+            subprocess.check_output(
+                [sys.executable, PLATFORMS.parent / "chromium/adblock/sdk.py"],
+                env=dict(os.environ, CARGO_HOME=str(PLATFORMS.parent / ".local/cargo-home")),
+                text=True,
+            ).strip()
+        )
+        for name in (
+            "lorica_sdk.h",
+            "lorica_request.h",
+            "lorica_youtube_player.h",
+            "lorica_youtube_player_script.inc",
+            "cosmetic_page.h",
+            "cosmetic_renderer.h",
+        ):
+            copy_if_changed(sdk / name, overlay / name)
         target = "aarch64-pc-windows-msvc" if arch == "arm64" else "x86_64-pc-windows-msvc"
         blocker = PLATFORMS.parent / ".local/adblock-target" / target / "release/aven_adblock.dll"
         if not blocker.is_file():

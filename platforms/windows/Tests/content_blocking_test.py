@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 import links_settings_test
+import lorica_test_host
 
 ROOT = Path(__file__).resolve().parents[1] / "chromium"
 
@@ -76,7 +77,9 @@ uint8_t Match(std::string_view name,const char*,const char*,const char*,bool ads
   return (ads && (name=="ad" || name=="both") ? 1 : 0) |
          (trackers && (name=="tracker" || name=="both") ? 2 : 0);
 }
-struct Engine { decltype(&Match) match=&Match; };
+#include "lorica_sdk.h"
+#include "lorica_request.h"
+struct Engine { decltype(&Match) match=&Match; decltype(&lorica_site_policy) policy=&lorica_site_policy; };
 Engine& Rules(){static Engine rules;return rules;}
 SETTINGS
 BlockingSettings& Settings(){static BlockingSettings settings;return settings;}
@@ -137,14 +140,14 @@ int main() {
 """
         for key, start, end in [
             ("SETTINGS", "struct BlockingSettings {", "BlockingSettings& Settings()"),
-            ("HOST", "std::string Host(", "const char* RequestType("),
+            ("HOST", "LoricaSitePolicy SitePolicy(", "using lorica::RequestType;"),
             ("POLICY", "struct RequestPolicy {", "class BlockingRequest :"),
             ("COUNTS", "PageBlockCounts BlockCounts(", "bool ContentBlockingAvailable()"),
             ("SET", "void SetContentBlocking(", "}  // namespace aven"),
         ]:
             offset = adapter.index(start)
             fixture = fixture.replace(key, adapter[offset : adapter.index(end, offset)])
-        links_settings_test.LinksSettingsTests.compile_run(self, fixture)
+        lorica_test_host.compile_run(self, fixture)
 
     def test_automatic_sheet_is_owned_by_the_exact_document(self):
         headers = dict.fromkeys(
@@ -156,6 +159,7 @@ int main() {
             ),
             "",
         )
+        headers["cosmetic_renderer.h"] = (lorica_test_host.sdk() / "cosmetic_renderer.h").read_text()
         links_settings_test.LinksSettingsTests.compile_run(
             self,
             r"""
@@ -203,9 +207,9 @@ struct WebDocument {
   }
 };
 }
-#include "platforms/desktop/chromium/cosmetic_renderer.h"
+#include "cosmetic_renderer.h"
 int main() {
-  aven::cosmetic::Renderer renderer([](blink::WebDocument document, std::string_view applied) {
+  lorica::cosmetic::Renderer renderer([](blink::WebDocument document, std::string_view applied) {
     assert(document.state->css == applied);
     return 4;
   });

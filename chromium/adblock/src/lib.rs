@@ -1,138 +1,72 @@
-mod advanced;
-mod cosmetic;
-mod navigation;
-mod packs;
-use lorica::{Categories, EASYLIST, EASYPRIVACY, Filter, Snapshot};
-use std::{
-    ffi::{CStr, c_char},
-    sync::OnceLock,
+//! Embed the SDK with this application's bundled data and platform paths.
+use lorica_sdk::{
+    Config, install,
+    lorica::{EASYLIST, EASYPRIVACY, Filter, Snapshot},
 };
+use std::path::PathBuf;
 
-#[cfg(feature = "list-updates")]
-mod updates;
-
-fn filter() -> &'static Filter {
-    static FILTER: OnceLock<Filter> = OnceLock::new();
-    FILTER.get_or_init(|| {
-        let base = Snapshot::bundled([
-            (EASYLIST, include_str!("../lists/easylist.txt")),
-            (EASYPRIVACY, include_str!("../lists/easyprivacy.txt")),
-        ])
-        .expect("the two packaged network lists must pass the packaging fixtures");
-        Filter::new(base)
-    })
+fn cache_root() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let (key, subdir) = if cfg!(target_os = "windows") {
+        ("LOCALAPPDATA", "Aven/Lorica")
+    } else {
+        ("HOME", "Library/Caches/Aven/Lorica")
+    };
+    Some(PathBuf::from(std::env::var_os(key)?).join(subdir))
 }
 
-fn mask(result: Categories) -> u8 {
-    u8::from(result.ads) | (u8::from(result.trackers) << 1)
+fn setup() -> &'static Filter {
+    install(
+        || {
+            Snapshot::bundled([
+                (EASYLIST, include_str!("../lists/easylist.txt")),
+                (EASYPRIVACY, include_str!("../lists/easyprivacy.txt")),
+            ])
+            .expect("the two packaged network lists must pass the packaging fixtures")
+        },
+        Config {
+            cache: cache_root(),
+            feed: option_env!("AVEN_LORICA_FEED"),
+            public_key: option_env!("AVEN_LORICA_PUBLIC_KEY"),
+            extra_lists: option_env!("AVEN_LORICA_EXTRA_LISTS"),
+        },
+    )
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aven_adblock_initialize() {
-    let _filter = filter();
-    #[cfg(feature = "list-updates")]
-    if !cfg!(test) {
-        updates::start(_filter);
-    }
+    setup();
 }
 
-/// The host supplies its persisted preference. No network before the first opt-in.
-#[cfg(any(feature = "list-updates", not(windows)))]
-#[unsafe(no_mangle)]
-pub extern "C" fn aven_adblock_automatic_updates(enabled: bool) {
-    #[cfg(feature = "list-updates")]
-    updates::enable(enabled);
-    #[cfg(not(feature = "list-updates"))]
-    let _ = enabled;
-}
-
-/// Process-local list status. Timestamps are Unix seconds, zero if unknown.
-#[repr(C)]
-#[derive(Default)]
-pub struct ListStatus {
-    ready: u64,
-    automatic: u64,
-    checking: u64,
-    failed: u64,
-    last_success: u64,
-    next_attempt: u64,
-    extra_lists: u64,
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn aven_adblock_list_status() -> ListStatus {
-    #[cfg(feature = "list-updates")]
-    return updates::status();
-    #[cfg(not(feature = "list-updates"))]
-    ListStatus::default()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn aven_adblock_check_now() -> bool {
-    #[cfg(feature = "list-updates")]
-    return updates::request();
-    #[cfg(not(feature = "list-updates"))]
-    false
-}
-
-/// Zero denotes the local packaged fallback.
-#[unsafe(no_mangle)]
-pub extern "C" fn aven_adblock_revision() -> u64 {
-    filter().current().revision()
-}
-
-/// # Safety
-/// All pointers must address readable NUL-terminated strings for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn aven_adblock_matches(
-    url: *const c_char,
-    source: *const c_char,
-    kind: *const c_char,
-    method: *const c_char,
-    ads: bool,
-    trackers: bool,
-) -> u8 {
-    if url.is_null()
-        || source.is_null()
-        || kind.is_null()
-        || method.is_null()
-        || (!ads && !trackers)
-    {
-        return 0;
-    }
-    let strings = unsafe {
-        (
-            CStr::from_ptr(url),
-            CStr::from_ptr(source),
-            CStr::from_ptr(kind),
-            CStr::from_ptr(method),
-        )
-    };
-    let (Ok(url), Ok(source), Ok(kind), Ok(method)) = (
-        strings.0.to_str(),
-        strings.1.to_str(),
-        strings.2.to_str(),
-        strings.3.to_str(),
-    ) else {
-        return 0;
-    };
-    packs::with_selection(ads, trackers, |layers, enabled| {
-        let result = layers.check(&filter().current(), url, source, kind, method, enabled);
-        // Preserve the two existing count buckets. Banner matches contribute
-        // to the ad bucket once, even when the same ad rule also matched.
-        mask(result.categories) | u8::from(result.cookie)
-    })
-}
+#[cfg(test)]
+mod advanced;
+#[cfg(test)]
+mod cosmetic;
+#[cfg(test)]
+mod navigation;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lorica_sdk::{
+        lorica::{self, Categories, EASYLIST, Snapshot},
+        lorica_matches,
+    };
+    fn test_mask(value: Categories) -> u8 {
+        u8::from(value.ads) | (u8::from(value.trackers) << 1)
+    }
+    fn filter() -> &'static lorica::Filter {
+        setup()
+    }
     use std::ffi::CString;
 
     fn matches(url: &str, ads: bool, trackers: bool) -> bool {
+        setup();
         let url = CString::new(url).unwrap();
         unsafe {
-            aven_adblock_matches(
+            lorica_matches(
                 url.as_ptr(),
                 c"https://example.org/".as_ptr(),
                 c"script".as_ptr(),
@@ -181,7 +115,7 @@ mod tests {
                 let url = format!("{source}{path}");
                 for mask in 0..4 {
                     assert_eq!(
-                        super::mask(filter().current().check(
+                        test_mask(filter().current().check(
                             &url,
                             &source,
                             "script",
@@ -202,7 +136,7 @@ mod tests {
     #[test]
     fn youtube_blocks_ad_only_requests_but_preserves_playback() {
         let category = |url, kind, method, ads| {
-            mask(filter().current().check(
+            test_mask(filter().current().check(
                 url,
                 "https://www.youtube.com/watch?v=fixture",
                 kind,
@@ -264,10 +198,11 @@ mod tests {
 
     #[test]
     fn reports_each_enabled_matching_category() {
+        setup();
         let url = c"https://example.test/banner-ads-rotator/a8c-analytics.js";
         for bits in 0..4 {
             let actual = unsafe {
-                aven_adblock_matches(
+                lorica_matches(
                     url.as_ptr(),
                     c"https://example.test/".as_ptr(),
                     c"script".as_ptr(),
@@ -285,7 +220,7 @@ mod tests {
         for input in [std::ptr::null(), c"\xff".as_ptr()] {
             assert_eq!(
                 unsafe {
-                    aven_adblock_matches(
+                    lorica_matches(
                         input,
                         c"https://example.test/".as_ptr(),
                         c"script".as_ptr(),

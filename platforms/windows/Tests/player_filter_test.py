@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 
 import links_settings_test
+import lorica_test_host
 
 PLATFORMS = Path(__file__).resolve().parents[2]
-EMBEDDER = PLATFORMS / "macos/chromium/embedder"
 
 
 class PlayerFilterTests(unittest.TestCase):
@@ -18,12 +18,16 @@ class PlayerFilterTests(unittest.TestCase):
 #include <map>
 #include <string>
 #include <utility>
-#include "aven_desktop/aven_youtube_player.h"
+#include "aven_desktop/lorica_youtube_player.h"
 SETTINGS
 BlockingSettings settings;
 auto& Settings() { return settings; }
 bool available = true;
 bool ContentBlockingAvailable() { return available; }
+#include "lorica_sdk.h"
+#include "lorica_request.h"
+struct Engine { decltype(&lorica_site_policy) policy=&lorica_site_policy; };
+Engine& Rules(){static Engine rules;return rules;}
 HOST_RULES
 namespace blink {
 struct WebString { static auto FromUtf8(const char* script) { return script; } };
@@ -123,7 +127,7 @@ int main() {
 }
 """
         settings = browser[browser.index("struct BlockingSettings {") : browser.index("BlockingSettings& Settings()")]
-        host = browser[browser.index("std::string Host(") : browser.index("const char* RequestType(")]
+        host = browser[browser.index("LoricaSitePolicy SitePolicy(") : browser.index("using lorica::RequestType;")]
         script = renderer[
             renderer.index("constexpr char kYouTubePlayerScript") : renderer.index("class SiteStyleObserver")
         ]
@@ -138,8 +142,8 @@ int main() {
             .replace(" override", "")
         )
         headers = {
-            "aven_desktop/" + name: (EMBEDDER / name).read_text()
-            for name in ("aven_youtube_player.h", "aven_youtube_player_script.inc")
+            "aven_desktop/" + name: (lorica_test_host.sdk() / name).read_text()
+            for name in ("lorica_youtube_player.h", "lorica_youtube_player_script.inc")
         }
         headers["url/gurl.h"] = """
 struct GURL {
@@ -148,7 +152,7 @@ struct GURL {
   const auto& host() const { return name; }
 };
 """
-        links_settings_test.LinksSettingsTests.compile_run(self, fixture, headers)
+        lorica_test_host.compile_run(self, fixture, headers)
 
 
 if __name__ == "__main__":

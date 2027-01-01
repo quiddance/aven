@@ -21,32 +21,38 @@ PACKS = [
 ALL_PACKS = sum(bit for bit, _, _ in PACKS)
 
 
+class SitePolicy(ctypes.Structure):
+    _fields_ = [(field, ctypes.c_bool) for field in ("ads", "trackers", "player_ads")]
+
+
 def check(library, enabled, expected, packs):
     engine = ctypes.CDLL(str(library))
     engine.aven_adblock_initialize.restype = None
-    engine.aven_adblock_automatic_updates.argtypes = [ctypes.c_bool]
-    engine.aven_adblock_automatic_updates.restype = None
-    engine.aven_adblock_revision.restype = ctypes.c_uint64
-    engine.aven_adblock_matches.argtypes = [ctypes.c_char_p] * 4 + [ctypes.c_bool] * 2
-    engine.aven_adblock_matches.restype = ctypes.c_uint8
+    engine.lorica_automatic_updates.argtypes = [ctypes.c_bool]
+    engine.lorica_automatic_updates.restype = None
+    engine.lorica_revision.restype = ctypes.c_uint64
+    engine.lorica_matches.argtypes = [ctypes.c_char_p] * 4 + [ctypes.c_bool] * 2
+    engine.lorica_matches.restype = ctypes.c_uint8
 
-    engine.aven_adblock_select_packs.argtypes = [ctypes.c_uint8, ctypes.c_bool, ctypes.c_void_p]
-    engine.aven_adblock_select_packs.restype = None
-    engine.aven_adblock_pack_revision.argtypes = [ctypes.c_uint8]
-    engine.aven_adblock_pack_revision.restype = ctypes.c_uint64
+    engine.lorica_select_packs.argtypes = [ctypes.c_uint8, ctypes.c_bool, ctypes.c_void_p]
+    engine.lorica_select_packs.restype = None
+    engine.lorica_pack_revision.argtypes = [ctypes.c_uint8]
+    engine.lorica_pack_revision.restype = ctypes.c_uint64
+    engine.lorica_site_policy.argtypes = [ctypes.c_bool, ctypes.c_bool, ctypes.c_uint8, ctypes.c_bool]
+    engine.lorica_site_policy.restype = SitePolicy
     engine.aven_adblock_initialize()
     if packs:
-        engine.aven_adblock_select_packs(ALL_PACKS, True, None)
-    engine.aven_adblock_automatic_updates(enabled)
+        engine.lorica_select_packs(ALL_PACKS, True, None)
+    engine.lorica_automatic_updates(enabled)
     deadline = time.monotonic() + (300 if enabled else 15)
-    while not (revision := engine.aven_adblock_revision()):
+    while not (revision := engine.lorica_revision()):
         if time.monotonic() >= deadline:
             raise RuntimeError("no signed revision installed")
         time.sleep(0.1)
     versions = {"base": revision}
     if packs:
         for bit, channel, _ in PACKS:
-            while not (active := engine.aven_adblock_pack_revision(bit)):
+            while not (active := engine.lorica_pack_revision(bit)):
                 if time.monotonic() >= deadline:
                     raise RuntimeError(f"missing signed {channel} pack")
                 time.sleep(0.1)
@@ -54,15 +60,19 @@ def check(library, enabled, expected, packs):
         cases = [(ALL_PACKS, True, ALL_PACKS), (ALL_PACKS, False, 2), (0, True, 0)]
         cases.extend((bit, True, bit) for bit, _, _ in PACKS)
         for selection, base_ads, blocked in cases:
-            engine.aven_adblock_select_packs(selection, base_ads, None)
+            engine.lorica_select_packs(selection, base_ads, None)
+            policy = engine.lorica_site_policy(base_ads, False, 0, False)
+            exempt = engine.lorica_site_policy(base_ads, False, 1, False)
+            if not policy.ads or policy.player_ads != base_ads or exempt.ads:
+                raise RuntimeError("Wrong effective policy for optional lists")
             for bit, _, host in PACKS:
 
                 def match(eligible, host=host):
-                    return engine.aven_adblock_matches(
+                    return engine.lorica_matches(
                         b"https://" + host + b"/fixture.js", b"https://example.org/", b"script", b"GET", eligible, False
                     )
 
-                if bool(match(True)) != bool(blocked & bit) or match(False):
+                if bool(match(policy.ads)) != bool(blocked & bit) or match(exempt.ads):
                     raise RuntimeError(f"Wrong site or pack eligibility for {host}")
     if expected and versions != expected:
         raise RuntimeError("unexpected restored revision")
@@ -70,7 +80,7 @@ def check(library, enabled, expected, packs):
         (b"https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", 1),
         (b"https://www.google-analytics.com/analytics.js", 2),
     ]:
-        mask = engine.aven_adblock_matches(url, b"https://example.org/", b"script", b"GET", True, True)
+        mask = engine.lorica_matches(url, b"https://example.org/", b"script", b"GET", True, True)
         if not mask & category:
             raise RuntimeError("missing category match")
     print(json.dumps(versions))

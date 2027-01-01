@@ -5,7 +5,7 @@
 #include <utility>
 
 #include "aven_embedder/aven_transparency.mojom.h"
-#include "aven_embedder/aven_youtube_player.h"
+#include "aven_embedder/lorica_youtube_player.h"
 #include "aven_embedder/cosmetic_matches.h"
 #include "aven_embedder/cosmetic_renderer.h"
 #include "base/functional/bind.h"
@@ -26,7 +26,7 @@
 namespace {
 
 constexpr char kYouTubePlayerScript[] =
-#include "aven_embedder/aven_youtube_player_script.inc"
+#include "aven_embedder/lorica_youtube_player_script.inc"
     ;
 
 class TransparencyObserver
@@ -48,7 +48,7 @@ class TransparencyObserver
         !render_frame()->IsMainFrame())
       return;
     auto* frame = render_frame()->GetWebFrame();
-    if (AvenIsYouTubePlayerPage(GURL(frame->GetDocument().Url()))) {
+    if (LoricaIsYouTubePlayerPage(GURL(frame->GetDocument().Url()))) {
       // The player reads these values from its own JavaScript world.
       frame->ExecuteScript(blink::WebScriptSource(
           blink::WebString::FromUtf8(kYouTubePlayerScript)));
@@ -134,7 +134,7 @@ class TransparencyObserver
 
   std::string css_;
   std::optional<std::string> next_css_;
-  aven::cosmetic::Renderer cosmetic_{aven::cosmetic::CountMatches};
+  lorica::cosmetic::Renderer cosmetic_{lorica::cosmetic::CountMatches};
   bool filter_next_player_ads_ = false;
   mojo::AssociatedReceiverSet<aven::mojom::Transparency> receivers_;
 };

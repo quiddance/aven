@@ -10,22 +10,11 @@ crate-type = ["cdylib"]
 [profile.release]
 panic = "abort"
 
-[dependencies.lorica]
+[dependencies.lorica-sdk]
 git = "https://github.com/quiddance/lorica"
-rev = "0e0310de75b5685eac5534b71e47cd75c35b8cdd"
-features = ["cosmetic", "navigation", "advanced"]
+rev = "8327788f08eb1d3527efad686f638bbf44ff7b3a"
+default-features = false
 
 [features]
 default = ["list-updates"]
-list-updates = ["dep:ureq"]
-
-[dependencies.ureq]
-version = "3.5"
-optional = true
-default-features = false
-features = ["native-tls-no-default"]
-
-[dev-dependencies]
-ed25519-dalek = "3"
-serde_json = "1"
-tempfile = "3"
+list-updates = ["lorica-sdk/list-updates"]
