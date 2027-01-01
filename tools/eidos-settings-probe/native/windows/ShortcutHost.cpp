@@ -216,8 +216,9 @@ struct Probe : HiddenHost<Probe> {
   void RequireRemoved() const {
     Require(!Named<Switch>(adsName) && !Named<Switch>(trackersName) &&
                 !Named<Switch>(diagnosticsName) && !Named(retryName) &&
-                !Named<Label>(warning) && !Named<Label>(adsName) &&
-                !Named<Label>(trackersName) && !Named<Label>(diagnosticsName),
+                !Named<Label>(warning) && !Named<Label>(L"Diagnostics") &&
+                !Named<Label>(adsName) && !Named<Label>(trackersName) &&
+                !Named<Label>(diagnosticsName),
             "Privacy controls survived General");
   }
 
@@ -264,14 +265,16 @@ struct Probe : HiddenHost<Probe> {
             "wrong site protection state");
     Require(step == 10 || (!retry && !message),
             "unexpected diagnostics warning or retry");
+    if (enabled) {
+      Require(!diagnostics && !Named<Label>(diagnosticsName) &&
+                  !Named<Label>(L"Diagnostics"),
+              "unexpected Diagnostics controls");
+    }
     if (step == 7) {
       Toggle(ads, "ads");
     } else if (step == 8) {
       Toggle(trackers, "trackers");
     } else if (step == 11) {
-      Require(!diagnostics && !Named<Label>(diagnosticsName) &&
-                  !Named<Label>(L"Diagnostics"),
-              "retired diagnostics still mounted");
       retiredAds = ads;
       retiredTrackers = trackers;
       Invoke(general, "general");
