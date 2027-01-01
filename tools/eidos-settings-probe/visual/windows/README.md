@@ -46,10 +46,13 @@ No Chromium build, AvenCore DLL or font installation is needed.
 
 ## Output
 
+Both captures include the same 20-unit section spacing above and below the
+176-unit viewport. Preserve overdraw and compare the entire background.
+
 Use `--main` and `--candidate`. Each writes eight frames in this order.
 
 1. Light then dark.
-2. Within each theme, 560 then 460 logical units wide, always 176 high.
+2. Within each theme, 560 then 460 logical units wide, always 216 high.
 3. Within each size, Work (index 0, two Spaces) then Personal (index 1,
    zero Spaces). The same header receives both selections via synthetic
    snapshots. The candidate receives the single ASCII byte `0` or `1`.
@@ -57,11 +60,11 @@ Use `--main` and `--candidate`. Each writes eight frames in this order.
 Each frame starts with an ASCII line terminated by LF.
 
 ```text
-OSVERSION LANGUAGE normal MOTION 100 SIDE THEME INDEX WIDTH 176
+OSVERSION LANGUAGE normal MOTION 100 SIDE THEME INDEX WIDTH 216
 ```
 
 MOTION is `normal` or `reduced`, SIDE is `main` or `candidate` and THEME
-is `light` or `dark`. Exactly WIDTH × 176 × 4 packed premultiplied BGRA
+is `light` or `dark`. Exactly WIDTH × 216 × 4 packed premultiplied BGRA
 bytes follow immediately, without a trailing separator. Require matching
 environment fields across both streams, the exact sequence and lengths,
 EOF, exit code zero and `PASS: hidden WinUI Profiles capture` on stderr.

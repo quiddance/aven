@@ -23,7 +23,8 @@ using Tree = xaml::Media::VisualTreeHelper;
 using AX = xaml::Automation::AutomationProperties;
 // Include the complete native header, including the wrapped row and live
 // labels.
-constexpr int height = 176;
+constexpr int contentHeight = 176;
+constexpr int height = contentHeight + 40;
 bool reference = false;
 constexpr aven::SettingsProfileDisplay rows[] = {
     {"work", L"Work", L"", 2, true},
@@ -125,6 +126,10 @@ struct Probe : HiddenHost<Probe> {
     surface.HorizontalAlignment(xaml::HorizontalAlignment::Left);
     surface.Width(width);
     surface.Height(height);
+    surface.Padding({0, 20, 0, 20});
+    controls::StackPanel header;
+    header.Spacing(12);
+    surface.Children().Append(header);
     if (reference) {
       // SettingsWindow::MakeProfilePicker and Build configure the input
       // to the production ProfileSettings constructor. No mock header.
@@ -141,9 +146,9 @@ struct Probe : HiddenHost<Probe> {
           [](const std::string&, int32_t) {
             Finish(1, "unexpected profile action");
           });
-      surface.Children().Append(native->header());
+      header.Children().Append(native->header());
     } else {
-      auto* app = aven_profile_capture_create(2, width, height);
+      auto* app = aven_profile_capture_create(2, width, contentHeight);
       Require(app != nullptr, "missing ProfilePicker factory");
       controls::StackPanel slot;
       candidate.Attach(slot, app, this, [](void*, EidosBytes) {
@@ -151,8 +156,8 @@ struct Probe : HiddenHost<Probe> {
       });
       candidate.root.RequestedTheme(theme);
       Check(eidos_windows_host_resize(candidate.host, static_cast<float>(width),
-                                      height));
-      surface.Children().Append(slot);
+                                      contentHeight));
+      header.Children().Append(slot);
     }
     panel.Children().Append(surface);
   }
@@ -179,12 +184,12 @@ struct Probe : HiddenHost<Probe> {
                 surface.ActualWidth() == width &&
                 surface.ActualHeight() == height,
             "header bounds or theme");
-    Require(
-        surface.Children().Size() == 1 && surface.Children()
-                                                  .GetAt(0)
-                                                  .as<xaml::FrameworkElement>()
-                                                  .ActualHeight() <= height,
-        "header exceeds viewport");
+    Require(surface.Children().Size() == 1 &&
+                surface.Children()
+                        .GetAt(0)
+                        .as<xaml::FrameworkElement>()
+                        .ActualHeight() <= contentHeight,
+            "header exceeds viewport");
     Header found;
     found.Inspect(surface);
     const auto& choice = found.picker;
