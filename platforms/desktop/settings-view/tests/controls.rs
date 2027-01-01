@@ -607,9 +607,9 @@ fn diagnostics(revision: u64, style: &str, enabled: bool, paused: bool, retry: b
 #[test]
 fn diagnostics_summary_uses_local_policy_and_independent_availability() {
     use aven_settings_view::protection::ProtectionControls;
-    for (style, title) in [
-        ("mac", "Share diagnostics with Aven"),
-        ("windows", "Keep diagnostics on this PC"),
+    for (style, title, field) in [
+        ("mac", "Share diagnostics with Aven", "shareDiagnostics"),
+        ("windows", "Keep diagnostics on this PC", "localDiagnostics"),
     ] {
         let mut ui = Ui::new("Privacy", "space.aven.component", 600., 700.);
         let session = general::id(10);
@@ -671,7 +671,7 @@ fn diagnostics_summary_uses_local_policy_and_independent_availability() {
             assert_eq!(
                 events.take(),
                 [format!(
-                    "1|{WINDOW}|{}|{n}|diagnostics|{}",
+                    "1|{WINDOW}|{}|{n}|{field}|{}",
                     session.as_str(),
                     u8::from(!enabled)
                 )]

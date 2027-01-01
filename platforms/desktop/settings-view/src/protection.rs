@@ -127,8 +127,8 @@ impl ProtectionControls {
 
 fn diagnostics(ui: &mut Ui, binding: Binding, mac: bool, state: Diagnostics) {
     ui.text(|| "Diagnostics".into()).accessibility_heading(2);
-    let title = if mac {
-        "Share diagnostics with Aven"
+    let (title, field) = if mac {
+        ("Share diagnostics with Aven", "shareDiagnostics")
     } else {
         explanation(
             ui,
@@ -146,12 +146,12 @@ fn diagnostics(ui: &mut Ui, binding: Binding, mac: bool, state: Diagnostics) {
                 "installed copies on this PC so they won’t be counted later."
             ),
         );
-        "Keep diagnostics on this PC"
+        ("Keep diagnostics on this PC", "localDiagnostics")
     };
     binding.toggle(
         ui,
         title,
-        "diagnostics",
+        field,
         state.enabled,
         !state.retry && !state.paused,
     );
