@@ -397,6 +397,10 @@ fn website_rules(window: &Id) {
     emit(b"website rules verified");
 }
 
+fn shows(ui: &Ui, text: &str) -> bool {
+    ui.inspect().iter().any(|n| n.text == text)
+}
+
 fn traffic(window: &Id) {
     use aven_settings_view::traffic::TrafficControl;
     let mut ui = Ui::new("Traffic Control", "space.aven.component", 760., 530.);
@@ -436,7 +440,6 @@ fn traffic(window: &Id) {
         };
         let test = id("Test a URL…", 0);
 
-        let shows = |ui: &Ui, text: &str| ui.inspect().iter().any(|n| n.text == text);
         if revision == 1 {
             edit(&mut ui, test, "https://first.example/path");
             assert!(shows(&ui, "Opens in Personal"));
@@ -494,16 +497,16 @@ fn traffic(window: &Id) {
 #[path = "../tests/support/profile_menu.rs"]
 mod profile_menu;
 
-fn confirm_removal(ui: &mut Ui, prompt: impl Sized, action: &str) {
-    let remove = ui
+fn accept_confirmation(ui: &mut Ui, prompt: impl Sized, action: &str) {
+    let button = ui
         .inspect()
         .into_iter()
         .find(|n| n.kind == 3 && n.text == action)
         .unwrap()
         .id;
-    assert!(click(ui, remove));
+    assert!(click(ui, button));
     drop(prompt);
-    assert!(!click(ui, remove));
+    assert!(!click(ui, button));
 }
 
 fn profile_editor(windows: bool, primary: &str) {
@@ -799,7 +802,7 @@ fn preferences_window(window: &Id, windows: bool) {
                 )
                 .unwrap();
                 assert!(ui.inspect().iter().any(|n| n.text == "Remove “Index”?"));
-                confirm_removal(&mut ui, prompt, "Remove Provider");
+                accept_confirmation(&mut ui, prompt, "Remove Provider");
             }
             8 => {
                 let name = node(&ui, "Provider name");
@@ -872,7 +875,7 @@ fn preferences_window(window: &Id, windows: bool) {
                         emit,
                     )
                     .unwrap();
-                    confirm_removal(&mut ui, prompt, "Remove Profile");
+                    accept_confirmation(&mut ui, prompt, "Remove Profile");
                 } else {
                     profile_editor(
                         windows,
@@ -1007,6 +1010,23 @@ fn preferences_window(window: &Id, windows: bool) {
         };
         let button = node(&ui, target);
         assert!(click(&mut ui, button));
+        if revision == 4 {
+            let session = line();
+            let frame = line();
+            let prompt = aven_settings_view::confirmation::ShortcutReset::mount(
+                &mut ui,
+                &session,
+                frame.as_bytes(),
+                emit,
+            )
+            .unwrap();
+            assert!(shows(&ui, "Reset all shortcuts?"));
+            assert!(shows(
+                &ui,
+                "Your custom keyboard bindings will be replaced with Aven’s defaults."
+            ));
+            accept_confirmation(&mut ui, prompt, "Reset Shortcuts");
+        }
         retired = Some(button);
     }
     general(&mut view, 4, next_delivery());

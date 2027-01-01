@@ -86,6 +86,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopSettingsSearchTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopSettingsTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopShortcutPresentationTests",
+    "AvenCoreDesktopBridgeTests.DesktopShortcutResetTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarIntentTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSettingsTests",

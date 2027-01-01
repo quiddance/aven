@@ -810,6 +810,17 @@ private func checkPanes(
         guard shortcuts.resolve(request, current: host, admitted: true, query: title, mac: mac) == expected,
             shortcuts.resolve(request, current: host, admitted: true, query: title, mac: mac) == nil
         else { return false }
+        if expected == .resetAll {
+            guard let dialog = shortcuts.resetConfirmation else { return false }
+            defer { dialog.retire() }
+            try send(Data(dialog.session.uuidString.utf8))
+            try send(dialog.present(current: host, admitted: true, query: title, mac: mac))
+            guard let response = readLine() else { return false }
+            let answer = Data(response.utf8)
+            guard dialog.resolve(answer, current: host, admitted: true, query: title, mac: mac) == .resetAll,
+                dialog.resolve(answer, current: host, admitted: true, query: title, mac: mac) == nil
+            else { return false }
+        }
     }
     let mac: Shortcuts.Mac? =
         owner != nil
