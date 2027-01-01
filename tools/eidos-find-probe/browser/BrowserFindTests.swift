@@ -170,6 +170,9 @@ extension BrowserFindTests {
         let policy = app.activationPolicy()
         defer { app.setActivationPolicy(policy) }
         XCTAssertTrue(app.setActivationPolicy(.regular))
+        // The standalone XCTest agent runs the main queue without NSApplication.run().
+        // Dispatch AppKit activation and window events as the browser would.
+        if !app.isRunning { app.finishLaunching() }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let board = NSPasteboard.withUniqueName()
@@ -207,6 +210,13 @@ extension BrowserFindTests {
         func settle(until ready: () -> Bool) async throws {
             let deadline = ContinuousClock.now + .seconds(3)
             while !ready() && ContinuousClock.now < deadline {
+                for _ in 0..<32 {
+                    guard
+                        let event = app.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true)
+                    else { break }
+                    app.sendEvent(event)
+                }
+                app.updateWindows()
                 try await Task.sleep(for: .milliseconds(10))
             }
             await drain()
@@ -243,8 +253,11 @@ extension BrowserFindTests {
             window.sendEvent(down)
         }
 
-        try await settle { field("find.query", in: root)?.currentEditor() != nil }
-        XCTAssertTrue(window.isKeyWindow)
+        try await settle {
+            app.isActive && window.isKeyWindow && field("find.query", in: root)?.currentEditor() != nil
+        }
+        XCTAssertTrue(app.isActive, "Guest XCTest application did not activate")
+        XCTAssertTrue(window.isKeyWindow, "Guest window did not become key")
         let query = try XCTUnwrap(field("find.query", in: root))
         let editor = try XCTUnwrap(query.currentEditor() as? NSTextView)
         XCTAssertTrue(window.firstResponder === editor)
@@ -266,6 +279,11 @@ extension BrowserFindTests {
         try await settle { page.findRequests.count == 3 }
         XCTAssertEqual(page.findRequests.map { $0.0 }, ["seed", "page", "page"])
         XCTAssertEqual(page.findRequests.last?.1, true)
+        XCTAssertEqual(page.findRequests.last?.2, true)
+        try click("find.previous")
+        try await settle { page.findRequests.count == 4 }
+        XCTAssertEqual(page.findRequests.map { $0.0 }, ["seed", "page", "page", "page"])
+        XCTAssertEqual(page.findRequests.last?.1, false)
         XCTAssertEqual(page.findRequests.last?.2, true)
 
         let stopped = page.stoppedFind
