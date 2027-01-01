@@ -302,17 +302,17 @@ fn general_pane(window: &str, windows: bool) {
     }
     emit(b"updates verified");
     drop(pane);
-    links_window(&window, windows);
+    preferences_window(&window, windows);
 }
 
-fn links_window(window: &Id, windows: bool) {
+fn preferences_window(window: &Id, windows: bool) {
     use aven_settings_view::panes::{Pane, SettingsPanes};
     let id = || Id::try_from(line()).unwrap();
     let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
     let navigation = id();
     let sessions = Sessions::new(id(), id(), id()).unwrap();
     let mut view =
-        SettingsPanes::mount(&mut ui, window, &navigation, sessions, &id(), emit).unwrap();
+        SettingsPanes::mount(&mut ui, window, &navigation, sessions, &id(), &id(), emit).unwrap();
     ui.on_snapshot(|_| Ok(()));
     let node = |ui: &Ui, name: &str| {
         ui.inspect()
@@ -400,9 +400,56 @@ fn links_window(window: &Id, windows: bool) {
             }
         }
     }
-    view.clear(8);
-    assert!(!click(&mut ui, links));
     emit(b"links verified");
+    let profiles = node(&ui, "Profiles");
+    assert!(click(&mut ui, profiles));
+    let mut old_folder = None;
+    for revision in 1..=4 {
+        let nav = line();
+        let frame = line();
+        assert!(view.present(
+            7 + revision,
+            nav.as_bytes(),
+            Pane::Profiles {
+                revision,
+                frame: frame.as_bytes()
+            }
+        ));
+        assert_eq!(profiles, node(&ui, "Profiles"));
+        let folder = node(&ui, "Choose download location");
+        if let Some(stale) = old_folder {
+            assert!(!click(&mut ui, stale));
+        }
+        old_folder = Some(folder);
+        let ask = node(&ui, "Ask where to save each download");
+        match revision {
+            1 => assert!(click(&mut ui, folder)),
+            2 => {
+                // SAFETY: synthetic switch dispatch on the owning thread.
+                assert_eq!(
+                    unsafe { eidos_ui_event(&mut ui, ask, 2, Bytes::default(), 1) },
+                    1
+                );
+            }
+            3 => {
+                let privacy = node(&ui, "Privacy and Security");
+                assert!(click(&mut ui, privacy));
+            }
+            _ => {
+                let back = node(&ui, "General");
+                assert!(click(&mut ui, back));
+                general(&mut view, 3, 12);
+                assert!(!click(&mut ui, folder));
+                assert!(!ui
+                    .inspect()
+                    .iter()
+                    .any(|n| n.text == "Downloads" || n.label == "Choose download location"));
+            }
+        }
+    }
+    view.clear(13);
+    assert!(!click(&mut ui, links));
+    emit(b"profiles verified");
 }
 
 fn mac() {

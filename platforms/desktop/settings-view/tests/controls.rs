@@ -221,13 +221,14 @@ fn composition_rejects_session_collisions_before_mounting() {
     use general::{id, sessions};
     let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
     let before = ui.inspect().len();
-    for (nav, links) in [(2, 2), (3, 6), (2, 4), (2, 5)] {
+    for (nav, links) in [(2, 2), (3, 6), (2, 4), (2, 5), (7, 6), (2, 7)] {
         assert!(SettingsPanes::mount(
             &mut ui,
             &id(1),
             &id(nav),
             sessions(),
             &id(links),
+            &id(7),
             |_| panic!()
         )
         .is_none());
@@ -242,9 +243,17 @@ fn disabled_mismatched_and_replayed_sections_retire_controls() {
     let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
     let received = Rc::new(RefCell::new(Vec::new()));
     let output = received.clone();
-    let mut view = SettingsPanes::mount(&mut ui, &id(1), &id(2), sessions(), &id(6), move |wire| {
-        output.borrow_mut().push(wire.to_vec());
-    })
+    let mut view = SettingsPanes::mount(
+        &mut ui,
+        &id(1),
+        &id(2),
+        sessions(),
+        &id(6),
+        &id(7),
+        move |wire| {
+            output.borrow_mut().push(wire.to_vec());
+        },
+    )
     .unwrap();
     ui.on_snapshot(|_| Ok(()));
     let nav = |revision, section, enabled| {

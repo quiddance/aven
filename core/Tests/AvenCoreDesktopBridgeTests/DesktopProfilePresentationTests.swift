@@ -60,7 +60,7 @@ final class DesktopProfilePresentationTests: XCTestCase {
                 "window": window.uuidString, "session": pane.session.uuidString, "version": 1, "revision": 1,
                 "style": "mac", "ask": false, "folder": "Downloads", "pages": true,
             ])
-        let target = selected.profile
+        let target = Profiles.Target(selection: selected, engineRevision: 1)
         let actions: [(String, Profiles.Effect)] = [
             ("ask|1", .ask(target, true)), ("folder|choose", .chooseFolder(target)),
             ("page|privacy", .page(target, .privacy)), ("page|cookies", .page(target, .cookies)),
@@ -178,7 +178,9 @@ final class DesktopProfilePresentationTests: XCTestCase {
         let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present(current))) as? NSDictionary)
         XCTAssertEqual(frame["style"] as? String, "windows")
         XCTAssertNil(frame["folder"])
-        XCTAssertEqual(resolve(current), .ask(other.id, false))
+        guard case .windows(let selection, _) = current else { return XCTFail() }
+        XCTAssertEqual(selection.profile, other.id)
+        XCTAssertEqual(resolve(current), .ask(.init(selection: selection, engineRevision: 1), false))
         XCTAssertEqual(owner?.revision, before)
         XCTAssertNotNil(present(current))
         XCTAssertNil(resolve(facts(selected.profile)))
@@ -188,12 +190,29 @@ final class DesktopProfilePresentationTests: XCTestCase {
         owner?.protectedAccessChanged()
         XCTAssertNil(resolve(current))
         XCTAssertNotNil(present(current))
-        try owner?.mutate { $0.sidebarPosition = .right }
-        XCTAssertNil(resolve(current))
-        XCTAssertNotNil(present(current))
         owner?.visitSnapshot { _ in XCTAssertNil(resolve(current)) }
+        XCTAssertNil(resolve(current))
         XCTAssertNotNil(present(current))
         owner = nil
         XCTAssertNil(resolve(current))
+    }
+
+    func testWindowsWorkspaceRevisionInvalidatesAction() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("workspace.json")
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let navigation = navigation(windows)
+        let pane = Profiles(navigation: navigation, owner: owner)
+        let facts = Profiles.Availability.windows(
+            selection: selected,
+            engine: .init(selection: selected, revision: 1, ask: true, folder: nil, pages: true))
+        XCTAssertNotNil(
+            pane.present(from: navigation.snapshot.scope, current: windows, admitted: true, availability: facts))
+        let action = event(pane, "ask|0")
+        try owner.mutate { $0.sidebarPosition = .right }
+        XCTAssertNil(pane.resolve(action, current: windows, admitted: true, availability: facts))
     }
 }

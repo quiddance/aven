@@ -84,19 +84,19 @@ final class DesktopLinksPresentation {
         }
     }
 
-    private struct Presentation: Equatable {
+    private struct Presentation: DesktopSettingsEvidence {
         let scope: Navigation.Scope
         let frame: Frame
         let access: UInt64?
         let sourceRevision: UInt64
     }
 
-    let session = UUID()
-    private(set) var revision: UInt64 = 0
+    private let delivery = DesktopSettingsDelivery<Presentation>()
+    var session: UUID { delivery.session }
+    var revision: UInt64 { delivery.revision }
     private let navigation: Navigation
     private weak var owner: DesktopWorkspace?
     private let macSource: UUID?
-    private var active: Presentation?
 
     init(navigation: Navigation, owner: DesktopWorkspace) {
         self.navigation = navigation
@@ -110,34 +110,23 @@ final class DesktopLinksPresentation {
     }
 
     func retire() {
-        active = nil
+        delivery.retire()
     }
 
     func present(from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, availability: Availability)
         -> Data?
     {
-        retire()
-        guard revision < .max else { return nil }
-        revision += 1
-        guard let next = read(scope, current, admitted, availability),
-            let data = try? JSONEncoder().encode(next.frame)
-        else { return nil }
-        active = next
-        return data
+        delivery.present { read(scope, current, admitted, availability) }
     }
 
     func isCurrent(current: Navigation.Host, admitted: Bool, availability: Availability) -> Bool {
-        guard let active else { return false }
-        return read(active.scope, current, admitted, availability) == active
+        delivery.isCurrent { read($0, current, admitted, availability) }
     }
 
     func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, availability: Availability) -> Effect? {
-        guard let active else { return nil }
-        let prefix = "1|\(active.scope.window.uuidString)|\(session.uuidString)|\(revision)|".utf8
-        guard data.starts(with: prefix) else { return nil }
-        retire()
-        guard data.count <= 128, read(active.scope, current, admitted, availability) == active else { return nil }
-        return active.frame.effect(for: data.dropFirst(prefix.count))
+        delivery.resolve(data, read: { read($0, current, admitted, availability) }) {
+            $0.frame.effect(for: $1)
+        }
     }
 
     private func read(

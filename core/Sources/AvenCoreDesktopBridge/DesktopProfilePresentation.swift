@@ -35,10 +35,16 @@ final class DesktopProfilePresentation {
         case windows(selection: Selection, engine: Engine)
     }
 
+    /// Keep the observed selection and revision through dispatch and any picker completion.
+    struct Target: Equatable {
+        let selection: Selection
+        let engineRevision: UInt64
+    }
+
     enum Effect: Equatable {
-        case ask(UUID, Bool)
-        case chooseFolder(UUID)
-        case page(UUID, DesktopProfileSettingsPage)
+        case ask(Target, Bool)
+        case chooseFolder(Target)
+        case page(Target, DesktopProfileSettingsPage)
     }
 
     private struct Frame: Encodable, Equatable {
@@ -51,7 +57,7 @@ final class DesktopProfilePresentation {
         let pages: Bool?
     }
 
-    private struct Presentation: Equatable {
+    private struct Presentation: DesktopSettingsEvidence {
         let scope: Navigation.Scope
         let selection: Selection
         let ownerRevision: UInt64
@@ -60,7 +66,7 @@ final class DesktopProfilePresentation {
         let frame: Frame
 
         func effect(_ suffix: Data) -> Effect? {
-            let target = selection.profile
+            let target = Target(selection: selection, engineRevision: engineRevision)
             if let ask = frame.ask, suffix.elementsEqual((ask ? "ask|0" : "ask|1").utf8) {
                 return .ask(target, !ask)
             }
@@ -80,12 +86,12 @@ final class DesktopProfilePresentation {
         }
     }
 
-    let session = UUID()
-    private(set) var revision: UInt64 = 0
+    private let delivery = DesktopSettingsDelivery<Presentation>()
+    var session: UUID { delivery.session }
+    var revision: UInt64 { delivery.revision }
     private let navigation: Navigation
     private weak var owner: DesktopWorkspace?
     private let macSource: UUID?
-    private var active: Presentation?
 
     init(navigation: Navigation, owner: DesktopWorkspace) {
         self.navigation = navigation
@@ -99,34 +105,23 @@ final class DesktopProfilePresentation {
     }
 
     func retire() {
-        active = nil
+        delivery.retire()
     }
 
     func present(from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, availability: Availability)
         -> Data?
     {
-        retire()
-        guard revision < .max else { return nil }
-        revision += 1
-        guard let next = read(scope, current, admitted, availability),
-            let data = try? JSONEncoder().encode(next.frame)
-        else { return nil }
-        active = next
-        return data
+        delivery.present { read(scope, current, admitted, availability) }
     }
 
     func isCurrent(current: Navigation.Host, admitted: Bool, availability: Availability) -> Bool {
-        guard let active else { return false }
-        return read(active.scope, current, admitted, availability) == active
+        delivery.isCurrent { read($0, current, admitted, availability) }
     }
 
     func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, availability: Availability) -> Effect? {
-        guard let active else { return nil }
-        let prefix = "1|\(active.scope.window.uuidString)|\(session.uuidString)|\(revision)|".utf8
-        guard data.starts(with: prefix) else { return nil }
-        retire()
-        guard data.count <= 128, read(active.scope, current, admitted, availability) == active else { return nil }
-        return active.effect(data.dropFirst(prefix.count))
+        delivery.resolve(data, read: { read($0, current, admitted, availability) }) {
+            $0.effect($1)
+        }
     }
 
     private func read(

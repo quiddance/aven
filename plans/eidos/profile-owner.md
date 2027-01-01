@@ -21,7 +21,8 @@ selection generation on each switch, including a return to the same profile.
 Bind engine reads to the requesting selection and advance the engine revision
 when its state or capabilities change. Never relabel an earlier result with a
 new generation. Omit unavailable or managed actions and refuse admission while
-busy. Retire the presentation on dismissal.
+busy. On Windows a managed location blocks both download actions. A managed
+prompt blocks the switch. Retire the presentation on dismissal.
 
 Windows checks the live workspace, profile grant and access revision. Mac
 supplies a fresh store snapshot with the result of
@@ -37,14 +38,17 @@ profile identifier and labels over 255 UTF-8 bytes. The host must keep paths,
 profile metadata and engine dictionaries private.
 
 The matching version 1 window/session/revision prefix is single-use. Accepted
-effects target the captured profile. Apply immediately through existing owners
-and revalidate picker completion against its opening profile and authorization.
+effects carry the captured selection generation, profile and engine revision.
+Pass that revision to the existing download callbacks. Revalidate selection,
+authorization and revision on picker completion even after returning to the
+original profile.
 Page actions can open only the six browsing-data destinations. Clear Data
 opens Chromium controls without deleting anything. No picker, page, preference
 write or persistence operation runs here.
 
 [DesktopProfilePresentationTests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopProfilePresentationTests.swift)
 covers typed intents, omissions, protected access, selection changes, replay
-and invalidation. Engine reads, picker completion, browser delivery, rendering,
+and invalidation. The [Settings exercise](settings-panes.md) connects synthetic
+requests to the shared owner for both styles. Live engine reads, picker completion, browser delivery, visual parity,
 accessibility and motion remain unverified under the
 [migration gates](../eidos-desktop.md#implementation-and-activation).

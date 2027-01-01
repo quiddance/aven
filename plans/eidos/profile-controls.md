@@ -39,6 +39,7 @@ with Eidos `d3d5f3b` cover both styles, all seven subsets, scoped requests,
 reveal and stale input. Apple tests check decorative template requests.
 The [catalog](../../assets/icons/catalog.json) includes lock.fill, lock.shield,
 key.fill, creditcard.fill, bell.fill, trash and arrow.right. The Mac host
-must register them to replace Eidos link and forward fallbacks. Actual
-rendering, accessibility, managed and pending states, profile selection,
+must register them to replace Eidos link and forward fallbacks. The isolated [Mac exercise](settings-panes.md) checked visible controls,
+selection and action delivery with registered Aven icons. Native Windows
+rendering, visual parity, speech, managed and pending states, profile selection,
 native dialogs and browser effects remain unverified.

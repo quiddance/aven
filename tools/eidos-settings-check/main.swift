@@ -221,16 +221,17 @@ private func reveal(
     guard readLine() == "updates verified", (owner?.snapshot?.preferences ?? workspace.preferences) == expected
     else { return false }
     pane.retire()
-    return try checkLinks(navigation, host, owner: owner, source: source, workspace: workspace, facts: facts)
+    return try checkPanes(navigation, host, owner: owner, source: source, workspace: workspace, facts: facts)
 }
 
 // Reuse the same Settings window and synthetic stores. OS commands stop at typed effects.
-private func checkLinks(
+private func checkPanes(
     _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
     workspace initial: Workspace, facts: () -> General.Facts
 ) throws -> Bool {
     var workspace = initial
     typealias Links = DesktopLinksPresentation
+    typealias Profiles = DesktopProfilePresentation
     let sidebar = DesktopSettingsTransfer(navigation)
     let general =
         owner.map { General(navigation: navigation, owner: $0) }
@@ -238,13 +239,19 @@ private func checkLinks(
     let links =
         owner.map { Links(navigation: navigation, owner: $0) }
         ?? Links(navigation: navigation, macSource: source)
+    let profiles =
+        owner.map { Profiles(navigation: navigation, owner: $0) }
+        ?? Profiles(navigation: navigation, macSource: source)
     defer {
+        profiles.retire()
         sidebar.retire()
         general.retire()
         links.retire()
     }
-    for id in [sidebar.session, general.startupSession, general.sidebarSession, general.switcherSession, links.session]
-    {
+    for id in [
+        sidebar.session, general.startupSession, general.sidebarSession, general.switcherSession, links.session,
+        profiles.session,
+    ] {
         try send(Data(id.uuidString.utf8))
     }
     func rows() throws {
@@ -314,7 +321,45 @@ private func checkLinks(
         select(.general), !links.isCurrent(current: host, admitted: true, availability: availability)
     else { return false }
     links.retire()
-    return try publishGeneral() && readLine() == "links verified"
+    guard try publishGeneral(), readLine() == "links verified", select(.profiles),
+        let profile = workspace.profiles.first?.id
+    else { return false }
+    general.retire()
+    let selected = Profiles.Selection(profile: profile, generation: UUID())
+    let target = navigation.snapshot.scope
+    func profileState(_ step: UInt64) -> Profiles.Availability {
+        let engine = Profiles.Engine(
+            selection: selected, revision: step, ask: step > 2, folder: "Downloads", pages: true)
+        if owner != nil { return .windows(selection: selected, engine: engine) }
+        return .macOS(
+            .init(
+                scope: target, source: source, revision: step, workspace: workspace,
+                profile: profile, accessible: true), selection: selected, engine: engine)
+    }
+    func destination(_ step: UInt64) -> Profiles.Target {
+        .init(selection: selected, engineRevision: step)
+    }
+    let requests: [Profiles.Effect] = [
+        .chooseFolder(destination(1)), .ask(destination(2), true), .page(destination(3), .privacy),
+    ]
+    for (index, request) in requests.enumerated() {
+        try rows()
+        let state = profileState(UInt64(index + 1))
+        try send(profiles.present(from: target, current: host, admitted: true, availability: state))
+        guard let line = readLine() else { return false }
+        let bytes = Data(line.utf8)
+        guard profiles.resolve(bytes, current: host, admitted: true, availability: state) == request,
+            profiles.resolve(bytes, current: host, admitted: true, availability: state) == nil
+        else { return false }
+    }
+    try rows()
+    let state = profileState(4)
+    try send(profiles.present(from: target, current: host, admitted: true, availability: state))
+    guard select(.general), !profiles.isCurrent(current: host, admitted: true, availability: state) else {
+        return false
+    }
+    profiles.retire()
+    return try publishGeneral() && readLine() == "profiles verified"
 }
 
 private func mac() throws -> Bool {

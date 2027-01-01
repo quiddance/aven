@@ -1,4 +1,4 @@
-//! Fixed guest-only General → Links → General journey. No browser effects.
+//! Fixed guest-only General → Links → General → Profiles → General journey. No browser effects.
 #[path = "../../../platforms/desktop/settings-view/tests/support/general.rs"]
 mod general;
 
@@ -17,10 +17,17 @@ const NAVIGATION: &str =
 
 fn present(view: &mut SettingsPanes, revision: u64) -> bool {
     let links = matches!(revision, 2 | 3);
+    let profile = matches!(revision, 5..=8);
     let mut fixture: Value = serde_json::from_str(NAVIGATION).unwrap();
     let frame = &mut fixture[0]["frame"];
     frame.as_object_mut().unwrap().remove("back");
-    frame["selected"] = json!(if links { 6 } else { 1 });
+    frame["selected"] = json!(if links {
+        6
+    } else if profile {
+        4
+    } else {
+        1
+    });
     frame["revision"] = json!(revision);
     let navigation = serde_json::to_vec(frame).unwrap();
     if links {
@@ -34,6 +41,20 @@ fn present(view: &mut SettingsPanes, revision: u64) -> bool {
             revision,
             &navigation,
             Pane::Links {
+                revision,
+                frame: &frame,
+            },
+        )
+    } else if profile {
+        let frame = serde_json::to_vec(&json!({
+            "version": 1, "window": WINDOW, "session": id(7).as_str(), "revision": revision,
+            "style": "mac", "ask": revision >= 7, "folder":"Downloads", "pages":true
+        }))
+        .unwrap();
+        view.present(
+            revision,
+            &navigation,
+            Pane::Profiles {
                 revision,
                 frame: &frame,
             },
@@ -73,11 +94,17 @@ pub extern "C" fn aven_links_probe_create() -> *mut Ui {
             &id(2),
             general::sessions(),
             &id(6),
+            &id(7),
             move |wire| {
                 let expected = match actions.replace(Step::Retired) {
                     Step::Action(1) => Some((2, "1|6", "links", 2)),
                     Step::Action(2) => Some((6, "2|shift|0", "shift", 3)),
                     Step::Action(3) => Some((2, "3|1", "general", 4)),
+                    Step::Action(4) => Some((2, "4|4", "profiles", 5)),
+                    Step::Action(5) => Some((7, "5|folder|choose", "folder", 6)),
+                    Step::Action(6) => Some((7, "6|ask|1", "ask", 7)),
+                    Step::Action(7) => Some((7, "7|page|privacy", "privacy", 8)),
+                    Step::Action(8) => Some((2, "8|1", "general", 9)),
                     _ => None,
                 };
                 if let Some((session, suffix, marker, next)) = expected {
@@ -89,7 +116,7 @@ pub extern "C" fn aven_links_probe_create() -> *mut Ui {
                     }
                 }
                 // A stale or malformed emission must also fail the final silence check.
-                sink.send("");
+                sink.send("unexpected");
             },
         )
         .expect("fixed synthetic Settings sessions");
@@ -101,7 +128,7 @@ pub extern "C" fn aven_links_probe_create() -> *mut Ui {
             if bytes != [b'0' + n] || !present(&mut view.borrow_mut(), u64::from(n)) {
                 return Err("Invalid Settings step".into());
             }
-            if n < 4 {
+            if n < 9 {
                 step.set(Step::Action(n));
             }
             Ok(())
