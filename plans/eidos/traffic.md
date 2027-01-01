@@ -54,6 +54,23 @@ fixed. In the paired check, the two Spaces have the same name. After a
 move, the peers change the condition of one rule and the destination of
 another. Save must propose the correct IDs without writing either edit.
 
+## Test a URL · QUI-745
+
+In Aven `71c0b9f3` the Mac sheet offers a test field and the Windows
+bridge computes a preview, but the WinUI dialog omits that field.
+Both Eidos layouts now put Test a URL… below the default destination.
+The field keeps focus during edits to the draft URL. The preview reads
+a temporary copy of the current TrafficRulesDraft, with no browser action,
+network request or write. It displays Opens in followed by the first
+matching destination or the current fallback. Empty, invalid or oversized
+input and unavailable drafts have no result.
+
+The input stays local to the sheet and is bounded to 16,384 UTF-8 bytes
+for preview. A fresh revision recomputes the result for retained text.
+Closing, losing the available frame or clearing the sheet discards the
+draft URL. Input under composition does not request a preview. Refreshing
+the result must not consume an edit or alter rule order.
+
 ## Evidence
 
 On 1 January 2027 we used the [Mac sheet](../../platforms/macos/Sources/AvenUI/ProfileSettings.swift),
@@ -64,6 +81,8 @@ and [Rust tests](../../platforms/desktop/settings-view/tests/traffic.rs) cover
 draft actions, unavailable state and invalid deliveries. The paired
 [Settings exercise](../../platforms/desktop/settings-view/examples/search_exchange.rs)
 checks moves, blank-rule validation, removal, fallback and proposed Save
-through both hosts. Pattern input, enabled checkboxes and Test a URL remain outside this
-preview. Native focus, keyboard behavior, motion, screenshots, persistence
+through both hosts. On 1 January 2027 the peers also checked a matching
+URL, invalid text and a retained unmatched URL while switching from Glance
+to Current Space. Pattern input and enabled checkboxes remain outside
+this preview. Native focus, keyboard behavior, motion, screenshots, persistence
 and external link dispatch still require verification.

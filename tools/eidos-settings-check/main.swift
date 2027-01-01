@@ -330,10 +330,24 @@ private func checkTraffic(
         owner == nil
         ? .init(scope: scope, source: source, revision: 1, workspace: workspace, locked: []) : nil
     try send(Data(sheet.session.uuidString.utf8))
+    struct Preview: Decodable {
+        let revision: UInt64
+        let text: String
+    }
     for step in 1...7 {
         try send(sheet.present(from: scope, current: host, admitted: true, mac: mac))
-        guard let input = readLine() else { return false }
-        let event = Data(input.utf8)
+        let event: Data
+        while true {
+            guard let input = readLine() else { return false }
+            if !input.hasPrefix("{") {
+                event = Data(input.utf8)
+                break
+            }
+            let preview = try JSONDecoder().decode(Preview.self, from: Data(input.utf8))
+            let target = sheet.preview(
+                preview.text, revision: preview.revision, current: host, admitted: true, mac: mac)
+            try send(JSONEncoder().encode(target))
+        }
         guard let result = sheet.resolve(event, current: host, admitted: true, mac: mac),
             sheet.resolve(event, current: host, admitted: true, mac: mac) == nil,
             (owner?.snapshot ?? workspace).preferences == initial

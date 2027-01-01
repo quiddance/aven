@@ -398,7 +398,15 @@ fn website_rules(window: &Id) {
 fn traffic(window: &Id) {
     use aven_settings_view::traffic::TrafficControl;
     let mut ui = Ui::new("Traffic Control", "space.aven.component", 760., 530.);
-    let mut view = TrafficControl::mount(&mut ui, window.as_str(), &line(), emit).unwrap();
+    let preview = |revision: u64, text: &str| {
+        emit(
+            serde_json::json!({"revision":revision, "text":text})
+                .to_string()
+                .as_bytes(),
+        );
+        serde_json::from_str::<Option<String>>(&line()).unwrap()
+    };
+    let mut view = TrafficControl::mount(&mut ui, window.as_str(), &line(), preview, emit).unwrap();
     ui.on_snapshot(|_| Ok(()));
     let mut retired = None;
     for revision in 1..=7 {
@@ -415,6 +423,35 @@ fn traffic(window: &Id) {
                 .unwrap_or_else(|| panic!("Missing {label} at {index}"))
                 .id
         };
+        let test = id("Test a URL…", 0);
+        let edit = |ui: &mut Ui, text: &str| {
+            let bytes = Bytes {
+                data: text.as_ptr(),
+                len: text.len(),
+            };
+            // SAFETY: only a synchronous synthetic input, without opening any URL.
+            assert_eq!(unsafe { eidos_ui_event(ui, test, 1, bytes, 0) }, 1);
+        };
+        let shows = |ui: &Ui, text: &str| ui.inspect().iter().any(|n| n.text == text);
+        if revision == 1 {
+            edit(&mut ui, "https://first.example/path");
+            assert!(shows(&ui, "Opens in Personal"));
+            edit(&mut ui, "invalid");
+            assert!(!ui.inspect().iter().any(|n| n.text.starts_with("Opens in ")));
+            edit(&mut ui, "https://unmatched.invalid/");
+            assert!(ui
+                .inspect()
+                .iter()
+                .any(|n| n.id == test && n.label == "Test a URL…"));
+        }
+        assert!(shows(
+            &ui,
+            if revision < 5 {
+                "Opens in Glance"
+            } else {
+                "Opens in Current Space"
+            }
+        ));
         let target = match revision {
             1 => id("Move Rule Down", 0),
             2 => id("Add Rule", 0),
