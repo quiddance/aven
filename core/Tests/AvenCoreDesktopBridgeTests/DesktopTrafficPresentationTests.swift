@@ -148,13 +148,25 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         XCTAssertEqual(edit("example.com", 0)?.canSave, true)
         XCTAssertEqual(preview(), "Personal")
         XCTAssertNil(edit("bad\0", 1))
-        XCTAssertNil(traffic.resolve(event(traffic, "save|1"), current: mac, admitted: true, mac: sample))
+        let save = event(traffic, "save|1")
+        for action in ["save|1", "remove|0", "add|1", "fallback|2", "cancel|01", "other|cancel|1"] {
+            XCTAssertNil(traffic.resolve(event(traffic, action), current: mac, admitted: true, mac: sample))
+            XCTAssertTrue(traffic.isCurrent(current: mac, admitted: true, mac: sample))
+        }
+        XCTAssertEqual(edit("corrected", 1)?.canSave, true)
+        var expected = try XCTUnwrap(sample.workspace.preferences)
+        expected.trafficRules[1].pattern = "corrected"
+        XCTAssertEqual(traffic.resolve(save, current: mac, admitted: true, mac: sample), .save(expected))
+        XCTAssertNil(traffic.resolve(save, current: mac, admitted: true, mac: sample))
         _ = try frame(traffic, sample)
         XCTAssertNil(edit("out of range", -1))
         XCTAssertNil(traffic.resolve(event(traffic, "save|1"), current: mac, admitted: true, mac: sample))
         _ = try frame(traffic, sample)
         XCTAssertNil(edit("out of range", 2))
-        XCTAssertEqual(traffic.resolve(event(traffic, "cancel|1"), current: mac, admitted: true, mac: sample), .cancel)
+        XCTAssertNil(traffic.resolve(event(traffic, "save|1"), current: mac, admitted: true, mac: sample))
+        let cancel = event(traffic, "cancel|1")
+        XCTAssertEqual(traffic.resolve(cancel, current: mac, admitted: true, mac: sample), .cancel)
+        XCTAssertNil(traffic.resolve(cancel, current: mac, admitted: true, mac: sample))
     }
 
     func testPreviewUsesDraftPriorityAndFallbackWithoutConsumingEdits() throws {

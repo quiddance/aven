@@ -21,8 +21,8 @@ protocol DesktopSettingsEvidence: Equatable {
     var frame: Frame { get }
 }
 
-/// One live presentation per settings owner. Only a matching envelope can
-/// consume it, including when the enclosed action is malformed or stale.
+/// One live presentation per settings owner. An admitted matching envelope
+/// consumes it, including when the enclosed action is malformed or stale.
 final class DesktopSettingsDelivery<Evidence: DesktopSettingsEvidence> {
     typealias Scope = DesktopSettingsNavigation.Scope
     let session = UUID()
@@ -57,12 +57,17 @@ final class DesktopSettingsDelivery<Evidence: DesktopSettingsEvidence> {
         return next
     }
 
-    func resolve<Effect>(_ data: Data, read: (Scope) -> Evidence?, effect: (Evidence, Data) -> Effect?) -> Effect? {
+    func resolve<Effect>(
+        _ data: Data, accepts: (Data) -> Bool = { _ in true }, read: (Scope) -> Evidence?,
+        effect: (Evidence, Data) -> Effect?
+    ) -> Effect? {
         guard let active else { return nil }
         let prefix = "1|\(active.scope.window.uuidString)|\(session.uuidString)|\(revision)|".utf8
         guard data.starts(with: prefix) else { return nil }
+        let action = data.dropFirst(prefix.count)
+        guard accepts(action) else { return nil }
         retire()
         guard data.count <= 128, read(active.scope) == active else { return nil }
-        return effect(active, data.dropFirst(prefix.count))
+        return effect(active, action)
     }
 }
