@@ -321,6 +321,7 @@ fn preferences_window(window: &Id, windows: bool) {
             profiles: id(),
             autofill: id(),
             shortcuts: id(),
+            protection: id(),
         },
         emit,
     )
@@ -589,9 +590,48 @@ fn preferences_window(window: &Id, windows: bool) {
     }
     general(&mut view, 4, 26);
     assert!(!ui.inspect().iter().any(|n| n.label == all));
-    view.clear(27);
-    assert!(!click(&mut ui, links));
     emit(b"shortcuts verified");
+    let privacy = node(&ui, "Privacy");
+    assert!(click(&mut ui, privacy));
+    let mut stale = None;
+    for revision in 1..=3 {
+        let nav = line();
+        let frame = line();
+        assert!(view.present(
+            revision + 26,
+            nav.as_bytes(),
+            Pane::Protection {
+                revision,
+                frame: frame.as_bytes()
+            }
+        ));
+        let ads = node(&ui, "Block ads");
+        let trackers = node(&ui, "Block trackers");
+        assert_eq!(privacy, node(&ui, "Privacy"));
+        // SAFETY: the live root dispatches switch events synchronously with no text.
+        unsafe {
+            if let Some(old) = stale {
+                assert_eq!(eidos_ui_event(&mut ui, old, 2, Bytes::default(), 1), 0);
+            }
+            if revision == 3 {
+                // Neither unavailable switch may emit before General is selected.
+                for id in [ads, trackers] {
+                    eidos_ui_event(&mut ui, id, 2, Bytes::default(), 1);
+                }
+            } else {
+                let target = if revision == 1 { ads } else { trackers };
+                assert_eq!(eidos_ui_event(&mut ui, target, 2, Bytes::default(), 0), 1);
+                stale = Some(target);
+            }
+        }
+    }
+    let back = node(&ui, "General");
+    assert!(click(&mut ui, back));
+    general(&mut view, 5, 30);
+    assert!(!ui.inspect().iter().any(|n| n.label == "Block ads"));
+    view.clear(31);
+    assert!(!click(&mut ui, links));
+    emit(b"protection verified");
 }
 
 fn mac() {

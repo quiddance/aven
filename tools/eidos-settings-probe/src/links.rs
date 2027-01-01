@@ -211,6 +211,7 @@ fn create(
                 profiles: id(7),
                 autofill: id(8),
                 shortcuts: id(9),
+                protection: id(10),
             },
             move |wire| {
                 if let Step::Action(n) = actions.replace(Step::Retired) {

@@ -234,6 +234,7 @@ private func checkPanes(
     typealias Profiles = DesktopProfilePresentation
     typealias Autofill = DesktopAutofillPresentation
     typealias Shortcuts = DesktopShortcutPresentation
+    typealias Protection = DesktopProtectionPresentation
     let sidebar = DesktopSettingsTransfer(navigation)
     let general =
         owner.map { General(navigation: navigation, owner: $0) }
@@ -250,7 +251,11 @@ private func checkPanes(
     let shortcuts =
         owner.map { Shortcuts(navigation: navigation, owner: $0) }
         ?? Shortcuts(navigation: navigation, macSource: source)
+    let protection =
+        owner.map { Protection(navigation: navigation, owner: $0) }
+        ?? Protection(navigation: navigation, macSource: source)
     defer {
+        protection.retire()
         shortcuts.retire()
         autofill.retire()
         profiles.retire()
@@ -260,7 +265,7 @@ private func checkPanes(
     }
     for id in [
         sidebar.session, general.startupSession, general.sidebarSession, general.switcherSession, links.session,
-        profiles.session, autofill.session, shortcuts.session,
+        profiles.session, autofill.session, shortcuts.session, protection.session,
     ] {
         try send(Data(id.uuidString.utf8))
     }
@@ -463,7 +468,49 @@ private func checkPanes(
     guard select(.general), !shortcuts.isCurrent(current: host, admitted: true, query: missing, mac: mac)
     else { return false }
     shortcuts.retire()
-    return try publishGeneral() && readLine() == "shortcuts verified"
+    guard try publishGeneral(), readLine() == "shortcuts verified", select(.privacy) else { return false }
+    general.retire()
+    let privacy = navigation.snapshot.scope
+    func protectionState(_ revision: UInt64, enabled: Bool) -> Protection.Availability {
+        if owner != nil { return .windows(enabled: enabled) }
+        return .macFallback(
+            .init(
+                scope: privacy, source: source, revision: revision,
+                preferences: workspace.preferences ?? .init()),
+            enabled: enabled)
+    }
+    for (index, expected) in [Protection.Effect.ads(false), .trackers(false)].enumerated() {
+        let current = protectionState(UInt64(index + 1), enabled: true)
+        try rows()
+        try send(protection.present(from: privacy, current: host, admitted: true, availability: current))
+        guard let reply = readLine() else { return false }
+        let request = Data(reply.utf8)
+        guard protection.resolve(request, current: host, admitted: true, availability: current) == expected,
+            protection.resolve(request, current: host, admitted: true, availability: current) == nil
+        else { return false }
+        // Reflect the requested value only in the disposable Settings fixture.
+        func apply(_ workspace: inout Workspace) {
+            precondition(
+                workspace.updateBrowserPreferences {
+                    switch expected {
+                    case .ads(let value): $0.contentBlocking.blockAds = value
+                    case .trackers(let value): $0.contentBlocking.blockTrackers = value
+                    }
+                } != nil)
+        }
+        if let owner {
+            try owner.mutate { apply(&$0) }
+        } else {
+            apply(&workspace)
+        }
+    }
+    let unavailable = protectionState(3, enabled: false)
+    try rows()
+    try send(protection.present(from: privacy, current: host, admitted: true, availability: unavailable))
+    guard select(.general), !protection.isCurrent(current: host, admitted: true, availability: unavailable)
+    else { return false }
+    protection.retire()
+    return try publishGeneral() && readLine() == "protection verified"
 }
 
 private func mac() throws -> Bool {

@@ -17,3 +17,20 @@ Each Settings window owns one additional session for its shortcut rows.
 The headless check visits Shortcuts after Autofill and the return to General.
 
 Placement is provisional. Verify native Windows, menus, focus and speech, errors, animations, reduced motion, live preference effects and paired visuals against main before activation. Other Settings sections and the platform-specific header and search behavior still need composition.
+
+## Privacy controls
+
+QUI-733 follows the [Mac fallback](../../platforms/macos/Sources/AvenUI/ContentBlockingSettings.swift)
+and [Windows Site protection](../../platforms/windows/WinUI/ContentBlockingSettings.h)
+at Aven `6dfaea82` on 1 January 2027 with Eidos `b27be025`.
+The [shared controls](../../platforms/desktop/settings-view/src/protection.rs)
+reuse the preference switches. The [presentation](../../core/Sources/AvenCoreDesktopBridge/DesktopProtectionPresentation.swift)
+reads the existing AvenCore preferences. It returns one typed change after
+checking the window, section, source, access and current values. The Mac
+Lorica surface is excluded.
+
+In the [paired check](../../platforms/desktop/settings-view/examples/search_exchange.rs),
+select Privacy, change Block ads and then Block trackers, refresh
+with both disabled and return to General. The [synthetic owner](../../tools/eidos-settings-check/main.swift)
+rejects replay. Site exceptions, filter lists, browser effects, native
+navigation and a visual comparison against main remain open.
