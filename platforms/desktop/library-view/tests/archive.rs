@@ -262,3 +262,6 @@ fn first_enabled_restore_consumes_the_whole_revision_before_refresh() {
 
 #[path = "support/search.rs"]
 mod search;
+
+#[path = "support/rail.rs"]
+mod rail;
