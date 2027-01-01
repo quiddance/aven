@@ -75,6 +75,33 @@ Recheck access, selection, the ordered saved providers and their exact
 addresses before returning the proposal. Never send draft text in the
 action or persist it as part of validation.
 
+### Provider draft refresh · QUI-752
+
+Reviewed Aven `1c4ce937` on 2 January 2027. The
+[Mac editor](../../platforms/macos/Sources/AvenUI/SearchProviderSettings.swift)
+keeps both fields in local state. The
+[Windows editor](../../platforms/windows/WinUI/SettingsWindow.h)
+revalidates on refresh and clears both fields after a successful Add.
+
+In the inactive shared pane, `resumeProviderDraft` names the immediately
+preceding published revision. The view may keep its local fields only
+when that revision is still displayed in the same window and session.
+The owner checks the navigation scope, host style, selected profile,
+selection generation, protected access revision and provider capability.
+Changes to other preferences do not reset the editor. Each refresh
+invalidates the old Add token. Validate the retained fields again against
+the new saved providers. Frames carry no unsaved name or address.
+
+On a failed save, refresh normally. On a successful save or explicit
+discard, pass `resetProviderDraft: true` to `present`. The 128 KiB Add
+preflight uses this reset frame. Dismissal retires the pane. Missing
+capability, loss of access, selection changes and failed publication
+break continuity, including during the wait for a save result. The Mac
+host must report a lock or retire the pane even if it unlocks before
+the next refresh.
+
+### Other actions
+
 The browsing-data links can request only their six destinations. Clear Data
 opens Chromium controls without deleting anything. No picker, page, preference
 write or persistence operation runs here.

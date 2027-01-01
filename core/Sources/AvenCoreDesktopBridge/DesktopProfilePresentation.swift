@@ -89,6 +89,21 @@ final class DesktopProfilePresentation {
         }
     }
 
+    private struct ProviderEditor: Equatable {
+        let scope: Navigation.Scope
+        let selection: Selection
+        let style: String
+        let accessRevision: UInt64?
+
+        init?(_ evidence: Access.Evidence) {
+            guard evidence.customProviders != nil else { return nil }
+            scope = evidence.scope
+            selection = evidence.selection
+            style = evidence.style
+            accessRevision = evidence.accessRevision
+        }
+    }
+
     private struct Frame: Encodable, Equatable {
         let version = 1
         let window, session: UUID
@@ -102,6 +117,7 @@ final class DesktopProfilePresentation {
         let suggestions: Bool?
         let manage: Bool?
         var customProviders: [CustomProvider]?
+        var resumeProviderDraft: UInt64?
 
         static let byteLimit = 128 * 1024
 
@@ -111,6 +127,8 @@ final class DesktopProfilePresentation {
             else { return false }
             var next = self
             next.revision += 1
+            // A successful save clears the editor on the successor frame.
+            next.resumeProviderDraft = nil
             next.customProviders?.append(CustomProvider(provider))
             guard let data = try? JSONEncoder().encode(next) else { return false }
             return data.count <= Self.byteLimit
@@ -123,7 +141,7 @@ final class DesktopProfilePresentation {
         let engineRevision: UInt64
         let searchRevision: UInt64?
         let providerKeys: [UUID]
-        let frame: Frame
+        var frame: Frame
 
         func effect(_ suffix: Data) -> Effect? {
             let target = Target(selection: access.selection, engineRevision: engineRevision)
@@ -175,6 +193,7 @@ final class DesktopProfilePresentation {
     private let access: Access
     private var token: UInt64 = 0
     private var pending: SearchProvider?
+    private var draft: (editor: ProviderEditor, resumedFrom: UInt64?)?
 
     init(navigation: Navigation, owner: DesktopWorkspace) {
         access = Access(.profiles, navigation: navigation, owner: owner)
@@ -186,14 +205,26 @@ final class DesktopProfilePresentation {
 
     func retire() {
         pending = nil
+        draft = nil
         delivery.retire()
     }
 
-    func present(from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, availability: Availability)
-        -> Data?
-    {
+    func present(
+        from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, availability: Availability,
+        resetProviderDraft: Bool = false
+    ) -> Data? {
         pending = nil
-        let data = delivery.present { read(scope, current, admitted, availability) }
+        let previous = resetProviderDraft ? nil : draft?.editor
+        draft = nil
+        let data = delivery.present {
+            guard var next = read(scope, current, admitted, availability) else { return nil }
+            if let editor = ProviderEditor(next.access) {
+                let resume: UInt64? = editor == previous ? revision - 1 : nil
+                next.frame.resumeProviderDraft = resume
+                draft = (editor, resume)
+            }
+            return next
+        }
         guard let data, data.count <= Frame.byteLimit else {
             retire()
             return nil
@@ -201,8 +232,24 @@ final class DesktopProfilePresentation {
         return data
     }
 
+    // A consumed action may still be awaiting a save result. Observe loss of
+    // access even when delivery has no active action and would skip its read.
+    private func reader(_ current: Navigation.Host, _ admitted: Bool, _ availability: Availability)
+        -> (Navigation.Scope) -> Presentation?
+    {
+        guard let draft else { return { self.read($0, current, admitted, availability) } }
+        guard var latest = read(draft.editor.scope, current, admitted, availability),
+            ProviderEditor(latest.access) == draft.editor
+        else {
+            retire()
+            return { _ in nil }
+        }
+        latest.frame.resumeProviderDraft = draft.resumedFrom
+        return { $0 == latest.scope ? latest : nil }
+    }
+
     func isCurrent(current: Navigation.Host, admitted: Bool, availability: Availability) -> Bool {
-        let matches = delivery.isCurrent { read($0, current, admitted, availability) }
+        let matches = delivery.isCurrent(reader(current, admitted, availability))
         if !matches { pending = nil }
         return matches
     }
@@ -215,10 +262,11 @@ final class DesktopProfilePresentation {
     ) -> (token: UInt64, duplicate: Bool)? {
         guard revision == self.revision else { return nil }
         pending = nil
+        let refresh = reader(current, admitted, availability)
         var observed: Presentation?
         guard
             delivery.isCurrent({
-                observed = read($0, current, admitted, availability)
+                observed = refresh($0)
                 return observed
             }), let observed, let saved = observed.access.customProviders
         else { return nil }
@@ -244,7 +292,7 @@ final class DesktopProfilePresentation {
                 pending = nil
                 return true
             },
-            read: { read($0, current, admitted, availability) }
+            read: reader(current, admitted, availability)
         ) { presentation, action in
             // Delivery has rechecked the complete ordered provider identities,
             // exact template bytes, permissions and frame used for validation.
