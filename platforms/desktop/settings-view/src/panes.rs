@@ -14,6 +14,8 @@ use aven_desktop_identity::Id;
 use eidos::{batch, signal, style, Align, Signal, Ui};
 use std::rc::Rc;
 
+const SIDEBAR_WIDTH: f32 = 216.;
+
 pub enum Pane<'a> {
     General {
         revision: u64,
@@ -176,7 +178,7 @@ impl SettingsPanes {
         ui.row(
             style! {grow:1,shrink:1,min_height:0,align:Align::Stretch},
             |ui| {
-                ui.scroll(style! {width:216,shrink:0}, |ui| {
+                ui.scroll(style! {width:SIDEBAR_WIDTH,shrink:0}, |ui| {
                     sidebar = SettingsView::mount(
                         ui,
                         window.as_str(),
@@ -227,6 +229,7 @@ impl SettingsPanes {
                                 ui,
                                 window.as_str(),
                                 session.as_str(),
+                                SIDEBAR_WIDTH,
                                 active,
                                 move |e| picker_emit(e),
                             );
