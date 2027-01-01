@@ -84,7 +84,9 @@ private func exchange() throws -> Bool {
             presentation: UUID(), profiles: .allEligible)
         guard try search(owner, in: opening, record: other, host: host) else { return false }
     }
-    guard owner.revision == startingRevision else { return false }
+    guard try history(workspace, earlier: true), try history(workspace, earlier: false),
+        owner.revision == startingRevision
+    else { return false }
     return try Data(contentsOf: file) == original
 }
 
@@ -161,6 +163,50 @@ private func search(
         && search.resolve(wire, generation: 4, live: live)
             == .init(window: scope.window, profile: record.profileID, record: record.id)
         && search.resolve(wire, generation: 4, live: live) == nil
+}
+
+private func history(_ workspace: Workspace, earlier: Bool) throws -> Bool {
+    typealias History = DesktopHistoryPresentation
+    let profile = workspace.spaces[0].profileID
+    let scope = History.Scope(window: UUID(), profile: profile, generation: UUID())
+    let owner = History(scope: scope)
+    let revision = UUID()
+    func lookup(_ offset: Int) -> History.Lookup {
+        .init(scope: scope, query: "owner-only", offset: offset, historyRevision: revision)
+    }
+    let visits = (0...100).compactMap { index -> History.Visit? in
+        guard
+            let match = HistoryMatch(snapshot: [
+                "url": "https://visits.invalid/\(index)", "title": "Visit \(index)", "visited": Double(1000 - index),
+            ])
+        else { return nil }
+        return History.Visit(match: match, visited: "Today")
+    }
+    guard visits.count == 101 else { return false }
+    try send(Data(owner.session.uuidString.utf8))
+    let steps: [(Int, History.Page, History.Effect)] = [
+        (0, .ready(lookup(0), visits), .page(100)),
+        (100, .ready(lookup(100), [visits[100]]), .page(0)),
+        (0, .ready(lookup(0), visits), .open(profile, visits[99].match.url)),
+        (0, .failed(lookup(0)), .confirmClear(profile)),
+        (0, .ready(lookup(0), []), earlier ? .earlier(profile) : .done),
+        (0, .loading, .done),
+    ]
+    for (offset, page, expected) in steps {
+        let current = History.Source(
+            lookup: lookup(offset), workspace: workspace, isPrivate: false, available: true, earlier: earlier,
+            page: page)
+        guard let frame = owner.present(current: current, admitted: true),
+            frame.range(of: Data("owner-only".utf8)) == nil, frame.range(of: Data(profile.uuidString.utf8)) == nil
+        else { return false }
+        try send(frame)
+        guard let line = readLine() else { return false }
+        let bytes = Data(line.utf8)
+        guard owner.resolve(bytes, current: current, admitted: true) == expected,
+            owner.resolve(bytes, current: current, admitted: true) == nil
+        else { return false }
+    }
+    return true
 }
 
 exit((try? exchange()) == true ? 0 : 1)

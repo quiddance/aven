@@ -182,6 +182,61 @@ fn long_query() -> String {
     "é".repeat(256) + "x"
 }
 
+fn history(earlier: bool) {
+    let mut ui = Ui::new("History", "space.aven.component", 660., 520.);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let output = events.clone();
+    let mut view = aven_library_view::HistoryView::mount(&mut ui, &line(), move |bytes| {
+        output.borrow_mut().push(bytes.to_vec());
+    })
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let mut stale = None;
+    for (step, target) in [
+        "Older",
+        "Newer",
+        "Visit 99, https://visits.invalid/99, Today",
+        "Clear Recent History…",
+        if earlier { "Earlier History" } else { "Done" },
+        "Done",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut frame = String::new();
+        io::stdin()
+            .lock()
+            .take(32_769)
+            .read_line(&mut frame)
+            .unwrap();
+        assert_eq!(frame.pop(), Some('\n'));
+        assert!(view.apply(step as u64 + 1, Some(frame.as_bytes())));
+        let nodes = ui.inspect();
+        assert_eq!(nodes.iter().any(|n| n.label == "Earlier History"), earlier);
+        let count = nodes
+            .iter()
+            .filter(|n| n.label.starts_with("Visit "))
+            .count();
+        assert_eq!(count, [100, 1, 100, 0, 0, 0][step]);
+        if let Some(previous) = stale {
+            click(&mut ui, previous);
+            assert!(events.borrow().is_empty());
+        }
+        let id = nodes.iter().find(|n| n.label == target).unwrap().id;
+        stale = Some(id);
+        click(&mut ui, id);
+        click(&mut ui, id);
+        let sent = events.take();
+        let [event] = sent.as_slice() else {
+            panic!("Expected one history action")
+        };
+        let mut out = io::stdout().lock();
+        out.write_all(event).unwrap();
+        out.write_all(b"\n").unwrap();
+        out.flush().unwrap();
+    }
+}
+
 fn main() {
     let session = line();
     let mut ui = Ui::new("Archive", "space.aven.component", 480., 600.);
@@ -239,4 +294,6 @@ fn main() {
     }
     search("Search Archived Tabs…", false, "No Archived Tabs");
     search("Search Archived Tabs", true, "No Matches");
+    history(true);
+    history(false);
 }

@@ -60,6 +60,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopDownloadHoverTests",
     "AvenCoreDesktopBridgeTests.DesktopDownloadRowsTests",
     "AvenCoreDesktopBridgeTests.DesktopFindIntentsTests",
+    "AvenCoreDesktopBridgeTests.DesktopHistoryPresentationTests",
     "AvenCoreDesktopBridgeTests.DesktopLibraryArchiveTests",
     "AvenCoreDesktopBridgeTests.DesktopLibraryResultsTests",
     "AvenCoreDesktopBridgeTests.DesktopLibraryScopeTests",
@@ -285,7 +286,7 @@ def check_command(swift, cargo):
 
 def check_library(swift, cargo):
     exchange(*build_peers(swift, cargo, "library", "archive_exchange"))
-    print("Library: Swift and Rust resolved two records across profiles without restoring either", flush=True)
+    print("Library: verified archive selections and profile history paging without browser effects", flush=True)
 
 
 def check_sidebar(swift, cargo):
