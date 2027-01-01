@@ -37,6 +37,11 @@ new selection. The first accepted action consumes the revision. After any
 decision the owner supplies a fresh presentation or clears the group.
 Replacement, invalid delivery, replay, clear and drop revoke old controls.
 
+The framework choice label limit is 4,096 UTF-8 bytes. The name editor
+can admit longer drafts. An overlong stored display name currently prevents
+presentation of this group. Keep the native route available until this gap
+is resolved. Do not truncate identifiers or use names as keys.
+
 ## Presentation and verification
 
 Both layouts show the selected profile and a secondary Space count below.

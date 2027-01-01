@@ -376,9 +376,54 @@ private func checkTraffic(
     return readLine() == "traffic verified"
 }
 
-private func checkProfileEditor(
+private func checkProfilePicker(
     _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
     workspace: Workspace, selected: DesktopProfilePresentation.Selection
+) throws -> Bool {
+    typealias Picker = DesktopProfilePicker
+    let picker =
+        owner.map { Picker(navigation: navigation, owner: $0) }
+        ?? Picker(navigation: navigation, macSource: source)
+    defer { picker.retire() }
+    let scope = navigation.snapshot.scope
+    let model = owner?.snapshot ?? workspace
+    guard model.profiles.count == 2, model.profiles[0].name == model.profiles[1].name else { return false }
+    try send(Data(picker.session.uuidString.utf8))
+    func request(_ active: Picker.Selection) throws -> Picker.Effect? {
+        let facts: Picker.Availability =
+            owner != nil
+            ? .windows(selection: active)
+            : .macOS(
+                .init(
+                    scope: scope, source: source, revision: 1, workspace: model,
+                    profile: active.profile, accessible: true),
+                selection: active, accessible: Set(model.profiles.map(\.id)))
+        try send(picker.present(from: scope, current: host, admitted: true, availability: facts))
+        guard let line = readLine() else { return nil }
+        let bytes = Data(line.utf8)
+        let effect = picker.resolve(bytes, current: host, admitted: true, availability: facts)
+        guard picker.resolve(bytes, current: host, admitted: true, availability: facts) == nil else { return nil }
+        return effect
+    }
+    guard case .select(let other) = try request(selected), other.profile == model.profiles[1].id,
+        other.generation != selected.generation,
+        case .select(let restored) = try request(other), restored.profile == selected.profile,
+        restored.generation != selected.generation, restored.generation != other.generation,
+        try request(restored) == .confirmRemove(restored)
+    else { return false }
+    for mode in [DesktopProfileEditor.Mode.create, .edit] {
+        let expected: Picker.Effect = mode == .create ? .create(restored) : .edit(restored)
+        guard try request(restored) == expected,
+            try checkProfileEditor(
+                navigation, host, owner: owner, source: source, workspace: model, selected: restored, mode: mode)
+        else { return false }
+    }
+    return true
+}
+
+private func checkProfileEditor(
+    _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
+    workspace: Workspace, selected: DesktopProfilePresentation.Selection, mode: DesktopProfileEditor.Mode
 ) throws -> Bool {
     typealias Editor = DesktopProfileEditor
     struct Edit: Decodable {
@@ -395,49 +440,47 @@ private func checkProfileEditor(
                 profile: selected.profile, accessible: true), selection: selected)
     guard let original = workspace.profiles.first(where: { $0.id == selected.profile }) else { return false }
     let fallback = owner == nil ? "person.crop.circle.fill" : nil
-    for mode in [Editor.Mode.create, .edit] {
-        let editor =
-            owner.map { Editor(navigation: navigation, owner: $0, mode: mode) }
-            ?? Editor(navigation: navigation, macSource: source, mode: mode)
-        defer { editor.retire() }
-        try send(Data(editor.session.uuidString.utf8))
-        let save: Editor.Effect =
-            mode == .create
-            ? .create(name: "Atlas", icon: fallback)
-            : .edit(selected.profile, name: "Atlas", icon: original.icon ?? fallback)
-        var submission: Data?
-        attempts: for expected in [save, .cancel] {
-            try send(
-                editor.present(
-                    from: scope, current: host, admitted: true, availability: availability,
-                    failedSave: submission))
-            while true {
-                guard let line = readLine() else { return false }
-                if line == "withdraw" {
-                    guard mode == .edit, expected == .cancel,
-                        editor.isCurrent(current: host, admitted: true, availability: availability),
-                        !editor.isCurrent(current: host, admitted: false, availability: availability),
-                        !editor.isCurrent(current: host, admitted: true, availability: availability)
-                    else { return false }
-                    try send(Data("retired".utf8))
-                    break attempts
-                }
-                let bytes = Data(line.utf8)
-                if line.hasPrefix("{") {
-                    let input = try JSONDecoder().decode(Edit.self, from: bytes)
-                    let ticket = editor.validate(
-                        revision: input.revision, name: input.name, current: host,
-                        admitted: true, availability: availability)
-                    try send(JSONEncoder().encode(ticket))
-                    continue
-                }
-                guard
-                    editor.resolve(bytes, current: host, admitted: true, availability: availability) == expected,
-                    editor.resolve(bytes, current: host, admitted: true, availability: availability) == nil
+    let editor =
+        owner.map { Editor(navigation: navigation, owner: $0, mode: mode) }
+        ?? Editor(navigation: navigation, macSource: source, mode: mode)
+    defer { editor.retire() }
+    try send(Data(editor.session.uuidString.utf8))
+    let save: Editor.Effect =
+        mode == .create
+        ? .create(name: "Atlas", icon: fallback)
+        : .edit(selected.profile, name: "Atlas", icon: original.icon ?? fallback)
+    var submission: Data?
+    attempts: for expected in [save, .cancel] {
+        try send(
+            editor.present(
+                from: scope, current: host, admitted: true, availability: availability,
+                failedSave: submission))
+        while true {
+            guard let line = readLine() else { return false }
+            if line == "withdraw" {
+                guard mode == .edit, expected == .cancel,
+                    editor.isCurrent(current: host, admitted: true, availability: availability),
+                    !editor.isCurrent(current: host, admitted: false, availability: availability),
+                    !editor.isCurrent(current: host, admitted: true, availability: availability)
                 else { return false }
-                submission = bytes
-                break
+                try send(Data("retired".utf8))
+                break attempts
             }
+            let bytes = Data(line.utf8)
+            if line.hasPrefix("{") {
+                let input = try JSONDecoder().decode(Edit.self, from: bytes)
+                let ticket = editor.validate(
+                    revision: input.revision, name: input.name, current: host,
+                    admitted: true, availability: availability)
+                try send(JSONEncoder().encode(ticket))
+                continue
+            }
+            guard
+                editor.resolve(bytes, current: host, admitted: true, availability: availability) == expected,
+                editor.resolve(bytes, current: host, admitted: true, availability: availability) == nil
+            else { return false }
+            submission = bytes
+            break
         }
     }
     return true
@@ -654,7 +697,7 @@ private func checkPanes(
     try send(
         profiles.present(from: target, current: host, admitted: true, availability: state, resetProviderDraft: true))
     guard
-        try checkProfileEditor(
+        try checkProfilePicker(
             navigation, host, owner: owner, source: source, workspace: workspace, selected: selected)
     else { return false }
     guard select(.autofill), !profiles.isCurrent(current: host, admitted: true, availability: state) else {
