@@ -134,3 +134,34 @@ fn malformed_frames_hide_titles_and_access_loss_is_terminal() {
     drop(list);
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn selection_refresh_keeps_viewport_and_retires_old_targets() {
+    fn viewport(ui: &Ui, mut id: u32) -> u32 {
+        let nodes = ui.inspect();
+        loop {
+            let node = nodes.iter().find(|n| n.id == id).unwrap();
+            if node.kind == 6 {
+                return node.id;
+            } // EIDOS_UI_SCROLL
+            id = node
+                .parent
+                .expect("row must descend from a scroll viewport");
+        }
+    }
+    let (mut ui, mut list, log) = mount();
+    assert!(list.apply(frame(1)));
+    let old = id(&ui, "Board draft");
+    let scroll = viewport(&ui, old);
+    assert!(click(&mut ui, old));
+    let mut refreshed = frame(2);
+    refreshed.rows[0].selected = false;
+    refreshed.rows[1].selected = true;
+    assert!(list.apply(refreshed));
+    let current = id(&ui, "Board draft");
+    assert_ne!(old, current);
+    assert_eq!(viewport(&ui, current), scroll);
+    assert!(!click(&mut ui, old));
+    assert!(click(&mut ui, current));
+    assert_eq!(log.borrow().len(), 2);
+}
