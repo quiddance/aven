@@ -13,7 +13,7 @@ final class DesktopLinksPresentation {
     }
 
     struct Capabilities: OptionSet, Sendable {
-        let rawValue: UInt8
+        let rawValue: UInt16
         static let openGlance = Self(rawValue: 1 << 0)
         static let global = Self(rawValue: 1 << 1)
         static let modifier = Self(rawValue: 1 << 2)
@@ -22,6 +22,9 @@ final class DesktopLinksPresentation {
         static let hover = Self(rawValue: 1 << 5)
         static let shift = Self(rawValue: 1 << 6)
         static let pinned = Self(rawValue: 1 << 7)
+        static let websites = Self(rawValue: 1 << 8)
+        static let traffic = Self(rawValue: 1 << 9)
+        /// Keep existing preference hosts opted out of routing until they supply each entry point.
         static let all: Self = [.openGlance, .global, .modifier, .external, .archive, .hover, .shift, .pinned]
     }
 
@@ -40,6 +43,8 @@ final class DesktopLinksPresentation {
         case hover(QuickViewHoverModifier)
         case shift(Bool)
         case pinned(Bool)
+        case websites
+        case traffic
     }
 
     private struct Frame: Encodable, Equatable {
@@ -52,7 +57,7 @@ final class DesktopLinksPresentation {
         let global, globalDisabled, modifier, external: Bool?
         let archive: Int?
         let hover: QuickViewHoverModifier?
-        let shift, pinned: Bool?
+        let shift, pinned, websites, traffic: Bool?
 
         func effect(for change: Data) -> Effect? {
             guard let suffix = String(data: change, encoding: .ascii),
@@ -70,6 +75,12 @@ final class DesktopLinksPresentation {
             case "external": return toggle(external, Effect.external)
             case "shift": return toggle(shift, Effect.shift)
             case "pinned": return toggle(pinned, Effect.pinned)
+            case "routing":
+                switch value {
+                case "websites" where websites == true: return .websites
+                case "traffic" where traffic == true: return .traffic
+                default: return nil
+                }
             case "archive":
                 guard let archive, let hours = Int(value), String(hours) == value, hours != archive,
                     BrowserPreferences.isValidGlanceArchiveHours(hours)
@@ -160,7 +171,7 @@ final class DesktopLinksPresentation {
             shortcut = label
         default: return nil
         }
-        guard !capabilities.isEmpty else { return nil }
+        guard !capabilities.isEmpty, capabilities.isSubset(of: [.all, .websites, .traffic]) else { return nil }
         if let shortcut {
             guard capabilities.contains(.global), shortcut.utf8.count <= 128,
                 shortcut.unicodeScalars.contains(where: { !$0.properties.isWhitespace }),
@@ -183,7 +194,9 @@ final class DesktopLinksPresentation {
             archive: capabilities.contains(.archive) ? preferences.glanceArchiveHours : nil,
             hover: capabilities.contains(.hover) ? preferences.quickViewHoverModifier : nil,
             shift: capabilities.contains(.shift) ? preferences.quickViewShiftClick : nil,
-            pinned: capabilities.contains(.pinned) ? preferences.quickViewPinnedLinks : nil)
+            pinned: capabilities.contains(.pinned) ? preferences.quickViewPinnedLinks : nil,
+            websites: capabilities.contains(.websites) ? true : nil,
+            traffic: capabilities.contains(.traffic) ? true : nil)
         return Presentation(
             scope: scope, frame: frame, access: owner?.protectedAccessRevision, sourceRevision: sourceRevision)
     }

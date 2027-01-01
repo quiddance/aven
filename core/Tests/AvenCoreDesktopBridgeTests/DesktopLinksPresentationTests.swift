@@ -63,6 +63,42 @@ final class DesktopLinksPresentationTests: XCTestCase {
         }
     }
 
+    func testRoutingRequiresEachEntryPointAndExactAction() throws {
+        let navigation = navigation(mac)
+        let links = Links(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let routes: [(Links.Capabilities, String, Links.Effect)] = [
+            (.websites, "websites", .websites), (.traffic, "traffic", .traffic),
+        ]
+        for (capability, name, effect) in routes {
+            let values = observation(scope, capabilities: capability, shortcut: nil)
+            let data = try XCTUnwrap(links.present(from: scope, current: mac, admitted: true, availability: values))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+            XCTAssertEqual(
+                frame,
+                [
+                    "version": 1, "window": window.uuidString, "session": links.session.uuidString,
+                    "revision": links.revision, "style": "mac", name: true,
+                ])
+            let intent = event(links, "routing|\(name)")
+            XCTAssertEqual(links.resolve(intent, current: mac, admitted: true, availability: values), effect)
+            XCTAssertNil(links.resolve(intent, current: mac, admitted: true, availability: values))
+            for (_, other, _) in routes where other != name {
+                XCTAssertNotNil(links.present(from: scope, current: mac, admitted: true, availability: values))
+                XCTAssertNil(
+                    links.resolve(event(links, "routing|\(other)"), current: mac, admitted: true, availability: values))
+            }
+        }
+        let both = observation(scope, capabilities: [.all, .websites, .traffic])
+        for suffix in ["websites|1", "traffic|1", "routing|Websites", "routing|traffic|1", "routing|websites\n"] {
+            XCTAssertNotNil(links.present(from: scope, current: mac, admitted: true, availability: both))
+            XCTAssertNil(links.resolve(event(links, suffix), current: mac, admitted: true, availability: both))
+        }
+        XCTAssertNotNil(links.present(from: scope, current: mac, admitted: true, availability: both))
+        XCTAssertTrue(navigation.perform(.back, from: scope, current: mac, admitted: true))
+        XCTAssertNil(links.resolve(event(links, "routing|traffic"), current: mac, admitted: true, availability: both))
+    }
+
     func testInvalidLabelsPreferencesAndIntentGrammar() {
         let navigation = navigation(mac)
         let links = Links(navigation: navigation, macSource: source)
@@ -75,6 +111,7 @@ final class DesktopLinksPresentationTests: XCTestCase {
             XCTAssertNil(present(observation(scope, shortcut: label)))
         }
         XCTAssertNil(present(observation(scope, capabilities: [.shift])))
+        XCTAssertNil(present(observation(scope, capabilities: .init(rawValue: 1 << 10), shortcut: nil)))
         var preferences = BrowserPreferences()
         preferences.glanceArchiveHours = 5
         XCTAssertNil(present(observation(scope, preferences: preferences)))
@@ -82,7 +119,7 @@ final class DesktopLinksPresentationTests: XCTestCase {
         for suffix in [
             "openGlance|0", "global|0", "modifier|00", "external|0\n", "archive|6", "archive|+1", "archive|01",
             "archive|5", "archive|-1", "hover|shift", "hover|alt", "hover|Off", "shortcut|X", "shift|0|0",
-            "pinned|false", "other|1", "", String(repeating: "a", count: 129),
+            "routing|websites", "routing|traffic", "pinned|false", "other|1", "", String(repeating: "a", count: 129),
         ] {
             XCTAssertNotNil(present(values))
             XCTAssertNil(links.resolve(event(links, suffix), current: mac, admitted: true, availability: values))
@@ -137,6 +174,31 @@ final class DesktopLinksPresentationTests: XCTestCase {
         let links = Links(navigation: navigation, owner: try XCTUnwrap(owner))
         let scope = navigation.snapshot.scope
         let gate = Links(navigation: navigation, owner: try XCTUnwrap(owner))
+        let routing = Links.Availability.windows(
+            capabilities: [.websites, .traffic], shortcut: nil, canEnableGlobal: false)
+        func presentRouting() {
+            XCTAssertNotNil(gate.present(from: scope, current: windows, admitted: true, availability: routing))
+        }
+        let original = owner?.revision
+        presentRouting()
+        XCTAssertEqual(
+            gate.resolve(event(gate, "routing|websites"), current: windows, admitted: true, availability: routing),
+            .websites)
+        presentRouting()
+        XCTAssertEqual(
+            gate.resolve(event(gate, "routing|traffic"), current: windows, admitted: true, availability: routing),
+            .traffic)
+        XCTAssertEqual(owner?.revision, original)
+        presentRouting()
+        let revoked = Links.Availability.windows(capabilities: .traffic, shortcut: nil, canEnableGlobal: false)
+        XCTAssertFalse(gate.isCurrent(current: windows, admitted: true, availability: revoked))
+        let stale = event(gate, "routing|websites")
+        XCTAssertNil(gate.resolve(stale, current: windows, admitted: true, availability: revoked))
+        XCTAssertNil(gate.resolve(stale, current: windows, admitted: true, availability: routing))
+        presentRouting()
+        owner?.protectedAccessChanged()
+        XCTAssertNil(
+            gate.resolve(event(gate, "routing|traffic"), current: windows, admitted: true, availability: routing))
         let restricted = Links.Availability.windows(capabilities: .global, shortcut: nil, canEnableGlobal: false)
         let restrictedFrame = try XCTUnwrap(
             gate.present(from: scope, current: windows, admitted: true, availability: restricted))
