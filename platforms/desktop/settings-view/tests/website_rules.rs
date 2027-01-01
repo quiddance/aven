@@ -12,11 +12,13 @@ const PICKER: &str = "Profile for b.example";
 const REMOVE: &str = "Remove rule for b.example";
 type Events = Rc<RefCell<Vec<String>>>;
 
-fn mount() -> (Ui, WebsiteRules, Events) {
+fn mount(
+    validate: impl Fn(u64, usize, &str) -> Option<u64> + 'static,
+) -> (Ui, WebsiteRules, Events) {
     let mut ui = Ui::new("Settings", "space.aven.component", 580., 430.);
     let events = Events::default();
     let output = events.clone();
-    let view = WebsiteRules::mount(&mut ui, WINDOW, SESSION, move |bytes| {
+    let view = WebsiteRules::mount(&mut ui, WINDOW, SESSION, validate, move |bytes| {
         output
             .borrow_mut()
             .push(String::from_utf8(bytes.to_vec()).unwrap());
@@ -28,7 +30,7 @@ fn mount() -> (Ui, WebsiteRules, Events) {
 
 fn frame(revision: u64, style: &str) -> Value {
     json!({"version":1,"window":WINDOW,"session":SESSION,"revision":revision,"style":style,
-        "profiles":["Work|1","Work|1"],"rules":[{"host":"a.example","selected":0},{"host":"b.example","selected":1}]})
+        "draftProfile":1,"profiles":["Work|1","Work|1"],"rules":[{"host":"a.example","selected":0},{"host":"b.example","selected":1}]})
 }
 
 fn id(ui: &Ui, label: &str) -> u32 {
@@ -49,7 +51,7 @@ fn click(ui: &mut Ui, id: u32) {
 #[test]
 fn duplicate_labels_preserve_selection_and_actions_are_scoped_and_single_use() {
     for style in ["mac", "windows"] {
-        let (mut ui, mut view, events) = mount();
+        let (mut ui, mut view, events) = mount(|_, _, _| panic!("unexpected validation"));
         assert!(view.apply(1, Some(frame(1, style).to_string().as_bytes())));
         for text in [
             "Website Profiles",
@@ -90,7 +92,6 @@ fn duplicate_labels_preserve_selection_and_actions_are_scoped_and_single_use() {
 
         let mut empty = frame(3, style);
         empty["rules"] = json!([]);
-        empty["profiles"] = json!([]);
         assert!(view.apply(3, Some(empty.to_string().as_bytes())));
         assert!(ui
             .inspect()
@@ -109,7 +110,7 @@ fn duplicate_labels_preserve_selection_and_actions_are_scoped_and_single_use() {
 
 #[test]
 fn invalid_replacements_retire_old_rows_and_reject_replay() {
-    let (mut ui, mut view, events) = mount();
+    let (mut ui, mut view, events) = mount(|_, _, _| panic!("unexpected validation"));
     let rules = |count: usize| {
         Value::Array(
             (0..count)
@@ -125,6 +126,10 @@ fn invalid_replacements_retire_old_rows_and_reject_replay() {
         ("version", json!(2)),
         ("style", json!("linux")),
         ("extra", json!(true)),
+        ("draftProfile", Value::Null),
+        ("draftProfile", json!(2)),
+        ("draftProfile", json!(-1)),
+        ("draftProfile", json!("0")),
         ("rules", Value::Null),
         ("rules", json!([["a", 0]])),
         ("rules", json!([{"host":"a","selected":2}])),
@@ -173,11 +178,123 @@ fn invalid_replacements_retire_old_rows_and_reject_replay() {
     revision += 1;
     let mut large = frame(revision, "mac");
     large["profiles"] = json!(vec!["a".repeat(4096); 128]);
-    large["rules"] = rules(16);
+    // Fifteen rows would fit without the additional draft menu.
+    large["rules"] = rules(15);
     assert!(!view.apply(revision, Some(large.to_string().as_bytes())));
     revision += 1;
     let mut oversized = frame(revision, "mac").to_string();
     oversized.push_str(&" ".repeat(1 << 20));
     assert!(!view.apply(revision, Some(oversized.as_bytes())));
+    assert!(events.borrow().is_empty());
+}
+
+fn input(ui: &mut Ui, id: u32, text: &str, phase: u8) {
+    // SAFETY: the buffer and the synthetic UI outlive this synchronous dispatch.
+    unsafe {
+        eidos_ui_event(
+            ui,
+            id,
+            1,
+            Bytes {
+                data: text.as_ptr(),
+                len: text.len(),
+            },
+            phase,
+        );
+    }
+}
+
+fn submit(ui: &mut Ui, id: u32) {
+    // SAFETY: Return takes no payload and the UI is live throughout dispatch.
+    unsafe {
+        eidos_ui_event(ui, id, 3, Bytes::default(), 0);
+    }
+}
+
+#[test]
+fn draft_validation_tracks_commits_and_profile_without_replacing_the_field() {
+    for style in ["mac", "windows"] {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let calls = log.clone();
+        let (mut ui, mut view, events) = mount(move |revision, index, host| {
+            calls.borrow_mut().push((revision, index, host.to_owned()));
+            match host {
+                "zero" => Some(0),
+                "approved.example" => Some(81 + index as u64),
+                _ => None,
+            }
+        });
+        assert!(view.apply(1, Some(frame(1, style).to_string().as_bytes())));
+        let field = id(&ui, "Website host");
+        let picker = id(&ui, "Profile");
+        let add = id(&ui, "Add");
+        submit(&mut ui, field);
+        click(&mut ui, add);
+        input(&mut ui, field, "marked", 1);
+        assert!(log.borrow().is_empty());
+        input(&mut ui, field, "approved.example", 2);
+        assert_eq!(log.take(), [(1, 1, "approved.example".to_owned())]);
+
+        // A pending local selection must never submit the old token.
+        eidos::batch(|| {
+            assert!(menus::pick(&mut ui, picker, 0));
+            submit(&mut ui, field);
+            click(&mut ui, add);
+        });
+        assert_eq!(log.take(), [(1, 0, "approved.example".to_owned())]);
+        input(&mut ui, field, "other", 1);
+        submit(&mut ui, field);
+        click(&mut ui, add);
+        assert!(log.borrow().is_empty());
+        input(&mut ui, field, "invalid", 2);
+        submit(&mut ui, field);
+        click(&mut ui, add);
+        input(&mut ui, field, "zero", 0);
+        submit(&mut ui, field);
+        click(&mut ui, add);
+        assert!(events.borrow().is_empty());
+        input(&mut ui, field, "approved.example", 0);
+        assert_eq!(id(&ui, "Website host"), field);
+        assert_eq!(id(&ui, "Profile"), picker);
+        assert_eq!(id(&ui, "Add"), add);
+        click(&mut ui, add);
+        submit(&mut ui, field);
+        assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|1|add|81")]);
+
+        log.take();
+        assert!(view.apply(2, Some(frame(2, style).to_string().as_bytes())));
+        click(&mut ui, add);
+        submit(&mut ui, field);
+        input(&mut ui, field, "approved.example", 0);
+        menus::pick(&mut ui, picker, 1);
+        assert!(log.borrow().is_empty());
+        let field = id(&ui, "Website host");
+        let add = id(&ui, "Add");
+        input(&mut ui, field, "approved.example", 0);
+        assert_eq!(log.take(), [(2, 1, "approved.example".to_owned())]);
+        submit(&mut ui, field);
+        click(&mut ui, add);
+        assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|2|add|82")]);
+    }
+}
+
+#[test]
+fn pending_edits_and_missing_draft_revoke_prior_approval() {
+    let (mut ui, mut view, events) = mount(|_, _, host| (host == "valid").then_some(9));
+    assert!(view.apply(1, Some(frame(1, "mac").to_string().as_bytes())));
+    let field = id(&ui, "Website host");
+    let add = id(&ui, "Add");
+    input(&mut ui, field, "valid", 0);
+    eidos::batch(|| {
+        input(&mut ui, field, "other", 0);
+        submit(&mut ui, field);
+        click(&mut ui, add);
+    });
+    input(&mut ui, field, "valid", 0);
+    let mut missing = frame(2, "mac");
+    missing.as_object_mut().unwrap().remove("draftProfile");
+    assert!(!view.apply(2, Some(missing.to_string().as_bytes())));
+    submit(&mut ui, field);
+    click(&mut ui, add);
     assert!(events.borrow().is_empty());
 }

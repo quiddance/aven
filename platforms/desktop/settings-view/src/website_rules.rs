@@ -1,8 +1,13 @@
 //! Website Profiles. The owner resolves exact hosts and eligible profiles.
 use crate::preferences::{Binding, Group};
 use aven_desktop_identity::Id;
-use eidos::{style, Align, ButtonVariant, Choice, ChoiceState, Icon, Justify, Ui};
+use eidos::{
+    effect, signal, style, untrack, Align, ButtonVariant, Choice, ChoiceState, Icon, Justify, Ui,
+};
 use serde::{Deserialize, Deserializer};
+use std::rc::Rc;
+
+type Validate = dyn Fn(u64, usize, &str) -> Option<u64>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,6 +17,8 @@ struct Frame {
     session: Id,
     revision: u64,
     style: String,
+    #[serde(rename = "draftProfile")]
+    draft_profile: usize,
     profiles: Vec<String>,
     rules: Vec<ObjectRule>,
 }
@@ -46,6 +53,8 @@ impl<'de> Deserialize<'de> for ObjectRule {
 
 #[derive(Clone, PartialEq)]
 struct Controls {
+    revision: u64,
+    draft_profile: usize,
     mac: bool,
     profiles: Vec<String>,
     rules: Vec<Rule>,
@@ -55,17 +64,21 @@ fn valid(text: &str) -> bool {
     text.len() <= 4096 && !text.trim().is_empty() && !text.chars().any(char::is_control)
 }
 
-fn choices(profiles: &[String], row: usize, selected: usize) -> ChoiceState {
+fn choices(profiles: &[String], row: Option<usize>, selected: usize) -> ChoiceState {
+    let key = |index: usize| match row {
+        Some(row) => format!("{row}:{index}"),
+        None => index.to_string(),
+    };
     ChoiceState {
         items: profiles
             .iter()
             .enumerate()
             .map(|(index, label)| Choice {
-                key: format!("{row}:{index}"),
+                key: key(index),
                 label: label.clone(),
             })
             .collect(),
-        selected: Some(format!("{row}:{selected}")),
+        selected: Some(key(selected)),
     }
 }
 
@@ -76,9 +89,19 @@ impl WebsiteRules {
         ui: &mut Ui,
         window: &str,
         session: &str,
+        validate: impl Fn(u64, usize, &str) -> Option<u64> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Group::mount(ui, window, session, emit, |_| "Website Profiles", render).map(Self)
+        let validate = Rc::new(validate);
+        Group::mount(
+            ui,
+            window,
+            session,
+            emit,
+            |_| "Website Profiles",
+            move |ui, controls, binding| render(ui, controls, binding, validate.clone()),
+        )
+        .map(Self)
     }
 
     pub fn reveal(&self, revision: u64) -> bool {
@@ -99,7 +122,8 @@ impl WebsiteRules {
                 };
                 let profiles = frame.profiles;
                 let rules: Vec<_> = frame.rules.into_iter().map(|r| r.0).collect();
-                if profiles.len() > 4096
+                if frame.draft_profile >= profiles.len()
+                    || profiles.len() > 4096
                     || profiles.iter().any(|p| !valid(p))
                     || rules
                         .iter()
@@ -113,16 +137,16 @@ impl WebsiteRules {
                 let menu_bytes = profiles.iter().map(|p| p.len() + 64).sum::<usize>();
                 if rules.len() > 4096
                     || menu_bytes > 1 << 20
-                    || menu_bytes.checked_mul(rules.len())? > 8 << 20
+                    || menu_bytes.checked_mul(rules.len() + 1)? > 8 << 20
                 {
                     return None;
                 }
-                if let Some(last) = rules.last() {
-                    choices(&profiles, rules.len() - 1, last.selected)
-                        .validate()
-                        .ok()?;
-                }
+                choices(&profiles, rules.len().checked_sub(1), frame.draft_profile)
+                    .validate()
+                    .ok()?;
                 Some(Controls {
+                    revision,
+                    draft_profile: frame.draft_profile,
                     mac,
                     profiles,
                     rules,
@@ -131,8 +155,15 @@ impl WebsiteRules {
     }
 }
 
-fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> bool {
+fn render(
+    ui: &mut Ui,
+    controls: Controls,
+    binding: Binding,
+    validate: Rc<Validate>,
+) -> impl Fn() -> bool {
     let Controls {
+        revision,
+        draft_profile,
         mac,
         profiles,
         rules,
@@ -141,6 +172,15 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
         "Open a website with a specific profile in any Space. Rules match the exact host.".into()
     })
     .style(move || style! {secondary_text:mac});
+    ui.row(style! {align:Align::Center,gap:10}, |ui| {
+        draft(
+            ui,
+            &binding,
+            revision,
+            choices(&profiles, None, draft_profile),
+            validate,
+        );
+    });
     let viewport = if mac {
         style! {grow:1,min_height:0}
     } else {
@@ -185,7 +225,7 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
                     ui,
                     "profile",
                     picker,
-                    choices(&profiles, row, rule.selected),
+                    choices(&profiles, Some(row), rule.selected),
                 ));
                 remove_button(ui, &binding, row, remove, mac);
             });
@@ -230,4 +270,68 @@ fn remove_button(ui: &mut Ui, binding: &Binding, row: usize, remove: String, mac
         button.tooltip(move || remove.clone());
         button.style(move || style! {enabled:live.enabled()});
     }
+}
+
+fn draft(
+    ui: &mut Ui,
+    binding: &Binding,
+    revision: u64,
+    profiles: ChoiceState,
+    validate: Rc<Validate>,
+) {
+    let text = signal(String::new());
+    let committed = signal(None);
+    let approved = signal(None);
+    let field = ui.input("Website host", text.clone());
+    let live = binding.clone();
+    field.style(move || style! {grow:1,shrink:1,min_width:0,enabled:live.enabled()});
+    let edits = committed.clone();
+    let pending = approved.clone();
+    field.on_committed_edit(move |host| {
+        pending.set(None);
+        edits.set(Some(host));
+    });
+
+    let picker = binding.local_picker(ui, "Profile", profiles);
+    let selected = move || picker.with(|state| state.selected.as_ref()?.parse::<usize>().ok());
+    let profile = selected.clone();
+    let live = binding.clone();
+    let result = approved.clone();
+    effect(move || {
+        let selection = profile();
+        let host = committed.get();
+        let next = untrack(|| {
+            if !live.enabled() {
+                return None;
+            }
+            let index = selection?;
+            let host = host?;
+            let token = validate(revision, index, &host).filter(|token| *token != 0)?;
+            Some((host, index, token))
+        });
+        result.set(next);
+    });
+
+    // A marked edit can change the field without committing. A picker event can
+    // also arrive before its validation effect runs in the same dispatch batch.
+    let active = binding.clone();
+    let current = move || {
+        approved.with(|approval| {
+            let (host, index, token) = approval.as_ref()?;
+            (active.enabled() && selected() == Some(*index) && text.with(|value| value == host))
+                .then_some(*token)
+        })
+    };
+    let token = current.clone();
+    let action = binding.clone();
+    let add = move || {
+        if let Some(token) = token() {
+            action.send("add", &token.to_string());
+        }
+    };
+    field.on_submit(add.clone());
+    ui.button_content("Add", add, |ui| {
+        ui.decorative_text(|| "Add".into());
+    })
+    .style(move || style! {enabled:current().is_some()});
 }

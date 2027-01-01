@@ -216,6 +216,19 @@ impl Menu {
 }
 
 impl Binding {
+    pub fn local_picker(
+        &self,
+        ui: &mut Ui,
+        name: impl Into<String>,
+        choices: ChoiceState,
+    ) -> Signal<ChoiceState> {
+        let state = signal(choices);
+        let live = self.clone();
+        ui.choice(name, state.clone())
+            .style(move || style! {width:160,shrink:0,enabled:live.enabled()});
+        state
+    }
+
     pub fn picker(
         &self,
         ui: &mut Ui,
@@ -225,10 +238,7 @@ impl Binding {
     ) -> impl Fn() -> bool + 'static {
         let field = field.into();
         let initial = choices.selected.clone();
-        let state = signal(choices);
-        let live = self.clone();
-        ui.choice(name, state.clone())
-            .style(move || style! {width:160,shrink:0,enabled:live.enabled()});
+        let state = self.local_picker(ui, name, choices);
 
         let action = self.clone();
         let original = state.clone();
