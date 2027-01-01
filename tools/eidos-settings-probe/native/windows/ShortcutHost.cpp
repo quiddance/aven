@@ -69,17 +69,32 @@ struct Probe : HiddenHost<Probe> {
     Later(&Probe::Verify);
   }
 
-  void Invoke(const Button& button, std::string_view marker) {
-    Require(
-        button.IsEnabled() && button.Visibility() == xaml::Visibility::Visible,
-        "Shortcuts target unavailable");
-    pending = marker;
+  void RequireVisible(const Button& button) const {
+    using Tree = xaml::Media::VisualTreeHelper;
+    for (xaml::DependencyObject node = button; node;
+         node = Tree::GetParent(node)) {
+      if (auto element = node.try_as<xaml::UIElement>())
+        Require(element.Visibility() == xaml::Visibility::Visible,
+                "hidden Shortcuts control");
+      if (node == surface.root)
+        return;
+    }
+    Require(false, "detached Shortcuts control");
+  }
+
+  static void ClickOnce(const Button& button) {
     unsigned clicks = 0;
     auto revoke = button.Click(
         winrt::auto_revoke, [&clicks](auto const&, auto const&) { ++clicks; });
     Peer(button).Invoke();
-    Require(clicks == 1 && !pending.empty(),
-            "expected one native click and deferred Shortcuts intent");
+    Require(clicks == 1, "expected one native click");
+  }
+
+  void Invoke(const Button& button, std::string_view marker) {
+    Require(button.IsEnabled(), "Shortcuts target unavailable");
+    pending = marker;
+    ClickOnce(button);
+    Require(!pending.empty(), "expected deferred Shortcuts intent");
     Later(&Probe::Exercise);
   }
 
@@ -94,6 +109,8 @@ struct Probe : HiddenHost<Probe> {
       Later(&Probe::Verify);
       return;
     }
+    RequireVisible(general);
+    RequireVisible(shortcuts);
     const bool retired = step == 6;
     Require(AX::GetItemStatus(general) == (retired ? L"Selected" : L"") &&
                 AX::GetItemStatus(shortcuts) == (retired ? L"" : L"Selected"),
@@ -104,7 +121,7 @@ struct Probe : HiddenHost<Probe> {
               "Shortcuts controls survived General");
       // The last record button was never consumed. Invoking the detached
       // peer must produce no marker, even on the next dispatcher turn.
-      Peer(previous).Invoke();
+      ClickOnce(previous);
       Later(&Probe::Done);
       return;
     }
@@ -118,8 +135,7 @@ struct Probe : HiddenHost<Probe> {
         Later(&Probe::Verify);
         return;
       }
-      Require(button.Visibility() == xaml::Visibility::Visible,
-              "hidden Shortcuts control");
+      RequireVisible(button);
     }
     Require(record != previous && record.IsEnabled() && remove.IsEnabled() &&
                 !Named(step == 3 ? assigned : unassigned),

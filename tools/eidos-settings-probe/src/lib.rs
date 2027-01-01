@@ -4,7 +4,7 @@ pub use aven_combined_probe::{
 };
 mod archive_search;
 mod links;
-pub use links::aven_links_probe_create;
+pub use links::{aven_links_probe_create, aven_shortcuts_probe_create};
 mod workspace;
 pub use archive_search::aven_archive_search_probe_create;
 use aven_desktop_identity::Id;

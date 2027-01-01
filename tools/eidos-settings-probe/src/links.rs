@@ -1,4 +1,4 @@
-//! Fixed guest-only General → Links → General → Profiles → Autofill → General journey. No browser effects.
+//! Fixed guest-only Settings journeys. No browser effects.
 #[path = "../../../platforms/desktop/settings-view/tests/support/general.rs"]
 mod general;
 
@@ -15,24 +15,32 @@ const WINDOW: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
 const NAVIGATION: &str =
     include_str!("../../../platforms/desktop/settings-view/tests/fixtures/navigation-v1.json");
 
+fn navigation(windows: bool, revision: u64, selected: u8) -> Vec<u8> {
+    let mut fixture: Value = serde_json::from_str(NAVIGATION).unwrap();
+    let frame = &mut fixture[usize::from(windows)]["frame"];
+    frame.as_object_mut().unwrap().remove("back");
+    frame["selected"] = json!(selected);
+    frame["revision"] = json!(revision);
+    serde_json::to_vec(frame).unwrap()
+}
+
 fn present(view: &mut SettingsPanes, revision: u64) -> bool {
     let links = matches!(revision, 2 | 3);
     let autofill = matches!(revision, 12..=16);
     let profile = matches!(revision, 5..=11);
-    let mut fixture: Value = serde_json::from_str(NAVIGATION).unwrap();
-    let frame = &mut fixture[0]["frame"];
-    frame.as_object_mut().unwrap().remove("back");
-    frame["selected"] = json!(if links {
-        6
-    } else if autofill {
-        5
-    } else if profile {
-        4
-    } else {
-        1
-    });
-    frame["revision"] = json!(revision);
-    let navigation = serde_json::to_vec(frame).unwrap();
+    let navigation = navigation(
+        false,
+        revision,
+        if links {
+            6
+        } else if autofill {
+            5
+        } else if profile {
+            4
+        } else {
+            1
+        },
+    );
     if links {
         let frame = serde_json::to_vec(&json!({
             "version": 1, "window": WINDOW, "session": id(6).as_str(), "revision": revision,
@@ -83,17 +91,51 @@ fn present(view: &mut SettingsPanes, revision: u64) -> bool {
             },
         )
     } else {
-        let groups = general::groups(revision);
-        view.present(
-            revision,
-            &navigation,
-            Pane::General {
-                revision,
-                groups: groups.each_ref().map(Vec::as_slice),
-                extra: Default::default(),
-            },
-        )
+        present_general(view, revision, &navigation)
     }
+}
+
+fn present_general(view: &mut SettingsPanes, revision: u64, navigation: &[u8]) -> bool {
+    let groups = general::groups(revision);
+    view.present(
+        revision,
+        navigation,
+        Pane::General {
+            revision,
+            groups: groups.each_ref().map(Vec::as_slice),
+            extra: Default::default(),
+        },
+    )
+}
+
+fn present_shortcuts(view: &mut SettingsPanes, revision: u64, windows: bool) -> bool {
+    if revision == 6 {
+        return present_general(view, revision, &navigation(windows, revision, 1));
+    }
+    let disabled = revision == 3;
+    let binding = if disabled {
+        ""
+    } else if windows {
+        "Ctrl+T"
+    } else {
+        "⌘T"
+    };
+    // At step four another, filtered-out command still has an override.
+    let frame = serde_json::to_vec(&json!({
+        "version": 1, "window": WINDOW, "session": id(9).as_str(), "revision": revision,
+        "style": if windows { "windows" } else { "mac" }, "customized": revision >= 3,
+        "rows": [{"category":"Tabs & Pins","title":"New Tab…","binding":binding,
+                  "detail":"","customized":disabled}]
+    }))
+    .unwrap();
+    view.present(
+        revision,
+        &navigation(windows, revision, 9),
+        Pane::Shortcuts {
+            revision,
+            frame: &frame,
+        },
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -106,8 +148,56 @@ enum Step {
 /// Transfer or destroy the returned non-null root exactly once on its creating thread.
 #[no_mangle]
 pub extern "C" fn aven_links_probe_create() -> *mut Ui {
-    eidos::create_app(|| {
-        let mut ui = Ui::new("Settings", "space.aven.linksprobe", 880., 720.);
+    create(
+        "space.aven.linksprobe",
+        &[
+            (2, "1|6", "links"),
+            (6, "2|shift|0", "shift"),
+            (2, "3|1", "general"),
+            (2, "4|4", "profiles"),
+            (7, "5|folder|choose", "folder"),
+            (7, "6|ask|1", "ask"),
+            (7, "7|page|privacy", "privacy"),
+            (7, "8|engine|1", "engine"),
+            (7, "9|suggestions|1", "suggestions"),
+            (7, "10|manage|open", "manage"),
+            (2, "11|5", "autofill"),
+            (8, "12|passwordSuggestions|0", "suggestionsOff"),
+            (8, "13|page|passwords", "passwords"),
+            (8, "14|page|addresses", "addresses"),
+            (8, "15|page|payments", "payments"),
+            (2, "16|1", "general"),
+        ],
+        present,
+    )
+}
+
+/// Fixed synthetic data, with no access to live preferences or native key capture.
+#[no_mangle]
+pub extern "C" fn aven_shortcuts_probe_create(platform: u32) -> *mut Ui {
+    if !matches!(platform, 1 | 2) {
+        return std::ptr::null_mut();
+    }
+    create(
+        "space.aven.shortcutsprobe",
+        &[
+            (9, "1|record|0", "record"),
+            (9, "2|disable|0", "disable"),
+            (9, "3|reset|0", "reset"),
+            (9, "4|resetAll|confirm", "confirm"),
+            (2, "5|1", "general"),
+        ],
+        move |view, n| present_shortcuts(view, n, platform == 2),
+    )
+}
+
+fn create(
+    name: &'static str,
+    journey: &'static [(u8, &'static str, &'static str)],
+    present: impl Fn(&mut SettingsPanes, u64) -> bool + 'static,
+) -> *mut Ui {
+    eidos::create_app(move || {
+        let mut ui = Ui::new("Settings", name, 880., 720.);
         let step = Rc::new(Cell::new(Step::Snapshot(1)));
         let actions = step.clone();
         let sink = ui.host_intents();
@@ -123,29 +213,11 @@ pub extern "C" fn aven_links_probe_create() -> *mut Ui {
                 shortcuts: id(9),
             },
             move |wire| {
-                let expected = match actions.replace(Step::Retired) {
-                    Step::Action(1) => Some((2, "1|6", "links", 2)),
-                    Step::Action(2) => Some((6, "2|shift|0", "shift", 3)),
-                    Step::Action(3) => Some((2, "3|1", "general", 4)),
-                    Step::Action(4) => Some((2, "4|4", "profiles", 5)),
-                    Step::Action(5) => Some((7, "5|folder|choose", "folder", 6)),
-                    Step::Action(6) => Some((7, "6|ask|1", "ask", 7)),
-                    Step::Action(7) => Some((7, "7|page|privacy", "privacy", 8)),
-                    Step::Action(8) => Some((7, "8|engine|1", "engine", 9)),
-                    Step::Action(9) => Some((7, "9|suggestions|1", "suggestions", 10)),
-                    Step::Action(10) => Some((7, "10|manage|open", "manage", 11)),
-                    Step::Action(11) => Some((2, "11|5", "autofill", 12)),
-                    Step::Action(12) => Some((8, "12|passwordSuggestions|0", "suggestionsOff", 13)),
-                    Step::Action(13) => Some((8, "13|page|passwords", "passwords", 14)),
-                    Step::Action(14) => Some((8, "14|page|addresses", "addresses", 15)),
-                    Step::Action(15) => Some((8, "15|page|payments", "payments", 16)),
-                    Step::Action(16) => Some((2, "16|1", "general", 17)),
-                    _ => None,
-                };
-                if let Some((session, suffix, marker, next)) = expected {
+                if let Step::Action(n) = actions.replace(Step::Retired) {
+                    let (session, suffix, marker) = journey[usize::from(n - 1)];
                     if wire == format!("1|{WINDOW}|{}|{suffix}", id(session).as_str()).as_bytes() {
                         if sink.send(marker) {
-                            actions.set(Step::Snapshot(next));
+                            actions.set(Step::Snapshot(n + 1));
                         }
                         return;
                     }
@@ -163,7 +235,7 @@ pub extern "C" fn aven_links_probe_create() -> *mut Ui {
             if bytes != n.to_string().as_bytes() || !present(&mut view.borrow_mut(), u64::from(n)) {
                 return Err("Invalid Settings step".into());
             }
-            if n < 17 {
+            if usize::from(n) <= journey.len() {
                 step.set(Step::Action(n));
             }
             Ok(())
