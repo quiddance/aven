@@ -509,6 +509,18 @@ fn accept_confirmation(ui: &mut Ui, prompt: impl Sized, action: &str) {
     assert!(!click(ui, button));
 }
 
+fn space_profile() {
+    use aven_settings_view::space_profile::SpaceProfile;
+    for action in [2, 3] {
+        let mut ui = Ui::new("Space", "space.aven.component", 240., 60.);
+        let mut view = SpaceProfile::mount(&mut ui, &line(), emit).unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        assert!(view.apply(1, Some(line().as_bytes())));
+        let menu = profile_menu::open_named(&mut ui, "Set Profile");
+        profile_menu::invoke(&mut ui, &menu, action);
+    }
+}
+
 fn name_editor(windows: bool, primary: &str) {
     use aven_settings_view::profile_editor::ProfileEditor;
     let space = primary == "Create";
@@ -934,6 +946,7 @@ fn preferences_window(window: &Id, windows: bool) {
                     );
                     if revision == 14 {
                         name_editor(windows, "Create");
+                        space_profile();
                     }
                 }
             }

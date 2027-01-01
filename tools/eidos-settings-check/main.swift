@@ -481,6 +481,43 @@ private func checkSpaceCreation(
         resolve: { editor.resolve($0, current: current) }, withdraw: { false })
 }
 
+// The two Spaces and two profiles deliberately share their display names.
+// A menu action must address the original column without changing selection.
+private func checkSpaceProfile(
+    window: UUID, owner: DesktopWorkspace?, source: UUID, workspace: Workspace
+) throws -> Bool {
+    typealias Menu = DesktopSpaceProfileMenu
+    guard let space = workspace.spaces.last, space.id != workspace.selectedSpaceID,
+        workspace.profiles.count == 2, space.profileID == workspace.profiles[0].id,
+        workspace.profiles[0].name == workspace.profiles[1].name
+    else { return false }
+    let actions: [Menu.Effect] = [
+        .assign(space: space.id, profile: workspace.profiles[1].id),
+        .newProfile(space: space.id),
+    ]
+    for expected in actions {
+        let scope = Menu.Scope(window: owner?.primaryWindowID ?? window, space: space.id, generation: UUID())
+        let menu = owner.map { Menu(scope: scope, owner: $0) } ?? Menu(scope: scope, macSource: source)
+        defer { menu.retire() }
+        let current = Menu.Source(
+            scope: scope, admitted: true,
+            availability: owner == nil
+                ? .macOS(
+                    source: source, revision: 1, workspace: workspace, isPrivate: false,
+                    accessible: Set(workspace.profiles.map(\.id)))
+                : .windows)
+        try send(Data(menu.session.uuidString.utf8))
+        try send(menu.present(current))
+        guard let line = readLine() else { return false }
+        let bytes = Data(line.utf8)
+        guard menu.resolve(bytes, current: current) == expected,
+            menu.resolve(bytes, current: current) == nil
+        else { return false }
+    }
+    let after = owner?.snapshot ?? workspace
+    return after.selectedSpaceID == workspace.selectedSpaceID && after.spaces.last?.profileID == space.profileID
+}
+
 private struct NameEdit: Decodable {
     let revision: UInt64
     let name: String
@@ -781,6 +818,9 @@ private func checkPanes(
         try checkSpaceCreation(
             window: target.window, owner: owner, source: source, workspace: model, selected: selected)
     else { return false }
+    guard try checkSpaceProfile(window: target.window, owner: owner, source: source, workspace: model) else {
+        return false
+    }
     let state = profileState(15)
     try publishProfiles(state)
     guard select(.autofill), !profiles.isCurrent(current: host, admitted: true, availability: state) else {
