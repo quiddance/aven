@@ -366,3 +366,35 @@ fn windows_hides_frequent_targets_until_the_panel_has_room_again() {
     };
     assert_eq!(serde_json::to_value(handle).unwrap(), json!(6));
 }
+
+#[test]
+fn collapsed_results_cannot_emit_or_validate_an_earlier_click() {
+    let mut ui = Ui::new("Commands", "space.aven.component", WIDTH, HEIGHT);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let mut view =
+        aven_command_view::CommandView::mount(&mut ui, SESSION, move |e| sink.borrow_mut().push(e))
+            .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let data = json!({
+        "version":1,"session":SESSION,"revision":1,
+        "list":[row(1,"Result")],"frequent":[row(2,"Site")]
+    });
+    assert!(view.apply(1, Some(&serde_json::to_vec(&data).unwrap())));
+    let mut layout = HashMap::new();
+    resize(&mut ui, &mut layout, WIDTH, HEIGHT);
+    let target = node(&ui, "Result");
+    let viewport = scroll_ancestor(&ui, target).unwrap();
+    assert_eq!(click(&mut ui, target), 1);
+    let pending = events.borrow_mut().pop().unwrap();
+    assert!(view.is_current(&pending));
+    resize(&mut ui, &mut layout, WIDTH, 100.);
+    assert_eq!(layout[&viewport].height, 0.);
+    assert!(!view.is_current(&pending));
+    let _ = click(&mut ui, target);
+    assert!(events.borrow().is_empty());
+    resize(&mut ui, &mut layout, WIDTH, HEIGHT);
+    assert_eq!(node(&ui, "Result"), target);
+    assert_eq!(click(&mut ui, target), 1);
+    assert!(view.is_current(&events.borrow()[0]));
+}

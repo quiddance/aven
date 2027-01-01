@@ -82,6 +82,13 @@ struct Geometry {
 }
 
 impl Geometry {
+    fn allows(self, action: Action) -> bool {
+        match action {
+            Action::Result(_) => self.results && self.scroll_height.round() > 0.,
+            Action::Frequent(_) => self.tiles,
+        }
+    }
+
     fn new(platform: EditorPlatform, viewport: Viewport, tile_count: usize, rows: usize) -> Self {
         let natural =
             rows as f32 * ROW_HEIGHT + rows.saturating_sub(1) as f32 * ROW_GAP + 2. * INSET;
@@ -318,9 +325,7 @@ impl CommandView {
         let shown = geometry.clone();
         // During an Eidos batch, callbacks from the previous revision may still exist.
         let send: Rc<dyn Fn(Intent)> = Rc::new(move |intent| {
-            if active.get() == Some(intent.revision)
-                && (!matches!(intent.action, Action::Frequent(_)) || shown.get().tiles)
-            {
+            if active.get() == Some(intent.revision) && shown.get().allows(intent.action) {
                 emit(intent);
             }
         });
@@ -416,14 +421,13 @@ impl CommandView {
     pub fn is_current(&self, intent: &Intent) -> bool {
         let group = match intent.action {
             Action::Result(_) => &self.list,
-            Action::Frequent(_) => {
-                if !self.geometry.get().is_some_and(|layout| layout.get().tiles) {
-                    return false;
-                }
-                &self.frequent
-            }
+            Action::Frequent(_) => &self.frequent,
         };
         self.current.get() == Some(intent.revision)
+            && self
+                .geometry
+                .get()
+                .is_some_and(|layout| layout.get().allows(intent.action))
             && group.with(|items| {
                 items
                     .iter()
