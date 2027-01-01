@@ -1,5 +1,7 @@
 # Windows Settings host probe · QUI-573
 
+The [workspace probe](workspace.md) uses the same hidden host for Space disclosure, Recent Downloads and the Library.
+
 This standalone fixture creates two Settings roots in one hidden, unactivated
 WinUI window. It checks that empty roots populate independently, including a
 disabled sibling. It reads each button's visual-tree order, visibility,

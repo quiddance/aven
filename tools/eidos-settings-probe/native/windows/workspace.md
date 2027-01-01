@@ -1,0 +1,37 @@
+# WinUI workspace check · QUI-727
+
+This test mounts [the shared workspace](../../src/workspace.rs) with platform
+2 using [WinFixture](../../../eidos-find-probe/native/WinFixture.h).
+It uses synthetic data and does not launch Aven. Compile
+[WorkspaceHost.cpp](WorkspaceHost.cpp) on Mac using the [host steps](README.md),
+substituting WorkspaceHost for SettingsHost in the source and executable
+names. Use the [component SDK](../../../../plans/eidos/component-check.md)
+and matching Eidos headers, backend and Rust archive. In an isolated ARM64
+Windows guest, stage the verified app-local Windows App SDK runtime, Aven
+icon font and license with the executable. Run with no arguments, hidden
+and without activation. Reject activation, a timeout, missing markers,
+unexpected output or a nonzero exit. Check for process retirement before
+removing the owned stage.
+
+The Work button must expose its label and disclosure hint. Invoking it
+emits one collapse request and disables the consumed control. Show and
+hide the compact rows by injecting the post-dwell state. Invoke Downloads,
+check the flyout rows, then request the Library handoff. The Downloads
+selection is followed by Archived Tabs, Spaces and Back. Verify the rail
+survives section changes, then invoke the detached entry and tab. Neither
+may navigate. Require the deferred dispatcher turn before shutdown.
+
+On 1 January 2027 the hidden guest passed twice with Aven `4508ea02`,
+shared Rust view `85582922` and Eidos `b27be025`. The two executable runs
+returned exit zero, empty stdout and the expected workspace PASS marker
+on stderr. Both disposable stages and the transfer copy were retired.
+
+| Mac-built ARM64 artifact | SHA-256 |
+| --- | --- |
+| Rust library | `09847797ead1d4e53b12e42bd497798fa70885b99f5e090d85888dd620f8597d` |
+| Eidos backend | `5df78c88693d0fc10f078573a035c93abb887ee1cc66aaf76271f5287bbe5c05` |
+| WorkspaceHost.exe | `dd4e97e8928988ecab6b26edbff0bd0245244499dcac17d41b16ba3d401898dd` |
+
+The probe checks native control state and automation peer actions. Physical
+pointer dwell, keyboard focus, Narrator, visual and motion parity, browser
+effects and real downloads remain unverified.

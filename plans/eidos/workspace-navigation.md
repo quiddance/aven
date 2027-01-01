@@ -17,7 +17,10 @@ and retirement. They do not measure pointer timing. The Windows Downloads
 button opens the flyout before the Library request. Mac goes directly to
 Library. Two isolated Mac guest runs checked the heading, temporary rows,
 dismissal, Library, Spaces, Back and rejected detached controls on 1 January
-2027. Live profile and native motion checks are separate.
+2027. The [Windows check](../../tools/eidos-settings-probe/native/windows/workspace.md)
+passed twice using the same shared factory. The WinUI peer also checked
+selected states, the flyout handoff and detached buttons. Live profile
+and native motion checks are separate.
 
 ## Verification and limits
 
