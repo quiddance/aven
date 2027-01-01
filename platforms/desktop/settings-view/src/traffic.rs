@@ -1,0 +1,345 @@
+//! Owner-scoped Traffic Control draft. The owner resolves rules and destinations.
+use crate::preferences::{present, Binding, Group};
+use aven_desktop_identity::Id;
+use eidos::{style, Align, ButtonVariant, Choice, ChoiceState, Icon, Justify, Ui};
+use serde::{Deserialize, Deserializer};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Frame {
+    version: u8,
+    window: Id,
+    session: Id,
+    revision: u64,
+    style: String,
+    spaces: Vec<String>,
+    rules: Vec<ObjectRule>,
+    fallback: usize,
+    can_add: bool,
+    can_save: bool,
+    #[serde(default, deserialize_with = "present")]
+    unavailable: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rule {
+    enabled: bool,
+    #[serde(rename = "match")]
+    kind: String,
+    pattern: String,
+    space: usize,
+}
+
+// Require named fields, including for nested rules.
+struct ObjectRule(Rule);
+impl<'de> Deserialize<'de> for ObjectRule {
+    fn deserialize<D: Deserializer<'de>>(data: D) -> Result<Self, D::Error> {
+        struct Named;
+        impl<'de> serde::de::Visitor<'de> for Named {
+            type Value = ObjectRule;
+            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.write_str("a traffic rule object")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<ObjectRule, M::Error> {
+                Rule::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(ObjectRule)
+            }
+        }
+        data.deserialize_map(Named)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Controls {
+    mac: bool,
+    rules: Vec<Rule>,
+    destination: ChoiceState,
+    can_add: bool,
+    can_save: bool,
+    unavailable: Option<String>,
+}
+
+fn label(value: &str) -> bool {
+    value.len() <= 4096 && !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
+pub struct TrafficControl(Group<Controls>);
+
+impl TrafficControl {
+    pub fn mount(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Group::mount(ui, window, session, emit, |_| "Traffic Control", render).map(Self)
+    }
+
+    pub fn reveal(&self, revision: u64) -> bool {
+        self.0.reveal(revision)
+    }
+
+    pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
+        self.0
+            .apply_bounded(revision, bytes, 1 << 20, |owner, data| {
+                let frame: Frame = serde_json::from_slice(data).ok()?;
+                if !owner.matches(frame.version, frame.window, frame.session, frame.revision)
+                    || frame.spaces.len() > 4094
+                    || frame.rules.len() > 4096
+                    || !frame.spaces.iter().all(|s| label(s))
+                    || frame.can_add && frame.spaces.is_empty()
+                {
+                    return None;
+                }
+                let mac = match frame.style.as_str() {
+                    "mac" => true,
+                    "windows" => false,
+                    _ => return None,
+                };
+                if let Some(reason) = &frame.unavailable {
+                    if !label(reason)
+                        || !frame.spaces.is_empty()
+                        || !frame.rules.is_empty()
+                        || frame.fallback != 0
+                        || frame.can_add
+                        || frame.can_save
+                    {
+                        return None;
+                    }
+                }
+                let rules: Vec<_> = frame.rules.into_iter().map(|r| r.0).collect();
+                if rules.iter().any(|rule| {
+                    rule.space >= frame.spaces.len()
+                        || !matches!(
+                            rule.kind.as_str(),
+                            "Host" | "URL contains" | "URL starts with" | "URL equals"
+                        )
+                        || rule.pattern.len() > 4096
+                        || rule.pattern.chars().any(char::is_control)
+                }) {
+                    return None;
+                }
+
+                let destination = ChoiceState {
+                    items: ["Glance".into(), "Current Space".into()]
+                        .into_iter()
+                        .chain(frame.spaces)
+                        .enumerate()
+                        .map(|(index, label)| Choice {
+                            key: index.to_string(),
+                            label,
+                        })
+                        .collect(),
+                    selected: Some(frame.fallback.to_string()),
+                };
+                destination.validate().ok()?;
+                Some(Controls {
+                    mac,
+                    rules,
+                    destination,
+                    can_add: frame.can_add,
+                    can_save: frame.can_save,
+                    unavailable: frame.unavailable,
+                })
+            })
+    }
+}
+
+fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> bool {
+    let Controls {
+        mac,
+        rules,
+        destination,
+        can_add,
+        can_save,
+        unavailable,
+    } = controls;
+    if mac {
+        ui.text(|| {
+            "Links from other apps follow the first matching rule, from top to bottom.".into()
+        })
+        .style(|| style! {secondary_text:true});
+    }
+    let mut ready = None;
+    let available = unavailable.is_none();
+    if let Some(reason) = unavailable {
+        ui.text(move || reason.clone());
+    } else {
+        ui.row(
+            style! {align:Align::Center,justify:Justify::SpaceBetween,gap:8},
+            |ui| {
+                if mac {
+                    ui.text(|| "Routing rules".into()).accessibility_heading(3);
+                } else {
+                    ui.text(|| "Links from other apps use the first matching rule.".into())
+                        .style(|| style! {secondary_text:true,shrink:1,min_width:0});
+                }
+                action(ui, &binding, "add", "Add Rule", can_add);
+            },
+        );
+        let viewport = if mac {
+            style! {grow:1,min_height:150}
+        } else {
+            style! {grow:1,min_height:0,max_height:240}
+        };
+        ui.scroll(viewport, |ui| {
+            if rules.is_empty() {
+                empty(ui, mac);
+                return;
+            }
+            ui.column(style! {gap:8}, |ui| {
+                let count = rules.len();
+                for (row, rule) in rules.into_iter().enumerate() {
+                    let space = destination.items[rule.space + 2].label.clone();
+                    summary(ui, &binding, mac, row, count, rule, space);
+                }
+            });
+        });
+        ui.row(
+            style! {align:Align::Center,justify:Justify::SpaceBetween},
+            |ui| {
+                ui.text(|| "For all other links".into());
+                ready = Some(binding.picker(ui, "fallback", "Default destination", destination));
+            },
+        );
+    }
+    ui.row(style! {justify:Justify::End,gap:8}, |ui| {
+        if available && !mac {
+            action(ui, &binding, "save", "Save", can_save);
+        }
+        action(ui, &binding, "cancel", "Cancel", true);
+        if available && mac {
+            action(ui, &binding, "save", "Save", can_save);
+        }
+    });
+    move || ready.as_ref().is_none_or(|check| check())
+}
+
+fn action(ui: &mut Ui, binding: &Binding, field: &'static str, title: &'static str, allowed: bool) {
+    let action = binding.clone();
+    let live = binding.clone();
+    ui.button_content(
+        title,
+        move || {
+            if allowed {
+                action.send(field, "1");
+            }
+        },
+        |ui| {
+            if field == "add" {
+                ui.template_icon("plus", Icon::Add);
+            }
+            ui.decorative_text(move || title.into());
+        },
+    )
+    .style(move || style! {enabled:allowed && live.enabled()});
+}
+
+fn empty(ui: &mut Ui, mac: bool) {
+    if mac {
+        ui.column(
+            style! {min_height:150,align:Align::Center,justify:Justify::Center,gap:6},
+            |ui| {
+                symbol(ui, "\u{F0EA}", 22.);
+                ui.text(|| "No routing rules".into());
+                ui.text(|| "Links use the default destination below.".into())
+                    .style(|| style! {secondary_text:true});
+            },
+        );
+    } else {
+        ui.row(
+            style! {padding_x:8,padding_y:16,justify:Justify::Center},
+            |ui| {
+                ui.text(|| "No rules yet. Links use the default destination below.".into())
+                    .style(|| style! {secondary_text:true});
+            },
+        );
+    }
+}
+
+// Regular Aven Interface Icons from desktop/icons/aven_font_icons.h.
+fn symbol(ui: &mut Ui, glyph: &'static str, size: f32) {
+    #[cfg(target_os = "windows")]
+    const FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
+    #[cfg(not(target_os = "windows"))]
+    const FAMILY: &str = "Aven Interface Icons";
+    ui.decorative_text(move || glyph.into())
+        .style(move || style! {font_family:FAMILY,font_size:size});
+}
+
+fn summary(
+    ui: &mut Ui,
+    binding: &Binding,
+    mac: bool,
+    row: usize,
+    count: usize,
+    rule: Rule,
+    space: String,
+) {
+    let layout = if mac {
+        style! {padding:8,gap:8,align:Align::Center}
+    } else {
+        style! {padding:10,gap:6,align:Align::Center}
+    };
+    ui.row(layout, |ui| {
+        let enabled = if rule.enabled { "Enabled" } else { "Disabled" };
+        ui.text(move || enabled.into());
+        ui.text(move || rule.kind.clone());
+        ui.text(move || rule.pattern.clone())
+            .style(|| style! {grow:1,shrink:1,min_width:0,character_ellipsis:true});
+        ui.template_icon("arrow.right", Icon::Forward);
+        ui.text(move || space.clone())
+            .style(|| style! {shrink:1,min_width:0,character_ellipsis:true});
+        let button = |ui: &mut Ui,
+                      field: &'static str,
+                      title: &'static str,
+                      glyph: &'static str,
+                      allowed: bool| {
+            let action = binding.clone();
+            let live = binding.clone();
+            let side = if !mac {
+                28.
+            } else if field == "remove" {
+                24.
+            } else {
+                20.
+            };
+            let control = ui.button_content(
+                title,
+                move || {
+                    if allowed {
+                        action.send(field, &row.to_string());
+                    }
+                },
+                |ui| symbol(ui, glyph, if mac && field != "remove" { 10. } else { 12. }),
+            );
+            control.tooltip(move || title.into());
+            control.style(move || {
+                style! {
+                    width:side,height:side,padding_x:0,padding_y:0,align:Align::Center,
+                    justify:Justify::Center,
+                    button_variant:ButtonVariant::Plain,enabled:allowed && live.enabled()
+                }
+            });
+        };
+        let moves = |ui: &mut Ui| {
+            button(ui, "up", "Move Rule Up", "\u{F024}", row > 0);
+            button(ui, "down", "Move Rule Down", "\u{F012}", row + 1 < count);
+        };
+        if mac {
+            ui.column(style! {}, moves);
+        } else if count > 1 {
+            ui.row(style! {gap:2}, moves);
+        }
+        button(
+            ui,
+            "remove",
+            "Remove Rule",
+            if mac { "\u{F144}" } else { "\u{F1EC}" },
+            true,
+        );
+    });
+}

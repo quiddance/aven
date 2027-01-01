@@ -13,6 +13,7 @@ pub mod sidebar;
 pub mod site_list;
 pub mod startup;
 pub mod switcher;
+pub mod traffic;
 pub mod transparency;
 pub mod updates;
 pub mod website_rules;
