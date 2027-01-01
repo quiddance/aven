@@ -1,6 +1,6 @@
 //! Command results for one opening. Hosts may opt into the shared editor.
 mod editor;
-use aven_command_ui::{CommandRows, Handle, Row};
+use aven_command_ui::{CommandRows, Empty, Handle, Row, Status};
 pub use editor::{CommandEditor, EditorEvent, EditorInput, EditorPlatform, TabRequest};
 use eidos::{batch, signal, style, Layout, Signal, Ui};
 use std::{cell::Cell, rc::Rc};
@@ -102,6 +102,63 @@ fn controls(ui: &mut Ui, layout: Layout, rows: Signal<Vec<Item>>, emit: Rc<dyn F
     );
 }
 
+#[derive(Clone, PartialEq)]
+enum Hint {
+    Empty(String),
+    History,
+}
+
+impl Hint {
+    fn from_status(platform: EditorPlatform, status: Option<&Status>) -> Vec<Self> {
+        let Some(status) = status else {
+            return Vec::new();
+        };
+        let mut hints = Vec::new();
+        if let Some(empty) = &status.empty {
+            let text = match (platform, empty) {
+                (_, Empty::Provider(name)) => format!("Enter a search for {name}."),
+                (EditorPlatform::Mac, Empty::Commands) => "No matching commands.".into(),
+                (EditorPlatform::Windows, Empty::Commands | Empty::Query)
+                    if !status.history_unavailable =>
+                {
+                    "No matches.".into()
+                }
+                _ => "Enter a web address or search.".into(),
+            };
+            hints.push(Self::Empty(text));
+        }
+        if status.history_unavailable {
+            hints.push(Self::History);
+        }
+        hints
+    }
+}
+
+fn status_rows(ui: &mut Ui, hints: Signal<Vec<Hint>>) {
+    ui.for_each_keyed(
+        move || hints.get(),
+        |hint| matches!(hint, Hint::History),
+        |ui, hint| {
+            let (size, inset) = match hint.get() {
+                Hint::Empty(_) => (12., 14.),
+                Hint::History => (11., 8.),
+            };
+            ui.row(
+                style! {height:43,shrink:0,padding_x:inset,align:eidos::Align::Center},
+                |ui| {
+                    ui.text(move || match hint.get() {
+                        Hint::Empty(text) => text,
+                        Hint::History => "Browsing history is temporarily unavailable.".into(),
+                    })
+                    .style(
+                        move || style! {font_size:size,secondary_text:true,shrink:1,min_width:0},
+                    );
+                },
+            );
+        },
+    );
+}
+
 pub struct CommandView {
     session: Rc<str>,
     model: CommandRows,
@@ -109,6 +166,7 @@ pub struct CommandView {
     lifetime: u64,
     list: Signal<Vec<Item>>,
     frequent: Signal<Vec<Item>>,
+    hints: Signal<Vec<Hint>>,
 }
 
 impl CommandView {
@@ -132,6 +190,7 @@ impl CommandView {
             lifetime: 0,
             list,
             frequent,
+            hints: signal(Vec::new()),
         })
     }
 
@@ -146,12 +205,17 @@ impl CommandView {
         });
         ui.column(style! {}, |ui| {
             controls(ui, Layout::Column, self.list.clone(), send.clone());
+            status_rows(ui, self.hints.clone());
             controls(ui, Layout::Row, self.frequent.clone(), send);
         });
     }
 
     /// Deliver every owner revision, including missing frames, synchronously.
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
+        self.apply_for(EditorPlatform::native(), revision, bytes)
+    }
+
+    fn apply_for(&mut self, platform: EditorPlatform, revision: u64, bytes: Option<&[u8]>) -> bool {
         let previous = self.current.take();
         self.model.replace(revision, bytes);
         let Some(rows) = self.model.rows() else {
@@ -182,9 +246,11 @@ impl CommandView {
             .iter()
             .map(|row| build(row, Action::Frequent(row.handle)))
             .collect();
+        let hints = Hint::from_status(platform, rows.status);
         self.current.set(Some(revision));
         batch(|| {
             self.list.set(list);
+            self.hints.set(hints);
             self.frequent.set(frequent);
         });
         true
@@ -209,6 +275,7 @@ impl CommandView {
         self.current.set(None);
         batch(|| {
             self.list.set(Vec::new());
+            self.hints.set(Vec::new());
             self.frequent.set(Vec::new());
         });
     }

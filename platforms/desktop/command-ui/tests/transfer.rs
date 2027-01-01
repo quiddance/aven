@@ -83,3 +83,41 @@ fn an_empty_list_is_distinct_from_a_missing_frame() {
     assert!(!model.replace(2, Some(b"{")));
     assert!(model.rows().is_none());
 }
+
+#[test]
+fn status_must_describe_the_list_and_use_only_the_matching_fields() {
+    for status in [
+        Value::Null,
+        json!([false, "start"]),
+        json!({"empty":"start"}),
+        json!({"historyUnavailable":true}),
+        json!({"historyUnavailable":false}),
+        json!({"historyUnavailable":false,"empty":null}),
+        json!({"historyUnavailable":false,"empty":"other"}),
+        json!({"historyUnavailable":true,"empty":"query"}),
+        json!({"historyUnavailable":false,"empty":"start","extra":true}),
+        json!({"historyUnavailable":false,"empty":"commands","provider":"Name"}),
+        json!({"historyUnavailable":false,"empty":"provider"}),
+        json!({"historyUnavailable":false,"empty":"provider","provider":null}),
+        json!({"historyUnavailable":false,"empty":"provider","provider":" "}),
+        json!({"historyUnavailable":false,"empty":"provider","provider":"A\nB"}),
+    ] {
+        let mut model = CommandRows::new(SESSION).unwrap();
+        let mut data = frames().remove(0);
+        data["list"] = json!([]);
+        data["status"] = status;
+        assert!(!model.replace(1, Some(&serde_json::to_vec(&data).unwrap())));
+        assert!(model.rows().is_none());
+    }
+    for status in [
+        json!({"historyUnavailable":false}),
+        json!({"historyUnavailable":true,"empty":"start"}),
+        json!({"historyUnavailable":true,"provider":null}),
+        json!({"historyUnavailable":true,"empty":null}),
+    ] {
+        let mut model = CommandRows::new(SESSION).unwrap();
+        let mut data = frames().remove(0);
+        data["status"] = status;
+        assert!(!model.replace(1, Some(&serde_json::to_vec(&data).unwrap())));
+    }
+}
