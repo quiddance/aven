@@ -6,7 +6,7 @@ use eidos::{
     Ui,
 };
 use serde::{Deserialize, Deserializer};
-use std::rc::Rc;
+use std::{cell::OnceCell, rc::Rc};
 
 type EditPattern = dyn Fn(u64, usize, &str) -> Option<(bool, bool)>;
 type Preview = dyn Fn(u64, &str) -> Option<String>;
@@ -188,6 +188,7 @@ impl TrafficControl {
 struct Pattern {
     text: Signal<String>,
     accepted: Signal<Option<String>>,
+    composing: OnceCell<Memo<bool>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -202,6 +203,7 @@ struct Patterns {
     revision: u64,
     edit: Rc<EditPattern>,
     fields: Rc<Vec<Pattern>>,
+    mounted: Signal<bool>,
     permissions: Signal<Permissions>,
     ready: Memo<Option<Permissions>>,
 }
@@ -215,6 +217,7 @@ impl Patterns {
                 .map(|rule| Pattern {
                     text: signal(rule.pattern.clone()),
                     accepted: signal(Some(rule.pattern.clone())),
+                    composing: OnceCell::new(),
                 })
                 .collect(),
         );
@@ -227,15 +230,19 @@ impl Patterns {
         // composing edit in another. On success invalidate even an unchanged URL.
         let inputs = fields.clone();
         let current = permissions.clone();
+        // Row controls read readiness while the list is still being built.
+        // Subscribe to every field's native IME state once all inputs exist.
+        let mounted = signal(fields.is_empty());
+        let complete = mounted.clone();
         let ready = memo(move || {
-            inputs
-                .iter()
-                .all(|field| {
-                    field
-                        .accepted
-                        .with(|accepted| field.text.with(|text| accepted.as_ref() == Some(text)))
-                })
-                .then(|| current.get())
+            (complete.get()
+                && inputs.iter().all(|field| {
+                    field.composing.get().is_some_and(|ime| !ime.get())
+                        && field.accepted.with(|accepted| {
+                            field.text.with(|text| accepted.as_ref() == Some(text))
+                        })
+                }))
+            .then(|| current.get())
         });
         let clean = ready.clone();
         Self {
@@ -243,6 +250,7 @@ impl Patterns {
             revision: controls.revision,
             edit,
             fields,
+            mounted,
             permissions,
             ready,
         }
@@ -252,6 +260,7 @@ impl Patterns {
         let field = &self.fields[row];
         let live = binding.clone();
         let input = ui.input("Pattern", field.text.clone());
+        field.composing.get_or_init(|| input.is_composing());
         input.style(move || style! {grow:1,shrink:1,min_width:0,enabled:live.enabled()});
         let live = binding.clone();
         let accepted = field.accepted.clone();
@@ -354,6 +363,7 @@ fn render(
                 }
             });
         });
+        patterns.mounted.set(true);
         ui.row(
             style! {align:Align::Center,justify:Justify::SpaceBetween,gap:16},
             |ui| {
@@ -458,8 +468,8 @@ fn preview_field(
         update.set(answer);
     });
 
-    // Eidos exposes marked text through the input signal, without an
-    // independent composition flag. Never let it trigger owner requests.
+    // Only committed test URLs reach the owner. Hide the resolved hint
+    // while the visible draft differs from the last lookup.
     let hint = memo(move || {
         resolved.with(|answer| {
             let (draft, text) = answer.as_ref()?;
@@ -511,8 +521,19 @@ fn rule_row(
         style! {padding:10,gap:6,align:Align::Center}
     };
     ui.row(layout, |ui| {
-        let enabled = if rule.enabled { "Enabled" } else { "Disabled" };
-        ui.text(move || enabled.into());
+        let checked = signal(rule.enabled);
+        let action = patterns.actions.clone();
+        let live = action.clone();
+        ui.checkbox_with_action("Enabled", checked.clone(), move |enabled| {
+            if action.enabled() {
+                action.send("enabled", &format!("{row}:{}", u8::from(enabled)));
+            } else {
+                // Activation can precede native disabling in the same batch.
+                // Restore the previous mark without sending a second edit.
+                checked.set(!enabled);
+            }
+        })
+        .style(move || style! {enabled:live.enabled()});
         pickers.push(patterns.actions.picker(
             ui,
             "match",
