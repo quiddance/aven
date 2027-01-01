@@ -55,6 +55,7 @@ final class DesktopCommandTransfer {
         let revision: UInt64
         let list: [Row]
         let frequent: [Row]
+        let status: DesktopCommandBar.EditorStatus?
     }
 
     let session = UUID()
@@ -71,7 +72,10 @@ final class DesktopCommandTransfer {
     }
 
     private var bar: DesktopCommandBar?
-    private var current: (stamp: DesktopCommandBar.ProjectionStamp, rows: DesktopCommandRows)?
+    private var current:
+        (
+            stamp: DesktopCommandBar.ProjectionStamp, rows: DesktopCommandRows, status: DesktopCommandBar.EditorStatus?
+        )?
     private let includeFrequent: Bool
     private var handles = DesktopCommandHandles()
 
@@ -101,9 +105,10 @@ final class DesktopCommandTransfer {
         let payload = Payload(
             session: session, revision: revision,
             list: zip(rows.list, values).map(Payload.Row.init),
-            frequent: zip(rows.frequent, values.dropFirst(rows.list.count)).map(Payload.Row.init))
+            frequent: zip(rows.frequent, values.dropFirst(rows.list.count)).map(Payload.Row.init),
+            status: editorID == nil ? nil : bar.editorStatus)
         guard let bytes = try? JSONEncoder().encode(payload) else { return nil }
-        current = (stamp, rows)
+        current = (stamp, rows, payload.status)
         return bytes
     }
 
@@ -146,7 +151,8 @@ final class DesktopCommandTransfer {
         guard let bar, let current, editorIsCurrent else { return nil }
         guard bar.projectionStamp == current.stamp,
             bar.projectedRows(includeFrequent: includeFrequent) == current.rows,
-            bar.projectionStamp == current.stamp
+            bar.projectionStamp == current.stamp,
+            editorID == nil || bar.editorStatus == current.status
         else {
             self.current = nil
             return nil
