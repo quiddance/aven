@@ -61,6 +61,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopDownloadRowsTests",
     "AvenCoreDesktopBridgeTests.DesktopFindIntentsTests",
     "AvenCoreDesktopBridgeTests.DesktopHistoryPresentationTests",
+    "AvenCoreDesktopBridgeTests.DesktopIconPresetsTests",
     "AvenCoreDesktopBridgeTests.DesktopLibraryArchiveTests",
     "AvenCoreDesktopBridgeTests.DesktopLibraryResultsTests",
     "AvenCoreDesktopBridgeTests.DesktopLibraryScopeTests",

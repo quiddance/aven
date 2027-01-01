@@ -1094,9 +1094,78 @@ fn preferences_window(window: &Id, windows: bool) {
     assert!(click(&mut ui, back));
     general(&mut view, 5, next_delivery());
     assert!(!ui.inspect().iter().any(|n| n.label == "Block ads"));
+    emit(b"protection verified");
+    let section = node(&ui, if windows { "App Icon" } else { "Dock Icon" });
+    assert!(click(&mut ui, section));
     view.clear(next_delivery());
     assert!(!click(&mut ui, links));
-    emit(b"protection verified");
+    icon_presets(window, windows);
+}
+
+fn icon_presets(window: &Id, windows: bool) {
+    use aven_settings_view::icon_presets::IconPresets;
+    let mut ui = Ui::new("Icons", "space.aven.component", 560., 520.);
+    let mut pane = IconPresets::mount(&mut ui, window.as_str(), &line(), emit).unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let button = |ui: &Ui, title: &str| {
+        ui.inspect()
+            .iter()
+            .find(|n| n.kind == 15 && n.label == title)
+            .unwrap()
+            .id
+    };
+    let mut revision = 0;
+    let mut refresh = |pane: &mut IconPresets| {
+        revision += 1;
+        assert!(pane.apply(revision, Some(line().as_bytes())));
+    };
+    let current = "Current icon · Ivory";
+    let cobalt = "Current icon · Ivory   ·   Preview Cobalt";
+    let actions = if windows {
+        vec![
+            ("Cobalt", current),
+            ("Reset to default", cobalt),
+            ("Midnight", current),
+            ("Apply icon", "Current icon · Ivory   ·   Preview Midnight"),
+            ("Cobalt", current),
+        ]
+    } else {
+        vec![("Cobalt", "")]
+    };
+    let mut stale = None;
+    for (title, summary) in actions {
+        refresh(&mut pane);
+        if let Some(id) = stale {
+            assert!(!click(&mut ui, id));
+        }
+        if windows {
+            assert!(shows(&ui, summary));
+            assert!(shows(&ui, "Preview unavailable"));
+        } else {
+            assert!(!ui.inspect().iter().any(|n| n.label == "Apply icon"));
+        }
+        let id = button(&ui, title);
+        assert!(click(&mut ui, id));
+        stale = Some(id);
+    }
+    refresh(&mut pane);
+    if windows {
+        assert!(shows(&ui, cobalt));
+    }
+    let retired = button(&ui, "Midnight");
+    pane.clear();
+    assert!(!click(&mut ui, retired));
+    emit(b"dismiss icons");
+    refresh(&mut pane);
+    assert!(!click(&mut ui, retired));
+    if windows {
+        assert!(shows(&ui, current));
+        button(&ui, "Ivory, selected");
+    } else {
+        button(&ui, "Ivory");
+    }
+    pane.clear();
+    emit(b"icons verified");
 }
 
 fn mac() {
