@@ -15,10 +15,16 @@ const REMOVE: &str = "Remove Rule";
 type Events = Rc<RefCell<Vec<String>>>;
 
 fn mount() -> (Ui, TrafficControl, Events) {
+    with_preview(|_, _| panic!("unexpected preview"))
+}
+
+fn with_preview(
+    preview: impl Fn(u64, &str) -> Option<String> + 'static,
+) -> (Ui, TrafficControl, Events) {
     let mut ui = Ui::new("Settings", "space.aven.component", 760., 530.);
     let events = Events::default();
     let output = events.clone();
-    let view = TrafficControl::mount(&mut ui, WINDOW, SESSION, move |bytes| {
+    let view = TrafficControl::mount(&mut ui, WINDOW, SESSION, preview, move |bytes| {
         output
             .borrow_mut()
             .push(String::from_utf8(bytes.to_vec()).unwrap());
@@ -372,4 +378,155 @@ fn menu_expansion_counts_the_fallback_and_each_rule() {
     // Fifteen row menus fit, but the additional fallback exceeds 8 MiB.
     f["rules"] = json!(vec![f["rules"][0].clone(); 15]);
     assert!(!view.apply(2, Some(f.to_string().as_bytes())));
+}
+
+fn input(ui: &mut Ui, id: u32, text: &str, phase: u8) {
+    // SAFETY: the buffer and the synthetic UI outlive this synchronous dispatch.
+    unsafe {
+        eidos_ui_event(
+            ui,
+            id,
+            1,
+            Bytes {
+                data: text.as_ptr(),
+                len: text.len(),
+            },
+            phase,
+        );
+    }
+}
+
+const TEST_URL: &str = "Test a URL…";
+
+fn hint(ui: &Ui) -> Option<String> {
+    ui.inspect()
+        .into_iter()
+        .find(|n| n.text.starts_with("Opens in "))
+        .map(|n| n.text)
+}
+
+#[test]
+fn preview_resolves_only_committed_drafts_and_refreshes_with_the_owner() {
+    for style in ["mac", "windows"] {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        let (mut ui, mut view, events) = with_preview(move |revision, text| {
+            log.borrow_mut().push((revision, text.to_owned()));
+            match (revision, text) {
+                (1, "draft") => Some("Home".into()),
+                (2, "draft") => Some("Current Space".into()),
+                _ => None,
+            }
+        });
+        assert!(view.apply(1, Some(frame(1, style).to_string().as_bytes())));
+        let field = id(&ui, TEST_URL, 0);
+        assert!(field > id(&ui, MENU, 0));
+        input(&mut ui, field, "dr", 1);
+        assert!(calls.borrow().is_empty());
+        input(&mut ui, field, "draft", 2);
+        assert_eq!(hint(&ui).as_deref(), Some("Opens in Home"));
+        input(&mut ui, field, "pending", 1);
+        assert_eq!(hint(&ui), None);
+        assert_eq!(calls.take(), [(1, "draft".to_string())]);
+        input(&mut ui, field, "unmatched", 2);
+        assert_eq!(hint(&ui), None);
+        input(&mut ui, field, "draft", 0);
+        assert_eq!(
+            calls.take(),
+            [(1, "unmatched".to_owned()), (1, "draft".to_owned())]
+        );
+        assert_eq!(field, id(&ui, TEST_URL, 0));
+        assert!(events.borrow().is_empty());
+
+        let menu = id(&ui, MENU, 0);
+        assert!(menus::pick(&mut ui, menu, 1));
+        assert_eq!(hint(&ui), None);
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{SESSION}|1|fallback|1")]
+        );
+        let mut refreshed = frame(2, style);
+        refreshed["fallback"] = json!(1);
+        assert!(view.apply(2, Some(refreshed.to_string().as_bytes())));
+        let next = id(&ui, TEST_URL, 0);
+        assert_ne!(next, field);
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.id == next && n.text == "draft"));
+        input(&mut ui, field, "stale", 0);
+        assert_eq!(calls.take(), [(2, "draft".to_owned())]);
+        assert_eq!(hint(&ui).as_deref(), Some("Opens in Current Space"));
+        let up = id(&ui, UP, 1);
+        click(&mut ui, up);
+        assert_eq!(hint(&ui), None);
+        assert!(view.apply(3, Some(frame(3, style).to_string().as_bytes())));
+        assert_eq!(calls.take(), [(3, "draft".to_owned())]);
+        assert_eq!(hint(&ui), None);
+    }
+}
+
+#[test]
+fn empty_and_oversized_edits_clear_the_result_without_calling_the_owner() {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = calls.clone();
+    let (mut ui, mut view, events) = with_preview(move |revision, text| {
+        log.borrow_mut().push((revision, text.len()));
+        Some("Glance".into())
+    });
+    assert!(view.apply(1, Some(frame(1, "windows").to_string().as_bytes())));
+    let field = id(&ui, TEST_URL, 0);
+    let limit = "é".repeat(8192);
+    for invalid in [String::new(), format!("{limit}x")] {
+        input(&mut ui, field, &limit, 0);
+        assert_eq!(hint(&ui).as_deref(), Some("Opens in Glance"));
+        input(&mut ui, field, &invalid, 0);
+        assert_eq!(hint(&ui), None);
+        assert_eq!(calls.take(), [(1, 16_384)]);
+    }
+    assert!(view.apply(2, Some(frame(2, "windows").to_string().as_bytes())));
+    assert!(calls.borrow().is_empty());
+    assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn invalid_replayed_unavailable_cleared_and_closed_sheets_forget_test_input() {
+    for end in [
+        "malformed",
+        "replay",
+        "unavailable",
+        "clear",
+        "Cancel",
+        "Save",
+    ] {
+        let (mut ui, mut view, _events) = with_preview(|revision, _| {
+            assert_eq!(revision, 1);
+            Some("Work".into())
+        });
+        assert!(view.apply(1, Some(frame(1, "mac").to_string().as_bytes())));
+        let field = id(&ui, TEST_URL, 0);
+        input(&mut ui, field, "draft", 0);
+        assert_eq!(hint(&ui).as_deref(), Some("Opens in Work"));
+        match end {
+            "malformed" => assert!(!view.apply(2, Some(b"{}"))),
+            "replay" => assert!(!view.apply(1, Some(frame(1, "mac").to_string().as_bytes()))),
+            "unavailable" => {
+                assert!(view.apply(2, Some(unavailable(2, "mac").to_string().as_bytes())))
+            }
+            "clear" => assert!(!view.apply(2, None)),
+            title => {
+                let action = id(&ui, title, 0);
+                click(&mut ui, action);
+            }
+        }
+        assert_eq!(hint(&ui), None);
+        assert!(!ui.inspect().iter().any(|n| n.text == "draft"));
+        assert!(view.apply(3, Some(frame(3, "mac").to_string().as_bytes())));
+        input(&mut ui, field, "stale", 0);
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == TEST_URL && n.text.is_empty()));
+        assert_eq!(hint(&ui), None);
+    }
 }
