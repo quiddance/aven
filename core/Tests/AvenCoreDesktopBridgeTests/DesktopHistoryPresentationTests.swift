@@ -317,3 +317,151 @@ extension DesktopHistoryPresentationTests {
         }
     }
 }
+
+extension DesktopHistoryPresentationTests {
+    private func startSearch(_ pane: History, visits: [History.Visit] = []) throws -> History.Source {
+        var current = source(visits)
+        current.lookup = try XCTUnwrap(pane.lookup(historyRevision: historyRevision))
+        current.page = .ready(current.lookup, visits)
+        XCTAssertEqual(current.lookup.query, "")
+        XCTAssertEqual(current.lookup.offset, 0)
+        XCTAssertEqual(try frame(pane, current)["generation"] as? Int, 0)
+        return current
+    }
+
+    private func edit(
+        _ pane: History, _ current: History.Source, _ generation: UInt64, _ text: String,
+        session: UUID? = nil, live: History.Live? = nil, admitted: Bool = true
+    ) -> History.Lookup? {
+        pane.commit(
+            .init(session: session ?? pane.session, generation: generation, text: text),
+            live: live
+                ?? .init(session: pane.session, generation: generation, text: text, focused: true, marked: false),
+            current: current, admitted: admitted)
+    }
+
+    func testHistorySearchRejectsLatePagesAcrossRepeatedQueries() throws {
+        let pane = History(scope: scope, search: true)
+        let item = try visit()
+        var current = try startSearch(pane, visits: [item])
+        let initial = current.lookup
+        let stale = action(pane, "open|0")
+        let text = "  Café  "
+        let first = try XCTUnwrap(edit(pane, current, 1, text))
+        XCTAssertEqual(first.query, text)
+        current.lookup = first
+        XCTAssertNil(pane.resolve(stale, current: current, admitted: true))
+        current.lookup = try XCTUnwrap(edit(pane, current, 2, "second"))
+        current.lookup = try XCTUnwrap(edit(pane, current, 3, text))
+        XCTAssertNotEqual(current.lookup, first)
+        XCTAssertNil(edit(pane, current, 2, "late"))
+        XCTAssertEqual(pane.lookup(historyRevision: historyRevision), current.lookup)
+        current.page = .ready(first, [item])
+        let loading = try frame(pane, current)
+        XCTAssertEqual(loading["generation"] as? Int, 3)
+        XCTAssertEqual(loading["state"] as? String, "loading")
+        XCTAssertEqual(loading["rows"] as? NSArray, [])
+        XCTAssertNil(pane.resolve(action(pane, "open|0"), current: current, admitted: true))
+        current.page = .ready(current.lookup, [item])
+        let data = try XCTUnwrap(pane.present(current: current, admitted: true))
+        XCTAssertNil(data.range(of: Data(text.utf8)))
+        XCTAssertEqual(
+            pane.resolve(action(pane, "open|0"), current: current, admitted: true), .open(scope.profile, item.match.url)
+        )
+        current.lookup = try XCTUnwrap(edit(pane, current, 4, ""))
+        current.page = .failed(initial)
+        XCTAssertEqual(try frame(pane, current)["state"] as? String, "loading")
+    }
+
+    func testHistorySearchOwnsPagingAndResetsOnStoreRevision() throws {
+        let pane = History(scope: scope, search: true)
+        let visits = try (0...100).map { try visit(address: "https://example.test/\($0)") }
+        var current = try startSearch(pane, visits: visits)
+        XCTAssertEqual(pane.resolve(action(pane, "older"), current: current, admitted: true), .page(100))
+        current.lookup = try XCTUnwrap(pane.lookup(historyRevision: historyRevision))
+        XCTAssertEqual(current.lookup.offset, 100)
+        current.lookup = try XCTUnwrap(edit(pane, current, 1, "query"))
+        XCTAssertEqual(current.lookup.offset, 0)
+        let first = current.lookup
+        current.page = .ready(first, visits)
+        XCTAssertNotNil(pane.present(current: current, admitted: true))
+        XCTAssertEqual(pane.resolve(action(pane, "older"), current: current, admitted: true), .page(100))
+        current.lookup = try XCTUnwrap(pane.lookup(historyRevision: historyRevision))
+        XCTAssertEqual(try frame(pane, current)["newer"] as? Bool, true)
+        let stale = action(pane, "newer")
+        current.lookup = try XCTUnwrap(pane.lookup(historyRevision: UUID()))
+        XCTAssertEqual(current.lookup.query, "query")
+        XCTAssertEqual(current.lookup.offset, 0)
+        XCTAssertNil(pane.resolve(stale, current: current, admitted: true))
+        current.lookup = try XCTUnwrap(pane.lookup(historyRevision: historyRevision))
+        XCTAssertNotEqual(first, current.lookup)
+        let loading = try frame(pane, current)
+        XCTAssertEqual(loading["state"] as? String, "loading")
+        XCTAssertEqual(loading["generation"] as? Int, 1)
+        XCTAssertEqual(loading["newer"] as? Bool, false)
+    }
+
+    func testHistorySearchRequiresFreshFocusedCommittedText() throws {
+        let cases: [(String, String, Bool, Bool, UInt64)] = [
+            ("txt", "txt", false, false, 1), ("txt", "txt", true, true, 1),
+            ("café", "cafe\u{301}", true, false, 1), ("txt", "txt", true, false, 2),
+            ("", "", true, false, 1), ("a\nb", "a\nb", true, false, 1),
+            ("a\0b", "a\0b", true, false, 1),
+            (String(repeating: "a", count: 8193), String(repeating: "a", count: 8193), true, false, 1),
+        ]
+        for (text, committed, focused, marked, generation) in cases {
+            let pane = History(scope: scope, search: true)
+            let current = try startSearch(pane)
+            let live = History.Live(
+                session: pane.session, generation: generation, text: committed, focused: focused, marked: marked)
+            XCTAssertNil(edit(pane, current, 1, text, live: live))
+            XCTAssertNil(pane.lookup(historyRevision: historyRevision))
+            XCTAssertFalse(pane.isCurrent(current: current, admitted: true))
+        }
+        let pane = History(scope: scope, search: true)
+        let current = try startSearch(pane)
+        XCTAssertNil(edit(pane, current, 1, "other", session: UUID()))
+        XCTAssertTrue(pane.isCurrent(current: current, admitted: true))
+        XCTAssertNil(edit(pane, current, 2, "skipped"))
+        XCTAssertNil(pane.lookup(historyRevision: historyRevision))
+        let replacement = History(scope: scope, search: true)
+        let fresh = try startSearch(replacement)
+        XCTAssertNil(edit(replacement, current, 1, "foreign lookup"))
+        XCTAssertNotNil(edit(replacement, fresh, 1, String(repeating: "é", count: 4096)))
+        replacement.retire()
+        XCTAssertNil(replacement.lookup(historyRevision: historyRevision))
+        let legacy = History(scope: scope)
+        XCTAssertNil(legacy.lookup(historyRevision: historyRevision))
+        XCTAssertNil(edit(legacy, source([]), 1, "not opted in"))
+    }
+
+    func testHistorySearchCannotReviveAfterWithdrawal() throws {
+        for reason in ["lock", "private", "gone", "storage", "denied"] {
+            let pane = History(scope: scope, search: true)
+            var current = try startSearch(pane)
+            current.lookup = try XCTUnwrap(edit(pane, current, 1, "private draft"))
+            var withdrawn = current
+            switch reason {
+            case "lock": withdrawn.workspace.spaces[0].protection = .init(method: .password)
+            case "private": withdrawn.isPrivate = true
+            case "gone": withdrawn.workspace.profiles = []
+            case "storage": withdrawn.available = false
+            default: break
+            }
+            // A delayed callback observes withdrawal even between accepted edits.
+            XCTAssertNil(edit(pane, withdrawn, 1, "late", admitted: reason != "denied"))
+            XCTAssertNil(pane.lookup(historyRevision: historyRevision))
+            XCTAssertNil(edit(pane, current, 2, "next"))
+            if reason == "denied" {
+                XCTAssertNil(pane.present(current: current, admitted: true))
+            } else {
+                let unavailable = try frame(pane, current)
+                XCTAssertEqual(unavailable["state"] as? String, "unavailable")
+                XCTAssertEqual(unavailable["generation"] as? Int, 1)
+                XCTAssertEqual(unavailable["profile"] as? String, "")
+                XCTAssertEqual(pane.resolve(action(pane, "done"), current: current, admitted: true), .done)
+                XCTAssertNil(pane.present(current: current, admitted: true))
+            }
+        }
+    }
+}
