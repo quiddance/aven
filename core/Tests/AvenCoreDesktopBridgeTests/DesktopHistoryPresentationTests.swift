@@ -435,6 +435,27 @@ extension DesktopHistoryPresentationTests {
         XCTAssertNil(edit(legacy, source([]), 1, "not opted in"))
     }
 
+    func testHistorySearchRefusalRetiresResultsForMalformedCurrentPage() throws {
+        let item = try visit()
+        let unsafe = try visit(address: "https://example.test/?token=fixture")
+        for rows in [[unsafe], Array(repeating: item, count: 102)] {
+            let pane = History(scope: scope, search: true)
+            let current = try startSearch(pane, visits: [item])
+            let open = action(pane, "open|0")
+            var malformed = current
+            malformed.page = .ready(current.lookup, rows)
+            XCTAssertNil(edit(pane, malformed, 0, "stale"))
+            XCTAssertNil(edit(pane, malformed, 1, "foreign", session: UUID()))
+            XCTAssertTrue(pane.isCurrent(current: current, admitted: true))
+
+            XCTAssertNil(edit(pane, malformed, 1, "current"))
+            XCTAssertNil(pane.resolve(open, current: current, admitted: true))
+            XCTAssertNil(pane.lookup(historyRevision: historyRevision))
+            XCTAssertNil(pane.present(current: current, admitted: true))
+            XCTAssertNil(edit(pane, current, 1, "retry"))
+        }
+    }
+
     func testHistorySearchCannotReviveAfterWithdrawal() throws {
         for reason in ["lock", "private", "gone", "storage", "denied"] {
             let pane = History(scope: scope, search: true)
