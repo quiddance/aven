@@ -5,11 +5,11 @@ import Foundation
 final class DesktopProfilePresentation {
     typealias Navigation = DesktopSettingsNavigation
 
-    /// Mint a new generation for *every* Settings profile selection, including a return.
-    struct Selection: Equatable {
-        let profile: UUID
-        let generation: UUID
-    }
+    typealias Access = DesktopProfileAccess<DesktopProfilePresentation>
+    typealias Selection = Access.Selection
+    typealias Target = Access.Target
+    typealias MacSnapshot = Access.MacSnapshot
+    typealias Availability = Access.Availability<Engine>
 
     /// Keep the key stable for one provider identity. The host retains its keyword
     /// and URL and supplies only a reviewed display name, never a keyword fallback.
@@ -53,26 +53,6 @@ final class DesktopProfilePresentation {
         }
     }
 
-    struct MacSnapshot {
-        let scope: Navigation.Scope
-        let source: UUID
-        let revision: UInt64
-        let workspace: Workspace
-        let profile: UUID
-        let accessible: Bool
-    }
-
-    enum Availability {
-        case macOS(MacSnapshot, selection: Selection, engine: Engine)
-        case windows(selection: Selection, engine: Engine)
-    }
-
-    /// Keep the observed selection and revision through dispatch and any picker completion.
-    struct Target: Equatable {
-        let selection: Selection
-        let engineRevision: UInt64
-    }
-
     enum Effect: Equatable {
         case engine(Target, UUID)
         case suggestions(Target, Bool)
@@ -96,19 +76,17 @@ final class DesktopProfilePresentation {
     }
 
     private struct Presentation: DesktopSettingsEvidence {
-        let scope: Navigation.Scope
-        let selection: Selection
-        let ownerRevision: UInt64
-        let accessRevision: UInt64?
+        let access: Access.Evidence
+        var scope: Navigation.Scope { access.scope }
         let engineRevision: UInt64
         let searchRevision: UInt64?
         let providerKeys: [UUID]
         let frame: Frame
 
         func effect(_ suffix: Data) -> Effect? {
-            let target = Target(selection: selection, engineRevision: engineRevision)
+            let target = Target(selection: access.selection, engineRevision: engineRevision)
             if let searchRevision {
-                let search = Target(selection: selection, engineRevision: searchRevision)
+                let search = Target(selection: access.selection, engineRevision: searchRevision)
                 let prefix = "engine|".utf8
                 if suffix.starts(with: prefix) {
                     let value = suffix.dropFirst(prefix.count)
@@ -147,19 +125,14 @@ final class DesktopProfilePresentation {
     private let delivery = DesktopSettingsDelivery<Presentation>()
     var session: UUID { delivery.session }
     var revision: UInt64 { delivery.revision }
-    private let navigation: Navigation
-    private weak var owner: DesktopWorkspace?
-    private let macSource: UUID?
+    private let access: Access
 
     init(navigation: Navigation, owner: DesktopWorkspace) {
-        self.navigation = navigation
-        self.owner = owner
-        macSource = nil
+        access = Access(.profiles, navigation: navigation, owner: owner)
     }
 
     init(navigation: Navigation, macSource: UUID) {
-        self.navigation = navigation
-        self.macSource = macSource
+        access = Access(.profiles, navigation: navigation, macSource: macSource)
     }
 
     func retire() {
@@ -190,34 +163,13 @@ final class DesktopProfilePresentation {
     private func read(
         _ scope: Navigation.Scope, _ host: Navigation.Host, _ admitted: Bool, _ availability: Availability
     ) -> Presentation? {
-        guard navigation.accepts(scope, current: host, admitted: admitted),
-            navigation.snapshot.pane == .section(.profiles)
+        guard
+            let (evidence, engine) = access.read(
+                scope, host, admitted, availability, session: session, selection: \.selection)
         else { return nil }
-        let style: String
-        let selection: Selection
-        let engine: Engine
-        let ownerRevision: UInt64
-        switch (host, availability) {
-        case (.macOS, .macOS(let mac, let current, let facts)):
-            guard mac.source == macSource, mac.scope == scope, mac.profile == current.profile, mac.accessible,
-                mac.workspace.profiles.contains(where: { $0.id == current.profile })
-            else { return nil }
-            style = "mac"
-            selection = current
-            engine = facts
-            ownerRevision = mac.revision
-        case (.windows, .windows(let current, let facts)):
-            guard let owner, !owner.visiting, owner.profileIsAccessible(current.profile) else { return nil }
-            style = "windows"
-            selection = current
-            engine = facts
-            ownerRevision = owner.revision
-        default: return nil
-        }
         let search = engine.search
         let providers = search?.providers ?? []
-        guard selection == engine.selection, selection.profile != scope.window, selection.profile != session,
-            search == nil || search?.selection == selection, providers.count <= 256,
+        guard search == nil || search?.selection == evidence.selection, providers.count <= 256,
             engine.ask != nil || engine.folder != nil || engine.pages || !providers.isEmpty
                 || search?.suggestions != nil || search?.manage == true
         else { return nil }
@@ -241,13 +193,12 @@ final class DesktopProfilePresentation {
             providers.allSatisfy({ validLabel($0.name) && !$0.name.contains("://") })
         else { return nil }
         let frame = Frame(
-            window: scope.window, session: session, revision: revision, style: style,
+            window: scope.window, session: session, revision: revision, style: evidence.style,
             ask: engine.ask, folder: engine.folder, pages: engine.pages ? true : nil,
             engines: providers.isEmpty ? nil : providers.map(\.name), selected: selected,
             suggestions: search?.suggestions, manage: search?.manage == true ? true : nil)
         return Presentation(
-            scope: scope, selection: selection, ownerRevision: ownerRevision,
-            accessRevision: owner?.protectedAccessRevision, engineRevision: engine.revision,
+            access: evidence, engineRevision: engine.revision,
             searchRevision: search?.revision, providerKeys: keys,
             frame: frame)
     }
