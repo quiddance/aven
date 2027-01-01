@@ -59,9 +59,14 @@ restore Done and Escape while the lookup runs.
 
 A well-formed delayed page from an older generation or previously applied
 revision of the same generation is ignored. A future generation, invalid
-delivery, owner refusal or clear permanently retires the search opening.
-Unavailable also removes the field and forgets the draft, leaving Done
-and Escape available. Reopen with a new session to search again.
+current delivery or dismissal retires the whole opening. Refusing an edit
+or showing unavailable instead retires the editor and forgets the draft.
+A refusal leaves the generation at the last accepted edit, initially zero.
+
+After either kind of access loss, the owner can still send a strictly newer
+unavailable page at that generation. Each such page binds Done and Escape
+to its own revision and revokes the previous dismissal controls. No visit,
+profile detail or editor can return. Open a new session to search again.
 
 ## Layout and requests
 

@@ -421,11 +421,7 @@ fn search_retirement_never_revives_or_carries_the_query_into_unavailable() {
             }
             "malformed" => assert!(!view.apply(3, Some(b"{}"))),
             "unavailable" => {
-                let mut page = search_frame(3, 1);
-                page["state"] = json!("unavailable");
-                page["profile"] = json!("");
-                page["rows"] = json!([]);
-                assert!(apply(&mut view, &page));
+                assert!(apply(&mut view, &unavailable(3, 1)));
                 assert!(ui.inspect().iter().any(|n| n.text == "Profile unavailable"));
             }
             _ => unreachable!(),
@@ -456,11 +452,86 @@ fn generation_requires_an_opted_in_sheet_and_first_access() {
     assert!(!apply(&mut plain, &search_frame(1, 0)));
     assert!(!ui.inspect().iter().any(|n| n.label == SEARCH));
     let (mut ui, mut view, _, _) = searchable();
-    let mut denied = search_frame(1, 0);
-    denied["state"] = json!("unavailable");
-    denied["profile"] = json!("");
-    denied["rows"] = json!([]);
-    assert!(apply(&mut view, &denied));
+    assert!(apply(&mut view, &unavailable(1, 0)));
     assert!(focus_requests(&mut ui).is_empty());
     assert!(!ui.inspect().iter().any(|n| n.label == SEARCH));
+}
+
+fn unavailable(revision: u64, generation: u64) -> Value {
+    let mut page = search_frame(revision, generation);
+    page["state"] = json!("unavailable");
+    page["profile"] = json!("");
+    page["rows"] = json!([]);
+    page
+}
+
+#[test]
+fn unavailable_refreshes_done_and_escape_after_initial_denial_or_refused_edit() {
+    for refused in [false, true] {
+        let (mut ui, mut view, edits, actions) = searchable();
+        let generation = if refused {
+            assert!(apply(&mut view, &search_frame(1, 0)));
+            let field = id(&ui, SEARCH);
+            edit(&mut ui, field, "first", 0);
+            edit(&mut ui, field, "second", 0);
+            edit(&mut ui, field, "deny", 0);
+            assert_eq!(edits.take(), ["1|first", "2|second", "3|deny"]);
+            assert!(!apply(&mut view, &unavailable(2, 1)));
+            2
+        } else {
+            0
+        };
+        assert!(apply(&mut view, &unavailable(3, generation)));
+        let done = id(&ui, "Done");
+        let key = escape_invocation(&mut ui);
+        batch(|| {
+            assert!(apply(&mut view, &unavailable(4, generation)));
+            click(&mut ui, done);
+            escape(&mut ui, &key);
+        });
+        assert!(actions.borrow().is_empty());
+        assert!(!apply(&mut view, &unavailable(4, generation)));
+        assert!(!apply(&mut view, &unavailable(3, generation)));
+        assert!(!apply(&mut view, &search_frame(5, generation)));
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == SEARCH || n.label == ROW || n.text.contains("Work")));
+        let fresh = id(&ui, "Done");
+        assert_ne!(fresh, done);
+        click(&mut ui, fresh);
+        click(&mut ui, fresh);
+        assert_eq!(actions.take(), [format!("1|{SESSION}|4|done")]);
+        assert!(apply(&mut view, &unavailable(6, generation)));
+        let key = escape_invocation(&mut ui);
+        escape(&mut ui, &key);
+        assert_eq!(actions.take(), [format!("1|{SESSION}|6|done")]);
+    }
+}
+
+#[test]
+fn dismissal_or_invalid_delivery_prevents_even_unavailable_refreshes() {
+    for end in ["clear", "invalid", "future", "payload"] {
+        let (mut ui, mut view, _, actions) = searchable();
+        assert!(apply(&mut view, &unavailable(1, 0)));
+        let old = id(&ui, "Done");
+        match end {
+            "clear" => assert!(!view.apply(2, None)),
+            "invalid" => assert!(!view.apply(2, Some(b"{}"))),
+            "future" => assert!(!apply(&mut view, &unavailable(2, 1))),
+            "payload" => {
+                let mut bad = unavailable(2, 0);
+                bad["rows"] = json!([row()]);
+                assert!(!apply(&mut view, &bad));
+            }
+            _ => unreachable!(),
+        }
+        assert!(!apply(&mut view, &unavailable(3, 0)));
+        click(&mut ui, old);
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == "Done" || n.label == SEARCH));
+        assert!(actions.borrow().is_empty());
+    }
 }
