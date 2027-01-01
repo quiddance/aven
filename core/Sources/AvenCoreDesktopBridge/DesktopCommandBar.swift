@@ -587,6 +587,33 @@ final class DesktopCommandBar {
         }
     }
 
+    struct EditorStatus: Encodable, Equatable {
+        enum Empty: String, Encodable { case start, query, commands, provider }
+        let historyUnavailable: Bool
+        let empty: Empty?
+        let provider: String?
+    }
+
+    /// Sample only after a validated projection. Enumeration has already retired
+    /// missing providers and cleared history from an obsolete context.
+    var editorStatus: EditorStatus? {
+        guard let shownLookup else { return nil }
+        let unavailable = !localOnly && workflow.historyUnavailable(for: shownLookup)
+        if listCount > 0 {
+            return unavailable ? EditorStatus(historyUnavailable: true, empty: nil, provider: nil) : nil
+        }
+        if let provider = workflow.provider {
+            return EditorStatus(historyUnavailable: unavailable, empty: .provider, provider: provider.name)
+        }
+        let empty: EditorStatus.Empty
+        if commandsOnly {
+            empty = .commands
+        } else {
+            empty = !addingSplit && !unavailable && !workflow.query.isEmpty ? .query : .start
+        }
+        return EditorStatus(historyUnavailable: unavailable, empty: empty, provider: nil)
+    }
+
     /// A navigation row can keep the same visible text while the native search URL changes.
     struct ProjectionStamp: Equatable {
         fileprivate let rows: UInt64
