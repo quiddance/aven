@@ -15,7 +15,7 @@ pub extern "C" fn aven_profile_capture_create(platform: u32, width: u32, height:
         2 => "windows",
         _ => return std::ptr::null_mut(),
     };
-    if !matches!(width, 460 | 560) || height != 112 {
+    if !matches!(width, 460 | 560) || height != if platform == 1 { 112 } else { 176 } {
         return std::ptr::null_mut();
     }
     eidos::create_app(|| {

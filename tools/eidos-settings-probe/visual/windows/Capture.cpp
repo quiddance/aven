@@ -21,7 +21,9 @@
 namespace {
 using Tree = xaml::Media::VisualTreeHelper;
 using AX = xaml::Automation::AutomationProperties;
-constexpr int height = 112;
+// Include the complete native header, including the wrapped row and live
+// labels.
+constexpr int height = 176;
 bool reference = false;
 constexpr aven::SettingsProfileDisplay rows[] = {
     {"work", L"Work", L"", 2, true},
@@ -177,6 +179,12 @@ struct Probe : HiddenHost<Probe> {
                 surface.ActualWidth() == width &&
                 surface.ActualHeight() == height,
             "header bounds or theme");
+    Require(
+        surface.Children().Size() == 1 && surface.Children()
+                                                  .GetAt(0)
+                                                  .as<xaml::FrameworkElement>()
+                                                  .ActualHeight() <= height,
+        "header exceeds viewport");
     Header found;
     found.Inspect(surface);
     const auto& choice = found.picker;
