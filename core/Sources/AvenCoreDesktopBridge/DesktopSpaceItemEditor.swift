@@ -39,9 +39,7 @@ final class DesktopSpaceItemEditor {
 
     private func read(_ current: Source) -> Workspace? {
         guard !editor.retired,
-            let (snapshot, space) = access.target(current, scope: scope, session: session),
-            space.protection == nil, snapshot.workspace.protectedSpace(forProfile: space.profileID) == nil,
-            snapshot.macGrants?.contains(space.profileID) ?? true,
+            let (snapshot, space) = access.regularTarget(current, scope: scope, session: session),
             editor.bind(
                 snapshot.evidence, profile: space.profileID, in: snapshot.workspace,
                 style: snapshot.evidence.style, editing: false)

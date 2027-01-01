@@ -57,7 +57,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
 
     func bind(
         _ authority: Authority, profile id: UUID, in workspace: Workspace, style: String, editing: Bool,
-        profiles: Profiles? = nil
+        profiles: Profiles? = nil, initialText: String? = nil
     ) -> Bool {
         guard !retired else { return false }
         let matches = workspace.profiles.filter { $0.id == id }
@@ -76,7 +76,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         } else {
             opening = Opening(authority: authority, profile: profile, style: style, editing: editing)
             self.profiles = profiles
-            draft = editing ? profile.name : ""
+            draft = editing ? (initialText ?? profile.name) : ""
         }
         return true
     }
