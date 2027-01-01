@@ -7,9 +7,11 @@ private. Withdraw the presentation for a managed live item, private window,
 removed row or lost access.
 
 1. **Replace Pinned URL with Current** follows the owner’s `canReplace`
-   decision. It is disabled for an unchanged or pending destination.
+   decision. Both clients disable it at the saved address. Windows also
+   requires a web page with no pending navigation.
 2. **Edit…** stays enabled whenever the menu is available. It requests the
-   [saved address editor](pinned-url.md).
+   [saved address editor](pinned-url.md) through a one-time handoff.
+   The editor must verify the original target and authority before display.
 
 The owner must recheck access, target and current navigation before acting.
 Replacement uses the current address and page title, preserving custom

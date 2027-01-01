@@ -523,7 +523,20 @@ fn space_profile(windows: bool) {
         }
     }
     name_editor(windows, NameForm::Folder);
-    name_editor(windows, NameForm::PinnedUrl);
+    use aven_settings_view::pinned_url_menu::PinnedURLMenu;
+    for action in [1, 2] {
+        let mut ui = Ui::new("Pin", "space.aven.component", 240., 60.);
+        let mut view = PinnedURLMenu::mount(&mut ui, &line(), emit).unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let frame = line();
+        assert!(!frame.contains(".invalid"));
+        assert!(view.apply(1, Some(frame.as_bytes())));
+        let menu = profile_menu::open_named(&mut ui, "Edit Pinned Page");
+        profile_menu::invoke(&mut ui, &menu, action);
+        if action == 2 {
+            name_editor(windows, NameForm::PinnedUrl);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

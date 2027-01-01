@@ -527,24 +527,45 @@ private func checkSpaceProfile(
         }
     }
     guard try checkSpaceItem(owner, source, freshSource(), .folder) else { return false }
-    guard let pin = space.tabs.first, try checkPinEditor(owner, source, freshSource(), pin.id) else { return false }
+    guard let pin = space.tabs.first else { return false }
+    typealias PinMenu = DesktopPinnedURLMenu
+    let choices: [PinMenu.Effect] = [
+        .replace(space: space.id, tab: pin.id, address: "https://current.invalid/away"),
+        .edit(space: space.id, tab: pin.id, address: "https://saved.invalid/start"),
+    ]
+    for choice in choices {
+        let current = freshSource()
+        let menu =
+            owner.map { PinMenu(scope: current.scope, owner: $0, tab: pin.id) }
+            ?? PinMenu(scope: current.scope, macSource: source, tab: pin.id)
+        defer { menu.retire() }
+        try send(Data(menu.session.uuidString.utf8))
+        try send(menu.present(current))
+        guard let line = readLine() else { return false }
+        let bytes = Data(line.utf8)
+        guard menu.resolve(bytes, current: current) == choice else { return false }
+        if case .edit(_, let tab, _) = choice {
+            let opening = freshSource()
+            guard let editor = menu.takeEditor(opening), menu.takeEditor(opening) == nil,
+                try checkPinEditor(editor, opening, tab, retry: owner != nil)
+            else { return false }
+        }
+        guard menu.resolve(bytes, current: current) == nil else { return false }
+    }
     let after = owner?.snapshot ?? workspace
     return after.selectedSpaceID == workspace.selectedSpaceID && after.spaces.last?.profileID == space.profileID
         && after.spaces.last?.tabs == space.tabs
 }
 
 private func checkPinEditor(
-    _ owner: DesktopWorkspace?, _ source: UUID, _ current: DesktopSpaceAccess.Source, _ tab: UUID
+    _ editor: DesktopPinnedURLEditor, _ current: DesktopSpaceAccess.Source, _ tab: UUID, retry: Bool
 ) throws -> Bool {
     typealias Editor = DesktopPinnedURLEditor
-    let editor =
-        owner.map { Editor(scope: current.scope, owner: $0, tab: tab) }
-        ?? Editor(scope: current.scope, macSource: source, tab: tab)
     defer { editor.retire() }
     let save = Editor.Effect.save(space: current.scope.space, tab: tab, address: "https://edited.invalid/path")
     try send(Data(editor.session.uuidString.utf8))
     return try checkNameForm(
-        saves: [save], cancel: .cancel, retry: owner != nil,
+        saves: [save], cancel: .cancel, retry: retry,
         present: { editor.present(current, failedSave: $0) },
         validate: { editor.validate(revision: $0.revision, name: $0.name, current: current) },
         resolve: { editor.resolve($0, current: current) }, withdraw: { false })
