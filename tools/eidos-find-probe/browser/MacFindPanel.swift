@@ -70,7 +70,8 @@ private struct FindInputs: Equatable {
         tab = store.selectedTab?.id
         page = store.selectedPage.map(ObjectIdentifier.init)
         let load = store.selectedPageLoad
-        document = store.selectedPage?.profileDocument ?? load?.protectionDocument
+        // Observe page-only commits even when the selected tab URL stays the same.
+        document = load?.protectionDocument ?? store.selectedPage?.profileDocument
         query = store.findQuery
         focus = store.findFocusRequest
         current = load?.activeMatch ?? store.selectedPage?.findActiveMatch ?? 0

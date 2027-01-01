@@ -31,6 +31,7 @@ final class BrowserFindTests: XCTestCase {
 
     @MainActor
     func testBrowserBinding() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AVEN_FIND_GUEST"] == "1")
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -150,7 +151,6 @@ final class BrowserFindTests: XCTestCase {
         XCTAssertEqual(page.findRequests.count, before)
     }
 }
-import SwiftUI
 
 extension BrowserFindTests {
     private struct PanelFixture: View {
@@ -165,7 +165,11 @@ extension BrowserFindTests {
 
     @MainActor
     func testBrowserPanel() async throws {
-        _ = NSApplication.shared
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AVEN_FIND_GUEST"] == "1")
+        let app = NSApplication.shared
+        let policy = app.activationPolicy()
+        defer { app.setActivationPolicy(policy) }
+        XCTAssertTrue(app.setActivationPolicy(.regular))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let board = NSPasteboard.withUniqueName()
@@ -180,7 +184,9 @@ extension BrowserFindTests {
         store.navigate("https://example.test/find")
         let id = try XCTUnwrap(store.selectedTab?.id)
         let page = QuickViewTestPage(id.uuidString)
+        page.url = store.selectedTab?.url
         store.pages[id] = page
+        store.pageDidChange(page.identifier)
         store.findQuery = "seed"
         store.performCommand(.find)
 
@@ -192,6 +198,7 @@ extension BrowserFindTests {
         root.frame = frame
         window.center()
         window.makeKeyAndOrderFront(nil)
+        app.activate(ignoringOtherApps: true)
         defer {
             window.contentView = nil
             window.close()
@@ -247,6 +254,14 @@ extension BrowserFindTests {
         XCTAssertEqual(store.findQuery, "page")
         XCTAssertTrue(query.currentEditor() === editor)
         XCTAssertEqual(page.findRequests.map { $0.0 }, ["seed", "page"])
+        let caret = NSRange(location: 2, length: 0)
+        editor.setSelectedRange(caret)
+        page.profileDocument = "new-document"
+        store.pageDidChange(page.identifier)
+        try await Task.sleep(for: .milliseconds(100))
+        await drain()
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(editor.selectedRange(), caret)
         try click("find.next")
         try await settle { page.findRequests.count == 3 }
         XCTAssertEqual(page.findRequests.map { $0.0 }, ["seed", "page", "page"])

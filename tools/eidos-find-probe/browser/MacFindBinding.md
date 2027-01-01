@@ -39,15 +39,31 @@ or request tracking runs in the binding.
 This opt-in adapter does not qualify live IME, browser shortcut races,
 focus, accessibility announcements, Chromium replies or pixel parity.
 
-## Focused guest check
+## Isolated build and focused guest checks
 
-In the disposable browser build include [BrowserFindTests.swift](BrowserFindTests.swift)
-in AvenUITests alongside QuickViewTestPage. Use the candidate's EidosHost
-module, registered templates and linked presentation factory. Compile on
-the Mac host. Run only `BrowserFindTests/testBrowserBinding` in the isolated
-Mac guest, with a disposable home and a window session. The test opens a
-key window. It binds the host directly to exercise a real field editor,
-two commits before callback delivery, count and accessible label updates,
-malformed packets, deferred actions, external replacement, document
-replacement, reopen and failure retirement. Synthetic packets enter the
-host callback. The projected SwiftUI mount needs separate browser checks.
+Use an Apple silicon Mac with Xcode selected and a clean checkout.
+The build needs sibling checkouts of the local Eidos composition
+`1480c27978bf5123f335c45a55200d7fb4dd0450` and Custos
+`b0ffc57d7b1a659e912b1fc13515b89aa83adf62` with its release archive.
+The Eidos revision is an unpublished experiment. Default targets have
+no dependency on it. With dependencies cached, run
+`python3 tools/eidos-find-probe/browser/mac.py --build-tests`.
+The script stages a temporary Swift package, substitutes MacFindPanel
+at the AvenView Find call site, and links the combined Rust library.
+It writes output and a hash receipt under `.local/find-browser` without
+installing or launching anything. Omit the flag for the UI library only.
+
+In the isolated Mac guest with a disposable home and window session,
+stage the verified XCTest bundle and AvenKit resource bundle at their
+original absolute build paths in an empty disposable location.
+Set `AVEN_FIND_GUEST=1` only in that guest. Select only
+`AvenUITests.BrowserFindTests/testBrowserBinding` and
+`AvenUITests.BrowserFindTests/testBrowserPanel`. Both open key windows.
+[The first test](BrowserFindTests.swift) binds the host directly to exercise
+a real field editor, two commits before callback delivery, count and
+accessible label updates, malformed packets, deferred actions, external
+replacement, document replacement, reopen and failure retirement.
+Synthetic packets enter the host callback. The second mounts the SwiftUI
+panel, edits the projected field, changes the page document at the same URL,
+and clicks Next and Close. A QuickViewTestPage records requests in place
+of Chromium. PageFindBar remains the default and the presentation fallback.
