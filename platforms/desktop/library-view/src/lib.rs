@@ -5,6 +5,7 @@ mod rail;
 pub use rail::{LibraryRail, RailAction, RailFrame, RailLayout, RailSection};
 pub mod board;
 mod field;
+pub mod folios;
 pub use field::LibraryField;
 pub mod media;
 mod search;
