@@ -4,6 +4,10 @@ use aven_command_ui::CommandRows;
 use aven_command_view::{CommandEditor, EditorEvent, EditorPlatform, TabRequest};
 use aven_find_wire::Delivery;
 use aven_sidebar_ui::{Id, Sidebar};
+use aven_sidebar_view::{
+    footer::{Platform, Space},
+    heading::Heading,
+};
 use aven_toolbar_view::{Host, ToolbarView};
 use eidos::{style, HostIntents, Ui};
 use serde::Deserialize;
@@ -32,6 +36,8 @@ struct Content<'a> {
     sidebar_token: Id,
     #[serde(borrow)]
     sidebar: &'a RawValue,
+    #[serde(borrow, default, deserialize_with = "present")]
+    heading: Option<&'a RawValue>,
     #[serde(borrow)]
     find: Option<&'a RawValue>,
     #[serde(borrow)]
@@ -40,6 +46,14 @@ struct Content<'a> {
     toolbar: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     focus_page: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeadingData {
+    name: String,
+    icon: String,
+    collapsed: bool,
 }
 
 #[derive(Deserialize)]
@@ -70,7 +84,7 @@ pub(super) fn object<'a, T: Deserialize<'a>>(data: &'a [u8]) -> Option<T> {
     serde_json::from_slice(data).ok()
 }
 
-// Distinguish an absent toolbar from an unsolicited explicit null.
+// Distinguish an absent field from an unsolicited explicit null.
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValue>, D::Error> {
     <&RawValue>::deserialize(d).map(Some)
 }
@@ -244,13 +258,23 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
                 })
             },
         );
-        let mut view =
-            DesktopView::mount_body(ui, id.as_str().into(), with_page, dismiss, move |intent| {
+        let platform = placement.map(|host| match host {
+            Host::Mac => Platform::Mac,
+            Host::Windows => Platform::Windows,
+        });
+        let mut view = DesktopView::mount_body(
+            ui,
+            id.as_str().into(),
+            with_page,
+            dismiss,
+            platform,
+            move |intent| {
                 owner.upgrade().is_some_and(|host| {
                     host.try_borrow()
                         .is_ok_and(|state| state.emit(&intents, intent))
                 })
-            });
+            },
+        );
         if let Body::Editor(platform, owner) = body {
             view.commands.factory = Some(factory(weak.clone(), platform, owner));
         }
@@ -345,6 +369,9 @@ impl Window {
     fn emit(&self, intents: &HostIntents, intent: Intent) -> bool {
         let send = |kind: &str, payload: String| self.send(intents, kind, &payload);
         match intent {
+            Intent::Pins(toggle) => {
+                String::from_utf8(toggle.wire()).is_ok_and(|s| send("sidebar", s))
+            }
             Intent::Sidebar(action) => {
                 String::from_utf8(action.wire()).is_ok_and(|s| send("sidebar", s))
             }
@@ -419,6 +446,28 @@ impl Window {
         if !sidebar.starts_with(b"{") || !Sidebar::default().replace(window, space, Some(sidebar)) {
             return None;
         }
+        let heading = if let Some(raw) = content.heading {
+            let (platform, _) = self.view.heading.as_ref()?;
+            let data: HeadingData = object(raw.get().as_bytes())?;
+            let mut glyphs = data.icon.chars();
+            if !matches!(glyphs.next(), Some('\u{E000}'..='\u{F8FF}')) || glyphs.next().is_some() {
+                return None;
+            }
+            Some(Heading {
+                window: window.into(),
+                presentation: content.sidebar_token.as_str().into(),
+                platform: *platform,
+                space: Space {
+                    id: space.into(),
+                    label: data.name,
+                    icon: data.icon,
+                },
+                collapsed: data.collapsed,
+                enabled: true,
+            })
+        } else {
+            None
+        };
         let mut delivery = None;
         let find = if let Some(find) = content.find {
             let find: Find = object(find.get().as_bytes())?;
@@ -519,7 +568,10 @@ impl Window {
             find,
             commands,
         };
-        if !self.view.apply(window, revision, Some(snapshot)) {
+        if !self
+            .view
+            .apply_frame(window, revision, Some(snapshot), heading)
+        {
             return None;
         }
         if let Some(input) = &input {
