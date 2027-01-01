@@ -1,8 +1,12 @@
 //! Owner-scoped Traffic Control draft. The owner resolves rules and destinations.
 use crate::preferences::{choices, present, symbol, within_menu_budget, Binding, Group, Object};
 use aven_desktop_identity::Id;
-use eidos::{style, Align, ButtonVariant, Icon, Justify, Ui};
+use eidos::{memo, signal, style, untrack, Align, ButtonVariant, Icon, Justify, Signal, Ui};
 use serde::{Deserialize, Deserializer};
+use std::{cell::RefCell, rc::Rc};
+
+type Preview = dyn Fn(u64, &str) -> Option<String>;
+const MAX_DRAFT: usize = 16_384;
 
 const MATCHES: [&str; 4] = ["Host", "URL contains", "URL starts with", "URL equals"];
 
@@ -43,6 +47,7 @@ struct Rule {
 
 #[derive(Clone, PartialEq)]
 struct Controls {
+    revision: u64,
     mac: bool,
     rules: Vec<Rule>,
     destinations: Vec<String>,
@@ -56,24 +61,49 @@ fn label(value: &str) -> bool {
     value.len() <= 4096 && !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
-pub struct TrafficControl(Group<Controls>);
+pub struct TrafficControl {
+    group: Group<Controls>,
+    committed: Rc<RefCell<String>>,
+}
+
+impl Drop for TrafficControl {
+    fn drop(&mut self) {
+        self.committed.take();
+    }
+}
 
 impl TrafficControl {
     pub fn mount(
         ui: &mut Ui,
         window: &str,
         session: &str,
+        preview: impl Fn(u64, &str) -> Option<String> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Group::mount(ui, window, session, emit, |_| "Traffic Control", render).map(Self)
+        let committed = Rc::<RefCell<String>>::default();
+        let draft = committed.clone();
+        let preview = Rc::new(preview);
+        let group = Group::mount(
+            ui,
+            window,
+            session,
+            emit,
+            |_| "Traffic Control",
+            move |ui, controls, binding| {
+                render(ui, controls, binding, draft.clone(), preview.clone())
+            },
+        )?;
+        Some(Self { group, committed })
     }
 
     pub fn reveal(&self, revision: u64) -> bool {
-        self.0.reveal(revision)
+        self.group.reveal(revision)
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
-        self.0
+        let mut available = false;
+        let accepted = self
+            .group
             .apply_bounded(revision, bytes, 1 << 20, |owner, data| {
                 let frame: Frame = serde_json::from_slice(data).ok()?;
                 if !owner.matches(frame.version, frame.window, frame.session, frame.revision)
@@ -123,7 +153,9 @@ impl TrafficControl {
                 choices(&destinations, None, frame.fallback)
                     .validate()
                     .ok()?;
+                available = frame.unavailable.is_none();
                 Some(Controls {
+                    revision,
                     mac,
                     rules,
                     destinations,
@@ -132,12 +164,23 @@ impl TrafficControl {
                     can_save: frame.can_save,
                     unavailable: frame.unavailable,
                 })
-            })
+            });
+        if !available {
+            self.committed.take();
+        }
+        accepted
     }
 }
 
-fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> bool {
+fn render(
+    ui: &mut Ui,
+    controls: Controls,
+    binding: Binding,
+    committed: Rc<RefCell<String>>,
+    preview: Rc<Preview>,
+) -> impl Fn() -> bool {
     let Controls {
+        revision,
         mac,
         rules,
         destinations,
@@ -155,6 +198,11 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
     let mut ready = None;
     let mut rows = Vec::new();
     let available = unavailable.is_none();
+    let input = signal(if available {
+        committed.borrow().clone()
+    } else {
+        String::new()
+    });
     if let Some(reason) = unavailable {
         ui.text(move || reason.clone());
     } else {
@@ -167,7 +215,7 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
                     ui.text(|| "Links from other apps use the first matching rule.".into())
                         .style(|| style! {secondary_text:true,shrink:1,min_width:0});
                 }
-                action(ui, &binding, "add", "Add Rule", can_add);
+                action(ui, &binding, "add", "Add Rule", can_add, || {});
             },
         );
         let viewport = if mac {
@@ -211,26 +259,96 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
                 ));
             },
         );
+        preview_field(
+            ui,
+            &binding,
+            revision,
+            input.clone(),
+            committed.clone(),
+            preview,
+        );
     }
+    let close = move || {
+        committed.take();
+        input.set(String::new());
+    };
     ui.row(style! {justify:Justify::End,gap:8}, |ui| {
         if available && !mac {
-            action(ui, &binding, "save", "Save", can_save);
+            action(ui, &binding, "save", "Save", can_save, close.clone());
         }
-        action(ui, &binding, "cancel", "Cancel", true);
+        action(ui, &binding, "cancel", "Cancel", true, close.clone());
         if available && mac {
-            action(ui, &binding, "save", "Save", can_save);
+            action(ui, &binding, "save", "Save", can_save, close.clone());
         }
     });
     move || ready.as_ref().is_none_or(|check| check()) && rows.iter().all(|check| check())
 }
 
-fn action(ui: &mut Ui, binding: &Binding, field: &'static str, title: &'static str, allowed: bool) {
+fn preview_field(
+    ui: &mut Ui,
+    binding: &Binding,
+    revision: u64,
+    input: Signal<String>,
+    committed: Rc<RefCell<String>>,
+    preview: Rc<Preview>,
+) {
+    let field = ui.input("Test a URL…", input.clone());
+    let live = binding.clone();
+    field.style(move || style! {min_width:0,enabled:live.enabled()});
+
+    // Keep only committed edits between owner revisions. A fresh revision
+    // resolves the retained draft again, never a cached destination.
+    let result = signal(None);
+    let update = result.clone();
+    let live = binding.clone();
+    let resolve = move |text: String| {
+        if !live.enabled() {
+            return;
+        }
+        if text.is_empty() || text.len() > MAX_DRAFT {
+            committed.take();
+            update.set(None);
+            return;
+        }
+        committed.replace(text.clone());
+        let name = preview(revision, &text);
+        update.set(
+            name.filter(|name| label(name))
+                .map(|name| (text, format!("Opens in {name}"))),
+        );
+    };
+    untrack(|| resolve(input.get()));
+    field.on_committed_edit(resolve);
+
+    // Native marked text can differ from the committed value.
+    let live = binding.clone();
+    let hint = memo(move || {
+        result.with(|answer| {
+            let (draft, text) = answer.as_ref()?;
+            (live.enabled() && input.with(|s| s == draft)).then(|| text.clone())
+        })
+    });
+    let read = hint.clone();
+    let caption = ui.text(move || read.get().unwrap_or_default());
+    caption.style(|| style! {secondary_text:true});
+    caption.visible(move || hint.with(Option::is_some));
+}
+
+fn action(
+    ui: &mut Ui,
+    binding: &Binding,
+    field: &'static str,
+    title: &'static str,
+    allowed: bool,
+    before_send: impl Fn() + 'static,
+) {
     let action = binding.clone();
     let live = binding.clone();
     ui.button_content(
         title,
         move || {
-            if allowed {
+            if allowed && action.enabled() {
+                before_send();
                 action.send(field, "1");
             }
         },
