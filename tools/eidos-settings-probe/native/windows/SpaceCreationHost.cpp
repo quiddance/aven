@@ -57,6 +57,7 @@ struct Probe : HiddenHost<Probe> {
     Clear
   };
   Stage stage = Initial;
+  int reported = -1;
   Field spaceName{nullptr};
   Field profile{nullptr};
   Picker picker{nullptr};
@@ -148,6 +149,19 @@ struct Probe : HiddenHost<Probe> {
         !choice.IsLoaded() || !primary || !primary.IsLoaded() || !dismiss ||
         !dismiss.IsLoaded() || (adding && (!extra || !extra.IsLoaded())) ||
         (retry && (!error || !error.IsLoaded()))) {
+      if (reported != stage) {
+        reported = stage;
+        const auto state = [](auto const& item) {
+          return !item ? 0 : item.IsLoaded() ? 2 : 1;
+        };
+        std::fprintf(stderr,
+                     "step=%d title=%d name=%d profile=%d inline=%d create=%d "
+                     "cancel=%d error=%d\n",
+                     reported, state(title), state(field), state(choice),
+                     state(extra), state(primary), state(dismiss),
+                     state(error));
+        std::fflush(stderr);
+      }
       Later(&Probe::Verify);
       return;
     }
