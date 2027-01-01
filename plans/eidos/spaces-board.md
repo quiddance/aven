@@ -13,7 +13,9 @@ These are source observations. No third-party application was inspected.
 The [shared board](../../platforms/desktop/library-view/src/board.rs) accepts
 only trusted display projections. Bind a fresh session UUID to each window
 opening, project only visible choices, and map each increasing revision to its
-own Core snapshot. Locked input has no title, profile, tint or rows. The owner
+own Core snapshot. [Core redaction](../../core/Sources/AvenCore/SpaceProtection.swift)
+retains the Space name. Each locked card receives its freshly approved name
+for the heading and action labels, without profile, tint or rows. The owner
 supplies permissions and must revalidate the emitted session, revision, Space
 and target before acting, then refresh or dismiss even after rejection. The
 same Eidos tree serves both clients. A revision retires all previous button
