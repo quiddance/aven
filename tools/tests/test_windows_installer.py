@@ -63,6 +63,23 @@ class WindowsInstallerTests(unittest.TestCase):
             for name in installer.TERMS:
                 self.assertIn(name, terms)
 
+    def test_arm64_nightly_requires_matching_identity_and_inventory(self):
+        self.payload()
+        with self.assertRaises(ValueError):
+            installer.prepare(self.source, self.root, "nightly", "arm64")
+        identity = dict(channel="nightly", arch="arm64", os="windows", signed=False, version="2027.1.1")
+        self.payload(**{"Nightly.json": json.dumps(identity)})
+        for arch in ("x64", "arm64"):
+            with self.assertRaises(ValueError):
+                installer.prepare(self.source, self.root, "nightly", arch)
+        with patch.object(installer, "ARM64_RUNTIME_SHA256", hashlib.sha256(self.inventory).hexdigest()):
+            installer.prepare(self.source, self.root, "nightly", "arm64")
+            self.assertIn('processorArchitecture="arm64"', (self.root / "app.manifest").read_text())
+            identity["channel"] = "stable"
+            self.payload("stable", **{"Stable.json": json.dumps(identity)})
+            with self.assertRaises(ValueError):
+                installer.prepare(self.source, self.root, "stable", "arm64")
+
     def test_wrong_or_mixed_channel(self):
         self.payload()
         for other in ("stable", "preview"):

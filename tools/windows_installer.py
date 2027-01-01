@@ -1,4 +1,4 @@
-"""Build an unsigned x64 WPF setup with a hash-bound ZIP overlay. No NuGet restore."""
+"""Build an unsigned Windows WPF setup with a hash-bound ZIP overlay. No NuGet restore."""
 
 import argparse
 import hashlib
@@ -18,6 +18,7 @@ TERMS = ("WindowsAppSDK-LICENSE.txt", "WebView2-LICENSE.txt", "Aven-LICENSE.txt"
 # Exact public inventory of the reviewed win-x64 runtime. Distribution checks
 # independently compare it to the hashes of the files staged by the SDK.
 RUNTIME_SHA256 = "74378995b74053153bb75352f4b7e3374095c54487f760f7d612a66c474fe796"
+ARM64_RUNTIME_SHA256 = "0fc2996985509ba9137bc6e8822d83d7c25ff7c49ae09f94b56b20347d5eac8e"
 REQUIRED = (
     "Aven.exe",
     "chrome.dll",
@@ -35,7 +36,9 @@ def compiler():
     return [dotnet, Path(root.rstrip("]")) / version / "Roslyn/bincore/csc.dll"]
 
 
-def identity(payload, channel):
+def identity(payload, channel, arch):
+    if arch != "x64" and (arch != "arm64" or channel != "nightly"):
+        raise ValueError("Unsupported Windows setup target")
     if channel not in ("stable", "nightly"):
         raise ValueError("Unknown channel")
     manifests = {n for n in payload.namelist() if n.casefold() in {"stable.json", "nightly.json"}}
@@ -46,9 +49,9 @@ def identity(payload, channel):
     if (metadata.get("channel"), metadata.get("os"), metadata.get("arch")) != (
         channel,
         "windows",
-        "x64",
+        arch,
     ) or metadata.get("signed") is not False:
-        raise ValueError("Expected matching unsigned Windows x64 payload")
+        raise ValueError("Expected matching unsigned Windows payload")
     version = metadata["version"]
     if not isinstance(version, str) or not re.fullmatch(
         r"(?:0|[1-9][0-9]{0,8})(?:[.](?:0|[1-9][0-9]{0,8})){2}", version
@@ -68,9 +71,10 @@ def sha256(stream):
     return digest.hexdigest()
 
 
-def verify_runtime(payload):
+def verify_runtime(payload, arch):
+    expected = ARM64_RUNTIME_SHA256 if arch == "arm64" else RUNTIME_SHA256
     inventory = payload.read("windows-runtime.json")
-    if hashlib.sha256(inventory).hexdigest() != RUNTIME_SHA256:
+    if hashlib.sha256(inventory).hexdigest() != expected:
         raise ValueError("Unreviewed Windows runtime inventory")
     for package in json.loads(inventory):
         for name, (_, digest) in package["files"].items():
@@ -79,7 +83,7 @@ def verify_runtime(payload):
                     raise ValueError(f"Changed Windows component {name}")
 
 
-def prepare(source, work, channel):
+def prepare(source, work, channel, arch="x64"):
     # Share file identity guards and Chromium's exact capability list with the
     # development finalizer. No script interpreter is required on the client.
     policy = (HERE.parent / "install_access.ps1").read_text()
@@ -103,15 +107,17 @@ def prepare(source, work, channel):
             for name in names
         ):
             raise ValueError("Invalid or duplicate setup files")
-        version = identity(payload, channel)
+        version = identity(payload, channel, arch)
         for item in REQUIRED:
             if not payload.getinfo(item).file_size:
                 raise ValueError(f"Missing {item}")
-        verify_runtime(payload)
+        verify_runtime(payload, arch)
         agreement = (HERE / "Agreement.txt").read_text(encoding="utf-8")
         terms = [agreement, *(name + "\n\n" + payload.read(name).decode("utf-8-sig") for name in TERMS)]
     (work / "Terms").write_bytes("\n\n".join(terms).encode("utf-8"))
     manifest = (HERE / "app.manifest").read_text()
+    if arch == "arm64":
+        manifest = manifest.replace('processorArchitecture="amd64"', 'processorArchitecture="arm64"')
     if channel == "stable":
         manifest = manifest.replace("Quiddance.Aven.Nightly.Setup", "Quiddance.Aven.Setup")
     (work / "app.manifest").write_text(manifest)
@@ -121,7 +127,7 @@ def prepare(source, work, channel):
     (work / "Config").write_text("\n".join(config), encoding="utf-8")
 
 
-def build(source, output, channel):
+def build(source, output, channel, arch="x64"):
     refs = Path(
         os.environ.get(
             "AVEN_NET48", r"C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8"
@@ -142,7 +148,7 @@ def build(source, output, channel):
     )
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
-        prepare(source, work, channel)
+        prepare(source, work, channel, arch)
         subprocess.run(
             [
                 *compiler(),
@@ -152,7 +158,8 @@ def build(source, output, channel):
                 "-deterministic+",
                 "-optimize+",
                 "-target:winexe",
-                "-platform:x64",
+                f"-platform:{arch}",
+                *(["-define:AVEN_ARM64"] if arch == "arm64" else []),
                 "-warnaserror+",
                 "-out:Setup.exe",
                 "-win32manifest:app.manifest",
@@ -177,7 +184,8 @@ def build(source, output, channel):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--channel", choices=("nightly", "stable"), required=True)
+    parser.add_argument("--arch", choices=("x64", "arm64"), default="x64")
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    build(args.source, args.output, args.channel)
+    build(args.source, args.output, args.channel, args.arch)

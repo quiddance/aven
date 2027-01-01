@@ -25,9 +25,9 @@ jobs:
       github.workflow_ref == 'quiddance/aven/.github/workflows/intel-rehearsal.yml@refs/heads/main' &&
       github.repository == 'quiddance/aven' && github.ref == 'refs/heads/main' && github.ref_protected &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.actor_id == '767890' &&
-      inputs.target == 'windows-x64' && (inputs.stage == 'assemble' || inputs.stage == 'verify')
+      (inputs.target == 'windows-x64' || inputs.target == 'windows-arm64') && (inputs.stage == 'assemble' || inputs.stage == 'verify')
     environment: desktop-engines
-    runs-on: windows-2025
+    runs-on: ${{ inputs.target == 'windows-arm64' && 'windows-11-arm' || 'windows-2025' }}
     timeout-minutes: 80
     outputs:
       handoff: ${{ steps.store.outputs.handoff || steps.work.outputs.verified }}
@@ -77,6 +77,7 @@ jobs:
         with:
           swift-version: '6.3.3'
           windows-minimal: true
+          windows-toolchain-variant: ${{ inputs.target == 'windows-arm64' && 'noasserts' || 'asserts' }}
       - name: Run isolated unsigned stage
         id: work
         run: python -I tools/desktop_rehearsal.py work

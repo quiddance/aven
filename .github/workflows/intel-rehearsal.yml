@@ -8,7 +8,7 @@ on:
         type: choice
         required: true
         default: macos-intel
-        options: [macos-intel, macos-arm64, windows-x64]
+        options: [macos-intel, macos-arm64, windows-x64, windows-arm64]
       digest:
         description: SHA-256 of the reviewed staged desktop package
         required: true
@@ -28,7 +28,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.target == 'windows-x64' && 'windows-x64-rehearsal' || 'signed-intel-rehearsal' }}
+  group: ${{ startsWith(inputs.target, 'windows-') && format('{0}-rehearsal', inputs.target) || 'signed-intel-rehearsal' }}
   cancel-in-progress: false
 jobs:
   plan:

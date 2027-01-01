@@ -38,6 +38,7 @@ class Rehearsal(unittest.TestCase):
         for target, fresh, retry in (
             ("macos-intel", "success,success,success,success,success", "skipped,skipped,skipped,success,success"),
             ("macos-arm64", "success,success,success,success,success", "skipped,skipped,skipped,success,success"),
+            ("windows-arm64", "success,skipped,skipped,success,skipped", "skipped,skipped,skipped,success,skipped"),
             ("windows-x64", "success,skipped,skipped,success,skipped", "skipped,skipped,skipped,success,skipped"),
         ):
             with patch.dict(os.environ, CLIENT_TARGET=target, UNSIGNED_DIGEST="", RECEIPT=""):
@@ -63,6 +64,32 @@ class Rehearsal(unittest.TestCase):
             self.assertRaises(ValueError),
         ):
             worker.plan()
+
+    def test_arm_windows_requires_native_runner_and_separate_storage(self):
+        with (
+            patch.dict(
+                os.environ,
+                CLIENT_TARGET="windows-arm64",
+                RUNNER_OS="Windows",
+                RUNNER_ARCH="ARM64",
+                REHEARSAL_STAGE="verify",
+                PREVIOUS_RUN="122",
+            ),
+            patch("platform.system", return_value="Windows"),
+            patch("platform.machine", return_value="ARM64"),
+        ):
+            self.assertEqual(worker.guard(), "verify")
+            self.assertEqual(worker.key("unsigned"), "probe/desktop-rehearsal/windows-arm64/122/unsigned.zip")
+            self.assertEqual(worker.key("engine"), "probe/desktop-v1/windows-arm64.zip")
+            with patch("platform.machine", return_value="AMD64"), self.assertRaises(ValueError):
+                worker.guard()
+            for change in (
+                dict(RUNNER_ARCH="X64"),
+                dict(CLIENT_TARGET="windows-x64"),
+                dict(REHEARSAL_STAGE="notarize"),
+            ):
+                with patch.dict(os.environ, change), self.assertRaises(ValueError):
+                    worker.guard()
 
     def test_unsigned_windows_scope(self):
         with (
@@ -329,7 +356,10 @@ class Rehearsal(unittest.TestCase):
         caller = (workflows / "intel-rehearsal.yml").read_text()
         job = (workflows / "intel-worker.yml").read_text()
         unsigned = (workflows / "desktop-worker.yml").read_text()
-        self.assertIn("runs-on: windows-2025", unsigned)
+        self.assertIn("inputs.target == 'windows-arm64' && 'windows-11-arm' || 'windows-2025'", unsigned)
+        self.assertIn("inputs.target == 'windows-arm64' && 'noasserts'", unsigned)
+        for workflow in (job, unsigned):
+            self.assertIn("inputs.target == 'windows-x64' || inputs.target == 'windows-arm64'", workflow)
         self.assertIn("environment: desktop-engines", unsigned)
         self.assertIn("secrets.WINDOWS_TRANSFER", unsigned)
         for secret in ("INTEL_TRANSFER", "macos-intel-signing", "SIGNER_", "TEST_", "HOSTED_"):

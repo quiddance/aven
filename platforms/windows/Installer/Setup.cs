@@ -21,6 +21,11 @@ namespace Aven.Setup
     internal sealed class Setup
     {
         enum Page { Start, Installing, Warning, Finishing, Done, Failed }
+#if AVEN_ARM64
+        const string Architecture = "ARM64";
+#else
+        const string Architecture = "x64";
+#endif
         readonly Window window;
         readonly Button primary, secondary, terms;
         readonly bool removing;
@@ -73,7 +78,7 @@ namespace Aven.Setup
             if (removing)
                 Show(Page.Start, "Remove " + Package.Product + "?", "Your profile and browsing data will stay on this PC.", "Uninstall");
             else
-                Show(Page.Start, Package.Product, "Windows x64  ·  " + Package.Version + "\n" +
+                Show(Page.Start, Package.Product, "Windows " + Architecture + "  ·  " + Package.Version + "\n" +
                     (installed ? "Your profile will be kept." : "Install for this Windows account."),
                     installed ? "Agree and update" : "Agree and install");
             terms.Visibility = removing ? Visibility.Collapsed : Visibility.Visible;

@@ -35,7 +35,7 @@ permissions:
   id-token: write
 jobs:
   unsigned:
-    if: inputs.target == 'windows-x64' && (inputs.stage == 'assemble' || inputs.stage == 'verify')
+    if: (inputs.target == 'windows-x64' || inputs.target == 'windows-arm64') && (inputs.stage == 'assemble' || inputs.stage == 'verify')
     uses: ./.github/workflows/desktop-worker.yml
     # Forward only these two names for the main-only worker environment.
     secrets:
