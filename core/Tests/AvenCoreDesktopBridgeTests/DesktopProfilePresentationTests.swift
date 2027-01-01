@@ -767,6 +767,43 @@ extension DesktopProfilePresentationTests {
         XCTAssertNil(try frame(saved)["resumeProviderDraft"])
     }
 
+    func testLateProviderValidationObservesAccessEvenAfterConsumption() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let active = savedProviders([], in: scope)
+        let locked = savedProviders([], in: scope, accessible: false)
+        for consumed in [false, true] {
+            for (admitted, facts) in [(false, active), (true, locked)] {
+                let pane = Profiles(navigation: navigation, macSource: source)
+                func resume() throws -> UInt64? {
+                    let data = try XCTUnwrap(
+                        pane.present(from: scope, current: mac, admitted: true, availability: active))
+                    let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+                    return frame["resumeProviderDraft"] as? UInt64
+                }
+                XCTAssertNil(try resume())
+                XCTAssertEqual(try resume(), 1)
+                let result = try XCTUnwrap(
+                    pane.validateProvider(
+                        "Docs", queryURL: "https://docs.test/%s", revision: 2,
+                        current: mac, admitted: true, availability: active))
+                XCTAssertGreaterThan(result.token, 0)
+                let action = event(pane, "addProvider|\(result.token)")
+                XCTAssertNil(
+                    pane.validateProvider(
+                        "", queryURL: "", revision: 1, current: mac, admitted: true, availability: active))
+                if consumed {
+                    XCTAssertNotNil(pane.resolve(action, current: mac, admitted: true, availability: active))
+                }
+                XCTAssertNil(
+                    pane.validateProvider(
+                        "", queryURL: "", revision: 1, current: mac, admitted: admitted, availability: facts))
+                XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: active))
+                XCTAssertNil(try resume())
+            }
+        }
+    }
+
     func testProviderDraftCannotCrossWithdrawalsBetweenActions() throws {
         let navigation = navigation(mac)
         let pane = Profiles(navigation: navigation, macSource: source)
@@ -842,8 +879,17 @@ extension DesktopProfilePresentationTests {
         XCTAssertEqual(
             pane.present(from: scope, current: mac, admitted: true, availability: updated, resetProviderDraft: true)?
                 .count, capacity)
-        XCTAssertNil(pane.present(from: scope, current: mac, admitted: true, availability: updated))
-        XCTAssertEqual(pane.present(from: scope, current: mac, admitted: true, availability: updated)?.count, capacity)
+        for revision in 4...6 {
+            let data = try XCTUnwrap(pane.present(from: scope, current: mac, admitted: true, availability: updated))
+            XCTAssertEqual(data.count, capacity)
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+            XCTAssertEqual(frame["revision"] as? Int, revision)
+            XCTAssertNil(frame["resumeProviderDraft"])
+            XCTAssertTrue(pane.isCurrent(current: mac, admitted: true, availability: updated))
+        }
+        XCTAssertEqual(
+            pane.resolve(event(pane, "removeProvider|7"), current: mac, admitted: true, availability: updated),
+            .confirmRemoveProvider(.init(selection: selected, engineRevision: 7), provider.id))
     }
 
     func testProviderDraftWindowsAccessRevision() throws {
