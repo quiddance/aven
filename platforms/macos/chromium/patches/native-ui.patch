@@ -139,7 +139,18 @@
  
  #include <algorithm>
  #include <iterator>
-@@ -5783,6 +5789,9 @@
+@@ -3168,6 +3174,10 @@
+ #endif
+
+   if (process_type == switches::kRendererProcess) {
++#if BUILDFLAG(IS_MAC)
++    if (AvenHideWebGLDebugInfo())
++      command_line->AppendSwitch("aven-reduce-webgl");
++#endif
+     content::RenderProcessHost* process =
+         content::RenderProcessHost::FromID(child_process_id);
+     if (process) {
+@@ -5783,6 +5793,9 @@
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -5365,3 +5376,24 @@ diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome
 +#endif
 
    SidePanelService* service = GetService();
+--- a/third_party/blink/renderer/modules/webgl/webgl_debug_renderer_info.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_debug_renderer_info.cc
+@@ -25,6 +25,8 @@
+
+ #include "third_party/blink/renderer/modules/webgl/webgl_debug_renderer_info.h"
+
++#include "base/command_line.h"
++
+ namespace blink {
+
+ WebGLDebugRendererInfo::WebGLDebugRendererInfo(
+@@ -37,7 +39,8 @@
+ }
+
+ bool WebGLDebugRendererInfo::Supported(WebGLRenderingContextBase*) {
+-  return true;
++  // The same extension tracker serves documents and OffscreenCanvas workers.
++  return !base::CommandLine::ForCurrentProcess()->HasSwitch("aven-reduce-webgl");
+ }
+
+ const char* WebGLDebugRendererInfo::ExtensionName() {

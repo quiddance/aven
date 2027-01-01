@@ -12,8 +12,8 @@ panic = "abort"
 
 [dependencies.lorica]
 git = "https://github.com/quiddance/lorica"
-rev = "d6ebfc025041c2c900f6975707a472fdfda6b4a8"
-features = ["cosmetic", "navigation"]
+rev = "0e0310de75b5685eac5534b71e47cd75c35b8cdd"
+features = ["cosmetic", "navigation", "advanced"]
 
 [features]
 default = ["list-updates"]

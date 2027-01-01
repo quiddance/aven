@@ -2,6 +2,12 @@
 
 Aven's [project policy](../AGENTS.md) governs research, implementation, and publication. The project retains earlier research sources and exposure details in private provenance records. The current UI reference links to Aven source and tests. The [Chromium lock](../platforms/macos/chromium/lock.json) identifies the upstream source used by the embedder and patch.
 
+## Advanced protection experiments — 1 January 2027
+
+**Behavior.** [QUI-671](https://linear.app/quiddance/issue/QUI-671) implements the evaluation scope of [QUI-426](https://linear.app/quiddance/issue/QUI-426), [QUI-428](https://linear.app/quiddance/issue/QUI-428) and [QUI-429](https://linear.app/quiddance/issue/QUI-429). Use existing request metadata only. Reduce a specific disclosure without changing rendering or generating an identifier. Default activation and user-facing controls require further qualification.
+
+**Implementation.** Aven aa524d04 and Lorica f0a5a30 are the starting revisions. Chromium 159.0.8154.113 supplies [response aliases](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/services/network/public/mojom/url_response_head.mojom) and [WebGL extension support](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/third_party/blink/renderer/modules/webgl/webgl_debug_renderer_info.cc). The [adapter](../chromium/adblock/src/advanced.rs) applies [Lorica 0e0310d](https://github.com/quiddance/lorica/tree/0e0310de75b5685eac5534b71e47cd75c35b8cdd/src/advanced.rs) policy. See [verification and rollout](SITE_FEATURES.md#advanced-protection-experiments). Synthetic fixtures use local inputs and read no graphics identifiers. No new assets, list sources, third-party packages or branding. Existing Chromium and list distribution requirements remain in force.
+
 ## Privacy settings layout — 31 December 2026
 
 **Behavior.** [QUI-587](https://linear.app/quiddance/issue/QUI-587) requests a compact Privacy group consistent with Aven’s Page Actions. The starting reference is the first-party Site protection panel in Aven f7c1719f and Lorica 77a1862. Its leading Back icon and aligned disclosure rows replace the centered text control and uneven row insets in Settings. Follow-up feedback on the isolated QUI-587 overview requested less space above the first row and below the last. Aven reduces only the surrounding card inset. The [UI guide](UI_BEHAVIOR.md#privacy) describes the result.
