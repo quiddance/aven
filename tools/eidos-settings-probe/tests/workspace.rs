@@ -66,6 +66,24 @@ impl Window {
         self.drain(expected);
     }
 
+    fn preview(&self, input: &[u8], allowed: bool) {
+        assert_eq!(
+            unsafe { eidos_ui_snapshot(self.0, bytes(input)) },
+            i32::from(allowed)
+        );
+        self.drain(&[]);
+    }
+
+    fn interrupted(&self, visible: bool) {
+        assert_eq!(
+            unsafe { (*self.0).inspect() }
+                .iter()
+                .filter(|n| n.text == "Interrupted.zip")
+                .count(),
+            usize::from(visible)
+        );
+    }
+
     fn flyout(&self, allowed: bool) {
         assert_eq!(
             unsafe { eidos_ui_snapshot(self.0, bytes(b"open-downloads-library")) },
@@ -79,6 +97,8 @@ impl Window {
         let entry = self.id("Downloads");
         if platform == 2 {
             self.click(entry, &["flyout"]);
+            self.interrupted(true);
+            self.preview(b"hide-recent", false);
             self.click(entry, &[]);
             self.flyout(true);
         } else {
@@ -96,7 +116,28 @@ fn exercise(platform: u32) {
     let root = Window(aven_workspace_probe_create(platform));
     assert!(!root.0.is_null());
     root.drain(&[]);
+    let work = root.id("Work");
+    root.click(work, &["collapse"]);
+    root.click(work, &[]);
+    root.interrupted(false);
+    root.preview(b"hide-recent", false);
+    root.preview(b"show-recent", true);
+    root.preview(b"show-recent", false);
+    root.interrupted(true);
+    root.flyout(false);
+    let pause = (platform == 2).then(|| root.id("Pause Example.txt"));
+    root.preview(b"hide-recent", true);
+    root.interrupted(false);
+    root.preview(b"show-recent", true);
+    if let Some(old) = pause {
+        assert_ne!(old, root.id("Pause Example.txt"));
+        assert_eq!(unsafe { eidos_ui_event(root.0, old, 0, bytes(&[]), 0) }, 0);
+        root.drain(&[]);
+    }
     root.open(platform);
+    root.preview(b"show-recent", false);
+    root.preview(b"hide-recent", false);
+    root.interrupted(true);
     let back = root.id("Back to Browser");
     let spaces = root.id("Spaces");
     root.click(root.id("Archived Tabs"), &["archive"]);
@@ -109,6 +150,9 @@ fn exercise(platform: u32) {
     assert_eq!(root.id("Back to Browser"), back);
     root.click(back, &["back"]);
     root.click(tab, &[]);
+    root.click(work, &[]);
+    root.interrupted(false);
+    root.click(root.id("Work"), &["collapse"]);
     root.open(platform);
     root.click(root.id("Spaces"), &["spaces"]);
     root.click(tab, &[]);

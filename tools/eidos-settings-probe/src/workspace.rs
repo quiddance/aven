@@ -11,6 +11,7 @@ use aven_library_view::{
 };
 use aven_sidebar_view::{
     footer::{Action, Footer, FooterView, Platform, Space},
+    heading::{Heading, HeadingView},
     SidebarView,
 };
 use eidos::{effect, on_cleanup, signal, style, Align, HostIntents, Signal, Ui};
@@ -27,10 +28,17 @@ const TRANSFERS: &str =
     include_str!("../../../platforms/desktop/download-view/tests/fixtures/download-v1.jsonl");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum Recent {
+    Hover,
+    Flyout,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Route {
     revision: u64,
     section: Option<RailSection>,
-    flyout: bool,
+    recent: Option<Recent>,
+    preview_generation: u64,
     folio_grant: Option<u64>,
 }
 
@@ -49,14 +57,42 @@ impl Fixture {
             self.route.set(Route {
                 revision,
                 section,
-                flyout: false,
+                recent: None,
+                preview_generation: 0,
                 folio_grant: section.and(prior.folio_grant),
             });
         }
     }
 
-    fn browser(&self, ui: &mut Ui, opening: &str) {
+    fn browser(&self, ui: &mut Ui, opening: &str, revision: u64) {
         ui.column(style! {width:300,height:670,align:Align::Stretch}, |ui| {
+            let owner = self.clone();
+            let presentation = opening.to_owned();
+            let heading = HeadingView::mount(ui, move |toggle| {
+                let route = owner.route.get();
+                if route.section.is_none()
+                    && route.revision == revision
+                    && toggle.window == WINDOW
+                    && toggle.presentation == presentation
+                    && toggle.space == SPACE
+                    && !toggle.collapsed
+                {
+                    owner.sink.send("collapse");
+                }
+            });
+            let work = Space {
+                id: SPACE.into(),
+                label: "Work".into(),
+                icon: "\u{F04D}".into(),
+            };
+            assert!(heading.apply(Some(Heading {
+                window: WINDOW.into(),
+                presentation: opening.into(),
+                platform: self.platform,
+                space: work.clone(),
+                collapsed: false,
+                enabled: true,
+            })));
             let mut sidebar = None;
             ui.column(style! {grow:1,min_height:0}, |ui| {
                 sidebar = Some(SidebarView::mount(ui, |_| {}));
@@ -64,15 +100,35 @@ impl Fixture {
             let sidebar = sidebar.unwrap();
             assert!(sidebar.apply(WINDOW, SPACE, Some((opening, ROWS))));
             let owner = self.clone();
+            let route = self.route.clone();
+            ui.for_each_keyed(
+                move || {
+                    let state = route.get();
+                    state
+                        .recent
+                        .map(|_| state.preview_generation)
+                        .into_iter()
+                        .collect()
+                },
+                |generation| *generation,
+                move |ui, generation| {
+                    owner.transfers(ui, sample_id(revision, generation.get()), Sample::All, true);
+                },
+            );
+            let owner = self.clone();
             let footer = FooterView::mount(ui, move |event| {
                 let mut route = owner.route.get();
-                if route.section.is_some() || route.flyout {
+                if route.section.is_some()
+                    || route.revision != revision
+                    || route.recent == Some(Recent::Flyout)
+                {
                     return;
                 }
                 match event.action {
                     Action::LibraryDownloads => owner.go("downloads", Some(Downloads)),
                     Action::Downloads if owner.sink.send("flyout") => {
-                        route.flyout = true;
+                        route.recent = Some(Recent::Flyout);
+                        route.preview_generation += 1;
                         owner.route.set(route);
                     }
                     _ => {}
@@ -86,13 +142,12 @@ impl Fixture {
                 selected: SPACE.into(),
                 downloads_label: "Downloads".into(),
                 spaces: vec![Space {
-                    id: SPACE.into(),
                     label: "Space Work".into(),
-                    icon: "\u{F04D}".into()
+                    ..work
                 }],
                 new_tab_only: false,
             })));
-            on_cleanup(move || drop((sidebar, footer)));
+            on_cleanup(move || drop((heading, sidebar, footer)));
         });
     }
 
@@ -330,6 +385,36 @@ impl Fixture {
         });
     }
 
+    fn transfers(&self, ui: &mut Ui, session: String, sample: Sample, recent: bool) {
+        let (host, index) = match self.platform {
+            #[cfg(target_vendor = "apple")]
+            Platform::Mac => (Host::Mac, 1),
+            #[cfg(not(target_vendor = "apple"))]
+            Platform::Mac => unreachable!("Apple transfer templates require AppKit"),
+            Platform::Windows => (
+                Host::Windows {
+                    animations_enabled: signal(false),
+                },
+                0,
+            ),
+        };
+        let mut view = if recent {
+            DownloadView::mount_recent(ui, host, WINDOW, |_| true, |_, _, _| {})
+        } else {
+            DownloadView::mount(ui, host, WINDOW, |_| true, |_, _, _| {})
+        }
+        .unwrap();
+        let mut data: serde_json::Value =
+            serde_json::from_str(TRANSFERS.lines().nth(index).unwrap()).unwrap();
+        data["window"] = WINDOW.into();
+        data["rows"].as_array_mut().unwrap().retain(|row| {
+            sample == Sample::All || (sample == Sample::Match && row["title"] == "Interrupted.zip")
+        });
+        data["token"] = session.into();
+        assert!(view.apply(1, 1, &serde_json::to_vec(&data).unwrap()));
+        on_cleanup(move || drop(view));
+    }
+
     fn results(
         &self,
         ui: &mut Ui,
@@ -340,30 +425,7 @@ impl Fixture {
     ) {
         match section {
             Downloads => {
-                let (host, index) = match self.platform {
-                    #[cfg(target_vendor = "apple")]
-                    Platform::Mac => (Host::Mac, 1),
-                    #[cfg(not(target_vendor = "apple"))]
-                    Platform::Mac => unreachable!("Apple transfer templates require AppKit"),
-                    Platform::Windows => (
-                        Host::Windows {
-                            animations_enabled: signal(false),
-                        },
-                        0,
-                    ),
-                };
-                let mut view =
-                    DownloadView::mount(ui, host, WINDOW, |_| true, |_, _, _| {}).unwrap();
-                let mut data: serde_json::Value =
-                    serde_json::from_str(TRANSFERS.lines().nth(index).unwrap()).unwrap();
-                data["window"] = WINDOW.into();
-                data["rows"].as_array_mut().unwrap().retain(|row| {
-                    sample == Sample::All
-                        || (sample == Sample::Match && row["title"] == "Interrupted.zip")
-                });
-                data["token"] = session.into();
-                assert!(view.apply(1, 1, &serde_json::to_vec(&data).unwrap()));
-                on_cleanup(move || drop(view));
+                self.transfers(ui, session, sample, false);
             }
             Media => {
                 let selected = signal((1u64, None::<u64>));
@@ -500,7 +562,8 @@ pub extern "C" fn aven_workspace_probe_create(platform: u32) -> *mut Ui {
             route: signal(Route {
                 revision: 1,
                 section: None,
-                flyout: false,
+                recent: None,
+                preview_generation: 0,
                 folio_grant: None,
             }),
             sink: ui.host_intents(),
@@ -518,7 +581,7 @@ pub extern "C" fn aven_workspace_probe_create(platform: u32) -> *mut Ui {
                     if state.section.is_some() {
                         content.library(ui, opening);
                     } else {
-                        content.browser(ui, &opening);
+                        content.browser(ui, &opening, state.revision);
                     }
                 });
             },
@@ -526,7 +589,19 @@ pub extern "C" fn aven_workspace_probe_create(platform: u32) -> *mut Ui {
         ui.on_snapshot(move |input| {
             let mut route = owner.route.get();
             match input {
-                b"open-downloads-library" if route.flyout => owner.go("downloads", Some(Downloads)),
+                // Synthetic owner delivery after hover dwell or leave, without a timer.
+                b"show-recent" if route.section.is_none() && route.recent.is_none() => {
+                    route.preview_generation += 1;
+                    route.recent = Some(Recent::Hover);
+                    owner.route.set(route);
+                }
+                b"hide-recent" if route.recent == Some(Recent::Hover) => {
+                    route.recent = None;
+                    owner.route.set(route);
+                }
+                b"open-downloads-library" if route.recent == Some(Recent::Flyout) => {
+                    owner.go("downloads", Some(Downloads))
+                }
                 b"allow-sample-folios"
                     if route.section == Some(Downloads) && route.folio_grant.is_none() =>
                 {
