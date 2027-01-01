@@ -116,6 +116,69 @@ final class DesktopSidebarIntentTests: XCTestCase {
         withExtendedLifetime(owner) {}
     }
 
+    private func headingPrefix(_ state: DesktopSidebarState, _ frame: DesktopSidebarBinding.Presentation) -> String {
+        "1|\(state.windowID)|\(state.spaceID)|\(frame.token)|"
+    }
+
+    func testHeadingRequiresOptInExactObservedFlagAndFreshPresentation() throws {
+        let (owner, state, _) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let legacy = try XCTUnwrap(binding.present(state))
+        let forged = Data((headingPrefix(state, legacy) + "pins|0").utf8)
+        XCTAssertNil(binding.resolve(forged, state: state))
+
+        let frame = try XCTUnwrap(binding.present(state, headingActive: true))
+        let prefix = headingPrefix(state, frame)
+        let valid = Data((prefix + "pins|0").utf8)
+        XCTAssertNil(binding.resolve(forged, state: state))
+        for suffix in ["pins", "pins|", "pins|1", "pins|00", "pins|false", "pins|0|", "pins|0\n", "pins|0\0"] {
+            XCTAssertNil(binding.resolve(Data((prefix + suffix).utf8), state: state))
+        }
+        for id in [state.windowID, state.spaceID, frame.token] {
+            let other = prefix.replacingOccurrences(of: id.uuidString, with: UUID().uuidString)
+            XCTAssertNil(binding.resolve(Data((other + "pins|0").utf8), state: state))
+        }
+        owner.visitSnapshot { _ in XCTAssertNil(binding.resolve(valid, state: state)) }
+        var changed = state
+        changed.loadedTabIDs.removeAll()
+        XCTAssertNil(binding.resolve(valid, state: changed))
+        let revision = owner.revision
+        XCTAssertEqual(binding.resolve(valid, state: state), .workspace(.togglePins, state.spaceID))
+        XCTAssertEqual(owner.revision, revision)
+        XCTAssertFalse(binding.isCurrent(state))
+        XCTAssertNil(binding.resolve(valid, state: state))
+
+        let old = try XCTUnwrap(binding.present(state, headingActive: true))
+        try owner.regularSidebarAction(in: nil, expectedSpace: state.spaceID, kind: 0, item: nil, anchor: nil)
+        XCTAssertNil(binding.resolve(Data((headingPrefix(state, old) + "pins|1").utf8), state: state))
+        let fresh = try XCTUnwrap(binding.present(state, headingActive: true))
+        let current = headingPrefix(state, fresh)
+        XCTAssertNil(binding.resolve(Data((current + "pins|0").utf8), state: state))
+        XCTAssertEqual(
+            binding.resolve(Data((current + "pins|1").utf8), state: state), .workspace(.togglePins, state.spaceID))
+    }
+
+    func testHeadingTargetsChildSpaceEvenWhenEmptyAndRetiresOnWindowChange() throws {
+        let (owner, primary, _) = try fixture()
+        let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+        let other = try XCTUnwrap(owner.snapshot?.spaces.last)
+        let state = DesktopSidebarState(windowID: child.id, spaceID: other.id)
+        let binding = DesktopSidebarBinding(owner: owner, window: child.id)
+        XCTAssertNil(binding.present(state, headingActive: true))
+        try owner.selectRegularWindow(id: child.id, action: Action.selectSpace.rawValue, target: other.id.uuidString)
+        let frame = try XCTUnwrap(binding.present(state, headingActive: true))
+        let action = Data((headingPrefix(state, frame) + "pins|0").utf8)
+        XCTAssertNil(binding.resolve(action, state: primary))
+        XCTAssertEqual(binding.resolve(action, state: state), .workspace(.togglePins, other.id))
+        try owner.regularSidebarAction(in: child.id, expectedSpace: other.id, kind: 0, item: nil, anchor: nil)
+        XCTAssertEqual(owner.sidebarSnapshot(in: child.id, state: state)?.pinsCollapsed, true)
+        XCTAssertEqual(owner.sidebarSnapshot(in: primary.windowID, state: primary)?.pinsCollapsed, false)
+        let latest = try XCTUnwrap(binding.present(state, headingActive: true))
+        let stale = Data((headingPrefix(state, latest) + "pins|1").utf8)
+        owner.closeRegularWindow(child.id)
+        XCTAssertNil(binding.resolve(stale, state: state))
+    }
+
     func testSplitReplacementInvalidatesEvenRetainedPane() throws {
         let (owner, state, _) = try fixture()
         let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
@@ -160,10 +223,15 @@ final class DesktopSidebarIntentTests: XCTestCase {
             try grant()
             let input = try actions(binding, state)[0]
             XCTAssertNotNil(binding.resolve(input, state: state))
+            let heading = DesktopSidebarBinding(owner: owner, window: state.windowID)
+            let frame = try XCTUnwrap(heading.present(state, headingActive: true))
+            let toggle = Data((headingPrefix(state, frame) + "pins|0").utf8)
             try owner.lockProtectedSpace(state.spaceID)
+            XCTAssertNil(heading.resolve(toggle, state: state))
             XCTAssertNil(binding.resolve(input, state: state))
             try grant()
             XCTAssertNil(binding.resolve(input, state: state))
+            XCTAssertNil(heading.resolve(toggle, state: state))
             let latest = try actions(binding, state)[0]
             XCTAssertNotNil(binding.resolve(latest, state: state))
             withExtendedLifetime(owner) {}
