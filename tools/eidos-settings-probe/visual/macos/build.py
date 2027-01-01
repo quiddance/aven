@@ -71,6 +71,9 @@ def link(args):
     commands = json.loads((debug / "description.json").read_text())["swiftCommands"]
     FIND["check_reference_objects"](reference_root, debug, commands)
     flags = next(c for c in commands.values() if c["moduleName"] == "AvenUI")["otherArguments"]
+    package = flags[flags.index("-package-name") + 1]
+    if not package.isidentifier():
+        raise SystemExit("Invalid reference package name")
     maps = [x for i, flag in enumerate(flags) if flag == "-Xcc" for x in flags[i : i + 2]]
     modules = ["AvenCore", "AvenWebKit", "AvenBridge", "CustosMac", "AvenKit", "AvenUI"]
     objects = [p for name in modules for p in sorted((debug / (name + ".build")).glob("*.o"))]
@@ -119,7 +122,7 @@ def link(args):
                     "-swift-version",
                     "5",
                     "-package-name",
-                    "aven",
+                    package,
                     "-parse-as-library",
                     "-module-cache-path",
                     OUT / "cache",

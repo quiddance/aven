@@ -2,7 +2,8 @@
 
 Capture the full header viewport at 560 × 112 and 460 × 112 points, light and
 dark. Each pair uses two fresh mounts, first Work (index 0, two Spaces), then
-Personal (index 1, no Spaces). Both use the default profile icon. The window
+Personal (index 1, no Spaces). Both reference profiles use the default icon. The Eidos picker shows text only.
+The window
 owns focus. Neither menu opens. These frames cover only the resting header.
 
 ## Reference and candidate
