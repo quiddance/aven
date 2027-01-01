@@ -1,0 +1,133 @@
+"""Synthetic WinUI Profiles streams only. No guest or browser required."""
+
+import hashlib
+import importlib.util
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from tools import desktop_snapshots
+
+SOURCE = Path(__file__).parents[1] / "eidos-settings-probe/visual/windows/frames.py"
+SPEC = importlib.util.spec_from_file_location("profile_windows_frames", SOURCE)
+frames = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(frames)
+MAIN = "dbcc41058644399a277b1ed6dd0a672e1af7a5a9"
+HEAD = "c" * 40
+BUILD = "b" * 64
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def stream(role):
+    raw = bytearray()
+    for theme in ("light", "dark"):
+        for width in (610, 510):
+            for index in (0, 1):
+                raw.extend(f"2814751490713611 en-US normal normal 100 {role} {theme} {index} {width} 216\n".encode())
+                raw.extend(bytes([index, role == "candidate", theme == "dark", 255]))
+                raw.extend(b"\xff" * (width * 216 * 4 - 4))
+    return bytes(raw)
+
+
+class ProfileFrames(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.output = self.root / "new"
+        self.args = [str(self.output), "--build", BUILD, "--candidate-revision", HEAD]
+        for name in ("ref1", "cand1", "ref2", "cand2"):
+            path = self.root / f"{name}.bgra"
+            data = stream("main" if name.startswith("ref") else "candidate")
+            path.write_bytes(data)
+            self.args.extend(["--" + name, str(path), digest(data)])
+
+    def reject(self, args):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            frames.main(args)
+        self.assertEqual(error.exception.code, 2)
+        self.assertFalse(self.output.exists())
+
+    def test_paired_preserves_bytes_and_independent_repeat_identity(self):
+        with redirect_stdout(io.StringIO()):
+            frames.main(self.args)
+        baseline = self.output / "ref1"
+        required = self.output / "required.json"
+        spec = json.loads(required.read_bytes())
+        self.assertEqual([f["width"] for f in spec["frames"]], [610, 610, 510, 510] * 2)
+        self.assertEqual(spec["frames"][0]["os"], "10.0.26300.10251")
+        for path in self.root.glob("*.bgra"):
+            self.assertEqual(digest(path.read_bytes()), self.args[self.args.index(str(path)) + 1])
+            capture = self.output / path.stem
+            data = json.loads((capture / "manifest.json").read_bytes())
+            self.assertEqual(data["run"], path.name)
+            self.assertEqual(data["build"], BUILD)
+            with path.open("rb") as source:
+                for frame in data["frames"]:
+                    source.readline()
+                    self.assertEqual(
+                        (capture / (frame["id"] + ".raw")).read_bytes(), source.read(frame["width"] * 216 * 4)
+                    )
+        command = [
+            "paired",
+            required,
+            baseline,
+            self.output / "cand1",
+            "--baseline-sha256",
+            digest((baseline / "manifest.json").read_bytes()),
+            "--main-revision",
+            MAIN,
+            "--candidate-revision",
+            HEAD,
+            "--main-repeat",
+            self.output / "ref2",
+            "--candidate-repeat",
+            self.output / "cand2",
+        ]
+        with redirect_stdout(io.StringIO()) as stdout:
+            status = desktop_snapshots.main([str(arg) for arg in command])
+        self.assertEqual(status, 1)
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["main_repeat"]["changed"], [])
+        self.assertEqual(report["candidate_repeat"]["changed"], [])
+        self.assertEqual(len(report["changed"]), 8)
+        self.assertEqual(report["repeat_cross"]["changed"], report["changed"])
+
+    def test_rejects_malformed_last_capture_before_writing(self):
+        path = self.root / "cand2.bgra"
+        good = path.read_bytes()
+        prefix = good[: -510 * 216 * 4]
+        for bad in (
+            good[:-1],
+            good + b"x",
+            good.replace(b"candidate", b"main"),
+            good.replace(b"dark 1 510 216", b"dark 0 510 216"),
+            good.replace(b"610 216\n", b"610 216\r\n"),
+            good.replace(b"510 216", b"510 215"),
+            good.replace(b"normal 100", b"reduced 100", 1),
+            good.replace(b"en-US", b"en-GB"),
+            good.replace(b"100 ", b"125 "),
+            prefix + b"\xff" * (510 * 216 * 4),
+            prefix + b"\x01\x00\x00\x00" + bytes(510 * 216 * 4 - 4),
+        ):
+            path.write_bytes(bad)
+            self.reject([*self.args[:-1], digest(bad)])
+
+    def test_no_reuse_or_overwrite(self):
+        self.reject([*self.args[:-1], "0" * 64])
+        self.reject([*self.args[:-2], *self.args[9:11]])
+        self.reject([*self.args[:2], "bad", *self.args[3:]])
+        self.reject([*self.args[:4], HEAD[:-1], *self.args[5:]])
+        self.output.mkdir()
+        marker = self.output / "required.json"
+        marker.write_bytes(b"keep")
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            frames.main(self.args)
+        self.assertEqual(list(self.output.iterdir()), [marker])
+        self.assertEqual(marker.read_bytes(), b"keep")
