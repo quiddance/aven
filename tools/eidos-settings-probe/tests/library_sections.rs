@@ -128,3 +128,143 @@ fn windows_library_sections() {
 fn mac_library_sections() {
     exercise(1, "…")
 }
+
+// A long section must scroll within the drawer instead of growing the rail
+// beyond the host. Fixed text measurements exercise both host layouts.
+fn check_viewport(root: &Root) {
+    unsafe extern "C" fn measure(
+        _: *mut std::ffi::c_void,
+        _: u32,
+        _: f32,
+        _: f32,
+    ) -> eidos::UiSize {
+        eidos::UiSize {
+            width: 100.,
+            height: 24.,
+        }
+    }
+    let rail = root.id("Folios");
+    let back = root.id("Back to Browser");
+    let last = root.id("Sketch 34");
+    let nodes = unsafe { (*root.0).inspect() };
+    let mut ancestor = nodes.iter().find(|n| n.id == last).unwrap();
+    while ancestor.kind != 6 {
+        ancestor = nodes
+            .iter()
+            .find(|n| Some(n.id) == ancestor.parent)
+            .unwrap();
+    }
+    let mut frames = eidos::Frames::default();
+    // No other call into the root while the returned frames are borrowed.
+    unsafe {
+        assert_eq!(
+            eidos::eidos_ui_layout(
+                root.0,
+                1080.,
+                670.,
+                Some(measure),
+                std::ptr::null_mut(),
+                &mut frames
+            ),
+            1
+        );
+        assert!(frames.len > 0);
+        let output = std::slice::from_raw_parts(frames.data, frames.len);
+        let frame = |id| output.iter().find(|f| f.id == id).unwrap();
+        for f in [frame(rail), frame(back), frame(ancestor.id)] {
+            assert!(
+                f.y >= 0. && f.height > 0. && f.y + f.height <= 670.,
+                "{f:?}"
+            );
+        }
+        assert!(frame(last).y > frame(ancestor.id).y + frame(ancestor.id).height);
+    }
+}
+
+fn folios(platform: u32, suffix: &str) {
+    let root = Root(aven_workspace_probe_create(platform));
+    assert!(!root.0.is_null());
+    let snapshot = |name: &str| unsafe { eidos_ui_snapshot(root.0, bytes(name)) };
+    let has = |label: &str| {
+        unsafe { (*root.0).inspect() }
+            .iter()
+            .any(|node| node.label == label)
+    };
+    assert_eq!(snapshot("allow-sample-folios"), 0);
+    root.click(root.id("Downloads"));
+    if platform == 2 {
+        assert_eq!(snapshot("open-downloads-library"), 1);
+    }
+    assert!(!has("Folios"));
+    assert_eq!(snapshot("allow-sample-folios"), 1);
+    assert_eq!(snapshot("allow-sample-folios"), 0);
+    let detached = root.id("Folios");
+    root.markers();
+    eidos::batch(|| {
+        assert_eq!(snapshot("revoke-sample-folios"), 1);
+        assert_eq!(snapshot("allow-sample-folios"), 1);
+    });
+    root.click(detached);
+    assert!(root.markers().is_empty());
+    let rail = root.id("Folios");
+    assert_ne!(rail, detached);
+    root.click(rail);
+    let prompt = format!("Search Folios{suffix}");
+    let field = root.id(&prompt);
+    check_viewport(&root);
+    let draft = root.id("Board draft");
+    root.markers();
+    eidos::batch(|| {
+        assert_eq!(root.edit(field, "Orbit"), 1);
+        root.click(draft);
+    });
+    assert_eq!(root.markers(), [b"edit".to_vec()]);
+    assert_eq!(field, root.id(&prompt));
+    assert!(!has("Board draft"));
+    root.click(root.id("Orbit notes"));
+    assert_eq!(root.markers(), [b"folio-choice".to_vec()]);
+    assert_eq!(root.edit(field, "none"), 1);
+    assert!(root.contains("No matching Folios"));
+    root.click(root.id("Clear Search"));
+    assert_eq!(root.markers(), [b"edit".to_vec(), b"clear".to_vec()]);
+    root.click(root.id("New Folio"));
+    assert_eq!(root.markers(), [b"folio-new".to_vec()]);
+    let select = root.id("Board draft");
+    let create = root.id("New Folio");
+    eidos::batch(|| {
+        assert_eq!(snapshot("revoke-sample-folios"), 1);
+        root.click(select);
+        root.click(create);
+    });
+    assert!(!has("Folios") && !has(&prompt) && !has("New Folio"));
+    assert!(!root.contains("Board draft") && !root.contains("Orbit notes"));
+    assert!(root.contains("Interrupted.zip"));
+    assert_eq!(snapshot("revoke-sample-folios"), 0);
+    root.click(rail);
+    assert_eq!(snapshot("allow-sample-folios"), 1);
+    root.click(root.id("Folios"));
+    assert_eq!(root.markers(), [b"folios".to_vec()]);
+    assert_ne!(field, root.id(&prompt));
+    root.edit(field, "late");
+    root.click(select);
+    root.click(create);
+    assert!(root.markers().is_empty());
+    root.click(root.id("Back to Browser"));
+    assert_eq!(root.markers(), [b"back".to_vec()]);
+    root.click(root.id("Downloads"));
+    if platform == 2 {
+        assert_eq!(snapshot("open-downloads-library"), 1);
+    }
+    assert!(!has("Folios"));
+}
+
+#[test]
+fn windows_folios_require_access() {
+    folios(2, "");
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn mac_folios_require_access() {
+    folios(1, "…");
+}

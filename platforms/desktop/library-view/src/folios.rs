@@ -74,7 +74,7 @@ impl FolioList {
             );
         };
         // Retire revision-bound controls without replacing the scroll viewport.
-        ui.column(style! {grow:1,min_height:0,gap:12}, |ui| {
+        ui.column(style! {grow:1,shrink:1,min_height:0,gap:12}, |ui| {
             section(ui, Content::header);
             ui.scroll(style! {grow:1,min_height:0}, |ui| {
                 section(ui, Content::results)

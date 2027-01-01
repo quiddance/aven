@@ -1,4 +1,4 @@
-# Shared workspace navigation · QUI-680 through QUI-685
+# Shared workspace navigation · QUI-680 through QUI-686
 
 ## What is shared
 
@@ -15,6 +15,8 @@ On 1 January 2027 the behavioral references were Aven `afa2544e`, the sources li
 [The combined fixture](../../tools/eidos-settings-probe/src/workspace.rs) mounts sidebar rows and footer, Library navigation, Downloads, Media and Clipboard, Archived Tabs and Spaces in a single Eidos root. It has synthetic inputs and no browser effects. The [interaction tests](../../tools/eidos-settings-probe/tests/workspace.rs) cover Mac and Windows entry, selection, reselect, Back, reopen, tab selection and retired clicks. The Windows flyout handoff is simulated. [Drawer tests](../../platforms/desktop/library-view/tests/drawer.rs) cover retention, stale input, batched revocation and teardown.
 
 The [section tests](../../tools/eidos-settings-probe/tests/library_sections.rs) drive the [same search editor](library-field.md) in Downloads, [Media and Clipboard](media-list.md) and Archived Tabs. Each section owns one editor during edits. Synthetic result sets check filtering, clearing and rejection of outdated choices, including a click during an edit. The fixture contains no real clipboard data. It does not implement production search policy.
+
+The [active Folios list](folios-list.md) starts unavailable. The synthetic owner can allow sample entries while Downloads is open. The same section tests exercise filtering, selection and New, drop a click during an edit, and reject actions during and after revocation. Revocation in the fixture returns to Downloads. Back clears this grant. A fresh opening requires another grant. Only fixed markers leave the fixture. Document operations and the existing drawing editor are outside this test.
 
 The [AppKit fixture](../../tools/eidos-settings-probe/native/WorkspaceHost.swift) uses the same root. Build on Mac using the combined settings probe static library, EidosHost, WorkspaceProbe.h, AvenIcon.swift and AvenKit's icon catalog and resources. Place AvenIcons.ttf beside the executable. Run only with `--guest-workspace` in a hidden disposable Mac VM with audio and clipboard sharing off. Two separate temporary homes passed with visible controls, retained rail buttons, correctly retired targets and no extra actions. This exercises AppKit target-action delivery. It does not verify physical input or pixels.
 

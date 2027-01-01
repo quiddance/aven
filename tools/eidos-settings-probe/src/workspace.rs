@@ -5,6 +5,7 @@ use aven_library_view::media::{
 };
 use aven_library_view::{
     board::{BoardAction, BoardFrame, BoardRow, Card, CardContent, SpacesBoard},
+    folios::{FolioAction, FolioFrame, FolioList, FolioRow},
     ArchiveSearch, LibraryDrawer, LibraryField, RailAction, RailFrame, RailLayout, RailSection,
     SearchFrame,
 };
@@ -13,7 +14,7 @@ use aven_sidebar_view::{
     SidebarView,
 };
 use eidos::{effect, on_cleanup, signal, style, Align, HostIntents, Signal, Ui};
-use RailSection::{Archived, Downloads, Media, Spaces};
+use RailSection::{Archived, Downloads, Folios, Media, Spaces};
 
 const WINDOW: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000000";
 const SPACE: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
@@ -30,6 +31,7 @@ struct Route {
     revision: u64,
     section: Option<RailSection>,
     flyout: bool,
+    folio_grant: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -41,12 +43,14 @@ struct Fixture {
 
 impl Fixture {
     fn go(&self, marker: &str, section: Option<RailSection>) {
-        let revision = self.route.get().revision + 1;
+        let prior = self.route.get();
+        let revision = prior.revision + 1;
         if self.sink.send(marker) {
             self.route.set(Route {
                 revision,
                 section,
                 flyout: false,
+                folio_grant: section.and(prior.folio_grant),
             });
         }
     }
@@ -108,7 +112,11 @@ impl Fixture {
                     RailAction::Select(Spaces) => owner.go("spaces", Some(Spaces)),
                     RailAction::Select(Archived) => owner.go("archive", Some(Archived)),
                     RailAction::Select(Downloads) => owner.go("downloads", Some(Downloads)),
-                    _ => unreachable!("only the four available destinations are mounted"),
+                    RailAction::Select(Folios) => {
+                        if owner.route.get().folio_grant.is_some() {
+                            owner.go("folios", Some(Folios));
+                        }
+                    }
                 }
             },
             move |ui, section| body.content(ui, section),
@@ -125,7 +133,11 @@ impl Fixture {
                 assert!(drawer.update(RailFrame {
                     opening: &opening,
                     revision: state.revision,
-                    available: &[Media, Downloads, Spaces, Archived],
+                    available: if state.folio_grant.is_some() {
+                        &[Media, Downloads, Spaces, Folios, Archived]
+                    } else {
+                        &[Media, Downloads, Spaces, Archived]
+                    },
                     selected,
                     back_help: "Back to Browser",
                     layout
@@ -157,6 +169,7 @@ impl Fixture {
         let label = match section {
             Media => "Search Media & Clipboard",
             Downloads => "Search Downloads",
+            Folios => "Search Folios",
             Archived => "Search Archived Tabs",
             _ => unreachable!(),
         };
@@ -177,9 +190,10 @@ impl Fixture {
             // Only fixed synthetic responses. Query text never crosses the host interface.
             let sample = match (section, text.as_str()) {
                 (_, "") => Sample::All,
-                (Media, "Studio") | (Downloads, "Interrupted") | (Archived, "東京") => {
-                    Sample::Match
-                }
+                (Media, "Studio")
+                | (Downloads, "Interrupted")
+                | (Archived, "東京")
+                | (Folios, "Orbit") => Sample::Match,
                 _ => Sample::Empty,
             };
             input.set((generation, sample));
@@ -224,6 +238,10 @@ impl Fixture {
         }
         let field = LibraryField::mount(ui, &session, &prompt, "", false, edit).unwrap();
         on_cleanup(move || drop(field));
+        if section == Folios {
+            self.folios(ui, session, projection);
+            return;
+        }
         let body = self.clone();
         let active = projection.clone();
         ui.for_each_keyed_layout(
@@ -242,6 +260,74 @@ impl Fixture {
                 });
             },
         );
+    }
+
+    // Only the synthetic owner can admit a choice. Recheck access and the live edit
+    // before the next reactive update, when old buttons might still be mounted.
+    fn folios(&self, ui: &mut Ui, session: String, projection: Signal<(u64, Sample)>) {
+        // Deliberately reuse synthetic IDs to exercise stale input after reopening.
+        fn entries(sample: Sample) -> impl Iterator<Item = (String, String)> {
+            let count = match sample {
+                Sample::All => 32,
+                Sample::Match => 1,
+                Sample::Empty => 0,
+            };
+            (3..3 + count).map(|i| {
+                let title = match i {
+                    3 => "Orbit notes".into(),
+                    4 => "Board draft".into(),
+                    _ => format!("Sketch {i}"),
+                };
+                (format!("AAAAAAAA-BBBB-CCCC-DDDD-{i:012X}"), title)
+            })
+        }
+        let choices = signal((1u64, None::<String>));
+        let current = choices.clone();
+        let input = projection.clone();
+        let owner = self.clone();
+        let mut list = FolioList::mount(ui, &session, move |revision, action| {
+            let route = owner.route.get();
+            let (generation, sample) = input.get();
+            let (version, _) = current.get();
+            if route.folio_grant.is_none()
+                || route.section != Some(Folios)
+                || revision != version + generation
+            {
+                return;
+            }
+            let (marker, choice) = match action {
+                FolioAction::New => ("folio-new", None),
+                FolioAction::Select(id) if entries(sample).any(|(key, _)| key == id) => {
+                    ("folio-choice", Some(id))
+                }
+                _ => return,
+            };
+            if owner.sink.send(marker) {
+                current.set((version + 1, choice));
+            }
+        })
+        .unwrap();
+        effect(move || {
+            let (generation, sample) = projection.get();
+            let (version, choice) = choices.get();
+            let rows = entries(sample)
+                .map(|(id, title)| FolioRow {
+                    selected: choice.as_ref() == Some(&id),
+                    id,
+                    title,
+                    enabled: true,
+                })
+                .collect();
+            eidos::untrack(|| {
+                assert!(list.apply(FolioFrame {
+                    opening: &session,
+                    revision: version + generation,
+                    filtered: sample != Sample::All,
+                    can_create: true,
+                    rows,
+                }))
+            });
+        });
     }
 
     fn results(
@@ -415,6 +501,7 @@ pub extern "C" fn aven_workspace_probe_create(platform: u32) -> *mut Ui {
                 revision: 1,
                 section: None,
                 flyout: false,
+                folio_grant: None,
             }),
             sink: ui.host_intents(),
         };
@@ -422,7 +509,8 @@ pub extern "C" fn aven_workspace_probe_create(platform: u32) -> *mut Ui {
         let content = owner.clone();
         ui.for_each_keyed(
             move || vec![route.get()],
-            |r| r.section.is_some(),
+            // A revoke and a new grant in the same batch still retire the old drawer.
+            |r| (r.section.is_some(), r.folio_grant),
             move |ui, item| {
                 let state = item.get();
                 let opening = format!("AAAAAAAA-BBBB-CCCC-DDDD-{:012X}", state.revision);
@@ -436,10 +524,26 @@ pub extern "C" fn aven_workspace_probe_create(platform: u32) -> *mut Ui {
             },
         );
         ui.on_snapshot(move |input| {
-            if input != b"open-downloads-library" || !owner.route.get().flyout {
-                return Err("Expected Windows Downloads flyout selection".into());
+            let mut route = owner.route.get();
+            match input {
+                b"open-downloads-library" if route.flyout => owner.go("downloads", Some(Downloads)),
+                b"allow-sample-folios"
+                    if route.section == Some(Downloads) && route.folio_grant.is_none() =>
+                {
+                    route.revision += 1;
+                    route.folio_grant = Some(route.revision);
+                    owner.route.set(route);
+                }
+                b"revoke-sample-folios" if route.folio_grant.is_some() => {
+                    route.revision += 1;
+                    route.folio_grant = None;
+                    if route.section == Some(Folios) {
+                        route.section = Some(Downloads);
+                    }
+                    owner.route.set(route);
+                }
+                _ => return Err("Unexpected workspace fixture transition".into()),
             }
-            owner.go("downloads", Some(Downloads));
             Ok(())
         });
         ui

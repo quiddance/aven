@@ -29,18 +29,18 @@ impl LibraryDrawer {
         let current = section.clone();
         let mut rail = None;
         ui.row(
-            style! {grow:1, min_height:0, min_width:0, align:Align::Stretch},
+            style! {grow:1, shrink:1, min_height:0, min_width:0, align:Align::Stretch},
             |ui| {
                 rail = LibraryRail::mount(ui, opening, emit);
                 if rail.is_some() {
                     ui.for_each_keyed_layout(
                         Layout::Column,
-                        style! {grow:1, min_width:0, min_height:0, align:Align::Stretch},
+                        style! {grow:1, shrink:1, min_width:0, min_height:0, align:Align::Stretch},
                         move || current.get().into_iter().collect(),
                         |destination| *destination,
                         move |ui, destination| {
                             ui.style(
-                                || style! {grow:1, min_height:0, min_width:0, align:Align::Stretch},
+                                || style! {grow:1, shrink:1, min_height:0, min_width:0, align:Align::Stretch},
                             );
                             if let Some(render) = body.upgrade() {
                                 render(ui, destination.get().0);
