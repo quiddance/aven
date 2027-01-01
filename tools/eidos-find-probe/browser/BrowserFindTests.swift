@@ -253,7 +253,9 @@ extension BrowserFindTests {
             window.sendEvent(down)
         }
 
-        try await settle { field("find.query", in: root)?.currentEditor() != nil }
+        try await settle {
+            app.isActive && window.isKeyWindow && field("find.query", in: root)?.currentEditor() != nil
+        }
         XCTAssertTrue(app.isActive, "Guest XCTest application did not activate")
         XCTAssertTrue(window.isKeyWindow, "Guest window did not become key")
         let query = try XCTUnwrap(field("find.query", in: root))
@@ -277,6 +279,11 @@ extension BrowserFindTests {
         try await settle { page.findRequests.count == 3 }
         XCTAssertEqual(page.findRequests.map { $0.0 }, ["seed", "page", "page"])
         XCTAssertEqual(page.findRequests.last?.1, true)
+        XCTAssertEqual(page.findRequests.last?.2, true)
+        try click("find.previous")
+        try await settle { page.findRequests.count == 4 }
+        XCTAssertEqual(page.findRequests.map { $0.0 }, ["seed", "page", "page", "page"])
+        XCTAssertEqual(page.findRequests.last?.1, false)
         XCTAssertEqual(page.findRequests.last?.2, true)
 
         let stopped = page.stoppedFind

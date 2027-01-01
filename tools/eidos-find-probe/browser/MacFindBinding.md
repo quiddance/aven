@@ -65,5 +65,5 @@ accessible label updates, malformed packets, deferred actions, external
 replacement, document replacement, reopen and failure retirement.
 Synthetic packets enter the host callback. The second mounts the SwiftUI
 panel, edits the projected field, changes the page document at the same URL,
-and clicks Next and Close. A QuickViewTestPage records requests in place
+and clicks Next, Previous and Close. A QuickViewTestPage records requests in place
 of Chromium. PageFindBar remains the default and the presentation fallback.
