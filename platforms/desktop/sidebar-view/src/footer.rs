@@ -1,6 +1,9 @@
 //! Regular sidebar footer. The owner scopes visible Spaces and revalidates every intent.
 use eidos::{signal, style, Align, ButtonVariant, Justify, Layout, Signal, Ui};
-use std::{collections::BTreeSet, rc::Rc};
+use std::{
+    collections::BTreeSet,
+    rc::{Rc, Weak},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -91,7 +94,7 @@ struct Mount {
 #[derive(Clone)]
 struct Controls {
     current: Signal<Option<Mount>>,
-    emit: Rc<dyn Fn(Intent)>,
+    emit: Weak<dyn Fn(Intent)>,
 }
 
 impl Controls {
@@ -108,8 +111,8 @@ impl Controls {
                     })
                 })
             });
-            if let Some(intent) = intent {
-                (controls.emit)(intent);
+            if let (Some(intent), Some(emit)) = (intent, controls.emit.upgrade()) {
+                emit(intent);
             }
         }
     }
@@ -199,6 +202,7 @@ fn button_style() -> eidos::Style {
 }
 
 pub struct FooterView {
+    _emit: Rc<dyn Fn(Intent)>,
     current: Signal<Option<Mount>>,
     generation: std::cell::Cell<u64>,
 }
@@ -207,9 +211,10 @@ impl FooterView {
     pub fn mount(ui: &mut Ui, emit: impl Fn(Intent) + 'static) -> Self {
         let current = signal(None::<Mount>);
         let source = current.clone();
+        let emit: Rc<dyn Fn(Intent)> = Rc::new(emit);
         let controls = Controls {
             current: current.clone(),
-            emit: Rc::new(emit),
+            emit: Rc::downgrade(&emit),
         };
         ui.for_each_keyed(
             move || source.get().into_iter().collect(),
@@ -219,6 +224,7 @@ impl FooterView {
         Self {
             current,
             generation: std::cell::Cell::new(0),
+            _emit: emit,
         }
     }
 

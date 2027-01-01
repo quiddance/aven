@@ -180,3 +180,14 @@ fn identical_catalog_artwork_on_both_hosts() {
         assert!(nodes.iter().any(|node| node.text == "\u{F16B}"));
     }
 }
+
+#[test]
+fn dropping_footer_releases_callback_owner_while_ui_is_alive() {
+    let (ui, view, events) = mount(data());
+    let owner = Rc::downgrade(&events);
+    drop(events);
+    assert!(owner.upgrade().is_some());
+    drop(view);
+    assert!(owner.upgrade().is_none());
+    drop(ui);
+}
