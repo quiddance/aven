@@ -4,7 +4,9 @@
 #include "aven_embedder/cosmetic_page.h"
 #include "aven_embedder/aven_youtube_player.h"
 
+#include <array>
 #include <map>
+#include "base/command_line.h"
 #include <limits>
 #include <string>
 #include "base/no_destructor.h"
@@ -25,6 +27,7 @@
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "net/base/net_errors.h"
 #include "net/url_request/redirect_info.h"
+#include "url/origin.h"
 #include "services/network/public/cpp/resource_request.h"
 
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
@@ -57,6 +60,22 @@ extern "C" uint8_t aven_adblock_matches(const char* url,
                                         const char* method,
                                         bool ads,
                                         bool trackers);
+
+extern "C" bool aven_hide_debug_renderer_info(bool requested);
+extern "C" uint8_t aven_adblock_aliases(const char* url,
+                                        const char* top,
+                                        const char* source,
+                                        const char* kind,
+                                        const char* method,
+                                        bool ads,
+                                        bool trackers,
+                                        const char* const* names,
+                                        size_t count);
+
+bool AvenHideWebGLDebugInfo() {
+  return aven_hide_debug_renderer_info(
+      base::CommandLine::ForCurrentProcess()->HasSwitch("aven-reduce-webgl"));
+}
 
 namespace {
 class BlockingCounts : public content::PageUserData<BlockingCounts> {
@@ -104,6 +123,7 @@ class BlockingCounts : public content::PageUserData<BlockingCounts> {
 PAGE_USER_DATA_KEY_IMPL(BlockingCounts);
 
 struct BlockingSettings {
+  uint64_t generation = 0;
   bool hiding = true;
   bool banners = false;
   bool ads = true;
@@ -172,6 +192,8 @@ struct RequestPolicy {
   bool ads = false;
   bool trackers = false;
   std::string source;
+  std::string alias_top;
+  uint64_t alias_generation = 0;
   const char* kind = "other";
   base::WeakPtr<content::Page> page;
 
@@ -200,6 +222,12 @@ struct RequestPolicy {
     source = request.request_initiator && !request.request_initiator->opaque()
                  ? request.request_initiator->GetURL().spec()
                  : top.spec();
+    if (source_page && request.request_initiator &&
+        !request.request_initiator->opaque() &&
+        base::CommandLine::ForCurrentProcess()->HasSwitch("aven-dns-aliases")) {
+      alias_generation = settings.generation;
+      alias_top = url::Origin::Create(top).GetURL().spec();
+    }
     const auto type =
         static_cast<blink::mojom::ResourceType>(request.resource_type);
     kind = type == blink::mojom::ResourceType::kPing ? "ping"
@@ -214,6 +242,38 @@ struct RequestPolicy {
     const uint8_t categories =
         aven_adblock_matches(url.spec().c_str(), source.c_str(), kind,
                              method.c_str(), ads, trackers);
+    return Record(categories, url);
+  }
+
+  // Chromium owns resolution and route isolation. These names arrive after
+  // contact. Suppress delivery only, never attach them to a subsequent hop.
+  bool BlocksResponse(const GURL& url,
+                      const std::string& method,
+                      const network::mojom::URLResponseHead& head) const {
+    const auto& aliases = head.dns_aliases;
+    std::array<const char*, 8> names;
+    // Never newly apply a category, remove an exception or reinterpret
+    // banner-only eligibility because settings changed while awaiting a hop.
+    if (alias_top.empty() || alias_generation != Settings().generation ||
+        !page || !url.SchemeIsHTTPOrHTTPS() || !head.network_accessed ||
+        head.was_fetched_via_cache || head.was_fetched_via_service_worker ||
+        head.was_in_prefetch_cache || aliases.size() < 2 ||
+        aliases.size() > names.size()) {
+      return false;
+    }
+    for (size_t i = 0; i < aliases.size(); ++i) {
+      if (aliases[i].size() > 254 || aliases[i].find('\0') != std::string::npos)
+        return false;
+      names[i] = aliases[i].c_str();
+    }
+    return Record(
+        aven_adblock_aliases(url.spec().c_str(), alias_top.c_str(),
+                             source.c_str(), kind, method.c_str(), ads,
+                             trackers, names.data(), aliases.size()),
+        url);
+  }
+
+  bool Record(uint8_t categories, const GURL& url) const {
     if (!categories)
       return false;
     // Keep late redirects attached to their original document, not a new page.
@@ -245,6 +305,8 @@ class BlockingRequest : public network::mojom::URLLoader,
              const network::ResourceRequest& request,
              const net::MutableNetworkTrafficAnnotationTag& annotation,
              std::unique_ptr<BlockingRequest> self) {
+    if (!policy_.alias_top.empty())
+      current_url_ = request.url;
     owner_ = mojo::MakeSelfOwnedReceiver(std::move(self), std::move(loader));
     auto client = receiver_.BindNewPipeAndPassRemote();
     receiver_.set_disconnect_handler(
@@ -262,6 +324,8 @@ class BlockingRequest : public network::mojom::URLLoader,
           network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
       return;
     }
+    if (new_url && !policy_.alias_top.empty())
+      current_url_ = *new_url;
     loader_->FollowRedirect(std::move(headers), new_url);
   }
   void SetPriority(net::RequestPriority priority,
@@ -275,11 +339,23 @@ class BlockingRequest : public network::mojom::URLLoader,
       network::mojom::URLResponseHeadPtr head,
       mojo::ScopedDataPipeConsumerHandle body,
       std::optional<mojo_base::BigBuffer> metadata) override {
+    if (policy_.BlocksResponse(current_url_, method_, *head)) {
+      OnComplete(
+          network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
+      return;
+    }
     client_->OnReceiveResponse(std::move(head), std::move(body),
                                std::move(metadata));
   }
   void OnReceiveRedirect(const net::RedirectInfo& redirect,
                          network::mojom::URLResponseHeadPtr head) override {
+    if (policy_.BlocksResponse(current_url_, method_, *head)) {
+      OnComplete(
+          network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
+      return;
+    }
+    if (!policy_.alias_top.empty())
+      current_url_ = redirect.new_url;
     method_ = redirect.new_method;
     if (policy_.Blocks(redirect.new_url, method_)) {
       OnComplete(
@@ -311,6 +387,7 @@ class BlockingRequest : public network::mojom::URLLoader,
   mojo::Receiver<network::mojom::URLLoaderClient> receiver_{this};
   mojo::SelfOwnedReceiverRef<network::mojom::URLLoader> owner_;
   RequestPolicy policy_;
+  GURL current_url_;
   std::string method_;
 };
 
@@ -522,6 +599,7 @@ void AvenSetContentBlocking(BOOL ads,
     apply(nil);
   });
   BlockingSettings next;
+  next.generation = Settings().generation + 1;
   next.hiding = Settings().hiding;
   next.ads = ads;
   next.banners = aven_adblock_packs_supported() && (packs & 2);

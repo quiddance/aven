@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Checking graphics</title>
+<div class="ad-slot" id="static">Ad</div>
+<script>
+// Only check availability and synthetic pixels. Never collect vendor or renderer values.
+function probe(canvas, version, reduced) {
+  const gl = canvas.getContext(version);
+  if (!gl) return "unavailable";
+  const name = "WEBGL_debug_renderer_info";
+  const listed = gl.getSupportedExtensions().includes(name);
+  const found = Boolean(gl.getExtension(name.toLowerCase()));
+  if (listed !== found || found === reduced) return "extension";
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  const pixel = new Uint8Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  const ok = pixel.join() === "0,255,0,255" && gl.getError() === gl.NO_ERROR;
+  gl.getExtension("WEBGL_lose_context")?.loseContext();
+  return ok ? "ok" : "drawing";
+}
+
+const reduced = Boolean(window.REDUCED);
+async function check() {
+  const results = [];
+  for (const version of ["webgl", "webgl2"]) {
+    results.push(probe(document.createElement("canvas"), version, reduced));
+    const code = `postMessage((${probe})(new OffscreenCanvas(2, 2), "${version}", ${reduced}))`;
+    const url = URL.createObjectURL(new Blob([code], {type:"text/javascript"}));
+    const worker = new Worker(url);
+    try {
+      results.push(await new Promise((resolve, reject) => {
+        worker.onmessage = e => resolve(e.data);
+        worker.onerror = reject;
+      }));
+    } finally {
+      worker.terminate();
+      URL.revokeObjectURL(url);
+    }
+  }
+  if (self !== top) {
+    parent.postMessage(results, "*");
+    return;
+  }
+  for (const host of [location.hostname, "localhost"]) {
+    const frame = document.createElement("iframe");
+    frame.src = `http://${host}:${location.port}/lorica-frame`;
+    const report = new Promise(resolve => {
+      function receive(e) {
+        if (e.source !== frame.contentWindow || e.origin !== new URL(frame.src).origin) return;
+        window.removeEventListener("message", receive);
+        resolve(e.data);
+      }
+      window.addEventListener("message", receive);
+    });
+    document.body.append(frame);
+    results.push(...await report);
+    frame.remove();
+  }
+  const failures = results.filter(value => value !== "ok");
+  if (results.length !== 12 || failures.length || getComputedStyle(document.getElementById("static")).display === "none") {
+    document.title = "Graphics failure " + results.join(",");
+    return;
+  }
+  await fetch("/lorica-graphics-passed", {cache: "no-store"});
+  document.title = "control";
+}
+check().catch(e => document.title = "Graphics error " + e.name);
+</script>
