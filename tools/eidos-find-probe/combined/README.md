@@ -13,19 +13,19 @@ Retain the actual handle for routing.
 
 ## Reproduce
 
-Use a clean [Eidos #22](https://github.com/quiddance/eidos/pull/22) checkout named
+Use a clean [Eidos #58](https://github.com/quiddance/eidos/pull/58) checkout named
 `eidos` beside Aven. Cargo's lockfile does not pin a path dependency. The
-[Folio manifest](../../folio-eidos/Cargo.toml) selects Lorica `acbdeaa6`
-from Aven main `b7301222`. This workspace's patch redirects Lorica UI to
+[Folio manifest](../../folio-eidos/Cargo.toml) selects Lorica `f24b8ce3`
+from Aven main `1fb482d6`. This workspace's patch redirects Lorica UI to
 the same Eidos checkout as Folio and Find. The standalone Folio patch
 does not propagate to a consuming Cargo workspace.
 With dependencies cached, run from this directory.
 
 ```sh
 set -e
-test "$(git -C ../../../../eidos rev-parse HEAD)" = 7fc24b92ad237326e1a0b33d902c48df57fe4ee2
+test "$(git -C ../../../../eidos rev-parse HEAD)" = d3d5f3b38a009711ffdf2fec6dcfb950bcfa9108
 test -z "$(git -C ../../../../eidos status --porcelain)"
-export CARGO_TARGET_DIR="$PWD/../../../.local/combined-target"
+export CARGO_TARGET_DIR="$PWD/../../../.local/rust"
 cargo tree --offline --locked -i eidos
 cargo tree --offline --locked -i lorica-ui
 cargo fmt --check

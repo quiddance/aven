@@ -1,5 +1,14 @@
 # Desktop coverage and gap register
 
+See the [case-by-case Eidos UI coverage](ui-coverage.md) for a count of interactions with a rendered control and the limits of that estimate.
+
+## Main reconciliation on 1 January 2027
+
+From `f7c1719f` through `1fb482d6` in draft #293.
+
+- [#322](https://github.com/quiddance/aven/pull/322) aligns Mac Site protection in Settings and Page Actions and selects Lorica UI `f24b8ce3` for both combined probe lockfiles. Recheck `mac.blocking`, `mac.shields` and Windows equivalents under QUI-525, QUI-529 and QUI-539.
+- [#323](https://github.com/quiddance/aven/pull/323) updates the Mac smoke path and adds opt-in DNS alias filtering and WebGL evaluation with the separate Lorica engine revision `0e0310de`. Require an exact engine for QA. Repeat relevant visual and E2E baselines against `1fb482d6` before activation. This sync records source changes only.
+
 QUI-507 · 30 December 2026 · [Migration plan](../eidos-desktop.md)
 
 | Application | Interaction groups | No mapped test | Reference |
