@@ -34,8 +34,18 @@ frame or actions. Require exact ASCII `1|SESSION|REV|edit` or
 event. Only enabled actions can consume the opening. Edit returns the
 original saved address with the current address as fallback. Replace
 returns the original current address. The host must recheck the target
-and address before starting a new editor session or any future application
-of a proposal. Never log addresses.
+and address before applying any replacement proposal. Never log addresses.
+
+After Edit, keep the menu owner until the handoff. Call `takeEditor` once
+with a fresh generation in the same window and Space. The returned effect
+describes the selection only. Use the transferred editor for this path.
+The transfer retains the original tab and window binding, rechecks the
+opening against a fresh sample, and gives the editor a new session.
+Call `present` with another live sample. The editor rechecks the same
+authority, including both URLs and pending state, before displaying any
+draft. A failed attempt or explicit retirement discards the handoff.
+A changed target, grant or revision cannot be restored by replaying an
+earlier sample.
 
 Reviewed Aven `6be3c82b` on 1 January 2027 UTC using
 [design](../../DESIGN.md), [UI behavior](../../docs/UI_BEHAVIOR.md),
