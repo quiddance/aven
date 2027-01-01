@@ -9,6 +9,12 @@ package enum FolioLiveWire: UInt8 {
         captured.advanced(by: .seconds(1))
     }
 
+    /// A claim hint only wakes a signed access check. Older relays send just the revision.
+    package struct Update: Decodable, Sendable {
+        package let revision: Int
+        package let claimsChanged: Bool?
+    }
+
     package struct Lease: Decodable, Sendable {
         package let revision: Int
         package let token: String

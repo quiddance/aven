@@ -20,6 +20,7 @@
         @Published private(set) var status: FolioSharing.Status?
         @Published private(set) var busy = false
         var confirming = false
+        @Published private(set) var claimHint: UUID?
         private var checking = false
         private var generation = 0
         private var nextCheck = Date.distantPast
@@ -139,36 +140,55 @@
             if pending.contains(where: { invite in status?.pending.contains { $0.digest == invite.digest } != true }) {
                 fastUntil = now.addingTimeInterval(30)
             }
+            if value == nil && claimHint != nil { claimHint = nil }
             if status != value { status = value }
             if needsAccessRefresh { needsAccessRefresh = false }
             let interval: TimeInterval = pending.isEmpty ? 30 : (now < fastUntil ? 0.5 : 3)
             nextCheck = value == nil ? .distantPast : now.addingTimeInterval(interval)
         }
 
+        // Wake visible hosts without blocking the live revision stream or
+        // invalidating a grant in progress. Multiple hosts share one check.
+        func claimsChanged(_ client: FolioSharing, id: UUID, publication: String) {
+            guard !Task.isCancelled, let record = try? client.publication(id),
+                record.id == publication, record.canSync()
+            else { return }
+            claimHint = UUID()
+        }
+
         func delayUntilCheck(now: Date = Date()) -> TimeInterval {
-            if busy || checking || refreshing != nil { return 1 }
+            // While a hinted check is waiting for an action to finish, retry
+            // locally without issuing another request or sleeping a full second.
+            if busy || checking || refreshing != nil { return claimHint == nil ? 1 : 0.05 }
+            if claimHint != nil { return 0 }
             return min(1, max(0, nextCheck.timeIntervalSince(now)))
         }
 
+        func checkIfDue(_ client: FolioSharing, id: UUID) async -> Bool {
+            guard !Task.isCancelled else { return false }
+            guard delayUntilCheck() == 0 else { return true }
+            checking = true
+            defer { checking = false }
+            let ticket = generation
+            let hint = claimHint
+            do {
+                guard let record = try client.publication(id), record.canSync() else { return false }
+                let result = try await client.status(id)
+                guard !Task.isCancelled, ticket == generation, hint == claimHint else { return true }
+                guard let current = try client.publication(id), current.id == record.id, current.canSync()
+                else { return false }
+                update(result)
+            } catch {
+                guard !Task.isCancelled, ticket == generation, hint == claimHint else { return true }
+                nextCheck = Date().addingTimeInterval(12)
+                if hint != nil { needsAccessRefresh = true }
+            }
+            if hint != nil { claimHint = nil }
+            return true
+        }
+
         func watch(_ client: FolioSharing, id: UUID) async {
-            while !Task.isCancelled {
-                if delayUntilCheck() == 0 {
-                    checking = true
-                    let ticket = generation
-                    do {
-                        guard let record = try client.publication(id), record.canSync() else {
-                            checking = false
-                            return
-                        }
-                        let result = try await client.status(id)
-                        if !Task.isCancelled && ticket == generation { update(result) }
-                    } catch {
-                        if !Task.isCancelled && ticket == generation {
-                            nextCheck = Date().addingTimeInterval(12)
-                        }
-                    }
-                    checking = false
-                }
+            while await checkIfDue(client, id: id) {
                 do { try await Task.sleep(for: .seconds(delayUntilCheck())) } catch { return }
             }
         }
@@ -183,6 +203,7 @@
             let profile: UUID
             let loaded: Bool
             let needsRefresh: Bool
+            let claimHint: UUID?
         }
         let content: (FolioApprovals) -> Content
 
@@ -194,8 +215,10 @@
         }
 
         var body: some View {
+            let needsCheck =
+                approvals.claimHint != nil || approvals.needsAccessRefresh || approvals.status?.pending.isEmpty != true
             let enabled =
-                entry.objectIDs != nil && (approvals.needsAccessRefresh || approvals.status?.pending.isEmpty != true)
+                entry.objectIDs != nil && needsCheck
                 && !store.isPrivate
                 && !store.isSpaceLocked(store.space.id)
                 && store.isProfileAccessible(store.selectedProfileID)
@@ -204,7 +227,8 @@
                     id: enabled
                         ? WatchKey(
                             space: store.space.id, profile: store.selectedProfileID,
-                            loaded: approvals.status != nil, needsRefresh: approvals.needsAccessRefresh)
+                            loaded: approvals.status != nil, needsRefresh: approvals.needsAccessRefresh,
+                            claimHint: approvals.claimHint)
                         : nil
                 ) {
                     guard enabled, let client = try? FolioSharing.local(store: store) else { return }

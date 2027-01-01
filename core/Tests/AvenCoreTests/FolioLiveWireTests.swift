@@ -3,6 +3,17 @@ import XCTest
 @testable import AvenCore
 
 final class FolioLiveWireTests: XCTestCase {
+    func testClaimHintIsOptionalAndIndependentOfRevision() throws {
+        func decode(_ json: String) throws -> FolioLiveWire.Update {
+            try JSONDecoder().decode(FolioLiveWire.Update.self, from: Data(json.utf8))
+        }
+        XCTAssertNil(try decode(#"{"revision":7}"#).claimsChanged)
+        let update = try decode(#"{"revision":7,"claimsChanged":true}"#)
+        XCTAssertEqual(update.revision, 7)
+        XCTAssertEqual(update.claimsChanged, true)
+        XCTAssertThrowsError(try decode(#"{"revision":7,"claimsChanged":"true"}"#))
+    }
+
     func testOnlyConfiguredOriginCarriesFrames() throws {
         func endpoint(_ url: String, loopback: Bool = false) throws -> URL? {
             FolioLiveWire.endpoint(try XCTUnwrap(URL(string: url)), loopback: loopback)
