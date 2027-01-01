@@ -198,7 +198,8 @@ final class DesktopHistoryPresentation {
         case .ready(let loaded, let rows) where loaded == lookup:
             guard rows.count <= Evidence.pageSize + 1,
                 rows.allSatisfy({
-                    NavigationInput.isAllowed($0.match.url) && Self.valid($0.match.displayTitle, limit: 4096)
+                    $0.match.isProfileHistoryDestination && NavigationInput.isAllowed($0.match.url)
+                        && Self.valid($0.match.displayTitle, limit: 4096)
                         && Self.valid($0.match.url.absoluteString, limit: 16_384) && Self.valid($0.visited, limit: 255)
                 })
             else { return nil }
