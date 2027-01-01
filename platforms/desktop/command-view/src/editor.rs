@@ -186,9 +186,12 @@ impl CommandEditor {
         if label.trim().is_empty() || label.contains('\0') || initial.contains('\0') {
             return None;
         }
+        let platform = keys
+            .as_ref()
+            .map_or_else(EditorPlatform::native, |keys| keys.platform);
         let state = Rc::new(Opening {
             keys,
-            view: RefCell::new(CommandView::prepare(session)?),
+            view: RefCell::new(CommandView::prepare_for(session, platform)?),
             visible: signal(false),
             revision: Cell::new(None),
             retired: Cell::new(false),
@@ -261,12 +264,8 @@ impl CommandEditor {
             return false;
         }
         batch(|| {
-            let platform = state
-                .keys
-                .as_ref()
-                .map_or_else(EditorPlatform::native, |keys| keys.platform);
             if generation != state.generation.get()
-                || !state.view.borrow_mut().apply_for(platform, revision, bytes)
+                || !state.view.borrow_mut().apply(revision, bytes)
             {
                 state.close();
                 return false;
