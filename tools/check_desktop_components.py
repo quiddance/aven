@@ -88,6 +88,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopTabSwitcherSettingsTests",
     "AvenCoreDesktopBridgeTests.DesktopTabSwitcherTests",
     "AvenCoreDesktopBridgeTests.DesktopTabSwitcherTransferTests",
+    "AvenCoreDesktopBridgeTests.DesktopToastBindingTests",
     "AvenCoreDesktopBridgeTests.DesktopToolbarBindingTests",
     "AvenCoreDesktopBridgeTests.DesktopWindowTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopWindowToolbarTests",
@@ -301,6 +302,20 @@ def check_recent(swift, cargo):
     print("Recent Tabs: both owners resolved duplicate labels once without activation", flush=True)
 
 
+def check_toast(swift, cargo):
+    pair = build_peers(
+        swift,
+        cargo,
+        "desktop",
+        "toast_exchange",
+        "core/Tests/AvenCoreDesktopBridgeTests/ToolbarFixture.swift",
+        owner_name="toast",
+    )
+    exchange(*pair)
+    exchange(*pair, "--windows")
+    print("Toast: both layouts rejected replacement and expiry replays without switching tabs", flush=True)
+
+
 def check_downloads(swift, cargo):
     pair = build_peers(swift, cargo, "download", "recent_downloads_exchange")
     exchange(*pair)
@@ -354,6 +369,7 @@ def main():
         check_recent(swift, cargo)
         check_startup(swift, cargo)
         check_downloads(swift, cargo)
+        check_toast(swift, cargo)
         verify_inputs(swift, cargo)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(f"Desktop component check failed: {error}") from error

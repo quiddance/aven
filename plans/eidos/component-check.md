@@ -23,6 +23,10 @@ The checker uses only the current local SwiftPM bridge product and the
 Cargo example it builds. A timeout or nonzero exit from either peer fails
 the check. This exercises the two host styles on the Mac build host.
 
+The [notification peers](notifications.md) use the same synthetic regular
+window and the Mac and Windows control labels. They check dismissal,
+replacement, expiry and activation without dispatching a real tab switch.
+
 Run the [guard tests](../../tools/tests/test_check_desktop_components.py) with `python3 -B -m unittest discover -s tools/tests -p test_check_desktop_components.py`.
 
 ## Evidence

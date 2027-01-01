@@ -45,6 +45,24 @@ final class DesktopToastBindingTests: XCTestCase {
         return try JSONDecoder().decode(Frame.self, from: data)
     }
 
+    func testClearReservesARevisionAfterFailureAndDismissal() throws {
+        let (owner, selection, _) = try fixture()
+        defer { withExtendedLifetime(owner) {} }
+        let binding = Binding(owner: owner, window: owner.primaryWindowID) { selection }
+        let first = try frame(binding)
+        XCTAssertNil(binding.present(icon: "invalid"))
+        let clear = try XCTUnwrap(binding.clear())
+        XCTAssertGreaterThan(clear, first.revision)
+        XCTAssertNil(binding.pending)
+        let fresh = try frame(binding)
+        XCTAssertGreaterThan(fresh.revision, clear)
+        XCTAssertNil(binding.resolve(first.event("dismiss")))
+        XCTAssertEqual(binding.resolve(fresh.event("dismiss")), .dismiss)
+        let next = try XCTUnwrap(binding.clear())
+        XCTAssertGreaterThan(next, fresh.revision)
+        XCTAssertGreaterThan(try frame(binding).revision, next)
+    }
+
     func testOnlyPublicDisplayValuesAndExactSingleUseActions() throws {
         let (owner, selection, tab) = try fixture()
         defer { withExtendedLifetime(owner) {} }
@@ -109,6 +127,7 @@ final class DesktopToastBindingTests: XCTestCase {
         let fresh = try XCTUnwrap(binding.pending)
         XCTAssertNil(binding.resolve(first.event("dismiss")))
         XCTAssertNil(binding.expire(restarted))
+        XCTAssertEqual(binding.displayedToken, replacement.token)
         XCTAssertEqual(binding.expire(fresh), .dismiss)
         XCTAssertNil(binding.expire(fresh))
         XCTAssertNil(binding.resolve(replacement.event("activate")))
@@ -127,6 +146,7 @@ final class DesktopToastBindingTests: XCTestCase {
         let timer = try XCTUnwrap(binding.pending)
         live?.toast = AvenToast(message: selection.toast.message, symbol: selection.toast.symbol, tabID: tab)
         XCTAssertNil(binding.expire(timer))
+        XCTAssertNil(binding.displayedToken)
         XCTAssertNil(binding.resolve(timerFrame.event("dismiss")))
         let granted = try frame(binding)
         owner.protectedAccessChanged()

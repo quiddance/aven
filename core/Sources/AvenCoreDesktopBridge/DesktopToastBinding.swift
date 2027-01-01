@@ -46,6 +46,9 @@ final class DesktopToastBinding {
     private var reading = false
     private var cancelled = false
     private(set) var pending: Timer?
+    /// A stale callback leaves this intact. A failed live recheck retires the
+    /// frame even if the returned target is nil, so the host must clear it.
+    var displayedToken: UUID? { current?.token }
 
     init(owner: DesktopWorkspace, window: UUID, read: @escaping () -> Selection?) {
         self.owner = owner
@@ -58,6 +61,15 @@ final class DesktopToastBinding {
         current = nil
         pending = nil
         held = false
+    }
+
+    /// Reserve a distinct revision for the empty view. A subsequent toast
+    /// must not reuse that revision, even after consumption or a failed send.
+    func clear() -> UInt64? {
+        retire()
+        guard revision < .max else { return nil }
+        revision += 1
+        return revision
     }
 
     private func sample() -> Stamp? {
