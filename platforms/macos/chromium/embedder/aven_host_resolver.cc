@@ -248,6 +248,7 @@ class ServiceRequest final
     direct_.reset();
     tunnel_.reset();
     endpoints_.clear();
+    aliases_.clear();
     error_ = net::ERR_NETWORK_CHANGED;
     OnServiceEndpointRequestFinished(error_);
   }
