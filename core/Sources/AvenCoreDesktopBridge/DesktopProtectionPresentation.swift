@@ -12,6 +12,17 @@ final class DesktopProtectionPresentation {
         let preferences: BrowserPreferences
     }
 
+    /// Host-sanitized summary only. Supply the Mac store identity or the Windows
+    /// owner's primary window ID, and rotate revision on reporter changes.
+    struct Diagnostics {
+        let scope: Navigation.Scope
+        let source: UUID
+        let revision: UInt64
+        let style: Navigation.Host
+        let enabled, paused, retry: Bool
+        let warning: String?
+    }
+
     enum Availability {
         /// Only for the Content blocking pane built without AVEN_LORICA.
         case macFallback(MacSnapshot, enabled: Bool)
@@ -22,6 +33,13 @@ final class DesktopProtectionPresentation {
     enum Effect: Equatable {
         case ads(Bool)
         case trackers(Bool)
+        case diagnostics(Bool)
+        case retryDiagnostics
+    }
+
+    private struct Summary: Encodable, Equatable {
+        let enabled, paused, retry: Bool
+        let warning: String?
     }
 
     private struct Frame: Encodable, Equatable {
@@ -30,8 +48,17 @@ final class DesktopProtectionPresentation {
         let revision: UInt64
         let style: String
         let ads, trackers, enabled: Bool
+        let diagnostics: Summary?
 
         func effect(_ bytes: Data) -> Effect? {
+            if let diagnostics {
+                if diagnostics.retry, bytes.elementsEqual("retry|1".utf8) { return .retryDiagnostics }
+                if !diagnostics.paused, !diagnostics.retry,
+                    bytes.elementsEqual((diagnostics.enabled ? "diagnostics|0" : "diagnostics|1").utf8)
+                {
+                    return .diagnostics(!diagnostics.enabled)
+                }
+            }
             guard enabled else { return nil }
             if bytes.elementsEqual((ads ? "ads|0" : "ads|1").utf8) { return .ads(!ads) }
             if bytes.elementsEqual((trackers ? "trackers|0" : "trackers|1").utf8) { return .trackers(!trackers) }
@@ -44,6 +71,7 @@ final class DesktopProtectionPresentation {
         let frame: Frame
         let sourceRevision: UInt64
         let access: UInt64?
+        let diagnosticsRevision: UInt64?
     }
 
     private let delivery = DesktopSettingsDelivery<Presentation>()
@@ -66,28 +94,36 @@ final class DesktopProtectionPresentation {
 
     func retire() { delivery.retire() }
 
-    func present(from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, availability: Availability)
-        -> Data?
-    {
-        delivery.present { read(scope, current, admitted, availability) }
+    func present(
+        from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, availability: Availability,
+        diagnostics: Diagnostics? = nil
+    ) -> Data? {
+        delivery.present { read(scope, current, admitted, availability, diagnostics) }
     }
 
-    func isCurrent(current: Navigation.Host, admitted: Bool, availability: Availability) -> Bool {
-        delivery.isCurrent { read($0, current, admitted, availability) }
+    func isCurrent(
+        current: Navigation.Host, admitted: Bool, availability: Availability, diagnostics: Diagnostics? = nil
+    ) -> Bool {
+        delivery.isCurrent { read($0, current, admitted, availability, diagnostics) }
     }
 
-    func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, availability: Availability) -> Effect? {
-        delivery.resolve(data, read: { read($0, current, admitted, availability) }) { $0.frame.effect($1) }
+    func resolve(
+        _ data: Data, current: Navigation.Host, admitted: Bool, availability: Availability,
+        diagnostics: Diagnostics? = nil
+    ) -> Effect? {
+        delivery.resolve(data, read: { read($0, current, admitted, availability, diagnostics) }) { $0.frame.effect($1) }
     }
 
     private func read(
-        _ scope: Navigation.Scope, _ host: Navigation.Host, _ admitted: Bool, _ availability: Availability
+        _ scope: Navigation.Scope, _ host: Navigation.Host, _ admitted: Bool, _ availability: Availability,
+        _ diagnostics: Diagnostics?
     ) -> Presentation? {
         guard navigation.accepts(scope, current: host, admitted: admitted),
             navigation.snapshot.pane == .section(.privacy)
         else { return nil }
         let style: String
         let enabled: Bool
+        let source: UUID
         let sourceRevision: UInt64
         let access: UInt64?
         let blocking: ContentBlockingPreferences
@@ -96,6 +132,7 @@ final class DesktopProtectionPresentation {
             guard mac.scope == scope, mac.source == macSource else { return nil }
             style = "mac"
             enabled = available
+            source = mac.source
             sourceRevision = mac.revision
             access = nil
             blocking = mac.preferences.contentBlocking
@@ -105,14 +142,31 @@ final class DesktopProtectionPresentation {
             else { return nil }
             style = "windows"
             enabled = available
+            source = owner.primaryWindowID
             sourceRevision = owner.revision
             access = owner.protectedAccessRevision
             blocking = (workspace.preferences ?? BrowserPreferences()).contentBlocking
         default: return nil
         }
+        if let diagnostics {
+            guard diagnostics.scope == scope, diagnostics.style == host,
+                diagnostics.source == source
+            else { return nil }
+            if let warning = diagnostics.warning {
+                guard warning.utf8.count <= 4096,
+                    warning.unicodeScalars.contains(where: { !$0.properties.isWhitespace }),
+                    !warning.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+                else { return nil }
+            }
+        }
         let frame = Frame(
             window: scope.window, session: session, revision: revision, style: style,
-            ads: blocking.blockAds, trackers: blocking.blockTrackers, enabled: enabled)
-        return Presentation(scope: scope, frame: frame, sourceRevision: sourceRevision, access: access)
+            ads: blocking.blockAds, trackers: blocking.blockTrackers, enabled: enabled,
+            diagnostics: diagnostics.map {
+                Summary(enabled: $0.enabled, paused: $0.paused, retry: $0.retry, warning: $0.warning)
+            })
+        return Presentation(
+            scope: scope, frame: frame, sourceRevision: sourceRevision, access: access,
+            diagnosticsRevision: diagnostics?.revision)
     }
 }

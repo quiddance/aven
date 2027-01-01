@@ -56,6 +56,95 @@ final class DesktopProtectionPresentationTests: XCTestCase {
         }
     }
 
+    private func diagnostics(
+        _ scope: Navigation.Scope, source: UUID? = nil, revision: UInt64 = 27, style: Navigation.Host? = nil,
+        enabled: Bool = false, paused: Bool = false, retry: Bool = false, warning: String? = nil
+    ) -> Protection.Diagnostics {
+        .init(
+            scope: scope, source: source ?? self.source, revision: revision, style: style ?? mac,
+            enabled: enabled, paused: paused, retry: retry, warning: warning)
+    }
+
+    func testDiagnosticsProjectsOnlySummaryAndKeepsSeparateSwitchGates() throws {
+        let navigation = navigation(mac)
+        let pane = Protection(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let values = fallback(scope, enabled: false)
+        let off = diagnostics(scope)
+        let on = diagnostics(scope, enabled: true)
+        let paused = diagnostics(scope, paused: true)
+        let retry = diagnostics(scope, retry: true, warning: "Retry turning off.")
+        let both = diagnostics(scope, paused: true, retry: true, warning: "Recording is paused.")
+        func present(_ state: Protection.Diagnostics?) -> Data? {
+            pane.present(from: scope, current: mac, admitted: true, availability: values, diagnostics: state)
+        }
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present(both))) as? NSDictionary)
+        XCTAssertEqual(
+            frame,
+            [
+                "version": 1, "window": window.uuidString, "session": pane.session.uuidString, "revision": 1,
+                "style": "mac", "ads": true, "trackers": false, "enabled": false,
+                "diagnostics": ["enabled": false, "paused": true, "retry": true, "warning": "Recording is paused."],
+            ])
+        let plain = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present(off))) as? NSDictionary)
+        XCTAssertEqual(plain["diagnostics"] as? NSDictionary, ["enabled": false, "paused": false, "retry": false])
+        let requests: [(Protection.Diagnostics?, String, Protection.Effect?)] = [
+            (off, "diagnostics|1", .diagnostics(true)), (on, "diagnostics|0", .diagnostics(false)),
+            (off, "diagnostics|0", nil), (on, "diagnostics|1", nil), (on, "retry|1", nil),
+            (paused, "diagnostics|1", nil), (paused, "retry|1", nil), (retry, "diagnostics|1", nil),
+            (retry, "retry|1", .retryDiagnostics), (both, "retry|1", .retryDiagnostics),
+            (both, "diagnostics|1", nil), (off, "ads|0", nil), (off, "diagnostics|01", nil),
+            (off, "diagnostics|1|", nil), (retry, "retry|0", nil), (retry, "retry|1\n", nil),
+            (nil, "diagnostics|1", nil), (nil, "retry|1", nil),
+        ]
+        for (state, suffix, expected) in requests {
+            XCTAssertNotNil(present(state))
+            let action = event(pane, suffix)
+            XCTAssertEqual(
+                pane.resolve(action, current: mac, admitted: true, availability: values, diagnostics: state), expected)
+            XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: values, diagnostics: state))
+            XCTAssertNil(pane.resolve(action, current: mac, admitted: true, availability: values, diagnostics: state))
+        }
+        let active = fallback(scope)
+        XCTAssertNotNil(
+            pane.present(from: scope, current: mac, admitted: true, availability: active, diagnostics: both))
+        XCTAssertEqual(
+            pane.resolve(event(pane, "ads|0"), current: mac, admitted: true, availability: active, diagnostics: both),
+            .ads(false))
+    }
+
+    func testDiagnosticsRechecksSourceScopeAndRevisionAndBoundsWarnings() {
+        let navigation = navigation(mac)
+        let pane = Protection(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let values = fallback(scope)
+        func present(_ state: Protection.Diagnostics) -> Data? {
+            pane.present(from: scope, current: mac, admitted: true, availability: values, diagnostics: state)
+        }
+        let limit = String(repeating: "é", count: 2048)
+        XCTAssertNotNil(present(diagnostics(scope, warning: limit)))
+        for warning in ["", "　", "warning\n", "a\0b", limit + "x"] {
+            XCTAssertNil(present(diagnostics(scope, warning: warning)))
+        }
+        let foreign = [
+            diagnostics(scope, source: UUID()), diagnostics(scope, style: windows),
+            diagnostics(self.navigation(mac).snapshot.scope),
+        ]
+        for state in foreign { XCTAssertNil(present(state)) }
+        let changed: [Protection.Diagnostics?] = [
+            nil, diagnostics(scope, revision: 28), diagnostics(scope, enabled: true), diagnostics(scope, paused: true),
+            diagnostics(scope, retry: true), diagnostics(scope, warning: "Changed"),
+        ]
+        for state in changed + foreign.map(Optional.some) {
+            XCTAssertNotNil(present(diagnostics(scope)))
+            XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: values, diagnostics: state))
+            XCTAssertNil(
+                pane.resolve(
+                    event(pane, "diagnostics|1"), current: mac, admitted: true, availability: values, diagnostics: state
+                ))
+        }
+    }
+
     func testDisabledMalformedAndStaleRequestsConsumeOnlyTheirOwnEnvelope() throws {
         let navigation = navigation(mac)
         let pane = Protection(navigation: navigation, macSource: source)
@@ -125,6 +214,23 @@ final class DesktopProtectionPresentationTests: XCTestCase {
         owner.protectedAccessChanged()
         XCTAssertNil(resolve(event(pane, "ads|1")))
         let before = try Data(contentsOf: path)
+        let local = diagnostics(scope, source: owner.primaryWindowID, style: windows, paused: true, retry: true)
+        XCTAssertNil(
+            pane.present(
+                from: scope, current: windows, admitted: true, availability: values,
+                diagnostics: diagnostics(scope, source: window, style: windows)))
+        XCTAssertNotNil(
+            pane.present(from: scope, current: windows, admitted: true, availability: values, diagnostics: local))
+        owner.protectedAccessChanged()
+        XCTAssertNil(
+            pane.resolve(
+                event(pane, "retry|1"), current: windows, admitted: true, availability: values, diagnostics: local))
+        XCTAssertNotNil(
+            pane.present(from: scope, current: windows, admitted: true, availability: values, diagnostics: local))
+        XCTAssertEqual(
+            pane.resolve(
+                event(pane, "retry|1"), current: windows, admitted: true, availability: values, diagnostics: local),
+            .retryDiagnostics)
         XCTAssertNotNil(present())
         XCTAssertEqual(resolve(event(pane, "ads|1")), .ads(true))
         XCTAssertNotNil(present())
