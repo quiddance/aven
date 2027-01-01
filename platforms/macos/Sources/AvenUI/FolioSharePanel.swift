@@ -13,6 +13,8 @@
         @ObservedObject var approvals: FolioApprovals
         let session: FolioSession?
         private struct LiveKey: Equatable {
+            let space: UUID
+            let profile: UUID
             let session: ObjectIdentifier?
             let published: Bool
             let available: Bool
@@ -42,6 +44,7 @@
             .help(description).accessibilityLabel(description)
             .task(
                 id: LiveKey(
+                    space: store.space.id, profile: store.selectedProfileID,
                     session: session.map(ObjectIdentifier.init), published: approvals.status != nil,
                     available: entry.objectIDs != nil && !store.isPrivate && !store.isSpaceLocked(store.space.id)
                         && store.isProfileAccessible(store.selectedProfileID))
@@ -123,7 +126,7 @@
                         guard !busy, publication == nil, ready, trusted.map({ contacts[$0] != nil }) ?? true else {
                             return
                         }
-                        perform {
+                        perform(confirmed: true) {
                             let url = try await client.publish(id, visibility: visibility)
                             if visibility != .invite {
                                 copy(url)
@@ -303,9 +306,11 @@
                         guard editing == (editor && current.allowsEditors) else { return }
                         if let contact {
                             guard contacts[contact] != nil else { return }
-                            perform { copy(try await client.inviteAgain(id, contactID: contact, editor: editing)) }
+                            perform(confirmed: true) {
+                                copy(try await client.inviteAgain(id, contactID: contact, editor: editing))
+                            }
                         } else {
-                            perform { copy(try await client.invite(id, editor: editing)) }
+                            perform(confirmed: true) { copy(try await client.invite(id, editor: editing)) }
                         }
                     default: break
                     }
@@ -325,7 +330,7 @@
                         Menu("Trusted") {
                             ForEach(contacts.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { contact in
                                 Button(contacts[contact]?.label ?? "Saved browser") {
-                                    perform {
+                                    perform(confirmed: true) {
                                         let url = try await client.inviteAgain(id, contactID: contact, editor: editor)
                                         copy(url)
                                     }
@@ -334,7 +339,7 @@
                         }.fixedSize()
                     }
                     Button("New Invite") {
-                        perform { copy(try await client.invite(id, editor: editor)) }
+                        perform(confirmed: true) { copy(try await client.invite(id, editor: editor)) }
                     }.buttonStyle(.borderedProminent)
                 }
             #endif
@@ -398,8 +403,9 @@
                         Spacer()
                         Button(invite.editor ? "Approve Editor" : "Approve Viewer") {
                             let remember = remembered.contains(invite.digest)
-                            perform {
+                            perform(confirmed: true) {
                                 try await client.approve(id, invite: invite, remember: remember)
+                                approvals.granted(invite)
                                 notice = "Access granted."
                             }
                         }.buttonStyle(.borderedProminent)
@@ -447,23 +453,35 @@
             }
         }
 
-        private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        private func perform(confirmed: Bool = false, _ action: @escaping @MainActor () async throws -> Void) {
             guard !busy else {
                 error = Self.message(ShareFailure.busy)
                 return
             }
             approvals.beginAction(); error = nil; notice = nil
             Task { @MainActor in
-                defer { approvals.endAction() }
+                var released = false
+                defer { if !released { approvals.endAction() } }
                 do {
                     try await action()
                     publication = try client.publication(id)
                     ready = true
                     contacts = try client.contacts()
                     if let record = publication, record.canSync() {
-                        approvals.update(try await client.status(id))
-                        if status?.allowsEditors != true { editor = false }
                         needsPublish = (try? client.snapshot(id).fingerprint()) != record.synced
+                        if confirmed {
+                            released = true
+                            do {
+                                guard try await approvals.refreshAfterConfirmation({ try await client.status(id) })
+                                else { return }
+                            } catch {
+                                self.error = "Couldn’t refresh access. Refresh to see the latest list."
+                                return
+                            }
+                        } else {
+                            approvals.update(try await client.status(id))
+                        }
+                        if status?.allowsEditors != true { editor = false }
                     } else {
                         approvals.update(nil)
                     }

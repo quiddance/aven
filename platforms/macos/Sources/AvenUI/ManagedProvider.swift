@@ -241,7 +241,9 @@ import AvenCore
             ).appendingPathComponent(directory, isDirectory: true)
         }
 
-        func receive(_ handle: OpaquePointer, capacity: Int = 16384) async throws -> Data {
+        func receive(_ handle: OpaquePointer, capacity: Int = 16384, pollInterval: Duration = .milliseconds(50))
+            async throws -> Data
+        {
             defer {
                 if Task.isCancelled { tessera_cancel_v1(handle) }
                 tessera_release_v1(handle)
@@ -254,7 +256,7 @@ import AvenCore
                 }
                 try Task.checkCancellation()
                 switch result {
-                case 0: try await Task.sleep(for: .milliseconds(50))
+                case 0: try await Task.sleep(for: pollInterval)
                 case -2: throw ManagedError.refused
                 case -3: throw ManagedError.storage
                 case -4: throw ManagedError.unavailable

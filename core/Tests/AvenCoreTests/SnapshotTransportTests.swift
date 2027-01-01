@@ -9,6 +9,33 @@ final class SnapshotTransportTests: XCTestCase {
     }
 
     @MainActor
+    func testScopedOwnerReusesOnlyTheActiveWorkspaceAndDropsOnLock() async throws {
+        let sessions = SnapshotSessions()
+        let scope = SnapshotSessions.Scope(directory: URL(fileURLWithPath: "/test"), space: UUID(), profile: UUID())
+        var opened = 0
+        func send() async throws {
+            let exchange = sessions.connection(for: scope) {
+                opened += 1
+                return { _, bytes in bytes }
+            }
+            _ = try await exchange("status", Data())
+        }
+        try await send()
+        sessions.reconcile(space: scope.space, profile: scope.profile)
+        try await send()
+        XCTAssertEqual(opened, 1)
+        sessions.reconcile(space: scope.space, profile: UUID())
+        try await send()
+        sessions.reconcile(space: UUID(), profile: scope.profile)
+        try await send()
+        let generation = sessions.generation
+        sessions.reset()
+        XCTAssertNotEqual(generation, sessions.generation)
+        try await send()
+        XCTAssertEqual(opened, 4)
+    }
+
+    @MainActor
     func testDifferentClientsSerializeTheSameWorkspace() async throws {
         let origin = try XCTUnwrap(URL(string: "https://viewer.test"))
         func client(_ file: URL) -> SnapshotTransport<Storage> {
