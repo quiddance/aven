@@ -96,6 +96,22 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
         title: impl Fn(&T) -> &'static str + 'static,
         render: impl Fn(&mut Ui, T, Binding) -> F + 'static,
     ) -> Option<Self> {
+        Self::mount_with_target(ui, window, session, emit, move |ui, values, binding| {
+            let title = title(&values);
+            let element = ui.text(move || title.into());
+            element.accessibility_heading(2);
+            (element, render(ui, values, binding))
+        })
+    }
+
+    /// Let an inline group supply its own reveal target instead of a heading.
+    pub fn mount_with_target<F: Fn() -> bool + 'static>(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        emit: impl Fn(&[u8]) + 'static,
+        render: impl Fn(&mut Ui, T, Binding) -> (Element, F) + 'static,
+    ) -> Option<Self> {
         let view = Self {
             window: Id::try_from(window.to_owned()).ok()?,
             session: Id::try_from(session.to_owned()).ok()?,
@@ -117,10 +133,7 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
             |(revision, _)| *revision,
             move |ui, item| {
                 let (revision, values) = item.get();
-                let title = title(&values);
-                let element = ui.text(move || title.into());
-                element.accessibility_heading(2);
-                let ready = render(
+                let (element, ready) = render(
                     ui,
                     values,
                     Binding {
