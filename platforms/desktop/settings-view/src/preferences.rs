@@ -1,8 +1,8 @@
 //! One independently scoped, single-use presentation of a Settings group.
 use aven_desktop_identity::Id;
 use eidos::{
-    effect, on_cleanup, signal, style, untrack, Align, Choice, ChoiceState, Element, Icon, Justify,
-    Memo, Signal, Ui, Wrap,
+    effect, on_cleanup, signal, style, untrack, Align, ButtonVariant, Choice, ChoiceState, Element,
+    Icon, Justify, Memo, Signal, Ui, Wrap,
 };
 use serde::{Deserialize, Deserializer};
 use std::cell::RefCell;
@@ -361,6 +361,40 @@ pub(super) enum ActionTitle {
 }
 
 impl Binding {
+    pub fn remove_button(
+        &self,
+        ui: &mut Ui,
+        field: &'static str,
+        row: usize,
+        remove: String,
+        mac: bool,
+    ) {
+        let action = self.clone();
+        let button = ui.button_content(
+            remove.clone(),
+            move || action.send(field, &row.to_string()),
+            |ui| {
+                if mac {
+                    ui.template_icon("minus.circle", Icon::Remove);
+                } else {
+                    ui.template_icon("trash", Icon::Delete);
+                }
+            },
+        );
+        let live = self.clone();
+        if mac {
+            button.style(move || {
+                style! {
+                    width:28,height:28,padding_x:0,padding_y:0,align:Align::Center,
+                    justify:Justify::Center,button_variant:ButtonVariant::Plain,enabled:live.enabled()
+                }
+            });
+        } else {
+            button.tooltip(move || remove.clone());
+            button.style(move || style! {enabled:live.enabled()});
+        }
+    }
+
     pub fn action(
         &self,
         ui: &mut Ui,

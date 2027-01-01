@@ -36,6 +36,7 @@ final class DesktopProfileAccess<Pane> {
         let style: String
         let ownerRevision: UInt64
         let accessRevision: UInt64?
+        let customProviders: [SearchProvider]?
     }
 
     private let navigation: Navigation
@@ -58,7 +59,8 @@ final class DesktopProfileAccess<Pane> {
 
     func read<Engine>(
         _ scope: Navigation.Scope, _ host: Navigation.Host, _ admitted: Bool, _ availability: Availability<Engine>,
-        session: UUID, selection observed: KeyPath<Engine, Selection>
+        session: UUID, selection observed: KeyPath<Engine, Selection>,
+        customProviders: KeyPath<Engine, Bool>? = nil
     ) -> (Evidence, Engine)? {
         guard navigation.accepts(scope, current: host, admitted: admitted),
             navigation.snapshot.pane == .section(section)
@@ -86,9 +88,22 @@ final class DesktopProfileAccess<Pane> {
         }
         guard selection == engine[keyPath: observed], selection.profile != scope.window, selection.profile != session
         else { return nil }
+        var providers: [SearchProvider]?
+        if let customProviders, engine[keyPath: customProviders] {
+            let workspace: Workspace
+            switch availability {
+            case .macOS(let mac, _, _): workspace = mac.workspace
+            case .windows:
+                guard let snapshot = owner?.rawSnapshot else { return nil }
+                workspace = snapshot
+            }
+            let profiles = workspace.profiles.filter { $0.id == selection.profile }
+            guard profiles.count == 1 else { return nil }
+            providers = profiles[0].preferences?.searchProviders ?? []
+        }
         let evidence = Evidence(
             scope: scope, selection: selection, style: style,
-            ownerRevision: ownerRevision, accessRevision: owner?.protectedAccessRevision)
+            ownerRevision: ownerRevision, accessRevision: owner?.protectedAccessRevision, customProviders: providers)
         return (evidence, engine)
     }
 }
