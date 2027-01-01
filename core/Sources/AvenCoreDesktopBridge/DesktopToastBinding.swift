@@ -42,7 +42,6 @@ final class DesktopToastBinding {
     private let read: () -> Selection?
     private var revision: UInt64 = 0
     private var current: (stamp: Stamp, token: UUID)?
-    private var held = false
     private var reading = false
     private var cancelled = false
     private(set) var pending: Timer?
@@ -60,7 +59,6 @@ final class DesktopToastBinding {
         cancelled = true
         current = nil
         pending = nil
-        held = false
     }
 
     /// Reserve a distinct revision for the empty view. A subsequent toast
@@ -91,8 +89,8 @@ final class DesktopToastBinding {
         )
     }
 
-    /// A failed presentation invalidates the previous frame. Replacement keeps
-    /// the hold while the pointer or keyboard focus remains inside the toast.
+    /// Each revision mounts a fresh panel. A hold belongs only to the panel
+    /// that reported it, which may disappear without sending a final exit.
     func present(icon: String) -> Data? {
         guard !reading else { return nil }
         cancelled = false
@@ -110,14 +108,18 @@ final class DesktopToastBinding {
         else { retire(); return nil }
         revision = frame.revision
         current = (stamp, frame.token)
-        pending = held ? nil : Timer(toast: toast.id)
+        pending = Timer(toast: toast.id)
         return bytes
     }
 
     func hold(token: UUID, hovered: Bool, focused: Bool) {
-        guard !reading, let current, current.token == token, held != (hovered || focused) else { return }
-        held = hovered || focused
-        pending = held ? nil : Timer(toast: current.stamp.selection.toast.id)
+        guard !reading, let current, current.token == token else { return }
+        guard sample() == current.stamp else { retire(); return }
+        if hovered || focused {
+            pending = nil
+        } else if pending == nil {
+            pending = Timer(toast: current.stamp.selection.toast.id)
+        }
     }
 
     func expire(_ timer: Timer) -> Target? {
@@ -130,11 +132,21 @@ final class DesktopToastBinding {
     func resolve(_ bytes: Data) -> Target? {
         guard !reading, let current else { return nil }
         let prefix = "1|\(window.uuidString)|\(revision)|\(current.token.uuidString)|"
-        if bytes == Data((prefix + "dismiss").utf8) { return consume(.dismiss, stamp: current.stamp) }
-        guard let tab = current.stamp.selection.toast.tabID, bytes == Data((prefix + "activate").utf8) else {
-            return nil
+        guard bytes.count <= prefix.utf8.count + 8, bytes.starts(with: prefix.utf8) else { return nil }
+        let action = bytes.dropFirst(prefix.utf8.count)
+        if action.elementsEqual("dismiss".utf8) { return consume(.dismiss, stamp: current.stamp) }
+        if action.elementsEqual("activate".utf8), let tab = current.stamp.selection.toast.tabID {
+            return consume(.activate(tab), stamp: current.stamp)
         }
-        return consume(.activate(tab), stamp: current.stamp)
+        // Presence reports belong to this frame but leave its buttons live.
+        switch String(decoding: action, as: UTF8.self) {
+        case "hold|0|0": hold(token: current.token, hovered: false, focused: false)
+        case "hold|0|1": hold(token: current.token, hovered: false, focused: true)
+        case "hold|1|0": hold(token: current.token, hovered: true, focused: false)
+        case "hold|1|1": hold(token: current.token, hovered: true, focused: true)
+        default: break
+        }
+        return nil
     }
 
     private func consume(_ target: Target, stamp: Stamp) -> Target? {

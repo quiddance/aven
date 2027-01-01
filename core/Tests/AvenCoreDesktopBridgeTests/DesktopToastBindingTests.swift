@@ -133,6 +133,82 @@ final class DesktopToastBindingTests: XCTestCase {
         XCTAssertNil(binding.resolve(replacement.event("activate")))
     }
 
+    func testWirePresenceKeepsActionsAndRestartsOnlyOnFinalExit() throws {
+        let (owner, selection, tab) = try fixture()
+        defer { withExtendedLifetime(owner) {} }
+        var live = selection
+        let binding = Binding(owner: owner, window: owner.primaryWindowID) { live }
+        let first = try frame(binding)
+        let original = try XCTUnwrap(binding.pending)
+        for action in ["hold|1|0", "hold|1|1", "hold|0|1"] {
+            XCTAssertNil(binding.resolve(first.event(action)))
+            XCTAssertNil(binding.pending)
+            XCTAssertEqual(binding.displayedToken, first.token)
+        }
+        XCTAssertNil(binding.expire(original))
+        XCTAssertEqual(binding.resolve(first.event("activate")), .activate(tab))
+        live.toast = AvenToast(message: "Copied", symbol: "link")
+        let passive = try frame(binding)
+        let timer = try XCTUnwrap(binding.pending)
+        XCTAssertNil(binding.resolve(passive.event("hold|0|1")))
+        XCTAssertNil(binding.pending)
+        XCTAssertNil(binding.resolve(passive.event("hold|0|0")))
+        let restarted = try XCTUnwrap(binding.pending)
+        XCTAssertNotEqual(timer, restarted)
+        XCTAssertNil(binding.resolve(passive.event("hold|0|0")))
+        XCTAssertEqual(binding.pending, restarted)
+        XCTAssertNil(binding.expire(timer))
+        XCTAssertEqual(binding.resolve(passive.event("dismiss")), .dismiss)
+        XCTAssertNil(binding.resolve(passive.event("hold|0|0")))
+        XCTAssertNil(binding.pending)
+    }
+
+    func testWirePresenceRequiresExactEnvelopeAndLiveAuthority() throws {
+        let (owner, selection, _) = try fixture()
+        var live = selection
+        let binding = Binding(owner: owner, window: owner.primaryWindowID) { live }
+        let first = try frame(binding)
+        let timer = try XCTUnwrap(binding.pending)
+        for malformed in ["hold", "hold|1", "hold|2|0", "hold|0|2", "hold|01|0", "hold|1|0|", "hold|1|1\0"] {
+            XCTAssertNil(binding.resolve(first.event(malformed)))
+            XCTAssertEqual(binding.pending, timer)
+        }
+        let hover = String(decoding: first.event("hold|1|0"), as: UTF8.self)
+        let wrongRevision = "1|\(first.window)|2|\(first.token)|hold|1|0"
+        for stale in [
+            wrongRevision,
+            hover.replacingOccurrences(of: first.window.uuidString, with: UUID().uuidString),
+            hover.replacingOccurrences(of: first.token.uuidString, with: UUID().uuidString),
+            hover.replacingOccurrences(of: "|1|", with: "|01|"),
+        ] {
+            XCTAssertNil(binding.resolve(Data(stale.utf8)))
+            XCTAssertEqual(binding.pending, timer)
+        }
+        XCTAssertNil(binding.resolve(first.event("hold|1|0")))
+        live.toast = AvenToast(message: "Copied", symbol: "link")
+        let next = try frame(binding)
+        let replacement = try XCTUnwrap(binding.pending)
+        XCTAssertNotEqual(timer, replacement)
+        XCTAssertNil(binding.resolve(next.event("hold|1|1")))
+        XCTAssertNil(binding.expire(replacement))
+        XCTAssertNil(binding.resolve(first.event("hold|0|0")))
+        XCTAssertNil(binding.pending)
+        XCTAssertEqual(binding.displayedToken, next.token)
+        XCTAssertNil(binding.resolve(next.event("hold|0|0")))
+        let resumed = try XCTUnwrap(binding.pending)
+        XCTAssertNil(binding.resolve(first.event("hold|1|1")))
+        XCTAssertEqual(binding.pending, resumed)
+        owner.protectedAccessChanged()
+        XCTAssertNil(binding.resolve(next.event("hold|0|0")))
+        XCTAssertNil(binding.displayedToken)
+        XCTAssertNil(binding.pending)
+        let fresh = try frame(binding)
+        live.generation = UUID()
+        XCTAssertNil(binding.resolve(fresh.event("hold|1|0")))
+        XCTAssertNil(binding.displayedToken)
+        withExtendedLifetime(owner) {}
+    }
+
     func testLiveIdentityAccessAndClosingTabAreRevalidated() throws {
         let (owner, selection, tab) = try fixture()
         var live: Binding.Selection? = selection
