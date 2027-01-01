@@ -90,6 +90,73 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         XCTAssertEqual(submit("save|1"), .save(expected))
     }
 
+    func testCommittedPatternsUseOneRevisionAndUpdatePreviewAndSave() throws {
+        let navigation = navigation(mac)
+        let traffic = Traffic(navigation: navigation, macSource: source)
+        let workspace = model()
+        let sample = Traffic.Mac(
+            scope: navigation.snapshot.scope, source: source, revision: 1, workspace: workspace, locked: [])
+        _ = try frame(traffic, sample)
+        let revision = traffic.revision
+        func edit(_ text: String, row: Int = 0) -> (canSave: Bool, canAdd: Bool)? {
+            traffic.editPattern(text, row: row, revision: revision, current: mac, admitted: true, mac: sample)
+        }
+        let save = event(traffic, "save|1")
+        XCTAssertEqual(edit("")?.canSave, false)
+        XCTAssertEqual(edit("    ", row: 1)?.canAdd, true)
+        XCTAssertEqual(edit("new.example")?.canSave, false)
+        XCTAssertEqual(edit("disabled", row: 1)?.canSave, true)
+        XCTAssertEqual(traffic.revision, revision)
+        XCTAssertEqual(
+            traffic.preview("https://new.example", revision: revision, current: mac, admitted: true, mac: sample),
+            "Personal")
+        XCTAssertEqual(
+            traffic.preview("https://example.com", revision: revision, current: mac, admitted: true, mac: sample),
+            "Glance")
+        var expected = try XCTUnwrap(workspace.preferences)
+        expected.trafficRules[0].pattern = "new.example"
+        expected.trafficRules[1].pattern = "disabled"
+        XCTAssertEqual(traffic.resolve(save, current: mac, admitted: true, mac: sample), .save(expected))
+        XCTAssertNil(edit("after"))
+        XCTAssertNil(traffic.resolve(save, current: mac, admitted: true, mac: sample))
+    }
+
+    func testRejectedPatternsBlockOldPreviewAndSaveUntilEachRowIsCorrected() throws {
+        let navigation = navigation(mac)
+        let traffic = Traffic(navigation: navigation, macSource: source)
+        let sample = Traffic.Mac(
+            scope: navigation.snapshot.scope, source: source, revision: 1, workspace: model(), locked: [])
+        func edit(_ text: String, _ row: Int) -> (canSave: Bool, canAdd: Bool)? {
+            traffic.editPattern(text, row: row, revision: traffic.revision, current: mac, admitted: true, mac: sample)
+        }
+        func preview() -> String? {
+            traffic.preview(
+                "https://example.com", revision: traffic.revision, current: mac, admitted: true, mac: sample)
+        }
+        _ = try frame(traffic, sample)
+        let stale = traffic.revision
+        _ = try frame(traffic, sample)
+        XCTAssertNil(
+            traffic.editPattern("invalid\n", row: 0, revision: stale, current: mac, admitted: true, mac: sample))
+        XCTAssertEqual(preview(), "Personal")
+        let limit = String(repeating: "é", count: 2048)
+        XCTAssertNil(edit(limit + "x", 1))
+        XCTAssertNil(edit("bad\n", 0))
+        XCTAssertNil(preview())
+        XCTAssertEqual(edit(limit, 1)?.canSave, false)
+        XCTAssertNil(preview())
+        XCTAssertEqual(edit("example.com", 0)?.canSave, true)
+        XCTAssertEqual(preview(), "Personal")
+        XCTAssertNil(edit("bad\0", 1))
+        XCTAssertNil(traffic.resolve(event(traffic, "save|1"), current: mac, admitted: true, mac: sample))
+        _ = try frame(traffic, sample)
+        XCTAssertNil(edit("out of range", -1))
+        XCTAssertNil(traffic.resolve(event(traffic, "save|1"), current: mac, admitted: true, mac: sample))
+        _ = try frame(traffic, sample)
+        XCTAssertNil(edit("out of range", 2))
+        XCTAssertEqual(traffic.resolve(event(traffic, "cancel|1"), current: mac, admitted: true, mac: sample), .cancel)
+    }
+
     func testPreviewUsesDraftPriorityAndFallbackWithoutConsumingEdits() throws {
         let navigation = navigation(mac)
         let traffic = Traffic(navigation: navigation, macSource: source)
@@ -217,7 +284,7 @@ final class DesktopTrafficPresentationTests: XCTestCase {
                 scope: navigation.snapshot.scope, source: source, revision: 1, workspace: workspace,
                 locked: locked ? [workspace.spaces[1].id] : [])
         }
-        for observation in ["replay", "preview", "freshness"] {
+        for observation in ["replay", "preview", "pattern", "freshness"] {
             let traffic = Traffic(navigation: navigation, macSource: source)
             _ = try frame(traffic, sample(false))
             let edit = event(traffic, "space|0:1")
@@ -225,6 +292,10 @@ final class DesktopTrafficPresentationTests: XCTestCase {
             switch observation {
             case "replay":
                 XCTAssertNil(traffic.resolve(edit, current: mac, admitted: true, mac: sample(true)))
+            case "pattern":
+                XCTAssertNil(
+                    traffic.editPattern(
+                        "x", row: 0, revision: traffic.revision, current: mac, admitted: true, mac: sample(true)))
             case "preview":
                 XCTAssertNil(
                     traffic.preview(
@@ -422,6 +493,17 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         }
         _ = try frame(traffic, sample)
         XCTAssertEqual(traffic.resolve(event(traffic, "space|0:1"), current: mac, admitted: true, mac: sample), .edited)
+        // The exact-size frame fits at revision 9 but needs an extra byte at 10.
+        while traffic.revision < 9 { _ = try frame(traffic, sample) }
+        func edit(_ value: String) -> Bool? {
+            traffic.editPattern(value, row: 255, revision: 9, current: mac, admitted: true, mac: sample)?.canAdd
+        }
+        XCTAssertNil(edit("xx"))
+        XCTAssertNil(edit("x"))
+        let reduced = traffic.editPattern("x", row: 0, revision: 9, current: mac, admitted: true, mac: sample)
+        XCTAssertEqual(reduced?.canSave, false)
+        XCTAssertEqual(edit("x"), true)
+        XCTAssertEqual(try frame(traffic, sample)["canSave"] as? Bool, true)
     }
 
     func testDestinationPickerBudgetIncludesFallbackAndPreflightsAdd() throws {
@@ -476,6 +558,9 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         let data = try XCTUnwrap(present())
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
         XCTAssertEqual(json["style"] as? String, "windows")
+        XCTAssertEqual(
+            traffic.editPattern("updated", row: 1, revision: traffic.revision, current: windows, admitted: true)?
+                .canSave, true)
         XCTAssertEqual(traffic.resolve(event(traffic, "match|1:2"), current: windows, admitted: true), .edited)
         XCTAssertNotNil(present())
         XCTAssertEqual(traffic.resolve(event(traffic, "space|1:0"), current: windows, admitted: true), .edited)
@@ -491,6 +576,7 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         XCTAssertNotNil(present())
         var expected = try XCTUnwrap(workspace.preferences)
         expected.externalLinksInGlance = false
+        expected.trafficRules[1].pattern = "updated"
         expected.trafficRules[1].match = .prefix
         expected.trafficRules[1].spaceID = workspace.selectedSpaceID
         XCTAssertEqual(traffic.resolve(event(traffic, "save|1"), current: windows, admitted: true), .save(expected))

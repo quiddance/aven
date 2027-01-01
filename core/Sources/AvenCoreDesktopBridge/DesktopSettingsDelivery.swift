@@ -47,6 +47,16 @@ final class DesktopSettingsDelivery<Evidence: DesktopSettingsEvidence> {
         return read(active.scope) == active
     }
 
+    /// A focused editor can replace its own evidence without issuing a new
+    /// revision or reactivating a consumed envelope.
+    func updateCurrent(_ read: (Scope) -> Evidence?, edit: (inout Evidence) -> Bool) -> Evidence? {
+        guard let original = active, read(original.scope) == original else { return nil }
+        var next = original
+        guard edit(&next), next.scope == original.scope, active == original else { return nil }
+        active = next
+        return next
+    }
+
     func resolve<Effect>(_ data: Data, read: (Scope) -> Evidence?, effect: (Evidence, Data) -> Effect?) -> Effect? {
         guard let active else { return nil }
         let prefix = "1|\(active.scope.window.uuidString)|\(session.uuidString)|\(revision)|".utf8
