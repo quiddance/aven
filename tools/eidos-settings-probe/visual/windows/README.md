@@ -71,3 +71,17 @@ environment fields across both streams, the exact sequence and lengths,
 EOF, exit code zero and `PASS: hidden WinUI Profiles capture` on stderr.
 Discard partial or inconsistent runs. Compare unmodified frames and
 record observed differences before drawing any parity conclusions.
+
+After checking the exit status and PASS marker for all four runs, use
+[frames.py](frames.py) to validate and package their original streams.
+Use different basenames for the runs. Supply the recorded hashes from the
+guest and the revision that built the executable. Run with Python 3.13+.
+
+    python3 frames.py NEW_DIR --build EXE_SHA256 --candidate-revision FULL_SHA \
+      --ref1 MAIN_PATH SHA256 --cand1 CANDIDATE_PATH SHA256 \
+      --ref2 MAIN_REPEAT_PATH SHA256 --cand2 CANDIDATE_REPEAT_PATH SHA256
+
+Then run [desktop_snapshots.py paired](../../../desktop_snapshots.py)
+with the generated required.json, ref1, cand1, ref2 and cand2, the printed
+ref1 manifest hash and both pinned revisions. The shared executable digest
+is expected. The two modes mount different controls.
