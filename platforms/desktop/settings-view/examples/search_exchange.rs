@@ -308,7 +308,13 @@ fn general_pane(window: &str, windows: bool) {
 fn website_rules(window: &Id) {
     use aven_settings_view::website_rules::WebsiteRules;
     let mut ui = Ui::new("Website Profiles", "space.aven.component", 580., 430.);
-    let mut rules = WebsiteRules::mount(&mut ui, window.as_str(), &line(), emit).unwrap();
+    let validate = |revision: u64, profile: usize, text: &str| {
+        let request = serde_json::json!({"revision": revision, "profile": profile, "text": text});
+        emit(request.to_string().as_bytes());
+        let token = line().parse::<u64>().unwrap();
+        (token != 0).then_some(token)
+    };
+    let mut rules = WebsiteRules::mount(&mut ui, window.as_str(), &line(), validate, emit).unwrap();
     ui.on_snapshot(|_| Ok(()));
     let id = |ui: &Ui, label: &str| {
         ui.inspect()
@@ -318,29 +324,63 @@ fn website_rules(window: &Id) {
             .id
     };
     let mut retired = None;
-    for revision in 1..=4 {
+    for revision in 1..=7 {
         assert!(rules.apply(revision, Some(line().as_bytes())));
         if let Some(stale) = retired {
             assert!(!click(&mut ui, stale));
         }
-        if revision == 4 {
+        if revision == 4 || revision == 5 {
+            let field = id(&ui, "Website host");
+            let add = id(&ui, "Add");
+            let profile = id(&ui, "Profile");
+            assert!(!click(&mut ui, add));
+            let edit = |ui: &mut Ui, text: &str| {
+                let bytes = Bytes {
+                    data: text.as_ptr(),
+                    len: text.len(),
+                };
+                // SAFETY: the synthetic input and text are live throughout dispatch.
+                assert_eq!(unsafe { eidos_ui_event(ui, field, 1, bytes, 0) }, 1);
+            };
+            if revision == 4 {
+                assert!(ui
+                    .inspect()
+                    .iter()
+                    .any(|n| n.text == "No website profiles assigned"));
+                edit(&mut ui, "chromewebstore.google.com");
+                assert!(!click(&mut ui, add));
+                edit(&mut ui, "https://NEW.example/path");
+                assert!(menus::pick(&mut ui, profile, 1));
+                assert_eq!(field, id(&ui, "Website host"));
+                assert!(click(&mut ui, add));
+            } else {
+                edit(&mut ui, "new.example");
+                assert!(menus::pick(&mut ui, profile, 0));
+                // SAFETY: submit carries no text and targets the same live field.
+                assert_eq!(
+                    unsafe { eidos_ui_event(&mut ui, field, 3, Bytes::default(), 0) },
+                    1
+                );
+            }
+            retired = Some(add);
+        } else if revision == 7 {
             assert!(ui
                 .inspect()
                 .iter()
                 .any(|n| n.text == "No website profiles assigned"));
             let done = id(&ui, "Done");
             assert!(click(&mut ui, done));
-            assert!(!rules.apply(5, None));
+            assert!(!rules.apply(8, None));
             assert!(!ui
                 .inspect()
                 .iter()
                 .any(|n| n.label == "Done" || n.text == "No website profiles assigned"));
             assert!(!click(&mut ui, done));
         } else {
-            let host = if revision == 3 {
-                "z.example"
-            } else {
-                "a.example"
+            let host = match revision {
+                3 => "z.example",
+                6 => "new.example",
+                _ => "a.example",
             };
             let remove = id(&ui, &format!("Remove rule for {host}"));
             if revision == 1 {

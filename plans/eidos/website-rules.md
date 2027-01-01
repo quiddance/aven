@@ -1,4 +1,4 @@
-# Website Profiles · QUI-738
+# Website Profiles · QUI-738 and QUI-739
 
 Select the [Links launcher](links-view.md) to request the sheet. A host
 admitting that sheet in the current Settings window supplies an independent
@@ -12,7 +12,7 @@ the delete icon with a tooltip. The field names include the exact host.
 
 The owner reads eligible profiles and sorted exact-host assignments from
 the current workspace. The v1 frame has window and session IDs, revision,
-style, profile labels and rule objects with host and selected profile index.
+style, profile labels, the `draftProfile` index and rule objects with host and selected profile index.
 Display labels may repeat. IDs and the assignment being replaced stay
 with the owner. A selection uses `profile|row:index`, removal uses
 `remove|row` and Done uses `done|1`, all after the usual revision prefix.
@@ -24,7 +24,21 @@ access and assignment must still agree. Compare the expected profile again
 at write time. Retire on dismissal or navigation, and clear the view on
 withdrawal of access. The preview does not change a browser profile.
 
-The encoded frame and each picker have a 1 MiB budget. Across all rows,
+## Host entry
+
+Use the selected Space's profile when first presented. On refresh, pass
+the last chosen eligible profile ID to preserve the selection. The host
+field, picker and Add button stay mounted across edits. A committed edit
+or a changed selection asks the same owner to validate the draft using
+[Workspace.canAddWebsiteRule](../../core/Sources/AvenCore/SettingsPresentation.swift).
+Each new validation replaces the previous approval. The owner checks the
+candidate workspace and next frame before approving. Either Add or Return
+sends `add|token` once. Only the current token may yield a typed request.
+Compare the prior assignment again before saving. After success refresh
+with an empty draft. The paired exercise applies requests only to its
+disposable workspace.
+
+The encoded frame and each picker have a 1 MiB budget. Across all rows and the draft picker,
 allow 8 MiB counting each label's UTF-8 bytes plus 64 per option.
 At most 4096 rules and 4096 profiles are accepted, each label up to 4096
 UTF-8 bytes. Exceeding a limit clears the presentation.
@@ -43,7 +57,11 @@ actions. The [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWe
 and [view tests](../../platforms/desktop/settings-view/tests/website_rules.rs)
 exercise protected destinations, invalid input, budget limits and replay.
 
-Host entry and Add remain separate. The pinned Eidos label truncates at
-the end. Mac needs middle truncation for long hosts. Native focus restoration,
+For QUI-739 we checked Aven `d2f4d09e` against the same SDK. The peers also reject the Web Store host, normalize a URL, choose between duplicate profile labels, add a host by click and replace its assignment with Return. The pinned Eidos label truncates at
+the end. Mac needs middle truncation for long hosts. The input uses Website host for both the placeholder
+and accessible name until the SDK supports a separate example.com placeholder.
+Different marked text suppresses submission. The same text under active
+composition can still leave Add enabled. Require explicit composition
+state before enabling this sheet in the browser. Native focus restoration,
 keyboard dismissal, accessibility, dividers, profile icons, motion and actual
 navigation require independent checks before enabling this sheet.

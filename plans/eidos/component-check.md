@@ -12,7 +12,7 @@ The default reuses `.local/desktop-components/swift` and `.local/desktop-compone
 
 ## Coverage
 
-The [Website Profiles exchange](website-rules.md) follows a Links request on each host. It reassigns a rule between identically named profiles, removes both rules, checks the empty state, then dismisses the sheet and rejects stale input.
+The [Website Profiles exchange](website-rules.md) follows a Links request on each host. It reassigns a rule between identically named profiles, removes both rules, checks the empty state, creates a rule by click and replaces it using Return. It then removes that rule, dismisses the sheet and rejects stale input.
 
 An anchored Swift filter runs only the listed AvenCore and desktop bridge XCTest classes. SwiftPM can compile other targets without running their suites. The command fails on a missing passing class, skipped case, unexpected class, incomplete XCTest run or process failure. Review non-window safety before expanding the list.
 

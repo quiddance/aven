@@ -254,23 +254,50 @@ private func checkWebsiteRules(
         .assign(host: "a.example", expected: second.id, requested: first.id),
         .assign(host: "a.example", expected: first.id, requested: nil),
         .assign(host: "z.example", expected: first.id, requested: nil),
+        .add(host: "new.example", expected: nil, requested: second.id),
+        .add(host: "new.example", expected: second.id, requested: first.id),
+        .assign(host: "new.example", expected: first.id, requested: nil),
         .done,
     ]
+    struct Draft: Decodable {
+        let revision: UInt64
+        let profile: Int
+        let text: String
+    }
+    var selection: UUID?
     for (index, expected) in actions.enumerated() {
         let mac: Sheet.Mac? =
             owner == nil
             ? .init(scope: scope, source: source, revision: UInt64(index + 1), workspace: workspace) : nil
-        try send(sheet.present(from: scope, current: host, admitted: true, mac: mac))
-        guard let input = readLine() else { return false }
-        let bytes = Data(input.utf8)
+        try send(sheet.present(from: scope, current: host, admitted: true, mac: mac, draftProfile: selection))
+        let bytes: Data
+        while true {
+            guard let input = readLine() else { return false }
+            if !input.hasPrefix("{") {
+                bytes = Data(input.utf8)
+                break
+            }
+            let draft = try JSONDecoder().decode(Draft.self, from: Data(input.utf8))
+            let token = sheet.validate(
+                draft.text, profile: draft.profile, revision: draft.revision, current: host, admitted: true, mac: mac)
+            try send(Data(String(token ?? 0).utf8))
+        }
         guard sheet.resolve(bytes, current: host, admitted: true, mac: mac) == expected,
             sheet.resolve(bytes, current: host, admitted: true, mac: mac) == nil
         else { return false }
-        if case .assign(let name, let previous, let target) = expected {
+        func update(_ name: String, _ previous: UUID?, _ target: UUID?) throws {
             try change {
                 precondition($0.websiteProfiles?[name] == previous)
                 precondition($0.setWebsiteProfile(target, for: name, isPrivate: false))
             }
+        }
+        switch expected {
+        case .assign(let name, let previous, let target):
+            try update(name, previous, target)
+        case .add(let name, let previous, let target):
+            try update(name, previous, target)
+            selection = target
+        case .done: break
         }
     }
     return readLine() == "website rules verified"

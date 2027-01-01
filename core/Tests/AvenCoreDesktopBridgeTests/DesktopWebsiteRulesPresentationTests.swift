@@ -272,6 +272,62 @@ final class DesktopWebsiteRulesPresentationTests: XCTestCase {
         XCTAssertNil(present())
     }
 
+    func testAddAtRuleAndPickerCapacityAllowsOnlyReplacements() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let rules = Rules(navigation: navigation, macSource: source)
+        for count in [4096, 7] {
+            var model = workspace()
+            let id = model.profiles[0].id
+            if count == 7 {
+                // Seven rules and the draft consume exactly eight 1 MiB pickers.
+                model.profiles = (0..<256).map { _ in AvenProfile(name: String(repeating: "x", count: 4032)) }
+                model.profiles[0].id = id
+            }
+            model.websiteProfiles = Dictionary(uniqueKeysWithValues: (0..<count).map { ("\($0).example", id) })
+            let sample = Rules.Mac(scope: scope, source: source, revision: 1, workspace: model)
+            XCTAssertNotNil(rules.present(from: scope, current: mac, admitted: true, mac: sample))
+            func validate(_ text: String) -> UInt64? {
+                rules.validate(text, profile: 1, revision: rules.revision, current: mac, admitted: true, mac: sample)
+            }
+            XCTAssertNil(validate("new.example"))
+            let token = try XCTUnwrap(validate("https://0.example/path"))
+            XCTAssertEqual(
+                rules.resolve(event(rules, "add|\(token)"), current: mac, admitted: true, mac: sample),
+                .add(host: "0.example", expected: id, requested: model.profiles[1].id))
+        }
+    }
+
+    func testAddChecksEncodedSizeIncludingNextRevision() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let rules = Rules(navigation: navigation, macSource: source)
+        var model = workspace()
+        let id = model.profiles[0].id
+        model.websiteProfiles = ["0.example": id]
+        for _ in 1...7 {
+            XCTAssertNotNil(
+                rules.present(
+                    from: scope, current: mac, admitted: true,
+                    mac: .init(scope: scope, source: source, revision: 1, workspace: model)))
+        }
+        // Escaping quotes grows the encoded frame independently of picker memory.
+        model.profiles += (0..<127).map { _ in AvenProfile(name: String(repeating: "\"", count: 4096)) }
+        let size = try XCTUnwrap(
+            rules.present(
+                from: scope, current: mac, admitted: true,
+                mac: .init(scope: scope, source: source, revision: 2, workspace: model))
+        ).count
+        let remaining = (1 << 20) - size
+        model.profiles[1].name +=
+            String(repeating: "\"", count: remaining / 2) + String(repeating: "x", count: remaining % 2)
+        let sample = Rules.Mac(scope: scope, source: source, revision: 3, workspace: model)
+        XCTAssertEqual(rules.present(from: scope, current: mac, admitted: true, mac: sample)?.count, 1 << 20)
+        XCTAssertEqual(rules.revision, 9)
+        // Even a replacement with one-digit indices would overflow at revision 10.
+        XCTAssertNil(rules.validate("0.example", profile: 1, revision: 9, current: mac, admitted: true, mac: sample))
+    }
+
     func testWindowsReadsLiveWorkspaceWithoutApplyingRequests() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

@@ -28,11 +28,17 @@ final class DesktopWebsiteRulesPresentation {
     private struct Frame: Encodable, Equatable {
         let version = 1
         let window, session: UUID
-        let revision: UInt64
+        var revision: UInt64
         let style: String
         let profiles: [String]
-        let draftProfile: Int
-        let rules: [Rule]
+        var draftProfile: Int
+        var rules: [Rule]
+
+        static let byteLimit = 1 << 20
+
+        static func fits(ruleCount: Int, pickerBytes: Int) -> Bool {
+            ruleCount <= 4096 && pickerBytes > 0 && pickerBytes <= byteLimit && ruleCount + 1 <= (8 << 20) / pickerBytes
+        }
     }
 
     private struct Presentation: DesktopSettingsEvidence {
@@ -42,6 +48,29 @@ final class DesktopWebsiteRulesPresentation {
         let access: UInt64?
         let space, profile: UUID
         let ids: [UUID]
+        let pickerBytes: Int
+
+        // Only one assignment changes. Reuse the already validated labels and
+        // sorted rows instead of parsing every host again on each keystroke.
+        func canPresentAddition(_ workspace: Workspace, host: String, profile: Int) -> Bool {
+            var candidate = workspace
+            guard frame.revision < .max,
+                candidate.setWebsiteProfile(ids[profile], for: host, isPrivate: false),
+                let assignments = candidate.websiteProfiles, assignments[host] == ids[profile],
+                Frame.fits(ruleCount: assignments.count, pickerBytes: pickerBytes)
+            else { return false }
+            var next = frame
+            next.revision += 1
+            next.draftProfile = profile
+            let index = next.rules.firstIndex { $0.host >= host } ?? next.rules.endIndex
+            if index < next.rules.count, next.rules[index].host == host {
+                next.rules[index] = Rule(host: next.rules[index].host, selected: profile)
+            } else {
+                next.rules.insert(Rule(host: host, selected: profile), at: index)
+            }
+            guard let data = try? JSONEncoder().encode(next) else { return false }
+            return data.count <= Frame.byteLimit
+        }
 
         func effect(_ bytes: Data) -> Effect? {
             guard let action = String(data: bytes, encoding: .ascii) else { return nil }
@@ -98,7 +127,7 @@ final class DesktopWebsiteRulesPresentation {
     ) -> Data? {
         pending = nil
         self.draftProfile = draftProfile
-        guard let data = delivery.present({ read(scope, current, admitted, mac) }), data.count <= 1 << 20 else {
+        guard let data = delivery.present({ read(scope, current, admitted, mac) }), data.count <= Frame.byteLimit else {
             retire()
             return nil
         }
@@ -116,17 +145,19 @@ final class DesktopWebsiteRulesPresentation {
     ) -> UInt64? {
         guard revision == self.revision else { return nil }
         pending = nil
+        guard text.utf8.count <= 16_384, !text.utf8.contains(0), token < .max,
+            let host = WebsiteProfile.host(from: text), Self.validLabel(host),
+            WebsiteProfile.host(from: host) == host
+        else { return nil }
         var observed: Presentation?
         guard
             delivery.isCurrent({
                 observed = read($0, current, admitted, mac)
                 return observed
             }), let observed, observed.ids.indices.contains(profile),
-            text.utf8.count <= 16_384, !text.utf8.contains(0), token < .max,
             let workspace = mac?.workspace ?? owner?.snapshot,
             workspace.canAddWebsiteRule(text, profile: observed.ids[profile]),
-            let host = WebsiteProfile.host(from: text), Self.validLabel(host),
-            WebsiteProfile.host(from: host) == host
+            observed.canPresentAddition(workspace, host: host, profile: profile)
         else { return nil }
         token += 1
         pending = (host, observed.ids[profile])
@@ -186,7 +217,7 @@ final class DesktopWebsiteRulesPresentation {
         else { return nil }
         let profiles = workspace.profilesAvailable(toSpace: space.id)
         let assignments = workspace.websiteProfiles ?? [:]
-        guard profiles.count <= 4096, assignments.count <= 4096 else { return nil }
+        guard profiles.count <= 4096 else { return nil }
         var positions: [UUID: Int] = [:]
         // Each row's picker materializes its own copy of the complete option list.
         var pickerBytes = 0
@@ -196,8 +227,8 @@ final class DesktopWebsiteRulesPresentation {
             else { return nil }
             pickerBytes += profile.name.utf8.count + 64
         }
-        guard let active = positions[space.profileID], pickerBytes <= 1 << 20,
-            assignments.count + 1 <= (8 << 20) / pickerBytes
+        guard let active = positions[space.profileID],
+            Frame.fits(ruleCount: assignments.count, pickerBytes: pickerBytes)
         else { return nil }
         var rules: [Rule] = []
         for (host, id) in assignments.sorted(by: { $0.key < $1.key }) {
@@ -212,6 +243,6 @@ final class DesktopWebsiteRulesPresentation {
         )
         return Presentation(
             scope: scope, frame: frame, sourceRevision: sourceRevision, access: owner?.protectedAccessRevision,
-            space: space.id, profile: space.profileID, ids: profiles.map(\.id))
+            space: space.id, profile: space.profileID, ids: profiles.map(\.id), pickerBytes: pickerBytes)
     }
 }

@@ -235,6 +235,9 @@ fn draft_validation_tracks_commits_and_profile_without_replacing_the_field() {
         input(&mut ui, field, "approved.example", 2);
         assert_eq!(log.take(), [(1, 1, "approved.example".to_owned())]);
 
+        // An unchanged commit is deduplicated by Eidos. It must not lose the approval.
+        input(&mut ui, field, "approved.example", 0);
+        assert!(log.borrow().is_empty());
         // A pending local selection must never submit the old token.
         eidos::batch(|| {
             assert!(menus::pick(&mut ui, picker, 0));
@@ -257,6 +260,7 @@ fn draft_validation_tracks_commits_and_profile_without_replacing_the_field() {
         assert_eq!(id(&ui, "Website host"), field);
         assert_eq!(id(&ui, "Profile"), picker);
         assert_eq!(id(&ui, "Add"), add);
+        input(&mut ui, field, "approved.example", 0);
         click(&mut ui, add);
         submit(&mut ui, field);
         assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|1|add|81")]);
