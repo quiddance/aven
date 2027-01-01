@@ -1,4 +1,4 @@
-name: Native Mac rehearsal worker
+name: Desktop rehearsal worker
 on:
   workflow_call:
     inputs:
@@ -12,9 +12,9 @@ on:
       receipt: {type: string}
     outputs:
       handoff:
-        value: ${{ jobs.worker.outputs.handoff }}
+        value: ${{ jobs.worker.outputs.handoff || jobs.unsigned.outputs.handoff }}
       receipt:
-        value: ${{ jobs.worker.outputs.receipt }}
+        value: ${{ jobs.worker.outputs.receipt || jobs.unsigned.outputs.receipt }}
     secrets:
       INTEL_TRANSFER: {required: true}
       CLIENT_BUCKET: {required: true}
@@ -33,6 +33,16 @@ permissions:
   contents: read
   id-token: write
 jobs:
+  unsigned:
+    if: inputs.target == 'windows-x64' && (inputs.stage == 'assemble' || inputs.stage == 'verify')
+    uses: ./.github/workflows/desktop-worker.yml
+    with:
+      target: ${{ inputs.target }}
+      stage: ${{ inputs.stage }}
+      digest: ${{ inputs.digest }}
+      unsigned: ${{ inputs.unsigned }}
+      previous: ${{ inputs.previous }}
+      receipt: ${{ inputs.receipt }}
   worker:
     if: >-
       github.workflow_ref == 'quiddance/aven/.github/workflows/intel-rehearsal.yml@refs/heads/main' &&
@@ -47,8 +57,8 @@ jobs:
       handoff: ${{ steps.store.outputs.handoff }}
       receipt: ${{ steps.store.outputs.receipt }}
     env:
-      MAC_TARGET: ${{ inputs.target }}
-      INTEL_STAGE: ${{ inputs.stage }}
+      CLIENT_TARGET: ${{ inputs.target }}
+      REHEARSAL_STAGE: ${{ inputs.stage }}
       PREVIOUS_RUN: ${{ inputs.previous }}
       ENGINE_DIGEST: ${{ inputs.digest }}
       UNSIGNED_DIGEST: ${{ inputs.unsigned }}
@@ -60,14 +70,15 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            tools/intel_rehearsal.py
+            tools/desktop_rehearsal.py
+            tools/desktop_client.py
             tools/mac_integration.py
           sparse-checkout-cone-mode: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
       - name: Verify owner, runner and requested inputs
-        run: python -I tools/intel_rehearsal.py check
+        run: python -I tools/desktop_rehearsal.py check
       - name: Verify independent approval and fetch the pinned signing adapter
         if: inputs.stage == 'notarize'
         env:
@@ -76,7 +87,7 @@ jobs:
           GH_TOKEN: ${{ secrets.SIGNER_READ_TOKEN }}
           APPROVED_RUN: ${{ secrets.HOSTED_RUN }}
           APPROVED_RECEIPT: ${{ secrets.HOSTED_RECEIPT }}
-        run: python -I tools/intel_rehearsal.py signer
+        run: python -I tools/desktop_rehearsal.py signer
       - name: Get short-lived transfer credentials
         id: reader
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
@@ -95,7 +106,7 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ steps.reader.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.reader.outputs.aws-session-token }}
           CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
-        run: python -I tools/intel_rehearsal.py fetch
+        run: python -I tools/desktop_rehearsal.py fetch
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: '1.27.5'
@@ -106,9 +117,9 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
           rustup toolchain install 1.96.0 --profile minimal
-          if [[ "$INTEL_STAGE" == assemble ]]; then
+          if [[ "$REHEARSAL_STAGE" == assemble ]]; then
             command -v zstd || brew install zstd
-            if [[ "$MAC_TARGET" == macos-arm64 ]]; then
+            if [[ "$CLIENT_TARGET" == macos-arm64 ]]; then
               brew list --versions openconnect || brew install --formula --force-bottle openconnect
             else
               for package in libtommath libtomcrypt stoken openconnect; do
@@ -121,7 +132,7 @@ jobs:
             test "$(pkg-config --modversion openconnect)" = 9.21
           fi
       - name: Run isolated native stage without signing credentials
-        run: python -I tools/intel_rehearsal.py work
+        run: python -I tools/desktop_rehearsal.py work
       - name: Sign and notarize the receipt-approved rehearsal
         if: inputs.stage == 'notarize'
         env:
@@ -131,10 +142,10 @@ jobs:
           TEST_NOTARY_KEY_BASE64: ${{ secrets.TEST_NOTARY_KEY_BASE64 }}
           TEST_NOTARY_KEY_ID: ${{ secrets.TEST_NOTARY_KEY_ID }}
           TEST_NOTARY_ISSUER: ${{ secrets.TEST_NOTARY_ISSUER }}
-        run: python -I tools/intel_rehearsal.py sign
+        run: python -I tools/desktop_rehearsal.py sign
       - name: Package the rehearsal with its temporary feed key
         if: inputs.stage == 'notarize'
-        run: python -I tools/intel_rehearsal.py package
+        run: python -I tools/desktop_rehearsal.py package
       - name: Get fresh transfer credentials
         id: writer
         if: inputs.stage != 'example' && inputs.stage != 'upgrade'
@@ -156,4 +167,4 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ steps.writer.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.writer.outputs.aws-session-token }}
           CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
-        run: python -I tools/intel_rehearsal.py store
+        run: python -I tools/desktop_rehearsal.py store
