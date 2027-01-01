@@ -57,3 +57,23 @@ The synthetic peers request enabling, reject replay, then check the
 warning, retry and removal of the optional group. No reporter is invoked.
 The log, Mac Lorica composition, native focus and speech, narrow layouts,
 motion and visual comparison with main remain open.
+
+### Native Privacy checks · QUI-748
+
+On 1 January 2027 the [Shortcuts journey](shortcut-controls.md#native-controls--qui-732)
+continued from General into Privacy with one [synthetic fixture](../../tools/eidos-settings-probe/src/links.rs).
+It switched ads and trackers off separately, then disabled those controls
+while leaving Diagnostics available. The guests requested the action for
+their own label, showed a retry warning and removed the optional section.
+Returning to General retired the controls and old events stayed silent.
+
+The [AppKit host](../../tools/eidos-settings-probe/native/ShortcutHost.swift)
+at Aven `edf0f561` passed twice in an isolated guest. The [hidden WinUI host](../../tools/eidos-settings-probe/native/windows/ShortcutHost.cpp)
+at `abc0490f` passed twice in the Windows ARM64 guest. Both used Eidos
+`b27be025`. The Windows-only follow-up checked absence before the section
+appears and after it disappears. Verify executable hashes before running
+because the final marker still names Shortcuts. The tested SHA-256 prefixes
+were `6e6e339de31b` on Mac and `6773063d2475` on Windows. Each run used
+a fresh guest directory. No live preferences, reporting or network actions
+were involved. These checks cover native controls and events. They do not
+certify pixels, physical input or assistive technology.

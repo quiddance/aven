@@ -56,3 +56,5 @@ The Mac check uses a key window inside the guest. Windows verifies visible
 ancestors within the hidden root and counts native button clicks, including
 one on the detached control. Neither run verifies physical input, pixels or
 the effects beyond these requests.
+
+QUI-748 extends this same check through [Privacy and Diagnostics](settings-panes.md#native-privacy-checks--qui-748) after verifying the return to General.
