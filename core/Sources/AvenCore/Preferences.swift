@@ -193,7 +193,18 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
     public var quickViewHoverModifier = QuickViewHoverModifier.shift
     public var shareEssentials = false
     public var quickViewPinnedLinks = true
-    public var icon = "ivory"
+    public var icon = "ivory" {
+        didSet { usesCustomIcon = nil }
+    }
+    private var usesCustomIcon: Bool?
+    package private(set) var savedIcon: AppIconDesign?
+    package var customIcon: AppIconDesign? {
+        get { usesCustomIcon == true ? savedIcon : nil }
+        set {
+            if let newValue { savedIcon = newValue }
+            usesCustomIcon = newValue == nil ? nil : true
+        }
+    }
     public var trafficRules: [TrafficRule] = []
     public var defaultLinkSpaceID: UUID?
     public init() {}
@@ -205,7 +216,7 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
         case restoreSession, warnBeforeQuitting, automaticAppUpdates, showFullURL, tabDragHaptics, glanceGlobalShortcut,
             glanceModifierClick,
             externalLinksInGlance, glanceArchiveHours, quickViewShiftClick = "peekShiftClick", quickViewPinnedLinks =
-            "peekPinnedLinks", icon, trafficRules, defaultLinkSpaceID
+            "peekPinnedLinks", icon, savedIcon, usesCustomIcon, trafficRules, defaultLinkSpaceID
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -246,8 +257,12 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
         quickViewPinnedLinks = (try? values.decode(Bool.self, forKey: .quickViewPinnedLinks)) ?? true
         icon =
             (try? values.decode(String.self, forKey: .icon)).flatMap {
-                ["ivory", "cobalt", "midnight", "ember"].contains($0) ? $0 : nil
+                AppIconPreset(rawValue: $0)?.rawValue
             } ?? "ivory"
+        if let design = try? values.decode(AppIconDesign.self, forKey: .savedIcon), design.isValid {
+            savedIcon = design
+            usesCustomIcon = try? values.decode(Bool.self, forKey: .usesCustomIcon)
+        }
         trafficRules = (try? values.decode([TrafficRule].self, forKey: .trafficRules)) ?? []
         defaultLinkSpaceID = try? values.decode(UUID.self, forKey: .defaultLinkSpaceID)
     }

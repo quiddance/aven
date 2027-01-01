@@ -23,7 +23,7 @@ extension Workspace {
             next.contentBlocking.exceptions.allSatisfy({
                 SiteBlockingException.normalizedHost($0.host) == $0.host && ($0.allowAds || $0.allowTrackers)
             }),
-            ["ivory", "cobalt", "midnight", "ember"].contains(next.icon),
+            AppIconPreset(rawValue: next.icon) != nil, next.savedIcon?.isValid != false,
             next.trafficRules.allSatisfy({ rule in
                 !rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     && spaces.contains(where: { $0.id == rule.spaceID })

@@ -532,9 +532,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             guard let self else { return ([], nil, false) }
             return (self.regularChildren.compactMap(\.savedWindow), self.window?.frame, self.primaryHidden)
         }
-        if let image = avenIcon(store.preferences.icon) {
-            DockIconChoice.apply(store.preferences.icon, image: image)
-        }
+        DockIconChoice.restore(store)
         settingsObservation = store.$settingsPresented.removeDuplicates().sink { [weak self] presented in
             guard presented else { return }; DispatchQueue.main.async { self?.showSettings() }
         }
