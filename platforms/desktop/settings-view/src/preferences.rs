@@ -4,8 +4,16 @@ use eidos::{
     effect, on_cleanup, signal, style, untrack, Align, Choice, ChoiceState, Element, Justify,
     Signal, Ui,
 };
+use serde::{Deserialize, Deserializer};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+
+// Missing fields omit controls or content. Reject explicit null.
+pub(super) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    data: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(data).map(Some)
+}
 
 type Sink = dyn Fn(&[u8]);
 
@@ -208,17 +216,19 @@ impl Binding {
     pub fn toggle(
         &self,
         ui: &mut Ui,
-        title: &'static str,
+        title: impl Into<String>,
         field: &'static str,
         checked: bool,
         available: bool,
     ) {
+        let title = title.into();
+        let label = title.clone();
         let live = self.clone();
         let action = self.clone();
         ui.row(
             style! {align: Align::Center, justify: Justify::SpaceBetween},
             |ui| {
-                ui.decorative_text(move || title.into());
+                ui.decorative_text(move || label.clone());
                 ui.switch_with_action(title, signal(checked), move |value| {
                     if available {
                         action.send(field, if value { "1" } else { "0" });
