@@ -1,10 +1,14 @@
 //! Owner-scoped Traffic Control draft. The owner resolves rules and destinations.
 use crate::preferences::{choices, present, symbol, within_menu_budget, Binding, Group, Object};
 use aven_desktop_identity::Id;
-use eidos::{memo, signal, style, untrack, Align, ButtonVariant, Icon, Justify, Signal, Ui};
+use eidos::{
+    batch, effect, memo, signal, style, untrack, Align, ButtonVariant, Icon, Justify, Memo, Signal,
+    Ui,
+};
 use serde::{Deserialize, Deserializer};
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
+type EditPattern = dyn Fn(u64, usize, &str) -> Option<(bool, bool)>;
 type Preview = dyn Fn(u64, &str) -> Option<String>;
 const MAX_DRAFT: usize = 16_384;
 
@@ -63,12 +67,12 @@ fn label(value: &str) -> bool {
 
 pub struct TrafficControl {
     group: Group<Controls>,
-    committed: Rc<RefCell<String>>,
+    committed: Signal<String>,
 }
 
 impl Drop for TrafficControl {
     fn drop(&mut self) {
-        self.committed.take();
+        self.committed.set(String::new());
     }
 }
 
@@ -78,9 +82,11 @@ impl TrafficControl {
         window: &str,
         session: &str,
         preview: impl Fn(u64, &str) -> Option<String> + 'static,
+        edit_pattern: impl Fn(u64, usize, &str) -> Option<(bool, bool)> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        let committed = Rc::<RefCell<String>>::default();
+        let committed = signal(String::new());
+        let edit_pattern = Rc::new(edit_pattern);
         let draft = committed.clone();
         let preview = Rc::new(preview);
         let group = Group::mount(
@@ -90,7 +96,14 @@ impl TrafficControl {
             emit,
             |_| "Traffic Control",
             move |ui, controls, binding| {
-                render(ui, controls, binding, draft.clone(), preview.clone())
+                render(
+                    ui,
+                    controls,
+                    binding,
+                    draft.clone(),
+                    preview.clone(),
+                    edit_pattern.clone(),
+                )
             },
         )?;
         Some(Self { group, committed })
@@ -166,9 +179,100 @@ impl TrafficControl {
                 })
             });
         if !available {
-            self.committed.take();
+            self.committed.set(String::new());
         }
         accepted
+    }
+}
+
+struct Pattern {
+    text: Signal<String>,
+    accepted: Signal<Option<String>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Permissions {
+    can_save: bool,
+    can_add: bool,
+    changes: u64,
+}
+
+struct Patterns {
+    revision: u64,
+    edit: Rc<EditPattern>,
+    fields: Rc<Vec<Pattern>>,
+    permissions: Signal<Permissions>,
+    ready: Memo<Option<Permissions>>,
+}
+
+impl Patterns {
+    fn new(controls: &Controls, edit: Rc<EditPattern>) -> Self {
+        let fields: Rc<Vec<_>> = Rc::new(
+            controls
+                .rules
+                .iter()
+                .map(|rule| Pattern {
+                    text: signal(rule.pattern.clone()),
+                    accepted: signal(Some(rule.pattern.clone())),
+                })
+                .collect(),
+        );
+        let permissions = signal(Permissions {
+            can_save: controls.can_save,
+            can_add: controls.can_add,
+            changes: 0,
+        });
+        // A matching owner response for one row cannot clear a rejected or
+        // composing edit in another. On success invalidate even an unchanged URL.
+        let inputs = fields.clone();
+        let current = permissions.clone();
+        let ready = memo(move || {
+            inputs
+                .iter()
+                .all(|field| {
+                    field
+                        .accepted
+                        .with(|accepted| field.text.with(|text| accepted.as_ref() == Some(text)))
+                })
+                .then(|| current.get())
+        });
+        Self {
+            revision: controls.revision,
+            edit,
+            fields,
+            permissions,
+            ready,
+        }
+    }
+
+    fn mount(&self, ui: &mut Ui, binding: &Binding, row: usize) {
+        let field = &self.fields[row];
+        let live = binding.clone();
+        let input = ui.input("Pattern", field.text.clone());
+        input.style(move || style! {grow:1,shrink:1,min_width:0,enabled:live.enabled()});
+        let live = binding.clone();
+        let accepted = field.accepted.clone();
+        let permissions = self.permissions.clone();
+        let revision = self.revision;
+        let edit = self.edit.clone();
+        input.on_committed_edit(move |text| {
+            if !live.enabled() {
+                return;
+            }
+            let response = edit(revision, row, &text);
+            batch(|| {
+                if let Some((can_save, can_add)) = response {
+                    permissions.update(|p| {
+                        p.can_save = can_save;
+                        p.can_add = can_add;
+                        p.changes += 1;
+                    });
+                    accepted.set(Some(text));
+                } else {
+                    accepted.set(None);
+                }
+            });
+        });
     }
 }
 
@@ -176,18 +280,22 @@ fn render(
     ui: &mut Ui,
     controls: Controls,
     binding: Binding,
-    committed: Rc<RefCell<String>>,
+    committed: Signal<String>,
     preview: Rc<Preview>,
+    edit_pattern: Rc<EditPattern>,
 ) -> impl Fn() -> bool {
+    let patterns = Patterns::new(&controls, edit_pattern);
+    let ready_to_add = patterns.ready.clone();
+    let ready_to_save = patterns.ready.clone();
+    let can_add = move || ready_to_add.get().is_some_and(|p| p.can_add);
+    let can_save = move || ready_to_save.get().is_some_and(|p| p.can_save);
     let Controls {
-        revision,
         mac,
         rules,
         destinations,
         fallback,
-        can_add,
-        can_save,
         unavailable,
+        ..
     } = controls;
     if mac {
         ui.text(|| {
@@ -199,7 +307,7 @@ fn render(
     let mut rows = Vec::new();
     let available = unavailable.is_none();
     let input = signal(if available {
-        committed.borrow().clone()
+        untrack(|| committed.get())
     } else {
         String::new()
     });
@@ -235,8 +343,8 @@ fn render(
                         ui,
                         &binding,
                         mac,
-                        row,
-                        count,
+                        (row, count),
+                        &patterns,
                         rule,
                         &destinations[2..],
                     ));
@@ -262,34 +370,49 @@ fn render(
         preview_field(
             ui,
             &binding,
-            revision,
+            &patterns,
             input.clone(),
             committed.clone(),
             preview,
         );
     }
     let close = move || {
-        committed.take();
+        committed.set(String::new());
         input.set(String::new());
     };
     ui.row(style! {justify:Justify::End,gap:8}, |ui| {
+        let save = |ui: &mut Ui| {
+            action(
+                ui,
+                &binding,
+                "save",
+                "Save",
+                can_save.clone(),
+                close.clone(),
+            )
+        };
         if available && !mac {
-            action(ui, &binding, "save", "Save", can_save, close.clone());
+            save(ui);
         }
-        action(ui, &binding, "cancel", "Cancel", true, close.clone());
+        action(ui, &binding, "cancel", "Cancel", || true, close.clone());
         if available && mac {
-            action(ui, &binding, "save", "Save", can_save, close.clone());
+            save(ui);
         }
     });
-    move || ready.as_ref().is_none_or(|check| check()) && rows.iter().all(|check| check())
+    let clean = patterns.ready;
+    move || {
+        clean.get().is_some()
+            && ready.as_ref().is_none_or(|check| check())
+            && rows.iter().all(|check| check())
+    }
 }
 
 fn preview_field(
     ui: &mut Ui,
     binding: &Binding,
-    revision: u64,
+    patterns: &Patterns,
     input: Signal<String>,
-    committed: Rc<RefCell<String>>,
+    committed: Signal<String>,
     preview: Rc<Preview>,
 ) {
     let field = ui.input("Test a URL…", input.clone());
@@ -298,35 +421,36 @@ fn preview_field(
 
     // Keep only committed edits between owner revisions. A fresh revision
     // resolves the retained draft again, never a cached destination.
-    let result = signal(None);
-    let update = result.clone();
+    let edits = committed.clone();
     let live = binding.clone();
-    let resolve = move |text: String| {
-        if !live.enabled() {
-            return;
+    field.on_committed_edit(move |text| {
+        if live.enabled() {
+            edits.set(if text.len() <= MAX_DRAFT {
+                text
+            } else {
+                String::new()
+            });
         }
-        if text.is_empty() || text.len() > MAX_DRAFT {
-            committed.take();
-            update.set(None);
-            return;
-        }
-        committed.replace(text.clone());
-        let name = preview(revision, &text);
-        update.set(
-            name.filter(|name| label(name))
-                .map(|name| (text, format!("Opens in {name}"))),
-        );
-    };
-    untrack(|| resolve(input.get()));
-    field.on_committed_edit(resolve);
-
-    // Native marked text can differ from the committed value.
+    });
     let live = binding.clone();
-    let hint = memo(move || {
-        result.with(|answer| {
-            let (draft, text) = answer.as_ref()?;
-            (live.enabled() && input.with(|s| s == draft)).then(|| text.clone())
-        })
+    let revision = patterns.revision;
+    let ready = patterns.ready.clone();
+    let hint = signal(None);
+    let update = hint.clone();
+    effect(move || {
+        let text = committed.get();
+        let answer = if live.enabled()
+            && ready.get().is_some()
+            && !text.is_empty()
+            && input.with(|current| current == &text)
+        {
+            untrack(|| preview(revision, &text))
+                .filter(|name| label(name))
+                .map(|name| format!("Opens in {name}"))
+        } else {
+            None
+        };
+        update.set(answer);
     });
     let read = hint.clone();
     let caption = ui.text(move || read.get().unwrap_or_default());
@@ -339,15 +463,16 @@ fn action(
     binding: &Binding,
     field: &'static str,
     title: &'static str,
-    allowed: bool,
+    allowed: impl Fn() -> bool + Clone + 'static,
     before_send: impl Fn() + 'static,
 ) {
     let action = binding.clone();
+    let check = allowed.clone();
     let live = binding.clone();
     ui.button_content(
         title,
         move || {
-            if allowed && action.enabled() {
+            if check() && action.enabled() {
                 before_send();
                 action.send(field, "1");
             }
@@ -359,7 +484,7 @@ fn action(
             ui.decorative_text(move || title.into());
         },
     )
-    .style(move || style! {enabled:allowed && live.enabled()});
+    .style(move || style! {enabled:allowed() && live.enabled()});
 }
 
 fn empty(ui: &mut Ui, mac: bool) {
@@ -388,8 +513,8 @@ fn rule_row(
     ui: &mut Ui,
     binding: &Binding,
     mac: bool,
-    row: usize,
-    count: usize,
+    (row, count): (usize, usize),
+    patterns: &Patterns,
     rule: Rule,
     spaces: &[String],
 ) -> impl Fn() -> bool + 'static {
@@ -409,8 +534,7 @@ fn rule_row(
             choices(&MATCHES, Some(row), rule.kind),
             Some(if mac { 135. } else { 144. }),
         ));
-        ui.text(move || rule.pattern.clone())
-            .style(|| style! {grow:1,shrink:1,min_width:0,character_ellipsis:true});
+        patterns.mount(ui, binding, row);
         ui.template_icon("arrow.right", Icon::Forward);
         pickers.push(binding.picker(
             ui,
