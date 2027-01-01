@@ -15,11 +15,39 @@ final class DesktopHistoryPresentation {
         let query: String
         let offset: Int
         let historyRevision: UUID
+        let generation: UInt64?
+        private let request: UUID?
+
+        init(scope: Scope, query: String, offset: Int, historyRevision: UUID, generation: UInt64? = nil) {
+            self.scope = scope
+            self.query = query
+            self.offset = offset
+            self.historyRevision = historyRevision
+            self.generation = generation
+            // Keep a distinct read across returns to an earlier page or query.
+            request = generation == nil ? nil : UUID()
+        }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.scope == rhs.scope && lhs.historyRevision == rhs.historyRevision
+            lhs.request == rhs.request && lhs.generation == rhs.generation
+                && lhs.scope == rhs.scope && lhs.historyRevision == rhs.historyRevision
                 && lhs.offset == rhs.offset && lhs.query.utf8.elementsEqual(rhs.query.utf8)
         }
+    }
+
+    struct Action {
+        let session: UUID
+        let generation: UInt64
+        let text: String
+    }
+
+    /// Sample the native field synchronously after committed input.
+    struct Live {
+        let session: UUID
+        let generation: UInt64
+        let text: String
+        let focused: Bool
+        let marked: Bool
     }
 
     struct Visit: Equatable {
@@ -75,6 +103,7 @@ final class DesktopHistoryPresentation {
         let version = 1
         let session: UUID
         let revision: UInt64
+        let generation: UInt64?
         let profile: String
         let state: State
         let rows: [Row]
@@ -100,9 +129,9 @@ final class DesktopHistoryPresentation {
         var newer: Bool { (lookup?.offset ?? 0) > 0 }
         var older: Bool { visits.count > Self.pageSize && (lookup?.offset ?? 0) <= Int.max - Self.pageSize }
 
-        func frame(session: UUID, revision: UInt64) -> Frame {
+        func frame(session: UUID, revision: UInt64, generation: UInt64?) -> Frame {
             Frame(
-                session: session, revision: revision, profile: profile, state: state,
+                session: session, revision: revision, generation: generation, profile: profile, state: state,
                 rows: visits.prefix(Self.pageSize).map(Row.init),
                 earlier: earlier, clear: lookup != nil, newer: newer, older: older)
         }
@@ -125,33 +154,84 @@ final class DesktopHistoryPresentation {
         }
     }
 
+    private static let queryByteLimit = 8192
     let session = UUID()
     private(set) var revision: UInt64 = 0
     private let scope: Scope
     private var active: Evidence?
 
-    init(scope: Scope) {
+    private enum Editor {
+        case disabled, initial, current(Lookup), unavailable, retired
+    }
+
+    private var editor: Editor
+    private(set) var generation: UInt64 = 0
+
+    init(scope: Scope, search: Bool = false) {
         self.scope = scope
+        editor = search ? .initial : .disabled
     }
 
     func retire() {
         active = nil
+        if case .disabled = editor { return }
+        editor = .retired
+    }
+
+    /// The revision comes from the live history store, never a completion.
+    func lookup(historyRevision: UUID) -> Lookup? {
+        switch editor {
+        case .initial:
+            return request("", offset: 0, historyRevision: historyRevision)
+        case .current(let previous):
+            if previous.historyRevision == historyRevision { return previous }
+            return request(previous.query, offset: 0, historyRevision: historyRevision)
+        default: return nil
+        }
+    }
+
+    @discardableResult
+    private func request(_ query: String, offset: Int, historyRevision: UUID) -> Lookup {
+        active = nil
+        let next = Lookup(
+            scope: scope, query: query, offset: offset, historyRevision: historyRevision, generation: generation)
+        editor = .current(next)
+        return next
+    }
+
+    /// Typing may outrun publication. Check the latest authorized lookup even
+    /// when there is no actionable result frame between two commits.
+    func commit(_ action: Action, live: Live, current: Source, admitted: Bool) -> Lookup? {
+        guard case .current = editor, let lookup = read(current, admitted: admitted)?.lookup,
+            action.session == session, action.generation > generation
+        else { return nil }
+        guard revision > 0, generation < .max, action.generation == generation + 1,
+            live.session == session, live.generation == action.generation, live.focused, !live.marked,
+            action.text.utf8.count <= Self.queryByteLimit, action.text.utf8.elementsEqual(live.text.utf8),
+            !action.text.utf8.elementsEqual(lookup.query.utf8),
+            !action.text.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 })
+        else { retire(); return nil }
+        generation = action.generation
+        return request(action.text, offset: 0, historyRevision: lookup.historyRevision)
     }
 
     func present(current: Source, admitted: Bool) -> Data? {
-        retire()
+        active = nil
         guard revision < .max, let next = read(current, admitted: admitted) else { return nil }
         revision += 1
-        guard let bytes = try? JSONEncoder().encode(next.frame(session: session, revision: revision)),
-            bytes.count <= 2 * 1024 * 1024
-        else { return nil }
+        let edit: UInt64?
+        if case .disabled = editor { edit = nil } else { edit = generation }
+        let frame = next.frame(session: session, revision: revision, generation: edit)
+        guard let bytes = try? JSONEncoder().encode(frame), bytes.count <= 2 * 1024 * 1024
+        else { retire(); return nil }
         active = next
         return bytes
     }
 
     func isCurrent(current: Source, admitted: Bool) -> Bool {
-        guard let active, read(current, admitted: admitted) == active else {
-            retire()
+        let observed = read(current, admitted: admitted)
+        guard let active, observed == active else {
+            active = nil
             return false
         }
         return true
@@ -161,9 +241,13 @@ final class DesktopHistoryPresentation {
         guard isCurrent(current: current, admitted: admitted), let active else { return nil }
         let prefix = "1|\(session.uuidString)|\(revision)|".utf8
         guard bytes.starts(with: prefix) else { return nil }
-        retire()
-        guard bytes.count <= 96 else { return nil }
-        return active.effect(bytes.dropFirst(prefix.count))
+        self.active = nil
+        guard bytes.count <= 96, let effect = active.effect(bytes.dropFirst(prefix.count)) else { return nil }
+        if case .current(let lookup) = editor, case .page(let offset) = effect {
+            request(lookup.query, offset: offset, historyRevision: lookup.historyRevision)
+        }
+        if effect == .done { retire() }
+        return effect
     }
 
     private func accessibleProfile(_ current: Source) -> AvenProfile? {
@@ -185,10 +269,22 @@ final class DesktopHistoryPresentation {
 
     private func read(_ current: Source, admitted: Bool) -> Evidence? {
         let lookup = current.lookup
-        guard admitted, lookup.scope == scope else { return nil }
-        guard let profile = accessibleProfile(current) else { return .unavailable }
+        guard admitted, lookup.scope == scope else { retire(); return nil }
+        if case .retired = editor { return nil }
+        if case .unavailable = editor { return .unavailable }
+        guard let profile = accessibleProfile(current) else {
+            if case .disabled = editor { return .unavailable }
+            active = nil
+            editor = .unavailable
+            return .unavailable
+        }
+        switch editor {
+        case .disabled where lookup.generation == nil: break
+        case .current(let expected) where lookup == expected: break
+        default: return nil
+        }
         guard lookup.offset >= 0, lookup.offset.isMultiple(of: Evidence.pageSize),
-            lookup.query.utf8.count <= 8192, Self.valid(profile.name, limit: 255)
+            lookup.query.utf8.count <= Self.queryByteLimit, Self.valid(profile.name, limit: 255)
         else { return nil }
         let state: State
         var visits: [Visit] = []
