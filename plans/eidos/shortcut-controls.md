@@ -38,3 +38,21 @@ live preferences, dialogs or OS registrations are involved.
 This slice covers the list and requests. Interactive search entry, native
 recording, conflict feedback, confirmation, focus, accessibility, animations,
 reduced motion and comparison with main still need verification.
+
+## Native controls · QUI-732
+
+On 1 January 2027 both [AppKit](../../tools/eidos-settings-probe/native/ShortcutHost.swift)
+and [WinUI](../../tools/eidos-settings-probe/native/windows/ShortcutHost.cpp)
+passed twice against the [same synthetic journey](../../tools/eidos-settings-probe/src/links.rs)
+at Aven `e77f3acf`, Eidos `b27be025`. Build on the Mac and use only an
+isolated Mac guest with the icon font and `--guest-workspace`, or a hidden
+Windows ARM64 host with the icon font and app-local runtime.
+
+Start with Shortcuts selected, New Tab assigned and Reset unavailable.
+Request recording, disable the binding, verify the unassigned label, reset
+it and request confirmation for Reset All. Select General and invoke the
+retired shortcut again. Verify that the old control issues no action.
+The Mac check uses a key window inside the guest. Windows verifies visible
+ancestors within the hidden root and counts native button clicks, including
+one on the detached control. Neither run verifies physical input, pixels or
+the effects beyond these requests.
