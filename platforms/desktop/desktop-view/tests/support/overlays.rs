@@ -225,3 +225,131 @@ fn command_shield_tracks_only_its_opening_and_keeps_find_mounted() {
         assert_eq!(event(&mut ui, second, 0, ""), 0);
     }
 }
+
+const MAC_SEARCH: &str = "Search or enter a URL (⌘T)";
+const SEARCH: &str = "Search or enter a URL";
+
+fn empty_frame(n: u64, width: u16) -> Value {
+    let mut f = page_frame(n, 7);
+    f["content"]["toolbar"]["navigation"] = Value::Null;
+    f["content"]["empty"] = json!({"title":MAC_SEARCH,"width":width});
+    f
+}
+
+fn empty_ui(host: Host) -> Ui {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    aven_desktop_view::mount_window_with_command_overlay(&mut ui, WINDOW.into(), host).unwrap();
+    ui
+}
+
+#[test]
+fn empty_search_uses_one_scoped_action_per_accepted_frame() {
+    for (host, name) in [(Host::Mac, MAC_SEARCH), (Host::Windows, SEARCH)] {
+        let mut ui = empty_ui(host);
+        let first = empty_frame(1, 720);
+        assert!(send(&mut ui, &first));
+        let id = node(&ui, name).id;
+        assert_eq!(
+            ui.inspect()
+                .iter()
+                .any(|n| n.text == "A little room to explore."),
+            matches!(host, Host::Mac)
+        );
+        assert_eq!(event(&mut ui, id, 0, ""), 1);
+        event(&mut ui, id, 0, "");
+        assert_eq!(
+            drain(&mut ui),
+            [json!({"version":1,"window":WINDOW,"space":SPACE,
+            "revision":1,"kind":"empty","payload":TOKEN})]
+        );
+        let mut next = empty_frame(2, 200);
+        next["content"]["sidebar_token"] = json!(OTHER);
+        assert!(send(&mut ui, &next));
+        let fresh = node(&ui, name).id;
+        assert_ne!(fresh, id);
+        assert!(!send(&mut ui, &first));
+        assert_eq!(event(&mut ui, id, 0, ""), 0);
+        assert_eq!(event(&mut ui, fresh, 0, ""), 1);
+        assert_eq!(
+            drain(&mut ui),
+            [json!({"version":1,"window":WINDOW,"space":SPACE,
+            "revision":2,"kind":"empty","payload":OTHER})]
+        );
+        assert!(send(&mut ui, &page_frame(3, 8)));
+        assert!(!ui.inspect().iter().any(|n| n.label == name));
+        assert_eq!(event(&mut ui, fresh, 0, ""), 0);
+        assert!(drain(&mut ui).is_empty());
+    }
+}
+
+#[test]
+fn windows_empty_search_keeps_its_name_and_compacts_at_the_field_boundaries() {
+    for (width, text) in [
+        (33, ""),
+        (151, ""),
+        (152, "Search"),
+        (271, "Search"),
+        (272, SEARCH),
+        (65535, SEARCH),
+    ] {
+        let mut ui = empty_ui(Host::Windows);
+        assert!(send(&mut ui, &empty_frame(1, width)));
+        let id = node(&ui, SEARCH).id;
+        let children = ui
+            .inspect()
+            .into_iter()
+            .filter(|n| n.parent == Some(id))
+            .map(|n| n.text)
+            .collect::<Vec<_>>();
+        let mut expected = vec!["\u{F132}"];
+        if !text.is_empty() {
+            expected.push(text);
+        }
+        assert_eq!(children, expected);
+        let mut geometry = Geometry::new();
+        layout(&mut ui, (900., 700.), &mut geometry);
+        assert_eq!(geometry[&id].width, f32::from((width - 32).min(520)));
+        assert_eq!(geometry[&id].height, 52.);
+    }
+}
+
+#[test]
+fn malformed_or_incompatible_empty_frames_retire_the_control() {
+    assert!(!send(&mut integrated(Host::Mac), &empty_frame(1, 500)));
+    let mut bad = vec![
+        Value::Null,
+        json!([MAC_SEARCH, 500]),
+        json!({}),
+        json!({"title":"X","width":90,"other":0}),
+        json!({"title":" ","width":500}),
+        json!({"title":"X\n","width":500}),
+    ];
+    for width in [json!(32), json!(65536), json!(150.5), json!("300")] {
+        bad.push(json!({"title":"X","width":width}));
+    }
+    let mut invalid = bad
+        .into_iter()
+        .map(|data| {
+            let mut frame = empty_frame(2, 500);
+            frame["content"]["empty"] = data;
+            frame
+        })
+        .collect::<Vec<_>>();
+    for key in ["commands", "find", "focus_page", "toolbar"] {
+        let mut frame = empty_frame(2, 500);
+        frame["content"][key] = if key == "focus_page" {
+            json!(7)
+        } else {
+            combined(2)["content"][key].clone()
+        };
+        invalid.push(frame);
+    }
+    for f in invalid {
+        let mut ui = empty_ui(Host::Mac);
+        assert!(send(&mut ui, &empty_frame(1, 500)));
+        let id = node(&ui, MAC_SEARCH).id;
+        assert!(!send(&mut ui, &f));
+        assert_eq!(event(&mut ui, id, 0, ""), 0);
+        assert!(drain(&mut ui).is_empty());
+    }
+}

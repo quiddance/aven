@@ -30,6 +30,7 @@ pub struct FindScope {
 pub enum Intent {
     Sidebar(SidebarIntent),
     Pins(Toggle),
+    Empty(String),
     Find(FindScope, FindIntent),
     Command(CommandEvent),
 }
@@ -95,6 +96,7 @@ impl DesktopView {
         let mut sidebar = None;
         let mut heading = None;
         let pins = emit.clone();
+        let empty = emit.clone();
         let commands = CommandSlot::new();
         let results = emit.clone();
         let mut page = None;
@@ -145,7 +147,13 @@ impl DesktopView {
             });
             if with_page {
                 let shield = dismiss.map(|send| |ui: &mut Ui| commands.mount_shield(ui, send));
-                page = Some(page::mount(ui, mount_commands, mount_find, shield));
+                page = Some(page::mount(
+                    ui,
+                    mount_commands,
+                    mount_find,
+                    shield,
+                    move |token| empty(Intent::Empty(token)),
+                ));
             } else {
                 mount_commands(ui);
                 mount_find(ui);

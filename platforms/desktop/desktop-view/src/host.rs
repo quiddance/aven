@@ -38,6 +38,8 @@ struct Content<'a> {
     sidebar: &'a RawValue,
     #[serde(borrow, default, deserialize_with = "present")]
     heading: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    empty: Option<&'a RawValue>,
     #[serde(borrow)]
     find: Option<&'a RawValue>,
     #[serde(borrow)]
@@ -46,6 +48,13 @@ struct Content<'a> {
     toolbar: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     focus_page: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyData {
+    title: String,
+    width: u16,
 }
 
 #[derive(Deserialize)]
@@ -325,6 +334,7 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
 impl Window {
     fn clear(&mut self) {
         if let Some(page) = &self.view.page {
+            page.empty.set(None);
             page.publish(0, true);
         }
         if let Some(toolbar) = &mut self.toolbar {
@@ -369,6 +379,7 @@ impl Window {
     fn emit(&self, intents: &HostIntents, intent: Intent) -> bool {
         let send = |kind: &str, payload: String| self.send(intents, kind, &payload);
         match intent {
+            Intent::Empty(token) => send("empty", token),
             Intent::Pins(toggle) => {
                 String::from_utf8(toggle.wire()).is_ok_and(|s| send("sidebar", s))
             }
@@ -545,6 +556,30 @@ impl Window {
             .toolbar
             .as_ref()
             .and_then(ToolbarView::last_navigation_page);
+        let empty = if let Some(raw) = content.empty {
+            self.view.page.as_ref()?;
+            let (platform, _) = self.view.heading.as_ref()?;
+            let data: EmptyData = object(raw.get().as_bytes())?;
+            if page_key.is_some()
+                || commands.is_some()
+                || find.is_some()
+                || content.focus_page.is_some()
+                || data.width < 33
+                || data.title.trim().is_empty()
+                || data.title.chars().any(char::is_control)
+            {
+                return None;
+            }
+            Some(crate::page::Empty {
+                revision,
+                platform: *platform,
+                token: content.sidebar_token.as_str().into(),
+                title: data.title,
+                width: data.width,
+            })
+        } else {
+            None
+        };
         let focus = if let Some(raw) = content.focus_page {
             let requested = serde_json::from_str::<NonZeroU64>(raw.get()).ok()?.get();
             let slot = self.view.page.as_ref()?;
@@ -590,6 +625,7 @@ impl Window {
         if let Some(slot) = &self.view.page {
             let interrupt =
                 self.space.as_deref() != Some(space) || scope.is_some() || input.is_some();
+            slot.empty.set(empty);
             slot.publish(page_key.unwrap_or(0), interrupt);
         }
         if let Some(target) = focus {
