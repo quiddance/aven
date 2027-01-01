@@ -1,0 +1,222 @@
+//! One presentation of the shared Library editor. The owner validates the
+//! current draft, composition and opening synchronously before accepting clear.
+use super::Id;
+use eidos::{batch, signal, style, Align, ButtonVariant, ColorScheme, Justify, Signal, Ui};
+use std::{cell::Cell, rc::Rc};
+
+const CLEAR: &str = "Clear Search";
+
+#[derive(Clone, Copy)]
+pub(super) enum Appearance {
+    Header,
+    ArchiveProbe,
+}
+
+struct Admission {
+    shown: Signal<bool>,
+    seed: Cell<String>,
+    generation: Cell<Option<u64>>,
+    admitting: Cell<bool>,
+    edit: Box<dyn Fn(u64, String, bool) -> bool>,
+}
+
+impl Admission {
+    fn retire(&self) {
+        self.generation.set(None);
+        self.seed.take();
+        self.shown.set(false);
+    }
+
+    fn admit(&self, text: String, clear: bool) -> bool {
+        let Some(current) = self.generation.get() else {
+            return false;
+        };
+        if self.admitting.replace(true) || current == u64::MAX {
+            self.retire();
+            return false;
+        }
+        let next = current + 1;
+        let accepted = (self.edit)(next, text, clear);
+        self.admitting.set(false);
+        // A nested refusal or owner dismissal takes precedence.
+        if !accepted || self.generation.get() != Some(current) {
+            self.retire();
+            return false;
+        }
+        self.generation.set(Some(next));
+        true
+    }
+}
+
+pub struct LibraryField {
+    opening: Id,
+    state: Rc<Admission>,
+}
+
+impl LibraryField {
+    /// Bind a fresh opening, starting at generation zero without emitting the seed.
+    /// The callback receives generation, committed text and explicit-clear flag.
+    /// Never queue, serialize or log the text. Refusal permanently retires the field.
+    pub fn mount(
+        ui: &mut Ui,
+        opening: &str,
+        label: &str,
+        seed: &str,
+        focus: bool,
+        edit: impl Fn(u64, String, bool) -> bool + 'static,
+    ) -> Option<Self> {
+        let field = Self::prepare(ui, opening, label, seed, focus, Appearance::Header, edit)?;
+        field.show();
+        Some(field)
+    }
+
+    pub(super) fn prepare(
+        ui: &mut Ui,
+        opening: &str,
+        label: &str,
+        seed: &str,
+        focus: bool,
+        appearance: Appearance,
+        edit: impl Fn(u64, String, bool) -> bool + 'static,
+    ) -> Option<Self> {
+        let opening = Id::try_from(opening.to_owned()).ok()?;
+        if label.trim().is_empty()
+            || label.chars().any(char::is_control)
+            || seed.contains(['\0', '\r', '\n'])
+        {
+            return None;
+        }
+        let state = Rc::new(Admission {
+            shown: signal(false),
+            seed: Cell::new(seed.to_owned()),
+            generation: Cell::new(Some(0)),
+            admitting: Cell::new(false),
+            edit: Box::new(edit),
+        });
+        let shown = state.shown.clone();
+        let weak = Rc::downgrade(&state);
+        let label = label.to_owned();
+        ui.show_when(
+            move || shown.get(),
+            move |ui| {
+                if let Some(state) = weak.upgrade() {
+                    let query = signal(state.seed.take());
+                    editor(ui, state, label.clone(), query, focus, appearance);
+                }
+            },
+        );
+        Some(Self { opening, state })
+    }
+
+    pub fn opening(&self) -> &str {
+        self.opening.as_str()
+    }
+
+    pub fn generation(&self) -> Option<u64> {
+        self.state.generation.get()
+    }
+
+    pub fn retire(&self) {
+        self.state.retire();
+    }
+
+    pub(super) fn admitting(&self) -> bool {
+        self.state.admitting.get()
+    }
+
+    pub(super) fn show(&self) {
+        if self.generation().is_some() {
+            self.state.shown.set(true);
+        }
+    }
+}
+
+impl Drop for LibraryField {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+fn glyph(ui: &mut Ui, icon: char) {
+    let family = if cfg!(target_os = "windows") {
+        "ms-appx:///AvenIcons.ttf#Aven Interface Icons"
+    } else {
+        "Aven Interface Icons"
+    };
+    ui.decorative_text(move || icon.to_string()).style(move || {
+        style! {font_family:family, font_size:16, inset_free_text:true, secondary_text:true, shrink:0}
+    });
+}
+
+fn editor(
+    ui: &mut Ui,
+    state: Rc<Admission>,
+    label: String,
+    query: Signal<String>,
+    focus: bool,
+    appearance: Appearance,
+) {
+    let header = matches!(appearance, Appearance::Header);
+    let row = ui.row(style! {}, |ui| {
+        if header {
+            glyph(ui, '\u{F132}');
+        }
+        let field = ui.input(label, query.clone());
+        field.automation_id("library.search");
+        if header {
+            field.plain_input_content_bounds(0, 0);
+        }
+        field.style(move || {
+            let mut style = style! {grow:1, shrink:1, min_width:0, secondary_placeholder:true};
+            if header {
+                style.font_size = Some(14.);
+                style.font_weight = Some(500);
+            }
+            style
+        });
+        let edits = state.clone();
+        field.on_committed_edit(move |text| {
+            edits.admit(text, false);
+        });
+        if focus {
+            field.request_focus();
+        }
+        let visible = query.clone();
+        ui.show_when(move || visible.with(|text| !text.is_empty()), move |ui| {
+            let field = field.clone();
+            let query = query.clone();
+            let clear = state.clone();
+            let click = move || {
+                if !query.with(String::is_empty) && clear.admit(String::new(), true) {
+                    batch(|| {
+                        query.set(String::new());
+                        field.request_focus();
+                    });
+                }
+            };
+            let button = if header {
+                let button = ui.button_content(CLEAR, click, |ui| glyph(ui, '\u{F1F1}'));
+                button.style(|| style! {width:28, height:28, padding:0, radius:14,
+                    align:Align::Center, justify:Justify::Center, button_variant:ButtonVariant::Plain});
+                button.tooltip(|| CLEAR.into());
+                button
+            } else {
+                ui.button(CLEAR, click)
+            };
+            button.automation_id("library.clear");
+        });
+    });
+    let scheme = ui.color_scheme();
+    row.style(move || {
+        if !header {
+            return style! {grow:0, shrink:0};
+        }
+        let fill = if scheme.get() == Some(ColorScheme::Dark) {
+            0xffffff13u32
+        } else {
+            0x00000013
+        };
+        style! {height:42, radius:13, padding_x:13, gap:10, align:Align::Center,
+        grow:0, shrink:0, min_width:0, background:fill}
+    });
+}

@@ -1,10 +1,7 @@
 //! Inactive Archive search. The owner supplies scoped results and all matching.
-use super::{ArchiveView, Id, RestoreIntent};
+use super::{field::Appearance, ArchiveView, LibraryField, RestoreIntent};
 use eidos::{batch, signal, style, Signal, Ui};
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone)]
 struct Results {
@@ -25,57 +22,31 @@ pub enum SearchIssue {
 }
 
 struct Search {
+    field: LibraryField,
     issue: Signal<Option<SearchIssue>>,
-    shown: Signal<bool>,
-    generation: Cell<Option<u64>>,
     results: Signal<Option<Results>>,
-    admitting: Cell<bool>,
-    edit: Box<dyn Fn(u64, String, bool) -> bool>,
     restore: Box<dyn Fn(u64, RestoreIntent)>,
 }
 
+fn revoke(issue: &Signal<Option<SearchIssue>>, results: &Signal<Option<Results>>) {
+    issue.set(None);
+    if let Some(old) = results.get() {
+        // Invalidate callbacks immediately, even inside an outer UI batch.
+        old.view.borrow().active.set(None);
+        results.set(None);
+    }
+}
+
 impl Search {
-    fn revoke(&self) {
-        self.issue.set(None);
-        if let Some(old) = self.results.get() {
-            // Invalidate callbacks immediately, even inside an outer UI batch.
-            old.view.borrow().active.set(None);
-            self.results.set(None);
-        }
-    }
-
     fn retire(&self) {
-        self.generation.set(None);
-        self.revoke();
-        self.shown.set(false);
-    }
-
-    fn admit(&self, text: String, clear: bool) -> bool {
-        let Some(current) = self.generation.get() else {
-            return false;
-        };
-        if self.admitting.replace(true) || current == u64::MAX {
-            self.retire();
-            return false;
-        }
-        let next = current + 1;
-        self.revoke();
-        let accepted = (self.edit)(next, text, clear);
-        self.admitting.set(false);
-        // A synchronous refusal, nested edit or owner dismissal wins over acceptance.
-        if !accepted || self.generation.get() != Some(current) {
-            self.retire();
-            return false;
-        }
-        self.generation.set(Some(next));
-        true
+        self.field.retire();
+        revoke(&self.issue, &self.results);
     }
 }
 
 /// One presentation. Edits and restores are synchronous local callbacks only.
 pub struct ArchiveSearch {
     state: Rc<Search>,
-    opening: Id,
     last_session: Option<String>,
 }
 
@@ -100,64 +71,60 @@ impl ArchiveSearch {
         edit: impl Fn(u64, String, bool) -> bool + 'static,
         restore: impl Fn(u64, RestoreIntent) + 'static,
     ) -> Option<Self> {
-        let opening = Id::try_from(opening.to_owned()).ok()?;
-        if label.trim().is_empty() || label.contains('\0') {
-            return None;
-        }
+        Self::build(
+            ui,
+            opening,
+            label,
+            focus,
+            edit,
+            restore,
+            Appearance::ArchiveProbe,
+        )
+    }
+
+    /// Mount the shared icon header in a composed Library presentation.
+    pub fn mount_header(
+        ui: &mut Ui,
+        opening: &str,
+        label: &str,
+        focus: bool,
+        edit: impl Fn(u64, String, bool) -> bool + 'static,
+        restore: impl Fn(u64, RestoreIntent) + 'static,
+    ) -> Option<Self> {
+        Self::build(ui, opening, label, focus, edit, restore, Appearance::Header)
+    }
+
+    fn build(
+        ui: &mut Ui,
+        opening: &str,
+        label: &str,
+        focus: bool,
+        edit: impl Fn(u64, String, bool) -> bool + 'static,
+        restore: impl Fn(u64, RestoreIntent) + 'static,
+        appearance: Appearance,
+    ) -> Option<Self> {
+        let issue = signal(None);
+        let results = signal(None);
+        let old_issue = issue.clone();
+        let old_results = results.clone();
+        let field = LibraryField::prepare(
+            ui,
+            opening,
+            label,
+            "",
+            focus,
+            appearance,
+            move |generation, text, clear| {
+                revoke(&old_issue, &old_results);
+                edit(generation, text, clear)
+            },
+        )?;
         let state = Rc::new(Search {
-            shown: signal(false),
-            issue: signal(None),
-            generation: Cell::new(Some(0)),
-            results: signal(None),
-            admitting: Cell::new(false),
-            edit: Box::new(edit),
+            field,
+            issue,
+            results,
             restore: Box::new(restore),
         });
-        let shown = state.shown.clone();
-        let weak = Rc::downgrade(&state);
-        let label = label.to_owned();
-        ui.show_when(
-            move || shown.get(),
-            move |ui| {
-                let Some(search) = weak.upgrade() else {
-                    return;
-                };
-                ui.row(style! {grow:0, shrink:0}, |ui| {
-                    let query = signal(String::new());
-                    let field = ui.input(label.clone(), query.clone());
-                    field.style(|| style! {grow:1, min_width:0, secondary_placeholder:true});
-                    let edits = search.clone();
-                    field.on_committed_edit(move |text| {
-                        edits.admit(text, false);
-                    });
-                    if focus {
-                        field.request_focus();
-                    }
-                    let visible = query.clone();
-                    let clear = search.clone();
-                    ui.show_when(
-                        move || visible.with(|text| !text.is_empty()),
-                        move |ui| {
-                            let field = field.clone();
-                            let query = query.clone();
-                            let clear = clear.clone();
-                            ui.button("Clear Search", move || {
-                                if clear.generation.get().is_none() || query.with(String::is_empty)
-                                {
-                                    return;
-                                }
-                                if clear.admit(String::new(), true) {
-                                    batch(|| {
-                                        query.set(String::new());
-                                        field.request_focus();
-                                    });
-                                }
-                            });
-                        },
-                    );
-                });
-            },
-        );
         let issue = state.issue.clone();
         ui.show_when(
             move || issue.get() == Some(SearchIssue::QueryTooLong),
@@ -181,7 +148,7 @@ impl ArchiveSearch {
                 row.view.borrow().attach(ui, move |intent| {
                     if let Some(search) = target
                         .upgrade()
-                        .filter(|s| s.generation.get() == Some(generation))
+                        .filter(|s| s.field.generation() == Some(generation))
                     {
                         (search.restore)(generation, intent);
                     }
@@ -190,7 +157,6 @@ impl ArchiveSearch {
         );
         Some(Self {
             state,
-            opening,
             last_session: None,
         })
     }
@@ -221,13 +187,13 @@ impl ArchiveSearch {
         age: impl Fn(f64) -> String,
         issue: Option<SearchIssue>,
     ) -> bool {
-        if opening != self.opening.as_str() {
+        if opening != self.state.field.opening() {
             return false;
         }
-        let Some(current) = self.state.generation.get() else {
+        let Some(current) = self.state.field.generation() else {
             return false;
         };
-        if self.state.admitting.get() {
+        if self.state.field.admitting() {
             if bytes.is_none() {
                 self.state.retire();
             }
@@ -270,7 +236,7 @@ impl ArchiveSearch {
                     generation,
                     view: Rc::new(RefCell::new(view)),
                 }));
-                self.state.shown.set(true);
+                self.state.field.show();
                 true
             });
             if accepted {
