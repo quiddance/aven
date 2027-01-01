@@ -157,8 +157,23 @@ final class DesktopProfilePresentationTests: XCTestCase {
         var space = AvenSpace(name: "Private", profileID: locked.id)
         space.protection = .init(method: .password)
         seed.spaces.append(space)
-        try JSONEncoder().encode(seed).write(to: file)
-        var owner: DesktopWorkspace? = try DesktopWorkspace(path: file.path, supportsProtection: true)
+        // Validate the Windows sealed v2 fixture on every test host. No unlock or mount.
+        var protected = seed
+        XCTAssertTrue(protected.setSpaceProtection(.password, space: space.id, profile: locked.id, storageVersion: 2))
+        protected.unsealedSpaces.insert(space.id)
+        let sealed = try protected.sealingSpaces([space.id])
+        let data = try WorkspaceSnapshot.encode(sealed, includeSessionHistory: true)
+        let snapshot = try WorkspaceSnapshot.decode(data).workspace
+        XCTAssertEqual(snapshot.spaces.first { $0.id == space.id }?.protection?.storageVersion, 2)
+        #if os(Windows)
+            try data.write(to: file)
+            var owner: DesktopWorkspace? = try DesktopWorkspace(
+                path: file.path, supportsProtection: true, encrypted: true)
+        #else
+            try JSONEncoder().encode(seed).write(to: file)
+            var owner: DesktopWorkspace? = try DesktopWorkspace(path: file.path, supportsProtection: true)
+        #endif
+        XCTAssertTrue(owner?.rawSnapshot?.spaces.contains { $0.id == space.id && $0.protection != nil } == true)
         let navigation = navigation(windows)
         let pane = Profiles(navigation: navigation, owner: try XCTUnwrap(owner))
         func facts(_ profile: UUID) -> Profiles.Availability {
@@ -227,10 +242,14 @@ extension DesktopProfilePresentationTests {
         let first = UUID()
         let second = UUID()
         let third = UUID()
-        func facts(_ keys: [UUID], current: UUID, suggest: Bool = false, manage: Bool = true) -> Profiles.Availability {
+        func facts(
+            _ keys: [UUID], current: UUID, suggest: Bool = false, manage: Bool = true, revision: UInt64 = 9,
+            binding: Profiles.Selection? = nil
+        ) -> Profiles.Availability {
             observation(
                 scope, ask: nil, folder: nil, pages: false,
                 search: .init(
+                    selection: binding ?? selected, revision: revision,
                     providers: keys.map { .init(key: $0, name: "Same") }, selected: current,
                     suggestions: suggest, manage: manage))
         }
@@ -247,7 +266,7 @@ extension DesktopProfilePresentationTests {
                 "style": "mac", "engines": ["Same", "Same", "Same"], "selected": 0, "suggestions": false,
                 "manage": true,
             ])
-        let target = Profiles.Target(selection: selected, engineRevision: 1)
+        let target = Profiles.Target(selection: selected, engineRevision: 9)
         let actions: [(String, Profiles.Effect)] = [
             ("engine|1", .engine(target, second)), ("engine|2", .engine(target, third)),
             ("suggestions|1", .suggestions(target, true)), ("manage|open", .page(target, .search)),
@@ -261,7 +280,8 @@ extension DesktopProfilePresentationTests {
         for changed in [
             facts([first, UUID(), third], current: first), facts([first, third, second], current: first),
             facts(keys, current: third), facts(keys, current: first, suggest: true),
-            facts(keys, current: first, manage: false),
+            facts(keys, current: first, manage: false), facts(keys, current: first, revision: 10),
+            facts(keys, current: first, binding: .init(profile: selected.profile, generation: UUID())),
         ] {
             XCTAssertNotNil(present())
             XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: changed))
@@ -286,7 +306,10 @@ extension DesktopProfilePresentationTests {
             pane.present(
                 from: scope, current: mac, admitted: true,
                 availability: observation(
-                    scope, search: .init(providers: providers, selected: current, suggestions: nil, manage: false)))
+                    scope,
+                    search: .init(
+                        selection: selected, revision: 9, providers: providers, selected: current, suggestions: nil,
+                        manage: false)))
         }
         let first = Profiles.Provider(key: key, name: "First")
         XCTAssertNotNil(present([.init(key: key, name: "Docs: Reference")], key))
@@ -294,6 +317,10 @@ extension DesktopProfilePresentationTests {
         XCTAssertNil(present([first], nil))
         XCTAssertNil(present([first], UUID()))
         XCTAssertNil(present([first, first], key))
+        XCTAssertNil(present([first, .init(key: UUID(), name: "Other " + key.uuidString.lowercased())], key))
+        XCTAssertNil(
+            pane.present(
+                from: scope, current: mac, admitted: true, availability: observation(scope, folder: key.uuidString)))
         for label in [
             "", "　", "Search\u{7f}", "Search\n", String(repeating: "é", count: 128),
             "https://example.test/", selected.profile.uuidString, key.uuidString,
@@ -306,7 +333,10 @@ extension DesktopProfilePresentationTests {
         let escaped = providers.map { Profiles.Provider(key: $0.key, name: String(repeating: "\"", count: 255)) }
         XCTAssertNil(present(escaped, escaped.last?.key))
         let facts = observation(
-            scope, search: .init(providers: escaped, selected: escaped.last?.key, suggestions: nil, manage: false))
+            scope,
+            search: .init(
+                selection: selected, revision: 9, providers: escaped, selected: escaped.last?.key, suggestions: nil,
+                manage: false))
         XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: facts))
     }
 
@@ -326,7 +356,9 @@ extension DesktopProfilePresentationTests {
                 selection: selected,
                 engine: .init(
                     selection: selected, revision: 7, ask: nil, folder: nil, pages: false,
-                    search: .init(providers: [], selected: nil, suggestions: suggestions, manage: manage)))
+                    search: .init(
+                        selection: selected, revision: 9, providers: [], selected: nil, suggestions: suggestions,
+                        manage: manage)))
         }
         func present(_ values: Profiles.Availability) -> Data? {
             pane.present(from: scope, current: windows, admitted: true, availability: values)
@@ -336,7 +368,7 @@ extension DesktopProfilePresentationTests {
         let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present(values))) as? NSDictionary)
         XCTAssertEqual(frame["suggestions"] as? Bool, true)
         for key in ["manage", "engines", "selected"] { XCTAssertNil(frame[key]) }
-        let target = Profiles.Target(selection: selected, engineRevision: 7)
+        let target = Profiles.Target(selection: selected, engineRevision: 9)
         XCTAssertEqual(
             pane.resolve(event(pane, "suggestions|0"), current: windows, admitted: true, availability: values),
             .suggestions(target, false))

@@ -327,9 +327,15 @@ private func checkPanes(
     general.retire()
     let selected = Profiles.Selection(profile: profile, generation: UUID())
     let target = navigation.snapshot.scope
+    let first = UUID()
+    let second = UUID()
     func profileState(_ step: UInt64) -> Profiles.Availability {
         let engine = Profiles.Engine(
-            selection: selected, revision: step, ask: step > 2, folder: "Downloads", pages: true)
+            selection: selected, revision: step, ask: step > 2, folder: "Downloads", pages: true,
+            search: .init(
+                selection: selected, revision: 100 + step,
+                providers: [.init(key: first, name: "Local"), .init(key: second, name: "Reference")],
+                selected: step > 4 ? second : first, suggestions: step > 5, manage: true))
         if owner != nil { return .windows(selection: selected, engine: engine) }
         return .macOS(
             .init(
@@ -341,6 +347,7 @@ private func checkPanes(
     }
     let requests: [Profiles.Effect] = [
         .chooseFolder(destination(1)), .ask(destination(2), true), .page(destination(3), .privacy),
+        .engine(destination(104), second), .suggestions(destination(105), true), .page(destination(106), .search),
     ]
     for (index, request) in requests.enumerated() {
         try rows()
@@ -353,7 +360,7 @@ private func checkPanes(
         else { return false }
     }
     try rows()
-    let state = profileState(4)
+    let state = profileState(UInt64(requests.count + 1))
     try send(profiles.present(from: target, current: host, admitted: true, availability: state))
     guard select(.general), !profiles.isCurrent(current: host, admitted: true, availability: state) else {
         return false

@@ -19,6 +19,9 @@ final class DesktopProfilePresentation {
     }
 
     struct Search {
+        // Search and download observations arrive independently, even for the same profile.
+        let selection: Selection
+        let revision: UInt64
         /// Include only the current engine and permitted alternatives. An empty
         /// list with no selection omits the chooser independently of other actions.
         let providers: [Provider]
@@ -98,25 +101,29 @@ final class DesktopProfilePresentation {
         let ownerRevision: UInt64
         let accessRevision: UInt64?
         let engineRevision: UInt64
+        let searchRevision: UInt64?
         let providerKeys: [UUID]
         let frame: Frame
 
         func effect(_ suffix: Data) -> Effect? {
             let target = Target(selection: selection, engineRevision: engineRevision)
-            let prefix = "engine|".utf8
-            if suffix.starts(with: prefix) {
-                let value = suffix.dropFirst(prefix.count)
-                guard let index = Int(String(decoding: value, as: UTF8.self)),
-                    value.elementsEqual(String(index).utf8), providerKeys.indices.contains(index),
-                    index != frame.selected
-                else { return nil }
-                return .engine(target, providerKeys[index])
-            }
-            if let old = frame.suggestions, suffix.elementsEqual((old ? "suggestions|0" : "suggestions|1").utf8) {
-                return .suggestions(target, !old)
-            }
-            if frame.manage == true, suffix.elementsEqual("manage|open".utf8) {
-                return .page(target, .search)
+            if let searchRevision {
+                let search = Target(selection: selection, engineRevision: searchRevision)
+                let prefix = "engine|".utf8
+                if suffix.starts(with: prefix) {
+                    let value = suffix.dropFirst(prefix.count)
+                    guard let index = Int(String(decoding: value, as: UTF8.self)),
+                        value.elementsEqual(String(index).utf8), providerKeys.indices.contains(index),
+                        index != frame.selected
+                    else { return nil }
+                    return .engine(search, providerKeys[index])
+                }
+                if let old = frame.suggestions, suffix.elementsEqual((old ? "suggestions|0" : "suggestions|1").utf8) {
+                    return .suggestions(search, !old)
+                }
+                if frame.manage == true, suffix.elementsEqual("manage|open".utf8) {
+                    return .page(search, .search)
+                }
             }
             if let ask = frame.ask, suffix.elementsEqual((ask ? "ask|0" : "ask|1").utf8) {
                 return .ask(target, !ask)
@@ -210,7 +217,7 @@ final class DesktopProfilePresentation {
         let search = engine.search
         let providers = search?.providers ?? []
         guard selection == engine.selection, selection.profile != scope.window, selection.profile != session,
-            providers.count <= 256,
+            search == nil || search?.selection == selection, providers.count <= 256,
             engine.ask != nil || engine.folder != nil || engine.pages || !providers.isEmpty
                 || search?.suggestions != nil || search?.manage == true
         else { return nil }
@@ -218,7 +225,9 @@ final class DesktopProfilePresentation {
         func validLabel(_ label: String) -> Bool {
             label.utf8.count <= 255 && label.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
                 && !label.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
-                && label.range(of: selection.profile.uuidString, options: .caseInsensitive) == nil
+                && (!label.contains("-")
+                    || label.range(
+                        of: "[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", options: .regularExpression) == nil)
         }
         if let folder = engine.folder {
             guard validLabel(folder), folder != ".", folder != "..",
@@ -229,10 +238,7 @@ final class DesktopProfilePresentation {
         let selected = (search?.selected).flatMap { keys.firstIndex(of: $0) }
         guard providers.isEmpty == (search?.selected == nil), providers.isEmpty || selected != nil,
             Set(keys).count == keys.count,
-            providers.allSatisfy({
-                validLabel($0.name) && !$0.name.contains("://")
-                    && $0.name.range(of: $0.key.uuidString, options: .caseInsensitive) == nil
-            })
+            providers.allSatisfy({ validLabel($0.name) && !$0.name.contains("://") })
         else { return nil }
         let frame = Frame(
             window: scope.window, session: session, revision: revision, style: style,
@@ -241,7 +247,8 @@ final class DesktopProfilePresentation {
             suggestions: search?.suggestions, manage: search?.manage == true ? true : nil)
         return Presentation(
             scope: scope, selection: selection, ownerRevision: ownerRevision,
-            accessRevision: owner?.protectedAccessRevision, engineRevision: engine.revision, providerKeys: keys,
+            accessRevision: owner?.protectedAccessRevision, engineRevision: engine.revision,
+            searchRevision: search?.revision, providerKeys: keys,
             frame: frame)
     }
 }

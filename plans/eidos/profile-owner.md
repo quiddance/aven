@@ -1,4 +1,4 @@
-# Profiles download and browsing-data controls · QUI-692
+# Profile preferences · QUI-692 and QUI-693
 
 ## Sources and scope
 
@@ -18,7 +18,7 @@ Use one [DesktopProfilePresentation](../../core/Sources/AvenCoreDesktopBridge/De
 per Settings window. Obtain fresh navigation, admission, profile selection and
 engine information before presenting and again on dispatch. Mint a fresh
 selection generation on each switch, including a return to the same profile.
-Bind engine reads to the requesting selection and advance the engine revision
+Bind engine reads to the requesting selection and advance each revision
 when its state or capabilities change. Never relabel an earlier result with a
 new generation. Omit unavailable or managed actions and refuse admission while
 busy. On Windows a managed location blocks both download actions. A managed
@@ -30,19 +30,33 @@ supplies a fresh store snapshot with the result of
 for the exact Settings profile. Advance the store revision on changes including
 lock and unlock. A missing profile invalidates the action without fallback.
 
-Only version, window, session, revision, style and supported ask, folder and
-pages fields cross into the view. Supply an approved non-sensitive folder
+For search, provide approved display names and unique provider identities.
+Keep a stable identity for each provider and change it on replacement even
+when the displayed name stays the same. Never send a keyword or URL in place
+of a display name. The view receives only display names and the selected
+index. The [engine](../../platforms/desktop/chromium/desktop.cc) maintains
+independent native search and download revisions. Bind each observation
+to the same selection generation, validate both revisions on dispatch and
+pass the matching revision to its callback. The owner checks the ordered
+identities again before dispatch and
+rejects reselection. The Manage request uses the existing Search Settings
+destination. Omit each unavailable capability. A missing provider menu does
+not prevent an independently available suggestions switch.
+
+Only the scoped frame and [supported fields](profile-controls.md) cross
+into the view. Supply an approved non-sensitive folder
 basename or **Choose…**. A missing folder disables that capability. The owner
-rejects blank labels, dot entries, controls, separators, colons, the selected
-profile identifier and labels over 255 UTF-8 bytes. The host must keep paths,
+rejects dot entries, separators and colons in folder names. All labels reject
+blanks, controls, UUIDs and text over 255 UTF-8 bytes. The host must keep paths,
 profile metadata and engine dictionaries private.
 
 The matching version 1 window/session/revision prefix is single-use. Accepted
-effects carry the captured selection generation, profile and engine revision.
-Pass that revision to the existing download callbacks. Revalidate selection,
+effects carry the captured selection generation, profile and corresponding
+search or download revision. Revalidate selection,
 authorization and revision on picker completion even after returning to the
 original profile.
-Page actions can open only the six browsing-data destinations. Clear Data
+
+The browsing-data links can request only their six destinations. Clear Data
 opens Chromium controls without deleting anything. No picker, page, preference
 write or persistence operation runs here.
 

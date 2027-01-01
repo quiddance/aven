@@ -17,7 +17,7 @@ const NAVIGATION: &str =
 
 fn present(view: &mut SettingsPanes, revision: u64) -> bool {
     let links = matches!(revision, 2 | 3);
-    let profile = matches!(revision, 5..=8);
+    let profile = matches!(revision, 5..=11);
     let mut fixture: Value = serde_json::from_str(NAVIGATION).unwrap();
     let frame = &mut fixture[0]["frame"];
     frame.as_object_mut().unwrap().remove("back");
@@ -48,7 +48,9 @@ fn present(view: &mut SettingsPanes, revision: u64) -> bool {
     } else if profile {
         let frame = serde_json::to_vec(&json!({
             "version": 1, "window": WINDOW, "session": id(7).as_str(), "revision": revision,
-            "style": "mac", "ask": revision >= 7, "folder":"Downloads", "pages":true
+            "style": "mac", "ask": revision >= 7, "folder":"Downloads", "pages":true,
+            "engines": ["Local", "Reference"], "selected": u8::from(revision >= 9),
+            "suggestions": revision >= 10, "manage": true
         }))
         .unwrap();
         view.present(
@@ -104,7 +106,10 @@ pub extern "C" fn aven_links_probe_create() -> *mut Ui {
                     Step::Action(5) => Some((7, "5|folder|choose", "folder", 6)),
                     Step::Action(6) => Some((7, "6|ask|1", "ask", 7)),
                     Step::Action(7) => Some((7, "7|page|privacy", "privacy", 8)),
-                    Step::Action(8) => Some((2, "8|1", "general", 9)),
+                    Step::Action(8) => Some((7, "8|engine|1", "engine", 9)),
+                    Step::Action(9) => Some((7, "9|suggestions|1", "suggestions", 10)),
+                    Step::Action(10) => Some((7, "10|manage|open", "manage", 11)),
+                    Step::Action(11) => Some((2, "11|1", "general", 12)),
                     _ => None,
                 };
                 if let Some((session, suffix, marker, next)) = expected {
@@ -125,10 +130,10 @@ pub extern "C" fn aven_links_probe_create() -> *mut Ui {
             let Step::Snapshot(n) = step.replace(Step::Retired) else {
                 return Err("Unexpected Settings snapshot".into());
             };
-            if bytes != [b'0' + n] || !present(&mut view.borrow_mut(), u64::from(n)) {
+            if bytes != n.to_string().as_bytes() || !present(&mut view.borrow_mut(), u64::from(n)) {
                 return Err("Invalid Settings step".into());
             }
-            if n < 9 {
+            if n < 12 {
                 step.set(Step::Action(n));
             }
             Ok(())

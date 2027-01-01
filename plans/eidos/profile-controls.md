@@ -1,4 +1,4 @@
-# Profile downloads and browsing data · QUI-691
+# Profile search, downloads and browsing data · QUI-691 and QUI-693
 
 Mount [ProfileControls](../../platforms/desktop/settings-view/src/profiles.rs)
 with the window and Settings session supplied independently by the owner.
@@ -14,9 +14,20 @@ sets, malformed values, wrong scope or replay retire the presentation.
 
 | Key | Presentation | Intent suffix |
 | --- | --- | --- |
+| engines and selected | Search engine menu with display names and a zero-based selected index | `engine\|index` |
+| manage | Only true exposes Search Settings… | `manage\|open` |
+| suggestions | Include search engine suggestions, boolean | `suggestions\|0` or `suggestions\|1` |
 | folder | Download location button with a basename or Choose… | `folder\|choose` |
 | ask | Ask where to save each download, boolean | `ask\|0` or `ask\|1` |
 | pages | Only true exposes all six Browsing data links | `page\|privacy`, `page\|cookies`, `page\|passwords`, `page\|payments`, `page\|notifications`, `page\|clearData` |
+
+The [Settings menu](../../platforms/desktop/settings-view/src/preferences.rs)
+uses the same Eidos choice control for fixed preferences and search engines.
+The provider list accepts 1 to 256 nonblank names of at most 255 UTF-8 bytes
+each, without controls. Names can repeat. The owner maps the selected index
+to an opaque provider identity. Send both menu fields together or omit both.
+The Profiles frame is limited to 128 KiB. These bounds apply to the draft
+exchange and still need verification against real custom provider lists.
 
 Folder text must be nonblank and at most 255 UTF-8 bytes. Reject dot,
 double dot, controls, slash, backslash and colon. Supply no full paths.
@@ -30,12 +41,14 @@ the first visible heading once without requesting focus.
 Reviewed Aven `476af3a9` on 1 January 2027. [Mac ProfileSettings](../../platforms/macos/Sources/AvenUI/ProfileSettings.swift)
 groups the download controls under Tabs and downloads, with decorated
 full-row links under Browsing data. [Windows download settings](../../platforms/windows/WinUI/ProfileDownloadSettings.h)
-uses Downloads. [Windows ProfileSettings](../../platforms/windows/WinUI/ProfileSettings.h)
+uses Downloads. QUI-693 follows the Search group in the Mac pane and
+[Windows search settings](../../platforms/windows/WinUI/ProfileSearchSettings.h)
+at Aven `04fe9be8` on the same date. [Windows ProfileSettings](../../platforms/windows/WinUI/ProfileSettings.h)
 gives the Open buttons the corresponding page names. Both styles use one
 Eidos action per row and the existing preference binding.
 
 [Headless tests](../../platforms/desktop/settings-view/tests/profiles.rs)
-with Eidos `d3d5f3b` cover both styles, all seven subsets, scoped requests,
+with Eidos `d3d5f3b` cover both styles, all seven download and browsing-data subsets, search controls, scoped requests,
 reveal and stale input. Apple tests check decorative template requests.
 The [catalog](../../assets/icons/catalog.json) includes lock.fill, lock.shield,
 key.fill, creditcard.fill, bell.fill, trash and arrow.right. The Mac host

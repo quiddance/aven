@@ -404,7 +404,8 @@ fn preferences_window(window: &Id, windows: bool) {
     let profiles = node(&ui, "Profiles");
     assert!(click(&mut ui, profiles));
     let mut old_folder = None;
-    for revision in 1..=4 {
+    let mut old_engine = None;
+    for revision in 1..=7 {
         let nav = line();
         let frame = line();
         assert!(view.present(
@@ -422,6 +423,10 @@ fn preferences_window(window: &Id, windows: bool) {
         }
         old_folder = Some(folder);
         let ask = node(&ui, "Ask where to save each download");
+        let engine = node(&ui, "Search engine");
+        if let Some(stale) = old_engine.replace(engine) {
+            assert!(!menus::pick(&mut ui, stale, 0));
+        }
         match revision {
             1 => assert!(click(&mut ui, folder)),
             2 => {
@@ -435,10 +440,24 @@ fn preferences_window(window: &Id, windows: bool) {
                 let privacy = node(&ui, "Privacy and Security");
                 assert!(click(&mut ui, privacy));
             }
+            4 => assert!(menus::pick(&mut ui, engine, 1)),
+            5 => {
+                let suggestions = node(&ui, "Include search engine suggestions");
+                // SAFETY: synchronous event on a synthetic switch in the live root.
+                assert_eq!(
+                    unsafe { eidos_ui_event(&mut ui, suggestions, 2, Bytes::default(), 1) },
+                    1
+                );
+            }
+            6 => {
+                let manage = node(&ui, "Manage search engines");
+                assert!(click(&mut ui, manage));
+            }
             _ => {
                 let back = node(&ui, "General");
                 assert!(click(&mut ui, back));
-                general(&mut view, 3, 12);
+                general(&mut view, 3, 15);
+                assert!(!menus::pick(&mut ui, engine, 0));
                 assert!(!click(&mut ui, folder));
                 assert!(!ui
                     .inspect()
@@ -447,7 +466,7 @@ fn preferences_window(window: &Id, windows: bool) {
             }
         }
     }
-    view.clear(13);
+    view.clear(16);
     assert!(!click(&mut ui, links));
     emit(b"profiles verified");
 }

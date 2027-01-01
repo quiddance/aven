@@ -1,13 +1,13 @@
 # Eidos UI coverage · 1 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-692. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-693. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
-| Mac | 38 of 209 (18.2%) | 171 |
-| Windows | 34 of 172 (19.8%) | 138 |
+| Mac | 39 of 209 (18.7%) | 170 |
+| Windows | 35 of 172 (20.3%) | 137 |
 
-At `116404ee` the same inventory had 30 Mac and 23 Windows groups. QUI-680 through QUI-683 brought the totals to 34 and 26 at `7dc7a608`. QUI-685 adds Media on Mac and separate Media and Clipboard rows on Windows. QUI-684 extends the existing Library search group. That brought the totals to 35 and 28 at `43f6682e`. QUI-686 adds the active Folios list on each platform. At `69f97690` there were 36 and 29 groups. QUI-688 through QUI-690 add Links and the separately inventoried Windows archive interval and global shortcut controls. At `476af3a9` the totals were 37 and 32. QUI-691 and QUI-692 add profile download and browsing-data controls.
+At `116404ee` the same inventory had 30 Mac and 23 Windows groups. QUI-680 through QUI-683 brought the totals to 34 and 26 at `7dc7a608`. QUI-685 adds Media on Mac and separate Media and Clipboard rows on Windows. QUI-684 extends the existing Library search group. That brought the totals to 35 and 28 at `43f6682e`. QUI-686 adds the active Folios list on each platform. At `69f97690` there were 36 and 29 groups. QUI-688 through QUI-690 add Links and the separately inventoried Windows archive interval and global shortcut controls. At `476af3a9` the totals were 37 and 32. QUI-691 and QUI-692 add profile download and browsing-data controls. At `04fe9be8` the totals were 38 and 34. QUI-693 extends the same pane with search engine settings.
 
 Use the case suffixes below with the platform prefix `mac.` or `win.`. When adding a view, update this mapping from Aven source and the component tests. Keep real-browser and parity results separate.
 
@@ -24,7 +24,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 | [Active Folios list](folios-list.md) | `folio-library` | `folios` |
 | [Settings and About](settings-view.md) | `settings`, `general`, `switch-settings`, `styles`, `updates`, `about` | `settings`, `settings-search`, `general`, `default`, `transparency`, `updates`, `about` |
 | [Links settings](settings-panes.md) | `links-settings` | `links-settings`, `glance-archive`, `global-glance` |
-| [Profile downloads and browsing data](profile-controls.md) | `profiles` | `download-folder`, `profile-data` |
+| [Profile preferences](profile-controls.md) | `profiles`, `search-settings` | `download-folder`, `profile-data`, `providers` |
 | [Page controls](permission-view.md) | `trust`, `permission` | `page-actions`, `site-permission` |
 
 ## Limits of the count
@@ -33,5 +33,5 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 - Find includes the field, count, arrows and dismissal. The Windows private-window journey remains separate. Native focus, input, accessibility and actual page results still need verification.
 - The command editor, result rows, frequent sites and provider choices cover parts of several actions. Showing a target does not verify execution. [Recent Tabs](tab-switcher-list.md) is a separate list. Split coverage means selecting a pane through the sidebar. It excludes resizing and arrangement.
 - [Downloads](download-view.md) contributes transfer rows. [Library](library-results.md) covers selected-profile Archived Tabs and its filter. The [shared search field](library-field.md) also filters synthetic Downloads and Media rows. The opt-in Folios list includes New and selection. It excludes the existing editor and file operations. Reading the live clipboard, pasting, preview, file menus, History, other Library sections and cross-profile behavior remain outside this count.
-- Settings includes search, General, [Site Transparency](site-list.md), [Updates](updates-view.md) and [About](about-version.md) details. Mac update coverage is the automatic preference only. Profiles excludes profile management, picker results and live engine effects. Links includes preference controls only. Global shortcut registration and archiving live windows are unverified. Page controls include the [connection indicator](connection-view.md) and permission prompt. None imply a complete panel.
+- Settings includes search, General, [Site Transparency](site-list.md), [Updates](updates-view.md) and [About](about-version.md) details. Mac update coverage is the automatic preference only. Profiles excludes custom provider editing, profile management, picker results and live engine effects. Links includes preference controls only. Global shortcut registration and archiving live windows are unverified. Page controls include the [connection indicator](connection-view.md) and permission prompt. None imply a complete panel.
 - New main revisions can expand scope. Reconcile the denominator when new inventory groups are added. Keep this dated comparison available when reporting changes.
