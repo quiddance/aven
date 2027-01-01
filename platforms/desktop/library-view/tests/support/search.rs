@@ -420,3 +420,102 @@ fn owner_issue_rejects_rows_and_restoring_even_after_a_valid_status() {
         assert!(!deliver(&mut view, 1, SECOND, 3));
     }
 }
+
+#[test]
+fn seeded_header_commits_once_and_rejects_stale_clear() {
+    use aven_library_view::LibraryField;
+    let mut ui = Ui::new("Library", "space.aven.component", 480., 600.);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let output = events.clone();
+    let field = LibraryField::mount(
+        &mut ui,
+        OPEN,
+        "Downloads",
+        "seed",
+        true,
+        move |r, text, clear| {
+            assert_eq!(text, if clear { "" } else { "東京" });
+            output.borrow_mut().push((r, clear));
+            true
+        },
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let input = node(&ui, "Downloads");
+    assert_eq!(focus_requests(&mut ui), [input]);
+    assert!(ui
+        .inspect()
+        .iter()
+        .any(|n| n.id == input && n.text == "seed"));
+    let clear = node(&ui, "Clear Search");
+    assert!(ui.inspect().iter().all(|n| n.text != "Clear Search"));
+    edit(&mut ui, input, "東", 1);
+    assert!(events.borrow().is_empty());
+    edit(&mut ui, input, "東京", 2);
+    click(&mut ui, clear);
+    assert_eq!(focus_requests(&mut ui), [input]);
+    assert!(ui
+        .inspect()
+        .iter()
+        .any(|n| n.id == input && n.text.is_empty()));
+    edit(&mut ui, input, "東京", 0);
+    let next = node(&ui, "Clear Search");
+    assert_ne!(clear, next);
+    click(&mut ui, clear);
+    batch(|| {
+        field.retire();
+        click(&mut ui, next);
+        edit(&mut ui, input, "東京", 0);
+    });
+    assert_eq!(field.generation(), None);
+    assert_eq!(events.take(), [(1, false), (2, true), (3, false)]);
+}
+
+#[test]
+fn header_refusal_and_reopening_isolate_controls() {
+    use aven_library_view::LibraryField;
+    let mut ui = Ui::new("Library", "space.aven.component", 480., 600.);
+    assert!(LibraryField::mount(&mut ui, "bad", "Search", "", true, |_, _, _| true).is_none());
+    let old = LibraryField::mount(&mut ui, OPEN, "Search", "old", false, |_, _, _| false).unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let input = node(&ui, "Search");
+    let clear = node(&ui, "Clear Search");
+    click(&mut ui, clear);
+    assert_eq!(old.generation(), None);
+    assert!(focus_requests(&mut ui).is_empty());
+    let new = LibraryField::mount(&mut ui, OTHER, "Search", "", false, |_, _, _| {
+        panic!("foreign event")
+    })
+    .unwrap();
+    assert_ne!(input, node(&ui, "Search"));
+    click(&mut ui, clear);
+    edit(&mut ui, input, "old", 0);
+    assert_eq!(new.generation(), Some(0));
+}
+
+#[test]
+fn composed_archive_header_revokes_rows_on_clear() {
+    let mut ui = Ui::new("Library", "space.aven.component", 480., 600.);
+    let mut view = ArchiveSearch::mount_header(
+        &mut ui,
+        OPEN,
+        "Search",
+        false,
+        |_, _, _| true,
+        |_, _| panic!("stale restore"),
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    assert!(deliver(&mut view, 0, SESSION, 1));
+    let input = node(&ui, "Search");
+    edit(&mut ui, input, "東京", 0);
+    assert!(deliver(&mut view, 1, SECOND, 1));
+    let clear = node(&ui, "Clear Search");
+    let row = node(&ui, FIRST);
+    batch(|| {
+        click(&mut ui, clear);
+        click(&mut ui, row);
+    });
+    assert!(deliver(&mut view, 2, THIRD, 1));
+    assert_eq!(node(&ui, "Search"), input);
+}
