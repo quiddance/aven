@@ -9,7 +9,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @WorkspacePublication public var workspace: Workspace {
         willSet { objectWillChange.send() }
         didSet {
-            snapshotSessions.reconcile(space: workspace.selectedSpaceID, profile: selectedProfileID)
+            reconcileSnapshotSessions()
             // Workspace visit dates are shared by windows. Keep this window's
             // actual departure for Ctrl-Tab, even across a Space change.
             if let previous = oldValue.spaces.first(where: { $0.id == oldValue.selectedSpaceID })?.selectedTabID,

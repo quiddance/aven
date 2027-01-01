@@ -84,6 +84,7 @@ package final class SnapshotSessions {
 
     package typealias Exchange = @MainActor (String, Data) async throws -> Data
     private var active: (scope: Scope, send: Exchange)?
+    package var isActive: Bool { active != nil }
     package private(set) var generation = UUID()
 
     package init() {}

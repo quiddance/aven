@@ -126,6 +126,23 @@
             XCTAssertEqual(revision, 2)
         }
 
+        func testScopeRetiresWhileReplacingSpacesBeforeUpdatingSelection() throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = AvenStore(
+                engine: nil, stateURL: root.appendingPathComponent("workspace.json"), monitorDownloadFiles: false)
+            defer { store.shutdown() }
+            let profile = store.selectedProfileID
+            let scope = SnapshotSessions.Scope(directory: root, space: store.space.id, profile: profile)
+            _ = store.snapshotSessions.connection(for: scope) { { _, data in data } }
+            XCTAssertTrue(store.snapshotSessions.isActive)
+            let replacement = AvenSpace(name: "Replacement", profileID: profile)
+            store.workspace.spaces = [replacement]
+            XCTAssertFalse(store.snapshotSessions.isActive)
+            store.workspace.selectedSpaceID = replacement.id
+            XCTAssertEqual(store.space.id, replacement.id)
+        }
+
         func testPreviewKeepsAccountSettingsExcluded() {
             XCTAssertEqual(managedProvider.availability, .excluded)
             XCTAssertNil(BrowserModules.accountTitle)
