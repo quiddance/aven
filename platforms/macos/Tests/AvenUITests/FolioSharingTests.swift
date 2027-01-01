@@ -9,6 +9,123 @@
 
     @MainActor
     final class FolioSharingTests: XCTestCase {
+        func testConfirmedGrantReleasesControlsAndRejectsAnOlderRefresh() async throws {
+            let approvals = FolioApprovals()
+            let invite = FolioSharing.Invite(
+                signer: "guest", recipient: "browser", digest: "first",
+                expires: Int(Date().timeIntervalSince1970) + 60, editor: false)
+            let previous = FolioSharing.Status(
+                revision: 1, allowsEditors: false, publicEdit: false, pending: [invite], grants: [])
+            approvals.update(previous)
+            approvals.beginAction()
+            XCTAssertTrue(approvals.busy)
+            XCTAssertEqual(approvals.requests, [invite])
+            approvals.granted(invite)
+            let applied = try await approvals.refreshAfterConfirmation {
+                XCTAssertFalse(approvals.busy)
+                XCTAssertTrue(approvals.requests.isEmpty)
+                approvals.beginAction()
+                return previous
+            }
+            XCTAssertFalse(applied)
+            XCTAssertTrue(approvals.needsAccessRefresh)
+            XCTAssertTrue(approvals.busy)
+            XCTAssertTrue(approvals.requests.isEmpty)
+            XCTAssertEqual(approvals.status?.grants.map(\.signer), ["guest"])
+            do {
+                _ = try await approvals.refreshAfterConfirmation { throw ShareFailure.unavailable }
+                XCTFail("Expected a failed list refresh")
+            } catch ShareFailure.unavailable {}
+            XCTAssertFalse(approvals.busy)
+            XCTAssertTrue(approvals.needsAccessRefresh)
+            XCTAssertTrue(approvals.requests.isEmpty)
+            XCTAssertEqual(approvals.status?.grants.count, 1)
+            approvals.update(approvals.status)
+            XCTAssertFalse(approvals.needsAccessRefresh)
+        }
+
+        func testClaimChecksAccelerateForNewInvitationsAndBackOff() {
+            let approvals = FolioApprovals()
+            let now = Date()
+            let expires = Int(now.timeIntervalSince1970) + 60
+            let invite = FolioSharing.Invite(
+                signer: nil, recipient: nil, digest: "waiting", expires: expires, editor: false)
+            let value = FolioSharing.Status(
+                revision: 1, allowsEditors: false, publicEdit: false, pending: [invite], grants: [])
+            approvals.update(value, now: now)
+            XCTAssertEqual(approvals.delayUntilCheck(now: now), 0.5)
+            approvals.beginAction()
+            XCTAssertGreaterThan(approvals.delayUntilCheck(now: now.addingTimeInterval(1)), 0)
+            approvals.endAction()
+            approvals.update(value, now: now.addingTimeInterval(31))
+            XCTAssertEqual(approvals.delayUntilCheck(now: now.addingTimeInterval(33)), 1)
+            XCTAssertEqual(approvals.delayUntilCheck(now: now.addingTimeInterval(34)), 0)
+            approvals.update(value, now: now.addingTimeInterval(61))
+            XCTAssertGreaterThan(approvals.delayUntilCheck(now: now.addingTimeInterval(65)), 0)
+        }
+
+        func testConcurrentInvitesUseIndependentLinksAndRequests() async throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let library = FolioLibrary(workspace: root.appendingPathComponent("workspace.json")) { !$0.isEmpty }
+            let key = SymmetricKey(size: .bits256)
+            let vault = FolioShareVault(file: root.appendingPathComponent("sealed"), key: { _ in key })
+            var digests = Set<String>()
+            let client = FolioSharing(
+                library: library, base: try XCTUnwrap(URL(string: "https://example.test")), vault: vault,
+                accessible: { true }
+            ) { operation, body in
+                if operation == "invite" {
+                    let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                    digests.insert(try XCTUnwrap(fields["digest"] as? String))
+                    await Task.yield()
+                }
+                return Data(#"{"revision":1,"ok":true}"#.utf8)
+            }
+            let session = try XCTUnwrap(FolioSession())
+            let local = try library.create(drawing: session.drawing)
+            _ = try await client.publish(local, visibility: .invite)
+            let first = Task { try await client.invite(local, editor: false) }
+            let second = try await client.invite(local, editor: false)
+            let link = try await first.value
+            XCTAssertNotEqual(link, second)
+            XCTAssertEqual(digests.count, 2)
+        }
+
+        func testRefreshUsesLatestAccessibleClientForQueuedEdits() async throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let library = FolioLibrary(workspace: root.appendingPathComponent("workspace.json")) { !$0.isEmpty }
+            let key = SymmetricKey(size: .bits256)
+            let vault = FolioShareVault(file: root.appendingPathComponent("sealed"), key: { _ in key })
+            let base = try XCTUnwrap(URL(string: "https://example.test"))
+            let old = FolioSharing(library: library, base: base, vault: vault, accessible: { false }) { _, _ in
+                XCTFail("Inactive workspace was used")
+                throw ShareFailure.unavailable
+            }
+            var revision = 0
+            var body = ""
+            let current = FolioSharing(library: library, base: base, vault: vault, accessible: { true }) { op, data in
+                if op == "publish" || op == "write" {
+                    let request = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                    body = try XCTUnwrap(request["body"] as? String)
+                    revision += 1
+                }
+                return try JSONSerialization.data(withJSONObject: ["revision": revision, "body": body])
+            }
+            let session = try XCTUnwrap(FolioSession())
+            let local = try library.create(drawing: session.drawing)
+            _ = try await current.publish(local, visibility: .invite)
+            let approvals = FolioApprovals()
+            library.update(local, title: "First")
+            approvals.schedule(old, id: local)
+            library.update(local, title: "Second")
+            approvals.schedule(current, id: local)
+            for _ in 0..<100 where approvals.lastSent == 0 { try await Task.sleep(for: .milliseconds(25)) }
+            XCTAssertEqual(approvals.lastSent, 1)
+            XCTAssertEqual(revision, 2)
+        }
+
         func testPreviewKeepsAccountSettingsExcluded() {
             XCTAssertEqual(managedProvider.availability, .excluded)
             XCTAssertNil(BrowserModules.accountTitle)

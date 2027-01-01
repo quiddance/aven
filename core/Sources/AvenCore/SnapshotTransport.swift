@@ -65,3 +65,43 @@ extension Data {
         self = data
     }
 }
+
+/// One active native owner per window. A transport retained by a background
+/// task must not revive an earlier workspace after a lock or a switch.
+@MainActor
+package final class SnapshotSessions {
+    package struct Scope: Equatable {
+        package let directory: URL
+        package let space: UUID
+        package let profile: UUID
+
+        package init(directory: URL, space: UUID, profile: UUID) {
+            self.directory = directory
+            self.space = space
+            self.profile = profile
+        }
+    }
+
+    package typealias Exchange = @MainActor (String, Data) async throws -> Data
+    private var active: (scope: Scope, send: Exchange)?
+    package private(set) var generation = UUID()
+
+    package init() {}
+
+    package func reset() {
+        active = nil
+        generation = UUID()
+    }
+
+    package func reconcile(space: UUID, profile: UUID) {
+        if let scope = active?.scope, scope.space != space || scope.profile != profile { reset() }
+    }
+
+    package func connection(for scope: Scope, create: () throws -> Exchange) rethrows -> Exchange {
+        if let active, active.scope == scope { return active.send }
+        if active != nil { reset() }
+        let send = try create()
+        active = (scope, send)
+        return send
+    }
+}

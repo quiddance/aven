@@ -50,6 +50,9 @@ extension AvenStore {
     }
 
     func refreshProtectedContent() {
+        if isSpaceLocked(space.id) || !isProfileAccessible(selectedProfileID) {
+            snapshotSessions.reset()
+        }
         reconcileExtensionPanel()
         reconcileTabSelection(previous: workspace)
         discardLockedProfileSettings()
