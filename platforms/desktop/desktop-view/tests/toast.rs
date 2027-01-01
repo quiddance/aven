@@ -1,6 +1,6 @@
 use aven_desktop_view::ToastView;
 use aven_toolbar_view::Host;
-use eidos::{batch, eidos_ui_event, Bytes, Ui};
+use eidos::{batch, eidos_ui_event, eidos_ui_focus, Bytes, Ui};
 use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc};
 
@@ -140,4 +140,107 @@ fn invalid_current_input_fails_closed() {
     assert!(!ui.inspect().iter().any(|n| n.label == DISMISS));
     let array = json!([1, WINDOW, 3, TOKEN, "message", "\u{F042}", true]);
     assert!(!apply(&mut view, 3, array));
+}
+
+fn panel(ui: &Ui) -> u32 {
+    ui.inspect()
+        .iter()
+        .find(|n| n.label == DISMISS)
+        .unwrap()
+        .parent
+        .unwrap()
+}
+
+fn hover(ui: &mut Ui, id: u32, inside: bool) -> i32 {
+    // SAFETY: Synchronous container event on the live test root.
+    unsafe { eidos_ui_event(ui, id, 13, Bytes::default(), u8::from(inside)) }
+}
+
+fn focus(ui: &mut Ui, id: u32) {
+    let snapshot = [1u32, 0, id]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let bytes = Bytes {
+        data: snapshot.as_ptr(),
+        len: snapshot.len(),
+    };
+    // SAFETY: The complete snapshot remains alive through synchronous dispatch.
+    assert_eq!(unsafe { eidos_ui_focus(ui, bytes) }, 1);
+}
+
+#[test]
+fn panel_reports_changes_without_consuming_activation_or_dismissal() {
+    for (host, label) in [(Host::Mac, MAC), (Host::Windows, WIN)] {
+        let (mut ui, mut view, events) = mount(host, false);
+        assert!(apply(&mut view, 1, frame(1, true)));
+        let row = panel(&ui);
+        let open = button(&ui, label);
+        let close = button(&ui, DISMISS);
+        assert_eq!(hover(&mut ui, row, false), 1);
+        focus(&mut ui, 0);
+        assert!(events.borrow().is_empty());
+        assert_eq!(hover(&mut ui, row, true), 1);
+        assert_eq!(hover(&mut ui, row, true), 1);
+        focus(&mut ui, open);
+        focus(&mut ui, close);
+        assert_eq!(hover(&mut ui, row, false), 1);
+        focus(&mut ui, 0);
+        click(&mut ui, open);
+        hover(&mut ui, row, true);
+        focus(&mut ui, close);
+        click(&mut ui, close);
+        assert_eq!(
+            events.take(),
+            ["hold|1|0", "hold|1|1", "hold|0|1", "hold|0|0", "activate"]
+                .map(|action| format!("1|{WINDOW}|1|{TOKEN}|{action}"))
+        );
+
+        assert!(apply(&mut view, 2, frame(2, false)));
+        let close = button(&ui, DISMISS);
+        focus(&mut ui, close);
+        click(&mut ui, close);
+        focus(&mut ui, 0);
+        assert_eq!(
+            events.take(),
+            [
+                format!("1|{WINDOW}|2|{TOKEN}|hold|0|1"),
+                format!("1|{WINDOW}|2|{TOKEN}|dismiss")
+            ]
+        );
+    }
+}
+
+#[test]
+fn pending_presence_cannot_outlive_its_revision() {
+    let (mut ui, mut view, events) = mount(Host::Windows, false);
+    assert!(apply(&mut view, 1, frame(1, false)));
+    let first = panel(&ui);
+    let dismiss = button(&ui, DISMISS);
+    assert_eq!(hover(&mut ui, first, true), 1);
+    assert_eq!(events.take(), [format!("1|{WINDOW}|1|{TOKEN}|hold|1|0")]);
+    batch(|| {
+        hover(&mut ui, first, false);
+        focus(&mut ui, dismiss);
+        assert!(apply(&mut view, 2, frame(2, true)));
+    });
+    let second = panel(&ui);
+    assert_ne!(first, second);
+    hover(&mut ui, first, true);
+    focus(&mut ui, dismiss);
+    assert!(events.borrow().is_empty());
+    assert_eq!(hover(&mut ui, second, true), 1);
+    assert_eq!(events.take(), [format!("1|{WINDOW}|2|{TOKEN}|hold|1|0")]);
+    batch(|| {
+        hover(&mut ui, second, false);
+        assert!(!view.apply(3, None));
+    });
+    assert!(apply(&mut view, 4, frame(4, true)));
+    let last = button(&ui, WIN);
+    batch(|| {
+        focus(&mut ui, last);
+        drop(view);
+    });
+    assert!(events.borrow().is_empty());
+    assert_eq!(Rc::strong_count(&events), 1);
 }

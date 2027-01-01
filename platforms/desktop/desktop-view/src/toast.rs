@@ -3,7 +3,7 @@ use crate::host::object;
 use aven_sidebar_ui::Id;
 use aven_sidebar_view::footer::catalog_icon;
 use aven_toolbar_view::Host;
-use eidos::{signal, style, Align, ButtonVariant, Justify, Signal, Ui};
+use eidos::{effect, signal, style, untrack, Align, ButtonVariant, Justify, Signal, Ui};
 use serde::Deserialize;
 use std::{
     cell::Cell,
@@ -120,16 +120,15 @@ fn render(ui: &mut Ui, host: Host, frame: Rc<Frame>, current: Current, sink: Wea
     );
     // Activation and dismissal compete for the same single successful delivery.
     let used = Rc::new(Cell::new(false));
+    let revision = frame.revision;
+    let is_current = move || current.with(|f| f.as_ref().is_some_and(|f| f.revision == revision));
     let click = |action: &str| {
-        let revision = frame.revision;
-        let live = current.clone();
+        let live = is_current.clone();
         let send = sink.clone();
         let gate = used.clone();
         let payload = format!("{prefix}|{action}");
         move || {
-            if !live.with(|f| f.as_ref().is_some_and(|f| f.revision == revision))
-                || gate.replace(true)
-            {
+            if !live() || gate.replace(true) {
                 return;
             }
             if !send.upgrade().is_some_and(|emit| emit(payload.as_bytes())) {
@@ -141,7 +140,7 @@ fn render(ui: &mut Ui, host: Host, frame: Rc<Frame>, current: Current, sink: Wea
         max_width:420, min_width:0, align:Align::Center, gap:10,
         padding_x:6, padding_y:7, radius:12
     };
-    ui.row(panel, |ui| {
+    let row = ui.row(panel, |ui| {
         let body = |ui: &mut Ui| {
             let glyph = frame.clone();
             catalog_icon(ui, move || glyph.icon.clone(), 16.);
@@ -180,6 +179,28 @@ fn render(ui: &mut Ui, host: Host, frame: Rc<Frame>, current: Current, sink: Wea
             style! {
                 width:24, height:24, padding_x:0, padding_y:0, shrink:0,
                 align:Align::Center, justify:Justify::Center, button_variant:ButtonVariant::Plain
+            }
+        });
+    });
+    // Observe the complete panel without adding a focus stop. Reading both
+    // signals preserves the distinction between a pointer exit and a blur.
+    let hovered = row.hovered();
+    let focused = row.focus_within();
+    let mut previous = (false, false);
+    effect(move || {
+        let next = (hovered.get(), focused.get());
+        if next == previous {
+            return;
+        }
+        previous = next;
+        untrack(|| {
+            if !used.get() && is_current() {
+                if let Some(emit) = sink.upgrade() {
+                    emit(
+                        format!("{prefix}|hold|{}|{}", u8::from(next.0), u8::from(next.1))
+                            .as_bytes(),
+                    );
+                }
             }
         });
     });
