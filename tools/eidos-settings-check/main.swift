@@ -895,7 +895,58 @@ private func checkPanes(
     guard select(.general), !protection.isCurrent(current: host, admitted: true, availability: unavailable)
     else { return false }
     protection.retire()
-    return try publishGeneral() && readLine() == "protection verified"
+    guard try publishGeneral(), readLine() == "protection verified", select(.icon) else { return false }
+    general.retire()
+    return try checkIconPresets(navigation, host, owner: owner, source: source, workspace: workspace)
+}
+
+private func checkIconPresets(
+    _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
+    workspace: Workspace
+) throws -> Bool {
+    typealias Icons = DesktopIconPresets
+    let icons =
+        owner.map { Icons(navigation: navigation, owner: $0) }
+        ?? Icons(navigation: navigation, macSource: source)
+    defer { icons.retire() }
+    let scope = navigation.snapshot.scope
+    let availability: Icons.Availability
+    let expected: [Icons.Effect]
+    if owner != nil {
+        availability = .windows(
+            enabled: true, readable: true, available: Set(AppIconPreset.allCases),
+            artwork: [.ivory, .cobalt, .midnight])
+        expected = [
+            .preview(.cobalt), .preview(.ivory), .preview(.midnight),
+            .apply(expected: .ivory, requested: .midnight), .preview(.cobalt),
+        ]
+    } else {
+        availability = .mac(
+            .init(scope: scope, source: source, revision: 1, preferences: workspace.preferences ?? .init()),
+            enabled: true)
+        expected = [.apply(expected: .ivory, requested: .cobalt)]
+    }
+    func publish() throws {
+        try send(icons.present(from: scope, current: host, admitted: true, availability: availability))
+    }
+    try send(Data(icons.session.uuidString.utf8))
+    for effect in expected {
+        try publish()
+        guard let line = readLine() else { return false }
+        let request = Data(line.utf8)
+        guard icons.resolve(request, current: host, admitted: true, availability: availability) == effect,
+            icons.resolve(request, current: host, admitted: true, availability: availability) == nil
+        else { return false }
+    }
+    // A proposal never changes the fixture. Dismiss the last Windows preview without applying it.
+    try publish()
+    guard readLine() == "dismiss icons" else { return false }
+    icons.retire()
+    try publish()
+    guard readLine() == "icons verified",
+        navigation.perform(.select(.general), from: scope, current: host, admitted: true)
+    else { return false }
+    return !icons.isCurrent(current: host, admitted: true, availability: availability)
 }
 
 private func mac() throws -> Bool {
