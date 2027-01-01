@@ -26,6 +26,8 @@ pub struct Card {
 #[derive(Clone, PartialEq)]
 pub enum CardContent {
     Locked {
+        /// Fresh display name from the owner’s redacted snapshot.
+        name: String,
         unlock: bool,
     },
     Open {
@@ -76,8 +78,10 @@ pub enum BoardAction {
 
 impl Card {
     fn valid(&self) -> bool {
+        if self.name().trim().is_empty() || self.name().contains('\0') {
+            return false;
+        }
         let CardContent::Open {
-            name,
             symbol,
             profile,
             rows,
@@ -87,8 +91,7 @@ impl Card {
             return true;
         };
         let mut ids = HashSet::new();
-        !name.trim().is_empty()
-            && [name, symbol, profile].iter().all(|s| !s.contains('\0'))
+        [symbol, profile].iter().all(|s| !s.contains('\0'))
             && rows.iter().all(|row| match row {
                 BoardRow::Tab { id, title, .. } | BoardRow::Folder { id, title, .. } => {
                     ids.insert(id) && Id::try_from(id.clone()).is_ok() && !title.contains('\0')
@@ -99,8 +102,7 @@ impl Card {
 
     fn name(&self) -> &str {
         match &self.content {
-            CardContent::Locked { .. } => "Private Space",
-            CardContent::Open { name, .. } => name,
+            CardContent::Locked { name, .. } | CardContent::Open { name, .. } => name,
         }
     }
 }
@@ -109,7 +111,7 @@ impl Card {
 struct Dispatch {
     active: Signal<Option<u64>>,
     session: String,
-    emit: Rc<dyn Fn(BoardIntent)>,
+    emit: std::rc::Weak<dyn Fn(BoardIntent)>,
 }
 
 impl Dispatch {
@@ -128,7 +130,7 @@ impl Dispatch {
             BoardAction::MoveRight => ("right", format!("Move {name} Right")),
             BoardAction::Edit => ("edit", format!("Edit {name}")),
             BoardAction::Menu => ("menu", format!("Space Settings for {name}")),
-            BoardAction::Unlock => ("unlock", "Open to Unlock".into()),
+            BoardAction::Unlock => ("unlock", format!("Open to Unlock {name}")),
             BoardAction::Create => ("create", "New Space".into()),
             _ => unreachable!("rows supply their own labels"),
         };
@@ -163,7 +165,9 @@ impl Dispatch {
             move || {
                 if enabled && gate.active.get() == Some(intent.revision) {
                     gate.active.set(None);
-                    (gate.emit)(intent.clone());
+                    if let Some(emit) = gate.emit.upgrade() {
+                        emit(intent.clone());
+                    }
                 }
             },
             body,
@@ -174,6 +178,7 @@ impl Dispatch {
 }
 
 pub struct SpacesBoard {
+    _emit: Rc<dyn Fn(BoardIntent)>,
     dispatch: Dispatch,
     latest: u64,
     cards: Signal<Vec<(u64, Rc<Card>)>>,
@@ -183,13 +188,15 @@ pub struct SpacesBoard {
 impl SpacesBoard {
     pub fn mount(ui: &mut Ui, session: &str, emit: impl Fn(BoardIntent) + 'static) -> Option<Self> {
         Id::try_from(session.to_owned()).ok()?;
+        let emit: Rc<dyn Fn(BoardIntent)> = Rc::new(emit);
         let dispatch = Dispatch {
             active: signal(None),
             session: session.to_owned(),
-            emit: Rc::new(emit),
+            emit: Rc::downgrade(&emit),
         };
         let cards = signal(Vec::<(u64, Rc<Card>)>::new());
         let create = signal(None::<(u64, bool)>);
+        let visible = create.clone();
         ui.row(style! {grow:1,min_height:0,gap:16,padding_x:12}, |ui| {
             let source = cards.clone();
             let send = dispatch.clone();
@@ -220,8 +227,10 @@ impl SpacesBoard {
                     });
                 },
             );
-        });
+        })
+        .visible(move || visible.with(Option::is_some));
         Some(Self {
+            _emit: emit,
             dispatch,
             latest: 0,
             cards,
@@ -373,7 +382,7 @@ fn header(ui: &mut Ui, revision: u64, card: &Card, send: &Dispatch) {
 }
 
 fn locked(ui: &mut Ui, revision: u64, card: &Card, send: &Dispatch) {
-    if let CardContent::Locked { unlock } = card.content {
+    if let CardContent::Locked { unlock, .. } = card.content {
         ui.column(style! {gap:12,align:Align::Center}, |ui| {
             ui.text(|| "Private Space Locked".into());
             send.button(

@@ -160,7 +160,10 @@ fn reorder_retains_column_but_retires_event_targets_and_lock_removes_private_lab
     for revision in 3..=4 {
         let mut locked = frame(revision);
         let work = &mut locked.cards[0];
-        work.content = CardContent::Locked { unlock: true };
+        work.content = CardContent::Locked {
+            name: "Vault".into(),
+            unlock: true,
+        };
         work.edit = false;
         work.right = revision == 4;
         assert!(board.apply(locked));
@@ -170,10 +173,10 @@ fn reorder_retains_column_but_retires_event_targets_and_lock_removes_private_lab
             }
         }
         assert!(!click(&mut ui, old_tab));
-        let right = id(&ui, "Move Private Space Right");
+        let right = id(&ui, "Move Vault Right");
         assert_eq!(click(&mut ui, right), revision == 4);
         if revision == 3 {
-            let unlock = id(&ui, "Open to Unlock");
+            let unlock = id(&ui, "Open to Unlock Vault");
             assert!(click(&mut ui, unlock));
         }
         let action = if revision == 4 {
@@ -258,4 +261,97 @@ fn stale_and_foreign_frames_preserve_live_buttons_and_single_use_gate() {
         }]
     );
     assert!(board.apply(frame(3)));
+}
+
+#[test]
+fn simultaneous_locks_use_fresh_public_names_and_target_their_own_space() {
+    let (mut ui, mut board, log) = mount();
+    assert!(board.apply(frame(1)));
+    let old = id(&ui, "Selected tab Draft in Work");
+    let mut previous = None;
+    for (revision, label, space, action) in [
+        (2, "Open to Unlock North", WORK, BoardAction::Unlock),
+        (3, "Open to Unlock South", OTHER, BoardAction::Unlock),
+        (4, "Edit North", WORK, BoardAction::Edit),
+        (5, "Space Settings for South", OTHER, BoardAction::Menu),
+    ] {
+        let mut locked = frame(revision);
+        for (card, name) in locked.cards.iter_mut().zip(["North", "South"]) {
+            card.content = CardContent::Locked {
+                name: name.into(),
+                unlock: true,
+            };
+        }
+        assert!(board.apply(locked));
+        let nodes = ui.inspect();
+        assert_eq!(
+            nodes
+                .iter()
+                .filter(|n| n.text == "Private Space Locked")
+                .count(),
+            2
+        );
+        for name in ["North", "South"] {
+            assert!(nodes.iter().any(|n| n.text == name));
+            for prefix in ["Open to Unlock", "Edit", "Space Settings for"] {
+                id(&ui, &format!("{prefix} {name}"));
+            }
+        }
+        for private in ["Work", "Other", "Draft", "Design", "Office", "Personal"] {
+            assert!(!nodes
+                .iter()
+                .any(|n| n.text.contains(private) || n.label.contains(private)));
+        }
+        assert!(!click(&mut ui, old));
+        let target = id(&ui, label);
+        if let Some(stale) = previous.replace(target) {
+            assert!(!click(&mut ui, stale));
+        }
+        assert!(click(&mut ui, target));
+        assert_eq!(
+            log.take(),
+            [BoardIntent {
+                session: SESSION.into(),
+                revision,
+                space: Some(space.into()),
+                action
+            }]
+        );
+    }
+}
+
+#[test]
+fn absent_board_releases_layout_and_drop_releases_owner() {
+    let (mut ui, mut board, log) = mount();
+    let sentinel = Rc::downgrade(&log);
+    drop(log);
+    let visibility = |ui: &mut Ui| {
+        let mut commands = eidos::Commands::default();
+        // SAFETY: copy the visibility updates before another call to this UI.
+        unsafe {
+            assert_eq!(eidos::eidos_ui_updates(ui, &mut commands), 1);
+            (0..commands.len)
+                .filter_map(|i| {
+                    let cmd = &*commands.data.add(i);
+                    (cmd.op == 36).then_some((cmd.id, cmd.checked))
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+    let initial = visibility(&mut ui);
+    let root = initial[0].0;
+    assert_eq!(initial, [(root, 0)]);
+    assert!(board.apply(frame(1)));
+    assert_eq!(visibility(&mut ui), [(root, 1)]);
+    let create = id(&ui, "New Space");
+    assert!(click(&mut ui, create));
+    assert!(visibility(&mut ui).is_empty());
+    board.clear();
+    assert_eq!(visibility(&mut ui), [(root, 0)]);
+    assert!(board.apply(frame(2)));
+    assert_eq!(visibility(&mut ui), [(root, 1)]);
+    assert!(sentinel.upgrade().is_some());
+    drop(board);
+    assert!(sentinel.upgrade().is_none());
+    assert_eq!(visibility(&mut ui), [(root, 0)]);
 }
