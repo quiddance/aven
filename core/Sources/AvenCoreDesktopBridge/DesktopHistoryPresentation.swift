@@ -202,10 +202,14 @@ final class DesktopHistoryPresentation {
     /// Typing may outrun publication. Check the latest authorized lookup even
     /// when there is no actionable result frame between two commits.
     func commit(_ action: Action, live: Live, current: Source, admitted: Bool) -> Lookup? {
-        guard case .current = editor, let lookup = read(current, admitted: admitted)?.lookup,
+        guard case .current = editor else { return nil }
+        // Read first so even a late callback observes revoked access. If the
+        // editor remains authorized, invalid data for its own edit is terminal.
+        let observed = read(current, admitted: admitted)
+        guard case .current(let lookup) = editor, current.lookup == lookup,
             action.session == session, action.generation > generation
         else { return nil }
-        guard revision > 0, generation < .max, action.generation == generation + 1,
+        guard observed != nil, revision > 0, generation < .max, action.generation == generation + 1,
             live.session == session, live.generation == action.generation, live.focused, !live.marked,
             action.text.utf8.count <= Self.queryByteLimit, action.text.utf8.elementsEqual(live.text.utf8),
             !action.text.utf8.elementsEqual(lookup.query.utf8),
