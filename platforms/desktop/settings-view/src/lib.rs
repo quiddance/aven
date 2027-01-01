@@ -15,6 +15,7 @@ pub mod protection;
 pub mod shortcuts;
 pub mod sidebar;
 pub mod site_list;
+pub mod space_profile;
 pub mod startup;
 pub mod switcher;
 pub mod traffic;

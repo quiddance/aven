@@ -1,11 +1,15 @@
-//! Synthetic native menu events scoped to the actual Manage Profiles presentation.
+//! Synthetic native menu events scoped to the current profile menu presentation.
 use eidos::{eidos_ui_event, eidos_ui_menu, eidos_ui_updates, Bytes, Commands, Ui};
 
 pub fn open(ui: &mut Ui) -> Vec<u8> {
+    open_named(ui, "Manage Profiles")
+}
+
+pub fn open_named(ui: &mut Ui, title: &str) -> Vec<u8> {
     let button = ui
         .inspect()
         .into_iter()
-        .find(|node| node.kind == 3 && node.text == "Manage Profiles")
+        .find(|node| node.kind == 3 && node.text == title)
         .unwrap()
         .id;
     let mut commands = Commands::default();
