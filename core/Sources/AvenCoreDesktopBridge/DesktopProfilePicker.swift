@@ -135,19 +135,10 @@ final class DesktopProfilePicker {
             workspace = snapshot
             accessible = { owner.protectedAccess.isProfileAccessible($0, in: snapshot) }
         }
-        var seen = Set<UUID>()
-        var ids: [UUID] = []
-        var labels: [String] = []
-        for profile in workspace.profiles {
-            guard seen.insert(profile.id).inserted, profile.id != scope.window, profile.id != session else {
-                return nil
-            }
-            guard accessible(profile.id) else { continue }
-            guard ids.count < 256, Self.validLabel(profile.name) else { return nil }
-            ids.append(profile.id)
-            labels.append(profile.name)
-        }
-        guard let index = ids.firstIndex(of: selected.profile),
+        guard
+            let (ids, labels) = Self.choices(
+                in: workspace, window: scope.window, session: session, accessible: accessible),
+            let index = ids.firstIndex(of: selected.profile),
             let spaces = UInt32(exactly: workspace.spaces.lazy.filter { $0.profileID == selected.profile }.count)
         else { return nil }
         // Both native menus gate the confirmation on all profiles. Reference
@@ -156,5 +147,23 @@ final class DesktopProfilePicker {
             window: scope.window, session: session, revision: revision, style: evidence.style,
             profiles: labels, selected: index, spaces: spaces, canRemove: workspace.profiles.count > 1)
         return Presentation(access: evidence, ids: ids, frame: frame)
+    }
+
+    static func choices(
+        in workspace: Workspace, window: UUID, session: UUID, accessible: (UUID) -> Bool
+    ) -> (ids: [UUID], labels: [String])? {
+        var seen = Set<UUID>()
+        var ids: [UUID] = []
+        var labels: [String] = []
+        for profile in workspace.profiles {
+            guard seen.insert(profile.id).inserted, profile.id != window, profile.id != session else {
+                return nil
+            }
+            guard accessible(profile.id) else { continue }
+            guard ids.count < 256, Self.validLabel(profile.name) else { return nil }
+            ids.append(profile.id)
+            labels.append(profile.name)
+        }
+        return (ids, labels)
     }
 }

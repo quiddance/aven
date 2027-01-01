@@ -1,8 +1,7 @@
 import AvenCore
 import Foundation
 
-/// One regular window's name-only New Space form. The profile and symbol
-/// stay with the host. The view can propose a name or cancel, nothing else.
+/// One regular window's New Space form. Profile identities and the Space symbol stay with the host.
 final class DesktopSpaceCreation {
     struct Scope: Equatable {
         let window: UUID
@@ -11,7 +10,7 @@ final class DesktopSpaceCreation {
     }
 
     enum Availability {
-        case macOS(source: UUID, revision: UInt64, workspace: Workspace, isPrivate: Bool, accessible: Bool)
+        case macOS(source: UUID, revision: UInt64, workspace: Workspace, isPrivate: Bool, accessible: Set<UUID>)
         case windows
     }
 
@@ -23,10 +22,22 @@ final class DesktopSpaceCreation {
 
     enum Effect: Equatable {
         case create(name: String, symbol: String, profile: UUID)
+        case createWithProfile(name: String, symbol: String, profileName: String, profileIcon: String?)
         case cancel
     }
 
-    private enum Authority: Equatable {
+    private struct Authority: Equatable {
+        let source: Evidence
+        let ids: [UUID]
+        let labels: [String]
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.source == rhs.source && lhs.ids == rhs.ids
+                && lhs.labels.elementsEqual(rhs.labels) { $0.utf8.elementsEqual($1.utf8) }
+        }
+    }
+
+    private enum Evidence: Equatable {
         case macOS(revision: UInt64)
         case windows(revision: UInt64, rows: UInt64, context: UInt64, access: UInt64)
     }
@@ -65,16 +76,18 @@ final class DesktopSpaceCreation {
             return nil
         }
         let workspace: Workspace
-        let authority: Authority
+        let evidence: Evidence
+        let accessible: (UUID) -> Bool
         let style: String
         switch source.availability {
-        case .macOS(let store, let revision, let snapshot, let isPrivate, let accessible):
-            guard store == macSource, !isPrivate, accessible else {
+        case .macOS(let store, let revision, let snapshot, let isPrivate, let grants):
+            guard store == macSource, !isPrivate else {
                 retire()
                 return nil
             }
             workspace = snapshot
-            authority = .macOS(revision: revision)
+            accessible = grants.contains
+            evidence = .macOS(revision: revision)
             style = "mac"
         case .windows:
             guard let owner, !owner.visiting, owner.spaceAuthentication == nil,
@@ -92,13 +105,21 @@ final class DesktopSpaceCreation {
                 return nil
             }
             workspace = snapshot
-            authority = .windows(
+            accessible = { owner.protectedAccess.isProfileAccessible($0, in: snapshot) }
+            evidence = .windows(
                 revision: owner.revision, rows: versions.rows, context: versions.context,
                 access: owner.protectedAccessRevision)
             style = "windows"
         }
-        guard workspace.protectedSpace(forProfile: scope.profile) == nil,
-            editor.bind(authority, profile: scope.profile, in: workspace, style: style, editing: false)
+        guard
+            let (ids, labels) = DesktopProfilePicker.choices(
+                in: workspace, window: scope.window, session: session,
+                accessible: { workspace.protectedSpace(forProfile: $0) == nil && accessible($0) }),
+            let initial = ids.firstIndex(of: scope.profile),
+            editor.bind(
+                Authority(source: evidence, ids: ids, labels: labels),
+                profile: scope.profile, in: workspace, style: style, editing: false,
+                profiles: .init(labels: labels, selected: initial))
         else {
             retire()
             return nil
@@ -115,15 +136,24 @@ final class DesktopSpaceCreation {
         read(current) != nil && editor.active
     }
 
-    func validate(revision: UInt64, name: String, current: Source) -> UInt64? {
-        guard var copy = read(current) else { return nil }
-        return editor.validate(revision: revision, name: name) { draft, profile in
+    func validate(revision: UInt64, name: String, selected: Int, newName: String, current: Source) -> UInt64? {
+        guard var copy = read(current), let ids = editor.authority?.ids else { return nil }
+        return editor.validate(revision: revision, name: name, choice: (selected, newName)) { draft, _ in
+            let inline = selected == ids.count
+            let profile =
+                inline ? AvenProfile(name: newName, icon: macSource == nil ? nil : "person.crop.circle.fill") : nil
             guard
                 let created = copy.createSpace(
-                    name: draft, symbol: symbol, profileID: profile.id, newProfile: nil, isPrivate: false),
+                    name: draft, symbol: symbol, profileID: inline ? nil : ids[selected], newProfile: profile,
+                    isPrivate: false),
                 let index = copy.spaceIndex(created.space)
             else { return nil }
             let space = copy.spaces[index]
+            if inline {
+                guard let added = copy.profiles.last, added.id == created.profile else { return nil }
+                return .createWithProfile(
+                    name: space.name, symbol: space.symbol, profileName: added.name, profileIcon: added.icon)
+            }
             return .create(name: space.name, symbol: space.symbol, profile: created.profile)
         }
     }

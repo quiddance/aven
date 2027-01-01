@@ -1,15 +1,22 @@
 import AvenCore
 import Foundation
 
-/// One name-only form. The caller rechecks its own window and access before each
+/// One name form. The caller rechecks its own window and access before each
 /// operation. An opening binds one exact profile and authority until retirement.
 final class DesktopNameEditor<Authority: Equatable, Effect> {
+    struct Profiles: Encodable {
+        let labels: [String]
+        var selected: Int
+        var newName = ""
+    }
+
     private struct Frame: Encodable {
         let version = 1
         let session: UUID
         let revision: UInt64
         let style, mode, name: String
         let failed: Bool
+        let profiles: Profiles?
     }
 
     private struct Opening {
@@ -27,6 +34,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
     private enum Phase { case initial, active, submitted, retired }
     private var phase = Phase.initial
     private var opening: Opening?
+    private var profiles: Profiles?
     private var draft: String?
     private var ticket: UInt64 = 0
     private var pending: Effect?
@@ -41,13 +49,15 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
     func retire() {
         phase = .retired
         opening = nil
+        profiles = nil
         draft = nil
         pending = nil
         submission = nil
     }
 
     func bind(
-        _ authority: Authority, profile id: UUID, in workspace: Workspace, style: String, editing: Bool
+        _ authority: Authority, profile id: UUID, in workspace: Workspace, style: String, editing: Bool,
+        profiles: Profiles? = nil
     ) -> Bool {
         guard !retired else { return false }
         let matches = workspace.profiles.filter { $0.id == id }
@@ -65,38 +75,55 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
             }
         } else {
             opening = Opening(authority: authority, profile: profile, style: style, editing: editing)
+            self.profiles = profiles
             draft = editing ? profile.name : ""
         }
         return true
     }
 
     func present(failedSave: Data?) -> Data? {
-        guard let opening, failedSave == submission else { return nil }
+        guard opening != nil, failedSave == submission else { return nil }
         submission = nil
         pending = nil
-        guard revision < .max, let draft, opening.accepts(draft) else {
+        guard let data = nextFrame(failed: failedSave != nil) else {
             retire()
             return nil
         }
         revision += 1
-        let frame = Frame(
-            session: session, revision: revision, style: opening.style, mode: opening.editing ? "edit" : "create",
-            name: draft, failed: failedSave != nil)
-        guard let data = try? JSONEncoder().encode(frame), data.count <= 64 * 1024 else {
-            retire()
-            return nil
-        }
         phase = .active
+        return data
+    }
+
+    private func nextFrame(failed: Bool) -> Data? {
+        guard let opening, revision < .max, let draft, opening.accepts(draft) else { return nil }
+        let frame = Frame(
+            session: session, revision: revision + 1, style: opening.style, mode: opening.editing ? "edit" : "create",
+            name: draft, failed: failed, profiles: profiles)
+        guard let data = try? JSONEncoder().encode(frame), data.count <= 64 * 1024 else { return nil }
         return data
     }
 
     /// Every current edit invalidates the last ticket, even when the replacement is invalid.
     func validate(
-        revision observed: UInt64, name: String, propose: (String, AvenProfile) -> Effect?
+        revision observed: UInt64, name: String, choice: (selected: Int, newName: String)? = nil,
+        propose: (String, AvenProfile) -> Effect?
     ) -> UInt64? {
         guard let opening, active, observed == revision else { return nil }
         pending = nil
-        draft = opening.accepts(name) ? name : nil
+        draft = nil
+        guard opening.accepts(name) else { return nil }
+        if var profiles {
+            guard let choice, (0...profiles.labels.count).contains(choice.selected), opening.accepts(choice.newName)
+            else { return nil }
+            profiles.selected = choice.selected
+            profiles.newName = choice.newName
+            self.profiles = profiles
+        } else if choice != nil {
+            return nil
+        }
+        draft = name
+        // A ticket must leave room to redisplay both raw fields on failure.
+        if profiles != nil, nextFrame(failed: true) == nil { return nil }
         guard let draft, ticket < .max, let effect = propose(draft, opening.profile) else { return nil }
         pending = effect
         ticket += 1
