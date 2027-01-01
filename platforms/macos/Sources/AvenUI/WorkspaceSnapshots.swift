@@ -7,20 +7,30 @@
     typealias ShareFailure = SnapshotError
     typealias WorkspaceSnapshots = SnapshotTransport<SnapshotVault>
 
-    extension TesseraProvider {
-        func snapshotRequest(_ op: String, data: Data) async throws -> Data {
-            let root = try Self.managedRoot()
-            let limit = 12 * 1024 * 1024
-            guard !data.isEmpty, data.count <= limit else { throw ShareFailure.tooLarge }
+    private final class SnapshotOwner {
+        private let handle: OpaquePointer
+
+        init() throws {
+            let root = try TesseraProvider.managedRoot()
             try FileManager.default.createDirectory(
                 at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let path = root.appendingPathComponent("identity.sqlite").path
+            guard let session = aven_folio_session_open_v1(path) else { throw ShareFailure.unavailable }
+            handle = session
+        }
+
+        deinit { aven_folio_session_release_v1(handle) }
+
+        @MainActor
+        func request(_ op: String, data: Data) async throws -> Data {
+            let limit = 12 * 1024 * 1024
+            guard !data.isEmpty, data.count <= limit else { throw ShareFailure.tooLarge }
             let job = data.withUnsafeBytes { bytes in
-                aven_folio_request_v1(path, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+                aven_folio_session_request_v1(handle, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
             }
             guard let job else { throw ShareFailure.unavailable }
-            // Status is bounded to 32 invites and 64 grants. Only reads return a document.
-            return try await receive(job, capacity: op == "status" ? 64 * 1024 : limit)
+            return try await TesseraProvider().receive(
+                job, capacity: op == "status" ? 64 * 1024 : limit, pollInterval: .milliseconds(10))
         }
     }
 
@@ -37,16 +47,32 @@
         static func local(store: AvenStore) throws -> Self {
             // Keep the deployed storage location and access checks. A collection
             // never opens a drawing or needs to read the Folio journal.
-            guard !store.isPrivate, let directory = store.folios?.directory, let base = FolioEndpoints.viewer else {
+            guard !store.isShutDown, !store.isPrivate, let directory = store.folios?.directory,
+                let base = FolioEndpoints.viewer
+            else {
                 throw ShareFailure.unavailable
             }
+            let scope = SnapshotSessions.Scope(
+                directory: directory, space: store.space.id, profile: store.selectedProfileID)
             return Self(
                 base: base, vault: .local(in: directory),
                 accessible: { [weak store] in
                     guard let store else { return false }
-                    return !store.isPrivate && !store.isSpaceLocked(store.space.id)
-                        && store.isProfileAccessible(store.selectedProfileID)
-                }, exchange: { try await TesseraProvider().snapshotRequest($0, data: $1) })
+                    return !store.isShutDown && !store.isPrivate
+                        && store.space.id == scope.space && store.selectedProfileID == scope.profile
+                        && !store.isSpaceLocked(scope.space) && store.isProfileAccessible(scope.profile)
+                },
+                exchange: { [weak store] op, data in
+                    guard let store else { throw ShareFailure.unavailable }
+                    let send = try store.snapshotSessions.connection(for: scope) {
+                        let owner = try SnapshotOwner()
+                        return { try await owner.request($0, data: $1) }
+                    }
+                    let generation = store.snapshotSessions.generation
+                    let result = try await send(op, data)
+                    guard store.snapshotSessions.generation == generation else { throw ShareFailure.unavailable }
+                    return result
+                })
         }
 
         func publicSnapshot(_ id: String, limit: Int) async throws -> Data {

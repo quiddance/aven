@@ -9,6 +9,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @WorkspacePublication public var workspace: Workspace {
         willSet { objectWillChange.send() }
         didSet {
+            reconcileSnapshotSessions()
             // Workspace visit dates are shared by windows. Keep this window's
             // actual departure for Ctrl-Tab, even across a Space change.
             if let previous = oldValue.spaces.first(where: { $0.id == oldValue.selectedSpaceID })?.selectedTabID,
@@ -212,6 +213,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     public let clipboard: ClipboardHistory
     @Published package var selectedFolioID: UUID?
     package let folios: FolioLibrary?
+    package let snapshotSessions = SnapshotSessions()
     #if canImport(CAvenFolio)
         package enum FolioFileActivity { case importing, exporting }
         @Published package var folioFileActivity: FolioFileActivity?
@@ -264,7 +266,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     package let pasteboard: NSPasteboard
     @Published private var pageCreation = PageCreationRequests()
     private var closeRequests = [UUID: PendingClose]()
-    private(set) var isShutDown = false
+    package private(set) var isShutDown = false
     weak var regularWindows: RegularWindows?
     private let shared: AvenStore?
     var engineOwner: AvenStore { shared ?? self }
@@ -2086,6 +2088,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         }
         mediaLibrary.shutdown()
         if shared == nil && !isPrivate { clipboard.clear() }
+        snapshotSessions.reset()
         isShutDown = true
         if shared == nil { browserSubscription.shutdown() }
         if let shared {

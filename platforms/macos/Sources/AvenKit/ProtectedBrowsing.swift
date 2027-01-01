@@ -49,7 +49,20 @@ extension AvenStore {
         if let regularWindows { regularWindows.protectionDidChange() } else { refreshProtectedContent() }
     }
 
+    func reconcileSnapshotSessions() {
+        guard snapshotSessions.isActive else { return }
+        // Replacing the list can remove the selected Space before the new
+        // selection arrives. Treat a missing Space as locked before looking up its tab.
+        let selected = workspace.selectedSpaceID
+        guard !isSpaceLocked(selected), isProfileAccessible(selectedProfileID) else {
+            snapshotSessions.reset()
+            return
+        }
+        snapshotSessions.reconcile(space: selected, profile: selectedProfileID)
+    }
+
     func refreshProtectedContent() {
+        reconcileSnapshotSessions()
         reconcileExtensionPanel()
         reconcileTabSelection(previous: workspace)
         discardLockedProfileSettings()
