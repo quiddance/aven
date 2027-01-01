@@ -21,6 +21,8 @@ void Locate(const xaml::DependencyObject& node, const wchar_t* name, T& found) {
     winrt::hstring value;
     if constexpr (std::is_same_v<T, Label>)
       value = target.Text();
+    else if constexpr (std::is_same_v<T, Button>)
+      value = winrt::unbox_value_or<winrt::hstring>(target.Content(), L"");
     else
       value = AX::GetName(target);
     if (value == name) {
@@ -170,6 +172,9 @@ struct Probe : HiddenHost<Probe> {
     RequireVisible(choice);
     RequireVisible(primary);
     RequireVisible(dismiss);
+    Require(Peer(primary).GetName() == L"Create" &&
+                Peer(dismiss).GetName() == L"Cancel",
+            "unexpected New Space action names");
     Require(field.IsEnabled() &&
                 field.Text() == (stage == Initial ? L"" : L"Atlas"),
             "wrong Space name");
