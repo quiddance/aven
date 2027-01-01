@@ -1,6 +1,7 @@
 import AppKit
 import AvenKit
 import EidosHost
+import SwiftUI
 import XCTest
 
 @testable import AvenUI
@@ -147,5 +148,119 @@ final class BrowserFindTests: XCTestCase {
         XCTAssertEqual(store.findQuery, "")
         XCTAssertEqual(page.stoppedFind, stops + 1)
         XCTAssertEqual(page.findRequests.count, before)
+    }
+}
+import SwiftUI
+
+extension BrowserFindTests {
+    private struct PanelFixture: View {
+        @ObservedObject var store: AvenStore
+
+        var body: some View {
+            Color.clear.overlay(alignment: .topTrailing) {
+                if store.findPresented { MacFindPanel(store: store) }
+            }
+        }
+    }
+
+    @MainActor
+    func testBrowserPanel() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let board = NSPasteboard.withUniqueName()
+        let store = AvenStore(
+            engine: nil, stateURL: directory.appendingPathComponent("workspace.json"),
+            pasteboard: board, monitorDownloadFiles: false)
+        defer {
+            store.shutdown()
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        store.navigate("https://example.test/find")
+        let id = try XCTUnwrap(store.selectedTab?.id)
+        let page = QuickViewTestPage(id.uuidString)
+        store.pages[id] = page
+        store.findQuery = "seed"
+        store.performCommand(.find)
+
+        let frame = CGRect(x: 0, y: 0, width: 520, height: 160)
+        let window = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+        let root = NSHostingView(rootView: PanelFixture(store: store))
+        window.isReleasedWhenClosed = false
+        window.contentView = root
+        root.frame = frame
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+
+        func settle(until ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !ready() && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            await drain()
+        }
+
+        func button(_ name: String, in view: NSView) -> NSButton? {
+            if view.accessibilityIdentifier() == name { return view as? NSButton }
+            for child in view.subviews {
+                if let found = button(name, in: child) { return found }
+            }
+            return nil
+        }
+
+        func click(_ name: String) throws {
+            let control = try XCTUnwrap(button(name, in: root))
+            let center = CGPoint(x: control.bounds.midX, y: control.bounds.midY)
+            let location = control.convert(center, to: nil)
+            let parent = try XCTUnwrap(root.superview)
+            let hit = try XCTUnwrap(root.hitTest(parent.convert(location, from: nil)))
+            guard window.isKeyWindow, control.window === window, control.isEnabled,
+                hit === control || hit.isDescendant(of: control)
+            else { return XCTFail("Cannot click \(name), hit \(hit)") }
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try XCTUnwrap(
+                    NSEvent.mouseEvent(
+                        with: type, location: location, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                        pressure: type == .leftMouseDown ? 1 : 0))
+            }
+            // NSButton tracks synchronously inside mouseDown.
+            let down = try event(.leftMouseDown)
+            NSApp.postEvent(try event(.leftMouseUp), atStart: true)
+            window.sendEvent(down)
+        }
+
+        try await settle { field("find.query", in: root)?.currentEditor() != nil }
+        XCTAssertTrue(window.isKeyWindow)
+        let query = try XCTUnwrap(field("find.query", in: root))
+        let editor = try XCTUnwrap(query.currentEditor() as? NSTextView)
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(editor.string, "seed")
+        editor.insertText("page", replacementRange: NSRange(location: 0, length: 4))
+        try await settle { store.findQuery == "page" }
+        XCTAssertEqual(store.findQuery, "page")
+        XCTAssertTrue(query.currentEditor() === editor)
+        XCTAssertEqual(page.findRequests.map { $0.0 }, ["seed", "page"])
+        try click("find.next")
+        try await settle { page.findRequests.count == 3 }
+        XCTAssertEqual(page.findRequests.map { $0.0 }, ["seed", "page", "page"])
+        XCTAssertEqual(page.findRequests.last?.1, true)
+        XCTAssertEqual(page.findRequests.last?.2, true)
+
+        let stopped = page.stoppedFind
+        var focused = false
+        page.onFocus = { focused = true }
+        try click("find.close")
+        try await settle { !store.findPresented && field("find.query", in: root) == nil }
+        XCTAssertFalse(store.findPresented)
+        XCTAssertEqual(page.stoppedFind, stopped + 1)
+        XCTAssertTrue(focused)
+        XCTAssertNil(field("find.query", in: root))
     }
 }

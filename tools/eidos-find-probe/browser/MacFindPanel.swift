@@ -70,7 +70,7 @@ private struct FindInputs: Equatable {
         tab = store.selectedTab?.id
         page = store.selectedPage.map(ObjectIdentifier.init)
         let load = store.selectedPageLoad
-        document = load?.protectionDocument
+        document = store.selectedPage?.profileDocument ?? load?.protectionDocument
         query = store.findQuery
         focus = store.findFocusRequest
         current = load?.activeMatch ?? store.selectedPage?.findActiveMatch ?? 0
@@ -134,6 +134,7 @@ private final class FindMount {
     func resize(_ width: CGFloat) {
         proposal = width
         guard let width = Self.fit(host, width: width) else {
+            binding.retire()
             failed = true
             return
         }

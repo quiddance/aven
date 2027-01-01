@@ -214,7 +214,7 @@ def main():
     with ExitStack() as locks:
         for folder in sorted({common / ".local", ROOT / ".local"}):
             guard = locks.enter_context((folder / "engine-operation.lock").open("a"))
-            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(guard, fcntl.LOCK_EX)
         build(args.build_tests)
 
 
