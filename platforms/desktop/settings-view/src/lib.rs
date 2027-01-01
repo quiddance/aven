@@ -5,6 +5,7 @@ pub mod header;
 pub mod links;
 pub mod panes;
 mod preferences;
+pub mod profiles;
 pub mod sidebar;
 pub mod site_list;
 pub mod startup;
