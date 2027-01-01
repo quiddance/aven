@@ -3,6 +3,16 @@ import Foundation
 
 /// Resample the window on every Space form or menu interaction.
 struct DesktopSpaceAccess {
+    struct Scope: Equatable {
+        let window, space, generation: UUID
+    }
+
+    struct Source {
+        var scope: Scope
+        var admitted: Bool
+        var availability: Availability
+    }
+
     enum Availability {
         case macOS(source: UUID, revision: UInt64, workspace: Workspace, isPrivate: Bool, accessible: Set<UUID>)
         case windows
@@ -11,6 +21,13 @@ struct DesktopSpaceAccess {
     enum Evidence: Equatable {
         case macOS(revision: UInt64)
         case windows(revision: UInt64, rows: UInt64, context: UInt64, access: UInt64)
+        var defaultProfileIcon: String? {
+            switch self {
+            case .macOS: return "person.crop.circle.fill"
+            case .windows: return nil
+            }
+        }
+
         var style: String {
             switch self {
             case .macOS: return "mac"
@@ -46,6 +63,21 @@ struct DesktopSpaceAccess {
     init(owner: DesktopWorkspace) {
         self.owner = owner
         macSource = nil
+    }
+
+    func target(_ source: Source, scope: Scope, session: UUID) -> (Snapshot, AvenSpace)? {
+        guard source.admitted, source.scope == scope, scope.space != scope.window,
+            scope.window != session, scope.space != session,
+            let snapshot = read(source.availability, window: scope.window)
+        else { return nil }
+        let workspace = snapshot.workspace
+        let matches = workspace.spaces.filter { $0.id == scope.space }
+        guard matches.count == 1, let space = matches.first else { return nil }
+        if space.protection == nil {
+            var seen: Set<UUID> = [scope.window, scope.space, session]
+            guard workspace.profiles.allSatisfy({ seen.insert($0.id).inserted }) else { return nil }
+        }
+        return (snapshot, space)
     }
 
     func read(_ availability: Availability, window: UUID, openingProfile: UUID? = nil) -> Snapshot? {

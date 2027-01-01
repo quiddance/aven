@@ -3,17 +3,9 @@ import Foundation
 
 /// One inactive Set Profile opening. Only the host knows the Space and profile IDs.
 final class DesktopSpaceProfileMenu {
-    struct Scope: Equatable {
-        let window, space, generation: UUID
-    }
-
+    typealias Scope = DesktopSpaceAccess.Scope
     typealias Availability = DesktopSpaceAccess.Availability
-
-    struct Source {
-        var scope: Scope
-        var admitted: Bool
-        var availability: Availability
-    }
+    typealias Source = DesktopSpaceAccess.Source
 
     enum Effect: Equatable {
         case assign(space: UUID, profile: UUID)
@@ -57,20 +49,11 @@ final class DesktopSpaceProfileMenu {
     }
 
     private func read(_ source: Source) -> Opening? {
-        guard source.admitted, source.scope == scope, scope.space != scope.window,
-            scope.window != session, scope.space != session,
-            let snapshot = access.read(source.availability, window: scope.window)
-        else { return nil }
-        let workspace = snapshot.workspace
-        let matches = workspace.spaces.filter { $0.id == scope.space }
-        guard matches.count == 1, let space = matches.first else { return nil }
+        guard let (snapshot, space) = access.target(source, scope: scope, session: session) else { return nil }
         if space.protection != nil {
             return Opening(profiles: .init(source: snapshot.evidence, ids: [], labels: []), selected: 0)
         }
-        var seen: Set<UUID> = [scope.window, scope.space, session]
-        guard workspace.profiles.allSatisfy({ seen.insert($0.id).inserted }) else { return nil }
-
-        let rows = workspace.profileMenuRows(inSpace: scope.space).filter {
+        let rows = snapshot.workspace.profileMenuRows(inSpace: scope.space).filter {
             snapshot.macGrants?.contains($0.id) ?? true
         }
         guard rows.count <= 254, let selected = rows.firstIndex(where: \.selected) else { return nil }

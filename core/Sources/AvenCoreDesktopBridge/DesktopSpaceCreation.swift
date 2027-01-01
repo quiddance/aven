@@ -97,7 +97,7 @@ final class DesktopSpaceCreation {
             let profile =
                 inline
                 ? AvenProfile(
-                    name: newName, icon: authority.source.style == "windows" ? nil : "person.crop.circle.fill") : nil
+                    name: newName, icon: authority.source.defaultProfileIcon) : nil
             guard
                 let created = copy.createSpace(
                     name: draft, symbol: symbol, profileID: inline ? nil : ids[selected], newProfile: profile,
