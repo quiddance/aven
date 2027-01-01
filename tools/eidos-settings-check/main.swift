@@ -303,6 +303,50 @@ private func checkWebsiteRules(
     return readLine() == "website rules verified"
 }
 
+private func checkTraffic(
+    _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
+    workspace: inout Workspace
+) throws -> Bool {
+    typealias Sheet = DesktopTrafficPresentation
+    let sheet =
+        owner.map { Sheet(navigation: navigation, owner: $0) }
+        ?? Sheet(navigation: navigation, macSource: source)
+    defer { sheet.retire() }
+    let scope = navigation.snapshot.scope
+    let first = TrafficRule(pattern: "first.example", spaceID: workspace.selectedSpaceID)
+    let second = TrafficRule(pattern: "second.example", spaceID: workspace.selectedSpaceID)
+    func prepare(_ model: inout Workspace) {
+        model.preferences?.trafficRules = [first, second]
+    }
+    if let owner {
+        try owner.mutate { prepare(&$0) }
+    } else {
+        prepare(&workspace)
+    }
+    guard let initial = (owner?.snapshot ?? workspace).preferences else { return false }
+    let mac: Sheet.Mac? =
+        owner == nil
+        ? .init(scope: scope, source: source, revision: 1, workspace: workspace, locked: []) : nil
+    try send(Data(sheet.session.uuidString.utf8))
+    for step in 1...5 {
+        try send(sheet.present(from: scope, current: host, admitted: true, mac: mac))
+        guard let input = readLine() else { return false }
+        let event = Data(input.utf8)
+        guard let result = sheet.resolve(event, current: host, admitted: true, mac: mac),
+            sheet.resolve(event, current: host, admitted: true, mac: mac) == nil,
+            (owner?.snapshot ?? workspace).preferences == initial
+        else { return false }
+        if step == 5 {
+            guard case .save(let proposed) = result, proposed.trafficRules == [second, first],
+                !proposed.externalLinksInGlance, proposed.defaultLinkSpaceID == nil
+            else { return false }
+        } else if result != .edited {
+            return false
+        }
+    }
+    return readLine() == "traffic verified"
+}
+
 // Reuse the same Settings window and synthetic stores. OS commands stop at typed effects.
 private func checkPanes(
     _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
@@ -392,6 +436,10 @@ private func checkPanes(
         else { return false }
         if case .websites = effect {
             guard try checkWebsiteRules(navigation, host, owner: owner, source: source, workspace: &workspace)
+            else { return false }
+        }
+        if case .traffic = effect {
+            guard try checkTraffic(navigation, host, owner: owner, source: source, workspace: &workspace)
             else { return false }
         }
         if case .shift(let enabled) = effect {

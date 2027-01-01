@@ -1,10 +1,10 @@
 //! Website Profiles. The owner resolves exact hosts and eligible profiles.
-use crate::preferences::{Binding, Group};
+use crate::preferences::{Binding, Group, Object};
 use aven_desktop_identity::Id;
 use eidos::{
     effect, signal, style, untrack, Align, ButtonVariant, Choice, ChoiceState, Icon, Justify, Ui,
 };
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use std::rc::Rc;
 
 type Validate = dyn Fn(u64, usize, &str) -> Option<u64>;
@@ -20,7 +20,7 @@ struct Frame {
     #[serde(rename = "draftProfile")]
     draft_profile: usize,
     profiles: Vec<String>,
-    rules: Vec<ObjectRule>,
+    rules: Vec<Object<Rule>>,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -28,27 +28,6 @@ struct Frame {
 struct Rule {
     host: String,
     selected: usize,
-}
-
-// Require named fields, including for nested rules.
-struct ObjectRule(Rule);
-impl<'de> Deserialize<'de> for ObjectRule {
-    fn deserialize<D: Deserializer<'de>>(data: D) -> Result<Self, D::Error> {
-        struct Named;
-        impl<'de> serde::de::Visitor<'de> for Named {
-            type Value = ObjectRule;
-            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                out.write_str("a website rule object")
-            }
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                map: M,
-            ) -> Result<ObjectRule, M::Error> {
-                Rule::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(ObjectRule)
-            }
-        }
-        data.deserialize_map(Named)
-    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -226,6 +205,7 @@ fn render(
                     "profile",
                     picker,
                     choices(&profiles, Some(row), rule.selected),
+                    Some(160.),
                 ));
                 remove_button(ui, &binding, row, remove, mac);
             });
@@ -292,7 +272,7 @@ fn draft(
         edits.set(Some(host));
     });
 
-    let picker = binding.local_picker(ui, "Profile", profiles);
+    let picker = binding.local_picker(ui, "Profile", profiles, Some(160.));
     let selected = move || picker.with(|state| state.selected.as_ref()?.parse::<usize>().ok());
     let profile = selected.clone();
     let live = binding.clone();

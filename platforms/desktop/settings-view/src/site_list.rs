@@ -1,4 +1,5 @@
 //! Opt-in Site Transparency pane. Filtering and all effects stay with the owner.
+use crate::preferences::Object;
 use aven_desktop_identity::Id;
 use eidos::{
     batch, effect, on_cleanup, signal, style, untrack, Align, Color, ColorScheme, Icon, Signal, Ui,
@@ -21,28 +22,6 @@ struct Row {
     badge: String,
 }
 
-// A derived struct also accepts positional arrays. Require named row fields.
-struct ObjectRow(Row);
-
-impl<'de> Deserialize<'de> for ObjectRow {
-    fn deserialize<D: Deserializer<'de>>(data: D) -> Result<Self, D::Error> {
-        struct Named;
-        impl<'de> serde::de::Visitor<'de> for Named {
-            type Value = ObjectRow;
-            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                out.write_str("a site row object")
-            }
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                map: M,
-            ) -> Result<ObjectRow, M::Error> {
-                Row::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(ObjectRow)
-            }
-        }
-        data.deserialize_map(Named)
-    }
-}
-
 fn selected<'de, D: Deserializer<'de>>(data: D) -> Result<Option<Id>, D::Error> {
     Id::deserialize(data).map(Some)
 }
@@ -58,7 +37,7 @@ struct Frame {
     current: bool,
     #[serde(default, deserialize_with = "selected")]
     selected: Option<Id>,
-    rows: Vec<ObjectRow>,
+    rows: Vec<Object<Row>>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -94,7 +73,7 @@ impl Frame {
         let mut hosts = HashSet::new();
         let mut items = Vec::with_capacity(self.rows.len());
         let count = self.rows.len();
-        for (index, ObjectRow(row)) in self.rows.into_iter().enumerate() {
+        for (index, Object(row)) in self.rows.into_iter().enumerate() {
             let host = row.host;
             if host.is_empty()
                 || host.contains("..")

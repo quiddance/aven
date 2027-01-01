@@ -15,6 +15,29 @@ pub(super) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(data).map(Some)
 }
 
+/// A derived struct accepts positional arrays too. Settings requires named
+/// fields even in nested records such as rule rows and permissions.
+pub(super) struct Object<T>(pub T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(data: D) -> Result<Self, D::Error> {
+        struct Named<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
+            type Value = Object<T>;
+            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.write_str("a Settings object with named fields")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        data.deserialize_map(Named(std::marker::PhantomData))
+    }
+}
+
 type Sink = dyn Fn(&[u8]);
 
 #[derive(Clone)]
@@ -208,11 +231,21 @@ impl Menu {
             style! {align: Align::Center, justify: Justify::SpaceBetween},
             |ui| {
                 ui.decorative_text(move || title.into());
-                ready = Some(binding.picker(ui, field, title, choices));
+                ready = Some(binding.picker(ui, field, title, choices, Some(160.)));
             },
         );
         ready.expect("row builds its picker synchronously")
     }
+}
+
+// Regular Aven Interface Icons from desktop/icons/aven_font_icons.h.
+pub(super) fn symbol(ui: &mut Ui, glyph: &'static str, size: f32, secondary: bool) {
+    #[cfg(target_os = "windows")]
+    const FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
+    #[cfg(not(target_os = "windows"))]
+    const FAMILY: &str = "Aven Interface Icons";
+    ui.decorative_text(move || glyph.into())
+        .style(move || style! {font_family:FAMILY,font_size:size,secondary_text:secondary});
 }
 
 impl Binding {
@@ -221,11 +254,14 @@ impl Binding {
         ui: &mut Ui,
         name: impl Into<String>,
         choices: ChoiceState,
+        width: Option<f32>,
     ) -> Signal<ChoiceState> {
         let state = signal(choices);
         let live = self.clone();
-        ui.choice(name, state.clone())
-            .style(move || style! {width:160,shrink:0,enabled:live.enabled()});
+        ui.choice(name, state.clone()).style(move || match width {
+            Some(width) => style! {width:width,shrink:0,enabled:live.enabled()},
+            None => style! {grow:1,shrink:1,min_width:0,enabled:live.enabled()},
+        });
         state
     }
 
@@ -235,10 +271,11 @@ impl Binding {
         field: impl Into<String>,
         name: impl Into<String>,
         choices: ChoiceState,
+        width: Option<f32>,
     ) -> impl Fn() -> bool + 'static {
         let field = field.into();
         let initial = choices.selected.clone();
-        let state = self.local_picker(ui, name, choices);
+        let state = self.local_picker(ui, name, choices, width);
 
         let action = self.clone();
         let original = state.clone();

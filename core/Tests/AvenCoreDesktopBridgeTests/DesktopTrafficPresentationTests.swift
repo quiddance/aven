@@ -148,7 +148,6 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         _ = try frame(traffic, sample())
         XCTAssertNil(traffic.resolve(stale, current: mac, admitted: true, mac: sample()))
         XCTAssertTrue(traffic.isCurrent(current: mac, admitted: true, mac: sample()))
-        XCTAssertNil(traffic.resolve(event(traffic, "add|1"), current: mac, admitted: false, mac: sample()))
         _ = try frame(traffic, sample())
         workspace.preferences?.trafficRules.reverse()
         XCTAssertNil(traffic.resolve(event(traffic, "save|1"), current: mac, admitted: true, mac: sample()))
@@ -156,6 +155,35 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         XCTAssertNotNil(try frame(traffic, sample())["unavailable"])
         XCTAssertTrue(navigation.perform(.back, from: scope, current: mac, admitted: true))
         XCTAssertNil(traffic.resolve(event(traffic, "cancel|1"), current: mac, admitted: true, mac: sample()))
+    }
+
+    func testLockDuringDenialRetiresTheSheetEvenAfterUnlock() throws {
+        for stage in ["check", "resolve", "between"] {
+            let navigation = navigation(mac)
+            let traffic = Traffic(navigation: navigation, macSource: source)
+            let scope = navigation.snapshot.scope
+            var workspace = model()
+            workspace.spaces[1].protection = .init(method: .password)
+            workspace.preferences?.trafficRules.removeLast()
+            func sample(_ locked: Bool) -> Traffic.Mac {
+                .init(
+                    scope: scope, source: source, revision: 1, workspace: workspace,
+                    locked: locked ? [workspace.spaces[1].id] : [])
+            }
+            _ = try frame(traffic, sample(false))
+            XCTAssertEqual(
+                traffic.resolve(event(traffic, "fallback|3"), current: mac, admitted: true, mac: sample(false)),
+                .edited)
+            if stage != "between" { _ = try frame(traffic, sample(false)) }
+            let save = event(traffic, "save|1")
+            if stage != "resolve" {
+                XCTAssertFalse(traffic.isCurrent(current: mac, admitted: false, mac: sample(true)))
+            } else {
+                XCTAssertNil(traffic.resolve(save, current: mac, admitted: false, mac: sample(true)))
+            }
+            XCTAssertNil(traffic.resolve(save, current: mac, admitted: true, mac: sample(false)))
+            XCTAssertNil(traffic.present(from: scope, current: mac, admitted: true, mac: sample(false)))
+        }
     }
 
     func testMissingTargetsAndOversizedLabelsFailClosed() throws {

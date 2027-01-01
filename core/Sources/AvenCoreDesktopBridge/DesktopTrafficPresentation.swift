@@ -101,7 +101,15 @@ final class DesktopTrafficPresentation {
         retired = true
     }
 
+    // Denial may coincide with a lock, including between consuming an edit
+    // and presenting its successor. Drop the session before reading any data.
+    private func checkAdmission(_ admitted: Bool) -> Bool {
+        if !admitted, sheet != nil { retire() }
+        return admitted && !retired
+    }
+
     func present(from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Data? {
+        guard checkAdmission(admitted) else { return nil }
         guard
             let data = delivery.present({
                 guard let source = source(scope, current, admitted, mac) else { return nil }
@@ -115,13 +123,15 @@ final class DesktopTrafficPresentation {
     }
 
     func isCurrent(current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Bool {
-        delivery.isCurrent { scope in
+        guard checkAdmission(admitted) else { return false }
+        return delivery.isCurrent { scope in
             guard let source = source(scope, current, admitted, mac) else { return nil }
             return read(scope, source)
         }
     }
 
     func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Effect? {
+        guard checkAdmission(admitted) else { return nil }
         var latest: Source?
         return delivery.resolve(
             data,
@@ -149,7 +159,7 @@ final class DesktopTrafficPresentation {
                 workspace: mac.workspace, locked: mac.locked, style: "mac", revision: mac.revision, access: nil)
         case (.windows, nil):
             guard let owner, !owner.visiting, let workspace = owner.rawCommandSnapshot(in: nil) else { return nil }
-            let locked = Set(workspace.spaces.filter { !owner.protectedAccess.isAccessible($0) }.map(\.id))
+            let locked = owner.lockedTrafficSpaces(in: workspace)
             return Source(
                 workspace: workspace, locked: locked, style: "windows", revision: owner.revision,
                 access: owner.protectedAccessRevision)

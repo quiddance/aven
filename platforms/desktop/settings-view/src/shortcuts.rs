@@ -1,8 +1,8 @@
 //! Visible shortcut rows. The owner retains command identities, filtering and capture.
-use crate::preferences::{Binding, Group};
+use crate::preferences::{symbol, Binding, Group, Object};
 use aven_desktop_identity::Id;
 use eidos::{style, Align, ButtonVariant, Justify, Ui};
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,7 +13,7 @@ struct Frame {
     revision: u64,
     style: String,
     customized: bool,
-    rows: Vec<ObjectRow>,
+    rows: Vec<Object<Row>>,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -24,27 +24,6 @@ struct Row {
     binding: String,
     detail: String,
     customized: bool,
-}
-
-// Serde also accepts positional arrays for derived structs.
-struct ObjectRow(Row);
-impl<'de> Deserialize<'de> for ObjectRow {
-    fn deserialize<D: Deserializer<'de>>(data: D) -> Result<Self, D::Error> {
-        struct Named;
-        impl<'de> serde::de::Visitor<'de> for Named {
-            type Value = ObjectRow;
-            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                out.write_str("a shortcut row object")
-            }
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                map: M,
-            ) -> Result<ObjectRow, M::Error> {
-                Row::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(ObjectRow)
-            }
-        }
-        data.deserialize_map(Named)
-    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -89,7 +68,7 @@ impl ShortcutControls {
                     _ => return None,
                 };
                 let mut rows = Vec::with_capacity(frame.rows.len());
-                for ObjectRow(row) in frame.rows {
+                for Object(row) in frame.rows {
                     if !valid(&row.title)
                         || !valid(&row.category)
                         || (!row.binding.is_empty() && !valid(&row.binding))
@@ -200,12 +179,7 @@ fn shortcut(ui: &mut Ui, mac: bool, row: &Row, index: usize, binding: &Binding) 
         ] {
             let label = format!("{verb} {}", row.title);
             let button = ui.button_content(label, send(field, available), |ui| {
-                #[cfg(target_os = "windows")]
-                const FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
-                #[cfg(not(target_os = "windows"))]
-                const FAMILY: &str = "Aven Interface Icons";
-                ui.decorative_text(move || glyph.into())
-                    .style(move || style! {font_family:FAMILY,font_size:size,secondary_text:true});
+                symbol(ui, glyph, size, true);
             });
             if mac {
                 button.tooltip(move || format!("{verb} Shortcut"));

@@ -1,8 +1,8 @@
 //! Owner-scoped Traffic Control draft. The owner resolves rules and destinations.
-use crate::preferences::{present, Binding, Group};
+use crate::preferences::{present, symbol, Binding, Group, Object};
 use aven_desktop_identity::Id;
 use eidos::{style, Align, ButtonVariant, Choice, ChoiceState, Icon, Justify, Ui};
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -13,7 +13,7 @@ struct Frame {
     revision: u64,
     style: String,
     spaces: Vec<String>,
-    rules: Vec<ObjectRule>,
+    rules: Vec<Object<Rule>>,
     fallback: usize,
     can_add: bool,
     can_save: bool,
@@ -29,27 +29,6 @@ struct Rule {
     kind: String,
     pattern: String,
     space: usize,
-}
-
-// Require named fields, including for nested rules.
-struct ObjectRule(Rule);
-impl<'de> Deserialize<'de> for ObjectRule {
-    fn deserialize<D: Deserializer<'de>>(data: D) -> Result<Self, D::Error> {
-        struct Named;
-        impl<'de> serde::de::Visitor<'de> for Named {
-            type Value = ObjectRule;
-            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                out.write_str("a traffic rule object")
-            }
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                map: M,
-            ) -> Result<ObjectRule, M::Error> {
-                Rule::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(ObjectRule)
-            }
-        }
-        data.deserialize_map(Named)
-    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -199,10 +178,19 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
             });
         });
         ui.row(
-            style! {align:Align::Center,justify:Justify::SpaceBetween},
+            style! {align:Align::Center,justify:Justify::SpaceBetween,gap:16},
             |ui| {
-                ui.text(|| "For all other links".into());
-                ready = Some(binding.picker(ui, "fallback", "Default destination", destination));
+                let label = ui.text(|| "For all other links".into());
+                if !mac {
+                    label.style(|| style! {width:148, shrink:0});
+                }
+                ready = Some(binding.picker(
+                    ui,
+                    "fallback",
+                    "Default destination",
+                    destination,
+                    mac.then_some(220.),
+                ));
             },
         );
     }
@@ -243,7 +231,7 @@ fn empty(ui: &mut Ui, mac: bool) {
         ui.column(
             style! {min_height:150,align:Align::Center,justify:Justify::Center,gap:6},
             |ui| {
-                symbol(ui, "\u{F0EA}", 22.);
+                symbol(ui, "\u{F0EA}", 22., false);
                 ui.text(|| "No routing rules".into());
                 ui.text(|| "Links use the default destination below.".into())
                     .style(|| style! {secondary_text:true});
@@ -258,16 +246,6 @@ fn empty(ui: &mut Ui, mac: bool) {
             },
         );
     }
-}
-
-// Regular Aven Interface Icons from desktop/icons/aven_font_icons.h.
-fn symbol(ui: &mut Ui, glyph: &'static str, size: f32) {
-    #[cfg(target_os = "windows")]
-    const FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
-    #[cfg(not(target_os = "windows"))]
-    const FAMILY: &str = "Aven Interface Icons";
-    ui.decorative_text(move || glyph.into())
-        .style(move || style! {font_family:FAMILY,font_size:size});
 }
 
 fn summary(
@@ -314,7 +292,14 @@ fn summary(
                         action.send(field, &row.to_string());
                     }
                 },
-                |ui| symbol(ui, glyph, if mac && field != "remove" { 10. } else { 12. }),
+                |ui| {
+                    symbol(
+                        ui,
+                        glyph,
+                        if mac && field != "remove" { 10. } else { 12. },
+                        false,
+                    )
+                },
             );
             control.tooltip(move || title.into());
             control.style(move || {

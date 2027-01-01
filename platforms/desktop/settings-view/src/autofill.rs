@@ -1,5 +1,5 @@
 //! Owner-projected switches and manager actions. The view never receives saved details or profile identities.
-use crate::preferences::{present, Binding, Group, PageStyle};
+use crate::preferences::{present, Binding, Group, Object, PageStyle};
 use aven_desktop_identity::Id;
 use eidos::{style, Ui};
 use serde::{Deserialize, Deserializer};
@@ -14,17 +14,7 @@ struct Switch {
 // Omission hides a switch. Require a named object so a positional array
 // cannot accidentally exchange a saved value and the owner's permission.
 fn switch<'de, D: Deserializer<'de>>(data: D) -> Result<Option<Switch>, D::Error> {
-    struct Named;
-    impl<'de> serde::de::Visitor<'de> for Named {
-        type Value = Switch;
-        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            out.write_str("a switch object")
-        }
-        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Switch, M::Error> {
-            Switch::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-        }
-    }
-    data.deserialize_map(Named).map(Some)
+    Object::<Switch>::deserialize(data).map(|switch| Some(switch.0))
 }
 
 #[derive(Deserialize)]

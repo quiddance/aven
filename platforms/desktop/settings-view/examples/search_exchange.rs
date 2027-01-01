@@ -395,6 +395,48 @@ fn website_rules(window: &Id) {
     emit(b"website rules verified");
 }
 
+fn traffic(window: &Id) {
+    use aven_settings_view::traffic::TrafficControl;
+    let mut ui = Ui::new("Traffic Control", "space.aven.component", 760., 530.);
+    let mut view = TrafficControl::mount(&mut ui, window.as_str(), &line(), emit).unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let mut retired = None;
+    for revision in 1..=5 {
+        assert!(view.apply(revision, Some(line().as_bytes())));
+        if let Some(stale) = retired {
+            assert!(!click(&mut ui, stale));
+        }
+        let nodes = ui.inspect();
+        let id = |label: &str, index: usize| {
+            nodes
+                .iter()
+                .filter(|n| n.label == label)
+                .nth(index)
+                .unwrap_or_else(|| panic!("Missing {label} at {index}"))
+                .id
+        };
+        let target = match revision {
+            1 => id("Move Rule Down", 0),
+            2 => id("Add Rule", 0),
+            3 => {
+                assert!(!click(&mut ui, id("Save", 0)));
+                id("Remove Rule", 2)
+            }
+            4 => id("Default destination", 0),
+            _ => id("Save", 0),
+        };
+        if revision == 4 {
+            assert!(menus::pick(&mut ui, target, 1));
+        } else {
+            assert!(click(&mut ui, target));
+        }
+        retired = Some(id("Cancel", 0));
+    }
+    assert!(!view.apply(6, None));
+    assert!(!click(&mut ui, retired.unwrap()));
+    emit(b"traffic verified");
+}
+
 fn preferences_window(window: &Id, windows: bool) {
     use aven_settings_view::panes::{Pane, PaneSessions, SettingsPanes};
     let id = || Id::try_from(line()).unwrap();
@@ -502,6 +544,8 @@ fn preferences_window(window: &Id, windows: bool) {
                 retired = Some(button);
                 if revision == 5 {
                     website_rules(window);
+                } else {
+                    traffic(window);
                 }
             }
             _ => {
