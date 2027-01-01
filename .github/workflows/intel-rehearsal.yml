@@ -71,6 +71,7 @@ jobs:
       stage: assemble
       digest: ${{ inputs.digest }}
     secrets:
+      WINDOWS_TRANSFER: ${{ secrets.WINDOWS_TRANSFER }}
       INTEL_TRANSFER: ${{ secrets.INTEL_TRANSFER }}
       CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
   example:
@@ -136,6 +137,7 @@ jobs:
       receipt: ${{ inputs.recheck_receipt || needs.assemble.outputs.receipt }}
       signed: ${{ inputs.recheck_signed || needs.notarize.outputs.handoff }}
     secrets:
+      WINDOWS_TRANSFER: ${{ secrets.WINDOWS_TRANSFER }}
       INTEL_TRANSFER: ${{ secrets.INTEL_TRANSFER }}
       CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
   upgrade:
