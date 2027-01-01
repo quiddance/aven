@@ -597,3 +597,188 @@ fn malformed_privacy_frames_revoke_both_switches() {
         toggle(&mut ui, old, false);
     }
 }
+
+fn diagnostics(revision: u64, style: &str, enabled: bool, paused: bool, retry: bool) -> Value {
+    let mut frame = protection(revision, style, [true, false], false);
+    frame["diagnostics"] = json!({"enabled":enabled,"paused":paused,"retry":retry});
+    frame
+}
+
+#[test]
+fn diagnostics_summary_uses_local_policy_and_independent_availability() {
+    use aven_settings_view::protection::ProtectionControls;
+    for (style, title) in [
+        ("mac", "Share diagnostics with Aven"),
+        ("windows", "Keep diagnostics on this PC"),
+    ] {
+        let mut ui = Ui::new("Privacy", "space.aven.component", 600., 700.);
+        let session = general::id(10);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let output = events.clone();
+        let mut view = ProtectionControls::mount(&mut ui, WINDOW, session.as_str(), move |wire| {
+            output
+                .borrow_mut()
+                .push(String::from_utf8(wire.to_vec()).unwrap());
+        })
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let absent = |n| protection(n, style, [true, false], true);
+        assert!(view.apply(1, Some(absent(1).to_string().as_bytes())));
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == "Diagnostics" || n.label == title));
+        let labels = ["Block ads", title];
+        for (n, enabled) in [(2, false), (3, true)] {
+            let f = diagnostics(n, style, enabled, false, false);
+            assert!(view.apply(n, Some(f.to_string().as_bytes())));
+            let [ads, toggle_id] = named_switches(
+                &mut ui,
+                "Diagnostics",
+                labels,
+                [true, enabled],
+                [false, true],
+            );
+            let nodes = ui.inspect();
+            assert!(ads < toggle_id);
+            for text in [
+                "Shared if enabled",
+                "First install count",
+                "Crash reports",
+                "Never shared",
+                "Sites and searches",
+                "User and device IDs",
+                "Aven forwards reports to PostHog without your IP address.",
+            ] {
+                assert_eq!(nodes.iter().any(|n| n.text == text), style == "mac");
+            }
+            for text in [
+                "These reports stay on this PC.",
+                "Crash collection is unavailable.",
+                "The log excludes sites, searches, passwords",
+            ] {
+                assert_eq!(
+                    nodes.iter().any(|n| n.text.contains(text)),
+                    style == "windows"
+                );
+            }
+            assert!(!nodes
+                .iter()
+                .any(|n| n.label == "Retry Turning Off" || n.label == "Clear Log"));
+            assert!(!toggle(&mut ui, ads, false));
+            assert!(toggle(&mut ui, toggle_id, !enabled));
+            assert!(!toggle(&mut ui, toggle_id, enabled));
+            assert_eq!(
+                events.take(),
+                [format!(
+                    "1|{WINDOW}|{}|{n}|diagnostics|{}",
+                    session.as_str(),
+                    u8::from(!enabled)
+                )]
+            );
+        }
+        let mut paused = diagnostics(4, style, true, true, false);
+        paused["enabled"] = json!(true);
+        assert!(view.apply(4, Some(paused.to_string().as_bytes())));
+        let [ads, blocked] =
+            named_switches(&mut ui, "Diagnostics", labels, [true, true], [true, false]);
+        assert!(!toggle(&mut ui, blocked, false));
+        assert!(!ui.inspect().iter().any(|n| n.label == "Retry Turning Off"));
+        assert!(toggle(&mut ui, ads, false));
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{}|4|ads|0", session.as_str())]
+        );
+
+        let mut retry = diagnostics(5, style, false, false, true);
+        retry["diagnostics"]["warning"] = json!("Turning off failed.");
+        assert!(view.apply(5, Some(retry.to_string().as_bytes())));
+        let [_, blocked] = named_switches(
+            &mut ui,
+            "Diagnostics",
+            labels,
+            [true, false],
+            [false, false],
+        );
+        assert!(!toggle(&mut ui, blocked, true));
+        assert!(ui.inspect().iter().any(|n| n.text == "Turning off failed."));
+        let stale_retry = node(&ui, "Retry Turning Off");
+        let next = diagnostics(6, style, true, true, true);
+        batch(|| {
+            assert!(view.apply(6, Some(next.to_string().as_bytes())));
+            click(&mut ui, stale_retry);
+        });
+        assert!(!ui.inspect().iter().any(|n| n.text == "Turning off failed."));
+        let fresh = node(&ui, "Retry Turning Off");
+        click(&mut ui, fresh);
+        click(&mut ui, fresh);
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{}|6|retry|1", session.as_str())]
+        );
+
+        assert!(view.apply(
+            7,
+            Some(
+                diagnostics(7, style, false, false, false)
+                    .to_string()
+                    .as_bytes()
+            )
+        ));
+        let old = node(&ui, title);
+        batch(|| {
+            assert!(view.apply(8, Some(absent(8).to_string().as_bytes())));
+            toggle(&mut ui, old, true);
+        });
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == "Diagnostics" || n.label == title));
+        assert!(events.borrow().is_empty());
+    }
+}
+
+#[test]
+fn malformed_diagnostics_revoke_the_whole_privacy_frame() {
+    use aven_settings_view::protection::ProtectionControls;
+    let mut ui = Ui::new("Privacy", "space.aven.component", 600., 700.);
+    let mut view =
+        ProtectionControls::mount(&mut ui, WINDOW, general::id(10).as_str(), |_| panic!()).unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let mut revision = 0;
+    for (key, value) in [
+        ("diagnostics", Value::Null),
+        ("diagnostics", json!([true, false, false])),
+        ("diagnostics", json!({"enabled":true,"paused":false})),
+        ("enabled", json!("false")),
+        ("paused", json!(0)),
+        ("retry", Value::Null),
+        ("extra", json!(false)),
+        ("warning", Value::Null),
+        ("warning", json!(" ")),
+        ("warning", json!("a\nb")),
+        ("warning", json!("é".repeat(2049))),
+    ] {
+        revision += 1;
+        let mut initial = diagnostics(revision, "windows", true, false, false);
+        initial["diagnostics"]["warning"] = json!("é".repeat(2048));
+        assert!(view.apply(revision, Some(initial.to_string().as_bytes())));
+        let old = node(&ui, "Keep diagnostics on this PC");
+        revision += 1;
+        let mut bad = diagnostics(revision, "windows", true, false, false);
+        if key == "diagnostics" {
+            bad[key] = value;
+        } else {
+            bad["diagnostics"][key] = value;
+        }
+        assert!(
+            !view.apply(revision, Some(bad.to_string().as_bytes())),
+            "{key}"
+        );
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == "Diagnostics" || n.label == "Block ads"));
+        toggle(&mut ui, old, false);
+    }
+}
