@@ -1,5 +1,6 @@
 //! Inactive Settings views. The owner supplies presentation state and admission.
 pub mod autofill;
+pub mod confirmation;
 pub mod default_browser;
 pub mod general;
 pub mod header;
