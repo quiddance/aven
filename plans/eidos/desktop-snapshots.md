@@ -760,3 +760,58 @@ and 20 retained comparisons matched main f7c1719f exactly each time,
 including repeats. All 96 initial editor requests succeeded. These
 checks cover the diagnostic stack with the native field below the
 embedded host. Keep the existing baselines and the earlier failures.
+
+## Ordinary Find controls on Eidos #58 · QUI-751
+
+On 1 January 2027 both collectors used Aven main `dbcc41058644399a277b1ed6dd0a672e1af7a5a9`
+and Eidos `b27be02597a8a21a4121d8069963acea2cf392b8`. Build on the Mac host
+with `--eidos 58` per the [Mac](../../tools/eidos-find-probe/visual/macos/README.md)
+and [Windows](../../tools/eidos-find-probe/visual/windows/README.md) instructions.
+Use the ordinary combined features with localized counts and add Windows palette
+only for Windows. Keep the projected field, SwiftUI count, template diagnostics
+and attached popup experiment separate.
+
+Both ARM64 guests used en-US, normal contrast and motion and 100% scale.
+The hidden Mac guest ran 26.6.2 with clipboard and audio disabled. Each
+of two independent sessions captured native, shared, shared, native with
+fresh homes for each process. Windows 10.0.26300.10251 reported SDR on every
+active path. Each of six plans captured native twice and shared twice.
+The last synthetic private repeat initially returned transport status 255
+without a frame or collector log. After checking that the guest slot was empty
+and no collector was running, the host reverified prior captures and ran
+only that missing repeat. Its collector exited successfully and retired.
+Keep the failed invocation on record.
+
+Cells show changed frames / changed pixels / maximum channel difference.
+An exact state must match across both pairs and both repeats.
+
+| Plan | First pair | Repeat pair | Native repeat | Shared repeat | Exact |
+| --- | --- | --- | --- | --- | --- |
+| Mac fresh, each session | 20 / 10,678 / 2 | 20 / 10,678 / 2 | 0 | 0 | 0/20 |
+| Mac retained, each session | 20 / 10,317 / 2 | 20 / 10,317 / 2 | 0 | 0 | 0/20 |
+| Windows initial | 0 | 0 | 0 | 0 | 8/8 |
+| Windows fresh | 1 / 1 / 10 | 0 | 1 / 1 / 10 | 0 | 23/24 |
+| Windows mounted | 16 / 2,369 / 219 | 16 / 2,368 / 219 | 1 / 1 / 8 | 0 | 8/24 |
+| Windows retained | 0 | 0 | 0 | 0 | 7/7 |
+| Windows absent | 3 / 3 / 10 | 3 / 3 / 10 | 0 | 0 | 5/8 |
+| Windows private | 0 | 0 | 0 | 0 | 16/16 |
+
+**Both platforms failed strict comparison.** Mac reproduced the earlier
+ordinary differences. The [local projected input](mac-find-projected.md)
+passed against a different revision. On Windows 14 mounted states each
+differed at 169 query pixels, consistent with the [palette timing study](windows-find-ink.md).
+Two mounted empty fields and three absent-count states each differed by
+one pixel across both pairs. A native pixel varied between repeats in
+each of fresh and mounted. No thresholds or snapshots changed. These
+synthetic panels do not establish full-window, motion or interaction parity.
+
+| Input | SHA-256 |
+| --- | --- |
+| Mac reference | `19b9077360cf574ef3575933826c648fc69faf37493391c4fa3d9573881acf44` |
+| Mac shared at `1f8133af` | `ae910549e3c24d97fbc0535219603b4350bfe96850551e9c484eecdfb4116572` |
+| Windows collector at `162c69b6` | `8b57c6e82a6cdba10dfb09b60e354d498038cec88dc1542e78d67279bee0dd1b` |
+| Windows six reference manifest pins | `bba0a0750a5e8b1402418464123a697af580baee5fa9336c545ddbdd3fb416f9` |
+| Mac first fresh reference manifest | `c32c91ea2d35c95cedf25618a7850e2936de2912e9c3bb05f9a909fd9dc72a72` |
+| Mac first retained reference manifest | `732309277acb9c522cefcdadf75c58277ab9ea957655310ce7a70aecb47ba25b` |
+| Mac second fresh reference manifest | `76069084429b378891147a20c4de3ff1f85ce7e23936a31576c5f407080bf911` |
+| Mac second retained reference manifest | `01727448a47d9ac988ab18effc505c347090383bcd572735b0c177d368968276` |
