@@ -19,6 +19,7 @@ final class DesktopSidebarBinding {
         let access: UInt64
         let workspace: UInt64
         let rows: UInt64
+        let headingActive: Bool
     }
 
     private weak var owner: DesktopWorkspace?
@@ -34,7 +35,8 @@ final class DesktopSidebarBinding {
         current = nil
     }
 
-    func present(_ state: DesktopSidebarState) -> Presentation? {
+    /// Only opt in for a regular Space heading mounted with this presentation.
+    func present(_ state: DesktopSidebarState, headingActive: Bool = false) -> Presentation? {
         retire()
         guard let owner, let bytes = owner.sidebarTransfer(in: window, state: state),
             let revisions = owner.commandRevisions(in: window == owner.primaryWindowID ? nil : window)
@@ -42,7 +44,7 @@ final class DesktopSidebarBinding {
         let token = UUID()
         current = Stamp(
             token: token, state: state, access: owner.protectedAccessRevision,
-            workspace: owner.revision, rows: revisions.rows)
+            workspace: owner.revision, rows: revisions.rows, headingActive: headingActive)
         return Presentation(token: token, bytes: bytes)
     }
 
@@ -67,6 +69,13 @@ final class DesktopSidebarBinding {
         else { return nil }
 
         let action = fields.dropFirst(4)
+        if action.first == "pins" {
+            guard current.headingActive, action == ["pins", snapshot.pinsCollapsed ? "1" : "0"] else { return nil }
+            // A toggle consumes its presentation even if dispatch fails or is delayed.
+            // The Space is the expected scope for regularSidebarAction in this window.
+            retire()
+            return .workspace(.togglePins, snapshot.spaceID)
+        }
         for row in snapshot.rows {
             switch row.content {
             case .tab(let tab, _) where action == ["tab", tab.id.uuidString]:
