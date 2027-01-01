@@ -7,7 +7,7 @@
 | gVisor netstack | `v0.0.0-20261126195700-26a23e1b54ab` | Apache-2.0 |
 | google/btree | `v1.1.2` | BSD-3-Clause |
 | golang.org/x/exp | `v0.0.0-20250711185948-6ae5c78190dc` | BSD-3-Clause + Go patent grant |
-| golang.org/x/net/dns/dnsmessage | `v0.60.0` | BSD-3-Clause + Go patent grant |
+| golang.org/x/net/dns/dnsmessage | `v0.65.0` | BSD-3-Clause + Go patent grant |
 | golang.org/x/sys | `v0.51.0` | BSD-3-Clause + Go patent grant |
 | golang.org/x/time | `v0.15.0` | BSD-3-Clause + Go patent grant |
 | Go runtime/standard library | Go 1.27.5 minimum. The build receipt records the module's selected toolchain. | BSD-3-Clause + Go patent grant |
