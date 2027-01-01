@@ -124,9 +124,9 @@ struct Probe : HiddenHost<Probe> {
     surface = aven::winui::SettingsBackground();
     surface.RequestedTheme(theme);
     surface.HorizontalAlignment(xaml::HorizontalAlignment::Left);
-    surface.Width(width);
+    surface.Width(width + 50);
     surface.Height(height);
-    surface.Padding({0, 20, 0, 20});
+    surface.Padding({24, 20, 26, 20});
     controls::StackPanel header;
     header.Spacing(12);
     surface.Children().Append(header);
@@ -181,7 +181,7 @@ struct Probe : HiddenHost<Probe> {
     const auto origin = surface.TransformToVisual(panel).TransformPoint({0, 0});
     Require(surface.IsLoaded() && surface.ActualTheme() == theme &&
                 origin.X == 0 && origin.Y == 0 &&
-                surface.ActualWidth() == width &&
+                surface.ActualWidth() == width + 50 &&
                 surface.ActualHeight() == height,
             "header bounds or theme");
     Require(surface.Children().Size() == 1 &&
@@ -232,8 +232,9 @@ struct Probe : HiddenHost<Probe> {
         const auto theme =
             dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
         for (int width : {560, 460}) {
-          panel.Width(width);
+          panel.Width(width + 50);
           Create(width, theme);
+          const int rasterWidth = width + 50;
           for (int index : {0, 1}) {
             Select(index);
             for (int turn = 0; turn < 2; ++turn) {
@@ -251,12 +252,12 @@ struct Probe : HiddenHost<Probe> {
             Verify(width, theme, index);
             std::fprintf(stderr, "step=raster %dx%d bytes=%u expected=%dx%d\n",
                          bitmap.PixelWidth(), bitmap.PixelHeight(),
-                         pixels.Length(), width, height);
-            Require(bitmap.PixelWidth() == width &&
+                         pixels.Length(), rasterWidth, height);
+            Require(bitmap.PixelWidth() == rasterWidth &&
                         bitmap.PixelHeight() == height &&
-                        pixels.Length() == width * height * 4u,
+                        pixels.Length() == rasterWidth * height * 4u,
                     "unexpected raster dimensions");
-            Write(pixels, width, dark, index);
+            Write(pixels, rasterWidth, dark, index);
           }
           panel.Children().Clear();
           surface.Children().Clear();
