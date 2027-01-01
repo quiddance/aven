@@ -522,7 +522,18 @@ fn name_editor(windows: bool, primary: &str) {
         serde_json::from_str(&line()).unwrap()
     };
     let mut editor = if space {
-        ProfileEditor::mount_new_space(&mut ui, &line(), validate, emit)
+        ProfileEditor::mount_new_space(
+            &mut ui,
+            &line(),
+            |revision, name, selected, new_name| {
+                let draft = serde_json::json!({
+                    "revision": revision, "name": name, "selected": selected, "newName": new_name,
+                });
+                emit(draft.to_string().as_bytes());
+                serde_json::from_str(&line()).unwrap()
+            },
+            emit,
+        )
     } else {
         ProfileEditor::mount(&mut ui, &line(), validate, emit)
     }
@@ -547,6 +558,21 @@ fn name_editor(windows: bool, primary: &str) {
     edit(&mut ui, name.id, "  ");
     assert!(!click(&mut ui, original));
     edit(&mut ui, name.id, " Atlas ");
+    let control = |ui: &Ui, label: &str| {
+        ui.inspect()
+            .into_iter()
+            .find(|n| n.label == label)
+            .unwrap()
+            .id
+    };
+    if space {
+        let profile = control(&ui, "Profile");
+        assert!(menus::pick(&mut ui, profile, 2));
+        assert!(!click(&mut ui, original));
+        let inline = control(&ui, "Profile name");
+        edit(&mut ui, inline, "  Studio  ");
+        assert!(menus::pick(&mut ui, profile, 1));
+    }
     assert!(click(&mut ui, original));
     assert!(editor.apply(2, Some(line().as_bytes())));
     assert!(!click(&mut ui, original));
@@ -554,6 +580,22 @@ fn name_editor(windows: bool, primary: &str) {
         .inspect()
         .iter()
         .any(|n| n.label == field && n.text == " Atlas "));
+    if space {
+        let profile = control(&ui, "Profile");
+        assert!(menus::pick(&mut ui, profile, 2));
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == "Profile name" && n.text == "  Studio  "));
+        let create = button(&ui, primary);
+        assert!(click(&mut ui, create));
+        assert!(editor.apply(3, Some(line().as_bytes())));
+        assert!(!menus::pick(&mut ui, profile, 0));
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == "Profile name" && n.text == "  Studio  "));
+    }
     let cancel = button(&ui, "Cancel");
     let retry = button(&ui, primary);
     if primary == "Save" {

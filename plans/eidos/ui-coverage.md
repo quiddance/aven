@@ -1,6 +1,6 @@
 # Eidos UI coverage · 1 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-770. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-771. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
@@ -35,7 +35,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 | [Traffic Control](traffic.md) | `traffic` | `traffic` |
 | [Website Profiles](website-rules.md) | `website-profile` | `website-profiles` |
 | [Links settings](settings-panes.md) | `links-settings` | `links-settings`, `glance-archive`, `global-glance` |
-| [New Space name form](space-creation.md) | `space-create` | `space-editor` |
+| [New Space form](space-creation.md) | `space-create` | `space-editor` |
 | [New and Edit Profile](profile-editor.md) | `profile-edit` | `profile-editor` |
 | [Profile picker](profile-picker.md) and [preferences](profile-controls.md) | `profiles`, `search-settings` | `profiles`, `download-folder`, `profile-data`, `providers` |
 | [Passwords and Autofill](autofill-controls.md) | `autofill` | `autofill` |
@@ -52,6 +52,6 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 - QUI-759 adds the Windows profile selection group. The Mac profile group already included preference controls. QUI-760 places the picker above the scrolling preferences in both configurations. Profile artwork and locked entries remain open.
 - QUI-758 covers name entry, validation, submission and dismissal in the profile editor. Icon editing, live saves and visual checks remain open.
 - Settings includes search, General, [Site Transparency](site-list.md), [Updates](updates-view.md) and [About](about-version.md) details. Mac update coverage is the automatic preference only. Profiles includes saved custom provider rows, entry, validation and removal requests. It excludes persistence, confirmation, profile management, picker results and live engine effects. Autofill covers switches and manager requests. Live page navigation and the vault remain open. Links includes preference controls and both routing launchers. Website Profiles covers entry and existing rules. Traffic Control includes ordering, pattern editing, matching, destination choices and URL testing. Global shortcut registration and archiving live windows are unverified. Page controls include the [connection indicator](connection-view.md) and permission prompt. None imply a complete panel.
-- QUI-770 covers the New Space name field with a preselected regular profile and icon. Editing an existing Space, selecting a profile and protected creation remain separate.
+- QUI-770 and QUI-771 cover the New Space name, regular profile choice and inline Profile name. Editing an existing Space, choosing an icon and protected creation remain separate.
 - QUI-768 maps the preset controls on each platform. Saved designs, the custom editor added in #330 and live application are outside this count.
 - New main revisions can expand scope. Reconcile the denominator when new inventory groups are added. Keep this dated comparison available when reporting changes.

@@ -429,12 +429,13 @@ private func checkProfileEditor(
         ? .create(name: "Atlas", icon: fallback)
         : .edit(selected.profile, name: "Atlas", icon: original.icon ?? fallback)
     return try checkNameForm(
-        save: save, cancel: .cancel,
+        saves: [save], cancel: .cancel,
         present: {
             editor.present(from: scope, current: host, admitted: true, availability: availability, failedSave: $0)
         },
         validate: {
-            editor.validate(revision: $0, name: $1, current: host, admitted: true, availability: availability)
+            editor.validate(
+                revision: $0.revision, name: $0.name, current: host, admitted: true, availability: availability)
         },
         resolve: { editor.resolve($0, current: host, admitted: true, availability: availability) },
         withdraw: {
@@ -459,27 +460,40 @@ private func checkSpaceCreation(
     let current = Editor.Source(
         scope: scope, admitted: true,
         availability: owner == nil
-            ? .macOS(source: source, revision: 1, workspace: workspace, isPrivate: false, accessible: true)
+            ? .macOS(
+                source: source, revision: 1, workspace: workspace, isPrivate: false,
+                accessible: Set(workspace.profiles.map(\.id)))
             : .windows)
     try send(Data(editor.session.uuidString.utf8))
     return try checkNameForm(
-        save: Editor.Effect.create(name: "Atlas", symbol: symbol, profile: selected.profile), cancel: .cancel,
+        saves: [
+            Editor.Effect.create(name: "Atlas", symbol: symbol, profile: workspace.profiles[1].id),
+            .createWithProfile(
+                name: "Atlas", symbol: symbol, profileName: "Studio",
+                profileIcon: owner == nil ? "person.crop.circle.fill" : nil),
+        ], cancel: .cancel,
         present: { editor.present(current, failedSave: $0) },
-        validate: { editor.validate(revision: $0, name: $1, current: current) },
+        validate: { input in
+            guard let selected = input.selected, let newName = input.newName else { return nil }
+            return editor.validate(
+                revision: input.revision, name: input.name, selected: selected, newName: newName, current: current)
+        },
         resolve: { editor.resolve($0, current: current) }, withdraw: { false })
 }
 
 private struct NameEdit: Decodable {
     let revision: UInt64
     let name: String
+    let selected: Int?
+    let newName: String?
 }
 
 private func checkNameForm<Effect: Equatable>(
-    save: Effect, cancel: Effect, present: (Data?) -> Data?, validate: (UInt64, String) -> UInt64?,
+    saves: [Effect], cancel: Effect, present: (Data?) -> Data?, validate: (NameEdit) -> UInt64?,
     resolve: (Data) -> Effect?, withdraw: () -> Bool
 ) throws -> Bool {
     var submission: Data?
-    for expected in [save, cancel] {
+    for expected in saves + [cancel] {
         try send(present(submission))
         while true {
             guard let line = readLine() else { return false }
@@ -491,7 +505,7 @@ private func checkNameForm<Effect: Equatable>(
             let bytes = Data(line.utf8)
             if line.hasPrefix("{") {
                 let input = try JSONDecoder().decode(NameEdit.self, from: bytes)
-                try send(JSONEncoder().encode(validate(input.revision, input.name)))
+                try send(JSONEncoder().encode(validate(input)))
                 continue
             }
             guard resolve(bytes) == expected, resolve(bytes) == nil else { return false }
