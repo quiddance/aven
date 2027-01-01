@@ -3,6 +3,8 @@ pub use aven_combined_probe::{
     aven_find_create, aven_lorica_page, aven_lorica_privacy, eidos_app_create,
 };
 mod archive_search;
+mod history;
+pub use history::aven_history_probe_create;
 mod links;
 pub use links::{aven_links_probe_create, aven_shortcuts_probe_create};
 mod workspace;
