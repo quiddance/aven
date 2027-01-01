@@ -51,6 +51,10 @@ extension AvenTab {
         isSharedEssential ? 1 << 16 : 0
     }
 
+    var canMoveDesktopTab: Bool {
+        !isSharedEssential && liveItem == nil && pendingWebNavigation != true
+    }
+
     var canSetDesktopWebsiteProfile: Bool {
         !isSharedEssential && liveItem == nil && folioID == nil && keepsSourceProfile != true
             && pendingWebNavigation != true
@@ -458,7 +462,7 @@ extension Workspace {
                 | (isDesktopPage(tab.url) ? 0 : 8) | (tab.pendingWebNavigation == true ? 128 : 0)
                 | tab.desktopRowActionFlags
                 | (space.protection == nil && tab.canSetDesktopWebsiteProfile ? 1 << 11 : 0)
-                | (!tab.isSharedEssential && tab.liveItem == nil && tab.pendingWebNavigation != true ? 1 << 12 : 0),
+                | (tab.canMoveDesktopTab ? 1 << 12 : 0),
             muted: tab.muted == true, pinAway: tab.isAwayFromPinnedURL)
     }
 
