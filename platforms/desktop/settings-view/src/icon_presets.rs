@@ -76,7 +76,12 @@ struct Controls {
     can_apply: bool,
 }
 
-pub struct IconPresets(Group<Controls>);
+pub struct IconPresets {
+    group: Group<Controls>,
+    // Eidos keys registered resources by source identity. Keep the immutable
+    // sources across revisions, while letting Eidos retire unused bindings.
+    sources: [Option<ImageSource>; PRESETS.len()],
+}
 
 impl IconPresets {
     pub fn mount(
@@ -85,11 +90,14 @@ impl IconPresets {
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Group::mount_with_target(ui, window, session, signal(None), emit, render).map(Self)
+        Some(Self {
+            group: Group::mount_with_target(ui, window, session, signal(None), emit, render)?,
+            sources: PRESETS.map(|preset| ImageSource::from_static(preset.bytes).ok()),
+        })
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
-        self.0.apply(revision, bytes, |owner, bytes| {
+        self.group.apply(revision, bytes, |owner, bytes| {
             let f: Frame = serde_json::from_slice(bytes).ok()?;
             if !owner.matches(f.version, f.window, f.session, f.revision) {
                 return None;
@@ -115,7 +123,7 @@ impl IconPresets {
                 }
                 next = i + 1;
                 let source = if choice.artwork {
-                    Some(ImageSource::from_static(PRESETS[i].bytes).ok()?)
+                    Some(self.sources[i].clone()?)
                 } else {
                     None
                 };
