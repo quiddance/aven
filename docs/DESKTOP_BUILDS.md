@@ -9,3 +9,21 @@ The Mac check builds the client, guardian and VPN helper and runs isolated histo
 Select **linux-components** with no digest for the standalone x64 Linux client checks. This builds the Swift bridge, checks the workspace ABI, stages the vault and tests the blocker. Linux also compiles native UI into the Chromium target. A component pass cannot certify that browser. Select **linux-arm64** for the existing, separately qualified Chromium 159 runtime. Its engine inventory is pinned to the QUI-399 Linux build of d212cf37. This job checks all 797 files, builds a fresh Swift bridge and vault, tests the workspace ABI and renders a synthetic page headlessly. Where Ubuntu restricts user namespaces, the runner loads an in-memory [Chromium AppArmor profile](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md) for the exact executable and removes it after the test. The browser sandbox remains enabled. It does not qualify interactive desktop behavior or change the persistent Ubuntu preview. A future Linux producer must advance the inventory and source pins together.
 
 Based on the desktop build requirements of 30 December 2026, the public Aven sources at c035f246, [GitHub hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) and [OIDC claims](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html). The workflow and tools/desktop_client.py implement the checks.
+
+## Desktop rehearsal
+
+Use [Desktop rehearsal](../.github/workflows/intel-rehearsal.yml) on protected main to qualify an existing engine. The historical workflow filenames preserve runner trust bindings. The maintainer selects a target and the approved staged package SHA-256. Leave recheck fields empty for a fresh run. A mismatch or cache miss stops the run. There is no compiler or publication fallback.
+
+| Target | New run | Verification-only dispatch |
+| --- | --- | --- |
+| macos-intel, macos-arm64 | Assemble, example, sign and notarize, verify, upgrade | Verify and upgrade with the [original hashes](INTEL_CI.md#workflow-review-and-verification-retries) |
+| windows-x64 | Assemble the unsigned offline Nightly installer, verify on a separate native Windows runner | Verify the original unsigned installer |
+| Linux | Use Desktop client checks | No installer rehearsal yet |
+
+On Windows the verifier checks the assembly identity, executable and embedded runtime before opening setup. It exercises offline consent, installation, installed files, WinUI and Swift loading, profile separation and shutdown. The result does not certify Authenticode, updates, rollback or redistribution. Public logs contain only fixed diagnostics and hashes. Packages stay in the temporary private store under the one-day expiration policy.
+
+For a Windows recheck, confirm a successful assembly from the protected workflow. Provide its run ID, unsigned package hash and receipt hash alongside the staged digest. Leave the signed field empty. A fresh verifier may use a newly staged adapter for the same engine, producer and source pins. Never submit a URL or credential. Expired packages require a new assembly.
+
+New targets must declare their supported stages in tools/desktop_rehearsal.py and native host in tools/desktop_client.py. Add a runner with explicit target and operation checks, a reviewed private adapter, and scoped transfer permissions. Test both successful and rejected combinations. Keep signing isolated from build and test jobs. The final job checks the exact required stages and a verified digest.
+
+QUI-495, 1 January 2027. Based on Aven 890f4ff2, the existing protected Mac rehearsal and [Windows client check](https://github.com/quiddance/aven/actions/runs/52743094614). The initial Windows cache corresponds to bb9d2ad4. A later revision needs its own compatibility check.

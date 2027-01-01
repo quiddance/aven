@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import intel_rehearsal as worker
+import desktop_rehearsal as worker
 
 ENV = {
     "GITHUB_WORKFLOW_REF": worker.WORKFLOW,
@@ -24,8 +24,8 @@ ENV = {
     "RUNNER_ENVIRONMENT": "github-hosted",
     "RUNNER_OS": "macOS",
     "RUNNER_ARCH": "X64",
-    "MAC_TARGET": "macos-intel",
-    "INTEL_STAGE": "notarize",
+    "CLIENT_TARGET": "macos-intel",
+    "REHEARSAL_STAGE": "notarize",
     "ENGINE_DIGEST": "f" * 64,
     "UNSIGNED_DIGEST": "a" * 64,
     "RECEIPT": "b" * 64,
@@ -34,6 +34,88 @@ ENV = {
 
 @patch.dict(os.environ, ENV, clear=True)
 class Rehearsal(unittest.TestCase):
+    def test_stage_plans_and_recheck_inputs(self):
+        for target, fresh, retry in (
+            ("macos-intel", "success,success,success,success,success", "skipped,skipped,skipped,success,success"),
+            ("macos-arm64", "success,success,success,success,success", "skipped,skipped,skipped,success,success"),
+            ("windows-x64", "success,skipped,skipped,success,skipped", "skipped,skipped,skipped,success,skipped"),
+        ):
+            with patch.dict(os.environ, CLIENT_TARGET=target, UNSIGNED_DIGEST="", RECEIPT=""):
+                self.assertEqual(worker.plan()["expected"], fresh)
+                for name in ("RECEIPT", "UNSIGNED_DIGEST", "SIGNED_DIGEST", "PREVIOUS_RUN"):
+                    with patch.dict(os.environ, {name: "1" * 64}), self.assertRaises(ValueError):
+                        worker.plan()
+                signed = "c" * 64 if target.startswith("macos") else ""
+                with patch.dict(
+                    os.environ, PREVIOUS_RUN="122", UNSIGNED_DIGEST="b" * 64, RECEIPT="a" * 64, SIGNED_DIGEST=signed
+                ):
+                    self.assertEqual(worker.plan()["expected"], retry)
+                    for changes in (
+                        dict(PREVIOUS_RUN="123"),
+                        dict(RECEIPT=""),
+                        dict(UNSIGNED_DIGEST="bad"),
+                        dict(SIGNED_DIGEST="" if signed else "a" * 64),
+                    ):
+                        with patch.dict(os.environ, changes), self.assertRaises(ValueError):
+                            worker.plan()
+        with (
+            patch.dict(os.environ, CLIENT_TARGET="linux-arm64", UNSIGNED_DIGEST="", RECEIPT=""),
+            self.assertRaises(ValueError),
+        ):
+            worker.plan()
+
+    def test_unsigned_windows_scope(self):
+        with (
+            patch.dict(
+                os.environ,
+                CLIENT_TARGET="windows-x64",
+                RUNNER_OS="Windows",
+                REHEARSAL_STAGE="verify",
+                PREVIOUS_RUN="122",
+                AWS_SESSION_TOKEN="secret",
+                TEST_P12_PASSWORD="secret",
+                ACTIONS_ID_TOKEN_REQUEST_TOKEN="secret",
+            ),
+            patch("platform.system", return_value="Windows"),
+            patch("platform.machine", return_value="AMD64"),
+            patch("subprocess.run") as run,
+            tempfile.TemporaryDirectory() as folder,
+        ):
+            root = Path(folder)
+            self.assertEqual(worker.guard(), "verify")
+            self.assertEqual(worker.key("unsigned"), "probe/desktop-rehearsal/windows-x64/122/unsigned.zip")
+            self.assertEqual(worker.key("engine"), "probe/desktop-v1/windows-x64.zip")
+            with self.assertRaises(ValueError):
+                worker.key("signed")
+            for changes in (
+                dict(RUNNER_ARCH="ARM64"),
+                dict(REHEARSAL_STAGE="notarize"),
+                dict(SIGNED_DIGEST="e" * 64),
+                dict(CLIENT_TARGET="macos-intel"),
+            ):
+                with patch.dict(os.environ, changes), self.assertRaises(ValueError):
+                    worker.guard()
+            for op in ("sign", "package"):
+                with self.assertRaises(ValueError):
+                    worker.execute(root, "verify", op)
+            run.assert_not_called()
+            run.return_value.returncode = 0
+            with patch.dict(os.environ, GITHUB_OUTPUT=str(root / "out")):
+                with self.assertRaises(FileNotFoundError):
+                    worker.execute(root, "verify", "work")
+
+                def confirmed(*args, **kwargs):
+                    (root / "verified.sha256").write_text(ENV["UNSIGNED_DIGEST"])
+                    return subprocess.CompletedProcess(args, 0)
+
+                run.side_effect = confirmed
+                worker.execute(root, "verify", "work")
+            self.assertEqual(run.call_args.args[0][-2:], ["client_check.py", "verify"])
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["ASSEMBLY_RUN"], "122")
+            self.assertFalse(any(k.startswith(("TEST_", "AWS_", "ACTIONS_", "GH_")) for k in env))
+            self.assertEqual((root / "out").read_text(), "verified=" + ENV["UNSIGNED_DIGEST"] + "\n")
+
     def test_manual_owner_on_native_intel_only(self):
         with (
             patch("platform.system", return_value="Darwin"),
@@ -52,7 +134,7 @@ class Rehearsal(unittest.TestCase):
 
     def test_native_apple_silicon(self):
         with (
-            patch.dict(os.environ, MAC_TARGET="macos-arm64", RUNNER_ARCH="ARM64"),
+            patch.dict(os.environ, CLIENT_TARGET="macos-arm64", RUNNER_ARCH="ARM64"),
             patch("platform.system", return_value="Darwin"),
             patch("platform.machine", return_value="arm64"),
             patch("subprocess.check_output", side_effect=lambda cmd: b"1" if cmd[-1] == "hw.optional.arm64" else b"0"),
@@ -61,7 +143,7 @@ class Rehearsal(unittest.TestCase):
             self.assertEqual(worker.key("engine"), "probe/desktop-v1/macos-arm64.zip")
             self.assertEqual(worker.clean_env()["ENGINE_RUN"], "52804017224")
             self.assertEqual(worker.clean_env()["MAC_TARGET"], "macos-arm64")
-            for changes in (dict(MAC_TARGET="macos-intel"), dict(RUNNER_ARCH="X64"), dict(MAC_TARGET="other")):
+            for changes in (dict(CLIENT_TARGET="macos-intel"), dict(RUNNER_ARCH="X64"), dict(CLIENT_TARGET="other")):
                 with patch.dict(os.environ, changes), self.assertRaises(ValueError):
                     worker.guard()
             with patch("platform.machine", return_value="x86_64"), self.assertRaises(ValueError):
@@ -72,7 +154,7 @@ class Rehearsal(unittest.TestCase):
 
     def test_recheck_reads_only_previous_packages_and_writes_only_to_fresh_run(self):
         with (
-            patch.dict(os.environ, INTEL_STAGE="verify", PREVIOUS_RUN="122", SIGNED_DIGEST="d" * 64),
+            patch.dict(os.environ, REHEARSAL_STAGE="verify", PREVIOUS_RUN="122", SIGNED_DIGEST="d" * 64),
             patch("platform.system", return_value="Darwin"),
             patch("platform.machine", return_value="x86_64"),
             patch("subprocess.check_output", side_effect=lambda cmd: b"GenuineIntel" if "-n" in cmd else b"0"),
@@ -83,7 +165,7 @@ class Rehearsal(unittest.TestCase):
             self.assertEqual(worker.key("verified"), "probe/intel-rehearsal/123/verified.zip")
             self.assertEqual(worker.key("engine"), "probe/desktop-v1/macos-intel.zip")
             for stage in ("assemble", "example", "notarize", "upgrade"):
-                with patch.dict(os.environ, INTEL_STAGE=stage), self.assertRaises(ValueError):
+                with patch.dict(os.environ, REHEARSAL_STAGE=stage), self.assertRaises(ValueError):
                     worker.guard()
             for invalid in ("123", "../122", "0", "122\n"):
                 with patch.dict(os.environ, PREVIOUS_RUN=invalid), self.assertRaises(ValueError):
@@ -140,7 +222,7 @@ class Rehearsal(unittest.TestCase):
         )
         with patch.dict(os.environ, secrets), patch("subprocess.run") as run:
             run.return_value.returncode = 0
-            for stage in worker.INPUTS:
+            for stage in worker.MAC_INPUTS:
                 for op in ("work", "sign", "package"):
                     if op != "work" and stage != "notarize":
                         with self.assertRaises(ValueError):
@@ -229,6 +311,12 @@ class Rehearsal(unittest.TestCase):
         workflows = Path(worker.__file__).resolve().parents[1] / ".github/workflows"
         caller = (workflows / "intel-rehearsal.yml").read_text()
         job = (workflows / "intel-worker.yml").read_text()
+        unsigned = (workflows / "desktop-worker.yml").read_text()
+        self.assertIn("runs-on: windows-2025", unsigned)
+        self.assertIn("environment: desktop-engines", unsigned)
+        self.assertIn("secrets.WINDOWS_TRANSFER", unsigned)
+        for secret in ("INTEL_TRANSFER", "macos-intel-signing", "SIGNER_", "TEST_", "HOSTED_"):
+            self.assertNotIn(secret, unsigned)
         for blocked in (
             "secrets: inherit",
             "upload-artifact",
@@ -237,12 +325,12 @@ class Rehearsal(unittest.TestCase):
             "depot-",
             "actions/cache",
         ):
-            self.assertNotIn(blocked, caller + job)
-        self.assertIn("needs: [assemble, example, notarize, verify, upgrade]", caller)
-        self.assertIn("needs: [assemble, example]", caller)
+            self.assertNotIn(blocked, caller + job + unsigned)
+        self.assertIn("needs: [plan, assemble, example, notarize, verify, upgrade]", caller)
+        self.assertIn("needs: [plan, assemble, example]", caller)
         self.assertIn("inputs.target == 'macos-arm64' && 'macos-26' || 'macos-26-intel'", job)
         self.assertEqual(caller.count("target: ${{ inputs.target }}"), 5)
-        self.assertIn("MAC_TARGET: ${{ inputs.target }}", job)
+        self.assertIn("CLIENT_TARGET: ${{ inputs.target }}", job)
         for name in (
             *worker.integration.SIGNING,
             "HOSTED_SIGNER_REVISION",

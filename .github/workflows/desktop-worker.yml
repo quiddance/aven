@@ -1,0 +1,101 @@
+name: Unsigned desktop rehearsal worker
+on:
+  workflow_call:
+    inputs:
+      target: {type: string, required: true}
+      stage: {type: string, required: true}
+      digest: {type: string, required: true}
+      unsigned: {type: string}
+      previous: {type: string}
+      receipt: {type: string}
+    outputs:
+      handoff:
+        value: ${{ jobs.worker.outputs.handoff }}
+      receipt:
+        value: ${{ jobs.worker.outputs.receipt }}
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  worker:
+    if: >-
+      github.workflow_ref == 'quiddance/aven/.github/workflows/intel-rehearsal.yml@refs/heads/main' &&
+      github.repository == 'quiddance/aven' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.actor_id == '767890' &&
+      inputs.target == 'windows-x64' && (inputs.stage == 'assemble' || inputs.stage == 'verify')
+    environment: desktop-engines
+    runs-on: windows-2025
+    timeout-minutes: 80
+    outputs:
+      handoff: ${{ steps.store.outputs.handoff || steps.work.outputs.verified }}
+      receipt: ${{ steps.store.outputs.receipt }}
+    env:
+      CLIENT_TARGET: ${{ inputs.target }}
+      REHEARSAL_STAGE: ${{ inputs.stage }}
+      PREVIOUS_RUN: ${{ inputs.previous }}
+      ENGINE_DIGEST: ${{ inputs.digest }}
+      UNSIGNED_DIGEST: ${{ inputs.unsigned }}
+      RECEIPT: ${{ inputs.receipt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/desktop_rehearsal.py
+            tools/desktop_client.py
+            tools/mac_integration.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Verify owner, runner and requested inputs
+        run: python -I tools/desktop_rehearsal.py check
+      - name: Get short-lived transfer credentials
+        id: reader
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: eu-central-1
+          role-to-assume: ${{ secrets.WINDOWS_TRANSFER }}
+          role-duration-seconds: 900
+          role-session-name: desktop-${{ github.run_id }}-${{ inputs.stage }}
+          mask-aws-account-id: true
+          retry-max-attempts: 3
+          output-credentials: true
+          output-env-credentials: false
+      - name: Retrieve and check private inputs
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.reader.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.reader.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.reader.outputs.aws-session-token }}
+          CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
+        run: python -I tools/desktop_rehearsal.py fetch
+      - uses: tryswift/setup-swift@8878a700c23da36ceec2cc4951e23013277683eb
+        if: inputs.stage == 'assemble'
+        with:
+          swift-version: '6.3.3'
+          windows-minimal: true
+      - name: Run isolated unsigned stage
+        id: work
+        run: python -I tools/desktop_rehearsal.py work
+      - name: Get fresh transfer credentials
+        id: writer
+        if: inputs.stage == 'assemble'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: eu-central-1
+          role-to-assume: ${{ secrets.WINDOWS_TRANSFER }}
+          role-duration-seconds: 900
+          role-session-name: desktop-${{ github.run_id }}-${{ inputs.stage }}
+          mask-aws-account-id: true
+          retry-max-attempts: 3
+          output-credentials: true
+          output-env-credentials: false
+      - name: Store the private, single-run handoff
+        id: store
+        if: inputs.stage == 'assemble'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.writer.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.writer.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.writer.outputs.aws-session-token }}
+          CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
+        run: python -I tools/desktop_rehearsal.py store

@@ -1,4 +1,4 @@
-"""Supervise a nonpublishing, native Mac rehearsal. Never print child output."""
+"""Supervise a nonpublishing, native desktop rehearsal. Never print child output."""
 
 import base64
 import hashlib
@@ -13,16 +13,21 @@ from pathlib import Path
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import desktop_client as client
 import mac_integration as integration
 
 WORKFLOW = "quiddance/aven/.github/workflows/intel-rehearsal.yml@refs/heads/main"
-INPUTS = {
+MAC_INPUTS = {
     "assemble": ("engine",),
     "example": ("engine", "unsigned"),
     "notarize": ("unsigned",),
     "verify": ("engine", "unsigned", "signed"),
     "upgrade": ("engine", "verified"),
 }
+UNSIGNED_INPUTS = {"assemble": ("engine",), "verify": ("engine", "unsigned")}
+# Every profile lists the inputs for its supported stages. An unsupported
+# platform or capability must never fall back to a different runner.
+PROFILES = {"macos-intel": MAC_INPUTS, "macos-arm64": MAC_INPUTS, "windows-x64": UNSIGNED_INPUTS}
 OUTPUTS = {"assemble": "unsigned", "notarize": "signed", "verify": "verified"}
 PHASES = {
     "source",
@@ -61,12 +66,41 @@ PHASES = {
 
 
 def target():
-    return integration.checked(os.environ["MAC_TARGET"], "macos-(intel|arm64)")
+    name = os.environ["CLIENT_TARGET"]
+    if name not in PROFILES:
+        raise ValueError("Unknown desktop target")
+    return name
+
+
+def inputs():
+    return PROFILES[target()]
+
+
+def plan():
+    profile = inputs()
+    previous = os.environ.get("PREVIOUS_RUN", "")
+    integration.checked(os.environ["ENGINE_DIGEST"], "[a-f0-9]{64}")
+    if previous:
+        integration.checked(previous, "[1-9][0-9]{0,19}")
+        if previous == os.environ["GITHUB_RUN_ID"]:
+            raise ValueError("Expected an earlier assembly")
+    for key, kind in (("UNSIGNED_DIGEST", "unsigned"), ("SIGNED_DIGEST", "signed"), ("RECEIPT", "unsigned")):
+        value = os.environ.get(key, "")
+        if previous and kind in profile["verify"]:
+            integration.checked(value, "[a-f0-9]{64}")
+        elif value:
+            raise ValueError("Unexpected recheck inputs")
+    stages = list(MAC_INPUTS)
+    selected = [s for s in profile if not previous or s in ("verify", "upgrade")]
+    return {
+        "stages": json.dumps(selected, separators=(",", ":")),
+        "expected": ",".join("success" if s in selected else "skipped" for s in stages),
+    }
 
 
 def guard():
-    arm = target() == "macos-arm64"
-    cpu_key, cpu_value = ("hw.optional.arm64", b"1") if arm else ("machdep.cpu.vendor", b"GenuineIntel")
+    system, machine, arch = client.HOSTS[target()]
+    mac = system == "Darwin"
     expected = {
         "GITHUB_WORKFLOW_REF": WORKFLOW,
         "GITHUB_REPOSITORY": "quiddance/aven",
@@ -77,29 +111,38 @@ def guard():
         "GITHUB_ACTOR_ID": "767890",
         "GITHUB_JOB": "worker",
         "RUNNER_ENVIRONMENT": "github-hosted",
-        "RUNNER_OS": "macOS",
-        "RUNNER_ARCH": "ARM64" if arm else "X64",
+        "RUNNER_OS": "macOS" if mac else system,
+        "RUNNER_ARCH": arch,
         "GITHUB_ACTIONS": "true",
     }
-    stage = os.environ["INTEL_STAGE"]
+    stage = os.environ["REHEARSAL_STAGE"]
     if (
         any(os.environ.get(key) != value for key, value in expected.items())
         or os.environ.get("RUNNER_DEBUG") == "1"
-        or platform.system() != "Darwin"
-        or platform.machine() != ("arm64" if arm else "x86_64")
-        or subprocess.check_output(["/usr/sbin/sysctl", "-n", cpu_key]).strip() != cpu_value
-        or subprocess.check_output(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"]).strip() == b"1"
+        or (platform.system(), platform.machine().lower()) != (system, machine)
+        or stage not in inputs()
     ):
         raise ValueError("Unexpected worker")
+    if mac:
+        cpu_key, cpu_value = (
+            ("hw.optional.arm64", b"1") if machine == "arm64" else ("machdep.cpu.vendor", b"GenuineIntel")
+        )
+        if (
+            subprocess.check_output(["/usr/sbin/sysctl", "-n", cpu_key]).strip() != cpu_value
+            or subprocess.check_output(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"]).strip() == b"1"
+        ):
+            raise ValueError("Expected native Mac")
+    elif os.environ.get("SIGNED_DIGEST") or os.environ.get("VERIFIED_DIGEST"):
+        raise ValueError("Unexpected signed input")
     integration.checked(os.environ["GITHUB_RUN_ID"], "[1-9][0-9]{0,19}")
     previous = os.environ.get("PREVIOUS_RUN", "")
     if previous:
         integration.checked(previous, "[1-9][0-9]{0,19}")
         if stage != "verify" or previous == os.environ["GITHUB_RUN_ID"]:
             raise ValueError("Only a fresh verification may read a previous run")
-    for kind in {"engine", *INPUTS[stage]}:
+    for kind in {"engine", *inputs()[stage]}:
         integration.checked(os.environ[kind.upper() + "_DIGEST"], "[a-f0-9]{64}")
-    if "unsigned" in INPUTS[stage]:
+    if "unsigned" in inputs()[stage]:
         integration.checked(os.environ["RECEIPT"], "[a-f0-9]{64}")
     return stage
 
@@ -114,7 +157,6 @@ def clean_env():
             "PATH",
             "TMPDIR",
             "LANG",
-            "INTEL_STAGE",
             "RECEIPT",
             "RUNNER_TEMP",
             "RUNNER_ENVIRONMENT",
@@ -136,6 +178,7 @@ def clean_env():
     }
     env.update(
         MODE="rehearse",
+        INTEL_STAGE=os.environ["REHEARSAL_STAGE"],
         MAC_TARGET=target(),
         ENGINE_RUN="52804017224" if target() == "macos-arm64" else "51453000094",
         AVEN_DISABLE_DIAGNOSTICS="1",
@@ -156,8 +199,12 @@ def key(kind):
     if kind == "engine":
         return f"probe/desktop-v1/{target()}.zip"
     run = os.environ["GITHUB_RUN_ID"]
-    if os.environ["INTEL_STAGE"] == "verify" and kind in {"signed", "unsigned"}:
+    if os.environ["REHEARSAL_STAGE"] == "verify" and kind in {"signed", "unsigned"}:
         run = os.environ.get("PREVIOUS_RUN") or run
+    if inputs() is UNSIGNED_INPUTS:
+        if kind != "unsigned":
+            raise ValueError("Unexpected handoff")
+        return f"probe/desktop-rehearsal/{target()}/{run}/unsigned.zip"
     return "probe/intel-rehearsal/" + run + "/" + kind + ".zip"
 
 
@@ -198,7 +245,7 @@ def signer(root, stage):
 
 
 def fetch(root, stage):
-    for kind in INPUTS[stage]:
+    for kind in inputs()[stage]:
         path = root.parent / (kind + ".zip")
         if path.exists() or path.is_symlink():
             raise ValueError("Unexpected input")
@@ -215,7 +262,10 @@ def fetch(root, stage):
         if kind == "engine":
             root.mkdir(mode=0o700)
             with ZipFile(path) as package:
-                if json.loads(package.read("client.json"))["target"] != target():
+                data = json.loads(package.read("client.json"))
+                if data["target"] != target() or (
+                    inputs() is UNSIGNED_INPUTS and data.get("rehearsal") != "unsigned-v1"
+                ):
                     raise ValueError("Unexpected package")
                 package.extractall(root)
             path.unlink()
@@ -323,6 +373,21 @@ def desktop_phase(log, root):
 
 
 def execute(root, stage, operation):
+    if inputs() is UNSIGNED_INPUTS:
+        if operation != "work" or stage not in inputs():
+            raise ValueError("Unexpected unsigned operation")
+        env = client.worker_env(target())
+        env["ASSEMBLY_RUN"] = os.environ.get("PREVIOUS_RUN") or os.environ["GITHUB_RUN_ID"]
+        marker = root / "verified.sha256"
+        if marker.exists() or marker.is_symlink():
+            raise ValueError("Unexpected previous result")
+        client.run_worker(root, target(), env, "client_check.py", stage)
+        if stage == "verify":
+            if marker.is_symlink() or marker.read_bytes() != os.environ["UNSIGNED_DIGEST"].encode("ascii"):
+                raise ValueError("Missing verification receipt")
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+                print("verified=" + os.environ["UNSIGNED_DIGEST"], file=output)
+        return
     env = clean_env()
     if operation == "work":
         operation = "prepare" if stage == "notarize" else stage
@@ -373,8 +438,16 @@ def store(root, stage):
 
 
 def main(operation):
+    if operation == "plan":
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+            for key, value in plan().items():
+                print(f"{key}={value}", file=output)
+        return
     stage = guard()
-    folder = Path(os.environ["RUNNER_TEMP"]) / "intel-rehearsal"
+    if inputs() is UNSIGNED_INPUTS and operation not in ("check", "fetch", "work"):
+        if operation != "store" or stage != "assemble":
+            raise ValueError("Unsupported capability")
+    folder = Path(os.environ["RUNNER_TEMP"]) / "desktop-rehearsal"
     root = folder / "worker"
     if operation == "check":
         folder.mkdir(mode=0o700)
@@ -388,5 +461,5 @@ if __name__ == "__main__":
     try:
         main(sys.argv[1])
     except Exception:
-        sys.exit("Protected Mac rehearsal step failed. Check the approved inputs and runner.")
-    print("Mac rehearsal step passed.")
+        sys.exit("Protected desktop rehearsal step failed. Check the approved inputs and runner.")
+    print("Desktop rehearsal step passed.")

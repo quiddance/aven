@@ -1,26 +1,26 @@
-name: Signed Mac rehearsal
-run-name: ${{ inputs.recheck_run && 'Verify prior signed Mac build' || 'Signed Mac rehearsal' }} · ${{ inputs.target }}
+name: Desktop rehearsal
+run-name: ${{ inputs.recheck_run && 'Verify prior desktop build' || 'Desktop rehearsal' }} · ${{ inputs.target }}
 on:
   workflow_dispatch:
     inputs:
       target:
-        description: Native Mac architecture
+        description: Native desktop target
         type: choice
         required: true
         default: macos-intel
-        options: [macos-intel, macos-arm64]
+        options: [macos-intel, macos-arm64, windows-x64]
       digest:
-        description: SHA-256 of the reviewed staged Mac package
+        description: SHA-256 of the reviewed staged desktop package
         required: true
         type: string
       recheck_run:
-        description: Optional previous signed run for verification and upgrade only
+        description: Optional prior assembly run for verification only
         type: string
       recheck_unsigned:
         description: Previous unsigned package SHA-256 (recheck only)
         type: string
       recheck_signed:
-        description: Previous signed package SHA-256 (recheck only)
+        description: Previous signed package SHA-256 (Mac rechecks only)
         type: string
       recheck_receipt:
         description: Previous assembly receipt SHA-256 (recheck only)
@@ -28,14 +28,40 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: signed-intel-rehearsal
+  group: ${{ inputs.target == 'windows-x64' && 'windows-x64-rehearsal' || 'signed-intel-rehearsal' }}
   cancel-in-progress: false
 jobs:
-  assemble:
+  plan:
     if: >-
-      inputs.recheck_run == '' && !inputs.recheck_unsigned && !inputs.recheck_signed && !inputs.recheck_receipt &&
       github.repository == 'quiddance/aven' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.run_attempt == 1 && github.actor_id == '767890'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      stages: ${{ steps.plan.outputs.stages }}
+      expected: ${{ steps.plan.outputs.expected }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/desktop_rehearsal.py
+            tools/desktop_client.py
+            tools/mac_integration.py
+          sparse-checkout-cone-mode: false
+      - id: plan
+        name: Check the target and all recheck hashes before allocating native runners
+        env:
+          CLIENT_TARGET: ${{ inputs.target }}
+          ENGINE_DIGEST: ${{ inputs.digest }}
+          PREVIOUS_RUN: ${{ inputs.recheck_run }}
+          UNSIGNED_DIGEST: ${{ inputs.recheck_unsigned }}
+          SIGNED_DIGEST: ${{ inputs.recheck_signed }}
+          RECEIPT: ${{ inputs.recheck_receipt }}
+        run: python3 -I tools/desktop_rehearsal.py plan
+  assemble:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.stages), 'assemble')
     permissions:
       contents: read
       id-token: write
@@ -48,7 +74,8 @@ jobs:
       INTEL_TRANSFER: ${{ secrets.INTEL_TRANSFER }}
       CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
   example:
-    needs: assemble
+    needs: [plan, assemble]
+    if: contains(fromJSON(needs.plan.outputs.stages), 'example')
     permissions:
       contents: read
       id-token: write
@@ -63,7 +90,8 @@ jobs:
       INTEL_TRANSFER: ${{ secrets.INTEL_TRANSFER }}
       CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
   notarize:
-    needs: [assemble, example]
+    needs: [plan, assemble, example]
+    if: contains(fromJSON(needs.plan.outputs.stages), 'notarize')
     permissions:
       contents: read
       id-token: write
@@ -89,11 +117,12 @@ jobs:
       TEST_NOTARY_KEY_ID: ${{ secrets.TEST_NOTARY_KEY_ID }}
       TEST_NOTARY_ISSUER: ${{ secrets.TEST_NOTARY_ISSUER }}
   verify:
-    needs: [assemble, notarize]
+    needs: [plan, assemble, example, notarize]
     if: >-
-      (cancelled() == false) &&
-      ((inputs.recheck_run == '' && needs.assemble.result == 'success' && needs.notarize.result == 'success') ||
-       (inputs.recheck_run != '' && needs.assemble.result == 'skipped' && needs.notarize.result == 'skipped'))
+      !cancelled() && needs.plan.result == 'success' &&
+      needs.assemble.result == (contains(fromJSON(needs.plan.outputs.stages), 'assemble') && 'success' || 'skipped') &&
+      needs.example.result == (contains(fromJSON(needs.plan.outputs.stages), 'example') && 'success' || 'skipped') &&
+      needs.notarize.result == (contains(fromJSON(needs.plan.outputs.stages), 'notarize') && 'success' || 'skipped')
     permissions:
       contents: read
       id-token: write
@@ -110,8 +139,8 @@ jobs:
       INTEL_TRANSFER: ${{ secrets.INTEL_TRANSFER }}
       CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
   upgrade:
-    needs: verify
-    if: cancelled() == false && needs.verify.result == 'success'
+    needs: [plan, verify]
+    if: cancelled() == false && needs.verify.result == 'success' && contains(fromJSON(needs.plan.outputs.stages), 'upgrade')
     permissions:
       contents: read
       id-token: write
@@ -126,20 +155,18 @@ jobs:
       CLIENT_BUCKET: ${{ secrets.CLIENT_BUCKET }}
   result:
     if: always()
-    needs: [assemble, example, notarize, verify, upgrade]
+    needs: [plan, assemble, example, notarize, verify, upgrade]
     permissions: {}
     runs-on: ubuntu-slim
     timeout-minutes: 2
     steps:
-      - name: Require all five fresh stages or both explicit verification stages
+      - name: Require the exact planned stages and a verified package digest
         env:
-          PREVIOUS: ${{ inputs.recheck_run }}
-          PREP: ${{ needs.assemble.result }},${{ needs.example.result }},${{ needs.notarize.result }}
-          CHECKS: ${{ needs.verify.result }},${{ needs.upgrade.result }}
+          PLAN: ${{ needs.plan.result }}
+          EXPECTED: ${{ needs.plan.outputs.expected }}
+          ACTUAL: ${{ needs.assemble.result }},${{ needs.example.result }},${{ needs.notarize.result }},${{ needs.verify.result }},${{ needs.upgrade.result }}
+          VERIFIED: ${{ needs.verify.outputs.handoff }}
         run: |
-          test "$CHECKS" = success,success
-          if [ -n "$PREVIOUS" ]; then
-            test "$PREP" = skipped,skipped,skipped
-          else
-            test "$PREP" = success,success,success
-          fi
+          test "$PLAN" = success
+          test "$ACTUAL" = "$EXPECTED"
+          echo "$VERIFIED" | grep -Eq '^[0-9a-f]{64}$'
