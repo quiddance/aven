@@ -111,6 +111,11 @@ def build(path, target, digest):
         root.mkdir(mode=0o700)
         archive.extractall(root)
     path.unlink()
+    script = Path(__file__).with_name("linux_engine_client.py") if target == "linux-arm64" else "client_check.py"
+    run_worker(root, target, worker_env(target), script)
+
+
+def worker_env(target):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -120,12 +125,16 @@ def build(path, target, digest):
     env.update(AVEN_DISABLE_DIAGNOSTICS="1", MODE="main-check")
     if target.startswith("macos-"):
         env.update(MACOSX_DEPLOYMENT_TARGET="14.0", RUSTUP_TOOLCHAIN="1.96.0")
-    script = Path(__file__).with_name("linux_engine_client.py") if target == "linux-arm64" else "client_check.py"
+    return env
+
+
+def run_worker(root, target, env, script, *args):
     result = subprocess.run(
-        [sys.executable, "-E", "-s", script],
+        [sys.executable, "-E", "-s", script, *args],
         cwd=root,
         env=env,
         check=False,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
