@@ -95,6 +95,8 @@ fn status_must_describe_the_list_and_use_only_the_matching_fields() {
         json!({"historyUnavailable":false,"empty":null}),
         json!({"historyUnavailable":false,"empty":"other"}),
         json!({"historyUnavailable":true,"empty":"query"}),
+        json!({"historyUnavailable":true,"empty":"commands"}),
+        json!({"historyUnavailable":true,"empty":"provider","provider":"Docs"}),
         json!({"historyUnavailable":false,"empty":"start","extra":true}),
         json!({"historyUnavailable":false,"empty":"commands","provider":"Name"}),
         json!({"historyUnavailable":false,"empty":"provider"}),

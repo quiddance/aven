@@ -5,13 +5,13 @@ import XCTest
 @testable import AvenCoreDesktopBridge
 
 final class DesktopCommandStatusTests: XCTestCase {
-    private func fixture() throws -> (DesktopWorkspace, DesktopCommandBar, SearchProvider) {
+    private func fixture(name: String = "Docs") throws -> (DesktopWorkspace, DesktopCommandBar, SearchProvider) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("workspace.json")
         var model = Workspace()
-        let provider = try XCTUnwrap(SearchProvider(name: "Docs", queryURL: "https://docs.test/?q={query}"))
+        let provider = try XCTUnwrap(SearchProvider(name: name, queryURL: "https://docs.test/?q={query}"))
         var preferences = ProfilePreferences()
         preferences.searchProviders = [provider]
         model.profiles[0].preferences = preferences
@@ -89,9 +89,14 @@ final class DesktopCommandStatusTests: XCTestCase {
     }
 
     func testProviderHintCarriesOnlyCurrentDisplayName() throws {
-        let (owner, bar, provider) = try fixture()
+        try checkProvider(name: "Docs", display: "Docs")
+        try checkProvider(name: "Docs\tSearch\nHelp", display: "Docs Search Help")
+    }
+
+    private func checkProvider(name: String, display: String) throws {
+        let (owner, bar, provider) = try fixture(name: name)
         defer { withExtendedLifetime(owner) {} }
-        bar.setQuery(provider.name)
+        bar.setQuery("Docs")
         let initial = DesktopCommandTransfer(bar: bar, includeFrequent: true, editorID: UUID())
         let list = try XCTUnwrap(frame(initial)["list"] as? [[String: Any]])
         let row = try XCTUnwrap(list.first { $0["hint"] as? String == "Press Tab to search" })
@@ -103,7 +108,8 @@ final class DesktopCommandStatusTests: XCTestCase {
         XCTAssertNotNil(initial.consume(click, expected: .provider(provider.id)))
         XCTAssertNil(initial.refresh())
         let transfer = DesktopCommandTransfer(bar: bar, includeFrequent: true, editorID: UUID())
-        XCTAssertEqual(try status(transfer), ["historyUnavailable": false, "empty": "provider", "provider": "Docs"])
+        XCTAssertEqual(try status(transfer), ["historyUnavailable": false, "empty": "provider", "provider": display])
+        XCTAssertEqual(bar.providerName, name)
         bar.clearProvider()
         XCTAssertNil(transfer.refresh())
     }

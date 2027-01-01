@@ -6,6 +6,25 @@ import Foundation
 // Both peers know this synthetic draft. Only scoped edit and key markers come back.
 private let draft = "https://command.invalid/"
 
+// An empty query can keep its prompt while a failed history read recovers.
+private func historyStatus(_ owner: DesktopWorkspace) throws -> Bool {
+    guard let bar = DesktopCommandBar(workspace: owner, editCurrent: false, addingSplit: false) else {
+        return false
+    }
+    let transfer = DesktopCommandTransfer(bar: bar, includeFrequent: true, editorID: UUID())
+    defer { transfer.retire() }
+    for count in [-1, 0] {
+        guard let request = bar.beginHistory(),
+            bar.finishHistory(
+                token: request.token, profile: request.profile, count: count, counted: false, read: { _ in nil }),
+            bar.historyUnavailable == (count < 0), var frame = transfer.refresh()
+        else { return false }
+        frame.append(10)
+        try FileHandle.standardOutput.write(contentsOf: frame)
+    }
+    return readLine() == "history verified"
+}
+
 private func exchange(provider: Bool) throws -> Bool {
     let files = FileManager.default
     let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -22,6 +41,7 @@ private func exchange(provider: Bool) throws -> Bool {
     let original = try JSONEncoder().encode(workspace)
     try original.write(to: path, options: .withoutOverwriting)
     let owner = try DesktopWorkspace(path: path.path)
+    if provider, try !historyStatus(owner) { return false }
     let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
     let root = DesktopWindowTransfer(owner: owner, window: state.windowID)
     guard let bar = DesktopCommandBar(workspace: owner, editCurrent: false, addingSplit: false),

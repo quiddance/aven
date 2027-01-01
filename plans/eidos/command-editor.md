@@ -48,3 +48,27 @@ cargo test --offline --locked
 cargo clippy --offline --locked --all-targets -- -D warnings
 cargo check --offline --locked --all-targets --target aarch64-pc-windows-msvc --target aarch64-unknown-linux-gnu
 ```
+
+## Empty results and history
+
+QUI-734 was checked against Aven `6ca33f06` on 1 January 2027,
+including the [Mac result stack](../../platforms/macos/Sources/AvenUI/CommandBar.swift),
+[Windows result notices](../../platforms/windows/WinUI/CommandBar.h)
+and [desktop metrics](../../platforms/desktop/prototype/appearance.h).
+The shared controls use Eidos `b27be025`.
+
+The [command owner](../../core/Sources/AvenCoreDesktopBridge/DesktopCommandBar.swift)
+classifies the current projection. Only editor frames carry the optional
+status. It contains a prompt kind, the current provider display name when
+needed and the history failure flag. Keep raw drafts out of the status.
+[Transfer](../../core/Sources/AvenCoreDesktopBridge/DesktopCommandTransfer.swift)
+checks the status again before acting. The existing [results view](../../platforms/desktop/command-view/src/lib.rs)
+renders plain text without creating selectable targets or replacing the field.
+
+[Swift owner checks](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopCommandStatusTests.swift)
+cover provider names, stale actions and command-only input.
+[Editor tests](../../platforms/desktop/command-view/tests/editor.rs) cover
+both layouts. The [paired check](../../platforms/desktop/command-view/examples/keyboard_exchange.rs)
+uses synthetic history failure and recovery, with no browsing data.
+Live provider transitions, native announcement, visual parity and motion
+still need verification.

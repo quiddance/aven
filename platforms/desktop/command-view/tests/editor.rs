@@ -376,19 +376,14 @@ fn status_refresh_preserves_input_and_live_results_on_both_hosts() {
                 false,
             ),
             (
-                json!({"historyUnavailable":true,"empty":"commands"}),
-                if mac { COMMANDS } else { START },
-                true,
-            ),
-            (
                 json!({"historyUnavailable":true,"empty":"start"}),
                 START,
                 true,
             ),
             (
-                json!({"historyUnavailable":true,"empty":"provider","provider":"東京"}),
+                json!({"historyUnavailable":false,"empty":"provider","provider":"東京"}),
                 PROVIDER,
-                true,
+                false,
             ),
         ]
         .into_iter()

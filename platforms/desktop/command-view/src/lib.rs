@@ -118,11 +118,7 @@ impl Hint {
             let text = match (platform, empty) {
                 (_, Empty::Provider(name)) => format!("Enter a search for {name}."),
                 (EditorPlatform::Mac, Empty::Commands) => "No matching commands.".into(),
-                (EditorPlatform::Windows, Empty::Commands | Empty::Query)
-                    if !status.history_unavailable =>
-                {
-                    "No matches.".into()
-                }
+                (EditorPlatform::Windows, Empty::Commands | Empty::Query) => "No matches.".into(),
                 _ => "Enter a web address or search.".into(),
             };
             hints.push(Self::Empty(text));

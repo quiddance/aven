@@ -62,9 +62,13 @@ fn status<'de, D: Deserializer<'de>>(data: D) -> Result<Option<Status>, D::Error
                 (None, None) if history_unavailable => None,
                 (Some("start"), None) => Some(Empty::Start),
                 (Some("query"), None) if !history_unavailable => Some(Empty::Query),
-                (Some("commands"), None) => Some(Empty::Commands),
+                (Some("commands"), None) if !history_unavailable => Some(Empty::Commands),
                 (Some("provider"), Some(name))
-                    if !name.trim().is_empty() && !name.chars().any(char::is_control) =>
+                    if !history_unavailable
+                        && !name.trim().is_empty()
+                        && !name
+                            .chars()
+                            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) =>
                 {
                     Some(Empty::Provider(name))
                 }

@@ -603,7 +603,16 @@ final class DesktopCommandBar {
             return unavailable ? EditorStatus(historyUnavailable: true, empty: nil, provider: nil) : nil
         }
         if let provider = workflow.provider {
-            return EditorStatus(historyUnavailable: unavailable, empty: .provider, provider: provider.name)
+            // Preserve the saved provider and its identity. Only the hint is single-line.
+            var name = ""
+            for scalar in provider.name.unicodeScalars {
+                let separator = scalar.properties.generalCategory == .control || CharacterSet.newlines.contains(scalar)
+                name.unicodeScalars.append(separator ? " " : scalar)
+            }
+            name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return EditorStatus(
+                historyUnavailable: false, empty: name.isEmpty ? .start : .provider,
+                provider: name.isEmpty ? nil : name)
         }
         let empty: EditorStatus.Empty
         if commandsOnly {

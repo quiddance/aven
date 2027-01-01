@@ -53,6 +53,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopCommandRankingTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandRowsTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandKeyboardTests",
+    "AvenCoreDesktopBridgeTests.DesktopCommandStatusTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandSubmissionTests",
     "AvenCoreDesktopBridgeTests.DesktopCommandTransferTests",
     "AvenCoreDesktopBridgeTests.DesktopConnectionBindingTests",
@@ -277,7 +278,7 @@ def check_find(swift, cargo):
 
 def check_command(swift, cargo):
     exchange(*build_peers(swift, cargo, "command", "keyboard_exchange"))
-    print("Command: Swift and Rust verified Shift-Return and both provider Tab decisions", flush=True)
+    print("Command: verified history recovery, Shift-Return and both provider Tab decisions", flush=True)
 
 
 def check_library(swift, cargo):

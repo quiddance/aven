@@ -88,7 +88,47 @@ mod keys {
         handled == 1
     }
 
+    fn history_status(platform: EditorPlatform) {
+        let initial = frame();
+        let data: serde_json::Value = serde_json::from_str(&initial).unwrap();
+        let mut ui = Ui::new("Commands", "space.aven.component", 640., 360.);
+        let mut view = CommandEditor::mount_with_keys(
+            &mut ui,
+            data["session"].as_str().unwrap(),
+            LABEL,
+            String::new(),
+            platform,
+            |_| panic!("Status must be passive"),
+            |_| false,
+        )
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let prompt = "Enter a web address or search.";
+        let warning = "Browsing history is temporarily unavailable.";
+        let check = |ui: &Ui, failed: bool| {
+            let nodes = ui.inspect();
+            assert_eq!(nodes.iter().filter(|n| n.text == prompt).count(), 1);
+            assert_eq!(
+                nodes.iter().filter(|n| n.text == warning).count(),
+                usize::from(failed)
+            );
+            nodes.iter().find(|n| n.label == LABEL).unwrap().id
+        };
+        assert!(view.apply(0, 1, Some(initial.as_bytes())));
+        let field = check(&ui, true);
+        assert!(view.apply(0, 2, Some(frame().as_bytes())));
+        assert_eq!(check(&ui, false), field);
+        view.retire();
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.id == field || n.text == warning || n.text == prompt));
+        println!("history verified");
+        io::stdout().flush().unwrap();
+    }
+
     fn provider(platform: EditorPlatform) {
+        history_status(platform);
         let initial = frame();
         let data: serde_json::Value = serde_json::from_str(&initial).unwrap();
         let session = data["session"].as_str().unwrap();
