@@ -1,4 +1,4 @@
-# Shared workspace navigation · QUI-680 through QUI-683
+# Shared workspace navigation · QUI-680 through QUI-685
 
 ## What is shared
 
@@ -12,8 +12,12 @@ The [footer](sidebar-footer.md), [Library rail](library-rail.md), [drawer](../..
 
 On 1 January 2027 the behavioral references were Aven `afa2544e`, the sources linked in the three component descriptions, [Mac Library](../../platforms/macos/Sources/AvenUI/LibraryView.swift), [Windows Library](../../platforms/windows/WinUI/LibraryView.h) and [the Windows flyout](../../platforms/windows/WinUI/DownloadViews.h). Implementation uses Eidos `d3d5f3b` and the existing Aven icon catalog. The current users' applications still run the original routes.
 
-[The combined fixture](../../tools/eidos-settings-probe/src/workspace.rs) mounts sidebar rows and footer, Library navigation, Downloads, Archived Tabs and Spaces in a single Eidos root. It has synthetic inputs and no browser effects. The [interaction tests](../../tools/eidos-settings-probe/tests/workspace.rs) cover Mac and Windows entry, selection, reselect, Back, reopen, tab selection and retired clicks. The Windows flyout handoff is simulated. [Drawer tests](../../platforms/desktop/library-view/tests/drawer.rs) cover retention, stale input, batched revocation and teardown.
+[The combined fixture](../../tools/eidos-settings-probe/src/workspace.rs) mounts sidebar rows and footer, Library navigation, Downloads, Media and Clipboard, Archived Tabs and Spaces in a single Eidos root. It has synthetic inputs and no browser effects. The [interaction tests](../../tools/eidos-settings-probe/tests/workspace.rs) cover Mac and Windows entry, selection, reselect, Back, reopen, tab selection and retired clicks. The Windows flyout handoff is simulated. [Drawer tests](../../platforms/desktop/library-view/tests/drawer.rs) cover retention, stale input, batched revocation and teardown.
+
+The [section tests](../../tools/eidos-settings-probe/tests/library_sections.rs) drive the [same search editor](library-field.md) in Downloads, [Media and Clipboard](media-list.md) and Archived Tabs. Each section owns one editor during edits. Synthetic result sets check filtering, clearing and rejection of outdated choices, including a click during an edit. The fixture contains no real clipboard data. It does not implement production search policy.
 
 The [AppKit fixture](../../tools/eidos-settings-probe/native/WorkspaceHost.swift) uses the same root. Build on Mac using the combined settings probe static library, EidosHost, WorkspaceProbe.h, AvenIcon.swift and AvenKit's icon catalog and resources. Place AvenIcons.ttf beside the executable. Run only with `--guest-workspace` in a hidden disposable Mac VM with audio and clipboard sharing off. Two separate temporary homes passed with visible controls, retained rail buttons, correctly retired targets and no extra actions. This exercises AppKit target-action delivery. It does not verify physical input or pixels.
+
+On 1 January 2027 an additional guest-only AppKit check used two disposable homes. Entering Studio in Media retained the field editor, removed the nonmatching Clipboard choice and allowed Clear Search to restore it. This check used a local harness. The repeatable section tests above cover the shared controls. Eidos reported local work on scrolling (`01c5c6a1`) and reactive placeholders (`cd37ccfe`). Neither is part of the pin tested here.
 
 Outstanding checks include horizontal overflow and selection reveal with Eidos, native mouse-down timing, real profile changes, menu and edit effects, Windows flyout and WinUI controls, assistive technology, shortcuts, focus, transitions, reduced motion and the visual comparison against current main. The fixture does not open files, restore tabs or authenticate users. Keep existing E2Es unchanged and activation blocked.

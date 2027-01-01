@@ -35,16 +35,20 @@ impl Admission {
             self.retire();
             return false;
         }
-        let next = current + 1;
-        let accepted = (self.edit)(next, text, clear);
-        self.admitting.set(false);
-        // A nested refusal or owner dismissal takes precedence.
-        if !accepted || self.generation.get() != Some(current) {
-            self.retire();
-            return false;
-        }
-        self.generation.set(Some(next));
-        true
+        // Publish reactive result updates only once the owner has accepted the
+        // generation. Direct reentrant edits and synchronous dismissal still win.
+        batch(|| {
+            let next = current + 1;
+            let accepted = (self.edit)(next, text, clear);
+            self.admitting.set(false);
+            // A nested refusal or owner dismissal takes precedence.
+            if !accepted || self.generation.get() != Some(current) {
+                self.retire();
+                return false;
+            }
+            self.generation.set(Some(next));
+            true
+        })
     }
 }
 

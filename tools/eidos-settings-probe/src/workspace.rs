@@ -1,15 +1,19 @@
 //! Disposable host for the real shared sidebar and Library controls. No browser effects.
 use aven_download_view::{DownloadView, Host};
+use aven_library_view::media::{
+    Clipboard, Files, MediaAction, MediaFrame, MediaKind, MediaList, MediaRow,
+};
 use aven_library_view::{
     board::{BoardAction, BoardFrame, BoardRow, Card, CardContent, SpacesBoard},
-    ArchiveView, LibraryDrawer, RailAction, RailFrame, RailLayout, RailSection,
+    ArchiveSearch, LibraryDrawer, LibraryField, RailAction, RailFrame, RailLayout, RailSection,
+    SearchFrame,
 };
 use aven_sidebar_view::{
     footer::{Action, Footer, FooterView, Platform, Space},
     SidebarView,
 };
 use eidos::{effect, on_cleanup, signal, style, Align, HostIntents, Signal, Ui};
-use RailSection::{Archived, Downloads, Spaces};
+use RailSection::{Archived, Downloads, Media, Spaces};
 
 const WINDOW: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000000";
 const SPACE: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
@@ -100,10 +104,11 @@ impl Fixture {
                 }
                 match action {
                     RailAction::Back => owner.go("back", None),
+                    RailAction::Select(Media) => owner.go("media", Some(Media)),
                     RailAction::Select(Spaces) => owner.go("spaces", Some(Spaces)),
                     RailAction::Select(Archived) => owner.go("archive", Some(Archived)),
                     RailAction::Select(Downloads) => owner.go("downloads", Some(Downloads)),
-                    _ => unreachable!("only the three available destinations are mounted"),
+                    _ => unreachable!("only the four available destinations are mounted"),
                 }
             },
             move |ui, section| body.content(ui, section),
@@ -120,7 +125,7 @@ impl Fixture {
                 assert!(drawer.update(RailFrame {
                     opening: &opening,
                     revision: state.revision,
-                    available: &[Downloads, Spaces, Archived],
+                    available: &[Media, Downloads, Spaces, Archived],
                     selected,
                     back_help: "Back to Browser",
                     layout
@@ -131,6 +136,122 @@ impl Fixture {
 
     fn content(&self, ui: &mut Ui, section: RailSection) {
         let session = format!("BBBBBBBB-BBBB-CCCC-DDDD-{:012X}", self.route.get().revision);
+        if section == Spaces {
+            let owner = self.clone();
+            let expected = session.clone();
+            let mut view = SpacesBoard::mount(ui, &session, move |intent| {
+                if owner.route.get().section == Some(Spaces)
+                    && intent.session == expected
+                    && intent.revision == 1
+                    && intent.space.as_deref() == Some(SPACE)
+                    && matches!(intent.action, BoardAction::Tab(ref id) if id == TAB)
+                {
+                    owner.go("tab", None);
+                }
+            })
+            .unwrap();
+            assert!(view.apply(board(session)));
+            on_cleanup(move || drop(view));
+            return;
+        }
+        let label = match section {
+            Media => "Search Media & Clipboard",
+            Downloads => "Search Downloads",
+            Archived => "Search Archived Tabs",
+            _ => unreachable!(),
+        };
+        let suffix = if self.platform == Platform::Mac {
+            "…"
+        } else {
+            ""
+        };
+        let projection = signal((0u64, Sample::All));
+        let input = projection.clone();
+        let owner = self.clone();
+        let edit = move |generation, text: String, clear| {
+            if owner.route.get().section != Some(section)
+                || !owner.sink.send(if clear { "clear" } else { "edit" })
+            {
+                return false;
+            }
+            // Only fixed synthetic responses. Query text never crosses the host interface.
+            let sample = match (section, text.as_str()) {
+                (_, "") => Sample::All,
+                (Media, "Studio") | (Downloads, "Interrupted") | (Archived, "東京") => {
+                    Sample::Match
+                }
+                _ => Sample::Empty,
+            };
+            input.set((generation, sample));
+            true
+        };
+        let opening = self.route.get().revision;
+        let prompt = format!("{label}{suffix}");
+        if section == Archived {
+            let windows = self.platform == Platform::Windows;
+            let mut view =
+                ArchiveSearch::mount_header(ui, &session, &prompt, false, edit, |_, _| {}).unwrap();
+            effect(move || {
+                let (generation, sample) = projection.get();
+                let token = sample_id(opening, generation);
+                let mut data: serde_json::Value =
+                    serde_json::from_str(ARCHIVE.lines().next().unwrap()).unwrap();
+                data["session"] = token.as_str().into();
+                data["rows"].as_array_mut().unwrap().truncate(match sample {
+                    Sample::All => 3,
+                    Sample::Match => 1,
+                    Sample::Empty => 0,
+                });
+                eidos::untrack(|| {
+                    assert!(view.apply(
+                        SearchFrame {
+                            opening: &session,
+                            generation,
+                            session: &token,
+                            revision: 1,
+                            body: Some(&serde_json::to_vec(&data).unwrap())
+                        },
+                        if windows && sample == Sample::Empty {
+                            "No Matches"
+                        } else {
+                            "No Archived Tabs"
+                        },
+                        |_| "recent".into()
+                    ))
+                });
+            });
+            return;
+        }
+        let field = LibraryField::mount(ui, &session, &prompt, "", false, edit).unwrap();
+        on_cleanup(move || drop(field));
+        let body = self.clone();
+        let active = projection.clone();
+        ui.for_each_keyed_layout(
+            eidos::Layout::Column,
+            style! {grow:1,shrink:1,min_height:0,align:Align::Stretch},
+            move || vec![projection.get()],
+            |p| p.0,
+            move |ui, row| {
+                ui.style(|| style! {grow:1,min_height:0,align:Align::Stretch});
+                let (revision, sample) = row.get();
+                let token = sample_id(opening, revision);
+                let current = active.clone();
+                let route = body.route.clone();
+                body.results(ui, section, token, sample, move || {
+                    route.get().section == Some(section) && current.get().0 == revision
+                });
+            },
+        );
+    }
+
+    fn results(
+        &self,
+        ui: &mut Ui,
+        section: RailSection,
+        session: String,
+        sample: Sample,
+        current: impl Fn() -> bool + 'static,
+    ) {
         match section {
             Downloads => {
                 let (host, index) = match self.platform {
@@ -150,43 +271,89 @@ impl Fixture {
                 let mut data: serde_json::Value =
                     serde_json::from_str(TRANSFERS.lines().nth(index).unwrap()).unwrap();
                 data["window"] = WINDOW.into();
+                data["rows"].as_array_mut().unwrap().retain(|row| {
+                    sample == Sample::All
+                        || (sample == Sample::Match && row["title"] == "Interrupted.zip")
+                });
                 data["token"] = session.into();
                 assert!(view.apply(1, 1, &serde_json::to_vec(&data).unwrap()));
                 on_cleanup(move || drop(view));
             }
-            Archived => {
-                let mut view = ArchiveView::mount(ui, &session, |_| {}).unwrap();
-                let mut data: serde_json::Value =
-                    serde_json::from_str(ARCHIVE.lines().next().unwrap()).unwrap();
-                data["session"] = session.into();
-                assert!(view.apply(
-                    1,
-                    Some(&serde_json::to_vec(&data).unwrap()),
-                    "No Archived Tabs",
-                    |_| "recent".into()
-                ));
-                on_cleanup(move || drop(view));
-            }
-            Spaces => {
-                let owner = self.clone();
-                let expected = session.clone();
-                let mut view = SpacesBoard::mount(ui, &session, move |intent| {
-                    if owner.route.get().section == Some(Spaces)
-                        && intent.session == expected
-                        && intent.revision == 1
-                        && intent.space.as_deref() == Some(SPACE)
-                        && matches!(intent.action, BoardAction::Tab(ref id) if id == TAB)
-                    {
-                        owner.go("tab", None);
+            Media => {
+                let selected = signal((1u64, None::<u64>));
+                let selection = selected.clone();
+                let sink = self.sink.clone();
+                let mut view = MediaList::mount(ui, &session, move |revision, action| {
+                    let token = match action {
+                        MediaAction::Clipboard(1) => 1,
+                        MediaAction::File(2) => 2,
+                        _ => return,
+                    };
+                    if current() && selection.get().0 == revision && sink.send("selection") {
+                        selection.set((revision + 1, Some(token)));
                     }
                 })
                 .unwrap();
-                assert!(view.apply(board(session)));
-                on_cleanup(move || drop(view));
+                effect(move || {
+                    let (revision, choice) = selected.get();
+                    let row = |token, title: &str, kind| MediaRow {
+                        token,
+                        title: title.into(),
+                        detail: "Today".into(),
+                        kind,
+                        temporary: false,
+                        selected: choice == Some(token),
+                        enabled: true,
+                    };
+                    assert!(view.apply(MediaFrame {
+                        opening: &session,
+                        revision,
+                        filtered: sample != Sample::All,
+                        clipboard: Clipboard::History {
+                            paused: false,
+                            options: false,
+                            rows: if sample == Sample::All {
+                                vec![row(1, "Board notes", MediaKind::Text)]
+                            } else {
+                                vec![]
+                            }
+                        },
+                        files: Files::Recent {
+                            loading: false,
+                            refresh: false,
+                            notice: None,
+                            rows: if sample != Sample::Empty {
+                                vec![row(2, "Studio.png", MediaKind::Image)]
+                            } else {
+                                vec![]
+                            }
+                        },
+                    }));
+                });
             }
             _ => unreachable!("unavailable destination"),
         }
     }
+}
+
+// The synthetic section and edit counters occupy disjoint halves of the ID.
+fn sample_id(opening: u64, revision: u64) -> String {
+    let raw = format!("{opening:016X}{revision:016X}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &raw[..8],
+        &raw[8..12],
+        &raw[12..16],
+        &raw[16..20],
+        &raw[20..]
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Sample {
+    All,
+    Match,
+    Empty,
 }
 
 fn board(session: String) -> BoardFrame {
