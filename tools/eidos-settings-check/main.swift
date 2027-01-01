@@ -545,7 +545,38 @@ private func checkPanes(
         else { return false }
     }
     try rows()
-    let state = profileState(UInt64(requests.count + 1))
+    let entry = profileState(UInt64(requests.count + 1))
+    try send(profiles.present(from: target, current: host, admitted: true, availability: entry))
+    struct ProviderInput: Decodable {
+        let revision: UInt64
+        let name, queryURL: String
+    }
+    struct ProviderCheck: Encodable {
+        let token: UInt64
+        let duplicate: Bool
+    }
+    while true {
+        guard let line = readLine() else { return false }
+        let data = Data(line.utf8)
+        if line.hasPrefix("{") {
+            let input = try JSONDecoder().decode(ProviderInput.self, from: data)
+            let result = profiles.validateProvider(
+                input.name, queryURL: input.queryURL, revision: input.revision,
+                current: host, admitted: true, availability: entry)
+            try send(JSONEncoder().encode(result.map { ProviderCheck(token: $0.token, duplicate: $0.duplicate) }))
+            continue
+        }
+        guard
+            case .addProvider(let target, let provider) = profiles.resolve(
+                data, current: host, admitted: true, availability: entry),
+            target == destination(8), provider.name == "Atlas",
+            provider.queryURL == "https://atlas.invalid/?q={query}",
+            profiles.resolve(data, current: host, admitted: true, availability: entry) == nil
+        else { return false }
+        break
+    }
+    try rows()
+    let state = profileState(UInt64(requests.count + 2))
     try send(profiles.present(from: target, current: host, admitted: true, availability: state))
     guard select(.autofill), !profiles.isCurrent(current: host, admitted: true, availability: state) else {
         return false

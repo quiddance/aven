@@ -497,7 +497,16 @@ fn preferences_window(window: &Id, windows: bool) {
     let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
     let navigation = id();
     let sessions = Sessions::new(id(), id(), id()).unwrap();
-    let mut view = SettingsPanes::mount(
+    let validate = |revision: u64, name: &str, query: &str| {
+        emit(
+            serde_json::json!({"revision":revision, "name":name,"queryURL":query})
+                .to_string()
+                .as_bytes(),
+        );
+        let result: serde_json::Value = serde_json::from_str(&line()).unwrap();
+        Some((result["token"].as_u64()?, result["duplicate"].as_bool()?))
+    };
+    let mut view = SettingsPanes::mount_with_provider_validation(
         &mut ui,
         window,
         PaneSessions {
@@ -509,6 +518,7 @@ fn preferences_window(window: &Id, windows: bool) {
             shortcuts: id(),
             protection: id(),
         },
+        validate,
         emit,
     )
     .unwrap();
@@ -633,7 +643,8 @@ fn preferences_window(window: &Id, windows: bool) {
     let mut old_folder = None;
     let mut old_engine = None;
     let mut old_remove = None;
-    for revision in 1..=8 {
+    let mut old_add = None;
+    for revision in 1..=9 {
         let nav = line();
         let frame = line();
         assert!(view.present(
@@ -698,7 +709,30 @@ fn preferences_window(window: &Id, windows: bool) {
                 old_remove = Some(remove);
                 assert!(click(&mut ui, remove));
             }
+            8 => {
+                let name = node(&ui, "Provider name");
+                let address = node(&ui, "Provider query URL");
+                let add = node(&ui, "Add Provider");
+                assert!(!click(&mut ui, add));
+                edit(&mut ui, name, "Catalog");
+                assert!(ui
+                    .inspect()
+                    .iter()
+                    .any(|n| n.text == "A provider with this name already exists."));
+                edit(&mut ui, address, "https://atlas.invalid/?q=%s");
+                assert!(!click(&mut ui, add));
+                edit(&mut ui, name, "Atlas");
+                edit(&mut ui, address, "invalid");
+                assert!(!click(&mut ui, add));
+                edit(&mut ui, address, "https://atlas.invalid/?q=%s");
+                assert_eq!(name, node(&ui, "Provider name"));
+                assert_eq!(address, node(&ui, "Provider query URL"));
+                assert!(click(&mut ui, add));
+                old_add = Some(add);
+            }
             _ => {
+                assert!(!click(&mut ui, old_add.unwrap()));
+                assert!(!ui.inspect().iter().any(|n| n.label == "Remove Atlas"));
                 assert!(!click(&mut ui, old_remove.unwrap()));
                 let remove = node(&ui, "Remove Index");
                 let section = node(&ui, "Passwords & Autofill");

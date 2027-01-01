@@ -1,4 +1,5 @@
-//! The owner binds this presentation to one profile. No profile ID, path or URL is sent back.
+//! The owner binds this presentation to one profile. Only the opt-in validator
+//! receives raw draft text. Action messages carry no profile ID, path or URL.
 use crate::preferences::{present, ActionTitle, Binding, Group, Menu, Object, PageStyle};
 use aven_desktop_identity::Id;
 use eidos::{effect, signal, style, untrack, Align, Choice, Ui};

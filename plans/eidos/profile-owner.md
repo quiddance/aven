@@ -65,6 +65,16 @@ The typed request carries the selected target and provider identity.
 Presenting the prompt and rechecking access before removal are host
 responsibilities outside this preview.
 
+The local Add Provider validator receives committed text for both fields.
+Discard the previous proposal on every edit for the current revision.
+The owner checks name uniqueness and query-template validity with
+AvenCore and verifies the next presentation would still fit. A positive
+token identifies one approved proposal for that revision. Zero disables
+Add. A missing response means the owner cannot validate the request.
+Recheck access, selection, the ordered saved providers and their exact
+addresses before returning the proposal. Never send draft text in the
+action or persist it as part of validation.
+
 The browsing-data links can request only their six destinations. Clear Data
 opens Chromium controls without deleting anything. No picker, page, preference
 write or persistence operation runs here.

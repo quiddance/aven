@@ -43,8 +43,30 @@ The [Mac group](../../platforms/macos/Sources/AvenUI/SearchProviderSettings.swif
 and [Windows list](../../platforms/windows/WinUI/SettingsWindow.h)
 supply the behavior and wording. The paired exercise requests removal
 of the second provider, rejects replay and shows the same row on refresh.
-The native confirmation, add form, narrow layouts, duplicate-name
+The native confirmation, narrow layouts, duplicate-name
 accessibility and Mac dividers remain open.
+
+### Provider entry · QUI-750
+
+`SettingsPanes::mount_with_provider_validation` enables the shared form
+when the custom list is present. The original mount keeps the rows only.
+Enter a provider name and query template. Committed edits pass both raw
+fields to the local validator, even when invalid. Do not log them.
+The owner checks the selected profile using [AvenCore](../../core/Sources/AvenCore/SearchProvider.swift).
+Duplicate names take priority over a malformed template. On Windows,
+feedback requests a polite announcement. Add Provider is enabled only
+when the approved values match both visible fields. Clicking sends
+`addProvider|token`. An accepted request proposes a new provider without
+saving it or running a search.
+
+The paired exercise at Aven `a7a90f7e` on 1 January 2027 uses the same
+native sources and Eidos revision as QUI-749. It tests duplicate names,
+an invalid address, replacement, normalization of `%s`, editor identity,
+one-shot submission and replay. The pinned toolkit uses the accessible
+field names as placeholders and cannot distinguish marked text equal to
+committed text. Verify both after the Eidos input update. A replacement
+frame currently clears the draft. Retaining it during an unrelated
+refresh for the same profile is still required before activation.
 
 Folder text must be nonblank and at most 255 UTF-8 bytes. Reject dot,
 double dot, controls, slash, backslash and colon. Supply no full paths.
