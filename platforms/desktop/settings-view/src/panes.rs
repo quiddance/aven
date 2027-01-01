@@ -4,6 +4,7 @@ use crate::{
     autofill::AutofillControls,
     general::{GeneralPane, OptionalGroups, Sessions},
     links::LinksSettings,
+    profile_picker::ProfilePicker,
     profiles::{ProfileControls, ValidateProvider},
     protection::ProtectionControls,
     shortcuts::ShortcutControls,
@@ -33,6 +34,11 @@ pub enum Pane<'a> {
     },
     Profiles {
         revision: u64,
+        frame: &'a [u8],
+    },
+    ManagedProfiles {
+        revision: u64,
+        header: &'a [u8],
         frame: &'a [u8],
     },
     Links {
@@ -71,6 +77,7 @@ pub struct SettingsPanes {
     general: GeneralPane,
     links: LinksSettings,
     profiles: ProfileControls,
+    picker: Option<ProfilePicker>,
     protection: ProtectionControls,
     autofill: AutofillControls,
     shortcuts: ShortcutControls,
@@ -86,7 +93,7 @@ impl SettingsPanes {
         sessions: PaneSessions,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_inner(ui, window, sessions, None, emit)
+        Self::mount_inner(ui, window, sessions, None, None, emit)
     }
 
     /// Opt in to the draft form on frames that expose custom providers.
@@ -98,13 +105,33 @@ impl SettingsPanes {
         validate: impl Fn(u64, &str, &str) -> Option<(u64, bool)> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_inner(ui, window, sessions, Some(Rc::new(validate)), emit)
+        Self::mount_inner(ui, window, sessions, None, Some(Rc::new(validate)), emit)
+    }
+
+    /// Section 4 must now be a paired header and body on every delivery.
+    pub fn mount_with_profile_picker(
+        ui: &mut Ui,
+        window: &Id,
+        sessions: PaneSessions,
+        picker_session: &Id,
+        validate: impl Fn(u64, &str, &str) -> Option<(u64, bool)> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::mount_inner(
+            ui,
+            window,
+            sessions,
+            Some(picker_session),
+            Some(Rc::new(validate)),
+            emit,
+        )
     }
 
     fn mount_inner(
         ui: &mut Ui,
         window: &Id,
         sessions: PaneSessions,
+        picker_session: Option<&Id>,
         validate: Option<Rc<ValidateProvider>>,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
@@ -125,10 +152,11 @@ impl SettingsPanes {
             &autofill,
             &shortcuts,
         ];
-        if ids
-            .iter()
-            .enumerate()
-            .any(|(i, id)| general.contains(id) || ids[..i].contains(id))
+        if picker_session.is_some_and(|id| general.contains(id) || ids.contains(&id))
+            || ids
+                .iter()
+                .enumerate()
+                .any(|(i, id)| general.contains(id) || ids[..i].contains(id))
         {
             return None;
         }
@@ -141,6 +169,7 @@ impl SettingsPanes {
         let mut autofill_controls = None;
         let mut protection_controls = None;
         let mut profile_controls = None;
+        let mut picker = None;
         let mut sidebar = None;
         let mut pane = None;
         let mut link_controls = None;
@@ -175,16 +204,39 @@ impl SettingsPanes {
                         emit(e)
                     })
                 });
-                profile_controls = scroll_section(ui, &visible, 4, |ui| {
-                    let emit = emit.clone();
+                let active = signal(None);
+                let body_emit = emit.clone();
+                let body_active = active.clone();
+                let body = |ui: &mut Ui| {
                     ProfileControls::mount_inner(
                         ui,
                         window.as_str(),
                         profiles.as_str(),
+                        body_active,
                         validate,
-                        move |e| emit(e),
+                        move |e| body_emit(e),
                     )
-                });
+                };
+                if let Some(session) = picker_session {
+                    let shown = visible.clone();
+                    let picker_emit = emit.clone();
+                    ui.column(
+                        style! {grow:1,shrink:1,min_width:0,min_height:0,gap:8},
+                        |ui| {
+                            picker = ProfilePicker::mount_inner(
+                                ui,
+                                window.as_str(),
+                                session.as_str(),
+                                active,
+                                move |e| picker_emit(e),
+                            );
+                            profile_controls = scroll_section(ui, &visible, 4, body);
+                        },
+                    )
+                    .visible(move || shown.get() == Some(4));
+                } else {
+                    profile_controls = scroll_section(ui, &visible, 4, body);
+                }
                 shortcut_controls = scroll_section(ui, &visible, 9, |ui| {
                     let emit = emit.clone();
                     ShortcutControls::mount(ui, window.as_str(), shortcuts.as_str(), move |e| {
@@ -205,6 +257,11 @@ impl SettingsPanes {
             autofill: autofill_controls?,
             shortcuts: shortcut_controls?,
             profiles: profile_controls?,
+            picker: if picker_session.is_some() {
+                Some(picker?)
+            } else {
+                None
+            },
             protection: protection_controls?,
             visible,
         })
@@ -239,9 +296,28 @@ impl SettingsPanes {
                 (Some(3), Pane::Protection { revision, frame }) => {
                     self.protection.apply(revision, Some(frame))
                 }
-                (Some(4), Pane::Profiles { revision, frame }) => {
-                    self.profiles
-                        .apply_with_previous(revision, Some(frame), previous)
+                (Some(4), Pane::Profiles { revision, frame }) if self.picker.is_none() => self
+                    .profiles
+                    .apply_with_previous(revision, Some(frame), previous, None),
+                (
+                    Some(4),
+                    Pane::ManagedProfiles {
+                        revision,
+                        header,
+                        frame,
+                    },
+                ) => {
+                    self.picker.as_mut().is_some_and(|picker| {
+                        // Consume the same revision on both sides even if the header
+                        // fails. Nothing becomes visible before the batch completes.
+                        let mac = picker.apply_header(revision, Some(header));
+                        self.profiles.apply_with_previous(
+                            revision,
+                            mac.map(|_| frame),
+                            previous,
+                            mac,
+                        )
+                    })
                 }
                 (Some(5), Pane::Autofill { revision, frame }) => {
                     self.autofill.apply(revision, Some(frame))
@@ -266,6 +342,9 @@ impl SettingsPanes {
         self.general.clear(0);
         self.links.apply(0, None);
         self.profiles.apply(0, None);
+        if let Some(picker) = &mut self.picker {
+            picker.apply(0, None);
+        }
         self.protection.apply(0, None);
         self.autofill.apply(0, None);
         self.shortcuts.apply(0, None);

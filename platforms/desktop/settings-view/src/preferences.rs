@@ -96,12 +96,32 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
         title: impl Fn(&T) -> &'static str + 'static,
         render: impl Fn(&mut Ui, T, Binding) -> F + 'static,
     ) -> Option<Self> {
-        Self::mount_with_target(ui, window, session, emit, move |ui, values, binding| {
-            let title = title(&values);
-            let element = ui.text(move || title.into());
-            element.accessibility_heading(2);
-            (element, render(ui, values, binding))
-        })
+        Self::mount_with_active(ui, window, session, signal(None), emit, title, render)
+    }
+
+    /// Sections delivered in lockstep can share a single-use revision.
+    pub fn mount_with_active<F: Fn() -> bool + 'static>(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        active: Signal<Option<u64>>,
+        emit: impl Fn(&[u8]) + 'static,
+        title: impl Fn(&T) -> &'static str + 'static,
+        render: impl Fn(&mut Ui, T, Binding) -> F + 'static,
+    ) -> Option<Self> {
+        Self::mount_with_target(
+            ui,
+            window,
+            session,
+            active,
+            emit,
+            move |ui, values, binding| {
+                let title = title(&values);
+                let element = ui.text(move || title.into());
+                element.accessibility_heading(2);
+                (element, render(ui, values, binding))
+            },
+        )
     }
 
     /// Let an inline group supply its own reveal target instead of a heading.
@@ -109,6 +129,7 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
         ui: &mut Ui,
         window: &str,
         session: &str,
+        active: Signal<Option<u64>>,
         emit: impl Fn(&[u8]) + 'static,
         render: impl Fn(&mut Ui, T, Binding) -> (Element, F) + 'static,
     ) -> Option<Self> {
@@ -116,7 +137,7 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
             window: Id::try_from(window.to_owned()).ok()?,
             session: Id::try_from(session.to_owned()).ok()?,
             latest: 0,
-            active: signal(None),
+            active,
             items: signal(Vec::new()),
             emit: Rc::new(emit),
             heading: Rc::default(),
