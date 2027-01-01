@@ -6,7 +6,9 @@ and a [Swift presentation](../../core/Sources/AvenCoreDesktopBridge/DesktopTraff
 The owner keeps one [TrafficRulesDraft](../../core/Sources/AvenCore/SettingsPresentation.swift)
 for the lifetime of the sheet. No OS routing changes occur in the preview.
 
-The list preserves priority order and shows a summary of each rule.
+The list preserves priority order. Match changes the condition type and
+Space changes the destination of one rule. The pattern and enabled state
+are still shown as text.
 An empty list explains that the default destination is used. Add Rule
 appends a blank rule targeting the current accessible Space. Move Rule
 Up and Move Rule Down swap neighboring rules. Remove Rule deletes one
@@ -30,9 +32,27 @@ Use the window and sheet session IDs with the current revision. Version
 1 delivers spaces and ordered rules without their internal identities.
 Commands use `add|1`, `remove|row`, `up|row`, `down|row`,
 `fallback|index`, `save|1` or `cancel|1` after that prefix.
-Indices are zero-based and scoped to a single revision. The first
+Use `match|row:index` and `space|row:index` for the two row pickers.
+Match follows the shared TrafficMatch order. The per-row destination menu
+contains only eligible Spaces. Unlike the fallback menu it has no Glance
+or Current Space entry. Labels may repeat. Indices are zero-based and
+scoped to a single revision. The first
 matching command consumes the presentation. Check the authoritative
-workspace and access before each dispatch. Retire on dismissal.
+workspace and access before each dispatch. Retire on dismissal. Between edits and the next frame, keep observing
+lock changes on freshness checks and replay attempts. Once the draft
+loses a referenced Space, unlocking it cannot revive that draft.
+
+## Match and Space pickers · QUI-744
+
+Reviewed at Aven `22157ed3` on 1 January 2027 with the same native sources.
+The shared [Settings picker](../../platforms/desktop/settings-view/src/preferences.rs)
+also serves Website Profiles. Mac widths are 135 and 145 points. Windows
+uses 144 and 148 logical units before narrow-window reflow, which remains
+unverified. The owner budgets up to 1 MiB per destination menu and 8 MiB
+across those menus including the fallback. The four match options are
+fixed. In the paired check, the two Spaces have the same name. After a
+move, the peers change the condition of one rule and the destination of
+another. Save must propose the correct IDs without writing either edit.
 
 ## Evidence
 
@@ -44,6 +64,6 @@ and [Rust tests](../../platforms/desktop/settings-view/tests/traffic.rs) cover
 draft actions, unavailable state and invalid deliveries. The paired
 [Settings exercise](../../platforms/desktop/settings-view/examples/search_exchange.rs)
 checks moves, blank-rule validation, removal, fallback and proposed Save
-through both hosts. Per-rule fields and Test a URL remain outside this
+through both hosts. Pattern input, enabled checkboxes and Test a URL remain outside this
 preview. Native focus, keyboard behavior, motion, screenshots, persistence
 and external link dispatch still require verification.

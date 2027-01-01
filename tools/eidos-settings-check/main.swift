@@ -315,7 +315,9 @@ private func checkTraffic(
     let scope = navigation.snapshot.scope
     let first = TrafficRule(pattern: "first.example", spaceID: workspace.selectedSpaceID)
     let second = TrafficRule(pattern: "second.example", spaceID: workspace.selectedSpaceID)
+    let other = AvenSpace(name: workspace.spaces[0].name, profileID: workspace.profiles[0].id)
     func prepare(_ model: inout Workspace) {
+        model.spaces.append(other)
         model.preferences?.trafficRules = [first, second]
     }
     if let owner {
@@ -328,7 +330,7 @@ private func checkTraffic(
         owner == nil
         ? .init(scope: scope, source: source, revision: 1, workspace: workspace, locked: []) : nil
     try send(Data(sheet.session.uuidString.utf8))
-    for step in 1...5 {
+    for step in 1...7 {
         try send(sheet.present(from: scope, current: host, admitted: true, mac: mac))
         guard let input = readLine() else { return false }
         let event = Data(input.utf8)
@@ -336,8 +338,13 @@ private func checkTraffic(
             sheet.resolve(event, current: host, admitted: true, mac: mac) == nil,
             (owner?.snapshot ?? workspace).preferences == initial
         else { return false }
-        if step == 5 {
-            guard case .save(let proposed) = result, proposed.trafficRules == [second, first],
+        if step == 7 {
+            // The two Space labels are identical. After reordering, edit different rows.
+            var moved = second
+            moved.match = .host
+            var redirected = first
+            redirected.spaceID = other.id
+            guard case .save(let proposed) = result, proposed.trafficRules == [moved, redirected],
                 !proposed.externalLinksInGlance, proposed.defaultLinkSpaceID == nil
             else { return false }
         } else if result != .edited {

@@ -112,7 +112,7 @@ final class DesktopTrafficPresentation {
         guard checkAdmission(admitted) else { return nil }
         guard
             let data = delivery.present({
-                guard let source = source(scope, current, admitted, mac) else { return nil }
+                guard let source = refreshDraft(scope, current, admitted, mac) else { return nil }
                 return read(scope, source)
             }), data.count <= Frame.limit
         else {
@@ -124,26 +124,27 @@ final class DesktopTrafficPresentation {
 
     func isCurrent(current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Bool {
         guard checkAdmission(admitted) else { return false }
-        return delivery.isCurrent { scope in
-            guard let source = source(scope, current, admitted, mac) else { return nil }
-            return read(scope, source)
-        }
+        guard let sheet, let latest = refreshDraft(sheet, current, admitted, mac) else { return false }
+        return delivery.isCurrent { read($0, latest) }
     }
 
     func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Effect? {
         guard checkAdmission(admitted) else { return nil }
-        var latest: Source?
-        return delivery.resolve(
-            data,
-            read: { scope in
-                guard let source = source(scope, current, admitted, mac) else { return nil }
-                latest = source
-                return read(scope, source)
-            }
-        ) { presentation, bytes in
+        let latest = sheet.flatMap { refreshDraft($0, current, admitted, mac) }
+        return delivery.resolve(data, read: { scope in latest.flatMap { read(scope, $0) } }) { presentation, bytes in
             guard let latest, let action = String(data: bytes, encoding: .ascii) else { return nil }
             return apply(action, presentation, latest)
         }
+    }
+
+    // The draft outlives a consumed frame. Observe withdrawals even when
+    // delivery skips its read callback between an edit and the next frame.
+    private func refreshDraft(
+        _ scope: Navigation.Scope, _ host: Navigation.Host, _ admitted: Bool, _ mac: Mac?
+    ) -> Source? {
+        guard let latest = source(scope, host, admitted, mac) else { return nil }
+        draft = draft?.refreshed(in: latest.workspace, locked: latest.locked)
+        return latest
     }
 
     private func source(
@@ -169,10 +170,7 @@ final class DesktopTrafficPresentation {
 
     private func read(_ scope: Navigation.Scope, _ source: Source) -> Presentation? {
         let workspace = source.workspace
-        let current =
-            draft?.refreshed(in: workspace, locked: source.locked)
-            ?? TrafficRulesDraft(workspace: workspace, locked: source.locked)
-        // Loss of access withdraws the draft permanently, even during a freshness check.
+        let current = draft ?? TrafficRulesDraft(workspace: workspace, locked: source.locked)
         draft = current
         sheet = scope
         var frame = Frame(

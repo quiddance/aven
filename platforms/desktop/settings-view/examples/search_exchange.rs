@@ -401,7 +401,7 @@ fn traffic(window: &Id) {
     let mut view = TrafficControl::mount(&mut ui, window.as_str(), &line(), emit).unwrap();
     ui.on_snapshot(|_| Ok(()));
     let mut retired = None;
-    for revision in 1..=5 {
+    for revision in 1..=7 {
         assert!(view.apply(revision, Some(line().as_bytes())));
         if let Some(stale) = retired {
             assert!(!click(&mut ui, stale));
@@ -423,16 +423,18 @@ fn traffic(window: &Id) {
                 id("Remove Rule", 2)
             }
             4 => id("Default destination", 0),
+            5 => id("Match", 0),
+            6 => id("Space", 1),
             _ => id("Save", 0),
         };
-        if revision == 4 {
-            assert!(menus::pick(&mut ui, target, 1));
-        } else {
-            assert!(click(&mut ui, target));
+        match revision {
+            4 | 6 => assert!(menus::pick(&mut ui, target, 1)),
+            5 => assert!(menus::pick(&mut ui, target, 0)),
+            _ => assert!(click(&mut ui, target)),
         }
         retired = Some(id("Cancel", 0));
     }
-    assert!(!view.apply(6, None));
+    assert!(!view.apply(8, None));
     assert!(!click(&mut ui, retired.unwrap()));
     emit(b"traffic verified");
 }

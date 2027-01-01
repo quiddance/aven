@@ -12,7 +12,7 @@ The default reuses `.local/desktop-components/swift` and `.local/desktop-compone
 
 ## Coverage
 
-The [Traffic Control exchange](traffic.md) checks the proposed rule order, blank rule validation and fallback. It verifies that the synthetic store remains unchanged through Save.
+The [Traffic Control exchange](traffic.md) checks rule order, blank rule validation, fallback and edits to distinct rows with same-named destinations. It verifies that the synthetic store remains unchanged through Save.
 
 The [Website Profiles exchange](website-rules.md) follows a Links request on each host. It reassigns a rule between identically named profiles, removes both rules, checks the empty state, creates a rule by click and replaces it using Return. It then removes that rule, dismisses the sheet and rejects stale input.
 

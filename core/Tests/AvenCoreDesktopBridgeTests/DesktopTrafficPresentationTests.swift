@@ -148,6 +148,34 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         XCTAssertNotNil(try frame(traffic, sample(false))["unavailable"])
     }
 
+    func testDestinationLockBetweenEditAndNextFrameWithdrawsDraft() throws {
+        let navigation = navigation(mac)
+        var workspace = model()
+        workspace.preferences?.trafficRules.removeLast()
+        workspace.spaces[1].protection = .init(method: .password)
+        func sample(_ locked: Bool) -> Traffic.Mac {
+            .init(
+                scope: navigation.snapshot.scope, source: source, revision: 1, workspace: workspace,
+                locked: locked ? [workspace.spaces[1].id] : [])
+        }
+        for replay in [false, true] {
+            let traffic = Traffic(navigation: navigation, macSource: source)
+            _ = try frame(traffic, sample(false))
+            let edit = event(traffic, "space|0:1")
+            XCTAssertEqual(traffic.resolve(edit, current: mac, admitted: true, mac: sample(false)), .edited)
+            if replay {
+                XCTAssertNil(traffic.resolve(edit, current: mac, admitted: true, mac: sample(true)))
+            } else {
+                XCTAssertFalse(traffic.isCurrent(current: mac, admitted: true, mac: sample(true)))
+            }
+            let hidden = try frame(traffic, sample(false))
+            XCTAssertNotNil(hidden["unavailable"])
+            XCTAssertEqual(hidden["rules"] as? [NSDictionary], [])
+            XCTAssertEqual(hidden["spaces"] as? [String], [])
+            XCTAssertNil(traffic.resolve(event(traffic, "save|1"), current: mac, admitted: true, mac: sample(false)))
+        }
+    }
+
     func testProtectedRulesAndUnsavedFallbackStayWithdrawnAfterUnlock() throws {
         for saved in [true, false] {
             let navigation = navigation(mac)
