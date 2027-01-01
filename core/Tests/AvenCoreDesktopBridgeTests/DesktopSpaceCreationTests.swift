@@ -109,8 +109,11 @@ final class DesktopSpaceCreationTests: XCTestCase {
                 revision: editor.revision, name: name, selected: selected, newName: newName, current: current)
         }
         try check(1)
+        XCTAssertNotNil(validate(0, " "))
+        XCTAssertNotNil(validate(0, String(repeating: "é", count: 8192)))
         for (index, bad) in [
             (-1, ""), (3, ""), (2, " "), (2, ""), (0, "a\nb"), (2, String(repeating: "é", count: 8193)),
+            (0, String(repeating: "é", count: 8193)),
         ] {
             let ticket = try XCTUnwrap(validate(0, ""))
             XCTAssertNil(validate(index, bad))
@@ -254,10 +257,17 @@ final class DesktopSpaceCreationTests: XCTestCase {
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? NSDictionary)
         let choices = try XCTUnwrap(fields["profiles"] as? NSDictionary)
         XCTAssertEqual(choices["labels"] as? [String], [workspace.profiles[0].name])
-        XCTAssertNil(
-            inline.validate(
-                revision: 1, name: "A", selected: 1, newName: String(repeating: "🐛", count: 2049), current: inlineSource
-            ))
+        for selection in [0, 1] {
+            let valid = try XCTUnwrap(
+                inline.validate(
+                    revision: 1, name: "A", selected: selection, newName: String(repeating: "🐛", count: 2048),
+                    current: inlineSource))
+            XCTAssertNil(
+                inline.validate(
+                    revision: 1, name: "A", selected: selection, newName: String(repeating: "🐛", count: 2048) + "a",
+                    current: inlineSource))
+            XCTAssertNil(inline.resolve(command(inline, "save|\(valid)"), current: inlineSource))
+        }
         let add = try XCTUnwrap(
             inline.validate(revision: 1, name: "A", selected: 1, newName: " B ", current: inlineSource))
         XCTAssertEqual(

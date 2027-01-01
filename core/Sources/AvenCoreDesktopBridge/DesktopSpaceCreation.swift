@@ -77,7 +77,7 @@ final class DesktopSpaceCreation {
         }
         let workspace: Workspace
         let evidence: Evidence
-        let accessible: (UUID) -> Bool
+        let macGrants: Set<UUID>?
         let style: String
         switch source.availability {
         case .macOS(let store, let revision, let snapshot, let isPrivate, let grants):
@@ -86,7 +86,7 @@ final class DesktopSpaceCreation {
                 return nil
             }
             workspace = snapshot
-            accessible = grants.contains
+            macGrants = grants
             evidence = .macOS(revision: revision)
             style = "mac"
         case .windows:
@@ -105,16 +105,20 @@ final class DesktopSpaceCreation {
                 return nil
             }
             workspace = snapshot
-            accessible = { owner.protectedAccess.isProfileAccessible($0, in: snapshot) }
+            macGrants = nil
             evidence = .windows(
                 revision: owner.revision, rows: versions.rows, context: versions.context,
                 access: owner.protectedAccessRevision)
             style = "windows"
         }
+        // The picker visits only profiles present in this snapshot. Windows grants
+        // access to all such regular profiles. Even unlocked protected profiles
+        // are ineligible for a new Space, so index them once per snapshot.
+        let protected = Set(workspace.spaces.lazy.compactMap { ProtectedSpaceIdentity($0)?.profile })
         guard
             let (ids, labels) = DesktopProfilePicker.choices(
                 in: workspace, window: scope.window, session: session,
-                accessible: { workspace.protectedSpace(forProfile: $0) == nil && accessible($0) }),
+                accessible: { !protected.contains($0) && (macGrants?.contains($0) ?? true) }),
             let initial = ids.firstIndex(of: scope.profile),
             editor.bind(
                 Authority(source: evidence, ids: ids, labels: labels),

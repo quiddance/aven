@@ -25,7 +25,11 @@ the card and its owner together on dismissal, replacement or access loss.
 
 Use the [shared profile list](../../core/Sources/AvenCoreDesktopBridge/DesktopProfilePicker.swift)
 in workspace order. Exclude inaccessible profiles and every profile with a
-protected Space, even when unlocked. Reject duplicate IDs, window or session
+protected Space, even when unlocked. Index protected profile IDs once per
+snapshot using [protected Space identities](../../core/Sources/AvenCore/ProtectedSpaceAccess.swift).
+On Windows, every listed profile present in the snapshot without a protected
+Space is accessible. Mac also requires the window grant for each profile.
+Reject duplicate IDs, window or session
 ID collisions, and an ineligible initial profile. Before dispatch and retry,
 recheck the initial profile, ordered eligible IDs, exact label bytes and host
 authority. Any change retires the opening.
@@ -45,7 +49,10 @@ the boundary.
 * `selected` is a zero-based label index or the label count for New Profile.
 * `newName` retains the raw profile draft even when hidden. Both names start
   empty. Each accepts 16,384 UTF-8 bytes without control characters and
-  Windows additionally limits each to 4096 UTF-16 code units.
+  Windows additionally limits each to 4096 UTF-16 code units. These limits
+  and the full frame size apply even while the inline field is hidden.
+  A hidden blank name is allowed. A hidden control character or oversize
+  draft invalidates the last ticket and prevents saving until corrected.
 
 Validate all three inputs together on each committed edit or selection
 change. Each current edit invalidates its predecessor. Preflight the encoded
