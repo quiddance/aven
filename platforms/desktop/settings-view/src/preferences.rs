@@ -180,15 +180,27 @@ pub(super) struct Menu {
 
 impl Menu {
     pub fn mount(self, ui: &mut Ui, initial: String, binding: &Binding) -> impl Fn() -> bool {
+        let items = self
+            .options
+            .iter()
+            .map(|&(key, label)| Choice {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect();
+        Self::mount_choices(ui, binding, self.field, self.title, items, initial)
+    }
+
+    pub fn mount_choices(
+        ui: &mut Ui,
+        binding: &Binding,
+        field: &'static str,
+        title: &'static str,
+        items: Vec<Choice>,
+        initial: String,
+    ) -> impl Fn() -> bool {
         let state = signal(ChoiceState {
-            items: self
-                .options
-                .iter()
-                .map(|&(key, label)| Choice {
-                    key: key.into(),
-                    label: label.into(),
-                })
-                .collect(),
+            items,
             selected: Some(initial.clone()),
         });
         let original = state.clone();
@@ -197,15 +209,15 @@ impl Menu {
         ui.row(
             style! {align: Align::Center, justify: Justify::SpaceBetween},
             |ui| {
-                ui.decorative_text(move || self.title.into());
-                ui.choice(self.title, state.clone())
+                ui.decorative_text(move || title.into());
+                ui.choice(title, state.clone())
                     .style(move || style! { width: 160, enabled: live.enabled() });
             },
         );
         let action = binding.clone();
         effect(move || {
             if let Some(key) = state.with(|s| s.selected.clone()).filter(|k| *k != initial) {
-                untrack(|| action.send(self.field, &key));
+                untrack(|| action.send(field, &key));
             }
         });
 
