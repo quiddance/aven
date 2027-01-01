@@ -67,6 +67,30 @@ private func exchange() throws -> Bool {
     guard binding.resolve(fresh, state: state) == .command(.newTab),
         binding.present(denied) == nil, binding.resolve(fresh, state: state) == nil
     else { return false }
+    // Clear the denied window before issuing a fresh grant. Keep the original
+    // read-only workspace separate from the disposable disclosure exercise.
+    try send(Data())
+    let scratch = directory.appendingPathComponent("heading.json")
+    try before.write(to: scratch, options: .withoutOverwriting)
+    let preview = try DesktopWorkspace(path: scratch.path)
+    let window = preview.primaryWindowID
+    let headings = DesktopSidebarBinding(owner: preview, window: window)
+    let current = DesktopSidebarState(windowID: window, spaceID: space.id)
+    try send(Data(window.uuidString.utf8))
+    for _ in 0..<2 {
+        for collapsed in [false, true] {
+            guard let shown = headings.present(current, headingActive: true) else { return false }
+            try send(Data(shown.token.uuidString.utf8))
+            try send(shown.bytes)
+            guard let toggle = readLine() else { return false }
+            let data = Data(toggle.utf8)
+            guard headings.resolve(data, state: current) == .workspace(.togglePins, space.id),
+                headings.resolve(data, state: current) == nil, !headings.isCurrent(current)
+            else { return false }
+            try preview.regularSidebarAction(in: nil, expectedSpace: space.id, kind: 0, item: nil, anchor: nil)
+            guard preview.sidebarSnapshot(in: window, state: current)?.pinsCollapsed == !collapsed else { return false }
+        }
+    }
     try send(Data())
     guard readLine() == "cleared", readLine() == nil, owner.revision == revision else { return false }
     return try Data(contentsOf: path) == before

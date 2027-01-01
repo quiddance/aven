@@ -21,6 +21,10 @@ pub struct Intent {
     presentation: String,
 }
 
+fn wire(window: &str, space: &str, presentation: &str, target: &str) -> Vec<u8> {
+    format!("1|{window}|{space}|{presentation}|{target}").into_bytes()
+}
+
 impl Intent {
     /// Synchronous v1 payload for the current Swift binding. Only identity fields cross this boundary.
     pub fn wire(&self) -> Vec<u8> {
@@ -30,11 +34,7 @@ impl Intent {
             Action::ToggleFolder(id) => format!("folder|{id}"),
             Action::NewTab => "new".to_owned(),
         };
-        format!(
-            "1|{}|{}|{}|{target}",
-            self.window, self.space, self.presentation
-        )
-        .into_bytes()
+        wire(&self.window, &self.space, &self.presentation, &target)
     }
 }
 
@@ -230,14 +230,44 @@ impl SidebarView {
 
     /// Replace synchronously. Failure or loss of access clears this mount.
     pub fn apply(&self, window: &str, space: &str, delivery: Option<(&str, &[u8])>) -> bool {
+        self.replace(window, space, delivery).is_some()
+    }
+
+    /// Publish an opted-in disclosure together with the rows it describes.
+    /// Missing permission or an inconsistent selection clears both controls.
+    pub fn apply_with_heading(
+        &self,
+        view: &heading::HeadingView,
+        window: &str,
+        space: &str,
+        delivery: Option<(heading::Heading, &[u8])>,
+    ) -> bool {
+        eidos::batch(|| {
+            if let Some((header, bytes)) = delivery {
+                if header.window == window
+                    && header.space.id == space
+                    && self.replace(window, space, Some((&header.presentation, bytes)))
+                        == Some(header.collapsed)
+                    && view.apply(Some(header))
+                {
+                    return true;
+                }
+            }
+            self.items.set(Vec::new());
+            view.apply(None);
+            false
+        })
+    }
+
+    fn replace(&self, window: &str, space: &str, delivery: Option<(&str, &[u8])>) -> Option<bool> {
         let Some((token, bytes)) =
             delivery.filter(|(id, _)| id.len() == 36 && Id::try_from((*id).to_owned()).is_ok())
         else {
             self.items.set(Vec::new());
-            return false;
+            return None;
         };
         let mut sidebar = Sidebar::default();
-        let accepted = sidebar.replace(window, space, Some(bytes));
+        sidebar.replace(window, space, Some(bytes));
         // Separate mount lifetimes even if a lock and a fresh grant share one reactive batch.
         let same_scope = self.items.with(|rows| {
             rows.iter()
@@ -261,7 +291,7 @@ impl SidebarView {
             })
             .unwrap_or_default();
         self.items.set(rows);
-        accepted
+        sidebar.snapshot().map(|s| s.pins_collapsed)
     }
 }
 

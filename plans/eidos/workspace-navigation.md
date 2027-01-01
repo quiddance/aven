@@ -1,4 +1,4 @@
-# Shared workspace navigation · QUI-680 through QUI-686
+# Shared workspace navigation · QUI-680 through QUI-686 and QUI-725
 
 ## What is shared
 
@@ -7,6 +7,17 @@ The [footer](sidebar-footer.md), [Library rail](library-rail.md), [drawer](../..
 - Retain the rail through section changes and the current pane through ordinary refreshes. Back and selection consume the current rail revision. Reselecting a section permits the host to restore focus without replacing the pane.
 - Ignore foreign or stale frames. Clear a malformed newer frame and retire the view on access loss. Revisiting a section after switching away creates a new pane even when both changes arrive in one batch. Changing the set of available sections also retires the old buttons.
 - Only authorized projections enter the shared controls. A locked card has its own safe display name and action availability. It cannot contain a profile, tab list or thumbnail. Unlock requests go back to the browser owner.
+
+## Space and download controls
+
+[Space disclosure](space-heading.md) and [Recent Downloads](recent-downloads.md)
+reuse the sidebar selection and download rows. The synthetic host delivers
+show and hide after simulated dwell. These transitions exercise popup content
+and retirement. They do not measure pointer timing. The Windows Downloads
+button opens the flyout before the Library request. Mac goes directly to
+Library. Two isolated Mac guest runs checked the heading, temporary rows,
+dismissal, Library, Spaces, Back and rejected detached controls on 1 January
+2027. Live profile and native motion checks are separate.
 
 ## Verification and limits
 

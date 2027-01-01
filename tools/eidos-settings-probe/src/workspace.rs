@@ -85,20 +85,20 @@ impl Fixture {
                 label: "Work".into(),
                 icon: "\u{F04D}".into(),
             };
-            assert!(heading.apply(Some(Heading {
+            let header = Heading {
                 window: WINDOW.into(),
                 presentation: opening.into(),
                 platform: self.platform,
                 space: work.clone(),
                 collapsed: false,
                 enabled: true,
-            })));
+            };
             let mut sidebar = None;
             ui.column(style! {grow:1,min_height:0}, |ui| {
                 sidebar = Some(SidebarView::mount(ui, |_| {}));
             });
             let sidebar = sidebar.unwrap();
-            assert!(sidebar.apply(WINDOW, SPACE, Some((opening, ROWS))));
+            assert!(sidebar.apply_with_heading(&heading, WINDOW, SPACE, Some((header, ROWS))));
             let owner = self.clone();
             let route = self.route.clone();
             ui.for_each_keyed(

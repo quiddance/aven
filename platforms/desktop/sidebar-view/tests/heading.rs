@@ -136,6 +136,37 @@ fn one_toggle_per_live_presentation_even_during_a_batch() {
 }
 
 #[test]
+fn inconsistent_heading_revokes_both_heading_and_rows() {
+    let bytes = include_bytes!("../../sidebar-ui/tests/fixtures/sidebar-v1.json");
+    let window = "AAAAAAAA-BBBB-CCCC-DDDD-000000000000";
+    let space = "AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
+    let mut header = data(Platform::Windows);
+    header.window = window.into();
+    header.space.id = space.into();
+    header.collapsed = false;
+    let mut ui = Ui::new("Sidebar", "space.aven.component", 320., 640.);
+    let view = HeadingView::mount(&mut ui, |_| panic!("obsolete heading"));
+    let rows = aven_sidebar_view::SidebarView::mount(&mut ui, |_| panic!("obsolete row"));
+    ui.on_snapshot(|_| Ok(()));
+    assert!(rows.apply_with_heading(&view, window, space, Some((header.clone(), bytes))));
+    let stale = button(&ui, &header);
+    let row = ui
+        .inspect()
+        .into_iter()
+        .find(|n| n.label == "Pinned")
+        .unwrap()
+        .id;
+    header.collapsed = true;
+    assert!(!rows.apply_with_heading(&view, window, space, Some((header, bytes))));
+    click(&mut ui, stale);
+    click(&mut ui, row);
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label.is_empty() && n.text.is_empty()));
+}
+
+#[test]
 fn invalidation_and_disabled_states_fail_closed() {
     let mut h = data(Platform::Windows);
     let (mut ui, view, events) = mount(&h);

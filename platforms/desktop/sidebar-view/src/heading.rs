@@ -27,6 +27,18 @@ pub struct Toggle {
     pub collapsed: bool,
 }
 
+impl Toggle {
+    /// Same scoped envelope as the sidebar rows. The owner checks the observed state.
+    pub fn wire(&self) -> Vec<u8> {
+        super::wire(
+            &self.window,
+            &self.space,
+            &self.presentation,
+            if self.collapsed { "pins|1" } else { "pins|0" },
+        )
+    }
+}
+
 impl Heading {
     fn valid(&self) -> bool {
         [&self.window, &self.presentation, &self.space.id]
