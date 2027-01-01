@@ -4,10 +4,11 @@ See the [case-by-case Eidos UI coverage](ui-coverage.md) for a count of interact
 
 ## Main reconciliation on 1 January 2027
 
-From `f7c1719f` through `1fb482d6` in draft #293.
+From `f7c1719f` through `890f4ff2` in draft #293.
 
 - [#322](https://github.com/quiddance/aven/pull/322) aligns Mac Site protection in Settings and Page Actions and selects Lorica UI `f24b8ce3` for both combined probe lockfiles. Recheck `mac.blocking`, `mac.shields` and Windows equivalents under QUI-525, QUI-529 and QUI-539.
 - [#323](https://github.com/quiddance/aven/pull/323) updates the Mac smoke path and adds opt-in DNS alias filtering and WebGL evaluation with the separate Lorica engine revision `0e0310de`. Require an exact engine for QA. Repeat relevant visual and E2E baselines against `1fb482d6` before activation. This sync records source changes only.
+- [#324](https://github.com/quiddance/aven/pull/324) connects Mac Lorica controls and Space VPN alias filtering. Use Lorica UI `6e080122` from the main Folio manifest in the two combined probes. Reuse its controls when composing Settings and Page Actions. Keep the upstream smoke changes intact. The next paired comparison must include main `890f4ff2` or later. The prior main remains a historical baseline.
 
 QUI-507 · 30 December 2026 · [Migration plan](../eidos-desktop.md)
 
