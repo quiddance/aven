@@ -59,6 +59,10 @@ impl Frame {
         bounded(&self.name)
             && match (target, &self.profiles) {
                 (Target::Profile, None) => true,
+                (Target::NewFolder | Target::AssignedProfile, None) => {
+                    // The Mac sheet closes after submission. Only Windows retries.
+                    self.mode == Mode::Create && (!self.failed || self.style == Style::Windows)
+                }
                 (Target::NewSpace, Some(p)) => {
                     self.mode == Mode::Create
                         && valid_profile_labels(&p.labels)
@@ -77,6 +81,8 @@ type Emit = dyn Fn(&[u8]);
 enum Target {
     Profile,
     NewSpace,
+    NewFolder,
+    AssignedProfile,
 }
 
 struct Owner {
@@ -109,10 +115,39 @@ impl ProfileEditor {
         validate: impl Fn(u64, &str) -> Option<u64> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
+        Self::mount_name(ui, session, Target::Profile, validate, emit)
+    }
+
+    pub fn mount_new_folder(
+        ui: &mut Ui,
+        session: &str,
+        validate: impl Fn(u64, &str) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::mount_name(ui, session, Target::NewFolder, validate, emit)
+    }
+
+    /// New Profile from Set Profile on an existing Space.
+    pub fn mount_assigned_profile(
+        ui: &mut Ui,
+        session: &str,
+        validate: impl Fn(u64, &str) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::mount_name(ui, session, Target::AssignedProfile, validate, emit)
+    }
+
+    fn mount_name(
+        ui: &mut Ui,
+        session: &str,
+        target: Target,
+        validate: impl Fn(u64, &str) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
         Self::mount_for(
             ui,
             session,
-            Target::Profile,
+            target,
             move |rev, name, _, _| validate(rev, name),
             emit,
         )
@@ -392,27 +427,34 @@ impl Form {
 fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
     let revision = page.revision;
     let mac = page.style == Style::Mac;
-    let space = owner.target == Target::NewSpace;
-
-    let (title, primary) = match page.mode {
-        Mode::Create if space => ("New Space", "Create"),
-        Mode::Create => ("New Profile", "Create Profile"),
-        Mode::Edit => ("Edit Profile", "Save"),
+    let target = owner.target;
+    let (title, primary) = match target {
+        Target::NewSpace => ("New Space", "Create"),
+        Target::NewFolder => ("New Folder", "Create"),
+        Target::AssignedProfile => ("New Profile", "Create"),
+        Target::Profile if page.mode == Mode::Edit => ("Edit Profile", "Save"),
+        Target::Profile => ("New Profile", "Create Profile"),
+    };
+    let height = match (target, mac) {
+        (Target::NewFolder, true) => 260,
+        (Target::NewSpace, true) => 620,
+        _ => 540,
     };
     let live = owner.active.clone();
     let enabled = move || live.get() == Some(revision);
     ui.column(
-        style! {padding:24,gap:20,max_width:460,max_height:if space && mac {620} else {540},grow:1,shrink:1,min_height:0},
+        style! {padding:24,gap:20,max_width:460,max_height:height,grow:1,shrink:1,min_height:0},
         |ui| {
             ui.column(style! {gap:6}, |ui| {
                 let heading = ui.text(move || title.into());
                 heading.accessibility_heading(1);
                 heading.style(|| style! {font_size:22,font_weight:600});
                 if mac {
-                    let subtitle = if space {
-                        "A place for your tabs, pins, and folders."
-                    } else {
-                        "Keep sign-ins, history, and extensions separate."
+                    let subtitle = match target {
+                        Target::NewFolder => "Keep related pins together.",
+                        Target::AssignedProfile => "This Space’s tabs will reopen with separate cookies and sign-ins.",
+                        Target::NewSpace => "A place for your tabs, pins, and folders.",
+                        Target::Profile => "Keep sign-ins, history, and extensions separate.",
                     };
                     ui.text(move || subtitle.into())
                         .style(|| style! {secondary_text:true,font_size:13});
@@ -421,21 +463,26 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
             let form = Form::new(page, owner.clone());
             let feedback = form.feedback.clone();
             if page.failed {
-                feedback.set(match (owner.target, mac) {
+                feedback.set(match (target, mac) {
                     (Target::Profile, true) => "The profile could not be saved. Try again.",
                     (Target::Profile, false) => FAILED,
                     (Target::NewSpace, true) => "The Space was not created. Check the profile and VPN connection, then try again.",
-                    (Target::NewSpace, false) => "The change was not applied. Please try again.",
+                    (Target::NewFolder | Target::AssignedProfile, true) => unreachable!(),
+                    (_, false) => "The change was not applied. Please try again.",
                 });
             }
             ui.scroll(style! {grow:1,shrink:1,min_height:0}, |ui| {
                 ui.column(style! {gap:6}, |ui| {
-                    if mac || !space {
+                    if mac || target == Target::Profile {
                         ui.decorative_text(|| "Name".into())
                             .style(move || style! {secondary_text:mac});
                     }
                     form.field(ui, 0);
                     form.profiles(ui, mac);
+                    if !mac && target == Target::AssignedProfile {
+                        ui.text(|| "This space’s tabs will reopen in the new profile, with separate cookies and logins.".into())
+                            .style(|| style! {secondary_text:true});
+                    }
                     let visible = feedback.clone();
                     let message = ui.text(move || feedback.get().into());
                     message.visible(move || !visible.get().is_empty());
