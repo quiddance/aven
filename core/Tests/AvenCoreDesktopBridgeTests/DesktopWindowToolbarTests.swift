@@ -321,11 +321,14 @@ extension DesktopWindowToolbarTests {
                 generation: UUID(), nativePage: nil,
                 address: .init(window: state.windowID, isPrivate: false, epoch: UUID(), page: nil), navigation: nil)
             let root = Root(owner: owner, window: state.windowID) { selection }
-            func denied(_ data: Data) -> Bool { XCTFail("Protected heading delivered"); return false }
+            func denied(_ data: Data) -> Bool { XCTFail("Protected content delivered"); return false }
             XCTAssertFalse(root.present(state, find: nil, bar: nil, headingIcon: "\u{E001}", send: denied))
+            let prompt = Root.EmptySearch(title: "Search or enter a URL", width: 400)
+            XCTAssertFalse(root.present(state, find: nil, bar: nil, emptySearch: prompt, send: denied))
             let request = try owner.beginSpaceAuthentication(in: nil, space: state.spaceID)
             try owner.finishSpaceAuthentication(in: nil, token: request.token, authenticated: true)
             XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
+            XCTAssertFalse(root.present(state, find: nil, bar: nil, emptySearch: prompt, send: denied))
             XCTAssertFalse(root.present(state, find: nil, bar: nil, headingIcon: "\u{E001}", send: denied))
         }
     #endif
@@ -359,5 +362,120 @@ extension DesktopWindowToolbarTests {
             root.present(state, find: nil, bar: nil, headingIcon: "\u{F063}") { _ in
                 XCTFail(); return true
             })
+    }
+}
+
+extension DesktopWindowToolbarTests {
+    private func emptyFixture() throws -> ToolbarFixture {
+        let fixture = try ToolbarFixture()
+        try fixture.owner.mutate {
+            $0.spaces[0].tabs = []
+            $0.spaces[0].selectedTabID = nil
+        }
+        fixture.selection.address.page = nil
+        fixture.selection.nativePage = nil
+        fixture.selection.navigation = nil
+        fixture.selection.generation = UUID()
+        return fixture
+    }
+
+    private func emptyEvent(_ frame: Data, payload: String? = nil) throws -> Data {
+        let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+        let content = try XCTUnwrap(outer["content"] as? [String: Any])
+        let token = try XCTUnwrap(content["sidebar_token"] as? String)
+        let envelope: [String: Any] = [
+            "version": 1, "kind": "empty", "payload": payload ?? token, "window": try XCTUnwrap(outer["window"]),
+            "space": try XCTUnwrap(content["space"]), "revision": try XCTUnwrap(outer["revision"]),
+        ]
+        return try JSONSerialization.data(withJSONObject: envelope, options: .sortedKeys)
+    }
+
+    func testEmptySearchConsumesOnlyTheCurrentOptedInFrame() throws {
+        let fixture = try emptyFixture()
+        let state = try state(fixture)
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        var frame = Data()
+        func capture(_ data: Data) -> Bool { frame = data; return true }
+        XCTAssertTrue(root.present(state, find: nil, bar: nil, send: capture))
+        XCTAssertNil(root.resolve(try emptyEvent(frame), state: state))
+        var previous = try emptyEvent(frame)
+        for prompt in [
+            Root.EmptySearch(title: "Search or enter a URL (⌘T)", width: 33),
+            Root.EmptySearch(title: "Search or enter a URL", width: 65535),
+        ] {
+            XCTAssertTrue(root.present(state, find: nil, bar: nil, emptySearch: prompt, send: capture))
+            let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+            let content = try XCTUnwrap(outer["content"] as? [String: Any])
+            let empty = try XCTUnwrap(content["empty"] as? [String: Any])
+            XCTAssertEqual(empty["title"] as? String, prompt.title)
+            XCTAssertEqual(empty["width"] as? Int, prompt.width)
+            XCTAssertNil(root.resolve(previous, state: state))
+            let token = try XCTUnwrap(content["sidebar_token"] as? String)
+            for invalid in ["", UUID().uuidString, token + "|new"] {
+                XCTAssertNil(root.resolve(try emptyEvent(frame, payload: invalid), state: state))
+            }
+            previous = try emptyEvent(frame)
+            guard case .sidebar(.command(.newTab)) = root.resolve(previous, state: state) else { return XCTFail() }
+            XCTAssertNil(root.resolve(previous, state: state))
+            XCTAssertNil(root.resolve(try event(frame, "edit-current"), state: state))
+        }
+    }
+
+    func testEmptySearchRejectsStaleNativeAndWorkspaceSelections() throws {
+        let fixture = try emptyFixture()
+        let state = try state(fixture)
+        var onRead: (() -> Void)?
+        let root = Root(owner: fixture.owner, window: fixture.window) {
+            onRead?()
+            return fixture.selection
+        }
+        let prompt = Root.EmptySearch(title: "Search or enter a URL", width: 400)
+        var frame = Data()
+        func capture(_ data: Data) -> Bool { frame = data; return true }
+        XCTAssertTrue(root.present(state, find: nil, bar: nil, emptySearch: prompt, send: capture))
+        let original = fixture.selection
+        fixture.selection.generation = UUID()
+        XCTAssertNil(root.resolve(try emptyEvent(frame), state: state))
+        fixture.selection = original
+        XCTAssertNil(root.resolve(try emptyEvent(frame), state: state))
+        XCTAssertTrue(root.present(state, find: nil, bar: nil, emptySearch: prompt, send: capture))
+        let click = try emptyEvent(frame)
+        onRead = {
+            XCTAssertNil(root.resolve(click, state: state))
+            fixture.owner.protectedAccessChanged()
+        }
+        XCTAssertNil(root.resolve(click, state: state))
+        onRead = nil
+        XCTAssertTrue(root.present(state, find: nil, bar: nil, emptySearch: prompt, send: capture))
+        try fixture.owner.mutate { workspace in
+            let tab = AvenTab(url: try XCTUnwrap(URL(string: "https://example.test/")))
+            workspace.spaces[0].tabs = [tab]
+            workspace.spaces[0].selectedTabID = tab.id
+        }
+        XCTAssertNil(root.resolve(try emptyEvent(frame), state: state))
+    }
+
+    func testEmptySearchRejectsNonemptyPagesOverlaysAndInvalidPresentation() throws {
+        let fixture = try emptyFixture()
+        let state = try state(fixture)
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        let prompt = Root.EmptySearch(title: "Search or enter a URL", width: 400)
+        func denied(_ data: Data) -> Bool { XCTFail("Ineligible prompt delivered"); return false }
+        let plain = Root(owner: fixture.owner, window: fixture.window)
+        XCTAssertFalse(plain.present(state, find: nil, bar: nil, emptySearch: prompt, send: denied))
+        let bar = try XCTUnwrap(DesktopCommandBar(workspace: fixture.owner, editCurrent: false))
+        XCTAssertFalse(root.present(state, find: nil, bar: bar, emptySearch: prompt, send: denied))
+        XCTAssertFalse(root.present(state, find: find(1), bar: nil, emptySearch: prompt, send: denied))
+        for invalid in [
+            Root.EmptySearch(title: " ", width: 400), Root.EmptySearch(title: "X\0", width: 400),
+            Root.EmptySearch(title: prompt.title, width: 32), Root.EmptySearch(title: prompt.title, width: 65536),
+        ] {
+            XCTAssertFalse(root.present(state, find: nil, bar: nil, emptySearch: invalid, send: denied))
+        }
+        fixture.selection.nativePage = UUID()
+        XCTAssertFalse(root.present(state, find: nil, bar: nil, emptySearch: prompt, send: denied))
+        let live = try ToolbarFixture()
+        let active = Root(owner: live.owner, window: live.window) { live.selection }
+        XCTAssertFalse(active.present(try self.state(live), find: nil, bar: nil, emptySearch: prompt, send: denied))
     }
 }

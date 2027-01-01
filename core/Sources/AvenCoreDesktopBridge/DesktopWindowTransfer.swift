@@ -5,6 +5,19 @@ import Foundation
 final class DesktopWindowTransfer {
     typealias FindOwner = DesktopFindIntents<UInt64>
 
+    /// The host admits regular browsing and withdraws this prompt for overlays.
+    struct EmptySearch: Encodable {
+        let title: String
+        let width: Int
+
+        fileprivate func encoded() -> Data? {
+            guard (33...65535).contains(width), !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                !title.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+            else { return nil }
+            return try? JSONEncoder().encode(self)
+        }
+    }
+
     struct Find {
         let document: UInt64
         let generation: UInt64
@@ -37,7 +50,7 @@ final class DesktopWindowTransfer {
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case sidebar, commands, find, toolbar, dismiss }
+        enum Kind: String, Codable { case sidebar, commands, find, toolbar, dismiss, empty }
         let version: UInt8
         let window: UUID
         let space: UUID
@@ -61,6 +74,7 @@ final class DesktopWindowTransfer {
     private let toolbar: DesktopToolbarBinding?
     private let sidebar: DesktopSidebarBinding
     private var commands: (bar: DesktopCommandBar, transfer: DesktopCommandTransfer, opening: UInt64)?
+    private var emptyToken: UUID?
     private var currentSpace: UUID?
     private var currentFind: Find?
     private var findPage: UInt64?
@@ -81,6 +95,7 @@ final class DesktopWindowTransfer {
     }
 
     private func invalidate() {
+        emptyToken = nil
         currentSpace = nil
         currentFind = nil
         findPage = nil
@@ -124,15 +139,18 @@ final class DesktopWindowTransfer {
         return PageFocus(root: root, revision: revision, key: key)
     }
 
+    private func regularSpace(_ owner: DesktopWorkspace, spaceID: UUID) -> AvenSpace? {
+        guard let workspace = owner.commandSnapshot(in: window == owner.primaryWindowID ? nil : window),
+            workspace.selectedSpaceID == spaceID, let index = workspace.spaceIndex(spaceID),
+            workspace.spaces[index].protection == nil, owner.spaceIsAccessible(spaceID)
+        else { return nil }
+        return workspace.spaces[index]
+    }
+
     /// The host chooses a catalog glyph. The selected Space supplies the text and disclosure state.
     private func heading(_ icon: String, in owner: DesktopWorkspace, spaceID: UUID) -> Data? {
         guard icon.unicodeScalars.count == 1, let glyph = icon.unicodeScalars.first,
-            (0xE000...0xF8FF).contains(glyph.value),
-            let workspace = owner.commandSnapshot(in: window == owner.primaryWindowID ? nil : window),
-            workspace.selectedSpaceID == spaceID, let index = workspace.spaceIndex(spaceID)
-        else { return nil }
-        let space = workspace.spaces[index]
-        guard space.protection == nil, owner.spaceIsAccessible(spaceID),
+            (0xE000...0xF8FF).contains(glyph.value), let space = regularSpace(owner, spaceID: spaceID),
             !space.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             !space.name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
         else { return nil }
@@ -143,7 +161,8 @@ final class DesktopWindowTransfer {
 
     func present(
         _ state: DesktopSidebarState, find: Find?, bar: DesktopCommandBar?,
-        focusPage: PageFocus? = nil, commandEditor: UUID? = nil, headingIcon: String? = nil, send: (Data) -> Bool
+        focusPage: PageFocus? = nil, commandEditor: UUID? = nil, headingIcon: String? = nil,
+        emptySearch: EmptySearch? = nil, send: (Data) -> Bool
     ) -> Bool {
         guard start() else { return false }
         var accepted = false
@@ -166,6 +185,14 @@ final class DesktopWindowTransfer {
                 + #"{"space":"\#(state.spaceID.uuidString)","sidebar_token":"\#(presentation.token.uuidString)","sidebar":"#)
                 .utf8)
         bytes.append(presentation.bytes)
+        if let emptySearch {
+            guard toolbar != nil, bar == nil, find == nil, focusPage == nil,
+                let space = regularSpace(owner, spaceID: state.spaceID), space.selectedTabID == nil,
+                let encoded = emptySearch.encoded()
+            else { return false }
+            bytes.append(Data(#","empty":"#.utf8))
+            bytes.append(encoded)
+        }
         if let headingIcon {
             guard let encoded = heading(headingIcon, in: owner, spaceID: state.spaceID) else { return false }
             bytes.append(Data(#","heading":"#.utf8))
@@ -215,6 +242,7 @@ final class DesktopWindowTransfer {
         if let toolbar {
             guard
                 toolbar.present(send: { frame in
+                    if emptySearch != nil, toolbar.displayedPage != nil { return false }
                     if let focusPage {
                         guard toolbar.displayedPage == focusPage.key else { return false }
                         bytes.append(Data(#","focus_page":\#(focusPage.key)"#.utf8))
@@ -233,6 +261,7 @@ final class DesktopWindowTransfer {
             return false
         }
         guard sidebar.isCurrent(state), commands?.transfer.editorIsCurrent != false else { return false }
+        emptyToken = emptySearch == nil ? nil : presentation.token
         currentSpace = state.spaceID
         currentFind = find
         findPage = find == nil ? nil : toolbar?.displayedPage
@@ -339,6 +368,17 @@ final class DesktopWindowTransfer {
         let payload = Data(event.payload.utf8)
         switch event.kind {
         case .dismiss: return nil
+        case .empty:
+            guard let token = emptyToken, event.payload == token.uuidString, let toolbar, let owner else { return nil }
+            sending = true
+            defer {
+                invalidate()
+                sending = false
+            }
+            guard toolbar.matchesEmptySelection(), sidebar.isCurrent(state),
+                let space = regularSpace(owner, spaceID: state.spaceID), space.selectedTabID == nil
+            else { return nil }
+            return .sidebar(.command(.newTab))
         case .toolbar:
             // Block nested root delivery while native selection evidence is being sampled.
             guard let toolbar else { return nil }

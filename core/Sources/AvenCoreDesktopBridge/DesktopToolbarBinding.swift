@@ -144,6 +144,15 @@ final class DesktopToolbarBinding {
         return true
     }
 
+    /// Empty content has no page key. Recheck the full published selection,
+    /// including the native generation and address eligibility, before activation.
+    func matchesEmptySelection() -> Bool {
+        guard !busy, let displayed, displayed.nativePage == nil, address.presentedTab == nil else { return false }
+        busy = true
+        defer { busy = false }
+        return check(displayed)
+    }
+
     func resolve(_ bytes: Data) -> Target? {
         guard !busy, let current = sample.value else { return nil }
         busy = true
