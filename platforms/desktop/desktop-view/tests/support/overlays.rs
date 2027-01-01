@@ -2,7 +2,7 @@ use super::*;
 use eidos::{Frame, Frames, UiSize};
 use std::collections::HashMap;
 
-type Geometry = HashMap<u32, Frame>;
+pub(super) type Geometry = HashMap<u32, Frame>;
 
 unsafe extern "C" fn measure(_: *mut std::ffi::c_void, _: u32, _: f32, _: f32) -> UiSize {
     UiSize {
@@ -11,7 +11,7 @@ unsafe extern "C" fn measure(_: *mut std::ffi::c_void, _: u32, _: f32, _: f32) -
     }
 }
 
-fn layout(ui: &mut Ui, size: (f32, f32), geometry: &mut Geometry) {
+pub(super) fn layout(ui: &mut Ui, size: (f32, f32), geometry: &mut Geometry) {
     layout_with(ui, size, geometry, measure);
 }
 

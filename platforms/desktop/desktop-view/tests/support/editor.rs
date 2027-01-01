@@ -188,3 +188,50 @@ fn generations_are_required_only_by_editor_hosts() {
         .unwrap();
     assert!(!send(&mut ui, &result(1, 1, 0)));
 }
+
+#[test]
+fn frequent_strip_and_history_refresh_leave_page_and_editor_intact() {
+    use super::overlays::{layout, Geometry};
+    for host in [Host::Mac, Host::Windows] {
+        let (mut ui, owner) = setup(host);
+        let mut geometry = Geometry::new();
+        let size = (1000., 720.);
+        let mut initial = result(1, 1, 0);
+        initial["content"]["commands"]["state"]["status"] = json!({"historyUnavailable":true});
+        assert!(send(&mut ui, &initial));
+        let field = node(&ui, LABEL).id;
+        let row = node(&ui, "New Document").id;
+        let tile = node(&ui, "東京, https://example.test/news, Frequent site").id;
+        let page = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+        let warning = ui
+            .inspect()
+            .into_iter()
+            .find(|n| n.text == "Browsing history is temporarily unavailable.")
+            .unwrap()
+            .id;
+        assert_eq!(focus_count(&mut ui, field), 1);
+        layout(&mut ui, size, &mut geometry);
+        let baseline = geometry[&page];
+        let [input, site, first, message] = [field, tile, row, warning].map(|id| geometry[&id]);
+        assert!(input.y + input.height <= site.y);
+        assert!(site.y + site.height <= first.y);
+        assert!(first.y + first.height <= message.y);
+        assert!(message.y + message.height <= baseline.y + baseline.height);
+        let mut refreshed = result(2, 1, 0);
+        refreshed["content"]["commands"]["state"]["frequent"] = json!([]);
+        assert!(send(&mut ui, &refreshed));
+        assert_eq!(node(&ui, LABEL).id, field);
+        assert_eq!(node(&ui, "New Document").id, row);
+        assert_eq!(focus_count(&mut ui, field), 0);
+        layout(&mut ui, size, &mut geometry);
+        assert_eq!(geometry[&page], baseline);
+        assert!(geometry[&row].y - geometry[&field].y < first.y - input.y);
+        assert!(!ui.inspect().iter().any(|n| n.id == tile || n.id == warning));
+        assert_eq!(event(&mut ui, tile, 0, ""), 0);
+        assert_eq!(event(&mut ui, row, 0, ""), 1);
+        assert_eq!(
+            owner.0.take(),
+            [("seed", 1, 1, 0, 0), ("select", 1, 2, 2, 0)]
+        );
+    }
+}

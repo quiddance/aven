@@ -124,16 +124,21 @@ fn editor_reflows_keyed_tiles_results_and_notices_on_both_platforms() {
         apply(&mut ui, &mut editor, &data, &mut layout);
         let input = node(&ui, INPUT);
         let start = layout[&input].y + layout[&input].height;
+        let separator = 1.;
+        let tile_y = start
+            + above
+            + if platform == EditorPlatform::Windows {
+                separator
+            } else {
+                0.
+            };
         let [a, b, first, second] =
             ["A", "Longer destination", "First", "Second"].map(|label| node(&ui, label));
         let width = (WIDTH - 2. * inset - gap) / 2.;
         let tile = |f: Frame, left: f32| {
-            assert_eq!(
-                (f.x, f.y, f.width, f.height),
-                (left, start + above, width, 52.)
-            );
+            assert_eq!((f.x, f.y, f.width, f.height), (left, tile_y, width, 52.));
         };
-        let top = start + above + 52. + below + 8.;
+        let top = start + above + 52. + below + separator + 8.;
         tile(layout[&a], inset);
         tile(layout[&b], inset + width + gap);
         ranked(layout[&first], top);
@@ -169,16 +174,16 @@ fn editor_reflows_keyed_tiles_results_and_notices_on_both_platforms() {
         assert_eq!(node(&ui, INPUT), input);
         assert!(!ui.inspect().iter().any(|n| n.id == a || n.id == b));
         assert_eq!(click(&mut ui, b), 0);
-        ranked(layout[&second], start + 8.);
-        ranked(layout[&first], start + 54.);
-        ranked(layout[&notice(&ui, HISTORY)], start + 100.);
+        ranked(layout[&second], start + separator + 8.);
+        ranked(layout[&first], start + separator + 54.);
+        ranked(layout[&notice(&ui, HISTORY)], start + separator + 100.);
 
         data["revision"] = json!(4);
         data["list"] = json!([]);
         data["status"]["empty"] = json!("start");
         apply(&mut ui, &mut editor, &data, &mut layout);
-        ranked(layout[&notice(&ui, START)], start + 8.);
-        ranked(layout[&notice(&ui, HISTORY)], start + 54.);
+        ranked(layout[&notice(&ui, START)], start + separator + 8.);
+        ranked(layout[&notice(&ui, HISTORY)], start + separator + 54.);
         assert_eq!(click(&mut ui, first), 0);
         assert!(events.borrow().is_empty());
 
@@ -189,7 +194,7 @@ fn editor_reflows_keyed_tiles_results_and_notices_on_both_platforms() {
         let f = layout[&restored];
         assert_eq!(
             (f.x, f.y, f.width, f.height),
-            (inset, start + above, WIDTH - 2. * inset, 52.)
+            (inset, tile_y, WIDTH - 2. * inset, 52.)
         );
         ranked(layout[&notice(&ui, START)], top);
         ranked(layout[&notice(&ui, HISTORY)], top + 46.);

@@ -238,13 +238,30 @@ impl CommandView {
                 emit(intent);
             }
         });
+        // Reserve only the layout slot until the pinned Eidos includes its system hairline.
+        let separator_slot = |ui: &mut Ui| {
+            let list = self.list.clone();
+            let hints = self.hints.clone();
+            let frequent = self.frequent.clone();
+            ui.row(style! {height:1,shrink:0}, |_| {}).visible(move || {
+                list.with(|items| !items.is_empty())
+                    || hints.with(|items| !items.is_empty())
+                    || frequent.with(|items| !items.is_empty())
+            });
+        };
         ui.column(style! {}, |ui| {
+            if self.platform == EditorPlatform::Windows {
+                separator_slot(ui);
+            }
             controls(
                 ui,
                 Group::Frequent(self.platform),
                 self.frequent.clone(),
                 send.clone(),
             );
+            if self.platform == EditorPlatform::Mac {
+                separator_slot(ui);
+            }
             let list = self.list.clone();
             let hints = self.hints.clone();
             ui.column(style! {padding:8, gap:ROW_GAP}, |ui| {

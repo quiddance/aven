@@ -51,7 +51,7 @@ struct Opening {
 }
 
 enum Content {
-    Rows(CommandView),
+    Rows(Box<CommandView>),
     Editor(CommandEditor),
 }
 
@@ -171,7 +171,9 @@ impl CommandSlot {
             };
             let Some(view) = (match &self.factory {
                 Some(factory) => factory(&route).map(Content::Editor),
-                None => CommandView::prepare(&route.scope.session).map(Content::Rows),
+                None => CommandView::prepare(&route.scope.session)
+                    .map(Box::new)
+                    .map(Content::Rows),
             }) else {
                 return false;
             };

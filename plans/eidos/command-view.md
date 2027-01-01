@@ -14,6 +14,32 @@ The model’s opaque handles remain the keys across reorder and label updates. A
 
 Each row exposes a selected trait independently of enabled state. Its accessible label combines the visible title, detail and hint, omitting redundant hints equal to the title. An empty title gets an English fallback. Result rows use a vertical collection and frequent sites a horizontal one. All rows mount at once. Spacing, typography, clipping, localization, icons, scrolling, hover, motion and native accessibility still need platform qualification. Headless inspection does not show what a screen reader announces.
 
+## Result layout
+
+QUI-735 follows Aven `278b9a1f` and Eidos `b27be025` on 1 January 2027.
+The [Mac strip](../../platforms/macos/Sources/AvenUI/CommandBar.swift)
+uses 52 pt tiles with 8 pt gaps, 12 pt side insets and 12 pt below.
+The [Windows strip](../../platforms/windows/WinUI/CommandBar.h) uses
+52 DIP tiles with 6 DIP gaps, 8 DIP side insets and 8 DIP above.
+Both place the strip before the results. The Mac result stack and
+[Windows metrics](../../platforms/desktop/prototype/appearance.h) agree
+on 43-unit rows, 3 between rows and 8 around the results.
+
+Use the same keyed controls and platform placement for both layouts.
+A single logical unit reserves space for the Eidos separator above the
+strip on Windows and below it on Mac. The pinned SDK has no standalone
+hairline. Replace the slot when the framework control is available.
+No custom divider is drawn. Windows still needs strip suppression on narrow
+or short windows and in empty search. Both layouts need their native
+height caps and scrolling for long lists.
+
+[Layout tests](../../platforms/desktop/command-view/tests/layout.rs)
+inspect Eidos frames through reordering, removal, notices, restoration
+and selection. The [window test](../../platforms/desktop/desktop-view/tests/support/editor.rs)
+also checks page bounds, field identity and stale clicks. Both use synthetic
+text measurement. Native text, icons, contrast, truncation, keyboard hints,
+long lists, motion and pixels still require verification.
+
 ## Verification and provenance
 
 Reviewed 31 December 2026 against QUI-564 and Aven draft `1d6a66eb`, [command behavior](../../docs/UI_BEHAVIOR.md#command-bar), [scoped rows](command-rows.md), [shared fixture](../../platforms/desktop/command-ui/tests/fixtures/command-v1.json) and [retained sidebar controls](sidebar-view.md). [Eidos #26](https://github.com/quiddance/eidos/tree/511fc14368bb1be5459189e08f09a102ff529f39/crates/eidos) provides keyed collections, selectable content buttons, reactive labels and the list style. One style subscription reads the list tokens and the row’s enabled state together, so refreshing the theme preserves disabled controls. The shared handle derives ordering for Eidos keyed lookups only. Rows follow the owner’s order.
