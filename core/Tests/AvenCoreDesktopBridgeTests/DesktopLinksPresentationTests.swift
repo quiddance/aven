@@ -1,0 +1,177 @@
+import AvenCore
+import Foundation
+import XCTest
+
+@testable import AvenCoreDesktopBridge
+
+final class DesktopLinksPresentationTests: XCTestCase {
+    private typealias Links = DesktopLinksPresentation
+    private typealias Navigation = DesktopSettingsNavigation
+    private let window = UUID()
+    private let source = UUID()
+    private let windows = Navigation.Host.windows(siteTransparency: true)
+    private let mac = Navigation.Host.macOS(
+        account: .excluded, accountTitle: nil, profileAccessible: true, browserSource: true)
+
+    private func navigation(_ host: Navigation.Host) -> Navigation {
+        let navigation = Navigation(window: window, host: host)
+        XCTAssertTrue(
+            navigation.perform(.select(.links), from: navigation.snapshot.scope, current: host, admitted: true))
+        return navigation
+    }
+
+    private func observation(
+        _ scope: Navigation.Scope, source: UUID? = nil, revision: UInt64 = 1,
+        preferences: BrowserPreferences = .init(), capabilities: Links.Capabilities = .all, shortcut: String? = "⌘G"
+    ) -> Links.Availability {
+        .macOS(
+            .init(scope: scope, source: source ?? self.source, revision: revision, preferences: preferences),
+            capabilities: capabilities, shortcut: shortcut)
+    }
+
+    private func event(_ links: Links, _ suffix: String) -> Data {
+        Data("1|\(window.uuidString)|\(links.session.uuidString)|\(links.revision)|\(suffix)".utf8)
+    }
+
+    func testMacProjectionAndSingleUseActions() throws {
+        let navigation = navigation(mac)
+        let links = Links(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let values = observation(scope)
+        let data = try XCTUnwrap(links.present(from: scope, current: mac, admitted: true, availability: values))
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        XCTAssertEqual(
+            frame,
+            [
+                "version": 1, "window": window.uuidString, "session": links.session.uuidString, "revision": 1,
+                "style": "mac", "openGlance": true, "shortcut": "⌘G", "global": false, "modifier": true,
+                "external": true, "archive": 6, "hover": "shift", "shift": true, "pinned": true,
+            ])
+        var actions: [(String, Links.Effect)] = [
+            ("openGlance|1", .openGlance), ("global|1", .global(true)), ("modifier|0", .modifier(false)),
+            ("external|0", .external(false)), ("shift|0", .shift(false)), ("pinned|0", .pinned(false)),
+        ]
+        for hours in [0, 1, 12, 24, 168, 720] { actions.append(("archive|\(hours)", .archive(hours))) }
+        for modifier in QuickViewHoverModifier.allCases where modifier != .shift {
+            actions.append(("hover|\(modifier.rawValue)", .hover(modifier)))
+        }
+        for (suffix, expected) in actions {
+            XCTAssertNotNil(links.present(from: scope, current: mac, admitted: true, availability: values))
+            let intent = event(links, suffix)
+            XCTAssertEqual(links.resolve(intent, current: mac, admitted: true, availability: values), expected)
+            XCTAssertNil(links.resolve(intent, current: mac, admitted: true, availability: values))
+        }
+    }
+
+    func testInvalidLabelsPreferencesAndIntentGrammar() {
+        let navigation = navigation(mac)
+        let links = Links(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        func present(_ values: Links.Availability) -> Data? {
+            links.present(from: scope, current: mac, admitted: true, availability: values)
+        }
+        XCTAssertNotNil(present(observation(scope, shortcut: String(repeating: "é", count: 64))))
+        for label in ["", "　 ", "⌘\nG", "G\u{7f}", String(repeating: "é", count: 65)] {
+            XCTAssertNil(present(observation(scope, shortcut: label)))
+        }
+        XCTAssertNil(present(observation(scope, capabilities: [.shift])))
+        var preferences = BrowserPreferences()
+        preferences.glanceArchiveHours = 5
+        XCTAssertNil(present(observation(scope, preferences: preferences)))
+        let values = observation(scope)
+        for suffix in [
+            "openGlance|0", "global|0", "modifier|00", "external|0\n", "archive|6", "archive|+1", "archive|01",
+            "archive|5", "archive|-1", "hover|shift", "hover|alt", "hover|Off", "shortcut|X", "shift|0|0",
+            "pinned|false", "other|1", "", String(repeating: "a", count: 129),
+        ] {
+            XCTAssertNotNil(present(values))
+            XCTAssertNil(links.resolve(event(links, suffix), current: mac, admitted: true, availability: values))
+            XCTAssertNil(links.resolve(event(links, "global|1"), current: mac, admitted: true, availability: values))
+        }
+    }
+
+    func testScopedAdmissionAndFreshStoreEvidence() {
+        let navigation = navigation(mac)
+        let links = Links(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let values = observation(scope)
+        var changed = BrowserPreferences()
+        changed.quickViewShiftClick = false
+        for next in [
+            observation(scope, source: UUID()), observation(scope, revision: 2),
+            observation(scope, preferences: changed), observation(scope, capabilities: [.global]),
+            observation(scope, shortcut: nil), observation(self.navigation(mac).snapshot.scope),
+            .windows(capabilities: .all, shortcut: nil),
+        ] {
+            XCTAssertNotNil(links.present(from: scope, current: mac, admitted: true, availability: values))
+            XCTAssertFalse(links.isCurrent(current: mac, admitted: true, availability: next))
+            XCTAssertNil(links.resolve(event(links, "global|1"), current: mac, admitted: true, availability: next))
+        }
+        XCTAssertNotNil(links.present(from: scope, current: mac, admitted: true, availability: values))
+        let stale = event(links, "global|1")
+        XCTAssertNil(links.present(from: scope, current: mac, admitted: false, availability: values))
+        XCTAssertNotNil(links.present(from: scope, current: mac, admitted: true, availability: values))
+        XCTAssertNil(links.resolve(stale, current: mac, admitted: true, availability: values))
+        XCTAssertTrue(links.isCurrent(current: mac, admitted: true, availability: values))
+        XCTAssertNil(links.resolve(event(links, "global|1"), current: mac, admitted: false, availability: values))
+        XCTAssertNotNil(links.present(from: scope, current: mac, admitted: true, availability: values))
+        XCTAssertTrue(navigation.perform(.back, from: scope, current: mac, admitted: true))
+        XCTAssertNil(links.resolve(event(links, "global|1"), current: mac, admitted: true, availability: values))
+        let general = navigation.snapshot.scope
+        XCTAssertNil(links.present(from: general, current: mac, admitted: true, availability: observation(general)))
+    }
+
+    func testWindowsCapabilitiesAndLiveWorkspace() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("workspace.json")
+        var workspace = Workspace()
+        var preferences = BrowserPreferences()
+        preferences.quickViewHoverModifier = .off
+        preferences.quickViewPinnedLinks = false
+        workspace.preferences = preferences
+        try JSONEncoder().encode(workspace).write(to: file)
+        var owner: DesktopWorkspace? = try DesktopWorkspace(path: file.path)
+        let navigation = navigation(windows)
+        let links = Links(navigation: navigation, owner: try XCTUnwrap(owner))
+        let scope = navigation.snapshot.scope
+        let values = Links.Availability.windows(capabilities: [.hover, .pinned], shortcut: nil)
+        func present() -> Data? {
+            links.present(from: scope, current: windows, admitted: true, availability: values)
+        }
+        func change(_ suffix: String = "pinned|1") -> Links.Effect? {
+            links.resolve(event(links, suffix), current: windows, admitted: true, availability: values)
+        }
+        let before = owner?.revision
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present())) as? NSDictionary)
+        XCTAssertEqual(
+            frame,
+            [
+                "version": 1, "window": window.uuidString, "session": links.session.uuidString, "revision": 1,
+                "style": "windows", "hover": "off", "pinned": false,
+            ])
+        XCTAssertEqual(change(), .pinned(true))
+        XCTAssertEqual(owner?.revision, before)
+        for suffix in ["openGlance|1", "global|1", "archive|24", "shift|0"] {
+            XCTAssertNotNil(present())
+            XCTAssertNil(change(suffix))
+        }
+        XCTAssertNil(
+            links.present(
+                from: scope, current: windows, admitted: true, availability: .windows(capabilities: [], shortcut: nil)))
+        XCTAssertNotNil(present())
+        owner?.protectedAccessChanged()
+        XCTAssertNil(change())
+        XCTAssertNotNil(present())
+        try owner?.mutate { $0.sidebarPosition = .right }
+        XCTAssertNil(change())
+        XCTAssertNotNil(present())
+        owner?.visitSnapshot { _ in XCTAssertNil(change()) }
+        XCTAssertNil(change())
+        XCTAssertNotNil(present())
+        owner = nil
+        XCTAssertNil(change())
+        XCTAssertNil(present())
+    }
+}
