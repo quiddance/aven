@@ -28,11 +28,11 @@ final class DesktopAutofillPresentationTests: XCTestCase {
 
     private func engine(
         _ settings: [String: Any], selection: Autofill.Selection? = nil,
-        revision: UInt64 = 9, hasEngine: Bool = true, pending: Bool = false
+        revision: UInt64 = 9, hasEngine: Bool = true, pending: Bool = false, canOpenPages: Bool = false
     ) -> Autofill.Engine {
         .init(
             selection: selection ?? selected, revision: revision, preferences: .init(settings),
-            hasEngine: hasEngine, pending: pending)
+            hasEngine: hasEngine, pending: pending, canOpenPages: canOpenPages)
     }
 
     private func observation(
@@ -50,7 +50,7 @@ final class DesktopAutofillPresentationTests: XCTestCase {
         Data("1|\(window.uuidString)|\(pane.session.uuidString)|\(pane.revision)|\(suffix)".utf8)
     }
 
-    func testFiveSwitchesOnlyAndTypedSingleUseEffects() throws {
+    func testFiveSwitchesAndTypedSingleUseEffects() throws {
         let navigation = navigation(mac)
         let scope = navigation.snapshot.scope
         let pane = Autofill(navigation: navigation, macSource: source)
@@ -69,7 +69,8 @@ final class DesktopAutofillPresentationTests: XCTestCase {
             frame,
             [
                 "window": window.uuidString, "session": pane.session.uuidString, "version": 1, "revision": 1,
-                "style": "mac", "passwordSuggestions": on, "offerToSavePasswords": off, "automaticSignIn": on,
+                "style": "mac", "managers": false, "passwordSuggestions": on, "offerToSavePasswords": off,
+                "automaticSignIn": on,
                 "fillAddresses": off, "fillPaymentMethods": on,
             ])
         let target = Autofill.Target(selection: selected, engineRevision: 9)
@@ -94,6 +95,87 @@ final class DesktopAutofillPresentationTests: XCTestCase {
             XCTAssertNotNil(present())
             XCTAssertNil(pane.resolve(event(pane, suffix), current: mac, admitted: true, availability: values))
             XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: values))
+        }
+    }
+
+    private func checkManagers(
+        _ pane: Autofill, scope: Navigation.Scope, host: Navigation.Host, values: Autofill.Availability
+    ) throws {
+        let target = Autofill.Target(selection: selected, engineRevision: 9)
+        let pages: [(String, DesktopProfileSettingsPage)] = [
+            ("page|passwords", .passwords), ("page|addresses", .addresses), ("page|payments", .payments),
+        ]
+        for (suffix, page) in pages {
+            let data = try XCTUnwrap(pane.present(from: scope, current: host, admitted: true, availability: values))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+            XCTAssertEqual(frame["managers"] as? Bool, true)
+            let action = event(pane, suffix)
+            XCTAssertEqual(
+                pane.resolve(action, current: host, admitted: true, availability: values), .page(target, page))
+            XCTAssertNil(pane.resolve(action, current: host, admitted: true, availability: values))
+        }
+    }
+
+    func testManagersWithoutSwitchesAndExactDestinationAllowlist() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let pane = Autofill(navigation: navigation, macSource: source)
+        let values = observation(scope, engine([:], canOpenPages: true))
+        func present() -> Data? {
+            pane.present(from: scope, current: mac, admitted: true, availability: values)
+        }
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present())) as? NSDictionary)
+        XCTAssertEqual(
+            frame,
+            [
+                "window": window.uuidString, "session": pane.session.uuidString, "version": 1, "revision": 1,
+                "style": "mac", "managers": true,
+            ])
+        let previous = event(pane, "page|addresses")
+        XCTAssertNotNil(present())
+        XCTAssertNil(pane.resolve(previous, current: mac, admitted: true, availability: values))
+        XCTAssertTrue(pane.isCurrent(current: mac, admitted: true, availability: values))
+        try checkManagers(pane, scope: scope, host: mac, values: values)
+        for suffix in [
+            "page|privacy", "page|clearData", "page|chrome://settings/payments", "page|passwords|1",
+            "page|payments\n", "page|Addresses", "page|addresses\0", "payments",
+        ] {
+            XCTAssertNotNil(present())
+            XCTAssertNil(pane.resolve(event(pane, suffix), current: mac, admitted: true, availability: values))
+            XCTAssertNil(pane.resolve(event(pane, "page|payments"), current: mac, admitted: true, availability: values))
+        }
+    }
+
+    func testManagerCapabilityAndAccessRecheckedAtDelivery() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let pane = Autofill(navigation: navigation, macSource: source)
+        let settings = ["fillAddresses": false]
+        let facts = engine(settings, canOpenPages: true)
+        let values = observation(scope, facts)
+        let returned = Autofill.Selection(profile: selected.profile, generation: UUID())
+        let refreshed = engine(settings, selection: returned, canOpenPages: true)
+        for changed in [
+            observation(scope, engine(settings)),
+            observation(scope, engine(settings, pending: true, canOpenPages: true)),
+            observation(scope, engine(settings, revision: 10, canOpenPages: true)),
+            observation(scope, facts, accessible: false), observation(scope, refreshed, selection: returned),
+        ] {
+            XCTAssertNotNil(pane.present(from: scope, current: mac, admitted: true, availability: values))
+            let action = event(pane, "page|addresses")
+            XCTAssertNil(pane.resolve(action, current: mac, admitted: true, availability: changed))
+            XCTAssertNil(pane.resolve(action, current: mac, admitted: true, availability: values))
+        }
+        for blocked in [
+            engine(settings), engine([:], pending: true, canOpenPages: true),
+            engine(settings, hasEngine: false, canOpenPages: true),
+        ] {
+            let unavailable = observation(scope, blocked)
+            let data = try XCTUnwrap(pane.present(from: scope, current: mac, admitted: true, availability: unavailable))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+            XCTAssertEqual(frame["managers"] as? Bool, blocked.hasEngine ? false : nil)
+            XCTAssertNil(
+                pane.resolve(event(pane, "page|addresses"), current: mac, admitted: true, availability: unavailable))
         }
     }
 
@@ -172,6 +254,13 @@ final class DesktopAutofillPresentationTests: XCTestCase {
                 from: navigation.snapshot.scope, current: windows, admitted: true,
                 availability: .windows(selection: facts.selection, engine: facts))
         }
+        let managers = engine(
+            ["fillPaymentMethods": false, "managedAutofillSettings": ["fillPaymentMethods"]], canOpenPages: true)
+        let values = Autofill.Availability.windows(selection: selected, engine: managers)
+        try checkManagers(pane, scope: navigation.snapshot.scope, host: windows, values: values)
+        XCTAssertNotNil(present(managers))
+        owner?.protectedAccessChanged()
+        XCTAssertNil(pane.resolve(event(pane, "page|payments"), current: windows, admitted: true, availability: values))
         let facts = engine(settings)
         func change() -> Autofill.Effect? {
             pane.resolve(
