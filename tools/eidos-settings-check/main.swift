@@ -651,6 +651,18 @@ private func checkPanes(
         guard profiles.resolve(bytes, current: host, admitted: true, availability: state) == .body(request),
             profiles.resolve(bytes, current: host, admitted: true, availability: state) == nil
         else { return false }
+        if case .confirmRemoveProvider(let target, let provider) = request {
+            guard let dialog = profiles.providerRemoval else { return false }
+            defer { dialog.retire() }
+            try send(Data(dialog.session.uuidString.utf8))
+            try send(dialog.present(current: host, admitted: true, availability: state))
+            guard let response = readLine() else { return false }
+            let reply = Data(response.utf8)
+            guard
+                dialog.resolve(reply, current: host, admitted: true, availability: state) == .remove(target, provider),
+                dialog.resolve(reply, current: host, admitted: true, availability: state) == nil
+            else { return false }
+        }
     }
     var entry = profileState(UInt64(requests.count + 1))
     try publishProfiles(entry)

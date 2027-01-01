@@ -494,13 +494,11 @@ fn traffic(window: &Id) {
 #[path = "../tests/support/profile_menu.rs"]
 mod profile_menu;
 
-fn profile_removal(ui: &mut Ui) {
-    use aven_settings_view::confirmation::ProfileRemoval;
-    let prompt = ProfileRemoval::mount(ui, &line(), line().as_bytes(), emit).unwrap();
+fn confirm_removal(ui: &mut Ui, prompt: impl Sized, action: &str) {
     let remove = ui
         .inspect()
         .into_iter()
-        .find(|n| n.kind == 3 && n.text == "Remove Profile")
+        .find(|n| n.kind == 3 && n.text == action)
         .unwrap()
         .id;
     assert!(click(ui, remove));
@@ -790,6 +788,18 @@ fn preferences_window(window: &Id, windows: bool) {
                     .any(|n| n.text == "https://index.invalid/{query}"));
                 old_remove = Some(remove);
                 assert!(click(&mut ui, remove));
+                let session = line();
+                let frame = line();
+                assert!(!frame.contains("index.invalid"));
+                let prompt = aven_settings_view::confirmation::ProviderRemoval::mount(
+                    &mut ui,
+                    &session,
+                    frame.as_bytes(),
+                    emit,
+                )
+                .unwrap();
+                assert!(ui.inspect().iter().any(|n| n.text == "Remove “Index”?"));
+                confirm_removal(&mut ui, prompt, "Remove Provider");
             }
             8 => {
                 let name = node(&ui, "Provider name");
@@ -855,7 +865,14 @@ fn preferences_window(window: &Id, windows: bool) {
                 };
                 profile_menu::invoke(&mut ui, &menu, action);
                 if action == 3 {
-                    profile_removal(&mut ui);
+                    let prompt = aven_settings_view::confirmation::ProfileRemoval::mount(
+                        &mut ui,
+                        &line(),
+                        line().as_bytes(),
+                        emit,
+                    )
+                    .unwrap();
+                    confirm_removal(&mut ui, prompt, "Remove Profile");
                 } else {
                     profile_editor(
                         windows,

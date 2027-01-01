@@ -1,6 +1,6 @@
 # Eidos UI coverage · 1 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-762. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-763. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
@@ -14,7 +14,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 | Rendered component | Mac case IDs | Windows case IDs |
 | --- | --- | --- |
 | [Find](find-component.md) | `find`, `find-query`, `find-exit` | `find` |
-| [Remove Profile confirmation](profile-removal.md) | `prompt` | `prompt` |
+| [Profile](profile-removal.md) and [provider](provider-removal.md) confirmations | `prompt` | `prompt` |
 | [Notifications](notifications.md) | `toast` | `toast` |
 | [Empty browser](empty-browser.md) | `empty` | `empty` |
 | [Toolbar](toolbar-view.md) | `address`, `navigation`, `reload` | `address`, `navigation` |
@@ -46,7 +46,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 - The command editor, result rows, frequent sites and provider choices cover parts of several actions. Showing a target does not verify execution. [Recent Tabs](tab-switcher-list.md) is a separate list. Split coverage means selecting a pane through the sidebar. It excludes resizing and arrangement.
 - [Downloads](download-view.md) contributes transfer rows. [Library](library-results.md) covers selected-profile Archived Tabs and its filter. The [shared search field](library-field.md) also filters synthetic Downloads and Media rows. The opt-in Folios list includes New and selection. It excludes the existing editor and file operations. Reading the live clipboard, pasting, preview, file menus, other Library sections and cross-profile behavior remain outside this count.
 - QUI-753 and QUI-754 render the same History sheet and search field in both configurations. Count only the Mac inventory group. The Windows inventory describes command bar history, which the new sheet does not exercise. QUI-757 exercised the sheet in both isolated native hosts without adding an inventory group.
-- QUI-761 exercises native profile switching and preferences. QUI-762 covers one destructive prompt on both platforms. Other prompt types and native focus, keyboard and motion checks remain open.
+- QUI-761 exercises native profile switching and preferences. QUI-762 and QUI-763 share the destructive confirmation on both platforms. Other prompt types and native focus, keyboard and motion checks remain open.
 - QUI-759 adds the Windows profile selection group. The Mac profile group already included preference controls. QUI-760 places the picker above the scrolling preferences in both configurations. Profile artwork and locked entries remain open.
 - QUI-758 covers name entry, validation, submission and dismissal in the profile editor. Icon editing, live saves and visual checks remain open.
 - Settings includes search, General, [Site Transparency](site-list.md), [Updates](updates-view.md) and [About](about-version.md) details. Mac update coverage is the automatic preference only. Profiles includes saved custom provider rows, entry, validation and removal requests. It excludes persistence, confirmation, profile management, picker results and live engine effects. Autofill covers switches and manager requests. Live page navigation and the vault remain open. Links includes preference controls and both routing launchers. Website Profiles covers entry and existing rules. Traffic Control includes ordering, pattern editing, matching, destination choices and URL testing. Global shortcut registration and archiving live windows are unverified. Page controls include the [connection indicator](connection-view.md) and permission prompt. None imply a complete panel.
