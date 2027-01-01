@@ -356,7 +356,7 @@ class Rehearsal(unittest.TestCase):
         caller = (workflows / "intel-rehearsal.yml").read_text()
         job = (workflows / "intel-worker.yml").read_text()
         unsigned = (workflows / "desktop-worker.yml").read_text()
-        self.assertIn("inputs.target == 'windows-arm64' && 'windows-11-arm' || 'windows-2025'", unsigned)
+        self.assertIn("inputs.target == 'windows-arm64' && 'windows-11-vs2026-arm' || 'windows-2025'", unsigned)
         self.assertIn("inputs.target == 'windows-arm64' && 'noasserts'", unsigned)
         for workflow in (job, unsigned):
             self.assertIn("inputs.target == 'windows-x64' || inputs.target == 'windows-arm64'", workflow)

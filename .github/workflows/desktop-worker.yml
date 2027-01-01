@@ -27,7 +27,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.actor_id == '767890' &&
       (inputs.target == 'windows-x64' || inputs.target == 'windows-arm64') && (inputs.stage == 'assemble' || inputs.stage == 'verify')
     environment: desktop-engines
-    runs-on: ${{ inputs.target == 'windows-arm64' && 'windows-11-arm' || 'windows-2025' }}
+    runs-on: ${{ inputs.target == 'windows-arm64' && 'windows-11-vs2026-arm' || 'windows-2025' }}
     timeout-minutes: 80
     outputs:
       handoff: ${{ steps.store.outputs.handoff || steps.work.outputs.verified }}
