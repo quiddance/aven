@@ -1,5 +1,6 @@
 //! Retained regular-sidebar controls. The parent owns delivery and command validation.
 pub mod footer;
+pub mod heading;
 use aven_sidebar_ui::{Id, Key, Row, Sidebar, Snapshot, Tab};
 use eidos::{signal, style, Signal, Ui};
 use std::{cell::Cell, rc::Rc};
