@@ -1,4 +1,4 @@
-use aven_settings_view::confirmation::ProfileRemoval;
+use aven_settings_view::confirmation::{ProfileRemoval, ProviderRemoval};
 use eidos::{batch, eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
 use serde_json::json;
 use std::{cell::RefCell, rc::Rc};
@@ -15,13 +15,16 @@ fn ui() -> Ui {
 
 fn mount(ui: &mut Ui, style: &str, name: &str, events: &Events) -> ProfileRemoval {
     let data = json!({"version":1,"session":SESSION,"style":style,"name":name});
+    ProfileRemoval::mount(ui, SESSION, data.to_string().as_bytes(), record(events)).unwrap()
+}
+
+fn record(events: &Events) -> impl Fn(&[u8]) + 'static {
     let events = events.clone();
-    ProfileRemoval::mount(ui, SESSION, data.to_string().as_bytes(), move |bytes| {
+    move |bytes| {
         events
             .borrow_mut()
-            .push(String::from_utf8(bytes.to_vec()).unwrap());
-    })
-    .unwrap()
+            .push(String::from_utf8(bytes.to_vec()).unwrap())
+    }
 }
 
 fn button(ui: &Ui, name: &str) -> u32 {
@@ -32,9 +35,9 @@ fn button(ui: &Ui, name: &str) -> u32 {
         .id
 }
 
-fn presentation(ui: &mut Ui) -> [u32; 3] {
+fn presentation(ui: &mut Ui, title: &str, accept: &str) -> [u32; 3] {
     let cancel = button(ui, "Cancel");
-    let remove = button(ui, "Remove Profile");
+    let remove = button(ui, accept);
     let mut commands = Commands::default();
     // SAFETY: Read commands before the next dispatch on this owned synthetic UI.
     unsafe {
@@ -46,7 +49,7 @@ fn presentation(ui: &mut Ui) -> [u32; 3] {
         assert!(!show.label.data.is_null());
         assert_eq!(
             std::slice::from_raw_parts(show.label.data, show.label.len),
-            TITLE.as_bytes()
+            title.as_bytes()
         );
         assert_eq!(
             list.iter()
@@ -80,7 +83,7 @@ fn native_modal_blocks_underlying_actions_and_requires_explicit_confirmation() {
             let behind = button(&ui, "Behind");
             let baseline = ui.inspect().len();
             let _dialog = mount(&mut ui, style, name, &events);
-            let [panel, cancel, remove] = presentation(&mut ui);
+            let [panel, cancel, remove] = presentation(&mut ui, TITLE, "Remove Profile");
             let has = |s: &str| ui.inspect().iter().any(|n| n.text == s);
             assert!(has(TITLE));
             assert_eq!(has("Browsing profile: Work|Home"), style == "windows");
@@ -121,12 +124,12 @@ fn withdrawal_releases_the_callback_and_revokes_stale_events() {
     let baseline = ui.inspect().len();
     let events = Events::default();
     let first = mount(&mut ui, "mac", "", &events);
-    let [panel, cancel, remove] = presentation(&mut ui);
+    let [panel, cancel, remove] = presentation(&mut ui, TITLE, "Remove Profile");
     drop(first);
     assert_eq!(ui.inspect().len(), baseline);
     assert_eq!(Rc::strong_count(&events), 1);
     let second = mount(&mut ui, "windows", &"😀".repeat(1024), &events);
-    let [fresh, _, new_remove] = presentation(&mut ui);
+    let [fresh, _, new_remove] = presentation(&mut ui, TITLE, "Remove Profile");
     assert_ne!(panel, fresh);
     event(&mut ui, panel, 5);
     event(&mut ui, cancel, 0);
@@ -177,4 +180,87 @@ fn invalid_or_foreign_openings_never_mount() {
         &json!([1, SESSION, "windows", "Work"]).to_string(),
     );
     reject(&mut ui, SESSION, &format!("{good}{}", " ".repeat(65536)));
+}
+
+#[test]
+fn provider_title_is_display_only_and_dismissal_is_safe() {
+    for style in ["mac", "windows"] {
+        for action in ["confirm", "cancel", "dismiss", "withdraw"] {
+            let mut ui = ui();
+            let baseline = ui.inspect().len();
+            let events = Events::default();
+            let name = format!("{}|A?", "😀".repeat(63));
+            assert_eq!(name.len(), 255);
+            let title = format!("Remove “{name}”?");
+            let data = json!({"version":1,"session":SESSION,"style":style,"name":name});
+            let dialog = ProviderRemoval::mount(
+                &mut ui,
+                SESSION,
+                data.to_string().as_bytes(),
+                record(&events),
+            )
+            .unwrap();
+            let [panel, cancel, remove] = presentation(&mut ui, &title, "Remove Provider");
+            let message = if style == "mac" {
+                "Its saved search address will be removed from this profile’s command bar."
+            } else {
+                "Its saved search address will be removed from this profile's command bar."
+            };
+            let nodes = ui.inspect();
+            assert!(nodes.iter().any(|n| n.text == title));
+            assert!(nodes.iter().any(|n| n.text == message));
+            assert!(!nodes
+                .iter()
+                .any(|n| n.text.starts_with("Browsing profile:")));
+            match action {
+                "confirm" => event(&mut ui, remove, 0),
+                "cancel" => event(&mut ui, cancel, 0),
+                "dismiss" => event(&mut ui, panel, 5),
+                _ => drop(dialog),
+            }
+            assert_eq!(ui.inspect().len(), baseline);
+            event(&mut ui, remove, 0);
+            event(&mut ui, panel, 5);
+            if action == "withdraw" {
+                assert!(events.borrow().is_empty());
+            } else {
+                let reply = if action == "confirm" {
+                    "confirm"
+                } else {
+                    "cancel"
+                };
+                assert_eq!(events.take(), [format!("1|{SESSION}|{reply}")]);
+            }
+        }
+    }
+}
+
+#[test]
+fn provider_rejects_blank_oversize_or_unexpected_data() {
+    let mut ui = ui();
+    let baseline = ui.inspect().len();
+    for style in ["mac", "windows"] {
+        let data = json!({"version":1,"session":SESSION,"style":style,"name":"Work"});
+        for (key, bad) in [
+            ("name", json!("")),
+            ("name", json!("  ")),
+            ("name", json!("Work\tHome")),
+            ("name", json!("é".repeat(128))),
+            ("name", json!(null)),
+            ("session", json!(SESSION.to_lowercase())),
+            ("style", json!("unknown")),
+            ("queryURL", json!("https://example.invalid/?q={query}")),
+        ] {
+            let mut frame = data.clone();
+            frame[key] = bad;
+            assert!(ProviderRemoval::mount(
+                &mut ui,
+                SESSION,
+                frame.to_string().as_bytes(),
+                |_| panic!()
+            )
+            .is_none());
+            assert_eq!(ui.inspect().len(), baseline);
+        }
+    }
 }
