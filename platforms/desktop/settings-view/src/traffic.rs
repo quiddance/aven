@@ -1,8 +1,18 @@
 //! Owner-scoped Traffic Control draft. The owner resolves rules and destinations.
-use crate::preferences::{present, symbol, Binding, Group, Object};
+use crate::preferences::{choices, present, symbol, within_menu_budget, Binding, Group, Object};
 use aven_desktop_identity::Id;
-use eidos::{style, Align, ButtonVariant, Choice, ChoiceState, Icon, Justify, Ui};
-use serde::Deserialize;
+use eidos::{style, Align, ButtonVariant, Icon, Justify, Ui};
+use serde::{Deserialize, Deserializer};
+
+const MATCHES: [&str; 4] = ["Host", "URL contains", "URL starts with", "URL equals"];
+
+fn match_index<'de, D: Deserializer<'de>>(data: D) -> Result<usize, D::Error> {
+    let label = String::deserialize(data)?;
+    MATCHES
+        .iter()
+        .position(|&item| item == label)
+        .ok_or_else(|| serde::de::Error::custom("unknown traffic match"))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -25,8 +35,8 @@ struct Frame {
 #[serde(deny_unknown_fields)]
 struct Rule {
     enabled: bool,
-    #[serde(rename = "match")]
-    kind: String,
+    #[serde(rename = "match", deserialize_with = "match_index")]
+    kind: usize,
     pattern: String,
     space: usize,
 }
@@ -35,7 +45,8 @@ struct Rule {
 struct Controls {
     mac: bool,
     rules: Vec<Rule>,
-    destination: ChoiceState,
+    destinations: Vec<String>,
+    fallback: usize,
     can_add: bool,
     can_save: bool,
     unavailable: Option<String>,
@@ -68,6 +79,7 @@ impl TrafficControl {
                 if !owner.matches(frame.version, frame.window, frame.session, frame.revision)
                     || frame.spaces.len() > 4094
                     || frame.rules.len() > 4096
+                    || !within_menu_budget(&frame.spaces, frame.rules.len(), 160)
                     || !frame.spaces.iter().all(|s| label(s))
                     || frame.can_add && frame.spaces.is_empty()
                 {
@@ -92,33 +104,30 @@ impl TrafficControl {
                 let rules: Vec<_> = frame.rules.into_iter().map(|r| r.0).collect();
                 if rules.iter().any(|rule| {
                     rule.space >= frame.spaces.len()
-                        || !matches!(
-                            rule.kind.as_str(),
-                            "Host" | "URL contains" | "URL starts with" | "URL equals"
-                        )
                         || rule.pattern.len() > 4096
                         || rule.pattern.chars().any(char::is_control)
                 }) {
                     return None;
                 }
 
-                let destination = ChoiceState {
-                    items: ["Glance".into(), "Current Space".into()]
-                        .into_iter()
-                        .chain(frame.spaces)
-                        .enumerate()
-                        .map(|(index, label)| Choice {
-                            key: index.to_string(),
-                            label,
-                        })
-                        .collect(),
-                    selected: Some(frame.fallback.to_string()),
-                };
-                destination.validate().ok()?;
+                // Check the longest row keys and fallback against Eidos limits.
+                if let Some(row) = rules.len().checked_sub(1) {
+                    choices(&frame.spaces, Some(row), rules[row].space)
+                        .validate()
+                        .ok()?;
+                }
+                let destinations: Vec<String> = ["Glance".into(), "Current Space".into()]
+                    .into_iter()
+                    .chain(frame.spaces)
+                    .collect();
+                choices(&destinations, None, frame.fallback)
+                    .validate()
+                    .ok()?;
                 Some(Controls {
                     mac,
                     rules,
-                    destination,
+                    destinations,
+                    fallback: frame.fallback,
                     can_add: frame.can_add,
                     can_save: frame.can_save,
                     unavailable: frame.unavailable,
@@ -131,7 +140,8 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
     let Controls {
         mac,
         rules,
-        destination,
+        destinations,
+        fallback,
         can_add,
         can_save,
         unavailable,
@@ -143,6 +153,7 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
         .style(|| style! {secondary_text:true});
     }
     let mut ready = None;
+    let mut rows = Vec::new();
     let available = unavailable.is_none();
     if let Some(reason) = unavailable {
         ui.text(move || reason.clone());
@@ -172,8 +183,15 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
             ui.column(style! {gap:8}, |ui| {
                 let count = rules.len();
                 for (row, rule) in rules.into_iter().enumerate() {
-                    let space = destination.items[rule.space + 2].label.clone();
-                    summary(ui, &binding, mac, row, count, rule, space);
+                    rows.push(rule_row(
+                        ui,
+                        &binding,
+                        mac,
+                        row,
+                        count,
+                        rule,
+                        &destinations[2..],
+                    ));
                 }
             });
         });
@@ -188,7 +206,7 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
                     ui,
                     "fallback",
                     "Default destination",
-                    destination,
+                    choices(&destinations, None, fallback),
                     mac.then_some(220.),
                 ));
             },
@@ -203,7 +221,7 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
             action(ui, &binding, "save", "Save", can_save);
         }
     });
-    move || ready.as_ref().is_none_or(|check| check())
+    move || ready.as_ref().is_none_or(|check| check()) && rows.iter().all(|check| check())
 }
 
 fn action(ui: &mut Ui, binding: &Binding, field: &'static str, title: &'static str, allowed: bool) {
@@ -248,15 +266,16 @@ fn empty(ui: &mut Ui, mac: bool) {
     }
 }
 
-fn summary(
+fn rule_row(
     ui: &mut Ui,
     binding: &Binding,
     mac: bool,
     row: usize,
     count: usize,
     rule: Rule,
-    space: String,
-) {
+    spaces: &[String],
+) -> impl Fn() -> bool + 'static {
+    let mut pickers = Vec::with_capacity(2);
     let layout = if mac {
         style! {padding:8,gap:8,align:Align::Center}
     } else {
@@ -265,12 +284,23 @@ fn summary(
     ui.row(layout, |ui| {
         let enabled = if rule.enabled { "Enabled" } else { "Disabled" };
         ui.text(move || enabled.into());
-        ui.text(move || rule.kind.clone());
+        pickers.push(binding.picker(
+            ui,
+            "match",
+            "Match",
+            choices(&MATCHES, Some(row), rule.kind),
+            Some(if mac { 135. } else { 144. }),
+        ));
         ui.text(move || rule.pattern.clone())
             .style(|| style! {grow:1,shrink:1,min_width:0,character_ellipsis:true});
         ui.template_icon("arrow.right", Icon::Forward);
-        ui.text(move || space.clone())
-            .style(|| style! {shrink:1,min_width:0,character_ellipsis:true});
+        pickers.push(binding.picker(
+            ui,
+            "space",
+            "Space",
+            choices(spaces, Some(row), rule.space),
+            Some(if mac { 145. } else { 148. }),
+        ));
         let button = |ui: &mut Ui,
                       field: &'static str,
                       title: &'static str,
@@ -327,4 +357,5 @@ fn summary(
             true,
         );
     });
+    move || pickers.iter().all(|ready| ready())
 }
