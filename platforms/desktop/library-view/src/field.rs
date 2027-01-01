@@ -10,6 +10,7 @@ const CLEAR: &str = "Clear Search";
 pub(super) enum Appearance {
     Header,
     ArchiveProbe,
+    History,
 }
 
 struct Admission {
@@ -184,6 +185,10 @@ fn editor(
         });
         if focus {
             field.request_focus();
+        }
+        // The native History sheet clears by editing the field itself.
+        if matches!(appearance, Appearance::History) {
+            return;
         }
         let visible = query.clone();
         ui.show_when(move || visible.with(|text| !text.is_empty()), move |ui| {

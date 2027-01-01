@@ -5,7 +5,8 @@ inactive shared presentation for macOS and Windows. For each authorized sheet
 opening, mount it once with a new session and a local action sink. The host
 owns the selected regular profile, lookup, page offset, date formatting,
 access checks and dismissal. Keep that scope fixed until the sheet closes.
-The view has no store, browser connection, search field or query.
+The plain mount has no editor. Neither mount has a store or browser
+connection.
 
 ## Presentation
 
@@ -34,8 +35,33 @@ Only ready pages can contain visits. Older requires 100 displayed visits and
 the owner's explicit flag. Loading and failure can retain Newer and the two
 history commands. Unavailable requires all flags false and no visits. Its
 heading is **History**, with **Profile unavailable** and only **Done**.
-A missing, malformed, mismatched or replayed delivery removes all controls.
-Drop the view when the sheet closes.
+A missing, malformed or mismatched delivery removes all controls. A replay
+also clears the plain presentation. Drop the view when the sheet closes.
+
+## Optional search · QUI-754
+
+Use `HistoryView::mount_with_search(ui, session, edit, emit)` for a searchable
+sheet. Every frame, including unavailable, must also carry `generation`, an
+unsigned 64-bit integer starting at zero. Omit it for the plain mount. The
+first authorized page requests focus for **Search history** between the
+heading and results. The [Library field](library-field.md) keeps the same
+editor and text across page, status and result changes without refocusing.
+Delete the contents to clear. There is no separate clear button.
+
+Each changed committed edit immediately removes the results and footer
+and disables prior actions, including Done and Escape. The local callback
+receives the session, next generation and committed text. Never serialize
+the query in the frame or action wire. Marked edits do not advance the
+generation. The owner verifies access and live input, resets paging and
+starts the lookup. It can accept consecutive edits before sending a fresh
+page. Apply results after the callback returns. Supply a loading page to
+restore Done and Escape while the lookup runs.
+
+A well-formed delayed page from an older generation or previously applied
+revision of the same generation is ignored. A future generation, invalid
+delivery, owner refusal or clear permanently retires the search opening.
+Unavailable also removes the field and forgets the draft, leaving Done
+and Escape available. Reopen with a new session to search again.
 
 ## Layout and requests
 
@@ -44,7 +70,7 @@ rebuilds the viewport and controls. Visits show a single-line title, secondary
 address and trailing date. Each row has one accessible name combining those
 three fields in order. Status text replaces visits during loading, failure and
 empty results. The decorative loading indicator animates only when the host
-reports reduced motion off. The view requests no focus or transitions.
+reports reduced motion off. The sheet requests no transitions.
 
 Every action consumes the entire revision before emitting ASCII
 `1|SESSION|REVISION|ACTION`. Refresh after any refusal. Done and Escape
@@ -65,5 +91,6 @@ supply wording, layout, navigation and paging behavior. Both proposed hosts
 use the same component. [Headless tests](../../platforms/desktop/library-view/tests/history.rs)
 cover valid and invalid states, limits, action scoping, shortcut dispatch and
 stale controls. Native presentation, scrolling, keyboard focus, speech and
-appearance on each host remain unverified. Search and live integration are
-separate work.
+appearance on each host remain unverified. The QUI-754 tests cover one
+focus request, preedit, committed deletion, consecutive edits, delayed pages
+and retirement. Native composition and live integration remain separate.

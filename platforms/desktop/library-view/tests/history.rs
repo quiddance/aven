@@ -269,3 +269,198 @@ fn byte_cap_and_revision_are_enforced_before_mounting() {
     assert!(!view.apply(3, Some(frame(4).to_string().as_bytes())));
     assert!(!view.apply(4, Some(b"[]")));
 }
+
+const SEARCH: &str = "Search history";
+fn searchable() -> (Ui, HistoryView, Log, Log) {
+    let mut ui = Ui::new("History", "space.aven.component", 660., 520.);
+    let edits = Log::default();
+    let log = edits.clone();
+    let actions = Log::default();
+    let output = actions.clone();
+    let view = HistoryView::mount_with_search(
+        &mut ui,
+        SESSION,
+        move |session, generation, text| {
+            assert_eq!(session, SESSION);
+            log.borrow_mut().push(format!("{generation}|{text}"));
+            text != "deny"
+        },
+        move |bytes| {
+            output
+                .borrow_mut()
+                .push(String::from_utf8(bytes.to_vec()).unwrap())
+        },
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    (ui, view, edits, actions)
+}
+
+fn search_frame(revision: u64, generation: u64) -> Value {
+    let mut page = frame(revision);
+    page["generation"] = json!(generation);
+    page
+}
+
+fn edit(ui: &mut Ui, field: u32, text: &str, phase: u8) {
+    // SAFETY: the synthetic input and text live throughout this dispatch.
+    unsafe {
+        eidos_ui_event(
+            ui,
+            field,
+            1,
+            Bytes {
+                data: text.as_ptr(),
+                len: text.len(),
+            },
+            phase,
+        );
+    }
+}
+
+fn focus_requests(ui: &mut Ui) -> Vec<u32> {
+    let mut commands = Commands::default();
+    // SAFETY: inspect updates only until the next UI operation.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
+        if commands.len == 0 {
+            return Vec::new();
+        }
+        assert!(!commands.data.is_null());
+        std::slice::from_raw_parts(commands.data, commands.len)
+            .iter()
+            .filter(|c| c.op == 13)
+            .map(|c| c.id)
+            .collect()
+    }
+}
+
+#[test]
+fn committed_edits_keep_focus_and_expire_every_old_action() {
+    let (mut ui, mut view, edits, actions) = searchable();
+    assert!(!ui.inspect().iter().any(|n| n.label == SEARCH));
+    assert!(apply(&mut view, &search_frame(1, 0)));
+    let field = id(&ui, SEARCH);
+    let row = id(&ui, ROW);
+    let done = id(&ui, "Done");
+    assert_eq!(focus_requests(&mut ui), [field]);
+    assert!(edits.borrow().is_empty());
+    edit(&mut ui, field, "東", 1);
+    assert!(edits.borrow().is_empty());
+    assert_eq!(id(&ui, ROW), row);
+    batch(|| {
+        edit(&mut ui, field, "東京", 2);
+        click(&mut ui, row);
+        click(&mut ui, done);
+    });
+    assert_eq!(edits.take(), ["1|東京"]);
+    assert!(actions.borrow().is_empty());
+    assert!(!ui
+        .inspect()
+        .iter()
+        .any(|n| n.label == ROW || n.text == "Clear Search" || n.label == "Clear Search"));
+    edit(&mut ui, field, "東京", 0);
+    edit(&mut ui, field, "東京駅", 0);
+    assert_eq!(edits.take(), ["2|東京駅"]);
+    assert!(!apply(&mut view, &search_frame(2, 1)));
+    assert!(!ui.inspect().iter().any(|n| n.label == ROW));
+    let mut loading = search_frame(3, 2);
+    loading["state"] = json!("loading");
+    loading["rows"] = json!([]);
+    assert!(apply(&mut view, &loading));
+    assert_eq!(id(&ui, SEARCH), field);
+    assert!(apply(&mut view, &search_frame(4, 2)));
+    let fresh = id(&ui, ROW);
+    assert_ne!(fresh, row);
+    assert!(!apply(&mut view, &search_frame(5, 1)));
+    assert!(!apply(&mut view, &search_frame(3, 2)));
+    assert_eq!(id(&ui, ROW), fresh);
+    assert!(ui
+        .inspect()
+        .iter()
+        .any(|n| n.id == field && n.text == "東京駅"));
+    assert!(focus_requests(&mut ui).is_empty());
+    edit(&mut ui, field, "", 0);
+    assert_eq!(edits.take(), ["3|"]);
+    click(&mut ui, fresh);
+    assert!(actions.borrow().is_empty());
+    assert!(apply(&mut view, &search_frame(6, 3)));
+    assert_eq!(id(&ui, SEARCH), field);
+    assert!(focus_requests(&mut ui).is_empty());
+    let result = id(&ui, ROW);
+    click(&mut ui, result);
+    assert_eq!(actions.take(), [format!("1|{SESSION}|6|open|0")]);
+}
+
+#[test]
+fn search_retirement_never_revives_or_carries_the_query_into_unavailable() {
+    for case in [
+        "deny",
+        "missing",
+        "null",
+        "future",
+        "clear",
+        "malformed",
+        "unavailable",
+    ] {
+        let (mut ui, mut view, edits, actions) = searchable();
+        assert!(apply(&mut view, &search_frame(1, 0)));
+        let field = id(&ui, SEARCH);
+        let old = id(&ui, ROW);
+        edit(&mut ui, field, "old", 0);
+        assert!(apply(&mut view, &search_frame(2, 1)));
+        match case {
+            "deny" => edit(&mut ui, field, "deny", 0),
+            "clear" => assert!(!view.apply(3, None)),
+            "future" => assert!(!apply(&mut view, &search_frame(3, 2))),
+            "missing" => assert!(!apply(&mut view, &frame(3))),
+            "null" => {
+                let mut page = search_frame(3, 1);
+                page["generation"] = Value::Null;
+                assert!(!apply(&mut view, &page));
+            }
+            "malformed" => assert!(!view.apply(3, Some(b"{}"))),
+            "unavailable" => {
+                let mut page = search_frame(3, 1);
+                page["state"] = json!("unavailable");
+                page["profile"] = json!("");
+                page["rows"] = json!([]);
+                assert!(apply(&mut view, &page));
+                assert!(ui.inspect().iter().any(|n| n.text == "Profile unavailable"));
+            }
+            _ => unreachable!(),
+        }
+        edits.take();
+        click(&mut ui, old);
+        edit(&mut ui, field, "late", 0);
+        assert!(!apply(&mut view, &search_frame(4, 1)));
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == SEARCH || n.text == "old" || n.label == ROW));
+        assert!(
+            actions.borrow().is_empty() && edits.borrow().is_empty(),
+            "{case}"
+        );
+        if case == "unavailable" {
+            let done = id(&ui, "Done");
+            click(&mut ui, done);
+            assert_eq!(actions.take(), [format!("1|{SESSION}|3|done")]);
+        }
+    }
+}
+
+#[test]
+fn generation_requires_an_opted_in_sheet_and_first_access() {
+    let (ui, mut plain, _) = mount();
+    assert!(!apply(&mut plain, &search_frame(1, 0)));
+    assert!(!ui.inspect().iter().any(|n| n.label == SEARCH));
+    let (mut ui, mut view, _, _) = searchable();
+    let mut denied = search_frame(1, 0);
+    denied["state"] = json!("unavailable");
+    denied["profile"] = json!("");
+    denied["rows"] = json!([]);
+    assert!(apply(&mut view, &denied));
+    assert!(focus_requests(&mut ui).is_empty());
+    assert!(!ui.inspect().iter().any(|n| n.label == SEARCH));
+}

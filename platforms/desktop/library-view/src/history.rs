@@ -1,6 +1,6 @@
 //! One owner-authorized History sheet. The owner supplies display text and
 //! resolves each index against the page it sent. No lookup or deletion here.
-use super::Id;
+use super::{field::Appearance, Id, LibraryField};
 use eidos::{
     batch, signal, style, Align, Progress, ProgressOptions, Shortcut, ShortcutEditing, ShortcutKey,
     ShortcutModifiers, Signal, Ui,
@@ -41,6 +41,8 @@ struct Page {
     version: u8,
     session: Id,
     revision: u64,
+    #[serde(default, deserialize_with = "generation")]
+    generation: Option<u64>,
     profile: String,
     state: String,
     rows: Vec<Row>,
@@ -48,6 +50,11 @@ struct Page {
     clear: bool,
     newer: bool,
     older: bool,
+}
+
+// Absence means a non-search sheet. Explicit null is not a generation.
+fn generation<'de, D: Deserializer<'de>>(data: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(data).map(Some)
 }
 
 fn text(value: &str, max: usize) -> bool {
@@ -88,14 +95,12 @@ impl Page {
         valid.then_some(page)
     }
 
-    fn render(&self, ui: &mut Ui, owner: &Rc<Owner>) {
-        let title = if self.profile.is_empty() {
+    fn header(ui: &mut Ui, owner: &Rc<Owner>, revision: u64, profile: String) {
+        let title = if profile.is_empty() {
             "History".to_owned()
         } else {
-            format!("History · {}", self.profile)
+            format!("History · {profile}")
         };
-        let revision = self.revision;
-        ui.style(|| style! {grow:1,shrink:1,min_height:0,padding:20,gap:14});
         ui.row(style! {align:Align::Center,gap:8}, |ui| {
             let heading = ui.text(move || title.clone());
             heading.style(
@@ -115,6 +120,11 @@ impl Page {
             },
             owner.action(revision, "done".into(), true),
         );
+    }
+
+    fn results(&self, ui: &mut Ui, owner: &Rc<Owner>) {
+        let revision = self.revision;
+        ui.style(|| style! {grow:1,shrink:1,min_height:0,gap:14});
         ui.scroll(style! {grow:1,shrink:1,min_height:0}, |ui| {
             let status = match self.state.as_str() {
                 "unavailable" => "Profile unavailable",
@@ -192,6 +202,8 @@ struct Owner {
     session: Id,
     active: Signal<Option<u64>>,
     emit: Box<Emit>,
+    header: Signal<Option<(u64, String)>>,
+    page: Signal<Option<Rc<Page>>>,
 }
 
 impl Owner {
@@ -229,53 +241,151 @@ impl Owner {
     }
 }
 
+type Edit = dyn Fn(&str, u64, String) -> bool;
+
 pub struct HistoryView {
     owner: Rc<Owner>,
     latest: u64,
-    page: Signal<Option<Rc<Page>>>,
+    field: Option<LibraryField>,
 }
 
 impl HistoryView {
     pub fn mount(ui: &mut Ui, session: &str, emit: impl Fn(&[u8]) + 'static) -> Option<Self> {
+        Self::build(ui, session, None, emit)
+    }
+
+    /// Bind committed text directly to this opening's local owner. A refusal
+    /// retires the opening. Supply the new page after the callback returns.
+    pub fn mount_with_search(
+        ui: &mut Ui,
+        session: &str,
+        edit: impl Fn(&str, u64, String) -> bool + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::build(ui, session, Some(Box::new(edit)), emit)
+    }
+
+    fn build(
+        ui: &mut Ui,
+        session: &str,
+        edit: Option<Box<Edit>>,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
         let owner = Rc::new(Owner {
             session: Id::try_from(session.to_owned()).ok()?,
             active: signal(None),
             emit: Box::new(emit),
+            header: signal(None),
+            page: signal(None),
         });
-        let page = signal(None::<Rc<Page>>);
-        let pages = page.clone();
-        let weak = Rc::downgrade(&owner);
-        let sheet = ui.for_each_keyed(
-            move || pages.get().into_iter().collect(),
-            |page| page.revision,
-            move |ui, page| {
-                if let Some(owner) = weak.upgrade() {
-                    page.with(|page| page.render(ui, &owner));
+        let mut field = None;
+        let visible = owner.header.clone();
+        ui.column(
+            style! {grow:1,shrink:1,min_height:0,min_width:0,padding:20,gap:14},
+            |ui| {
+                let headers = owner.header.clone();
+                let weak = Rc::downgrade(&owner);
+                ui.for_each_keyed(
+                    move || headers.get().into_iter().collect(),
+                    |h| h.0,
+                    move |ui, item| {
+                        if let Some(owner) = weak.upgrade() {
+                            let (revision, profile) = item.get();
+                            Page::header(ui, &owner, revision, profile);
+                        }
+                    },
+                );
+                if let Some(edit) = edit {
+                    let weak = Rc::downgrade(&owner);
+                    field = LibraryField::prepare(
+                        ui,
+                        session,
+                        "Search history",
+                        "",
+                        true,
+                        Appearance::History,
+                        move |generation, text, _| {
+                            let Some(owner) = weak.upgrade() else {
+                                return false;
+                            };
+                            // Revoke the entire page before forwarding the edit. The
+                            // editor stays mounted for consecutive commits while waiting.
+                            owner.active.set(None);
+                            owner.page.set(None);
+                            let accepted = edit(owner.session.as_str(), generation, text);
+                            if !accepted {
+                                owner.header.set(None);
+                            }
+                            accepted
+                        },
+                    );
                 }
+                let pages = owner.page.clone();
+                let weak = Rc::downgrade(&owner);
+                ui.for_each_keyed_layout(
+                    eidos::Layout::Column,
+                    style! {grow:1,shrink:1,min_height:0},
+                    move || pages.get().into_iter().collect(),
+                    |page| page.revision,
+                    move |ui, page| {
+                        if let Some(owner) = weak.upgrade() {
+                            page.with(|page| page.results(ui, &owner));
+                        }
+                    },
+                );
             },
-        );
-        let visible = page.clone();
-        sheet.style(|| style! {grow:1,shrink:1,min_height:0,min_width:0});
-        sheet.visible(move || visible.with(Option::is_some));
+        )
+        .visible(move || visible.with(Option::is_some));
         Some(Self {
             owner,
             latest: 0,
-            page,
+            field,
         })
     }
 
-    /// Retire on an invalid delivery. Refresh after every request, even a refusal.
+    /// Late search results cannot evict a newer draft. Invalid current
+    /// deliveries retire the editor and require a fresh sheet session.
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
-        let page = if revision > self.latest {
-            self.latest = revision;
-            bytes.and_then(|data| Page::decode(data, &self.owner.session, revision))
-        } else {
-            None
-        };
-        let accepted = page.is_some();
+        let mut next = bytes.and_then(|data| Page::decode(data, &self.owner.session, revision));
+        match (&self.field, &next) {
+            (Some(field), Some(page)) => {
+                let Some(current) = field.generation() else {
+                    return false;
+                };
+                if field.admitting()
+                    || page.generation.is_some_and(|g| g < current)
+                    || (page.generation == Some(current) && revision > 0 && revision <= self.latest)
+                {
+                    return false;
+                }
+                if page.generation != Some(current) {
+                    next = None;
+                }
+            }
+            (None, Some(page)) if page.generation.is_some() => next = None,
+            _ => {}
+        }
+        if revision <= self.latest {
+            next = None;
+        }
+        self.latest = self.latest.max(revision);
+        let accepted = next.is_some();
         batch(|| {
             self.owner.active.set(accepted.then_some(revision));
-            self.page.set(page.map(Rc::new));
+            self.owner
+                .header
+                .set(next.as_ref().map(|p| (revision, p.profile.clone())));
+            if let Some(field) = &self.field {
+                if next
+                    .as_ref()
+                    .is_some_and(|page| page.state != "unavailable")
+                {
+                    field.show();
+                } else {
+                    field.retire();
+                }
+            }
+            self.owner.page.set(next.map(Rc::new));
         });
         accepted
     }
