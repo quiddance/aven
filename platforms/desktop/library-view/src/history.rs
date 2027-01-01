@@ -1,0 +1,288 @@
+//! One owner-authorized History sheet. The owner supplies display text and
+//! resolves each index against the page it sent. No lookup or deletion here.
+use super::Id;
+use eidos::{
+    batch, signal, style, Align, Progress, ProgressOptions, Shortcut, ShortcutEditing, ShortcutKey,
+    ShortcutModifiers, Signal, Ui,
+};
+use serde::{Deserialize, Deserializer};
+use std::rc::Rc;
+
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Visit {
+    title: String,
+    address: String,
+    visited: String,
+}
+
+// A derived struct alone also accepts positional arrays.
+#[derive(PartialEq)]
+struct Row(Visit);
+impl<'de> Deserialize<'de> for Row {
+    fn deserialize<D: Deserializer<'de>>(data: D) -> Result<Self, D::Error> {
+        struct Named;
+        impl<'de> serde::de::Visitor<'de> for Named {
+            type Value = Row;
+            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.write_str("a named visit object")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Row, M::Error> {
+                Visit::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Row)
+            }
+        }
+        data.deserialize_map(Named)
+    }
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    version: u8,
+    session: Id,
+    revision: u64,
+    profile: String,
+    state: String,
+    rows: Vec<Row>,
+    earlier: bool,
+    clear: bool,
+    newer: bool,
+    older: bool,
+}
+
+fn text(value: &str, max: usize) -> bool {
+    value.len() <= max && !value.trim().is_empty() && !value.contains(char::is_control)
+}
+
+impl Page {
+    fn decode(data: &[u8], session: &Id, revision: u64) -> Option<Self> {
+        if data.len() > 2 * 1024 * 1024 || !data.trim_ascii_start().starts_with(b"{") {
+            return None;
+        }
+        let page: Self = serde_json::from_slice(data).ok()?;
+        if page.version != 1 || &page.session != session || page.revision != revision {
+            return None;
+        }
+        let valid = match page.state.as_str() {
+            "unavailable" => {
+                page.profile.is_empty()
+                    && page.rows.is_empty()
+                    && !page.earlier
+                    && !page.clear
+                    && !page.newer
+                    && !page.older
+            }
+            "loading" | "failed" => text(&page.profile, 255) && page.rows.is_empty() && !page.older,
+            "ready" => {
+                text(&page.profile, 255)
+                    && page.rows.len() <= 100
+                    && (!page.older || page.rows.len() == 100)
+                    && page.rows.iter().all(|Row(row)| {
+                        text(&row.title, 4096)
+                            && text(&row.address, 16384)
+                            && text(&row.visited, 255)
+                    })
+            }
+            _ => false,
+        };
+        valid.then_some(page)
+    }
+
+    fn render(&self, ui: &mut Ui, owner: &Rc<Owner>) {
+        let title = if self.profile.is_empty() {
+            "History".to_owned()
+        } else {
+            format!("History · {}", self.profile)
+        };
+        let revision = self.revision;
+        ui.style(|| style! {grow:1,shrink:1,min_height:0,padding:20,gap:14});
+        ui.row(style! {align:Align::Center,gap:8}, |ui| {
+            let heading = ui.text(move || title.clone());
+            heading.style(
+                || style! {font_size:22,grow:1,shrink:1,min_width:0,character_ellipsis:true},
+            );
+            heading.accessibility_heading(1);
+            owner.button(ui, revision, "Done", "done", true);
+        });
+        let live = owner.active.clone();
+        ui.shortcut(
+            move || Shortcut {
+                key: ShortcutKey::Escape,
+                modifiers: ShortcutModifiers::None,
+                label: "Done".into(),
+                enabled: live.get() == Some(revision),
+                editing: ShortcutEditing::AllowInTextInput,
+            },
+            owner.action(revision, "done".into(), true),
+        );
+        ui.scroll(style! {grow:1,shrink:1,min_height:0}, |ui| {
+            let status = match self.state.as_str() {
+                "unavailable" => "Profile unavailable",
+                "loading" => "Loading History",
+                "failed" => "Couldn’t open browsing history.",
+                _ if self.rows.is_empty() => "No matching visits in the past 90 days.",
+                _ => {
+                    for (index, Row(visit)) in self.rows.iter().enumerate() {
+                        visit.render(ui, owner, revision, index);
+                    }
+                    return;
+                }
+            };
+            ui.text(move || status.into());
+            if self.state == "loading" {
+                let environment = ui.environment();
+                ui.progress_with_options(status, move || ProgressOptions {
+                    progress: Progress::Indeterminate,
+                    decorative: true,
+                    animate_indeterminate: environment
+                        .get()
+                        .is_some_and(|e| e.reduced_motion == Some(false)),
+                });
+            }
+        });
+        if self.state == "unavailable" {
+            return;
+        }
+        ui.row(style! {align:Align::Center,gap:8}, |ui| {
+            if self.earlier {
+                owner.button(ui, revision, "Earlier History", "earlier", true);
+            }
+            if self.clear {
+                owner.button(ui, revision, "Clear Recent History…", "clear", true);
+            }
+            ui.column(style! {grow:1}, |_| {});
+            owner.button(ui, revision, "Newer", "newer", self.newer);
+            owner.button(ui, revision, "Older", "older", self.older);
+        });
+    }
+}
+
+impl Visit {
+    fn render(&self, ui: &mut Ui, owner: &Rc<Owner>, revision: u64, index: usize) {
+        let title = self.title.clone();
+        let address = self.address.clone();
+        let visited = self.visited.clone();
+        let button = ui.button_content(
+            format!("{title}, {address}, {visited}"),
+            owner.action(revision, format!("open|{index}"), true),
+            |ui| {
+                ui.column(style! {grow:1,shrink:1,min_width:0,gap:2}, |ui| {
+                    ui.decorative_text(move || title.clone())
+                        .style(|| style! {character_ellipsis:true});
+                    ui.decorative_text(move || address.clone()).style(
+                        || style! {font_size:12,secondary_text:true,character_ellipsis:true},
+                    );
+                });
+                ui.decorative_text(move || visited.clone())
+                    .style(|| style! {font_size:12,character_ellipsis:true,shrink:1,min_width:0});
+            },
+        );
+        let active = owner.active.clone();
+        let tokens = ui.tokens();
+        button.style(move || {
+            let mut style = tokens.list_item_style();
+            style.enabled = Some(active.get() == Some(revision));
+            style
+        });
+    }
+}
+
+type Emit = dyn Fn(&[u8]);
+struct Owner {
+    session: Id,
+    active: Signal<Option<u64>>,
+    emit: Box<Emit>,
+}
+
+impl Owner {
+    fn action(
+        self: &Rc<Self>,
+        revision: u64,
+        action: String,
+        allowed: bool,
+    ) -> impl Fn() + 'static {
+        let weak = Rc::downgrade(self);
+        move || {
+            let Some(owner) = weak.upgrade() else { return };
+            if allowed && owner.active.get() == Some(revision) {
+                owner.active.set(None);
+                (owner.emit)(
+                    format!("1|{}|{revision}|{action}", owner.session.as_str()).as_bytes(),
+                );
+            }
+        }
+    }
+
+    fn button(
+        self: &Rc<Self>,
+        ui: &mut Ui,
+        revision: u64,
+        label: &'static str,
+        action: &'static str,
+        allowed: bool,
+    ) {
+        let active = self.active.clone();
+        ui.button_content(label, self.action(revision, action.into(), allowed), |ui| {
+            ui.decorative_text(move || label.into());
+        })
+        .style(move || style! {enabled:allowed && active.get()==Some(revision)});
+    }
+}
+
+pub struct HistoryView {
+    owner: Rc<Owner>,
+    latest: u64,
+    page: Signal<Option<Rc<Page>>>,
+}
+
+impl HistoryView {
+    pub fn mount(ui: &mut Ui, session: &str, emit: impl Fn(&[u8]) + 'static) -> Option<Self> {
+        let owner = Rc::new(Owner {
+            session: Id::try_from(session.to_owned()).ok()?,
+            active: signal(None),
+            emit: Box::new(emit),
+        });
+        let page = signal(None::<Rc<Page>>);
+        let pages = page.clone();
+        let weak = Rc::downgrade(&owner);
+        let sheet = ui.for_each_keyed(
+            move || pages.get().into_iter().collect(),
+            |page| page.revision,
+            move |ui, page| {
+                if let Some(owner) = weak.upgrade() {
+                    page.with(|page| page.render(ui, &owner));
+                }
+            },
+        );
+        let visible = page.clone();
+        sheet.style(|| style! {grow:1,shrink:1,min_height:0,min_width:0});
+        sheet.visible(move || visible.with(Option::is_some));
+        Some(Self {
+            owner,
+            latest: 0,
+            page,
+        })
+    }
+
+    /// Retire on an invalid delivery. Refresh after every request, even a refusal.
+    pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
+        let page = if revision > self.latest {
+            self.latest = revision;
+            bytes.and_then(|data| Page::decode(data, &self.owner.session, revision))
+        } else {
+            None
+        };
+        let accepted = page.is_some();
+        batch(|| {
+            self.owner.active.set(accepted.then_some(revision));
+            self.page.set(page.map(Rc::new));
+        });
+        accepted
+    }
+}
+
+impl Drop for HistoryView {
+    fn drop(&mut self) {
+        self.apply(0, None);
+    }
+}
