@@ -366,19 +366,6 @@ extension DesktopWindowToolbarTests {
 }
 
 extension DesktopWindowToolbarTests {
-    private func emptyFixture() throws -> ToolbarFixture {
-        let fixture = try ToolbarFixture()
-        try fixture.owner.mutate {
-            $0.spaces[0].tabs = []
-            $0.spaces[0].selectedTabID = nil
-        }
-        fixture.selection.address.page = nil
-        fixture.selection.nativePage = nil
-        fixture.selection.navigation = nil
-        fixture.selection.generation = UUID()
-        return fixture
-    }
-
     private func emptyEvent(_ frame: Data, payload: String? = nil) throws -> Data {
         let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
         let content = try XCTUnwrap(outer["content"] as? [String: Any])
@@ -391,7 +378,7 @@ extension DesktopWindowToolbarTests {
     }
 
     func testEmptySearchConsumesOnlyTheCurrentOptedInFrame() throws {
-        let fixture = try emptyFixture()
+        let fixture = try ToolbarFixture.empty()
         let state = try state(fixture)
         let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
         var frame = Data()
@@ -422,7 +409,7 @@ extension DesktopWindowToolbarTests {
     }
 
     func testEmptySearchRejectsStaleNativeAndWorkspaceSelections() throws {
-        let fixture = try emptyFixture()
+        let fixture = try ToolbarFixture.empty()
         let state = try state(fixture)
         var onRead: (() -> Void)?
         let root = Root(owner: fixture.owner, window: fixture.window) {
@@ -456,7 +443,7 @@ extension DesktopWindowToolbarTests {
     }
 
     func testEmptySearchRejectsNonemptyPagesOverlaysAndInvalidPresentation() throws {
-        let fixture = try emptyFixture()
+        let fixture = try ToolbarFixture.empty()
         let state = try state(fixture)
         let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
         let prompt = Root.EmptySearch(title: "Search or enter a URL", width: 400)

@@ -259,9 +259,40 @@ private func toggleHeading() throws -> Bool {
     return root.clear(send: send)
 }
 
+// A click must enter New Tab, even though the toolbar also exposes Open Location.
+private func emptyBrowser(_ platform: Find.Session.Host) throws -> Bool {
+    let fixture = try ToolbarFixture.empty()
+    guard let space = fixture.owner.snapshot?.selectedSpaceID else { return false }
+    let state = DesktopSidebarState(windowID: fixture.window, spaceID: space)
+    let root = DesktopWindowTransfer(owner: fixture.owner, window: fixture.window) { fixture.selection }
+    try FileHandle.standardOutput.write(contentsOf: Data((fixture.window.uuidString + "\n").utf8))
+    let title = platform == .macOS ? "Search or enter a URL (⌘T)" : "Search or enter a URL"
+    var last: Data?
+    for width in [640, 260, 140] {
+        guard root.present(state, find: nil, bar: nil, emptySearch: .init(title: title, width: width), send: send),
+            let line = readLine()
+        else { return false }
+        if let last, root.resolve(last, state: state) != nil { return false }
+        let event = Data(line.utf8)
+        guard case .sidebar(.command(let action)) = root.resolve(event, state: state), action == .newTab,
+            root.resolve(event, state: state) == nil,
+            let model = fixture.owner.snapshot,
+            case .openCommandBar(let edit, let split) = model.commandIntent(
+                action, context: .init(selectedTab: nil), isPrivate: false),
+            !edit, !split,
+            let bar = DesktopCommandBar(workspace: fixture.owner, editCurrent: edit, addingSplit: split),
+            root.present(state, find: nil, bar: bar, send: send),
+            let dismissal = readLine(), root.consumeDismissal(Data(dismissal.utf8), state: state, bar: bar),
+            !root.consumeDismissal(Data(dismissal.utf8), state: state, bar: bar)
+        else { return false }
+        last = event
+    }
+    return root.present(state, find: nil, bar: nil, send: send) && root.clear(send: send)
+}
+
 private func checkWindows() throws -> Bool {
     try journey(.macOS) && journey(.windows) && combinedWindow() && combinedWindow()
-        && toggleHeading() && toggleHeading()
+        && toggleHeading() && toggleHeading() && emptyBrowser(.macOS) && emptyBrowser(.windows)
         && dismissTwice() && dismissTwice() && editThenDismiss() && editThenDismiss()
 }
 

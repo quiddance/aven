@@ -224,6 +224,32 @@ fn toggle_heading(host: Host, address: &str) {
         .all(|n| n.label.is_empty() && n.text.is_empty()));
 }
 
+fn empty_browser(host: Host, title: &str) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    mount_window_with_command_overlay(&mut ui, line(), host).unwrap();
+    for _ in 0..3 {
+        frame(&mut ui);
+        let id = node(&ui, title).id;
+        event(&mut ui, id, 0, "", 0);
+        // SAFETY: the owned root is live through the second click and overlay.
+        unsafe { eidos_ui_event(&mut ui, id, 0, bytes(""), 0) };
+        assert!(drain(&mut ui).is_empty());
+        frame(&mut ui);
+        assert!(ui.inspect().iter().all(|n| n.label != title));
+        // SAFETY: a removed button must not dismiss or reopen the command bar.
+        assert_eq!(unsafe { eidos_ui_event(&mut ui, id, 0, bytes(""), 0) }, 0);
+        assert!(drain(&mut ui).is_empty());
+        let shield = ui.inspect().into_iter().find(|n| n.kind == 22).unwrap();
+        event(&mut ui, shield.id, 0, "", 0);
+    }
+    frame(&mut ui);
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label != title && n.kind != 22));
+    frame(&mut ui);
+}
+
 fn dismiss_twice(host: Host) {
     let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
     mount_window_with_command_overlay(&mut ui, line(), host).unwrap();
@@ -316,6 +342,8 @@ fn main() {
     combined_window(Host::Windows, "example.test");
     toggle_heading(Host::Mac, "Address bar");
     toggle_heading(Host::Windows, "example.test");
+    empty_browser(Host::Mac, "Search or enter a URL (⌘T)");
+    empty_browser(Host::Windows, "Search or enter a URL");
     dismiss_twice(Host::Mac);
     dismiss_twice(Host::Windows);
     edit_then_dismiss(Host::Mac);

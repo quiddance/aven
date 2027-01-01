@@ -17,6 +17,14 @@ An open frame supplies an object as content with the following fields.
 
 Omit or set either optional component to null to close it. Never reassign an earlier payload to a new opening. The adapter passes raw nested bytes to component decoders, preserving duplicate keys for rejection. Sidebar and command validation runs before any mount changes and again through the existing component APIs. This favors consistency over throughput during qualification.
 
+Toolbar hosts can also receive [`heading`](space-heading.md#regular-desktop-window)
+with a Space name, icon and collapsed state. Page hosts can additionally
+receive [`empty`](empty-browser.md) with a title and available page width.
+Omit either object when inactive. Explicit null is invalid for both.
+A heading click uses the sidebar event with its observed disclosure state.
+An empty search click uses kind `empty` and the current sidebar token as
+its payload. Refresh immediately after resolving either request.
+
 ## Rejection and revocation
 
 A rejected frame does not establish a new presentation. In particular, a failed native snapshot is **not a clear**. The host does not flush failed snapshots. Stop routing input and discard pending intents on rejection or loss of access. Deliver explicit null content at a higher revision and confirm success before reuse, or close the root if delivery is unsafe or unsuccessful. Retire all associated Swift bindings. Never expose a previous presentation while attempting recovery.

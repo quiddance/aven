@@ -149,6 +149,7 @@ impl DesktopView {
                 let shield = dismiss.map(|send| |ui: &mut Ui| commands.mount_shield(ui, send));
                 page = Some(page::mount(
                     ui,
+                    platform.expect("page hosts declare a toolbar placement"),
                     mount_commands,
                     mount_find,
                     shield,

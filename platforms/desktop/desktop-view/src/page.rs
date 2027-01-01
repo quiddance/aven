@@ -46,6 +46,7 @@ pub(super) fn page_area() -> Style {
 
 pub(super) fn mount(
     ui: &mut Ui,
+    platform: Platform,
     commands: impl FnOnce(&mut Ui),
     find: impl FnOnce(&mut Ui),
     shield: Option<impl FnOnce(&mut Ui)>,
@@ -61,7 +62,7 @@ pub(super) fn mount(
         grid_rows:vec![GridTrack::fraction(1.)]
     };
     ui.grid(grid, |ui| {
-        page = Some(native_page(ui, send));
+        page = Some(native_page(ui, platform, send));
         let mount_commands = |ui: &mut Ui| {
             let mut centered = page_area();
             centered.justify_self = Some(Align::Center);
@@ -87,7 +88,7 @@ pub(super) fn mount(
     page.expect("synchronous page stack")
 }
 
-fn native_page(ui: &mut Ui, send: impl Fn(String) -> bool + 'static) -> Slot {
+fn native_page(ui: &mut Ui, platform: Platform, send: impl Fn(String) -> bool + 'static) -> Slot {
     let key = signal(0);
     let visible = key.clone();
     let properties = key.clone();
@@ -97,7 +98,7 @@ fn native_page(ui: &mut Ui, send: impl Fn(String) -> bool + 'static) -> Slot {
     Slot {
         key,
         element: slot,
-        empty: mount_empty(ui, send),
+        empty: mount_empty(ui, platform, send),
     }
 }
 
@@ -105,12 +106,15 @@ fn native_page(ui: &mut Ui, send: impl Fn(String) -> bool + 'static) -> Slot {
 pub(super) struct Empty {
     pub revision: u64,
     pub token: String,
-    pub platform: Platform,
     pub title: String,
     pub width: u16,
 }
 
-fn mount_empty(ui: &mut Ui, send: impl Fn(String) -> bool + 'static) -> Signal<Option<Empty>> {
+fn mount_empty(
+    ui: &mut Ui,
+    platform: Platform,
+    send: impl Fn(String) -> bool + 'static,
+) -> Signal<Option<Empty>> {
     let current = signal(None::<Empty>);
     let rows = current.clone();
     let active = current.clone();
@@ -118,9 +122,21 @@ fn mount_empty(ui: &mut Ui, send: impl Fn(String) -> bool + 'static) -> Signal<O
     let send = Rc::new(send);
     let mut area = page_area();
     area.justify_self = Some(Align::Center);
-    area.align_self = Some(Align::Center);
+    area.align_self = Some(Align::Stretch);
+    area.align = Some(Align::Center);
+    // EmptySearchLayout::Page centers the 52 DIP control at 43% of page height.
+    // Centering in the first 86% track also clamps the top to zero on short pages.
+    let windows = platform == Platform::Windows;
+    area.grid_rows = if windows {
+        vec![
+            GridTrack::minmax(TrackSize::Points(52.), TrackSize::Fraction(86.)),
+            GridTrack::fraction(14.),
+        ]
+    } else {
+        vec![GridTrack::fraction(1.)]
+    };
     let holder = ui.for_each_keyed_layout(
-        Layout::Column,
+        Layout::Grid,
         area,
         move || rows.get().into_iter().collect(),
         |item| item.revision,
@@ -131,10 +147,9 @@ fn mount_empty(ui: &mut Ui, send: impl Fn(String) -> bool + 'static) -> Signal<O
             let revision = data.revision;
             let token = data.token.clone();
             let mut used = false;
-            search(ui, data, move || {
+            search(ui, data, windows, move || {
                 if !used && active.with(|v| v.as_ref().is_some_and(|e| e.revision == revision)) {
-                    used = true;
-                    send(token.clone());
+                    used = send(token.clone());
                 }
             });
         },
@@ -143,9 +158,8 @@ fn mount_empty(ui: &mut Ui, send: impl Fn(String) -> bool + 'static) -> Signal<O
     current
 }
 
-fn search(ui: &mut Ui, data: Empty, click: impl FnMut() + 'static) {
+fn search(ui: &mut Ui, data: Empty, windows: bool, click: impl FnMut() + 'static) {
     const SEARCH: &str = "Search or enter a URL";
-    let windows = data.platform == Platform::Windows;
     let width = (data.width - 32).min(520);
     let label = if windows { SEARCH } else { &data.title };
     let text = match (windows, width) {
@@ -155,24 +169,24 @@ fn search(ui: &mut Ui, data: Empty, click: impl FnMut() + 'static) {
     }
     .to_owned();
     let inset = windows && !text.is_empty();
-    ui.column(style! {align:Align::Center,gap:8}, |ui| {
+    ui.column(style! {align:Align::Center,gap:16}, |ui| {
         if !windows {
             ui.text(|| "A little room to explore.".into())
                 .style(|| style! {font_size:17,font_weight:500});
         }
         let button = ui.button_content(label, click, |ui| {
             if windows {
-                #[cfg(target_os = "windows")]
-                const FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
-                #[cfg(not(target_os = "windows"))]
-                const FAMILY: &str = "Aven Interface Icons";
                 // Regular magnifyingglass from desktop/icons/aven_font_icons.h.
-                ui.decorative_text(|| "\u{F132}".into())
-                    .style(|| style! {font_family:FAMILY,font_size:17});
+                aven_sidebar_view::footer::catalog_icon(ui, || "\u{F132}".into(), 17.);
             }
             if !text.is_empty() {
-                ui.decorative_text(move || text.clone())
-                    .style(|| style! {min_width:0,shrink:1,character_ellipsis:true});
+                ui.decorative_text(move || text.clone()).style(move || {
+                    let mut label = style! {min_width:0,shrink:1,character_ellipsis:true};
+                    if windows {
+                        label.font_size = Some(16.);
+                    }
+                    label
+                });
             }
         });
         if windows {
@@ -184,4 +198,37 @@ fn search(ui: &mut Ui, data: Empty, click: impl FnMut() + 'static) {
             });
         }
     });
+}
+
+#[test]
+fn empty_search_allows_retry_only_until_delivery() {
+    use std::cell::Cell;
+
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    let count = Rc::new(Cell::new(0));
+    let attempts = count.clone();
+    let prompt = mount_empty(&mut ui, Platform::Mac, move |token| {
+        assert_eq!(token, "current");
+        attempts.set(attempts.get() + 1);
+        attempts.get() == 2
+    });
+    prompt.set(Some(Empty {
+        revision: 1,
+        token: "current".into(),
+        title: "Search".into(),
+        width: 640,
+    }));
+    let button = ui
+        .inspect()
+        .into_iter()
+        .find(|n| n.label == "Search")
+        .unwrap();
+    for expected in [1, 2, 2] {
+        // SAFETY: synchronous clicks on the same live, owned root with empty input.
+        assert_eq!(
+            unsafe { eidos::eidos_ui_event(&mut ui, button.id, 0, eidos::Bytes::default(), 0) },
+            1
+        );
+        assert_eq!(count.get(), expected);
+    }
 }

@@ -232,6 +232,8 @@ const SEARCH: &str = "Search or enter a URL";
 fn empty_frame(n: u64, width: u16) -> Value {
     let mut f = page_frame(n, 7);
     f["content"]["toolbar"]["navigation"] = Value::Null;
+    f["content"]["toolbar"]["address"]["label"] = json!("Search or Enter URL…");
+    f["content"]["sidebar"]["rows"] = json!([{"divider":{}},{"newTab":{}}]);
     f["content"]["empty"] = json!({"title":MAC_SEARCH,"width":width});
     f
 }
@@ -279,6 +281,42 @@ fn empty_search_uses_one_scoped_action_per_accepted_frame() {
         assert!(!ui.inspect().iter().any(|n| n.label == name));
         assert_eq!(event(&mut ui, fresh, 0, ""), 0);
         assert!(drain(&mut ui).is_empty());
+    }
+}
+
+#[test]
+fn empty_search_is_centered_in_the_mac_page_and_raised_on_windows() {
+    for (host, title, ratio) in [(Host::Mac, MAC_SEARCH, 0.5), (Host::Windows, SEARCH, 0.43)] {
+        let mut ui = empty_ui(host);
+        assert!(send(&mut ui, &empty_frame(1, 640)));
+        let slot = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+        let button = node(&ui, title).id;
+        let holder = layer(&ui, slot, button);
+        let mut geometry = Geometry::new();
+        for size in [(1000., 730.), (920., 460.)] {
+            layout(&mut ui, size, &mut geometry);
+            let area = geometry[&holder];
+            let control = geometry[&button];
+            assert!(area.height > 300.);
+            assert!((control.x + control.width / 2. - area.x - area.width / 2.).abs() <= 1.);
+            if matches!(host, Host::Windows) {
+                assert_eq!((control.width, control.height), (520., 52.));
+                assert!((control.y + 26. - area.y - ratio * area.height).abs() <= 1.);
+            } else {
+                let label = ui
+                    .inspect()
+                    .into_iter()
+                    .find(|n| n.text == "A little room to explore.")
+                    .unwrap();
+                assert!(
+                    ((geometry[&label.id].y + control.y + control.height) / 2.
+                        - area.y
+                        - ratio * area.height)
+                        .abs()
+                        <= 1.
+                );
+            }
+        }
     }
 }
 
@@ -335,7 +373,7 @@ fn malformed_or_incompatible_empty_frames_retire_the_control() {
             frame
         })
         .collect::<Vec<_>>();
-    for key in ["commands", "find", "focus_page", "toolbar"] {
+    for key in ["commands", "find", "focus_page", "toolbar", "sidebar"] {
         let mut frame = empty_frame(2, 500);
         frame["content"][key] = if key == "focus_page" {
             json!(7)

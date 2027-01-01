@@ -80,7 +80,8 @@ fn icon(ui: &mut Ui, glyph: String, size: f32) {
     catalog_icon(ui, move || glyph.clone(), size);
 }
 
-pub(super) fn catalog_icon(ui: &mut Ui, glyph: impl Fn() -> String + 'static, size: f32) {
+/// Draw a decorative glyph from the shared Aven Interface Icons font.
+pub fn catalog_icon(ui: &mut Ui, glyph: impl Fn() -> String + 'static, size: f32) {
     #[cfg(target_os = "windows")]
     const FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
     #[cfg(not(target_os = "windows"))]

@@ -34,6 +34,19 @@ final class ToolbarFixture {
 
     deinit { try? FileManager.default.removeItem(at: directory) }
 
+    static func empty() throws -> ToolbarFixture {
+        let fixture = try ToolbarFixture()
+        try fixture.owner.mutate {
+            $0.spaces[0].tabs = []
+            $0.spaces[0].selectedTabID = nil
+        }
+        fixture.selection.address.page = nil
+        fixture.selection.nativePage = nil
+        fixture.selection.navigation = nil
+        fixture.selection.generation = UUID()
+        return fixture
+    }
+
     func prepare(_ index: Int) -> DesktopToolbarBinding.Target {
         let old = selection.navigation!.identity
         let id = DesktopPageNavigation.Identity(

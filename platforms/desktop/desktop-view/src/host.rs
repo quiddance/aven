@@ -454,7 +454,8 @@ impl Window {
             _ => None,
         };
         let sidebar = content.sidebar.get().as_bytes();
-        if !sidebar.starts_with(b"{") || !Sidebar::default().replace(window, space, Some(sidebar)) {
+        let mut rows = Sidebar::default();
+        if !sidebar.starts_with(b"{") || !rows.replace(window, space, Some(sidebar)) {
             return None;
         }
         let heading = if let Some(raw) = content.heading {
@@ -558,9 +559,14 @@ impl Window {
             .and_then(ToolbarView::last_navigation_page);
         let empty = if let Some(raw) = content.empty {
             self.view.page.as_ref()?;
-            let (platform, _) = self.view.heading.as_ref()?;
             let data: EmptyData = object(raw.get().as_bytes())?;
             if page_key.is_some()
+                || rows
+                    .snapshot()?
+                    .rows
+                    .iter()
+                    .flat_map(|row| row.tabs())
+                    .any(|tab| tab.active)
                 || commands.is_some()
                 || find.is_some()
                 || content.focus_page.is_some()
@@ -572,7 +578,6 @@ impl Window {
             }
             Some(crate::page::Empty {
                 revision,
-                platform: *platform,
                 token: content.sidebar_token.as_str().into(),
                 title: data.title,
                 width: data.width,
