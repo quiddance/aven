@@ -50,7 +50,7 @@ final class DesktopWebsiteRulesPresentationTests: XCTestCase {
             frame,
             [
                 "version": 1, "window": window.uuidString, "session": rules.session.uuidString, "revision": 1,
-                "style": "mac", "profiles": ["Personal", "Personal"],
+                "style": "mac", "draftProfile": 0, "profiles": ["Personal", "Personal"],
                 "rules": [["host": "a.example", "selected": 1], ["host": "z.example", "selected": 0]],
             ])
         let first = model.profiles[0].id
@@ -71,6 +71,91 @@ final class DesktopWebsiteRulesPresentationTests: XCTestCase {
             rules.present(
                 from: scope, current: mac, admitted: true,
                 mac: .init(scope: scope, source: source, revision: 2, workspace: model)))
+    }
+
+    func testDraftSelectionAndSingleUseAddForNewAndExistingHosts() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let rules = Rules(navigation: navigation, macSource: source)
+        var model = workspace()
+        model.spaces[0].profileID = model.profiles[1].id
+        let sample = Rules.Mac(scope: scope, source: source, revision: 1, workspace: model)
+        func present(_ prior: UUID?) throws -> Int {
+            let data = try XCTUnwrap(
+                rules.present(from: scope, current: mac, admitted: true, mac: sample, draftProfile: prior))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+            return try XCTUnwrap(frame["draftProfile"] as? Int)
+        }
+        XCTAssertEqual(try present(nil), 1)
+        XCTAssertEqual(try present(UUID()), 1)
+        let requested = model.profiles[0].id
+        var previous: UInt64 = 0
+        for name in ["new.example", "a.example"] {
+            XCTAssertEqual(try present(requested), 0)
+            XCTAssertTrue(rules.isCurrent(current: mac, admitted: true, mac: sample))
+            let token = try XCTUnwrap(
+                rules.validate(
+                    " https://\(name.uppercased())./path?q=secret ", profile: 0, revision: rules.revision,
+                    current: mac, admitted: true, mac: sample))
+            XCTAssertGreaterThan(token, previous)
+            previous = token
+            XCTAssertNil(
+                rules.validate("", profile: 0, revision: rules.revision - 1, current: mac, admitted: true, mac: sample))
+            let action = event(rules, "add|\(token)")
+            let wrongSession = Data("1|\(window)|\(UUID())|\(rules.revision)|add|\(token)".utf8)
+            XCTAssertNil(rules.resolve(wrongSession, current: mac, admitted: true, mac: sample))
+            XCTAssertEqual(
+                rules.resolve(action, current: mac, admitted: true, mac: sample),
+                .add(host: name, expected: model.websiteProfiles?[name], requested: requested))
+            XCTAssertNil(rules.resolve(action, current: mac, admitted: true, mac: sample))
+        }
+    }
+
+    func testEveryCurrentEditReplacesTheTokenAndOnlyCanonicalAddIsAccepted() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let rules = Rules(navigation: navigation, macSource: source)
+        let model = workspace()
+        let sample = Rules.Mac(scope: scope, source: source, revision: 1, workspace: model)
+        func validate(_ text: String, _ index: Int) -> UInt64? {
+            rules.validate(text, profile: index, revision: rules.revision, current: mac, admitted: true, mac: sample)
+        }
+        func prepare() throws -> UInt64 {
+            XCTAssertNotNil(rules.present(from: scope, current: mac, admitted: true, mac: sample))
+            return try XCTUnwrap(validate("new.example", 0))
+        }
+        func add(_ value: String) -> Rules.Effect? {
+            rules.resolve(event(rules, "add|\(value)"), current: mac, admitted: true, mac: sample)
+        }
+        for (text, index) in [
+            ("", 0), ("chromewebstore.google.com", 0), ("https://user@example.com", 0), ("a.example", -1),
+            ("a.example", 2), ("a.example/\0", 0), ("a.example/" + String(repeating: "x", count: 16_384), 0),
+        ] {
+            let token = try prepare()
+            XCTAssertNil(validate(text, index))
+            XCTAssertNil(add(String(token)))
+        }
+        let replaced = try prepare()
+        let current = try XCTUnwrap(validate("new.example", 1))
+        XCTAssertGreaterThan(current, replaced)
+        XCTAssertNil(add(String(replaced)))
+        XCTAssertNil(add(String(current)))
+        let stale = try prepare()
+        XCTAssertNotNil(rules.present(from: scope, current: mac, admitted: true, mac: sample))
+        XCTAssertNil(add(String(stale)))
+        for prefix in ["0", "+", " ", "1|"] {
+            let token = try prepare()
+            XCTAssertNil(add(prefix + String(token)))
+        }
+        let token = try prepare()
+        var changed = model
+        changed.websiteProfiles?["new.example"] = model.profiles[1].id
+        XCTAssertNil(
+            rules.resolve(
+                event(rules, "add|\(token)"), current: mac, admitted: true,
+                mac: .init(scope: scope, source: source, revision: 1, workspace: changed)))
+        rules.retire()
+        XCTAssertNil(validate("new.example", 1))
     }
 
     func testRejectsNoncanonicalUnchangedAndUnavailableRequests() {
@@ -169,10 +254,10 @@ final class DesktopWebsiteRulesPresentationTests: XCTestCase {
         model.profiles = (0..<128).map { _ in AvenProfile(name: String(repeating: "\"", count: 4096)) }
         model.profiles[0].id = id
         XCTAssertNil(present())
-        // Exactly 1 MiB per picker with eight rows fits the aggregate budget.
+        // Exactly 1 MiB per picker with seven rows and the draft fits the aggregate budget.
         model.profiles = (0..<256).map { _ in AvenProfile(name: String(repeating: "x", count: 4032)) }
         model.profiles[0].id = id
-        model.websiteProfiles = Dictionary(uniqueKeysWithValues: (0..<8).map { ("\($0).example", id) })
+        model.websiteProfiles = Dictionary(uniqueKeysWithValues: (0..<7).map { ("\($0).example", id) })
         XCTAssertNotNil(present())
         model.websiteProfiles?["extra.example"] = id
         XCTAssertNil(present())
@@ -208,7 +293,20 @@ final class DesktopWebsiteRulesPresentationTests: XCTestCase {
         XCTAssertEqual(frame["style"] as? String, "windows")
         XCTAssertEqual(
             change(), .assign(host: "z.example", expected: model.profiles[0].id, requested: model.profiles[1].id))
+        func validate() throws -> Data {
+            XCTAssertNotNil(present())
+            let token = try XCTUnwrap(
+                rules.validate("z.example", profile: 1, revision: rules.revision, current: windows, admitted: true))
+            return event(rules, "add|\(token)")
+        }
+        let add = try validate()
+        XCTAssertEqual(
+            rules.resolve(add, current: windows, admitted: true),
+            .add(host: "z.example", expected: model.profiles[0].id, requested: model.profiles[1].id))
         XCTAssertEqual(owner.revision, revision)
+        let revoked = try validate()
+        owner.protectedAccessChanged()
+        XCTAssertNil(rules.resolve(revoked, current: windows, admitted: true))
         XCTAssertEqual(owner.snapshot?.websiteProfiles, model.websiteProfiles)
         XCTAssertNotNil(present())
         owner.protectedAccessChanged()
