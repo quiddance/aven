@@ -711,3 +711,164 @@ extension DesktopProfilePresentationTests {
         XCTAssertNil(pane.resolve(stale, current: windows, admitted: true, availability: facts))
     }
 }
+
+extension DesktopProfilePresentationTests {
+    func testResumeProviderDraftRevalidatesWithoutSendingDraftText() throws {
+        let navigation = navigation(mac)
+        let pane = Profiles(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let values = savedProviders([], in: scope)
+        let url = "https://draft.test/?q={query}"
+        func validate(_ facts: Profiles.Availability) throws -> UInt64 {
+            try XCTUnwrap(
+                pane.validateProvider(
+                    "Private draft", queryURL: url, revision: pane.revision, current: mac, admitted: true,
+                    availability: facts)
+            ).token
+        }
+        func frame(_ facts: Profiles.Availability, reset: Bool = false) throws -> NSDictionary {
+            let bytes = try XCTUnwrap(
+                pane.present(
+                    from: scope, current: mac, admitted: true, availability: facts,
+                    resetProviderDraft: reset))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+        }
+        XCTAssertNil(try frame(values)["resumeProviderDraft"])
+        let first = try validate(values)
+        XCTAssertGreaterThan(first, 0)
+        let refreshed = savedProviders(
+            [], in: scope,
+            search: .init(
+                selection: selected, revision: 2, providers: [], selected: nil, suggestions: true, manage: false))
+        XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: refreshed))
+        XCTAssertEqual(
+            try frame(refreshed),
+            [
+                "window": window.uuidString, "session": pane.session.uuidString, "version": 1, "revision": 2,
+                "style": "mac", "customProviders": [], "suggestions": true, "resumeProviderDraft": 1,
+            ])
+        XCTAssertTrue(pane.isCurrent(current: mac, admitted: true, availability: refreshed))
+        XCTAssertNil(
+            pane.resolve(event(pane, "addProvider|\(first)"), current: mac, admitted: true, availability: refreshed))
+        XCTAssertEqual(try frame(values)["resumeProviderDraft"] as? UInt64, 2)
+        let second = try validate(values)
+        XCTAssertGreaterThan(second, first)
+        guard
+            case .addProvider(_, let proposal) = pane.resolve(
+                event(pane, "addProvider|\(second)"), current: mac, admitted: true, availability: values)
+        else { return XCTFail() }
+        // A refused write can resume. A successful write explicitly resets the editor.
+        XCTAssertEqual(try frame(values)["resumeProviderDraft"] as? UInt64, 3)
+        XCTAssertGreaterThan(try validate(values), second)
+        let saved = savedProviders([proposal], in: scope)
+        XCTAssertNil(try frame(saved, reset: true)["resumeProviderDraft"])
+        XCTAssertEqual(try frame(saved)["resumeProviderDraft"] as? UInt64, 5)
+        pane.retire()
+        XCTAssertNil(try frame(saved)["resumeProviderDraft"])
+    }
+
+    func testProviderDraftCannotCrossWithdrawalsBetweenActions() throws {
+        let navigation = navigation(mac)
+        let pane = Profiles(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let active = savedProviders([], in: scope)
+        let locked = savedProviders([], in: scope, accessible: false)
+        let returned = savedProviders([], in: scope, selection: .init(profile: selected.profile, generation: UUID()))
+        func resume(_ facts: Profiles.Availability) throws -> UInt64? {
+            let bytes = try XCTUnwrap(pane.present(from: scope, current: mac, admitted: true, availability: facts))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+            return frame["resumeProviderDraft"] as? UInt64
+        }
+        XCTAssertNil(try resume(active))
+        XCTAssertNil(try resume(returned))
+        XCTAssertNil(try resume(active))
+        XCTAssertNil(try resume(observation(scope)))
+        XCTAssertNil(try resume(active))
+        XCTAssertNil(pane.present(from: scope, current: mac, admitted: true, availability: locked))
+        XCTAssertNil(try resume(active))
+        XCTAssertFalse(pane.isCurrent(current: mac, admitted: false, availability: active))
+        XCTAssertNil(try resume(active))
+        for withdrawal in [locked, returned, observation(scope)] {
+            let consumed = event(pane, "addProvider|0")
+            XCTAssertNil(pane.resolve(consumed, current: mac, admitted: true, availability: active))
+            XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: withdrawal))
+            XCTAssertNil(try resume(active))
+            XCTAssertNil(pane.resolve(event(pane, "addProvider|0"), current: mac, admitted: true, availability: active))
+            XCTAssertNil(pane.resolve(consumed, current: mac, admitted: true, availability: withdrawal))
+            XCTAssertNil(try resume(active))
+        }
+        XCTAssertTrue(navigation.perform(.back, from: scope, current: mac, admitted: true))
+        XCTAssertTrue(
+            navigation.perform(.select(.profiles), from: navigation.snapshot.scope, current: mac, admitted: true))
+        let newScope = navigation.snapshot.scope
+        let data = try XCTUnwrap(
+            pane.present(
+                from: newScope, current: mac, admitted: true,
+                availability: savedProviders([], in: newScope)))
+        XCTAssertNil(try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)["resumeProviderDraft"])
+    }
+
+    func testProviderResetPreflightsExactSuccessorBudget() throws {
+        let navigation = navigation(mac)
+        let pane = Profiles(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let base = "https://one.test/{query}"
+        let large = base + String(repeating: "a", count: 16 * 1024 - base.utf8.count)
+        let rows = try (0..<7).map { try XCTUnwrap(SearchProvider(name: "Docs \($0)", queryURL: large)) }
+        let extra = try XCTUnwrap(SearchProvider(name: "New", queryURL: base))
+        let size = try XCTUnwrap(
+            pane.present(
+                from: scope, current: mac, admitted: true, availability: savedProviders(rows + [extra], in: scope))
+        ).count
+        let capacity = 128 * 1024
+        let full = base + String(repeating: "a", count: capacity - size)
+        let facts = savedProviders(rows, in: scope)
+        XCTAssertNotNil(pane.present(from: scope, current: mac, admitted: true, availability: facts))
+        func validate(_ address: String) throws -> UInt64 {
+            try XCTUnwrap(
+                pane.validateProvider(
+                    "New", queryURL: address, revision: pane.revision, current: mac, admitted: true, availability: facts
+                )
+            ).token
+        }
+        XCTAssertEqual(try validate(full + "a"), 0)
+        let token = try validate(full)
+        XCTAssertGreaterThan(token, 0)
+        guard
+            case .addProvider(_, let provider) = pane.resolve(
+                event(pane, "addProvider|\(token)"), current: mac, admitted: true, availability: facts)
+        else { return XCTFail() }
+        let updated = savedProviders(rows + [provider], in: scope)
+        XCTAssertEqual(
+            pane.present(from: scope, current: mac, admitted: true, availability: updated, resetProviderDraft: true)?
+                .count, capacity)
+        XCTAssertNil(pane.present(from: scope, current: mac, admitted: true, availability: updated))
+        XCTAssertEqual(pane.present(from: scope, current: mac, admitted: true, availability: updated)?.count, capacity)
+    }
+
+    func testProviderDraftWindowsAccessRevision() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("workspace.json")
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        defer { withExtendedLifetime(owner) {} }
+        let navigation = navigation(windows)
+        let pane = Profiles(navigation: navigation, owner: owner)
+        let facts = Profiles.Availability.windows(
+            selection: selected,
+            engine: .init(selection: selected, revision: 2, ask: nil, folder: nil, pages: false, customProviders: true))
+        func resume() throws -> UInt64? {
+            let data = try XCTUnwrap(
+                pane.present(from: navigation.snapshot.scope, current: windows, admitted: true, availability: facts))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+            return frame["resumeProviderDraft"] as? UInt64
+        }
+        XCTAssertNil(try resume())
+        try owner.mutate { $0.sidebarPosition = .right }
+        XCTAssertEqual(try resume(), 1)
+        owner.protectedAccessChanged()
+        XCTAssertNil(try resume())
+    }
+}
