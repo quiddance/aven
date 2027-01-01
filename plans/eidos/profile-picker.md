@@ -45,15 +45,14 @@ is resolved. Do not truncate identifiers or use names as keys.
 ## Presentation and verification
 
 Both layouts show the selected profile and a secondary Space count below.
-Mac keeps the label and picker together within 260 points. Windows lets
-the label wrap above the picker and menu. Native choice and menu controls
+Mac keeps the label and picker together within 260 points. Windows moves
+the label above the picker and menu below 480 logical units of pane width.
+Native choice and menu controls
 own keyboard navigation, focus and presentation. There is no new animation.
 This slice omits profile artwork and locked-profile interactions. The Eidos
 menu uses one title for display and accessibility, so Windows does not
 separately override the capitalization of “Manage profiles”. The menu API
-has no destructive role for the Mac removal item. Exact Windows wrapping at
-480 pixels, native tracking, assistive technology and visual parity remain
-unverified.
+has no destructive role for the Mac removal item. Native tracking, assistive technology and visual parity remain unverified.
 
 Reviewed Aven `a8366c23` on 2 January 2027, including macOS
 `AvenUI/ProfileSettings.swift`, Windows `WinUI/ProfileSettings.h` and
@@ -62,3 +61,38 @@ Reviewed Aven `a8366c23` on 2 January 2027, including macOS
 inspect choice and menu commands, send scoped selection and tracking events,
 and cover duplicate labels, filtered lists, malformed frames, bounds and
 retirement. They do not exercise a native window.
+
+## Responsive header · QUI-766
+
+Reviewed Aven `ed44ee41` and the first synthetic QUI-764 comparisons on
+1 January 2027 UTC. The initial shared header lacked the Mac group and
+let the Windows picker expand instead of moving the label onto its own
+line in a narrow pane. Layout values come from Aven's native sources.
+
+- [ProfileSettings.swift](../../platforms/macos/Sources/AvenUI/ProfileSettings.swift)
+  supplies the Mac outer 28-point inset and the 12-point row spacing.
+  [SettingsGroup](../../platforms/macos/Sources/AvenUI/SettingsWindow.swift)
+  supplies 14 horizontal and 12 vertical points inside the surface, a
+  10-point gap to the count, radius 12, and a subtle primary fill and
+  outline. The shared card follows the Eidos color scheme. Its 10-point
+  secondary text approximates the SwiftUI caption. The picker and menu
+  retain their intrinsic Eidos sizes. The pinned backend lacks SwiftUI's
+  small control size and the picker's profile icons.
+- [SettingsWindow.h](../../platforms/windows/WinUI/SettingsWindow.h)
+  fixes the Windows picker at 160 logical units.
+  [ProfileSettings.h](../../platforms/windows/WinUI/ProfileSettings.h)
+  places the menu at the trailing edge. At 480 and above the label
+  precedes the picker by 12. The empty second grid row and the header
+  stack each contribute 8 before the count. Below 480 the label,
+  controls and count occupy three rows with gaps of 8.
+- The Eidos viewport is the logical root size. The standalone collector
+  already excludes both window margins. [SettingsPanes](../../platforms/desktop/settings-view/src/panes.rs)
+  subtracts its fixed sidebar using the same constant as the sidebar
+  layout. A future nested host must account for any additional insets.
+
+[Layout checks](../../platforms/desktop/settings-view/tests/profile_picker.rs)
+resize the same presentation across 479 and 480 and the two capture widths,
+then exercise selection. The [combined pane check](../../platforms/desktop/settings-view/tests/controls.rs)
+also covers a wide window with a narrow content area. These tests supply
+synthetic text and control measurements. Repeat the native comparisons
+before assessing rendering or menu and picker sizing.

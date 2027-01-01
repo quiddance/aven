@@ -1,7 +1,10 @@
 //! Inactive Profiles header. Only the owner resolves positions into profiles.
 use crate::preferences::{choices, Binding, Group};
 use aven_desktop_identity::Id;
-use eidos::{style, Align, ChoiceState, Element, Justify, MenuItem, Ui, Wrap};
+use eidos::{
+    style, Align, ChoiceState, ColorScheme, Element, GridPlacement, GridTrack, Justify, MenuItem,
+    Ui,
+};
 use serde::Deserialize;
 use std::rc::Rc;
 
@@ -59,17 +62,26 @@ impl ProfilePicker {
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_inner(ui, window, session, eidos::signal(None), emit)
+        Self::mount_inner(ui, window, session, 0., eidos::signal(None), emit)
     }
 
     pub(super) fn mount_inner(
         ui: &mut Ui,
         window: &str,
         session: &str,
+        sidebar_width: f32,
         active: eidos::Signal<Option<u64>>,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Group::mount_with_target(ui, window, session, active, emit, render).map(Self)
+        Group::mount_with_target(
+            ui,
+            window,
+            session,
+            active,
+            emit,
+            move |ui, header, binding| render(ui, header, binding, sidebar_width),
+        )
+        .map(Self)
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
@@ -119,7 +131,12 @@ impl ProfilePicker {
     }
 }
 
-fn render(ui: &mut Ui, header: Header, binding: Binding) -> (Element, impl Fn() -> bool) {
+fn render(
+    ui: &mut Ui,
+    header: Header,
+    binding: Binding,
+    sidebar_width: f32,
+) -> (Element, impl Fn() -> bool) {
     let Header {
         selection,
         spaces,
@@ -127,43 +144,79 @@ fn render(ui: &mut Ui, header: Header, binding: Binding) -> (Element, impl Fn() 
     } = header;
     let mac = selection.mac;
     let picker = |ui: &mut Ui| {
-        binding.picker_with_state(ui, "select", TITLE, (*selection.state).clone(), None);
+        binding.picker_with_state(
+            ui,
+            "select",
+            TITLE,
+            (*selection.state).clone(),
+            (!mac).then_some(160.),
+        );
     };
     let menu = |ui: &mut Ui| manage(ui, binding.clone(), can_remove, selection.clone());
-    // Mac groups the caption and picker. Windows keeps the picker and menu
-    // together when the caption wraps above them.
+    let count = move || format!("Spaces using this profile: {spaces}");
     let row = if mac {
-        ui.row(
-            style! {align:Align::Center,gap:12,justify:Justify::SpaceBetween},
-            |ui| {
-                ui.row(
-                    style! {align:Align::Center,gap:12,max_width:260,grow:1,shrink:1,min_width:0},
-                    |ui| {
-                        ui.decorative_text(|| TITLE.into());
-                        picker(ui);
-                    },
-                );
-                menu(ui);
-            },
-        )
+        ui.style(|| style! {padding_x:28});
+        let scheme = ui.color_scheme();
+        let card = ui.column(style! {}, |ui| {
+            ui.row(
+                style! {align:Align::Center,gap:12,justify:Justify::SpaceBetween},
+                |ui| {
+                    ui.row(
+                        style! {align:Align::Center,gap:12,max_width:260,grow:1,shrink:1,min_width:0},
+                        |ui| {
+                            ui.decorative_text(|| TITLE.into()).style(|| style! {inset_free_text:true});
+                            picker(ui);
+                        },
+                    );
+                    menu(ui);
+                },
+            );
+            ui.text(count).style(|| style! {secondary_text:true,font_size:10,inset_free_text:true});
+        });
+        card.style(move || {
+            let primary = if scheme.get() == Some(ColorScheme::Dark) {
+                0xffffff00
+            } else {
+                0
+            };
+            // SettingsGroup uses primary at 3.5% and 7.5% opacity.
+            style! {padding_x:14,padding_y:12,gap:10,radius:12,
+            background:primary | 9,border_width:1,border_color:primary | 19}
+        });
+        card
     } else {
-        ui.row(
-            style! {align:Align::Center,gap_x:12,gap_y:8,wrap:Wrap::Wrap},
-            |ui| {
-                ui.decorative_text(|| TITLE.into())
-                    .style(|| style! {font_weight:600});
-                ui.row(
-                    style! {grow:1,shrink:1,width:340,min_width:0,align:Align::Center,gap:12},
-                    |ui| {
-                        picker(ui);
-                        menu(ui);
-                    },
-                );
-            },
-        )
+        // The standalone collector already removes the Settings margins.
+        // In the combined root only the fixed sidebar precedes this pane.
+        let viewport = ui.viewport();
+        let narrow = eidos::memo(move || viewport.get().width - sidebar_width < 480.);
+        let caption = narrow.clone();
+        let grid = ui.grid(style! {}, |ui| {
+            ui.decorative_text(|| TITLE.into())
+                .style(|| style! {font_size:14,font_weight:600});
+            ui.row(
+                style! {align:Align::Center,gap:12,justify:Justify::SpaceBetween},
+                |ui| {
+                    picker(ui);
+                    menu(ui);
+                },
+            );
+            ui.text(count).style(move || {
+                let span = if caption.get() { 1 } else { 2 };
+                style! {secondary_text:true,font_size:12,grid_column:GridPlacement::span(span)}
+            });
+        });
+        grid.style(move || {
+            let flexible = GridTrack::fraction(1.);
+            // WinUI's empty second row still contributes its 8-unit spacing
+            // above the StackPanel's own 8-unit gap in the wide layout.
+            if narrow.get() {
+                style! {gap_y:8,grid_columns:vec![flexible]}
+            } else {
+                style! {align:Align::Center,gap_x:12,gap_y:16,grid_columns:vec![GridTrack::default(),flexible]}
+            }
+        });
+        grid
     };
-    ui.text(move || format!("Spaces using this profile: {spaces}"))
-        .style(|| style! {secondary_text:true,font_size:12});
     (row, move || selection.unchanged())
 }
 

@@ -1200,7 +1200,12 @@ fn scroll_parent(ui: &Ui, id: u32) -> Option<u32> {
     None
 }
 
-fn assert_profile_layout(ui: &mut Ui, picker: u32, name: u32) {
+fn assert_profile_layout(
+    ui: &mut Ui,
+    picker: u32,
+    name: u32,
+    width: f32,
+) -> (eidos::Frame, eidos::Frame) {
     unsafe extern "C" fn measure(
         _: *mut std::ffi::c_void,
         _: u32,
@@ -1221,7 +1226,7 @@ fn assert_profile_layout(ui: &mut Ui, picker: u32, name: u32) {
         assert_eq!(
             eidos::eidos_ui_layout(
                 ui,
-                880.,
+                width,
                 360.,
                 Some(measure),
                 std::ptr::null_mut(),
@@ -1235,7 +1240,19 @@ fn assert_profile_layout(ui: &mut Ui, picker: u32, name: u32) {
         let viewport = frames.iter().find(|f| f.id == body).unwrap();
         assert!(header.height > 0. && header.width > 0. && viewport.height > 0.);
         assert!(header.y + header.height <= viewport.y);
+        (*header, *viewport)
     }
+}
+
+#[test]
+fn windows_profiles_wraps_with_the_pane_even_when_the_window_is_wide() {
+    let (mut ui, mut view, _, _) = provider_pane_with_picker(true);
+    assert!(managed(&mut view, 1, 1, managed_frames(1, "windows", 0)));
+    let picker = node(&ui, "Browsing profile");
+    let name = node(&ui, "Provider name");
+    let (header, body) = assert_profile_layout(&mut ui, picker, name, 676.);
+    assert_eq!(body.width, 460.);
+    assert_eq!(header.x, body.x);
 }
 
 #[test]
@@ -1245,7 +1262,7 @@ fn managed_profiles_switches_the_scrolling_body_and_consumes_both_groups() {
         assert!(managed(&mut view, 1, 1, managed_frames(1, style, 0)));
         let picker = node(&ui, "Browsing profile");
         let name = node(&ui, "Provider name");
-        assert_profile_layout(&mut ui, picker, name);
+        assert_profile_layout(&mut ui, picker, name, 880.);
         assert!(ui
             .inspect()
             .iter()

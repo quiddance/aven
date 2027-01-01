@@ -234,3 +234,89 @@ fn bounded_owner_labels_never_become_action_keys_or_survive_redaction() {
     assert!(!picker.apply(3, Some(positional.to_string().as_bytes())));
     assert!(!ui.inspect().iter().any(|n| n.label == "Browsing profile"));
 }
+
+fn layout(ui: &mut Ui, width: f32, frames: &mut std::collections::HashMap<u32, eidos::Frame>) {
+    unsafe extern "C" fn measure(
+        _: *mut std::ffi::c_void,
+        _: u32,
+        _: f32,
+        _: f32,
+    ) -> eidos::UiSize {
+        eidos::UiSize {
+            width: 96.,
+            height: 18.,
+        }
+    }
+    let mut updates = eidos::Frames::default();
+    // SAFETY: The synthetic UI stays live while copying each changed absolute frame.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut Commands::default()), 1);
+        assert_eq!(
+            eidos::eidos_ui_layout(
+                ui,
+                width,
+                176.,
+                Some(measure),
+                std::ptr::null_mut(),
+                &mut updates
+            ),
+            1
+        );
+        for index in 0..updates.len {
+            let frame = *updates.data.add(index);
+            frames.insert(frame.id, frame);
+        }
+    }
+}
+
+#[test]
+fn header_keeps_the_same_controls_and_count_when_resized() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut picker, events) = mount();
+        assert!(picker.apply(1, Some(frame(1, style).to_string().as_bytes())));
+        let nodes = ui.inspect();
+        let text = |title: &str| nodes.iter().find(|n| n.text == title).unwrap();
+        let caption = text("Browsing profile");
+        let menu = text("Manage Profiles");
+        let count = text("Spaces using this profile: 3");
+        let id = choice(&ui);
+        let mut frames = std::collections::HashMap::new();
+        for width in [560., 460., 479., 480., 560.] {
+            layout(&mut ui, width, &mut frames);
+            assert_eq!(id, choice(&ui));
+            let label = frames[&caption.id];
+            let control = frames[&id];
+            let button = frames[&menu.id];
+            let spaces = frames[&count.id];
+            assert_eq!(control.y, button.y);
+            assert!(control.x + control.width + 12. <= button.x);
+            assert_eq!(spaces.x, label.x);
+            let gap = spaces.y - control.y - control.height;
+            if style == "mac" {
+                let card = frames[&count.parent.unwrap()];
+                assert_eq!((card.x, card.width), (28., width - 56.));
+                assert_eq!((label.x, label.y), (42., 12.));
+                assert_eq!(control.x, label.x + label.width + 12.);
+                assert_eq!(control.x + control.width, label.x + 260.);
+                assert_eq!(button.x + button.width, width - 42.);
+                assert_eq!(gap, 10.);
+                assert_eq!(card.height, spaces.y + spaces.height + 12.);
+            } else {
+                assert_eq!(control.width, 160.);
+                assert_eq!(button.x + button.width, width);
+                if width < 480. {
+                    assert_eq!(control.x, label.x);
+                    assert_eq!(control.y, label.y + label.height + 8.);
+                    assert_eq!(gap, 8.);
+                } else {
+                    assert_eq!(control.x, label.x + label.width + 12.);
+                    assert_eq!(control.y, label.y);
+                    assert_eq!(gap, 16.);
+                }
+            }
+        }
+        assert!(events.borrow().is_empty());
+        assert!(menus::pick(&mut ui, id, 0));
+        assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|1|select|0")]);
+    }
+}
