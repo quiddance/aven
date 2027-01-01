@@ -1,0 +1,152 @@
+import AppKit
+import CoreText
+import SwiftUI
+#if REFERENCE
+    import AvenCore
+    import AvenKit
+    @testable import AvenUI
+#else
+    import EidosHost
+
+    private struct MountedProfiles: NSViewRepresentable {
+        let host: EidosHost
+
+        func makeNSView(context: Context) -> NSView { host.root }
+        func updateNSView(_ nsView: NSView, context: Context) {}
+    }
+#endif
+
+@main @MainActor
+private enum ProfileCapture {
+    static func main() {
+        var model = [CChar](repeating: 0, count: 128)
+        var size = model.count
+        let args = CommandLine.arguments
+        guard sysctlbyname("hw.model", &model, &size, nil, 0) == 0,
+            String(cString: model).hasPrefix("VirtualMac"), Locale.current.identifier(.bcp47) == "en-US",
+            (args.count == 3 && args[1] == "--guest-required")
+                || (args.count == 4 && args[1] == "--guest-capture"
+                    && args[3].range(of: #"\A[a-zA-Z0-9][a-zA-Z0-9._+-]*\z"#, options: .regularExpression) != nil
+                    && args[3].lowercased() != "unknown")
+        else { exit(2) }
+        let app = NSApplication.shared
+        let dest = URL(fileURLWithPath: args[2])
+        if args[1] == "--guest-required" {
+            do { try Frame.requirements(to: dest) } catch { exit(1) }
+            return
+        }
+        guard app.setActivationPolicy(.regular) else { exit(1) }
+        Task {
+            do {
+                try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
+                try await collect(dest, run: args[3])
+                exit(0)
+            } catch {
+                let reason = (error as? Issue).map { String(describing: $0) } ?? "I/O"
+                FileHandle.standardError.write(Data("Profile capture failed: \(reason)\n".utf8))
+                exit(1)
+            }
+        }
+        app.run()
+    }
+
+    private static func collect(_ dest: URL, run: String) async throws {
+        guard let exe = Bundle.main.executableURL else { throw Issue.resources }
+        let build = sha256(try Data(contentsOf: exe, options: .mappedIfSafe))
+        #if REFERENCE
+            guard AvenIconCatalog.commands(for: "person.crop.circle.fill") != nil else { throw Issue.resources }
+        #else
+            let folder = exe.deletingLastPathComponent()
+            let font = folder.appendingPathComponent("AvenIcons.ttf") as CFURL
+            guard FileManager.default.isReadableFile(atPath: folder.appendingPathComponent("LICENSE").path),
+                CTFontManagerRegisterFontsForURL(font, .process, nil)
+            else { throw Issue.resources }
+            defer { CTFontManagerUnregisterFontsForURL(font, .process, nil) }
+        #endif
+        var manifest = [[String: Any]]()
+        for frame in Frame.plan {
+            print("Capturing \(frame.id)")
+            let row = try await measure(frame, dest: dest)
+            if frame.index == 1, let previous = manifest.last {
+                guard previous["sha256"] as? String != row["sha256"] as? String else { throw Issue.image }
+            }
+            manifest.append(row)
+        }
+        try record(
+            ["platform": "macos", "run": run, "revision": sourceRevision, "build": build, "frames": manifest],
+            to: dest.appendingPathComponent("manifest.json"))
+        print("PASS captured \(manifest.count) synthetic Profiles frames")
+    }
+
+    private static func measure(_ frame: Frame, dest: URL) async throws -> [String: Any] {
+        guard let appearance = NSAppearance(named: frame.appearance) else { throw Issue.environment }
+        NSApp.appearance = appearance
+        let scheme: ColorScheme = frame.dark ? .dark : .light
+        let size = frame.size
+        #if REFERENCE
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let clipboard = NSPasteboard.withUniqueName()
+            defer { clipboard.releaseGlobally() }
+            let work = AvenProfile(name: "Work")
+            let personal = AvenProfile(name: "Personal")
+            var sample = Workspace()
+            sample.profiles = [work, personal]
+            sample.spaces = [AvenSpace(name: "One", profileID: work.id), AvenSpace(name: "Two", profileID: work.id)]
+            sample.selectedSpaceID = sample.spaces[0].id
+            let store = AvenStore(
+                engine: nil, stateURL: dir.appendingPathComponent("workspace.json"), pasteboard: clipboard,
+                mirror: sample, monitorDownloadFiles: false)
+            defer { store.shutdown() }
+            let selected = sample.profiles[frame.index].id
+            let model = store.presentationWorkspace
+            guard model.profiles == sample.profiles,
+                model.settingsProfile(selected, fallback: store.space.profileID) == selected,
+                model.spaces.filter({ $0.profileID == selected }).count == (frame.index == 0 ? 2 : 0)
+            else { throw Issue.state }
+            let content = ReferenceProfiles(store: store, selected: selected)
+                .tint(
+                    Color.spaceAccent(
+                        gradient: store.space.theme?.gradient, tint: store.space.themeColor, scheme: scheme)
+                )
+                .buttonStyle(.bordered)
+        #else
+            guard let pointer = aven_profile_capture_create(1, UInt32(size.width), UInt32(size.height))
+            else { throw Issue.resources }
+            let host = EidosHost(application: pointer, registry: EidosNativeRegistry())
+            defer { precondition(host.close() == nil) }
+            host.onIntent = { _ in preconditionFailure("Unexpected Profiles action") }
+            host.lifecycle(0)
+            host.resize(size)
+            guard host.updateSnapshot(Data(String(frame.index).utf8)) else { throw Issue.state }
+            let content = MountedProfiles(host: host)
+        #endif
+        let root = NSHostingView(
+            rootView: content.frame(width: size.width, height: size.height, alignment: .topLeading)
+                .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme))
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = appearance
+        window.contentView = root
+        defer { window.close() }
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !window.isKeyWindow || !NSApp.isActive {
+            guard ContinuousClock.now < deadline else { throw Issue.activation }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard window.makeFirstResponder(nil) else { throw Issue.activation }
+        root.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        root.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        #if !REFERENCE
+            guard host.root.window === window, host.root.bounds.size == size else { throw Issue.state }
+        #endif
+        return try frame.capture(root, window: window, dest: dest)
+    }
+}
