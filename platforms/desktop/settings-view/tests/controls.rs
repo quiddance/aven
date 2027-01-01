@@ -232,6 +232,7 @@ fn composition_rejects_session_collisions_before_mounting() {
         (2, 6, 3),
         (2, 6, 6),
         (2, 6, 7),
+        (2, 6, 9),
     ] {
         assert!(SettingsPanes::mount(
             &mut ui,
@@ -241,7 +242,8 @@ fn composition_rejects_session_collisions_before_mounting() {
                 general: sessions(),
                 links: id(links),
                 profiles: id(7),
-                autofill: id(auto)
+                autofill: id(auto),
+                shortcuts: id(9),
             },
             |_| panic!()
         )
@@ -266,6 +268,7 @@ fn disabled_mismatched_and_replayed_sections_retire_controls() {
             links: id(6),
             profiles: id(7),
             autofill: id(8),
+            shortcuts: id(9),
         },
         move |wire| {
             output.borrow_mut().push(wire.to_vec());
@@ -337,9 +340,131 @@ fn disabled_mismatched_and_replayed_sections_retire_controls() {
     assert!(publish(&mut view, 9, 6, true, 7));
     let final_open = open(&ui).unwrap();
     let final_sidebar = node(&ui, "General");
+    let bytes = serde_json::to_vec(&shortcuts(1, "mac")).unwrap();
+    let shortcuts = || Pane::Shortcuts {
+        revision: 1,
+        frame: &bytes,
+    };
+    assert!(view.present(10, &nav(10, 9, true), shortcuts()));
+    let reset = node(&ui, "Reset Close");
+    assert!(!view.present(11, &nav(11, 6, true), shortcuts()));
+    click(&mut ui, reset);
     drop(view);
     assert_eq!(Rc::strong_count(&received), 1);
     click(&mut ui, final_open);
     click(&mut ui, final_sidebar);
     assert!(received.borrow().is_empty());
+}
+
+fn shortcuts(revision: u64, style: &str) -> Value {
+    json!({"version":1,"window":WINDOW,"session":general::id(9).as_str(),"revision":revision,
+    "style":style,"customized":true,"rows":[
+        {"category":"Tabs","title":"Open","binding":"F1","detail":"","customized":false},
+        {"category":"Tabs","title":"Close","binding":"","detail":"Available in tabs","customized":true},
+        {"category":"Window","title":"Open","binding":"F2","detail":"","customized":true}
+    ]})
+}
+
+#[test]
+fn shortcut_actions_use_the_visible_index_and_a_single_live_revision() {
+    use aven_settings_view::shortcuts::ShortcutControls;
+    for (style, record, unassigned, all) in [
+        (
+            "mac",
+            "Shortcut: F2",
+            "Shortcut: Record Shortcut",
+            "Reset All Shortcuts…",
+        ),
+        (
+            "windows",
+            "Shortcut: Open, F2",
+            "Shortcut: Close, unassigned",
+            "Reset all shortcuts",
+        ),
+    ] {
+        let mut ui = Ui::new("Shortcuts", "space.aven.component", 880., 720.);
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let output = received.clone();
+        let session = general::id(9);
+        let mut view = ShortcutControls::mount(&mut ui, WINDOW, session.as_str(), move |wire| {
+            output
+                .borrow_mut()
+                .push(String::from_utf8(wire.to_vec()).unwrap());
+        })
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let mut old = None;
+        for (n, label, action) in [
+            (1, record, "record|2"),
+            (2, unassigned, "record|1"),
+            (3, "Reset Close", "reset|1"),
+            (4, "Disable Close", "disable|1"),
+            (5, all, "resetAll|confirm"),
+        ] {
+            let bytes = serde_json::to_vec(&shortcuts(n, style)).unwrap();
+            batch(|| {
+                assert!(view.apply(n, Some(&bytes)));
+                if let Some(id) = old {
+                    click(&mut ui, id);
+                }
+            });
+            assert_eq!(ui.inspect().iter().filter(|n| n.text == "Tabs").count(), 1);
+            assert!(ui.inspect().iter().any(|n| n.text == "Record Shortcut"));
+            assert!(ui.inspect().iter().any(|n| n.text == "Available in tabs"));
+            let reset = node(&ui, "Reset Open");
+            click(&mut ui, reset);
+            assert!(received.borrow().is_empty());
+            let id = node(&ui, label);
+            old = Some(id);
+            click(&mut ui, id);
+            click(&mut ui, id);
+            assert_eq!(
+                received.take(),
+                [format!("1|{WINDOW}|{}|{n}|{action}", session.as_str())]
+            );
+        }
+        let mut empty = shortcuts(6, style);
+        empty["rows"] = json!([]);
+        empty["customized"] = json!(false);
+        assert!(view.apply(6, Some(empty.to_string().as_bytes())));
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == "No matching shortcuts"));
+        let reset = node(&ui, all);
+        click(&mut ui, reset);
+        assert!(received.borrow().is_empty());
+    }
+}
+
+#[test]
+fn shortcuts_reject_malformed_rows_and_oversized_frames() {
+    use aven_settings_view::shortcuts::ShortcutControls;
+    let mut ui = Ui::new("Shortcuts", "space.aven.component", 880., 720.);
+    let mut view =
+        ShortcutControls::mount(&mut ui, WINDOW, general::id(9).as_str(), |_| panic!()).unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    for i in 0..12 {
+        let n = i * 2 + 1;
+        assert!(view.apply(n, Some(shortcuts(n, "mac").to_string().as_bytes())));
+        let old = node(&ui, "Reset Close");
+        let mut f = shortcuts(n + 1, "mac");
+        match i {
+            0 => f["rows"][0] = json!(["Tabs", "Open", "F1", "", false]),
+            1 => f["rows"][0]["category"] = json!("  "),
+            2 => f["rows"][1]["binding"] = Value::Null,
+            3 => f["rows"][1]["title"] = json!("A\0B"),
+            4 => f["rows"][1]["extra"] = json!(true),
+            5 => f["rows"] = json!(vec![f["rows"][0].clone(); 513]),
+            6 => f["style"] = json!("other"),
+            7 => f["session"] = json!(SESSION),
+            8 => f["revision"] = json!(n),
+            9 => f["rows"][0]["detail"] = json!("x".repeat(1 << 20)),
+            10 => f["customized"] = json!(false),
+            _ => f["extra"] = Value::Null,
+        }
+        assert!(!view.apply(n + 1, Some(f.to_string().as_bytes())));
+        assert!(!ui.inspect().iter().any(|n| n.label == "Reset Close"));
+        click(&mut ui, old);
+    }
 }
