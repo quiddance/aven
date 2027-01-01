@@ -6,6 +6,7 @@ pub mod general;
 pub mod header;
 pub mod icon_presets;
 pub mod links;
+pub mod move_menu;
 pub mod panes;
 pub mod pinned_url_menu;
 mod preferences;
