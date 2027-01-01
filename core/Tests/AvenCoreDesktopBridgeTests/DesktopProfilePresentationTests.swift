@@ -541,3 +541,173 @@ extension DesktopProfilePresentationTests {
                 event(pane, "removeProvider|0"), current: windows, admitted: true, availability: facts(other.id)))
     }
 }
+
+extension DesktopProfilePresentationTests {
+    func testAddProposalUsesCoreValidationAndOnlyLatestToken() throws {
+        let navigation = navigation(mac)
+        let pane = Profiles(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let old = try XCTUnwrap(SearchProvider(name: "Café", queryURL: "https://one.test/{query}"))
+        let values = savedProviders([old], in: scope)
+        func validate(_ name: String, _ address: String, revision: UInt64? = nil) throws -> (
+            token: UInt64, duplicate: Bool
+        ) {
+            try XCTUnwrap(
+                pane.validateProvider(
+                    name, queryURL: address, revision: revision ?? pane.revision, current: mac, admitted: true,
+                    availability: values))
+        }
+        let url = " https://two.test/?q=%s "
+        func resolve(_ token: UInt64) -> Profiles.Effect? {
+            pane.resolve(event(pane, "addProvider|\(token)"), current: mac, admitted: true, availability: values)
+        }
+        XCTAssertNotNil(pane.present(from: scope, current: mac, admitted: true, availability: values))
+        let initial = try validate("New", url)
+        XCTAssertGreaterThan(initial.token, 0)
+        let duplicate = try validate(" CAFE ", "")
+        XCTAssertTrue(duplicate.duplicate)
+        XCTAssertEqual(duplicate.token, 0)
+        XCTAssertNil(resolve(initial.token))
+        XCTAssertNotNil(pane.present(from: scope, current: mac, admitted: true, availability: values))
+        let replaced = try validate("New", url)
+        XCTAssertGreaterThan(try validate("Other", url).token, replaced.token)
+        XCTAssertNil(resolve(replaced.token))
+
+        XCTAssertNotNil(pane.present(from: scope, current: mac, admitted: true, availability: values))
+        let result = try validate("  Docs ", url)
+        XCTAssertGreaterThan(result.token, initial.token)
+        XCTAssertFalse(result.duplicate)
+        XCTAssertNil(
+            pane.validateProvider(
+                "", queryURL: "", revision: pane.revision - 1, current: mac, admitted: true, availability: values))
+        guard case .addProvider(let target, let provider) = resolve(result.token) else { return XCTFail() }
+        XCTAssertEqual(target, .init(selection: selected, engineRevision: 7))
+        XCTAssertNotEqual(provider.id, old.id)
+        XCTAssertEqual(provider.name, "Docs")
+        XCTAssertEqual(provider.queryURL, "https://two.test/?q={query}")
+        XCTAssertNil(resolve(result.token))
+        XCTAssertNil(
+            pane.validateProvider(
+                "Docs", queryURL: url, revision: pane.revision, current: mac, admitted: true, availability: values))
+    }
+
+    func testAddRejectsForgedTokensAndLostPermission() throws {
+        let navigation = navigation(mac)
+        let pane = Profiles(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let values = savedProviders([], in: scope)
+        let locked = savedProviders([], in: scope, accessible: false)
+        let url = "https://two.test/?q={query}"
+        func validate(_ facts: Profiles.Availability) -> UInt64? {
+            pane.validateProvider(
+                "Docs", queryURL: url, revision: pane.revision, current: mac, admitted: true, availability: facts)?
+                .token
+        }
+        func issue() throws -> UInt64 {
+            XCTAssertNotNil(pane.present(from: scope, current: mac, admitted: true, availability: values))
+            let token = try XCTUnwrap(validate(values))
+            XCTAssertGreaterThan(token, 0)
+            return token
+        }
+        func resolve(_ token: String, with facts: Profiles.Availability) -> Profiles.Effect? {
+            pane.resolve(event(pane, "addProvider|" + token), current: mac, admitted: true, availability: facts)
+        }
+        for suffix in ["0", "-1", "+1", "01", "1|1", "1\n", url, "18446744073709551616"] {
+            let token = try issue()
+            XCTAssertNil(resolve(suffix, with: values))
+            XCTAssertNil(resolve(String(token), with: values))
+        }
+        let stale = try issue()
+        XCTAssertNotNil(pane.present(from: scope, current: mac, admitted: true, availability: values))
+        XCTAssertNil(resolve(String(stale), with: values))
+        let withdrawn = try issue()
+        XCTAssertNil(validate(locked))
+        XCTAssertNil(resolve(String(withdrawn), with: values))
+        let hidden = try issue()
+        XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: locked))
+        XCTAssertNil(resolve(String(hidden), with: values))
+        let provider = try XCTUnwrap(SearchProvider(name: "Docs", queryURL: url))
+        for changed in [
+            locked, savedProviders([provider], in: scope), observation(scope),
+            savedProviders([], in: scope, selection: .init(profile: selected.profile, generation: UUID())),
+        ] {
+            let token = try issue()
+            XCTAssertNil(resolve(String(token), with: changed))
+        }
+        let disabled = observation(scope)
+        XCTAssertNotNil(pane.present(from: scope, current: mac, admitted: true, availability: disabled))
+        XCTAssertNil(validate(disabled))
+    }
+
+    func testProviderDraftAndSuccessorFrameLimits() throws {
+        let navigation = navigation(mac)
+        let pane = Profiles(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let base = "https://one.test/{query}"
+        let full = base + String(repeating: "a", count: 16 * 1024 - base.utf8.count)
+        let title = String(repeating: "é", count: 127) + "x"
+        func validate(_ name: String, _ address: String, saved: [SearchProvider] = []) throws -> UInt64 {
+            let values = savedProviders(saved, in: scope)
+            XCTAssertNotNil(pane.present(from: scope, current: mac, admitted: true, availability: values))
+            return try XCTUnwrap(
+                pane.validateProvider(
+                    name, queryURL: address, revision: pane.revision, current: mac, admitted: true, availability: values
+                )
+            ).token
+        }
+        XCTAssertGreaterThan(try validate(title, full), 0)
+        XCTAssertEqual(try validate(title + "x", base), 0)
+        XCTAssertEqual(try validate("  ", base), 0)
+        XCTAssertEqual(try validate("Docs\n", base), 0)
+        for address in [
+            "https://test/#q=%s", "ftp://test/%s", "https://%s.test", "https://u:p@test/%s", base + "\0", full + "a",
+            String(full.dropLast(2)) + "%s",
+        ] {
+            XCTAssertEqual(try validate("Docs", address), 0)
+        }
+        let rows = try (0..<256).map { try XCTUnwrap(SearchProvider(name: "Docs \($0)", queryURL: base)) }
+        XCTAssertGreaterThan(try validate(title, base, saved: Array(rows.dropLast())), 0)
+        XCTAssertEqual(try validate(title, base, saved: rows), 0)
+        let large = try (0..<7).map { try XCTUnwrap(SearchProvider(name: "Docs \($0)", queryURL: full)) }
+        XCTAssertGreaterThan(try validate(title, base, saved: large), 0)
+        XCTAssertEqual(try validate(title, full, saved: large), 0)
+    }
+
+    func testWindowsAddProposalNeverMutatesWorkspace() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("workspace.json")
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        defer { withExtendedLifetime(owner) {} }
+        let navigation = navigation(windows)
+        let pane = Profiles(navigation: navigation, owner: owner)
+        let facts = Profiles.Availability.windows(
+            selection: selected,
+            engine: .init(selection: selected, revision: 2, ask: nil, folder: nil, pages: false, customProviders: true))
+        func issue() throws -> Data {
+            XCTAssertNotNil(
+                pane.present(from: navigation.snapshot.scope, current: windows, admitted: true, availability: facts))
+            let result = try XCTUnwrap(
+                pane.validateProvider(
+                    "Library", queryURL: "http://library.test/%s", revision: pane.revision, current: windows,
+                    admitted: true, availability: facts))
+            XCTAssertGreaterThan(result.token, 0)
+            return event(pane, "addProvider|\(result.token)")
+        }
+        let before = owner.revision
+        let profiles = try XCTUnwrap(owner.rawSnapshot?.profiles)
+        guard
+            case .addProvider(let target, let provider) = pane.resolve(
+                try issue(), current: windows, admitted: true, availability: facts)
+        else { return XCTFail() }
+        XCTAssertEqual(target, .init(selection: selected, engineRevision: 2))
+        XCTAssertEqual(provider.queryURL, "http://library.test/{query}")
+        XCTAssertEqual(owner.revision, before)
+        XCTAssertEqual(owner.rawSnapshot?.profiles, profiles)
+        let stale = try issue()
+        owner.protectedAccessChanged()
+        XCTAssertNil(pane.resolve(stale, current: windows, admitted: true, availability: facts))
+    }
+}

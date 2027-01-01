@@ -58,6 +58,7 @@ final class DesktopProfilePresentation {
     enum Effect: Equatable {
         case engine(Target, UUID)
         case confirmRemoveProvider(Target, UUID)
+        case addProvider(Target, SearchProvider)
         case suggestions(Target, Bool)
         case ask(Target, Bool)
         case chooseFolder(Target)
@@ -68,6 +69,20 @@ final class DesktopProfilePresentation {
         let name: String
         let queryURL: String
 
+        static let limit = 256
+        static let nameBytes = 255
+        static let addressBytes = 16 * 1024
+
+        init(_ provider: SearchProvider) {
+            name = provider.name
+            queryURL = provider.queryURL
+        }
+
+        static func accepts(_ provider: SearchProvider) -> Bool {
+            DesktopProfilePresentation.validText(provider.name, limit: nameBytes)
+                && DesktopProfilePresentation.validText(provider.queryURL, limit: addressBytes)
+        }
+
         // Canonically equivalent Unicode may still identify different URL bytes.
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.name.utf8.elementsEqual(rhs.name.utf8) && lhs.queryURL.utf8.elementsEqual(rhs.queryURL.utf8)
@@ -77,7 +92,7 @@ final class DesktopProfilePresentation {
     private struct Frame: Encodable, Equatable {
         let version = 1
         let window, session: UUID
-        let revision: UInt64
+        var revision: UInt64
         let style: String
         let ask: Bool?
         let folder: String?
@@ -86,7 +101,20 @@ final class DesktopProfilePresentation {
         let selected: Int?
         let suggestions: Bool?
         let manage: Bool?
-        let customProviders: [CustomProvider]?
+        var customProviders: [CustomProvider]?
+
+        static let byteLimit = 128 * 1024
+
+        func canAppend(_ provider: SearchProvider) -> Bool {
+            guard revision < .max, let customProviders, customProviders.count < CustomProvider.limit,
+                CustomProvider.accepts(provider)
+            else { return false }
+            var next = self
+            next.revision += 1
+            next.customProviders?.append(CustomProvider(provider))
+            guard let data = try? JSONEncoder().encode(next) else { return false }
+            return data.count <= Self.byteLimit
+        }
     }
 
     private struct Presentation: DesktopSettingsEvidence {
@@ -145,6 +173,8 @@ final class DesktopProfilePresentation {
     var session: UUID { delivery.session }
     var revision: UInt64 { delivery.revision }
     private let access: Access
+    private var token: UInt64 = 0
+    private var pending: SearchProvider?
 
     init(navigation: Navigation, owner: DesktopWorkspace) {
         access = Access(.profiles, navigation: navigation, owner: owner)
@@ -155,14 +185,16 @@ final class DesktopProfilePresentation {
     }
 
     func retire() {
+        pending = nil
         delivery.retire()
     }
 
     func present(from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, availability: Availability)
         -> Data?
     {
+        pending = nil
         let data = delivery.present { read(scope, current, admitted, availability) }
-        guard let data, data.count <= 128 * 1024 else {
+        guard let data, data.count <= Frame.byteLimit else {
             retire()
             return nil
         }
@@ -170,13 +202,63 @@ final class DesktopProfilePresentation {
     }
 
     func isCurrent(current: Navigation.Host, admitted: Bool, availability: Availability) -> Bool {
-        delivery.isCurrent { read($0, current, admitted, availability) }
+        let matches = delivery.isCurrent { read($0, current, admitted, availability) }
+        if !matches { pending = nil }
+        return matches
+    }
+
+    /// Only the current editor can withdraw or replace its proposal. Keep the
+    /// validated template here so the view sends back only a one-shot token.
+    func validateProvider(
+        _ name: String, queryURL: String, revision: UInt64, current: Navigation.Host, admitted: Bool,
+        availability: Availability
+    ) -> (token: UInt64, duplicate: Bool)? {
+        guard revision == self.revision else { return nil }
+        pending = nil
+        var observed: Presentation?
+        guard
+            delivery.isCurrent({
+                observed = read($0, current, admitted, availability)
+                return observed
+            }), let observed, let saved = observed.access.customProviders
+        else { return nil }
+        guard Self.validText(name, limit: CustomProvider.nameBytes) else { return (0, false) }
+
+        // Both core checks depend only on the selected profile's saved providers.
+        var preferences = ProfilePreferences()
+        preferences.searchProviders = saved
+        guard token < .max, Self.validText(queryURL, limit: CustomProvider.addressBytes),
+            let provider = preferences.validatedProvider(name, address: queryURL, editing: nil),
+            !saved.contains(where: { $0.id == provider.id }), observed.frame.canAppend(provider)
+        else { return (0, preferences.hasSearchProvider(named: name)) }
+        token += 1
+        pending = provider
+        return (token, false)
     }
 
     func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, availability: Availability) -> Effect? {
-        delivery.resolve(data, read: { read($0, current, admitted, availability) }) {
-            $0.effect($1)
+        let proposal = pending
+        return delivery.resolve(
+            data,
+            accepts: { _ in
+                pending = nil
+                return true
+            },
+            read: { read($0, current, admitted, availability) }
+        ) { presentation, action in
+            // Delivery has rechecked the complete ordered provider identities,
+            // exact template bytes, permissions and frame used for validation.
+            guard let proposal, action.elementsEqual("addProvider|\(token)".utf8) else {
+                return presentation.effect(action)
+            }
+            let target = Target(selection: presentation.access.selection, engineRevision: presentation.engineRevision)
+            return .addProvider(target, proposal)
         }
+    }
+
+    private static func validText(_ label: String, limit: Int) -> Bool {
+        label.utf8.count <= limit && label.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
+            && !label.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
     }
 
     private func read(
@@ -194,12 +276,8 @@ final class DesktopProfilePresentation {
                 || search?.suggestions != nil || search?.manage == true || engine.customProviders
         else { return nil }
 
-        func validText(_ label: String, limit: Int) -> Bool {
-            label.utf8.count <= limit && label.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
-                && !label.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
-        }
         func validLabel(_ label: String) -> Bool {
-            validText(label, limit: 255)
+            Self.validText(label, limit: 255)
                 && (!label.contains("-")
                     || label.range(
                         of: "[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", options: .regularExpression) == nil)
@@ -216,8 +294,8 @@ final class DesktopProfilePresentation {
             providers.allSatisfy({ validLabel($0.name) && !$0.name.contains("://") })
         else { return nil }
         if let saved = evidence.customProviders {
-            guard saved.count <= 256, Set(saved.map(\.id)).count == saved.count,
-                saved.allSatisfy({ validText($0.name, limit: 255) && validText($0.queryURL, limit: 16 * 1024) })
+            guard saved.count <= CustomProvider.limit, Set(saved.map(\.id)).count == saved.count,
+                saved.allSatisfy(CustomProvider.accepts)
             else { return nil }
         }
         let frame = Frame(
@@ -225,7 +303,7 @@ final class DesktopProfilePresentation {
             ask: engine.ask, folder: engine.folder, pages: engine.pages ? true : nil,
             engines: providers.isEmpty ? nil : providers.map(\.name), selected: selected,
             suggestions: search?.suggestions, manage: search?.manage == true ? true : nil,
-            customProviders: evidence.customProviders?.map { CustomProvider(name: $0.name, queryURL: $0.queryURL) })
+            customProviders: evidence.customProviders?.map(CustomProvider.init))
         return Presentation(
             access: evidence, engineRevision: engine.revision,
             searchRevision: search?.revision, providerKeys: keys,
