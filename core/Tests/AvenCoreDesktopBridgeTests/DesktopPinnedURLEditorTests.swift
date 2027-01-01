@@ -122,6 +122,11 @@ final class DesktopPinnedURLEditorTests: XCTestCase {
             changes.append(source(sample))
         }
         for change in changes {
+            let menu = DesktopPinnedURLMenu(scope: context.scope, macSource: store, tab: tab)
+            XCTAssertNotNil(menu.present(context))
+            let replace = Data("1|\(menu.session.uuidString)|1|replace".utf8)
+            XCTAssertNil(menu.resolve(replace, current: change))
+            XCTAssertNil(menu.resolve(replace, current: context))
             let editor = Editor(scope: context.scope, macSource: store, tab: tab)
             try check(editor, context, saved)
             let bytes = try save(editor, context, edited)
