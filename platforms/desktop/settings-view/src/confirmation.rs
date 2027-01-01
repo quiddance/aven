@@ -35,13 +35,13 @@ fn destructive_dialog(
                     let cancel = visible.clone();
                     ui.button("Cancel", move || cancel.set(false))
                         .request_focus();
-                    let remove = visible.clone();
+                    let prompt = visible.clone();
                     let answer = decision.clone();
                     ui.button(accept, move || {
                         // Dismissal may have won earlier in this dispatch batch.
-                        if remove.get() {
+                        if prompt.get() {
                             answer.set(true);
-                            remove.set(false);
+                            prompt.set(false);
                         }
                     })
                     .style(|| style! {button_variant:ButtonVariant::Destructive});
@@ -73,9 +73,10 @@ struct Frame {
 enum Target {
     Profile,
     Provider,
+    ShortcutReset,
 }
 
-fn removal(
+fn confirmation(
     ui: &mut Ui,
     session: &str,
     bytes: &[u8],
@@ -139,6 +140,17 @@ fn removal(
                 message,
             )
         }
+        Target::ShortcutReset => {
+            if !name.is_empty() {
+                return None;
+            }
+            (
+                "Reset all shortcuts?".into(),
+                "Reset Shortcuts",
+                None,
+                "Your custom keyboard bindings will be replaced with Aven’s defaults.",
+            )
+        }
     };
     Some(destructive_dialog(
         ui,
@@ -158,36 +170,28 @@ fn removal(
     ))
 }
 
-pub struct ProfileRemoval {
-    _dialog: Scope,
+// Keep the target in the trusted mount API, never in the display frame.
+macro_rules! prompt {
+    ($name:ident, $target:ident) => {
+        pub struct $name {
+            _dialog: Scope,
+        }
+
+        impl $name {
+            pub fn mount(
+                ui: &mut Ui,
+                session: &str,
+                frame: &[u8],
+                emit: impl Fn(&[u8]) + 'static,
+            ) -> Option<Self> {
+                Some(Self {
+                    _dialog: confirmation(ui, session, frame, Target::$target, emit)?,
+                })
+            }
+        }
+    };
 }
 
-impl ProfileRemoval {
-    pub fn mount(
-        ui: &mut Ui,
-        session: &str,
-        frame: &[u8],
-        emit: impl Fn(&[u8]) + 'static,
-    ) -> Option<Self> {
-        Some(Self {
-            _dialog: removal(ui, session, frame, Target::Profile, emit)?,
-        })
-    }
-}
-
-pub struct ProviderRemoval {
-    _dialog: Scope,
-}
-
-impl ProviderRemoval {
-    pub fn mount(
-        ui: &mut Ui,
-        session: &str,
-        frame: &[u8],
-        emit: impl Fn(&[u8]) + 'static,
-    ) -> Option<Self> {
-        Some(Self {
-            _dialog: removal(ui, session, frame, Target::Provider, emit)?,
-        })
-    }
-}
+prompt!(ProfileRemoval, Profile);
+prompt!(ProviderRemoval, Provider);
+prompt!(ShortcutReset, ShortcutReset);
