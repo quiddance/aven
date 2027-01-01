@@ -437,7 +437,9 @@ final class VPNHelperProcess: Sendable {
 
     // Only the data capability leaves the browser. The response frame is read by
     // the native socket adapter before handing application bytes to Chromium.
-    func openFlow(operation: String, endpoint: String = "", host: String = "") async throws -> FileHandle {
+    func openFlow(operation: String, endpoint: String = "", host: String = "", aliases: Bool = false) async throws
+        -> FileHandle
+    {
         try Task.checkCancellation()
         guard ["tcp", "udp", "resolve"].contains(operation), endpoint.utf8.count <= 64, host.utf8.count <= 254 else {
             throw VPNHelperFailure.invalidMessage
@@ -448,9 +450,12 @@ final class VPNHelperProcess: Sendable {
             let operation: String
             let endpoint: String
             let host: String
+            let aliases: Bool?
         }
         let message = try Self.frame(
-            Request(generation: generation, operation: operation, endpoint: endpoint, host: host), maximum: 4096)
+            Request(
+                generation: generation, operation: operation, endpoint: endpoint, host: host,
+                aliases: aliases ? true : nil), maximum: 4096)
         try state.withLock { state in
             guard !state.retired, state.ready else { throw VPNHelperFailure.retired }
             guard state.pendingFlows < 64 else { throw VPNHelperFailure.unavailable }
@@ -467,7 +472,11 @@ final class VPNHelperProcess: Sendable {
     }
 
     func resolve(_ host: String) async throws -> [String] {
-        let file = try await openFlow(operation: "resolve", host: host)
+        try await resolve(host, includingAliases: false).addresses
+    }
+
+    func resolve(_ host: String, includingAliases: Bool) async throws -> (addresses: [String], aliases: [String]) {
+        let file = try await openFlow(operation: "resolve", host: host, aliases: includingAliases)
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 defer { try? file.close() }
@@ -485,11 +494,12 @@ final class VPNHelperProcess: Sendable {
                     let prefix = try read(4)
                     let count = prefix.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
                     guard (1...4096).contains(count) else { throw VPNHelperFailure.invalidMessage }
-                    struct Response: Decodable { let addresses: [String]?; let error: String? }
+                    struct Response: Decodable { let addresses: [String]?; let aliases: [String]?; let error: String? }
                     let response = try JSONDecoder().decode(Response.self, from: read(Int(count)))
                     guard response.error == nil, let values = response.addresses, !values.isEmpty, values.count <= 256
                     else { throw VPNHelperFailure.invalidMessage }
-                    continuation.resume(returning: values)
+                    let names = response.aliases ?? []
+                    continuation.resume(returning: (values, includingAliases && names.count <= 8 ? names : []))
                 } catch { continuation.resume(throwing: error) }
             }
         }

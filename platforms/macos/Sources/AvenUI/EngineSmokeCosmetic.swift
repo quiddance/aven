@@ -1,3 +1,4 @@
+import AppKit
 import AvenBridge
 import AvenKit
 import Foundation
@@ -76,6 +77,55 @@ extension EngineSmoke {
             return finish(error: "Protection boundary: \(error)")
         }
         checks.append("cosmetic-repair-boundaries")
+        if let mode = ProcessInfo.processInfo.environment["AVEN_SMOKE_LORICA_ADVANCED"], !mode.isEmpty {
+            guard await checkPrivateProtection(page, base: base, mode: mode) else { return }
+            checks.append("lorica-private")
+        }
         finish(error: nil)
+    }
+
+    private func checkPrivateProtection(_ regular: AVPage, base: URL, mode: String) async -> Bool {
+        guard let owner = window.windowController as? AvenWindowController,
+            let profile = shortcutStore.privateWindowProfile,
+            engine.filterListStatus?["dnsAliases"]?.boolValue == ["aliases", "both"].contains(mode),
+            engine.filterListStatus?["webGLActive"]?.boolValue == ["webgl", "both"].contains(mode)
+        else { finish(error: "Missing protection state or private profile"); return false }
+        regular.load(base.appendingPathComponent("navigation-save"))
+        guard await waitFor({ regular.title == "stored-11" }) else {
+            finish(error: "Regular storage unavailable"); return false
+        }
+        let session: AVEngine? = await withCheckedContinuation { continuation in
+            engine.createPrivateSession(profile: profile.id.uuidString) { session, _ in
+                continuation.resume(returning: session)
+            }
+        }
+        guard let session else { finish(error: "Missing private session"); return false }
+        let browser = AvenWindowController(engine: session, privateProfile: profile, owner: owner)
+        defer { browser.shutdown() }
+        let store = browser.store
+        store.navigate(base.appendingPathComponent("navigation-read").absoluteString)
+        guard store.isPrivate, browser.window?.isVisible == false,
+            await waitFor({ store.selectedPage?.title == "stored-00" }),
+            let page = store.selectedPage, page.blockedDestinations?.isEmpty != false
+        else { finish(error: "Private storage or response check failed"); return false }
+        page.load(fixture.appendingPathComponent("cosmetic-control"))
+        guard await waitFor({ page.title == "control" }) else {
+            finish(error: "Private graphics check failed"); return false
+        }
+        if ProcessInfo.processInfo.environment["AVEN_SMOKE_LORICA_LIVE"] == "1" {
+            for target in [regular, page] {
+                for host in ["example.com", "example.org"] {
+                    let url = URL(string: "https://" + host + "/")!
+                    target.load(url)
+                    guard
+                        await waitFor(
+                            { target.committedURL == url && target.title == "Example Domain" && !target.loading },
+                            iterations: 180)
+                    else { finish(error: "Public HTTPS navigation failed for " + host); return false }
+                }
+            }
+            checks.append("lorica-live-https")
+        }
+        return true
     }
 }

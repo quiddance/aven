@@ -153,6 +153,8 @@ def run():
             peers.append(peer)
             request = read_frame(flows)
             if request["operation"] == "resolve":
+                aliases = request.pop("aliases", False)
+                assert isinstance(aliases, bool)
                 assert request == {
                     "version": 2,
                     "generation": generation,
@@ -160,7 +162,10 @@ def run():
                     "endpoint": "",
                     "host": "internal.invalid",
                 }
-                peer.sendall(frame({"addresses": ["10.11.12.14", "fd00::14"]}))
+                result = {"addresses": ["10.11.12.14", "fd00::14"]}
+                if aliases:
+                    result["aliases"] = ["internal.invalid", "alias.example"]
+                peer.sendall(frame(result))
                 peer.close()
                 peers.remove(peer)
                 continue

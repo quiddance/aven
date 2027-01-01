@@ -49,8 +49,20 @@ extension AvenStore {
     public func resolveNetworkHost(
         space: String, generation: UInt64, host: String, completion: @escaping ([String]) -> Void
     ) {
-        guard let id = UUID(uuidString: space) else { completion([]); return }
-        Task { completion(await spaceVPN.resolve(space: id, generation: generation, host: host)) }
+        resolveNetworkHost(space: space, generation: generation, host: host, includingAliases: false) { ips, _ in
+            completion(ips)
+        }
+    }
+    public func resolveNetworkHost(
+        space: String, generation: UInt64, host: String, includingAliases: Bool,
+        completion: @escaping ([String], [String]) -> Void
+    ) {
+        guard let id = UUID(uuidString: space) else { completion([], []); return }
+        Task {
+            let (ips, names) = await spaceVPN.resolve(
+                space: id, generation: generation, host: host, includingAliases: includingAliases)
+            completion(ips, names)
+        }
     }
 }
 

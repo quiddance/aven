@@ -460,10 +460,12 @@ public final class SpaceVPN: NSObject, ObservableObject, ASWebAuthenticationPres
         guard current(space, generation) else { try? file?.close(); return nil }
         return file
     }
-    func resolve(space: UUID, generation: UInt64, host: String) async -> [String] {
-        guard current(space, generation), let helper = runtime[space]?.helper else { return [] }
-        let result = (try? await helper.resolve(host)) ?? []
-        return current(space, generation) ? result : []
+    func resolve(space: UUID, generation: UInt64, host: String, includingAliases: Bool) async -> ([String], [String]) {
+        guard current(space, generation), let helper = runtime[space]?.helper,
+            let result = try? await helper.resolve(host, includingAliases: includingAliases),
+            current(space, generation)
+        else { return ([], []) }
+        return result
     }
     func defersPlayback(_ id: UUID) -> Bool { suspended && suspendedPlayback.contains(id) }
 

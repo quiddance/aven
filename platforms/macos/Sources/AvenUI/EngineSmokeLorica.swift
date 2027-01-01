@@ -364,6 +364,11 @@ extension EngineSmoke {
                 try await Task.sleep(for: .milliseconds(250))
                 if !original { try await capture("overview") }
                 try await openProtection()
+                if !original, engine.filterListStatus?["dnsAliases"] != nil {
+                    try await click("Advanced protection")
+                    try await capture("advanced-panel")
+                    try await click("Back")
+                }
             }
             if original {
                 try await click("Site not working?")
@@ -505,6 +510,34 @@ extension EngineSmoke {
             else { throw ProtectionFailure("Temporary reload did not settle") }
             showPrivacy(height: 670)
             try await capture("privacy")
+            if let settings = engine.filterListStatus, settings["dnsAliases"] != nil {
+                try await click("Advanced protection")
+                try await capture("advanced-settings")
+                if ProcessInfo.processInfo.environment["AVEN_SMOKE_LORICA_ADVANCED"] == "control" {
+                    guard settings["dnsAliases"] == 0, settings["webGLActive"] == 0 else {
+                        throw ProtectionFailure("Unexpected advanced defaults")
+                    }
+                    try toggle(.on)
+                    try toggle(.on, at: 1)
+                    guard
+                        await waitFor({
+                            self.engine.filterListStatus?["dnsAliases"] == 1
+                                && self.engine.filterListStatus?["webGLActive"] == 0
+                                && UserDefaults.standard.bool(forKey: "AvenReduceWebGL")
+                        })
+                    else { throw ProtectionFailure("Advanced settings did not apply") }
+                    try await capture("advanced-pending")
+                    try toggle(.off)
+                    try toggle(.off, at: 1)
+                    guard
+                        await waitFor({
+                            self.engine.filterListStatus?["dnsAliases"] == 0
+                                && !UserDefaults.standard.bool(forKey: "AvenReduceWebGL")
+                        })
+                    else { throw ProtectionFailure("Advanced settings did not reset") }
+                }
+                try await click("Back")
+            }
             try await click("Site permissions")
             try await capture("permissions")
             let id = shortcutStore.selectedProfileID.uuidString

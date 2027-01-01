@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 
+#include "aven_embedder/aven_content_blocking.h"
 #include "aven_embedder/aven_vpn.mojom.h"
 #include "base/barrier_closure.h"
 #include "base/files/file.h"
@@ -222,9 +223,10 @@ class Broker final : public aven::mojom::NetworkBroker {
     NSDictionary* route = [controller routeForLease:lease profile:profile];
     id<AVEngineEvents> events = controller.events ? controller.events() : nil;
     if (!route || ![route[@"mode"] isEqual:@"vpn"] ||
-        ![events respondsToSelector:@selector(resolveNetworkHostForSpace:
-                                              generation:host:completion:)]) {
-      std::move(callback).Run(net::ERR_NETWORK_CHANGED, {});
+        ![events
+            respondsToSelector:@selector(resolveNetworkHostForSpace:generation:
+                                         host:includingAliases:completion:)]) {
+      std::move(callback).Run(net::ERR_NETWORK_CHANGED, {}, {});
       return;
     }
     auto reply = std::make_shared<ResolveCallback>(std::move(callback));
@@ -234,7 +236,9 @@ class Broker final : public aven::mojom::NetworkBroker {
         resolveNetworkHostForSpace:route[@"carrier"]
                         generation:[route[@"generation"] unsignedLongLongValue]
                               host:base::SysUTF8ToNSString(host)
-                        completion:^(NSArray<NSString*>* values) {
+                  includingAliases:AvenDNSAliasesEnabled()
+                        completion:^(NSArray<NSString*>* values,
+                                     NSArray<NSString*>* names) {
                           Profile* latestProfile =
                               weak ? weak->profile_.get() : nullptr;
                           NSDictionary* latest =
@@ -255,10 +259,25 @@ class Broker final : public aven::mojom::NetworkBroker {
                               addresses.push_back(address);
                             }
                           }
+                          std::vector<std::string> aliases;
+                          if (!addresses.empty() && names.count <= 8 &&
+                              AvenDNSAliasesEnabled()) {
+                            for (NSString* name in names) {
+                              std::string value = base::SysNSStringToUTF8(name);
+                              if (value.empty() || value.size() > 253 ||
+                                  value.find_first_not_of(
+                                      "abcdefghijklmnopqrstuvwxyz0123456789."
+                                      "-") != std::string::npos) {
+                                aliases.clear();
+                                break;
+                              }
+                              aliases.push_back(std::move(value));
+                            }
+                          }
                           std::move(*reply).Run(addresses.empty()
                                                     ? net::ERR_NAME_NOT_RESOLVED
                                                     : net::OK,
-                                                addresses);
+                                                addresses, aliases);
                         }];
   }
 

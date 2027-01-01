@@ -199,7 +199,8 @@ void NetworkState::Resolve(int64_t lease,
   if (Mode(lease) != mojom::NetworkMode::kTunnel || !broker_.is_bound()) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(std::move(callback), net::ERR_NETWORK_CHANGED,
-                                  std::vector<net::IPAddress>()));
+                                  std::vector<net::IPAddress>(),
+                                  std::vector<std::string>()));
     return;
   }
   broker_->Resolve(
@@ -208,27 +209,29 @@ void NetworkState::Resolve(int64_t lease,
           base::BindOnce(
               [](base::WeakPtr<NetworkState> state, int64_t lease,
                  mojom::NetworkBroker::ResolveCallback callback, int32_t result,
-                 const std::vector<net::IPAddress>& addresses) {
+                 const std::vector<net::IPAddress>& addresses,
+                 const std::vector<std::string>& aliases) {
                 if (!state ||
                     state->Mode(lease) != mojom::NetworkMode::kTunnel) {
-                  std::move(callback).Run(net::ERR_NETWORK_CHANGED, {});
+                  std::move(callback).Run(net::ERR_NETWORK_CHANGED, {}, {});
                   return;
                 }
                 if (addresses.size() > 256) {
-                  std::move(callback).Run(net::ERR_NAME_NOT_RESOLVED, {});
+                  std::move(callback).Run(net::ERR_NAME_NOT_RESOLVED, {}, {});
                   return;
                 }
                 for (const auto& ip : addresses) {
                   if (ip.empty() || ip.IsZero() || ip.IsMulticast() ||
                       ip.IsIPv4MappedIPv6()) {
-                    std::move(callback).Run(net::ERR_NAME_NOT_RESOLVED, {});
+                    std::move(callback).Run(net::ERR_NAME_NOT_RESOLVED, {}, {});
                     return;
                   }
                 }
-                std::move(callback).Run(result, addresses);
+                std::move(callback).Run(result, addresses, aliases);
               },
               weak_.GetWeakPtr(), lease, std::move(callback)),
-          net::ERR_NETWORK_CHANGED, std::vector<net::IPAddress>()));
+          net::ERR_NETWORK_CHANGED, std::vector<net::IPAddress>(),
+          std::vector<std::string>()));
 }
 base::WeakPtr<NetworkState> NetworkState::GetWeakPtr() {
   return weak_.GetWeakPtr();

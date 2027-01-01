@@ -11,6 +11,7 @@ class RenderFrameHost;
 class WebContents;
 }  // namespace content
 
+bool AvenDNSAliasesEnabled();
 bool AvenHideWebGLDebugInfo();
 bool AvenProtectNavigation(const GURL& url);
 void AvenObserveCosmeticFiltering(content::WebContents* contents);

@@ -340,7 +340,12 @@ final class SpaceVPNTests: XCTestCase {
                 to: #selector(AVEngineEvents.openNetworkFlow(space:generation:operation:endpoint:completion:))))
         XCTAssertTrue(
             actual.responds(to: #selector(AVEngineEvents.resolveNetworkHost(space:generation:host:completion:))))
-        let addresses = await vpn.resolve(space: space, generation: 1, host: "internal.invalid")
+        XCTAssertTrue(
+            actual.responds(
+                to: #selector(AVEngineEvents.resolveNetworkHost(space:generation:host:includingAliases:completion:))))
+        let (addresses, aliases) = await vpn.resolve(
+            space: space, generation: 1, host: "internal.invalid", includingAliases: true)
+        XCTAssertEqual(aliases, ["internal.invalid", "alias.example"])
         XCTAssertEqual(addresses, ["10.11.12.14", "fd00::14"])
         engine.deferRoutes = false
         vpn.disconnect(space)

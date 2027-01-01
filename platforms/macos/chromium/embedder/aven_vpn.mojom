@@ -22,5 +22,5 @@ interface NetworkBroker {
   OpenFlow(int64 lease, FlowOperation operation, string endpoint)
       => (mojo_base.mojom.File? stream, pending_remote<NetworkFlow>? lifetime);
   Resolve(int64 lease, string host)
-      => (int32 result, array<network.mojom.IPAddress> addresses);
+      => (int32 result, array<network.mojom.IPAddress> addresses, array<string> aliases);
 };

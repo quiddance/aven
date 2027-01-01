@@ -235,6 +235,15 @@ func (s *Server) origin(name string, w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, "large.bin", time.Time{}, bytes.NewReader(largePayload))
 		return
 	}
+	if r.URL.Path == "/advanced" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, advancedPage)
+		return
+	}
+	if r.URL.Path == "/alias-redirect" {
+		http.Redirect(w, r, "/alias-final", http.StatusFound)
+		return
+	}
 	if r.URL.Path == "/page" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = originPage.Execute(w, name)
@@ -358,8 +367,18 @@ func DNSReply(query []byte, split bool) []byte {
 		return reply
 	}
 	if binary.BigEndian.Uint16(query[end-4:end-2]) == 1 {
+		owner := 12
 		binary.BigEndian.PutUint16(reply[6:8], 1)
-		reply = append(reply, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4)
+		if name == "private.aven.test." {
+			// A synthetic answer entirely inside the fixture tunnel. No
+			// connection or DNS query goes to the canonical name.
+			canonical := []byte("\x03www\x10google-analytics\x03com\x00")
+			binary.BigEndian.PutUint16(reply[6:8], 2)
+			reply = append(reply, 0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 1, 0, byte(len(canonical)))
+			owner = len(reply)
+			reply = append(reply, canonical...)
+		}
+		reply = append(reply, 0xc0, byte(owner), 0, 1, 0, 1, 0, 0, 0, 1, 0, 4)
 		if split && name == "public.aven.test." {
 			reply = append(reply, 127, 0, 0, 1)
 		} else {
@@ -368,3 +387,28 @@ func DNSReply(query []byte, split bool) []byte {
 	}
 	return reply
 }
+
+const advancedPage = `<!doctype html><link rel="icon" href="data:,"><title>testing</title><script>
+(async () => {
+  const expected = location.search === "?both";
+  for (const type of ["webgl", "webgl2"]) {
+    const gl = document.createElement("canvas").getContext(type);
+    const ext = "WEBGL_debug_renderer_info";
+    if (!gl || gl.getSupportedExtensions().includes(ext) === expected ||
+        Boolean(gl.getExtension(ext)) === expected) return document.title = "graphics-failed";
+    gl.clearColor(0, 1, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const pixel = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    if (pixel.join() !== "0,255,0,255") return document.title = "pixel-failed";
+  }
+  for (const path of ["/alias-body", "/alias-redirect"]) {
+    let delivered = false;
+    try {
+      delivered = await (await fetch(path, {cache: "no-store"})).text() === "private-ok";
+    } catch {}
+    if (delivered === expected) return document.title = "unexpected-" + path;
+  }
+  document.title = "advanced-ready";
+})();
+</script>`
