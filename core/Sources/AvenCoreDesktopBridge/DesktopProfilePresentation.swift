@@ -208,8 +208,14 @@ final class DesktopProfilePresentation {
     }
 
     func retire() {
-        pending = nil
         draft = nil
+        consumeFrame()
+    }
+
+    /// A sibling action also consumes this frame. Only a still-authorized
+    /// provider editor can carry its unsaved input into the next presentation.
+    func consumeFrame() {
+        pending = nil
         delivery.retire()
     }
 
