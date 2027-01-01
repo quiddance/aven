@@ -1,9 +1,40 @@
 //! One native menu per authorized delivery. Refresh and drop retire tracking.
-use crate::preferences::Object;
+use crate::{preferences::Object, profiles::valid_text};
 use aven_desktop_identity::Id;
 use eidos::{signal, style, MenuItem, Signal, Ui};
 use serde::de::DeserializeOwned;
 use std::rc::Rc;
+
+// Eidos menus.rs encodes a revision, record count and five u32s per record.
+// Each list includes one fixed action and may separate it from the choices.
+pub(super) fn valid_choices<'a>(
+    labels: impl ExactSizeIterator<Item = &'a str>,
+    fixed: &str,
+    separator: bool,
+) -> bool {
+    let records = labels.len() + 1 + usize::from(separator);
+    if records > 256 {
+        return false;
+    }
+    let mut bytes = 8 + 4 + 20 * records + fixed.len();
+    for label in labels {
+        if !valid_text(label, 256) || label.contains(['\u{2028}', '\u{2029}']) {
+            return false;
+        }
+        bytes += label.len();
+    }
+    bytes <= 64 * 1024
+}
+
+pub(super) fn append_new(items: &mut Vec<MenuItem<Option<String>>>, label: &str) {
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::Action {
+        key: Some("new".into()),
+        label: label.into(),
+        enabled: true,
+        checked: None,
+    });
+}
 
 #[derive(PartialEq)]
 pub(super) struct MenuFrame {

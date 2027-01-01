@@ -1,8 +1,5 @@
 //! The opening determines the profile positions, fixed rows and owner request.
-use crate::{
-    profiles::valid_text,
-    session_menu::{MenuFrame, SessionMenu},
-};
+use crate::session_menu::{append_new, valid_choices, MenuFrame, SessionMenu};
 use aven_desktop_identity::Id;
 use eidos::{MenuItem, Ui};
 use serde::Deserialize;
@@ -33,23 +30,13 @@ impl Frame {
             return self.profiles.is_empty() && self.selected == 0;
         }
         let count = self.profiles.len();
-        // The Space menu also needs a separator. Website index zero is No Website Rule.
-        let (records, fixed) = match target {
-            Target::Space if self.selected < count => (count + 2, NEW),
-            Target::Website if count > 0 && self.selected <= count => (count + 1, NONE),
-            _ => return false,
-        };
-        // Eidos menus.rs encodes a revision, record count and five u32s per record.
-        records <= 256
-            && self
-                .profiles
-                .iter()
-                .all(|label| valid_text(label, 256) && !label.contains(['\u{2028}', '\u{2029}']))
-            && 8 + 4
-                + 20 * records
-                + fixed.len()
-                + self.profiles.iter().map(String::len).sum::<usize>()
-                <= 64 * 1024
+        let labels = self.profiles.iter().map(String::as_str);
+        match target {
+            Target::Space => self.selected < count && valid_choices(labels, NEW, true),
+            Target::Website => {
+                count > 0 && self.selected <= count && valid_choices(labels, NONE, false)
+            }
+        }
     }
 
     fn project(mut self, target: Target) -> Option<MenuFrame> {
@@ -77,13 +64,7 @@ impl Frame {
             })
             .collect();
         if self.enabled && target == Target::Space {
-            items.push(MenuItem::Separator);
-            items.push(MenuItem::Action {
-                key: Some("new".into()),
-                label: NEW.into(),
-                enabled: true,
-                checked: None,
-            });
+            append_new(&mut items, NEW);
         }
         Some(MenuFrame {
             version: self.version,
