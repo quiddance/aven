@@ -78,6 +78,7 @@ struct Item {
 #[derive(Clone)]
 struct Controls {
     host: Host,
+    recent: bool,
     active: Signal<Option<u64>>,
     hover: Signal<Option<(u64, String)>>,
     emit: Emit,
@@ -93,13 +94,15 @@ impl Controls {
     }
     fn build(&self, ui: &mut Ui, item: Signal<Item>) {
         let mac = self.host.mac();
-        ui.row(style! {align:Align::Center,gap:if mac {11}else{8}}, |ui| {
+        let recent = self.recent;
+        let size = item.clone();
+        let row = ui.row(style! {align:Align::Center,gap:if mac {11}else{8}}, |ui| {
             ui.column(style! {grow:1,min_width:0,shrink:1,gap:3}, |ui| {
                 let title = item.clone();
                 ui.text(move || title.with(|i| i.row.title.clone()))
                     .style(move || {
                         if mac {
-                            style! {font_size:13,font_weight:500,character_ellipsis:true}
+                            style! {font_size:if recent {12}else{13},font_weight:500,character_ellipsis:true}
                         } else {
                             style! {font_size:12,character_ellipsis:true}
                         }
@@ -146,6 +149,16 @@ impl Controls {
                 },
             );
         });
+        if recent {
+            row.style(move || {
+                if mac {
+                    let running = size.with(|i| i.row.running);
+                    style! {align:Align::Center,gap:11,padding_x:9,height:if running {65}else{55}}
+                } else {
+                    style! {align:Align::Center,gap:8,padding_x:9,padding_y:6,min_height:55}
+                }
+            });
+        }
     }
 
     fn button(&self, ui: &mut Ui, item: Item, index: usize) {
@@ -193,7 +206,8 @@ pub struct DownloadView {
     // an entire history for a progress stream that can update every 100 ms.
     latest: Option<Id>,
     controls: Controls,
-    rows: Signal<Vec<Item>>,
+    // None revokes the surface. Only a validated empty list has an empty state.
+    rows: Signal<Option<Vec<Item>>>,
 }
 
 impl DownloadView {
@@ -205,6 +219,28 @@ impl DownloadView {
         available: impl Fn(&str) -> bool,
         emit: impl Fn(u64, u64, &[u8]) + 'static,
     ) -> Option<Self> {
+        Self::mount_rows(ui, host, window, available, Rc::new(emit), false)
+    }
+
+    /// Mount the compact popup body. The host owns placement, scrolling and dismissal.
+    pub fn mount_recent(
+        ui: &mut Ui,
+        host: Host,
+        window: &str,
+        available: impl Fn(&str) -> bool,
+        emit: impl Fn(u64, u64, &[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::mount_rows(ui, host, window, available, Rc::new(emit), true)
+    }
+
+    fn mount_rows(
+        ui: &mut Ui,
+        host: Host,
+        window: &str,
+        available: impl Fn(&str) -> bool,
+        emit: Emit,
+        recent: bool,
+    ) -> Option<Self> {
         let window = Id::try_from(window.to_owned()).ok()?;
         if !available("play.fill")
             || !available("pause.fill")
@@ -214,15 +250,30 @@ impl DownloadView {
         }
         let controls = Controls {
             host,
+            recent,
             hover: signal(None),
             active: signal(None),
-            emit: Rc::new(emit),
+            emit,
         };
-        let rows = signal(Vec::<Item>::new());
+        let rows = signal(None::<Vec<Item>>);
+        if recent {
+            let empty = rows.clone();
+            ui.show_when(
+                move || empty.with(|rows| rows.as_ref().is_some_and(Vec::is_empty)),
+                |ui| {
+                    ui.column(style! {align: Align::Center,padding:18}, |ui| {
+                        ui.text(|| "No recent downloads".into())
+                            .style(|| style! {secondary_text:true});
+                    });
+                },
+            );
+        }
         let read = rows.clone();
         let build = controls.clone();
-        ui.for_each_keyed(
-            move || read.get(),
+        ui.for_each_keyed_layout(
+            Layout::Column,
+            style! {gap:if recent {4}else{0}},
+            move || read.get().unwrap_or_default(),
             |i| {
                 (
                     i.lifetime,
@@ -249,7 +300,7 @@ impl DownloadView {
             self.controls.hover.set(
                 row.filter(|id| {
                     self.rows
-                        .with(|rows| rows.iter().any(|i| i.row.id.as_str() == *id))
+                        .with(|rows| rows.iter().flatten().any(|i| i.row.id.as_str() == *id))
                 })
                 .map(|id| (lifetime, id.to_owned())),
             );
@@ -268,12 +319,15 @@ impl DownloadView {
         if clear {
             self.retired = lifetime;
         }
+        let host = &self.controls.host;
         let frame = (fresh && lifetime > self.retired)
-            .then(|| Frame::decode(bytes, &self.controls.host))
+            .then(|| Frame::decode(bytes, host))
             .flatten()
+            // AvenKit DownloadIndex.recent and pinned_downloads.h kRecentCount.
+            .filter(|f| !self.controls.recent || f.rows.len() <= if host.mac() { 5 } else { 12 })
             .filter(|f| f.window == self.window && self.latest.as_ref() != Some(&f.token));
         let Some(frame) = frame else {
-            self.rows.set(Vec::new());
+            self.rows.set(None);
             self.controls.hover.set(None);
             return clear;
         };
@@ -293,7 +347,7 @@ impl DownloadView {
             self.controls.hover.set(None);
         }
         self.controls.active.set(Some(revision));
-        self.rows.set(rows);
+        self.rows.set(Some(rows));
         true
     }
 }
@@ -301,6 +355,6 @@ impl DownloadView {
 impl Drop for DownloadView {
     fn drop(&mut self) {
         self.controls.active.set(None);
-        self.rows.set(Vec::new());
+        self.rows.set(None);
     }
 }

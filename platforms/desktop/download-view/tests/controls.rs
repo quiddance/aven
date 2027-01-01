@@ -17,20 +17,22 @@ fn windows() -> Host {
     }
 }
 fn mount(host: Host) -> (Ui, DownloadView, Events) {
+    mount_rows(host, false)
+}
+fn mount_rows(host: Host, recent: bool) -> (Ui, DownloadView, Events) {
     let mut ui = Ui::new("Downloads", "space.aven.component", 360., 500.);
     let events = Events::default();
     let output = events.clone();
-    let view = DownloadView::mount(
-        &mut ui,
-        host,
-        WINDOW,
-        |_| true,
-        move |revision, life, bytes| {
-            output
-                .borrow_mut()
-                .push((revision, life, String::from_utf8(bytes.to_vec()).unwrap()));
-        },
-    )
+    let emit = move |revision, life, bytes: &[u8]| {
+        output
+            .borrow_mut()
+            .push((revision, life, String::from_utf8(bytes.to_vec()).unwrap()));
+    };
+    let view = if recent {
+        DownloadView::mount_recent(&mut ui, host, WINDOW, |_| true, emit)
+    } else {
+        DownloadView::mount(&mut ui, host, WINDOW, |_| true, emit)
+    }
     .unwrap();
     ui.on_snapshot(|_| Ok(()));
     (ui, view, events)
@@ -269,4 +271,108 @@ fn long_progress_stream_still_rejects_stale_revisions_and_duplicate_tokens() {
     assert!(!view.apply(36_002, 1, payload(36_001).as_bytes()));
     assert_eq!(click(&mut ui, old), 0);
     assert!(events.borrow().is_empty());
+}
+
+fn recent_payload(token: u64, count: u64) -> Vec<u8> {
+    let rows: Vec<_> = (0..count)
+        .map(|n| {
+            serde_json::json!({
+                "id":id(50+n), "title":format!("Row {n}"), "status":"Running", "running":true,
+                "actions":[{"action":"pause","label":"Pause","name":format!("Pause {n}")}]
+            })
+        })
+        .collect();
+    serde_json::to_vec(&serde_json::json!({
+        "version":1,"window":WINDOW,"token":id(token),"rows":rows
+    }))
+    .unwrap()
+}
+
+#[test]
+fn recent_empty_message_requires_a_valid_current_empty_frame() {
+    let empty = |ui: &Ui| ui.inspect().iter().any(|n| n.text == "No recent downloads");
+    let (ui, mut view, _) = mount_rows(windows(), true);
+    assert!(!empty(&ui));
+    assert!(view.apply(1, 1, &recent_payload(11, 0)));
+    assert!(empty(&ui));
+    assert!(!view.apply(2, 1, b"{}"));
+    assert!(!empty(&ui));
+    assert!(view.apply(3, 1, &recent_payload(12, 0)));
+    assert!(view.apply(4, 1, b""));
+    assert!(!empty(&ui));
+    assert!(!view.apply(5, 1, &recent_payload(13, 0)));
+    assert!(!empty(&ui));
+    assert!(view.apply(6, 2, &recent_payload(14, 0)));
+    assert!(empty(&ui));
+    drop(view);
+    assert!(!empty(&ui));
+    let (ui, mut regular, _) = mount(windows());
+    assert!(regular.apply(1, 1, &recent_payload(11, 0)));
+    assert!(!empty(&ui));
+}
+
+#[test]
+fn recent_limits_reject_the_entire_frame_and_revoke_previous_choices() {
+    for (host, limit) in [
+        (windows(), 12),
+        #[cfg(target_vendor = "apple")]
+        (Host::Mac, 5),
+    ] {
+        let (mut ui, mut view, events) = mount_rows(host.clone(), true);
+        assert!(view.apply(1, 1, &recent_payload(11, limit)));
+        view.hover(1, Some(&id(50)));
+        let old = button(&ui, "Pause 0");
+        assert_eq!(
+            ui.inspect()
+                .iter()
+                .filter(|n| n.text.starts_with("Row "))
+                .count(),
+            limit as usize
+        );
+        let excess = recent_payload(12, limit + 1);
+        assert!(!view.apply(2, 1, &excess));
+        assert!(!ui.inspect().iter().any(|n| n.text == "No recent downloads"
+            || n.text.starts_with("Row ")
+            || n.kind == 15));
+        assert_eq!(click(&mut ui, old), 0);
+        assert!(events.borrow().is_empty());
+        let (_, mut regular, _) = mount(host);
+        assert!(regular.apply(1, 1, &excess));
+    }
+}
+
+#[test]
+fn recent_windows_preserves_progress_and_single_use_scoped_actions() {
+    let (mut ui, mut view, events) = mount_rows(windows(), true);
+    assert!(view.apply(1, 2, &recent_payload(10, 0)));
+    assert!(view.apply(2, 2, frame().as_bytes()));
+    assert!(!ui.inspect().iter().any(|n| n.text == "No recent downloads"));
+    let measured = button(&ui, "Example.txt");
+    let paused = button(&ui, "Résumé.pdf");
+    let initial = updates(&mut ui);
+    assert!(initial.contains(&(measured, 0, 0.25)));
+    assert!(initial.contains(&(paused, 2, 0.28)));
+    let cancel = button(&ui, "Cancel Example.txt");
+    assert_eq!(click(&mut ui, cancel), 1);
+    assert_eq!(click(&mut ui, cancel), 0);
+    assert_eq!(
+        *events.borrow(),
+        [(2, 2, format!("1|{WINDOW}|{}|{}|cancel", id(11), id(21)))]
+    );
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn recent_mac_playback_requires_current_hover() {
+    let (mut ui, mut view, events) = mount_rows(Host::Mac, true);
+    assert!(view.apply(1, 2, DATA.lines().nth(1).unwrap().as_bytes()));
+    view.hover(1, Some(&id(31)));
+    assert!(!ui.inspect().iter().any(|n| n.kind == 15));
+    view.hover(2, Some(&id(31)));
+    let resume = button(&ui, "Pause Download");
+    assert_eq!(click(&mut ui, resume), 1);
+    assert_eq!(
+        *events.borrow(),
+        [(1, 2, format!("1|{WINDOW}|{}|{}|resume", id(12), id(31)))]
+    );
 }
