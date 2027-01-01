@@ -233,6 +233,7 @@ fn composition_rejects_session_collisions_before_mounting() {
         (2, 6, 6),
         (2, 6, 7),
         (2, 6, 9),
+        (2, 6, 10),
     ] {
         assert!(SettingsPanes::mount(
             &mut ui,
@@ -244,6 +245,7 @@ fn composition_rejects_session_collisions_before_mounting() {
                 profiles: id(7),
                 autofill: id(auto),
                 shortcuts: id(9),
+                protection: id(10),
             },
             |_| panic!()
         )
@@ -269,6 +271,7 @@ fn disabled_mismatched_and_replayed_sections_retire_controls() {
             profiles: id(7),
             autofill: id(8),
             shortcuts: id(9),
+            protection: id(10),
         },
         move |wire| {
             output.borrow_mut().push(wire.to_vec());
@@ -349,6 +352,16 @@ fn disabled_mismatched_and_replayed_sections_retire_controls() {
     let reset = node(&ui, "Reset Close");
     assert!(!view.present(11, &nav(11, 6, true), shortcuts()));
     click(&mut ui, reset);
+    let bytes = protection(1, "windows", true).to_string();
+    let privacy = || Pane::Protection {
+        revision: 1,
+        frame: bytes.as_bytes(),
+    };
+    assert!(view.present(12, &nav(12, 3, true), privacy()));
+    let ads = node(&ui, "Block ads");
+    assert!(!view.present(13, &nav(13, 9, true), privacy()));
+    assert!(!ui.inspect().iter().any(|n| n.id == ads));
+    switch_value(&mut ui, ads, true);
     drop(view);
     assert_eq!(Rc::strong_count(&received), 1);
     click(&mut ui, final_open);
@@ -466,5 +479,116 @@ fn shortcuts_reject_malformed_rows_and_oversized_frames() {
         assert!(!view.apply(n + 1, Some(f.to_string().as_bytes())));
         assert!(!ui.inspect().iter().any(|n| n.label == "Reset Close"));
         click(&mut ui, old);
+    }
+}
+
+fn protection(revision: u64, style: &str, enabled: bool) -> Value {
+    json!({"version":1,"window":WINDOW,"session":general::id(10).as_str(),
+        "revision":revision,"style":style,"ads":false,"trackers":true,"enabled":enabled})
+}
+
+fn switch_value(ui: &mut Ui, id: u32, value: bool) {
+    // SAFETY: synchronous switch event with an empty payload on this test's UI.
+    unsafe {
+        eidos_ui_event(ui, id, 2, Bytes::default(), u8::from(value));
+    }
+}
+
+#[test]
+fn independent_privacy_switches_consume_one_presentation() {
+    use aven_settings_view::protection::ProtectionControls;
+    for (style, heading) in [("mac", "Content blocking"), ("windows", "Site protection")] {
+        let mut ui = Ui::new("Privacy", "space.aven.component", 600., 400.);
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let output = received.clone();
+        let session = general::id(10);
+        let mut view = ProtectionControls::mount(&mut ui, WINDOW, session.as_str(), move |wire| {
+            output
+                .borrow_mut()
+                .push(String::from_utf8(wire.to_vec()).unwrap());
+        })
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let apply = |view: &mut ProtectionControls, n, enabled| {
+            view.apply(
+                n,
+                Some(protection(n, style, enabled).to_string().as_bytes()),
+            )
+        };
+        assert!(apply(&mut view, 1, true));
+        for text in [
+            heading,
+            "Block ads",
+            "Block trackers",
+            "Ads and trackers can overlap. Reload open pages after changing these settings.",
+        ] {
+            assert!(ui.inspect().iter().any(|n| n.text == text));
+        }
+        let ads = node(&ui, "Block ads");
+        let trackers = node(&ui, "Block trackers");
+        switch_value(&mut ui, ads, true);
+        switch_value(&mut ui, trackers, false);
+        assert_eq!(
+            received.take(),
+            [format!("1|{WINDOW}|{}|1|ads|1", session.as_str())]
+        );
+        assert!(apply(&mut view, 2, false));
+        let disabled = node(&ui, "Block ads");
+        switch_value(&mut ui, disabled, true);
+        batch(|| {
+            assert!(apply(&mut view, 3, true));
+            switch_value(&mut ui, disabled, true);
+        });
+        let trackers = node(&ui, "Block trackers");
+        switch_value(&mut ui, trackers, false);
+        assert_eq!(
+            received.take(),
+            [format!("1|{WINDOW}|{}|3|trackers|0", session.as_str())]
+        );
+        assert!(apply(&mut view, 4, true));
+        let stale = node(&ui, "Block ads");
+        batch(|| {
+            assert!(apply(&mut view, 5, true));
+            switch_value(&mut ui, stale, true);
+        });
+        assert!(!apply(&mut view, 5, true));
+        assert!(!ui.inspect().iter().any(|n| n.label == "Block ads"));
+        assert!(received.borrow().is_empty());
+    }
+}
+
+#[test]
+fn malformed_privacy_frames_revoke_both_switches() {
+    use aven_settings_view::protection::ProtectionControls;
+    let mut ui = Ui::new("Privacy", "space.aven.component", 600., 400.);
+    let mut view =
+        ProtectionControls::mount(&mut ui, WINDOW, general::id(10).as_str(), |_| panic!()).unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    for (i, (key, value)) in [
+        ("style", json!("unknown")),
+        ("style", json!({"mac":null})),
+        ("version", json!(2)),
+        ("session", json!(SESSION)),
+        ("window", json!(SESSION)),
+        ("revision", json!(0)),
+        ("ads", json!(1)),
+        ("trackers", Value::Null),
+        ("enabled", json!("true")),
+        ("extra", json!(false)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = i as u64 * 2 + 1;
+        assert!(view.apply(n, Some(protection(n, "mac", true).to_string().as_bytes())));
+        let old = node(&ui, "Block trackers");
+        let mut bad = protection(n + 1, "mac", true);
+        bad[key] = value;
+        assert!(!view.apply(n + 1, Some(bad.to_string().as_bytes())));
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == "Block ads" || n.label == "Block trackers"));
+        switch_value(&mut ui, old, false);
     }
 }
