@@ -1,3 +1,5 @@
+#[path = "support/menus.rs"]
+pub mod menus;
 #[path = "support/reveal.rs"]
 mod reveal;
 #[path = "support/startup.rs"]
@@ -249,4 +251,173 @@ fn invalid_or_replayed_profiles_retire_old_input() {
         json!({"window":WINDOW,"session":SESSION,"version":1,"revision":revision+1,"style":"mac"});
     assert!(!view.apply(revision + 1, Some(blank.to_string().as_bytes())));
     assert!(events.borrow().is_empty());
+}
+
+const ENGINE: &str = "Search engine";
+const MANAGE: &str = "Manage search engines";
+const SUGGESTIONS: &str = "Include search engine suggestions";
+
+fn search_frame(revision: u64, style: &str) -> Value {
+    let mut f = frame(revision, style);
+    f["engines"] = json!(["Same name", "Same name", "Other"]);
+    f["selected"] = json!(1);
+    f["manage"] = json!(true);
+    f["suggestions"] = json!(false);
+    f
+}
+
+#[test]
+fn search_uses_indices_and_consumes_the_entire_profile_revision() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, events) = mount();
+        for (revision, suffix) in [
+            (1, "engine|0"),
+            (2, "engine|2"),
+            (3, "suggestions|1"),
+            (4, "suggestions|0"),
+            (5, "manage|open"),
+            (6, "folder|choose"),
+        ] {
+            let mut f = search_frame(revision, style);
+            f["suggestions"] = json!(revision == 4);
+            assert!(view.apply(revision, Some(f.to_string().as_bytes())));
+            let [engine, manage, suggestions, folder] =
+                [ENGINE, MANAGE, SUGGESTIONS, FOLDER].map(|label| id(&ui, label));
+            let nodes = ui.inspect();
+            let downloads = if style == "mac" {
+                "Tabs and downloads"
+            } else {
+                "Downloads"
+            };
+            assert_eq!(
+                nodes
+                    .iter()
+                    .map(|n| n.text.as_str())
+                    .filter(|&title| ["Search", downloads, "Browsing data"].contains(&title))
+                    .collect::<Vec<_>>(),
+                ["Search", downloads, "Browsing data"]
+            );
+            assert!(nodes.iter().any(|n| n.text == "Search Settings…"));
+            assert!(events.borrow().is_empty());
+            match revision {
+                1 | 2 => eidos::batch(|| {
+                    assert!(menus::pick(
+                        &mut ui,
+                        engine,
+                        if revision == 1 { 0 } else { 2 }
+                    ));
+                    assert!(!view.reveal(revision));
+                }),
+                3 | 4 => assert!(startup::toggle(&mut ui, suggestions, revision == 3)),
+                5 => assert_eq!(click(&mut ui, manage), 1),
+                _ => assert_eq!(click(&mut ui, folder), 1),
+            }
+            click(&mut ui, folder);
+            click(&mut ui, manage);
+            menus::pick(&mut ui, engine, 2);
+            assert!(!view.reveal(revision));
+            assert_eq!(
+                events.take(),
+                [format!("1|{WINDOW}|{SESSION}|{revision}|{suffix}")]
+            );
+        }
+    }
+}
+
+#[test]
+fn standalone_search_rows_omit_unavailable_actions_and_reveal_once() {
+    let (mut ui, mut view, events) = mount();
+    for (revision, fields, label) in [
+        (1, json!({"engines":["One"],"selected":0}), ENGINE),
+        (2, json!({"suggestions":false}), SUGGESTIONS),
+        (3, json!({"manage":true}), MANAGE),
+    ] {
+        let mut f = json!({"version":1,"window":WINDOW,"session":SESSION,"revision":revision,"style":"mac"});
+        f.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert!(view.apply(revision, Some(f.to_string().as_bytes())));
+        for key in [ENGINE, MANAGE, SUGGESTIONS, FOLDER, ASK, PRIVACY] {
+            assert_eq!(ui.inspect().iter().any(|n| n.label == key), label == key);
+        }
+        let target = reveal::target(&ui, "Search");
+        assert!(view.reveal(revision));
+        assert!(!view.reveal(revision));
+        assert_eq!(reveal::requests(&mut ui), [target]);
+    }
+    assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn profile_frame_bounds_admit_the_last_index_and_reject_one_more_byte() {
+    let (mut ui, mut view, events) = mount();
+    let large = |revision: u64, size: usize| {
+        let mut f = search_frame(revision, "windows");
+        f["engines"] = json!(vec!["x".repeat(255); 256]);
+        f["selected"] = json!(255);
+        let mut data = serde_json::to_vec(&f).unwrap();
+        assert!(data.len() <= size);
+        data.resize(size, b' ');
+        data
+    };
+    assert!(view.apply(1, Some(&large(1, 128 * 1024))));
+    let engine = id(&ui, ENGINE);
+    menus::pick(&mut ui, engine, 255);
+    assert!(events.borrow().is_empty());
+    assert!(menus::pick(&mut ui, engine, 254));
+    assert_eq!(
+        events.take(),
+        [format!("1|{WINDOW}|{SESSION}|1|engine|254")]
+    );
+    assert!(!view.apply(2, Some(&large(2, 128 * 1024 + 1))));
+}
+
+#[test]
+fn invalid_search_data_and_refresh_revoke_queued_actions() {
+    let (mut ui, mut view, events) = mount();
+    let mut revision = 0;
+    for patch in [
+        json!({"engines":["Missing index"]}),
+        json!({"selected":0}),
+        json!({"engines":[],"selected":0}),
+        json!({"engines":["A"],"selected":1}),
+        json!({"engines":["A"],"selected":-1}),
+        json!({"engines":["A"],"selected":null}),
+        json!({"engines":null,"selected":0}),
+        json!({"engines":[" "],"selected":0}),
+        json!({"engines":["A","bad\nname"],"selected":0}),
+        json!({"engines":["é".repeat(128)],"selected":0}),
+        json!({"engines":vec!["A";257],"selected":0}),
+        json!({"manage":false}),
+        json!({"manage":null}),
+        json!({"suggestions":null}),
+        json!({"suggestions":1}),
+    ] {
+        revision += 1;
+        assert!(view.apply(
+            revision,
+            Some(search_frame(revision, "mac").to_string().as_bytes())
+        ));
+        let [engine, manage, suggestions] =
+            [ENGINE, MANAGE, SUGGESTIONS].map(|label| id(&ui, label));
+        revision += 1;
+        let mut f = frame(revision, "mac");
+        f.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        eidos::batch(|| {
+            assert!(menus::pick(&mut ui, engine, 0));
+            assert!(!view.apply(revision, Some(f.to_string().as_bytes())));
+        });
+        assert!(!view.reveal(revision - 1));
+        revision += 1;
+        assert!(view.apply(
+            revision,
+            Some(search_frame(revision, "windows").to_string().as_bytes())
+        ));
+        menus::pick(&mut ui, engine, 2);
+        click(&mut ui, manage);
+        startup::toggle(&mut ui, suggestions, true);
+        assert!(events.borrow().is_empty());
+    }
 }
