@@ -467,3 +467,76 @@ fn only_space_creation_accepts_bounded_named_profile_choices() {
     }
     assert!(events.borrow().is_empty());
 }
+
+#[test]
+fn batched_selection_and_save_use_the_live_profile_and_committed_space_name() {
+    for style in ["mac", "windows"] {
+        for by_return in [true, false] {
+            let (mut ui, mut view, calls, events) = mount_editor(true);
+            let page = space_frame(1, style, "Studio", false);
+            assert!(view.apply(1, Some(page.to_string().as_bytes())));
+            let menu = id(&ui, "Profile");
+            let name = id(&ui, "Name");
+            let create = id(&ui, "Create");
+            eidos::batch(|| {
+                assert!(menus::pick(&mut ui, menu, 1));
+                if by_return {
+                    event(&mut ui, name, 1, "Office", 0);
+                    event(&mut ui, name, 3, "", 0);
+                } else {
+                    event(&mut ui, create, 0, "", 0);
+                }
+            });
+            let expected = if by_return {
+                "1:Office:1:"
+            } else {
+                "1:Studio:1:"
+            };
+            assert_eq!(calls.take(), ["1:Studio:0:", expected]);
+            assert_eq!(events.take(), [format!("1|{SESSION}|1|save|2")]);
+        }
+    }
+}
+
+#[test]
+fn batched_hidden_edits_and_return_are_inert_and_marked_space_blocks_create() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, calls, events) = mount_editor(true);
+        let mut page = space_frame(1, style, "Studio", false);
+        page["profiles"]["selected"] = json!(2);
+        page["profiles"]["newName"] = json!("Team");
+        assert!(view.apply(1, Some(page.to_string().as_bytes())));
+        let menu = id(&ui, "Profile");
+        let name = id(&ui, "Name");
+        let profile = id(&ui, "Profile name");
+        let create = id(&ui, "Create");
+        eidos::batch(|| {
+            assert!(menus::pick(&mut ui, menu, 1));
+            event(&mut ui, profile, 1, "queued", 0);
+            event(&mut ui, profile, 3, "", 0);
+            event(&mut ui, name, 1, "marked", 1);
+            event(&mut ui, create, 0, "", 0);
+        });
+        assert!(events.borrow().is_empty());
+        assert!(menus::pick(&mut ui, menu, 2));
+        let current = id(&ui, "Profile name");
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.id == current && n.text == "Team"));
+        eidos::batch(|| {
+            event(&mut ui, name, 1, "Office", 2);
+            event(&mut ui, name, 3, "", 0);
+        });
+        assert_eq!(
+            calls.take(),
+            [
+                "1:Studio:2:Team",
+                "1:Studio:1:Team",
+                "1:Studio:2:Team",
+                "1:Office:2:Team"
+            ]
+        );
+        assert_eq!(events.take(), [format!("1|{SESSION}|1|save|4")]);
+    }
+}

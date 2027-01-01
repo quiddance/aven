@@ -10,6 +10,13 @@ use std::rc::Rc;
 
 const TITLE: &str = "Browsing profile";
 
+pub(super) fn valid_profile_labels(labels: &[String]) -> bool {
+    (1..=256).contains(&labels.len())
+        && labels.iter().all(|name| {
+            name.len() <= 4096 && !name.trim().is_empty() && !name.contains(char::is_control)
+        })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Frame {
@@ -98,13 +105,8 @@ impl ProfilePicker {
             .apply_bounded(revision, bytes, 64 * 1024, |owner, data| {
                 let frame: Frame = serde_json::from_slice(data).ok()?;
                 if !owner.matches(frame.version, frame.window, frame.session, frame.revision)
-                    || frame.profiles.len() > 256
+                    || !valid_profile_labels(&frame.profiles)
                     || frame.selected >= frame.profiles.len()
-                    || frame.profiles.iter().any(|name| {
-                        name.len() > 4096
-                            || name.trim().is_empty()
-                            || name.contains(char::is_control)
-                    })
                 {
                     return None;
                 }
