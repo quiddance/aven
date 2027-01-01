@@ -64,6 +64,86 @@
             XCTAssertGreaterThan(approvals.delayUntilCheck(now: now.addingTimeInterval(65)), 0)
         }
 
+        func testNotificationWakesOnlyAccessibleOwnerAndRechecksSignedStatus() async throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let library = FolioLibrary(workspace: root.appendingPathComponent("workspace.json")) { !$0.isEmpty }
+            let key = SymmetricKey(size: .bits256)
+            let vault = FolioShareVault(file: root.appendingPathComponent("sealed"), key: { _ in key })
+            let approvals = FolioApprovals()
+            var accessible = true
+            var checks = 0
+            var duringCheck: (() throws -> Void)?
+            let client = FolioSharing(
+                library: library, base: try XCTUnwrap(URL(string: "https://example.test")), vault: vault,
+                accessible: { accessible }
+            ) { operation, _ in
+                if operation == "status" {
+                    checks += 1
+                    try duringCheck?()
+                    return Data(
+                        #"""
+                        {"revision":1,"allowsEditors":false,"publicEdit":false,"grants":[],
+                         "pending":[{"digest":"a","expires":4102444800,"editor":false,"signer":"guest","recipient":"key"}]}
+                        """#.utf8)
+                }
+                return Data(#"{"revision":1,"ok":true}"#.utf8)
+            }
+            let session = try XCTUnwrap(FolioSession())
+            let local = try library.create(drawing: session.drawing)
+            _ = try await client.publish(local, visibility: .invite)
+            let publication = try XCTUnwrap(client.publication(local)).id
+            func notify() { approvals.claimsChanged(client, id: local, publication: publication) }
+
+            approvals.update(.init(revision: 1, allowsEditors: false, publicEdit: false, pending: [], grants: []))
+            approvals.claimsChanged(client, id: local, publication: "previous")
+            accessible = false
+            notify()
+            XCTAssertNil(approvals.claimHint)
+            XCTAssertGreaterThan(approvals.delayUntilCheck(), 0)
+
+            accessible = true
+            approvals.beginAction()
+            notify()
+            XCTAssertGreaterThan(approvals.delayUntilCheck(), 0)
+            XCTAssertLessThanOrEqual(approvals.delayUntilCheck(), 0.05)
+            _ = await approvals.checkIfDue(client, id: local)
+            XCTAssertEqual(checks, 0)
+            approvals.endAction()
+            XCTAssertEqual(approvals.delayUntilCheck(), 0)
+            XCTAssertTrue(approvals.requests.isEmpty)
+
+            // A second claim during a check requires another read, even at the same revision.
+            duringCheck = notify
+            _ = await approvals.checkIfDue(client, id: local)
+            XCTAssertEqual(checks, 1)
+            XCTAssertTrue(approvals.requests.isEmpty)
+            XCTAssertEqual(approvals.delayUntilCheck(), 0)
+            duringCheck = nil
+            _ = await approvals.checkIfDue(client, id: local)
+            _ = await approvals.checkIfDue(client, id: local)
+            XCTAssertEqual(checks, 2)
+            XCTAssertEqual(approvals.requests.map { $0.digest }, ["a"])
+            XCTAssertEqual(approvals.status?.grants.count, 0)
+            XCTAssertNil(approvals.claimHint)
+
+            notify()
+            duringCheck = { throw ShareFailure.unavailable }
+            _ = await approvals.checkIfDue(client, id: local)
+            XCTAssertTrue(approvals.needsAccessRefresh)
+            XCTAssertNil(approvals.claimHint)
+            XCTAssertGreaterThan(approvals.delayUntilCheck(), 0)
+            notify()
+            approvals.update(nil)
+            XCTAssertNil(approvals.claimHint)
+            XCTAssertTrue(approvals.requests.isEmpty)
+
+            notify()
+            duringCheck = { accessible = false }
+            _ = await approvals.checkIfDue(client, id: local)
+            XCTAssertNil(approvals.status)
+        }
+
         func testConcurrentInvitesUseIndependentLinksAndRequests() async throws {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
