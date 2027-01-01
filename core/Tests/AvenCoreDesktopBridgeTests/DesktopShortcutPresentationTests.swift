@@ -79,16 +79,22 @@ final class DesktopShortcutPresentationTests: XCTestCase {
         func present(_ data: Shortcuts.Mac) -> Data? {
             shortcuts.present(from: scope, current: mac, admitted: true, query: "New Tab", mac: data)
         }
-        XCTAssertNil(present(observation(scope, source: UUID())))
+        XCTAssertNil(present(observation(scope, source: UUID(), workspace: sample.workspace)))
         for invalid in ["", "\n", "a\0", String(repeating: "x", count: 1 << 20)] {
-            XCTAssertNil(present(observation(scope, display: invalid)))
+            XCTAssertNil(present(observation(scope, workspace: sample.workspace, display: invalid)))
+        }
+        for changed in [
+            observation(scope, revision: 2, workspace: sample.workspace),
+            observation(scope, workspace: sample.workspace, display: "⌘Y"),
+        ] {
+            XCTAssertNotNil(present(sample))
+            XCTAssertTrue(shortcuts.isCurrent(current: mac, admitted: true, query: "New Tab", mac: sample))
+            XCTAssertFalse(shortcuts.isCurrent(current: mac, admitted: true, query: "New Tab", mac: changed))
+            XCTAssertFalse(shortcuts.isCurrent(current: mac, admitted: true, query: "New Tab", mac: sample))
         }
         XCTAssertNotNil(present(sample))
-        XCTAssertTrue(shortcuts.isCurrent(current: mac, admitted: true, query: "New Tab", mac: sample))
-        for changed in [observation(scope, revision: 2), observation(scope, display: "⌘Y")] {
-            XCTAssertFalse(shortcuts.isCurrent(current: mac, admitted: true, query: "New Tab", mac: changed))
-        }
         XCTAssertFalse(shortcuts.isCurrent(current: mac, admitted: false, query: "New Tab", mac: sample))
+        XCTAssertNotNil(present(sample))
         XCTAssertNil(
             shortcuts.resolve(event(shortcuts, "disable|0"), current: mac, admitted: true, query: "new", mac: sample))
         for invalid in [
