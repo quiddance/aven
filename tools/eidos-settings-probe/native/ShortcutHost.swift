@@ -2,7 +2,7 @@ import AppKit
 import CoreText
 import EidosHost
 
-/// Guest-only AppKit interactions with the synthetic Shortcuts pane.
+/// Guest-only AppKit interactions with the synthetic Shortcuts and Privacy panes.
 @main
 @MainActor
 private final class ShortcutHost {
@@ -44,7 +44,7 @@ private final class ShortcutHost {
 
     private func expect(_ marker: String) async throws {
         try await wait { !self.pending.isEmpty }
-        precondition(pending == [Data(marker.utf8)], "Unexpected Shortcuts event")
+        precondition(pending == [Data(marker.utf8)], "Unexpected Settings event")
         pending.removeAll()
     }
 
@@ -67,20 +67,20 @@ private final class ShortcutHost {
         return button
     }
 
-    private func snapshot(_ step: String, on host: EidosHost) {
+    private func snapshot(_ step: String, on host: EidosHost, selected: String = "Shortcuts") {
         requireKey()
         precondition(pending.isEmpty && host.updateSnapshot(Data(step.utf8)))
         pane.layoutSubtreeIfNeeded()
-        let general = step == "6"
-        precondition(button("General").isAccessibilitySelected() == general)
-        precondition(button("Shortcuts").isAccessibilitySelected() != general)
+        for title in ["General", "Shortcuts", "Privacy"] {
+            precondition(button(title).isAccessibilitySelected() == (selected == title))
+        }
         let labels = descendants(pane).compactMap { $0 as? NSTextField }.filter { visible($0) }.map(\.stringValue)
-        precondition(labels.contains("New Tab…") != general)
+        precondition(labels.contains("New Tab…") == (selected == "Shortcuts"))
     }
 
     // Keep the original selector as well as the button to exercise queued delivery.
     private func staleAction(_ button: NSButton) -> () -> Void {
-        guard let target = button.target, let selector = button.action else { fatalError("Missing shortcut target") }
+        guard let target = button.target, let selector = button.action else { fatalError("Missing Settings target") }
         return {
             self.requireKey()
             precondition(button.window == nil && button.target == nil && button.action == nil)
@@ -113,12 +113,102 @@ private final class ShortcutHost {
             control.performClick(nil)
             try await expect(marker)
         }
-        snapshot("6", on: host)
+        snapshot("6", on: host, selected: "General")
         stale?()
         try await Task.sleep(for: .milliseconds(100))
         requireKey()
         precondition(pending.isEmpty, "Retired Shortcuts button emitted an intent")
+        try await exercisePrivacy(host)
         precondition(host.close() == nil && pending.isEmpty)
+    }
+
+    private func toggle(_ title: String, on: Bool, enabled: Bool) -> NSSwitch {
+        requireKey()
+        let matches = descendants(pane).compactMap { $0 as? NSSwitch }.filter { $0.accessibilityLabel() == title }
+        guard matches.count == 1, let control = matches.first, visible(control),
+            control.state == (on ? .on : .off), control.isEnabled == enabled
+        else { fatalError("Invalid Privacy switch: " + title) }
+        return control
+    }
+
+    // Drive the native target and retain it for a queued event after replacement.
+    private func switchAction(_ control: NSSwitch) -> () -> Void {
+        guard let target = control.target, let selector = control.action else { fatalError("Missing Privacy target") }
+        let next: NSControl.StateValue = control.state == .on ? .off : .on
+        return {
+            self.requireKey()
+            control.state = next
+            precondition(NSApp.sendAction(selector, to: target, from: control))
+        }
+    }
+
+    private func exercisePrivacy(_ host: EidosHost) async throws {
+        button("Privacy").performClick(nil)
+        try await expect("privacy")
+        let share = "Share diagnostics with Aven"
+        let retry = "Retry Turning Off"
+        var retired: [() -> Void] = []
+        for step in 7...12 {
+            snapshot(String(step), on: host, selected: step == 12 ? "General" : "Privacy")
+            retired.forEach { $0() }
+            retired.removeAll()
+            precondition(pending.isEmpty, "Retired Privacy control emitted an intent")
+            let views = descendants(pane)
+            let labels = views.compactMap { $0 as? NSTextField }.filter { visible($0) }.map(\.stringValue)
+            let switches = views.compactMap { $0 as? NSSwitch }.compactMap { $0.accessibilityLabel() }
+            let buttons = views.compactMap { $0 as? NSButton }.compactMap { $0.accessibilityLabel() }
+            let diagnostics = step == 9 || step == 10
+            precondition(switches.contains(share) == diagnostics)
+            precondition(labels.contains("Diagnostics") == diagnostics)
+            precondition(labels.contains("Try again") == (step == 10))
+            precondition(buttons.contains(retry) == (step == 10))
+            if step == 12 {
+                precondition(!switches.contains("Block ads") && !switches.contains("Block trackers"))
+                precondition(!labels.contains("Content blocking"))
+                break
+            }
+            precondition(labels.contains("Content blocking"))
+            let ads = toggle("Block ads", on: step == 7, enabled: !diagnostics)
+            let trackers = toggle("Block trackers", on: step <= 8, enabled: !diagnostics)
+            var controls = [ads, trackers]
+            if diagnostics {
+                controls.append(toggle(share, on: step == 10, enabled: step == 9))
+            }
+            for control in controls {
+                let action = switchAction(control)
+                if !control.isEnabled {
+                    let state = control.state
+                    action()
+                    precondition(pending.isEmpty && control.state == state)
+                }
+                retired.append {
+                    precondition(control.window == nil && control.target == nil && control.action == nil)
+                    action()
+                }
+            }
+            switch step {
+            case 7:
+                switchAction(ads)()
+                try await expect("ads")
+            case 8:
+                switchAction(trackers)()
+                try await expect("trackers")
+            case 9:
+                switchAction(controls[2])()
+                try await expect("diagnostics")
+            case 10:
+                let control = button(retry)
+                retired.append(staleAction(control))
+                control.performClick(nil)
+                try await expect("retry")
+            default:
+                button("General").performClick(nil)
+                try await expect("general")
+            }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        requireKey()
+        precondition(pending.isEmpty, "Retired Privacy switch emitted an intent")
     }
 
     private func run() async throws {
