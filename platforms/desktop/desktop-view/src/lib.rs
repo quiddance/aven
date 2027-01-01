@@ -3,10 +3,12 @@ mod commands;
 mod host;
 mod page;
 pub mod switcher;
+pub mod toast;
 pub use host::{
     mount_window, mount_window_with_command_editor, mount_window_with_command_overlay,
     mount_window_with_page, mount_window_with_toolbar, CommandOwner, CommandSource,
 };
+pub use toast::ToastView;
 
 use aven_find_ui::{Appearance, FindIntent, FindSnapshot, FindView};
 use aven_sidebar_view::{
