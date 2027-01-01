@@ -16,6 +16,16 @@ pub fn menus(ui: &mut Ui, expected: [u32; 3]) -> [u32; 3] {
             ("allSpaces", "All Spaces"),
         ],
     ];
+    assert_options(ui, ids, options, expected);
+    ids
+}
+
+pub fn assert_options<const N: usize>(
+    ui: &mut Ui,
+    ids: [u32; N],
+    options: [&[(&str, &str)]; N],
+    expected: [u32; N],
+) {
     let mut commands = Commands::default();
     // SAFETY: inspect the owned UI's command buffer before the next UI operation.
     unsafe {
@@ -47,7 +57,6 @@ pub fn menus(ui: &mut Ui, expected: [u32; 3]) -> [u32; 3] {
             );
         }
     }
-    ids
 }
 
 pub fn pick(ui: &mut Ui, id: u32, index: u32) -> bool {

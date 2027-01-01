@@ -1,9 +1,7 @@
 //! Website Profiles. The owner resolves exact hosts and eligible profiles.
-use crate::preferences::{Binding, Group, Object};
+use crate::preferences::{choices, within_menu_budget, Binding, Group, Object};
 use aven_desktop_identity::Id;
-use eidos::{
-    effect, signal, style, untrack, Align, ButtonVariant, Choice, ChoiceState, Icon, Justify, Ui,
-};
+use eidos::{effect, signal, style, untrack, Align, ButtonVariant, ChoiceState, Icon, Justify, Ui};
 use serde::Deserialize;
 use std::rc::Rc;
 
@@ -41,24 +39,6 @@ struct Controls {
 
 fn valid(text: &str) -> bool {
     text.len() <= 4096 && !text.trim().is_empty() && !text.chars().any(char::is_control)
-}
-
-fn choices(profiles: &[String], row: Option<usize>, selected: usize) -> ChoiceState {
-    let key = |index: usize| match row {
-        Some(row) => format!("{row}:{index}"),
-        None => index.to_string(),
-    };
-    ChoiceState {
-        items: profiles
-            .iter()
-            .enumerate()
-            .map(|(index, label)| Choice {
-                key: key(index),
-                label: label.clone(),
-            })
-            .collect(),
-        selected: Some(key(selected)),
-    }
 }
 
 pub struct WebsiteRules(Group<Controls>);
@@ -111,13 +91,7 @@ impl WebsiteRules {
                 {
                     return None;
                 }
-                // Each mounted picker owns its options. Bound expansion independently
-                // of the compact wire representation and validate the longest keys.
-                let menu_bytes = profiles.iter().map(|p| p.len() + 64).sum::<usize>();
-                if rules.len() > 4096
-                    || menu_bytes > 1 << 20
-                    || menu_bytes.checked_mul(rules.len() + 1)? > 8 << 20
-                {
+                if rules.len() > 4096 || !within_menu_budget(&profiles, rules.len(), 0) {
                     return None;
                 }
                 choices(&profiles, rules.len().checked_sub(1), frame.draft_profile)

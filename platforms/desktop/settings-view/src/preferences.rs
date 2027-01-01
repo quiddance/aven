@@ -195,6 +195,38 @@ impl<T: Clone + PartialEq + 'static> Drop for Group<T> {
     }
 }
 
+// Each rule owns its menu, plus one more for the draft or fallback.
+// Limit expanded data independently of the compact owner frame.
+pub(super) fn within_menu_budget(labels: &[String], rows: usize, overhead: usize) -> bool {
+    let bytes = overhead + labels.iter().map(|label| label.len() + 64).sum::<usize>();
+    bytes <= 1 << 20
+        && bytes
+            .checked_mul(rows + 1)
+            .is_some_and(|total| total <= 8 << 20)
+}
+
+pub(super) fn choices(
+    labels: &[impl AsRef<str>],
+    row: Option<usize>,
+    selected: usize,
+) -> ChoiceState {
+    let key = |index: usize| match row {
+        Some(row) => format!("{row}:{index}"),
+        None => index.to_string(),
+    };
+    ChoiceState {
+        items: labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| Choice {
+                key: key(index),
+                label: label.as_ref().to_owned(),
+            })
+            .collect(),
+        selected: Some(key(selected)),
+    }
+}
+
 pub(super) struct Menu {
     pub field: &'static str,
     pub title: &'static str,

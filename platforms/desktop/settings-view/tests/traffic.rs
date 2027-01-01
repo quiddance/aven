@@ -91,16 +91,34 @@ fn summaries_and_actions_preserve_owner_order_and_consume_one_revision() {
             ] {
                 assert!(nodes.iter().any(|n| n.text == text));
             }
-            let summary = [
-                "Enabled",
-                "Host",
-                "one.example",
-                "Home",
-                "Disabled",
-                "URL contains",
-                "two",
-                "Work",
+            let summary = ["Enabled", "one.example", "Disabled", "two"];
+            let ids = [
+                id(&ui, "Match", 0),
+                id(&ui, "Space", 0),
+                id(&ui, "Match", 1),
+                id(&ui, "Space", 1),
             ];
+            menus::assert_options(
+                &mut ui,
+                ids,
+                [
+                    &[
+                        ("0:0", "Host"),
+                        ("0:1", "URL contains"),
+                        ("0:2", "URL starts with"),
+                        ("0:3", "URL equals"),
+                    ],
+                    &[("0:0", "Work"), ("0:1", "Home")],
+                    &[
+                        ("1:0", "Host"),
+                        ("1:1", "URL contains"),
+                        ("1:2", "URL starts with"),
+                        ("1:3", "URL equals"),
+                    ],
+                    &[("1:0", "Work"), ("1:1", "Home")],
+                ],
+                [0, 1, 1, 0],
+            );
             let labels: Vec<_> = nodes
                 .iter()
                 .map(|n| n.text.as_str())
@@ -185,7 +203,8 @@ fn empty_rules_keep_options_but_unavailability_retires_everything_except_cancel(
         let nodes = ui.inspect();
         assert!(nodes.iter().any(|n| n.text == "Reopen Traffic Control."));
         assert!(!nodes.iter().any(|n| n.text == text
-            || [UP, DOWN, REMOVE, MENU, "Save", "Add Rule"].contains(&n.label.as_str())));
+            || [UP, DOWN, REMOVE, MENU, "Save", "Add Rule", "Match", "Space"]
+                .contains(&n.label.as_str())));
         menus::pick(&mut ui, menu, 0);
         click(&mut ui, cancel);
         assert!(events.borrow().is_empty());
@@ -244,6 +263,7 @@ fn malformed_or_replayed_frames_revoke_controls() {
             Some(frame(revision, "mac").to_string().as_bytes())
         ));
         let save = id(&ui, "Save", 0);
+        let stale = id(&ui, "Space", 0);
         revision += 1;
         let mut bad = frame(revision, "mac");
         bad[key] = value;
@@ -252,6 +272,7 @@ fn malformed_or_replayed_frames_revoke_controls() {
             "{key}"
         );
         click(&mut ui, save);
+        menus::pick(&mut ui, stale, 0);
         assert!(!ui.inspect().iter().any(|n| n.label == "Cancel"));
         assert!(!view.apply(
             revision,
@@ -274,4 +295,81 @@ fn malformed_or_replayed_frames_revoke_controls() {
     large.push_str(&" ".repeat(1 << 20));
     assert!(!view.apply(revision, Some(large.as_bytes())));
     assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn rule_pickers_send_scoped_indices_and_reject_stale_or_pending_choices() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, events) = mount();
+        let mut retired = None;
+        for (i, (field, row, selected, next)) in [
+            ("Match", 0, 0, 1),
+            ("Match", 1, 1, 0),
+            ("Match", 1, 1, 2),
+            ("Match", 0, 0, 3),
+            ("Space", 0, 1, 0),
+            ("Space", 1, 0, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let revision = i as u64 + 1;
+            let mut f = frame(revision, style);
+            f["spaces"] = json!(["Work", "Work"]);
+            assert!(view.apply(revision, Some(f.to_string().as_bytes())));
+            if let Some((old, index)) = retired {
+                menus::pick(&mut ui, old, index);
+            }
+            let menu = id(&ui, field, row);
+            let fallback = id(&ui, MENU, 0);
+            let other = id(&ui, if field == "Match" { "Space" } else { "Match" }, 0);
+            menus::pick(&mut ui, menu, if field == "Space" { 2 } else { 4 });
+            menus::pick(&mut ui, menu, selected);
+            assert!(events.borrow().is_empty());
+            eidos::batch(|| {
+                assert!(menus::pick(&mut ui, menu, next));
+                assert!(!view.reveal(revision));
+            });
+            menus::pick(&mut ui, other, if field == "Match" { 0 } else { 3 });
+            menus::pick(&mut ui, fallback, 1);
+            let name = field.to_ascii_lowercase();
+            assert_eq!(
+                events.take(),
+                [format!(
+                    "1|{WINDOW}|{SESSION}|{revision}|{name}|{row}:{next}"
+                )]
+            );
+            retired = Some((menu, selected));
+        }
+        let old = id(&ui, "Space", 1);
+        eidos::batch(|| {
+            assert!(view.apply(7, Some(frame(7, style).to_string().as_bytes())));
+            menus::pick(&mut ui, old, 0);
+        });
+        let current = id(&ui, "Match", 0);
+        eidos::batch(|| {
+            assert!(menus::pick(&mut ui, current, 3));
+            assert!(view.apply(8, Some(unavailable(8, style).to_string().as_bytes())));
+        });
+        assert!(events.borrow().is_empty());
+    }
+}
+
+#[test]
+fn menu_expansion_counts_the_fallback_and_each_rule() {
+    let (_ui, mut view, _events) = mount();
+    let mut f = frame(1, "mac");
+    // Without fallback overhead the space labels would fit the per-menu limit.
+    let mut labels = vec!["a".repeat(4032); 256];
+    labels[0].truncate(4031);
+    f["spaces"] = json!(labels);
+    let bytes = serde_json::to_vec(&f).unwrap();
+    assert!(bytes.len() < 1 << 20);
+    assert!(!view.apply(1, Some(&bytes)));
+
+    f["revision"] = json!(2);
+    f["spaces"] = json!(vec!["a".repeat(4096); 128]);
+    // Fifteen row menus fit, but the additional fallback exceeds 8 MiB.
+    f["rules"] = json!(vec![f["rules"][0].clone(); 15]);
+    assert!(!view.apply(2, Some(f.to_string().as_bytes())));
 }
