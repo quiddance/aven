@@ -15,25 +15,18 @@ final class DesktopProfileRemoval {
         case remove(Selection)
     }
 
-    private struct Frame: Encodable {
-        let version = 1
-        let session: UUID
-        let style, name: String
-    }
-
     private struct Evidence: Equatable {
         let access: Access.Evidence
         let name: Data
         let icon: Data?
     }
 
-    let session = UUID()
+    private let confirmation = DesktopRemovalConfirmation<Evidence>()
+    var session: UUID { confirmation.session }
     private let scope: Navigation.Scope
     private let target: Selection
     private let access: Access
     private weak var owner: DesktopWorkspace?
-    private var opened = false
-    private var active: Evidence?
 
     init(navigation: Navigation, owner: DesktopWorkspace, target: Selection) {
         scope = navigation.snapshot.scope
@@ -49,23 +42,18 @@ final class DesktopProfileRemoval {
     }
 
     func retire() {
-        opened = true
-        active = nil
+        confirmation.retire()
     }
 
     func present(
         from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, availability: Availability
     ) -> Data? {
-        guard !opened, scope == self.scope,
-            let (evidence, _, name) = read(current, admitted, availability),
-            let data = try? JSONEncoder().encode(Frame(session: session, style: evidence.access.style, name: name))
-        else {
-            retire()
-            return nil
+        confirmation.present {
+            guard scope == self.scope, let (evidence, _, name) = read(current, admitted, availability) else {
+                return nil
+            }
+            return (evidence, evidence.access.style, name)
         }
-        opened = true
-        active = evidence
-        return data
     }
 
     func isCurrent(current: Navigation.Host, admitted: Bool, availability: Availability) -> Bool {
@@ -75,12 +63,9 @@ final class DesktopProfileRemoval {
     func resolve(
         _ bytes: Data, current: Navigation.Host, admitted: Bool, availability: Availability, isImporting: Bool
     ) -> Effect? {
-        guard let workspace = checked(current, admitted, availability) else { return nil }
-        let prefix = "1|\(session.uuidString)|"
-        guard bytes.starts(with: prefix.utf8) else { return nil }
-        retire()
-        if bytes.elementsEqual((prefix + "cancel").utf8) { return .cancel }
-        guard bytes.elementsEqual((prefix + "confirm").utf8) else { return nil }
+        guard let workspace = checked(current, admitted, availability), let reply = confirmation.resolve(bytes)
+        else { return nil }
+        if reply == .cancel { return .cancel }
         if case .windows = current {
             guard let owner else { return nil }
             if owner.settingsProfileHasLiveReferences(target.profile) { return .blocked(target) }
@@ -90,7 +75,9 @@ final class DesktopProfileRemoval {
     }
 
     private func checked(_ current: Navigation.Host, _ admitted: Bool, _ availability: Availability) -> Workspace? {
-        guard let active, let (latest, workspace, _) = read(current, admitted, availability), latest == active else {
+        guard let active = confirmation.active, let (latest, workspace, _) = read(current, admitted, availability),
+            latest == active
+        else {
             retire()
             return nil
         }

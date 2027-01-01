@@ -297,7 +297,10 @@ final class DesktopProfilePresentation {
         return (token, false)
     }
 
-    func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, availability: Availability) -> Effect? {
+    func resolve(
+        _ data: Data, current: Navigation.Host, admitted: Bool, availability: Availability,
+        stageRemoval: ((DesktopProviderRemoval) -> Void)? = nil
+    ) -> Effect? {
         let proposal = pending
         return delivery.resolve(
             data,
@@ -310,7 +313,21 @@ final class DesktopProfilePresentation {
             // Delivery has rechecked the complete ordered provider identities,
             // exact template bytes, permissions and frame used for validation.
             guard let proposal, action.elementsEqual("addProvider|\(token)".utf8) else {
-                return presentation.effect(action)
+                let result = presentation.effect(action)
+                if case .confirmRemoveProvider(let target, let id) = result, let stageRemoval,
+                    let provider = presentation.access.customProviders?.first(where: { $0.id == id })
+                {
+                    // Bind at action admission. Reopening by UUID alone could target
+                    // a changed address or a replacement selection.
+                    let dialog = DesktopProviderRemoval(
+                        target: target, provider: provider, style: presentation.access.style
+                    ) { [weak self] host, admitted, facts in
+                        guard let self, self.draft != nil else { return false }
+                        return self.reader(host, admitted, facts)(presentation.scope) == presentation
+                    }
+                    stageRemoval(dialog)
+                }
+                return result
             }
             let target = Target(selection: presentation.access.selection, engineRevision: presentation.engineRevision)
             return .addProvider(target, proposal)
@@ -369,5 +386,69 @@ final class DesktopProfilePresentation {
             access: evidence, engineRevision: engine.revision,
             searchRevision: search?.revision, providerKeys: keys,
             frame: frame)
+    }
+}
+
+/// Only the presentation that admitted the original menu event may construct this request.
+final class DesktopProviderRemoval {
+    typealias Navigation = DesktopSettingsNavigation
+    typealias Availability = DesktopProfilePane.Availability
+    typealias Target = DesktopProfilePresentation.Target
+
+    enum Effect: Equatable {
+        case cancel
+        case remove(Target, UUID)
+    }
+
+    private struct Request {
+        let proposal: Effect
+        let style, name: String
+        let matches: (Navigation.Host, Bool, DesktopProfilePresentation.Availability) -> Bool
+    }
+
+    private let confirmation = DesktopRemovalConfirmation<Request>()
+    private var pending: Request?
+    var session: UUID { confirmation.session }
+
+    fileprivate init(
+        target: Target, provider: SearchProvider, style: String,
+        matches: @escaping (Navigation.Host, Bool, DesktopProfilePresentation.Availability) -> Bool
+    ) {
+        pending = Request(proposal: .remove(target, provider.id), style: style, name: provider.name, matches: matches)
+    }
+
+    func retire() {
+        pending = nil
+        confirmation.retire()
+    }
+
+    func isCurrent(current: Navigation.Host, admitted: Bool, availability: Availability) -> Bool {
+        guard let request = pending ?? confirmation.active,
+            request.matches(current, admitted && availability.grantsSelection, availability.body)
+        else {
+            retire()
+            return false
+        }
+        return true
+    }
+
+    func present(current: Navigation.Host, admitted: Bool, availability: Availability) -> Data? {
+        guard isCurrent(current: current, admitted: admitted, availability: availability) else { return nil }
+        defer { pending = nil }
+        return confirmation.present {
+            guard let pending else { return nil }
+            return (pending, pending.style, pending.name)
+        }
+    }
+
+    func resolve(_ bytes: Data, current: Navigation.Host, admitted: Bool, availability: Availability) -> Effect? {
+        guard let request = confirmation.active else {
+            retire()
+            return nil
+        }
+        guard isCurrent(current: current, admitted: admitted, availability: availability),
+            let reply = confirmation.resolve(bytes)
+        else { return nil }
+        return reply == .cancel ? .cancel : request.proposal
     }
 }

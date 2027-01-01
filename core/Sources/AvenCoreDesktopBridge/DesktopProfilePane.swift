@@ -21,7 +21,7 @@ final class DesktopProfilePane {
             }
         }
 
-        fileprivate var grantsSelection: Bool {
+        var grantsSelection: Bool {
             if case .macOS(_, let selected, _) = body { return accessible.contains(selected.profile) }
             return true
         }
@@ -34,6 +34,7 @@ final class DesktopProfilePane {
 
     private let picker: Picker
     private let body: Body
+    private(set) var providerRemoval: DesktopProviderRemoval?
     var pickerSession: UUID { picker.session }
     var session: UUID { body.session }
     var revision: UInt64 { body.revision }
@@ -48,7 +49,13 @@ final class DesktopProfilePane {
         body = Body(navigation: navigation, macSource: macSource)
     }
 
+    private func closeConfirmation() {
+        providerRemoval?.retire()
+        providerRemoval = nil
+    }
+
     func retire() {
+        closeConfirmation()
         picker.retire()
         body.retire()
     }
@@ -62,6 +69,7 @@ final class DesktopProfilePane {
         from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool,
         availability: Availability, resetProviderDraft: Bool = false
     ) -> (picker: Data, body: Data)? {
+        closeConfirmation()
         // Always advance both revisions, including on a refused presentation.
         let header = picker.present(
             from: scope, current: current, admitted: admitted, availability: availability.picker)
@@ -76,6 +84,11 @@ final class DesktopProfilePane {
     }
 
     func isCurrent(current: Navigation.Host, admitted: Bool, availability: Availability) -> Bool {
+        if let providerRemoval,
+            !providerRemoval.isCurrent(current: current, admitted: admitted, availability: availability)
+        {
+            closeConfirmation()
+        }
         // Even after consumption the editor must observe access loss before a refresh.
         guard
             body.isCurrent(
@@ -104,7 +117,10 @@ final class DesktopProfilePane {
             if case .select = action { retire() } else { consume() }
             return .picker(action)
         }
-        if let action = body.resolve(data, current: current, admitted: admitted, availability: availability.body) {
+        if let action = body.resolve(
+            data, current: current, admitted: admitted, availability: availability.body,
+            stageRemoval: { self.providerRemoval = $0 })
+        {
             consume()
             return .body(action)
         }
