@@ -38,7 +38,6 @@
         }
         private typealias Lease = FolioLiveWire.Lease
         private let socket: FolioSocket?
-        private struct Revision: Decodable { let revision: Int }
         private let endpoint: URL
         private let lease: Lease
         private let key: SymmetricKey
@@ -92,9 +91,9 @@
             return data
         }
 
-        func wait(after revision: Int) async throws -> Int {
+        func wait(after revision: Int) async throws -> FolioLiveWire.Update {
             let bytes = try await send(["op": "wait", "revision": revision], timeout: 35)
-            return try JSONDecoder().decode(Revision.self, from: bytes).revision
+            return try JSONDecoder().decode(FolioLiveWire.Update.self, from: bytes)
         }
 
         func observePeople(_ people: FolioParticipants) {
@@ -250,8 +249,13 @@
                             }
                         }
                         guard let synced = try client.publication(local) else { return }
-                        head = try await relay.wait(after: synced.revision)
+                        let update = try await relay.wait(after: synced.revision)
+                        guard !Task.isCancelled, !stopped else { return }
+                        head = update.revision
                         retry.received()
+                        if update.claimsChanged == true {
+                            monitor.claimsChanged(client, id: local, publication: record.id)
+                        }
                     }
                 } catch {
                     if Task.isCancelled || stopped { return }
