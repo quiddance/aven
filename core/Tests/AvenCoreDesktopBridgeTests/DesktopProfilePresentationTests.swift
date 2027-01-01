@@ -29,7 +29,8 @@ final class DesktopProfilePresentationTests: XCTestCase {
     private func observation(
         _ scope: Navigation.Scope, store: UUID? = nil, revision: UInt64 = 1, profile: UUID? = nil,
         accessible: Bool = true, selection: Profiles.Selection? = nil, engine: Profiles.Selection? = nil,
-        engineRevision: UInt64 = 1, ask: Bool? = false, folder: String? = "Downloads", pages: Bool = true
+        engineRevision: UInt64 = 1, ask: Bool? = false, folder: String? = "Downloads", pages: Bool = true,
+        search: Profiles.Search? = nil
     ) -> Profiles.Availability {
         let active = selection ?? selected
         return .macOS(
@@ -38,7 +39,8 @@ final class DesktopProfilePresentationTests: XCTestCase {
                 profile: profile ?? active.profile, accessible: accessible),
             selection: active,
             engine: .init(
-                selection: engine ?? active, revision: engineRevision, ask: ask, folder: folder, pages: pages))
+                selection: engine ?? active, revision: engineRevision, ask: ask, folder: folder, pages: pages,
+                search: search))
     }
 
     private func event(_ pane: Profiles, _ suffix: String) -> Data {
@@ -214,5 +216,138 @@ final class DesktopProfilePresentationTests: XCTestCase {
         let action = event(pane, "ask|0")
         try owner.mutate { $0.sidebarPosition = .right }
         XCTAssertNil(pane.resolve(action, current: windows, admitted: true, availability: facts))
+    }
+}
+
+extension DesktopProfilePresentationTests {
+    func testSearchUsesPrivateOrderedKeysAndExactActions() throws {
+        let navigation = navigation(mac)
+        let pane = Profiles(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let first = UUID()
+        let second = UUID()
+        let third = UUID()
+        func facts(_ keys: [UUID], current: UUID, suggest: Bool = false, manage: Bool = true) -> Profiles.Availability {
+            observation(
+                scope, ask: nil, folder: nil, pages: false,
+                search: .init(
+                    providers: keys.map { .init(key: $0, name: "Same") }, selected: current,
+                    suggestions: suggest, manage: manage))
+        }
+        let keys = [first, second, third]
+        let values = facts(keys, current: first)
+        func present() -> Data? {
+            pane.present(from: scope, current: mac, admitted: true, availability: values)
+        }
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present())) as? NSDictionary)
+        XCTAssertEqual(
+            frame,
+            [
+                "window": window.uuidString, "session": pane.session.uuidString, "version": 1, "revision": 1,
+                "style": "mac", "engines": ["Same", "Same", "Same"], "selected": 0, "suggestions": false,
+                "manage": true,
+            ])
+        let target = Profiles.Target(selection: selected, engineRevision: 1)
+        let actions: [(String, Profiles.Effect)] = [
+            ("engine|1", .engine(target, second)), ("engine|2", .engine(target, third)),
+            ("suggestions|1", .suggestions(target, true)), ("manage|open", .page(target, .search)),
+        ]
+        for (suffix, expected) in actions {
+            XCTAssertNotNil(present())
+            let action = event(pane, suffix)
+            XCTAssertEqual(pane.resolve(action, current: mac, admitted: true, availability: values), expected)
+            XCTAssertNil(pane.resolve(action, current: mac, admitted: true, availability: values))
+        }
+        for changed in [
+            facts([first, UUID(), third], current: first), facts([first, third, second], current: first),
+            facts(keys, current: third), facts(keys, current: first, suggest: true),
+            facts(keys, current: first, manage: false),
+        ] {
+            XCTAssertNotNil(present())
+            XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: changed))
+            XCTAssertNil(pane.resolve(event(pane, "engine|1"), current: mac, admitted: true, availability: changed))
+        }
+        for suffix in [
+            "engine|0", "engine|01", "engine|+1", "engine|-1", "engine|3", "engine|1\n", "engine|1|1",
+            "engine|999999999999999999999999999", "engine|\(second)", "suggestions|0", "suggestions|true",
+            "manage|1", "page|search",
+        ] {
+            XCTAssertNotNil(present())
+            XCTAssertNil(pane.resolve(event(pane, suffix), current: mac, admitted: true, availability: values))
+        }
+    }
+
+    func testSearchRejectsInvalidAndOversizedMenus() {
+        let navigation = navigation(mac)
+        let pane = Profiles(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let key = UUID()
+        func present(_ providers: [Profiles.Provider], _ current: UUID?) -> Data? {
+            pane.present(
+                from: scope, current: mac, admitted: true,
+                availability: observation(
+                    scope, search: .init(providers: providers, selected: current, suggestions: nil, manage: false)))
+        }
+        let first = Profiles.Provider(key: key, name: "First")
+        XCTAssertNotNil(present([.init(key: key, name: "Docs: Reference")], key))
+        XCTAssertNil(present([], key))
+        XCTAssertNil(present([first], nil))
+        XCTAssertNil(present([first], UUID()))
+        XCTAssertNil(present([first, first], key))
+        for label in [
+            "", "　", "Search\u{7f}", "Search\n", String(repeating: "é", count: 128),
+            "https://example.test/", selected.profile.uuidString, key.uuidString,
+        ] {
+            XCTAssertNil(present([.init(key: key, name: label)], key))
+        }
+        let providers = (0..<256).map { _ in Profiles.Provider(key: UUID(), name: String(repeating: "a", count: 255)) }
+        XCTAssertNotNil(present(providers, providers.last?.key))
+        XCTAssertNil(present(providers + [first], key))
+        let escaped = providers.map { Profiles.Provider(key: $0.key, name: String(repeating: "\"", count: 255)) }
+        XCTAssertNil(present(escaped, escaped.last?.key))
+        let facts = observation(
+            scope, search: .init(providers: escaped, selected: escaped.last?.key, suggestions: nil, manage: false))
+        XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: facts))
+    }
+
+    func testWindowsIndependentSearchCapabilities() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("workspace.json")
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        defer { withExtendedLifetime(owner) {} }
+        let navigation = navigation(windows)
+        let pane = Profiles(navigation: navigation, owner: owner)
+        let scope = navigation.snapshot.scope
+        func facts(_ suggestions: Bool?, _ manage: Bool) -> Profiles.Availability {
+            .windows(
+                selection: selected,
+                engine: .init(
+                    selection: selected, revision: 7, ask: nil, folder: nil, pages: false,
+                    search: .init(providers: [], selected: nil, suggestions: suggestions, manage: manage)))
+        }
+        func present(_ values: Profiles.Availability) -> Data? {
+            pane.present(from: scope, current: windows, admitted: true, availability: values)
+        }
+        let values = facts(true, false)
+        XCTAssertNil(present(facts(nil, false)))
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present(values))) as? NSDictionary)
+        XCTAssertEqual(frame["suggestions"] as? Bool, true)
+        for key in ["manage", "engines", "selected"] { XCTAssertNil(frame[key]) }
+        let target = Profiles.Target(selection: selected, engineRevision: 7)
+        XCTAssertEqual(
+            pane.resolve(event(pane, "suggestions|0"), current: windows, admitted: true, availability: values),
+            .suggestions(target, false))
+        for suffix in ["engine|0", "manage|open"] {
+            XCTAssertNotNil(present(values))
+            XCTAssertNil(pane.resolve(event(pane, suffix), current: windows, admitted: true, availability: values))
+        }
+        let management = facts(nil, true)
+        XCTAssertNotNil(present(management))
+        XCTAssertEqual(
+            pane.resolve(event(pane, "manage|open"), current: windows, admitted: true, availability: management),
+            .page(target, .search))
     }
 }
