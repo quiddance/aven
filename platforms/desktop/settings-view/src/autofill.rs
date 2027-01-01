@@ -1,5 +1,5 @@
-//! Owner-projected switches only. The view never receives saved details or profile identities.
-use crate::preferences::{Binding, Group};
+//! Owner-projected switches and manager actions. The view never receives saved details or profile identities.
+use crate::preferences::{present, Binding, Group, PageStyle};
 use aven_desktop_identity::Id;
 use eidos::{style, Ui};
 use serde::{Deserialize, Deserializer};
@@ -45,33 +45,34 @@ struct Frame {
     fill_addresses: Option<Switch>,
     #[serde(default, deserialize_with = "switch")]
     fill_payment_methods: Option<Switch>,
-}
-
-#[derive(Clone, PartialEq)]
-struct Row {
-    field: &'static str,
-    title: &'static str,
-    state: Switch,
+    #[serde(default, deserialize_with = "present")]
+    managers: Option<bool>,
 }
 
 #[derive(Clone, PartialEq)]
 struct Controls {
     mac: bool,
-    passwords: Vec<Row>,
-    forms: Vec<Row>,
+    password_suggestions: Option<Switch>,
+    offer_to_save_passwords: Option<Switch>,
+    automatic_sign_in: Option<Switch>,
+    fill_addresses: Option<Switch>,
+    fill_payment_methods: Option<Switch>,
+    managers: Option<bool>,
 }
 
-fn rows<const N: usize>(items: [(&'static str, &'static str, Option<Switch>); N]) -> Vec<Row> {
-    items
-        .into_iter()
-        .filter_map(|(field, title, state)| {
-            state.map(|state| Row {
-                field,
-                title,
-                state,
-            })
-        })
-        .collect()
+impl Controls {
+    fn passwords(&self) -> bool {
+        self.managers.is_some()
+            || self.password_suggestions.is_some()
+            || self.offer_to_save_passwords.is_some()
+            || self.automatic_sign_in.is_some()
+    }
+
+    fn forms(&self) -> bool {
+        self.managers.is_some()
+            || self.fill_addresses.is_some()
+            || self.fill_payment_methods.is_some()
+    }
 }
 
 const SECURE: &str =
@@ -85,35 +86,74 @@ fn caption(ui: &mut Ui, text: &'static str) {
 }
 
 fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> bool {
-    let has_passwords = !controls.passwords.is_empty();
-    for row in controls.passwords {
-        binding.toggle(
-            ui,
-            row.title,
-            row.field,
-            row.state.checked,
-            row.state.enabled,
-        );
-        if controls.mac && row.field == "passwordSuggestions" {
-            caption(ui, SUGGESTIONS);
+    let toggle = |ui: &mut Ui, field, title: &'static str, state: Option<Switch>| {
+        if let Some(state) = state {
+            binding.toggle(ui, title, field, state.checked, state.enabled);
         }
+    };
+    let manager = |ui: &mut Ui, key, mac_title, windows_title| {
+        if let Some(enabled) = controls.managers {
+            let (title, style) = if controls.mac {
+                (mac_title, PageStyle::Plain)
+            } else {
+                (windows_title, PageStyle::Open)
+            };
+            binding.page(ui, key, title, style, enabled);
+        }
+    };
+    toggle(
+        ui,
+        "passwordSuggestions",
+        "Show built-in password suggestions",
+        controls.password_suggestions,
+    );
+    if controls.mac && controls.password_suggestions.is_some() {
+        caption(ui, SUGGESTIONS);
     }
-    if controls.mac && has_passwords {
+    toggle(
+        ui,
+        "offerToSavePasswords",
+        "Offer to save passwords",
+        controls.offer_to_save_passwords,
+    );
+    let sign_in = if controls.mac {
+        "Allow automatic sign-in on websites"
+    } else {
+        "Sign in automatically"
+    };
+    toggle(ui, "automaticSignIn", sign_in, controls.automatic_sign_in);
+    manager(
+        ui,
+        "passwords",
+        "Open Password Manager…",
+        "Manage Saved Passwords",
+    );
+    if controls.mac && controls.passwords() {
         caption(ui, SECURE);
     }
-    if has_passwords && !controls.forms.is_empty() {
+    if controls.passwords() && controls.forms() {
         ui.text(|| "Form autofill".into()).accessibility_heading(2);
     }
-    for row in controls.forms {
-        binding.toggle(
-            ui,
-            row.title,
-            row.field,
-            row.state.checked,
-            row.state.enabled,
-        );
-    }
-    if !controls.mac && has_passwords {
+    toggle(
+        ui,
+        "fillAddresses",
+        "Fill addresses and contact details",
+        controls.fill_addresses,
+    );
+    manager(ui, "addresses", "More Addresses…", "Manage Addresses");
+    toggle(
+        ui,
+        "fillPaymentMethods",
+        "Fill payment methods",
+        controls.fill_payment_methods,
+    );
+    manager(
+        ui,
+        "payments",
+        "More Payment Methods…",
+        "Manage Payment Methods",
+    );
+    if !controls.mac && controls.passwords() {
         caption(ui, SECURE);
     }
     || true
@@ -134,7 +174,7 @@ impl AutofillControls {
             session,
             emit,
             |controls| {
-                if !controls.passwords.is_empty() {
+                if controls.passwords() {
                     "Passwords"
                 } else {
                     "Form autofill"
@@ -160,41 +200,16 @@ impl AutofillControls {
                 "windows" => false,
                 _ => return None,
             };
-            let sign_in = if mac {
-                "Allow automatic sign-in on websites"
-            } else {
-                "Sign in automatically"
-            };
-            let passwords = rows([
-                (
-                    "passwordSuggestions",
-                    "Show built-in password suggestions",
-                    f.password_suggestions,
-                ),
-                (
-                    "offerToSavePasswords",
-                    "Offer to save passwords",
-                    f.offer_to_save_passwords,
-                ),
-                ("automaticSignIn", sign_in, f.automatic_sign_in),
-            ]);
-            let forms = rows([
-                (
-                    "fillAddresses",
-                    "Fill addresses and contact details",
-                    f.fill_addresses,
-                ),
-                (
-                    "fillPaymentMethods",
-                    "Fill payment methods",
-                    f.fill_payment_methods,
-                ),
-            ]);
-            (!passwords.is_empty() || !forms.is_empty()).then_some(Controls {
+            let controls = Controls {
                 mac,
-                passwords,
-                forms,
-            })
+                password_suggestions: f.password_suggestions,
+                offer_to_save_passwords: f.offer_to_save_passwords,
+                automatic_sign_in: f.automatic_sign_in,
+                fill_addresses: f.fill_addresses,
+                fill_payment_methods: f.fill_payment_methods,
+                managers: f.managers,
+            };
+            (controls.passwords() || controls.forms()).then_some(controls)
         })
     }
 }

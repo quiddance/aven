@@ -1,7 +1,7 @@
 //! The owner binds this presentation to one profile. No profile ID, path or URL is sent back.
-use crate::preferences::{present, Binding, Group, Menu};
+use crate::preferences::{present, Binding, Group, Menu, PageStyle};
 use aven_desktop_identity::Id;
-use eidos::{style, Align, Choice, Icon, Justify, Ui};
+use eidos::{style, Align, Choice, Justify, Ui};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -97,31 +97,12 @@ fn page_rows(ui: &mut Ui, mac: bool, binding: &Binding) {
         ),
     ];
     for (key, title, symbol) in pages {
-        let action = binding.clone();
-        let live = binding.clone();
-        ui.row(
-            style! {align: Align::Center, justify: Justify::SpaceBetween},
-            |ui| {
-                if !mac {
-                    ui.decorative_text(move || title.into());
-                }
-                ui.button_content(
-                    title,
-                    move || action.send("page", key),
-                    |ui| {
-                        if mac {
-                            ui.template_icon(symbol, Icon::Link);
-                            ui.decorative_text(move || title.into())
-                                .style(|| style! {grow: 1});
-                            ui.template_icon("arrow.right", Icon::Forward);
-                        } else {
-                            ui.decorative_text(|| "Open".into());
-                        }
-                    },
-                )
-                .style(move || style! {grow: if mac {1} else {0}, enabled: live.enabled()});
-            },
-        );
+        let style = if mac {
+            PageStyle::Link(symbol)
+        } else {
+            PageStyle::Open
+        };
+        binding.page(ui, key, title, style, true);
     }
 }
 
