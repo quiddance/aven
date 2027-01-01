@@ -502,6 +502,13 @@ private func checkPanes(
         let profile = workspace.profiles.first?.id
     else { return false }
     general.retire()
+    guard let catalog = SearchProvider(name: "Catalog", queryURL: "https://catalog.invalid/?q={query}"),
+        let index = SearchProvider(name: "Index", queryURL: "https://index.invalid/{query}")
+    else { return false }
+    func seed(_ value: inout Workspace) {
+        precondition(value.updateProfilePreferences(profile) { $0.searchProviders = [catalog, index] })
+    }
+    if let owner { try owner.mutate { seed(&$0) } } else { seed(&workspace) }
     let selected = Profiles.Selection(profile: profile, generation: UUID())
     let target = navigation.snapshot.scope
     let first = UUID()
@@ -512,7 +519,7 @@ private func checkPanes(
             search: .init(
                 selection: selected, revision: 100 + step,
                 providers: [.init(key: first, name: "Local"), .init(key: second, name: "Reference")],
-                selected: step > 4 ? second : first, suggestions: step > 5, manage: true))
+                selected: step > 4 ? second : first, suggestions: step > 5, manage: true), customProviders: step >= 7)
         if owner != nil { return .windows(selection: selected, engine: engine) }
         return .macOS(
             .init(
@@ -525,6 +532,7 @@ private func checkPanes(
     let requests: [Profiles.Effect] = [
         .chooseFolder(destination(1)), .ask(destination(2), true), .page(destination(3), .privacy),
         .engine(destination(104), second), .suggestions(destination(105), true), .page(destination(106), .search),
+        .confirmRemoveProvider(destination(7), index.id),
     ]
     for (index, request) in requests.enumerated() {
         try rows()

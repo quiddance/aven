@@ -632,7 +632,8 @@ fn preferences_window(window: &Id, windows: bool) {
     assert!(click(&mut ui, profiles));
     let mut old_folder = None;
     let mut old_engine = None;
-    for revision in 1..=7 {
+    let mut old_remove = None;
+    for revision in 1..=8 {
         let nav = line();
         let frame = line();
         assert!(view.present(
@@ -651,6 +652,12 @@ fn preferences_window(window: &Id, windows: bool) {
         old_folder = Some(folder);
         let ask = node(&ui, "Ask where to save each download");
         let engine = node(&ui, "Search engine");
+        assert_eq!(
+            ui.inspect()
+                .iter()
+                .any(|n| n.text == "Command bar search providers"),
+            revision >= 7
+        );
         if let Some(stale) = old_engine.replace(engine) {
             assert!(!menus::pick(&mut ui, stale, 0));
         }
@@ -680,7 +687,20 @@ fn preferences_window(window: &Id, windows: bool) {
                 let manage = node(&ui, "Manage search engines");
                 assert!(click(&mut ui, manage));
             }
+            7 => {
+                let catalog = node(&ui, "Remove Catalog");
+                let remove = node(&ui, "Remove Index");
+                assert_ne!(catalog, remove);
+                assert!(ui
+                    .inspect()
+                    .iter()
+                    .any(|n| n.text == "https://index.invalid/{query}"));
+                old_remove = Some(remove);
+                assert!(click(&mut ui, remove));
+            }
             _ => {
+                assert!(!click(&mut ui, old_remove.unwrap()));
+                let remove = node(&ui, "Remove Index");
                 let section = node(&ui, "Passwords & Autofill");
                 assert!(click(&mut ui, section));
                 let nav = line();
@@ -693,6 +713,7 @@ fn preferences_window(window: &Id, windows: bool) {
                         frame: controls.as_bytes()
                     }
                 ));
+                assert!(!click(&mut ui, remove));
                 assert!(!menus::pick(&mut ui, engine, 0));
                 assert!(!click(&mut ui, folder));
                 assert!(!ui
