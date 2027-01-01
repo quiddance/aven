@@ -1,7 +1,7 @@
 import AvenCore
 import Foundation
 
-/// Inactive preference switches only. No saved items or manager actions cross this boundary.
+/// Inactive preference switches and manager buttons. Saved items and URLs stay out of the view.
 final class DesktopAutofillPresentation {
     typealias Navigation = DesktopSettingsNavigation
     typealias Access = DesktopProfileAccess<DesktopAutofillPresentation>
@@ -18,6 +18,19 @@ final class DesktopAutofillPresentation {
         let preferences: ProfileAutofillPreferences.Snapshot
         let hasEngine: Bool
         let pending: Bool
+        let canOpenPages: Bool
+
+        init(
+            selection: Selection, revision: UInt64, preferences: ProfileAutofillPreferences.Snapshot,
+            hasEngine: Bool, pending: Bool, canOpenPages: Bool = false
+        ) {
+            self.selection = selection
+            self.revision = revision
+            self.preferences = preferences
+            self.hasEngine = hasEngine
+            self.pending = pending
+            self.canOpenPages = canOpenPages
+        }
     }
 
     enum Field: String, CaseIterable {
@@ -26,6 +39,7 @@ final class DesktopAutofillPresentation {
 
     enum Effect: Equatable {
         case set(Target, Field, Bool)
+        case page(Target, DesktopProfileSettingsPage)
     }
 
     private struct Toggle: Encodable, Equatable {
@@ -39,6 +53,7 @@ final class DesktopAutofillPresentation {
         let revision: UInt64
         let style: String
         let passwordSuggestions, offerToSavePasswords, automaticSignIn, fillAddresses, fillPaymentMethods: Toggle?
+        let managers: Bool?
 
         subscript(field: Field) -> Toggle? {
             switch field {
@@ -58,13 +73,17 @@ final class DesktopAutofillPresentation {
         let frame: Frame
 
         func effect(_ suffix: Data) -> Effect? {
+            let target = Target(selection: access.selection, engineRevision: engine.revision)
             for field in Field.allCases {
                 guard let toggle = frame[field], toggle.enabled,
                     suffix.elementsEqual("\(field.rawValue)|\(toggle.checked ? 0 : 1)".utf8)
                 else { continue }
-                let target = Target(selection: access.selection, engineRevision: engine.revision)
                 return .set(target, field, !toggle.checked)
             }
+            guard frame.managers == true else { return nil }
+            if suffix.elementsEqual("page|passwords".utf8) { return .page(target, .passwords) }
+            if suffix.elementsEqual("page|addresses".utf8) { return .page(target, .addresses) }
+            if suffix.elementsEqual("page|payments".utf8) { return .page(target, .payments) }
             return nil
         }
     }
@@ -120,8 +139,10 @@ final class DesktopAutofillPresentation {
             window: scope.window, session: session, revision: revision, style: evidence.style,
             passwordSuggestions: toggle(.passwordSuggestions), offerToSavePasswords: toggle(.offerToSavePasswords),
             automaticSignIn: toggle(.automaticSignIn), fillAddresses: toggle(.fillAddresses),
-            fillPaymentMethods: toggle(.fillPaymentMethods))
-        guard Field.allCases.contains(where: { frame[$0] != nil }) else { return nil }
+            fillPaymentMethods: toggle(.fillPaymentMethods),
+            managers: engine.hasEngine ? engine.canOpenPages && !engine.pending : nil)
+        guard (engine.hasEngine && engine.canOpenPages) || Field.allCases.contains(where: { frame[$0] != nil })
+        else { return nil }
         return Presentation(access: evidence, engine: engine, frame: frame)
     }
 }
