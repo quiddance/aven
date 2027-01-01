@@ -9,7 +9,7 @@ owns focus. Neither menu opens. These frames cover only the resting header.
 ## Reference and candidate
 
 Reviewed on 1 January 2027 using Aven's own Mac sources at
-dbcc41058644399a277b1ed6dd0a672e1af7a5a9. The pinned snapshot stays fixed
+430a586276f1b90307ed8b6689ffbeac2e9a637b. The pinned snapshot stays fixed
 when main moves. The [linker](build.py) generates a temporary SwiftUI view
 from [ProfileSettings.swift](../../../../platforms/macos/Sources/AvenUI/ProfileSettings.swift).
 It keeps lines 1–9, 11–14, 31–34 and 145–176, including the header's original

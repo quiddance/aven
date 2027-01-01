@@ -10,8 +10,8 @@ supplies the visibility and activation checks, dispatcher and watchdog.
 
 ## Reference and scope
 
-Reviewed Aven main `dbcc41058644399a277b1ed6dd0a672e1af7a5a9` and the
-candidate base `9fc75e96` on 1 January 2027 UTC. Verify all reference inputs
+Reviewed Aven main `430a586276f1b90307ed8b6689ffbeac2e9a637b` and the
+candidate base `c5f8a3cd` on 1 January 2027 UTC. Verify all reference inputs
 against that main commit before compiling, including WinUI, its Chromium
 bridge headers, desktop icons and prototype headers, and the font assets.
 The reference instantiates [ProfileSettings](../../../../platforms/windows/WinUI/ProfileSettings.h)

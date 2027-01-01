@@ -13,7 +13,7 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[3]
 OUT = ROOT / ".local/visual-profile-mac"
-MAIN = "dbcc41058644399a277b1ed6dd0a672e1af7a5a9"
+MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
 PROFILE = Path("platforms/macos/Sources/AvenUI/ProfileSettings.swift")
 FILE_SHA = "2511e8218419ad7570f865567bca3c187ebca4bc005b87ad4c49fc95fced1c90"
 CONTROLS_SHA = "b3af939bc71d05eb25068f3286b450541d2040d46504b4f71686616558fd9f2f"

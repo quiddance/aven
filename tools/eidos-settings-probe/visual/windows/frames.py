@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 
-MAIN = "dbcc41058644399a277b1ed6dd0a672e1af7a5a9"
+MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
 ROLES = {"ref1": "main", "cand1": "candidate", "ref2": "main", "cand2": "candidate"}
 HEIGHT = 216
 CASES = [(theme, width, index) for theme in ("light", "dark") for width in (610, 510) for index in (0, 1)]

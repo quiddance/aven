@@ -15,7 +15,7 @@ SOURCE = Path(__file__).parents[1] / "eidos-settings-probe/visual/windows/frames
 SPEC = importlib.util.spec_from_file_location("profile_windows_frames", SOURCE)
 frames = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(frames)
-MAIN = "dbcc41058644399a277b1ed6dd0a672e1af7a5a9"
+MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
 HEAD = "c" * 40
 BUILD = "b" * 64
 
