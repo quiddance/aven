@@ -15,6 +15,7 @@ final class DesktopWebsiteRulesPresentation {
     }
 
     enum Effect: Equatable {
+        case add(host: String, expected: UUID?, requested: UUID)
         case assign(host: String, expected: UUID, requested: UUID?)
         case done
     }
@@ -30,6 +31,7 @@ final class DesktopWebsiteRulesPresentation {
         let revision: UInt64
         let style: String
         let profiles: [String]
+        let draftProfile: Int
         let rules: [Rule]
     }
 
@@ -69,6 +71,9 @@ final class DesktopWebsiteRulesPresentation {
     private let navigation: Navigation
     private weak var owner: DesktopWorkspace?
     private let macSource: UUID?
+    private var draftProfile: UUID?
+    private var token: UInt64 = 0
+    private var pending: (host: String, requested: UUID)?
 
     init(navigation: Navigation, owner: DesktopWorkspace) {
         self.navigation = navigation
@@ -81,9 +86,18 @@ final class DesktopWebsiteRulesPresentation {
         self.macSource = macSource
     }
 
-    func retire() { delivery.retire() }
+    func retire() {
+        delivery.retire()
+        pending = nil
+        draftProfile = nil
+    }
 
-    func present(from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Data? {
+    func present(
+        from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, mac: Mac? = nil,
+        draftProfile: UUID? = nil
+    ) -> Data? {
+        pending = nil
+        self.draftProfile = draftProfile
         guard let data = delivery.present({ read(scope, current, admitted, mac) }), data.count <= 1 << 20 else {
             retire()
             return nil
@@ -95,8 +109,51 @@ final class DesktopWebsiteRulesPresentation {
         delivery.isCurrent { read($0, current, admitted, mac) }
     }
 
+    /// A stale editor cannot replace the current draft. Every current edit,
+    /// including invalid input, withdraws the previous Add action.
+    func validate(
+        _ text: String, profile: Int, revision: UInt64, current: Navigation.Host, admitted: Bool, mac: Mac? = nil
+    ) -> UInt64? {
+        guard revision == self.revision else { return nil }
+        pending = nil
+        var observed: Presentation?
+        guard
+            delivery.isCurrent({
+                observed = read($0, current, admitted, mac)
+                return observed
+            }), let observed, observed.ids.indices.contains(profile),
+            text.utf8.count <= 16_384, !text.utf8.contains(0), token < .max,
+            let workspace = mac?.workspace ?? owner?.snapshot,
+            workspace.canAddWebsiteRule(text, profile: observed.ids[profile]),
+            let host = WebsiteProfile.host(from: text), Self.validLabel(host),
+            WebsiteProfile.host(from: host) == host
+        else { return nil }
+        token += 1
+        pending = (host, observed.ids[profile])
+        return token
+    }
+
     func resolve(_ data: Data, current: Navigation.Host, admitted: Bool, mac: Mac? = nil) -> Effect? {
-        delivery.resolve(data, read: { read($0, current, admitted, mac) }) { $0.effect($1) }
+        let draft = pending
+        return delivery.resolve(
+            data,
+            read: {
+                pending = nil
+                return read($0, current, admitted, mac)
+            }
+        ) { presentation, bytes in
+            guard let draft, bytes.elementsEqual("add|\(token)".utf8) else { return presentation.effect(bytes) }
+            guard let workspace = mac?.workspace ?? owner?.snapshot,
+                workspace.canAddWebsiteRule(draft.host, profile: draft.requested)
+            else { return nil }
+            return .add(
+                host: draft.host, expected: workspace.websiteProfiles?[draft.host], requested: draft.requested)
+        }
+    }
+
+    private static func validLabel(_ value: String) -> Bool {
+        value.utf8.count <= 4096 && value.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
+            && !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
     }
 
     private func read(
@@ -130,32 +187,29 @@ final class DesktopWebsiteRulesPresentation {
         let profiles = workspace.profilesAvailable(toSpace: space.id)
         let assignments = workspace.websiteProfiles ?? [:]
         guard profiles.count <= 4096, assignments.count <= 4096 else { return nil }
-        func validLabel(_ value: String) -> Bool {
-            value.utf8.count <= 4096 && value.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
-                && !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
-        }
         var positions: [UUID: Int] = [:]
         // Each row's picker materializes its own copy of the complete option list.
         var pickerBytes = 0
         for (index, profile) in profiles.enumerated() {
             guard positions.updateValue(index, forKey: profile.id) == nil,
-                owner?.profileIsAccessible(profile.id) != false, validLabel(profile.name)
+                owner?.profileIsAccessible(profile.id) != false, Self.validLabel(profile.name)
             else { return nil }
             pickerBytes += profile.name.utf8.count + 64
         }
-        guard positions[space.profileID] != nil, pickerBytes <= 1 << 20,
-            assignments.count <= (8 << 20) / pickerBytes
+        guard let active = positions[space.profileID], pickerBytes <= 1 << 20,
+            assignments.count + 1 <= (8 << 20) / pickerBytes
         else { return nil }
         var rules: [Rule] = []
         for (host, id) in assignments.sorted(by: { $0.key < $1.key }) {
-            guard let index = positions[id], validLabel(host), WebsiteProfile.host(from: host) == host,
+            guard let index = positions[id], Self.validLabel(host), WebsiteProfile.host(from: host) == host,
                 WebsiteProfile.allowsAssignment(for: host)
             else { return nil }
             rules.append(Rule(host: host, selected: index))
         }
         let frame = Frame(
             window: scope.window, session: session, revision: revision, style: style,
-            profiles: profiles.map(\.name), rules: rules)
+            profiles: profiles.map(\.name), draftProfile: draftProfile.flatMap { positions[$0] } ?? active, rules: rules
+        )
         return Presentation(
             scope: scope, frame: frame, sourceRevision: sourceRevision, access: owner?.protectedAccessRevision,
             space: space.id, profile: space.profileID, ids: profiles.map(\.id))
