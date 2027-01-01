@@ -106,6 +106,11 @@ final class DesktopProfilePicker {
         return latest
     }
 
+    static func validLabel(_ name: String) -> Bool {
+        name.utf8.count <= 4096 && name.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
+            && !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+    }
+
     private func read(
         _ scope: Navigation.Scope, _ host: Navigation.Host, _ admitted: Bool, _ availability: Availability
     ) -> Presentation? {
@@ -138,10 +143,7 @@ final class DesktopProfilePicker {
                 return nil
             }
             guard accessible(profile.id) else { continue }
-            guard ids.count < 256, profile.name.utf8.count <= 4096,
-                profile.name.unicodeScalars.contains(where: { !$0.properties.isWhitespace }),
-                !profile.name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
-            else { return nil }
+            guard ids.count < 256, Self.validLabel(profile.name) else { return nil }
             ids.append(profile.id)
             labels.append(profile.name)
         }
