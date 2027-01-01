@@ -2,7 +2,7 @@
 mod editor;
 use aven_command_ui::{CommandRows, Empty, Handle, Row, Status};
 pub use editor::{CommandEditor, EditorEvent, EditorInput, EditorPlatform, TabRequest};
-use eidos::{batch, signal, style, Layout, Signal, Ui};
+use eidos::{batch, signal, style, GridFlow, GridTrack, Justify, Layout, Signal, Ui};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,10 +60,36 @@ impl Item {
     }
 }
 
-fn controls(ui: &mut Ui, layout: Layout, rows: Signal<Vec<Item>>, emit: Rc<dyn Fn(Intent)>) {
+const TILE_HEIGHT: f32 = 52.;
+const ROW_HEIGHT: f32 = 43.;
+const ROW_GAP: f32 = 3.;
+
+enum Group {
+    Frequent(EditorPlatform),
+    Ranked,
+}
+
+fn controls(ui: &mut Ui, group: Group, rows: Signal<Vec<Item>>, emit: Rc<dyn Fn(Intent)>) {
+    let (layout, container, height) = match group {
+        Group::Frequent(platform) => {
+            // The fixed track leaves breathing room below the tiles on Mac and above on Windows.
+            let (inset, gap, align) = match platform {
+                EditorPlatform::Mac => (12., 8., Justify::Start),
+                EditorPlatform::Windows => (8., 6., Justify::End),
+            };
+            let strip = style! {
+                height:TILE_HEIGHT + inset, shrink:0, padding_x:inset, gap_x:gap,
+                grid_rows:vec![GridTrack::points(TILE_HEIGHT)], align_content:align,
+                grid_flow:GridFlow::Column, grid_auto_column:GridTrack::fraction(1.)
+            };
+            (Layout::Grid, strip, TILE_HEIGHT)
+        }
+        Group::Ranked => (Layout::Column, style! {gap:ROW_GAP}, ROW_HEIGHT),
+    };
+    let visible = rows.clone();
     ui.for_each_keyed_layout(
         layout,
-        style! {gap: 4},
+        container,
         move || rows.get(),
         |item| item.key,
         move |ui, item| {
@@ -94,12 +120,15 @@ fn controls(ui: &mut Ui, layout: Layout, rows: Signal<Vec<Item>>, emit: Rc<dyn F
             );
             button.style(move || {
                 let mut style = tokens.list_item_style();
+                style.height = Some(height);
+                style.shrink = 0.;
                 style.enabled = Some(enabled.with(|row| row.enabled));
                 style
             });
             button.button_accessible_label(move || label.with(|row| row.label.clone()));
         },
-    );
+    )
+    .visible(move || visible.with(|items| !items.is_empty()));
 }
 
 #[derive(Clone, PartialEq)]
@@ -131,7 +160,10 @@ impl Hint {
 }
 
 fn status_rows(ui: &mut Ui, hints: Signal<Vec<Hint>>) {
-    ui.for_each_keyed(
+    let visible = hints.clone();
+    ui.for_each_keyed_layout(
+        Layout::Column,
+        style! {gap:ROW_GAP},
         move || hints.get(),
         |hint| matches!(hint, Hint::History),
         |ui, hint| {
@@ -140,7 +172,7 @@ fn status_rows(ui: &mut Ui, hints: Signal<Vec<Hint>>) {
                 Hint::History => (11., 8.),
             };
             ui.row(
-                style! {height:43,shrink:0,padding_x:inset,align:eidos::Align::Center},
+                style! {height:ROW_HEIGHT,shrink:0,padding_x:inset,align:eidos::Align::Center},
                 |ui| {
                     ui.text(move || match hint.get() {
                         Hint::Empty(text) => text,
@@ -152,10 +184,12 @@ fn status_rows(ui: &mut Ui, hints: Signal<Vec<Hint>>) {
                 },
             );
         },
-    );
+    )
+    .visible(move || visible.with(|items| !items.is_empty()));
 }
 
 pub struct CommandView {
+    platform: EditorPlatform,
     session: Rc<str>,
     model: CommandRows,
     current: Rc<Cell<Option<u64>>>,
@@ -175,11 +209,16 @@ impl CommandView {
 
     /// Prepare a scoped receiver before a keyed subtree is constructed.
     pub fn prepare(session: &str) -> Option<Self> {
+        Self::prepare_for(session, EditorPlatform::native())
+    }
+
+    fn prepare_for(session: &str, platform: EditorPlatform) -> Option<Self> {
         let model = CommandRows::new(session)?;
         let current = Rc::new(Cell::new(None));
         let list = signal(Vec::new());
         let frequent = signal(Vec::new());
         Some(Self {
+            platform,
             session: session.into(),
             model,
             current,
@@ -200,18 +239,26 @@ impl CommandView {
             }
         });
         ui.column(style! {}, |ui| {
-            controls(ui, Layout::Column, self.list.clone(), send.clone());
-            status_rows(ui, self.hints.clone());
-            controls(ui, Layout::Row, self.frequent.clone(), send);
+            controls(
+                ui,
+                Group::Frequent(self.platform),
+                self.frequent.clone(),
+                send.clone(),
+            );
+            let list = self.list.clone();
+            let hints = self.hints.clone();
+            ui.column(style! {padding:8, gap:ROW_GAP}, |ui| {
+                controls(ui, Group::Ranked, self.list.clone(), send);
+                status_rows(ui, self.hints.clone());
+            })
+            .visible(move || {
+                list.with(|items| !items.is_empty()) || hints.with(|items| !items.is_empty())
+            });
         });
     }
 
     /// Deliver every owner revision, including missing frames, synchronously.
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
-        self.apply_for(EditorPlatform::native(), revision, bytes)
-    }
-
-    fn apply_for(&mut self, platform: EditorPlatform, revision: u64, bytes: Option<&[u8]>) -> bool {
         let previous = self.current.take();
         self.model.replace(revision, bytes);
         let Some(rows) = self.model.rows() else {
@@ -242,7 +289,7 @@ impl CommandView {
             .iter()
             .map(|row| build(row, Action::Frequent(row.handle)))
             .collect();
-        let hints = Hint::from_status(platform, rows.status);
+        let hints = Hint::from_status(self.platform, rows.status);
         self.current.set(Some(revision));
         batch(|| {
             self.list.set(list);
