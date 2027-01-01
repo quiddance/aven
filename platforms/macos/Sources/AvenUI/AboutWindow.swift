@@ -38,7 +38,7 @@ struct AboutView: View {
     var body: some View {
         VStack(spacing: 20) {
             VStack(spacing: 12) {
-                Image(nsImage: avenIcon(store.preferences.icon) ?? NSApp.applicationIconImage)
+                Image(nsImage: NSApp.applicationIconImage)
                     .resizable().interpolation(.high).frame(width: 80, height: 80)
                     .accessibilityHidden(true)
                 Text(BrowserDistribution.name()).font(.system(size: 23, weight: .bold))

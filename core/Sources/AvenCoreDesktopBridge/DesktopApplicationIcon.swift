@@ -1,7 +1,7 @@
 import AvenCore
 import Foundation
 
-private let desktopApplicationIcons = ["ivory", "cobalt", "midnight", "ember"]
+private let desktopApplicationIcons = AppIconPreset.allCases.map(\.rawValue)
 
 @c(aven_core_workspace_get_application_icon)
 public func getDesktopApplicationIcon(_ handle: UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>? {

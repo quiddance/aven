@@ -35,8 +35,24 @@
   id name =
       CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("variant"), domain));
   NSImage* image = nil;
-  if ([name isKindOfClass:NSString.class] &&
-      [@[ @"cobalt", @"midnight", @"ember" ] containsObject:name]) {
+  // Custom choices carry only a fixed-size premultiplied sRGB bitmap.
+  // Never open a workspace path or decode a supplied file in the Dock.
+  const NSInteger side = 256;
+  if ([name isKindOfClass:NSData.class] && [name length] == side * side * 4) {
+    CGDataProviderRef provider =
+        CGDataProviderCreateWithCFData((__bridge CFDataRef)name);
+    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef bitmap =
+        CGImageCreate(side, side, 8, 32, side * 4, rgb,
+                      (CGBitmapInfo)kCGImageAlphaPremultipliedLast, provider,
+                      NULL, true, kCGRenderingIntentDefault);
+    if (bitmap)
+      image = [[NSImage alloc] initWithCGImage:bitmap size:NSZeroSize];
+    CGImageRelease(bitmap);
+    CGColorSpaceRelease(rgb);
+    CGDataProviderRelease(provider);
+  } else if ([name isKindOfClass:NSString.class] &&
+             [@[ @"cobalt", @"midnight", @"ember" ] containsObject:name]) {
     // Reuse the containing app's signed artwork. NSBundle.mainBundle belongs
     // to the Dock host here.
     NSURL* contents = plugin.bundleURL.URLByDeletingLastPathComponent
