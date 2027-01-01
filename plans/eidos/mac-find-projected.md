@@ -66,3 +66,36 @@ physical input, accessibility traversal or other SDK revisions.
 | first | retained | `4b5dc55c59e5aeb29bf57d9a01f48f00ad8eb4906657afa4049833b83a1b3b15` | `a5fa0932baba9984167a46a75c6ce483c60f9cbc1c7e6f663cdcde47945e150c` |
 | second | fresh | `f9b19ce6783678bb16537a7dde3379324b99a5054e0271b6031e674f99537b34` | `ffedf2c1f802c1385db51d4f6b542ed403a26243fa749a97985aa65a3185c31c` |
 | second | retained | `110686309eb2b7426671475571ff238791d504f3ddfc2ceac457f6dd2197f5d8` | `d515719f07de087d914906c5ffb616decc830318f87ff116fa5b9b7a871f3df5` |
+
+## Public Mac field candidate · QUI-755
+
+On 1 January 2027 UTC, [Eidos #61](https://github.com/quiddance/eidos/pull/61)
+at `f5a4bf3bf48de78ecbab3ba01a651f9bea5aad5f` passed the same fresh and
+retained Find plans against main `dbcc41058644399a277b1ed6dd0a672e1af7a5a9`.
+Use Aven collector `bea2b27126a01705d69f4b852147522af629fa1c` and the
+five features above with `--eidos 61`. The ordinary host uses the
+projected field, layered artwork and SwiftUI count. Omit all template
+diagnostic options. The reference reused the clean main build inputs
+from [QUI-751](desktop-snapshots.md#ordinary-find-controls-on-eidos-58--qui-751)
+and was relinked for this collector.
+
+Each of two separate hidden macOS 26.6.2 ARM64 guest sessions used
+100% scale, en-US, normal contrast and motion. Both sessions returned
+20/20 fresh and 20/20 retained exact matches, with zero pixel differences
+for each cross comparison and each repeat. All 320 raw captures also
+matched their corresponding QUI-751 native references byte for byte.
+Both sessions stopped and retired the temporary copies.
+
+This result qualifies the combination above for the tested panels.
+The ordinary #58 failures stand. No pinned dependency, snapshot, threshold,
+production route or E2E changed. Physical input, real browser focus changes,
+accessibility, transitions and the Windows differences remain open.
+
+| Input | SHA-256 |
+| --- | --- |
+| Relinked native reference | `6687eaf1d05a1c90dfe96ac1b0e8a13c39998822a9497c80ba5e86f6392da201` |
+| Projected candidate | `ca60409e72f75112d7ae0c60fc4903854828ba2fb6b5ebab2453fc7042590394` |
+| First fresh reference manifest | `7eb95bc7b61c2783ac0d368623995da9228320aa20f5d9dd3563291ea4b739ff` |
+| First retained reference manifest | `d88f3d581ae5902ca3a6eca75e7cf0a0d11a69c39e887243aec3a10d45ded731` |
+| Second fresh reference manifest | `1866c4aae421ceba873d06f11c5c3e2da39bb4c64afe8f077236d87ecd6e969a` |
+| Second retained reference manifest | `7e344217281058322e96809e8eccd5af7304d4605bdcc83461bb8b7aeae048de` |
