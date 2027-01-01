@@ -6,30 +6,6 @@ import Foundation
 
 @MainActor
 final class MacFindBinding: ObservableObject {
-    private struct Intent: Decodable {
-        struct Keys: Decodable {
-            let shift, command, control, alt: Bool
-        }
-        let generation: UInt64
-        let query_revision: UInt64?
-        let edit, action, error: String?
-        let submit: Keys?
-
-        static func decode(_ bytes: Data) -> Self? {
-            guard bytes.count <= 1 << 20, let event = try? JSONDecoder().decode(Self.self, from: bytes),
-                let fields = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]
-            else { return nil }
-            if event.action == "find.close" { return fields.count == 2 ? event : nil }
-            guard fields.count == 3, let tag = event.query_revision, tag > 0 else { return nil }
-            if let keys = fields["submit"] as? [String: Any], keys.count == 4, event.submit != nil { return event }
-            guard
-                event.action == "find.previous" || event.action == "find.next"
-                    || event.error == "edit-undelivered" || event.edit != nil
-            else { return nil }
-            return event
-        }
-    }
-
     private let store: AvenStore
     private weak var host: EidosHost?
     private weak var page: AVPage?
@@ -167,14 +143,14 @@ final class MacFindBinding: ObservableObject {
     }
 
     private func receive(_ bytes: Data) {
-        guard current, let event = Intent.decode(bytes),
+        guard current, let event = FindWireIntent.decode(bytes),
             event.generation == generation
         else { return }
         if event.action == "find.close" {
             store.dismissFind()
             return
         }
-        guard let tag = event.query_revision, tag >= revision else { return }
+        guard let tag = event.queryRevision, tag >= revision else { return }
         if event.error != nil {
             guard tag > revision || tag == .max else { return }
             fail()
