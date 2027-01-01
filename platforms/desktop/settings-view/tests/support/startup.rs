@@ -1,13 +1,28 @@
 use eidos::{eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
 
 pub fn switches(ui: &mut Ui, values: [bool; 2], enabled: [bool; 2]) -> [u32; 2] {
+    named_switches(
+        ui,
+        "Startup",
+        [
+            "Restore browsing windows when Aven opens",
+            "Warn before quitting",
+        ],
+        values,
+        enabled,
+    )
+}
+
+pub fn named_switches(
+    ui: &mut Ui,
+    heading: &str,
+    labels: [&str; 2],
+    values: [bool; 2],
+    enabled: [bool; 2],
+) -> [u32; 2] {
     let nodes = ui.inspect();
-    assert!(nodes.iter().any(|n| n.text == "Startup"));
-    let ids = [
-        "Restore browsing windows when Aven opens",
-        "Warn before quitting",
-    ]
-    .map(|label| {
+    assert!(nodes.iter().any(|n| n.text == heading));
+    let ids = labels.map(|label| {
         assert!(nodes.iter().any(|n| n.text == label));
         nodes
             .iter()
