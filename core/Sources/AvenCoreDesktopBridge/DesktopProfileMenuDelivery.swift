@@ -1,5 +1,30 @@
 import Foundation
 
+/// Envelope and canonical ordinal shared by the checked sidebar menus.
+enum DesktopCheckedMenu {
+    static func fits(_ labels: [String], fixed: String, separator: Bool) -> Bool {
+        let records = labels.count + (separator ? 2 : 1)
+        guard records <= 256 else { return false }
+        var bytes = 4 + 20 * records + fixed.utf8.count + 8
+        for label in labels {
+            guard label.utf8.count <= 256, DesktopProfilePicker.validLabel(label),
+                !label.unicodeScalars.contains(where: { $0 == "\u{2028}" || $0 == "\u{2029}" })
+            else { return false }
+            bytes += label.utf8.count
+        }
+        return bytes <= 65536
+    }
+
+    static func index(_ bytes: Data, prefix: String) -> Int? {
+        let action = prefix.utf8
+        guard bytes.count <= action.count + 3, bytes.starts(with: action),
+            let index = Int(String(decoding: bytes.dropFirst(action.count), as: UTF8.self)),
+            index >= 0, bytes.dropFirst(action.count).elementsEqual(String(index).utf8)
+        else { return nil }
+        return index
+    }
+}
+
 /// One checked profile menu. The host supplies fresh evidence before interpreting any action.
 final class DesktopProfileMenuDelivery<Context: Equatable> {
     enum Kind { case space, website }
@@ -33,23 +58,11 @@ final class DesktopProfileMenuDelivery<Context: Equatable> {
         retired = true
     }
 
-    private func fits(_ labels: [String]) -> Bool {
-        // Both menus contain one fixed action. Only Set Profile adds a separator.
-        let records = labels.count + (kind == .space ? 2 : 1)
-        guard records <= 256 else { return false }
-        let fixed = kind == .space ? "New Profile…" : "No Website Rule"
-        var bytes = 4 + 20 * records + fixed.utf8.count + 8
-        for label in labels {
-            guard label.utf8.count <= 256, DesktopProfilePicker.validLabel(label),
-                !label.unicodeScalars.contains(where: { $0 == "\u{2028}" || $0 == "\u{2029}" })
-            else { return false }
-            bytes += label.utf8.count
-        }
-        return bytes <= 65536
-    }
-
     func present(_ read: @autoclosure () -> Opening?) -> Data? {
-        guard !retired, active == nil, let opening = read(), fits(opening.profiles.labels) else {
+        let fixed = kind == .space ? "New Profile…" : "No Website Rule"
+        guard !retired, active == nil, let opening = read(),
+            DesktopCheckedMenu.fits(opening.profiles.labels, fixed: fixed, separator: kind == .space)
+        else {
             retire()
             return nil
         }
@@ -81,14 +94,11 @@ final class DesktopProfileMenuDelivery<Context: Equatable> {
             retire()
             return (active.context, nil)
         }
-        let action = (prefix + (kind == .space ? "assign|" : "choose|")).utf8
-        guard bytes.count <= action.count + 3, bytes.starts(with: action),
-            let index = Int(String(decoding: bytes.dropFirst(action.count), as: UTF8.self)),
-            bytes.dropFirst(action.count).elementsEqual(String(index).utf8)
-        else { return nil }
+        let action = prefix + (kind == .space ? "assign|" : "choose|")
+        guard let index = DesktopCheckedMenu.index(bytes, prefix: action) else { return nil }
         let offset = kind == .space ? 0 : 1
         let ids = active.profiles.ids
-        guard index >= 0, index < ids.count + offset else { return nil }
+        guard index < ids.count + offset else { return nil }
         retire()
         guard index != active.selected else { return nil }
         return (active.context, index < offset ? nil : ids[index - offset])
