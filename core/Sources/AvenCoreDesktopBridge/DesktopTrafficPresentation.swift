@@ -57,6 +57,21 @@ final class DesktopTrafficPresentation {
 
         static let limit = 1 << 20
 
+        // Reserve both fixed fallback choices as well as each destination.
+        var pickerBudget: DesktopSettingsPickerBudget {
+            DesktopSettingsPickerBudget(labels: spaces, overhead: 160)
+        }
+
+        func canStageAddition(selected: UUID, index: Int?, budget: DesktopSettingsPickerBudget) -> Bool {
+            guard let index, revision < .max, budget.fits(ruleCount: rules.count + 1) else { return false }
+            var next = self
+            next.revision += 1
+            next.rules.append(Row(TrafficRule(pattern: "", spaceID: selected), space: index))
+            next.canSave = false
+            next.canAdd = false
+            return next.fits
+        }
+
         var fits: Bool {
             guard let bytes = try? JSONEncoder().encode(self) else { return false }
             return bytes.count <= Self.limit
@@ -65,7 +80,7 @@ final class DesktopTrafficPresentation {
 
     private struct Presentation: DesktopSettingsEvidence {
         let scope: Navigation.Scope
-        let frame: Frame
+        var frame: Frame
         let sourceRevision: UInt64
         let access: UInt64?
         let selected: UUID
@@ -83,6 +98,7 @@ final class DesktopTrafficPresentation {
     private var sheet: Navigation.Scope?
     private var draft: TrafficRulesDraft?
     private var retired = false
+    private var rejectedRows: Set<Int> = []
 
     init(navigation: Navigation, owner: DesktopWorkspace) {
         self.navigation = navigation
@@ -98,6 +114,7 @@ final class DesktopTrafficPresentation {
     func retire() {
         delivery.retire()
         draft = nil
+        rejectedRows.removeAll()
         retired = true
     }
 
@@ -119,6 +136,7 @@ final class DesktopTrafficPresentation {
             delivery.retire()
             return nil
         }
+        rejectedRows.removeAll()
         return data
     }
 
@@ -132,10 +150,44 @@ final class DesktopTrafficPresentation {
         _ text: String, revision: UInt64, current: Navigation.Host, admitted: Bool, mac: Mac? = nil
     ) -> String? {
         guard let latest = currentSource(revision, current, admitted, mac),
-            text.utf8.count <= 16_384, var copy = draft
+            rejectedRows.isEmpty, text.utf8.count <= 16_384, var copy = draft
         else { return nil }
         copy.testURL = text
         return copy.preview(in: latest.workspace)
+    }
+
+    /// Keep the editor and its revision alive. A rejected value belongs to
+    /// the field only, so it must be corrected before using the draft.
+    func editPattern(
+        _ text: String, row: Int, revision: UInt64, current: Navigation.Host, admitted: Bool, mac: Mac? = nil
+    ) -> (canSave: Bool, canAdd: Bool)? {
+        guard checkAdmission(admitted), let sheet, let latest = refreshDraft(sheet, current, admitted, mac),
+            revision == self.revision, var next = draft, next.unavailable == nil
+        else { return nil }
+        let updated = delivery.updateCurrent({ read($0, latest) }) { presentation in
+            // Collapse out-of-range indices to one marker until the next frame.
+            rejectedRows.insert(next.rules.indices.contains(row) ? row : -1)
+            guard next.rules.indices.contains(row), Self.valid(text), revision < .max else { return false }
+            next.rules[row].pattern = text
+            var frame = presentation.frame
+            frame.rules[row] = Row(next.rules[row], space: frame.rules[row].space)
+            frame.canSave = next.isValid(in: latest.workspace)
+            frame.canAdd = frame.canStageAddition(
+                selected: presentation.selected, index: presentation.spaces.firstIndex(of: presentation.selected),
+                budget: frame.pickerBudget)
+            // A successor revision has at least as many digits as the current
+            // one. Reserve the longer disabled Add flag for the next frame.
+            var successor = frame
+            successor.revision += 1
+            successor.canAdd = false
+            guard frame.canAdd || successor.fits else { return false }
+            presentation.frame = frame
+            return true
+        }
+        guard let updated else { return nil }
+        draft = next
+        rejectedRows.remove(row)
+        return rejectedRows.isEmpty ? (updated.frame.canSave, updated.frame.canAdd) : (false, false)
     }
 
     private func currentSource(
@@ -217,9 +269,7 @@ final class DesktopTrafficPresentation {
                 spaces.append(space.id)
                 frame.spaces.append(space.name)
             }
-            // Include Glance and Current Space. The per-option allowance also
-            // covers each picker’s decimal keys and Eidos storage overhead.
-            let budget = DesktopSettingsPickerBudget(labels: frame.spaces, overhead: 160)
+            let budget = frame.pickerBudget
             guard budget.fits(ruleCount: current.rules.count) else { return nil }
             for rule in current.rules {
                 guard let index = positions[rule.spaceID], Self.valid(rule.pattern) else { return nil }
@@ -233,15 +283,8 @@ final class DesktopTrafficPresentation {
                 frame.fallback = 2 + index
             }
             frame.canSave = current.isValid(in: workspace)
-            if let index = positions[workspace.selectedSpaceID], revision < .max,
-                budget.fits(ruleCount: current.rules.count + 1)
-            {
-                var next = frame
-                next.revision += 1
-                next.rules.append(Row(TrafficRule(pattern: "", spaceID: workspace.selectedSpaceID), space: index))
-                next.canSave = false
-                frame.canAdd = next.fits
-            }
+            frame.canAdd = frame.canStageAddition(
+                selected: workspace.selectedSpaceID, index: positions[workspace.selectedSpaceID], budget: budget)
         }
         return Presentation(
             scope: scope, frame: frame, sourceRevision: source.revision, access: source.access,
@@ -257,7 +300,7 @@ final class DesktopTrafficPresentation {
             retire()
             return .cancel
         }
-        guard var next = draft, next.unavailable == nil else { return nil }
+        guard rejectedRows.isEmpty, var next = draft, next.unavailable == nil else { return nil }
         if action == "save|1" {
             guard presentation.frame.canSave,
                 let preferences = next.applying(in: source.workspace, locked: source.locked)
