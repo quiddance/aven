@@ -256,3 +256,19 @@ fn file_tiles_wrap_at_compact_width() {
         }
     }
 }
+
+#[test]
+fn revoked_opening_rejects_even_newer_results() {
+    let (mut ui, mut list, log) = mount();
+    assert!(list.apply(frame(1)));
+    let old = id(&ui, VIDEO);
+    list.clear();
+    assert!(!list.apply(frame(2)));
+    assert!(!list.apply(frame(u64::MAX)));
+    assert!(!ui
+        .inspect()
+        .iter()
+        .any(|node| node.text == "Sample.mov" || node.label == TEXT));
+    assert!(!click(&mut ui, old));
+    assert!(log.borrow().is_empty());
+}

@@ -23,3 +23,7 @@ Eidos events. Native accessibility, focus after updates, live clipboard,
 scan and permission changes, thumbnails, menu presentation, preview,
 double-click or Return paste and drag remain outside this component check.
 The list only reports choices. It does not perform any of those effects.
+
+Calling `clear()` permanently retires this opening on dismissal or access
+loss. Mount with a fresh opening UUID to resume. A malformed newer projection
+clears the displayed content but permits recovery with a later valid revision.

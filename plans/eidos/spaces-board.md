@@ -29,3 +29,7 @@ screen reader and visual checks, live owner integration, complete sidebar
 presentation (Essential tiles, split panes, favicons, nesting and drag),
 editor and menu presentation. Edit uses text. Template icons use Eidos
 semantic fallbacks where host templates are unavailable. No default activation.
+
+Calling `clear()` permanently retires this opening on dismissal or access
+loss. Mount with a fresh opening UUID to resume. A malformed newer projection
+clears the displayed content but permits recovery with a later valid revision.

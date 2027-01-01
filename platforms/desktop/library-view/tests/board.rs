@@ -213,6 +213,8 @@ fn malformed_foreign_stale_and_dismissed_presentations_cannot_dispatch() {
     assert!(board.apply(frame(3)));
     let create = id(&ui, "New Space");
     board.clear();
+    assert!(!board.apply(frame(4)));
+    assert!(!board.apply(frame(u64::MAX)));
     assert!(!ui.inspect().iter().any(|n| n.text == "Draft"));
     assert!(!click(&mut ui, create));
     assert!(log.borrow().is_empty());
@@ -346,9 +348,11 @@ fn absent_board_releases_layout_and_drop_releases_owner() {
     let create = id(&ui, "New Space");
     assert!(click(&mut ui, create));
     assert!(visibility(&mut ui).is_empty());
-    board.clear();
+    let mut malformed = frame(2);
+    malformed.cards[1].id = WORK.into();
+    assert!(!board.apply(malformed));
     assert_eq!(visibility(&mut ui), [(root, 0)]);
-    assert!(board.apply(frame(2)));
+    assert!(board.apply(frame(3)));
     assert_eq!(visibility(&mut ui), [(root, 1)]);
     assert!(sentinel.upgrade().is_some());
     drop(board);
