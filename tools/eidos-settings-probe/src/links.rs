@@ -109,8 +109,30 @@ fn present_general(view: &mut SettingsPanes, revision: u64, navigation: &[u8]) -
 }
 
 fn present_shortcuts(view: &mut SettingsPanes, revision: u64, windows: bool) -> bool {
-    if revision == 6 {
+    if matches!(revision, 6 | 12) {
         return present_general(view, revision, &navigation(windows, revision, 1));
+    }
+    if (7..=11).contains(&revision) {
+        let mut frame = json!({
+            "version": 1, "window": WINDOW, "session": id(10).as_str(), "revision": revision,
+            "style": if windows { "windows" } else { "mac" },
+            "ads": revision == 7, "trackers": revision <= 8, "enabled": !matches!(revision, 9 | 10)
+        });
+        if matches!(revision, 9 | 10) {
+            let retry = revision == 10;
+            frame["diagnostics"] = json!({"enabled":retry,"paused":false,"retry":retry});
+            if retry {
+                frame["diagnostics"]["warning"] = json!("Try again");
+            }
+        }
+        return view.present(
+            revision,
+            &navigation(windows, revision, 3),
+            Pane::Protection {
+                revision,
+                frame: &serde_json::to_vec(&frame).unwrap(),
+            },
+        );
     }
     let disabled = revision == 3;
     let binding = if disabled {
@@ -180,20 +202,38 @@ pub extern "C" fn aven_shortcuts_probe_create(platform: u32) -> *mut Ui {
     }
     create(
         "space.aven.shortcutsprobe",
-        &[
-            (9, "1|record|0", "record"),
-            (9, "2|disable|0", "disable"),
-            (9, "3|reset|0", "reset"),
-            (9, "4|resetAll|confirm", "confirm"),
-            (2, "5|1", "general"),
-        ],
+        if platform == 2 {
+            &WINDOWS_JOURNEY
+        } else {
+            &MAC_JOURNEY
+        },
         move |view, n| present_shortcuts(view, n, platform == 2),
     )
 }
 
+const MAC_JOURNEY: [StepAction; 11] = shortcut_journey("9|shareDiagnostics|1");
+const WINDOWS_JOURNEY: [StepAction; 11] = shortcut_journey("9|localDiagnostics|1");
+type StepAction = (u8, &'static str, &'static str);
+
+const fn shortcut_journey(diagnostics: &'static str) -> [StepAction; 11] {
+    [
+        (9, "1|record|0", "record"),
+        (9, "2|disable|0", "disable"),
+        (9, "3|reset|0", "reset"),
+        (9, "4|resetAll|confirm", "confirm"),
+        (2, "5|1", "general"),
+        (2, "6|3", "privacy"),
+        (10, "7|ads|0", "ads"),
+        (10, "8|trackers|0", "trackers"),
+        (10, diagnostics, "diagnostics"),
+        (10, "10|retry|1", "retry"),
+        (2, "11|1", "general"),
+    ]
+}
+
 fn create(
     name: &'static str,
-    journey: &'static [(u8, &'static str, &'static str)],
+    journey: &'static [StepAction],
     present: impl Fn(&mut SettingsPanes, u64) -> bool + 'static,
 ) -> *mut Ui {
     eidos::create_app(move || {
