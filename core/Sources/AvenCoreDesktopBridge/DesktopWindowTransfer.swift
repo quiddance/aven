@@ -1,3 +1,4 @@
+import AvenCore
 import Foundation
 
 /// One synchronous owner per regular window and native root. No browser actions are executed here.
@@ -123,9 +124,26 @@ final class DesktopWindowTransfer {
         return PageFocus(root: root, revision: revision, key: key)
     }
 
+    /// The host chooses a catalog glyph. The selected Space supplies the text and disclosure state.
+    private func heading(_ icon: String, in owner: DesktopWorkspace, spaceID: UUID) -> Data? {
+        guard icon.unicodeScalars.count == 1, let glyph = icon.unicodeScalars.first,
+            (0xE000...0xF8FF).contains(glyph.value),
+            let workspace = owner.commandSnapshot(in: window == owner.primaryWindowID ? nil : window),
+            workspace.selectedSpaceID == spaceID, let index = workspace.spaceIndex(spaceID)
+        else { return nil }
+        let space = workspace.spaces[index]
+        guard space.protection == nil, owner.spaceIsAccessible(spaceID),
+            !space.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            !space.name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+        else { return nil }
+        return try? JSONSerialization.data(withJSONObject: [
+            "name": space.name, "icon": icon, "collapsed": space.pinsCollapsed,
+        ])
+    }
+
     func present(
         _ state: DesktopSidebarState, find: Find?, bar: DesktopCommandBar?,
-        focusPage: PageFocus? = nil, commandEditor: UUID? = nil, send: (Data) -> Bool
+        focusPage: PageFocus? = nil, commandEditor: UUID? = nil, headingIcon: String? = nil, send: (Data) -> Bool
     ) -> Bool {
         guard start() else { return false }
         var accepted = false
@@ -139,13 +157,20 @@ final class DesktopWindowTransfer {
                 toolbar?.displayedPage == focusPage.key, bar == nil, find == nil
             else { return false }
         }
-        guard let owner, !owner.visiting, let presentation = sidebar.present(state) else { return false }
+        guard let owner, !owner.visiting, headingIcon == nil || toolbar != nil,
+            let presentation = sidebar.present(state, headingActive: headingIcon != nil)
+        else { return false }
         // Only UUIDs and positive integers are interpolated. Preserve each nested encoder's bytes.
         var bytes = Data(
             (header
                 + #"{"space":"\#(state.spaceID.uuidString)","sidebar_token":"\#(presentation.token.uuidString)","sidebar":"#)
                 .utf8)
         bytes.append(presentation.bytes)
+        if let headingIcon {
+            guard let encoded = heading(headingIcon, in: owner, spaceID: state.spaceID) else { return false }
+            bytes.append(Data(#","heading":"#.utf8))
+            bytes.append(encoded)
+        }
         if let find {
             if find.generation == generation {
                 guard currentSpace == state.spaceID, let currentFind, currentFind.document == find.document,

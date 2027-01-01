@@ -238,3 +238,126 @@ extension DesktopWindowToolbarTests {
         XCTAssertFalse(root.present(state, find: nil, bar: nil, focusPage: retired, send: reject))
     }
 }
+
+extension DesktopWindowToolbarTests {
+    func testHeadingUsesTheSidebarTokenAndConsumesTheFrameWithoutLosingFind() throws {
+        let fixture = try ToolbarFixture()
+        let state = try state(fixture)
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        let name = "Team \"A\" / 東京"
+        try fixture.owner.mutate { $0.spaces[0].name = name }
+        var frame = Data()
+        func capture(_ data: Data) -> Bool { frame = data; return true }
+        func content() throws -> [String: Any] {
+            let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+            return try XCTUnwrap(outer["content"] as? [String: Any])
+        }
+        func pins(_ flag: Int) throws -> Data {
+            let token = try XCTUnwrap(content()["sidebar_token"] as? String)
+            let payload = "1|\(fixture.window)|\(state.spaceID)|\(token)|pins|\(flag)"
+            return try JSONSerialization.data(
+                withJSONObject: [
+                    "kind": "sidebar", "payload": payload, "version": 1, "revision": root.revision,
+                    "window": fixture.window.uuidString, "space": state.spaceID.uuidString,
+                ], options: .sortedKeys)
+        }
+        XCTAssertTrue(root.present(state, find: nil, bar: nil, send: capture))
+        XCTAssertNil(try content()["heading"])
+        XCTAssertNil(root.resolve(try pins(0), state: state))
+
+        for (index, icon) in ["\u{E000}", "\u{F8FF}"].enumerated() {
+            XCTAssertTrue(
+                root.present(state, find: find(1, seed: index == 0), bar: nil, headingIcon: icon, send: capture))
+            let heading = try XCTUnwrap(content()["heading"] as? [String: Any])
+            XCTAssertEqual(heading["name"] as? String, name)
+            XCTAssertEqual(heading["icon"] as? String, icon)
+            XCTAssertEqual(heading["collapsed"] as? Bool, index == 1)
+            XCTAssertNil(root.resolve(try pins(1 - index), state: state))
+            let click = try pins(index)
+            let back = try event(frame, "back")
+            guard case .sidebar(.workspace(.togglePins, let space)) = root.resolve(click, state: state) else {
+                return XCTFail()
+            }
+            XCTAssertEqual(space, state.spaceID)
+            XCTAssertNil(root.resolve(click, state: state))
+            XCTAssertNil(root.resolve(back, state: state))
+            XCTAssertNil(root.pageFocusTarget(state))
+            try fixture.owner.regularSidebarAction(in: nil, expectedSpace: space, kind: 0, item: nil, anchor: nil)
+        }
+    }
+
+    func testHeadingRejectsInvalidGlyphMissingToolbarAndRevocationBeforeSend() throws {
+        let fixture = try ToolbarFixture()
+        let state = try state(fixture)
+        let plain = Root(owner: fixture.owner, window: fixture.window)
+        func denied(_ data: Data) -> Bool { XCTFail("Unapproved heading delivered"); return false }
+        XCTAssertFalse(plain.present(state, find: nil, bar: nil, headingIcon: "\u{E001}", send: denied))
+        var revoke = false
+        let root = Root(owner: fixture.owner, window: fixture.window) {
+            if revoke { fixture.owner.protectedAccessChanged() }
+            return fixture.selection
+        }
+        for icon in ["", "A", "\u{F900}", "\u{E001}\u{FE0F}", "\u{E001}\u{E002}"] {
+            XCTAssertFalse(root.present(state, find: nil, bar: nil, headingIcon: icon, send: denied))
+        }
+        revoke = true
+        XCTAssertFalse(root.present(state, find: nil, bar: nil, headingIcon: "\u{E001}", send: denied))
+    }
+
+    #if !os(Windows)
+        func testProtectedSpaceNeverPublishesAHeading() throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let path = directory.appendingPathComponent("workspace.json")
+            var workspace = Workspace()
+            workspace.version = 2
+            workspace.spaces[0].protection = .init(method: .password)
+            try JSONEncoder().encode(workspace).write(to: path)
+            let owner = try DesktopWorkspace(path: path.path, supportsProtection: true)
+            try owner.enableProtection()
+            let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
+            let selection = DesktopToolbarBinding.Selection(
+                generation: UUID(), nativePage: nil,
+                address: .init(window: state.windowID, isPrivate: false, epoch: UUID(), page: nil), navigation: nil)
+            let root = Root(owner: owner, window: state.windowID) { selection }
+            func denied(_ data: Data) -> Bool { XCTFail("Protected heading delivered"); return false }
+            XCTAssertFalse(root.present(state, find: nil, bar: nil, headingIcon: "\u{E001}", send: denied))
+            let request = try owner.beginSpaceAuthentication(in: nil, space: state.spaceID)
+            try owner.finishSpaceAuthentication(in: nil, token: request.token, authenticated: true)
+            XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
+            XCTAssertFalse(root.present(state, find: nil, bar: nil, headingIcon: "\u{E001}", send: denied))
+        }
+    #endif
+
+    func testHeadingUsesChildSelectionAndRejectsStaleSpace() throws {
+        let fixture = try ToolbarFixture()
+        let owner = fixture.owner
+        let primary = try state(fixture)
+        let profile = try XCTUnwrap(owner.snapshot?.profiles.first?.id)
+        let other = AvenSpace(name: "Child Space", profileID: profile)
+        try owner.mutate { $0.spaces.append(other) }
+        let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+        try owner.selectRegularWindow(id: child.id, action: Action.selectSpace.rawValue, target: other.id.uuidString)
+        let state = DesktopSidebarState(windowID: child.id, spaceID: other.id)
+        let selection = DesktopToolbarBinding.Selection(
+            generation: UUID(), nativePage: nil,
+            address: .init(window: child.id, isPrivate: false, epoch: UUID(), page: nil), navigation: nil)
+        let root = Root(owner: owner, window: child.id) { selection }
+        var frame = Data()
+        XCTAssertTrue(
+            root.present(state, find: nil, bar: nil, headingIcon: "\u{F063}") {
+                frame = $0; return true
+            })
+        let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+        let content = try XCTUnwrap(outer["content"] as? [String: Any])
+        let heading = try XCTUnwrap(content["heading"] as? [String: Any])
+        XCTAssertEqual(heading["name"] as? String, other.name)
+        try owner.selectRegularWindow(
+            id: child.id, action: Action.selectSpace.rawValue, target: primary.spaceID.uuidString)
+        XCTAssertFalse(
+            root.present(state, find: nil, bar: nil, headingIcon: "\u{F063}") { _ in
+                XCTFail(); return true
+            })
+    }
+}
