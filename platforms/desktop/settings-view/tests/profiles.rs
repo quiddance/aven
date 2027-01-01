@@ -443,6 +443,10 @@ fn provider_list_is_optional_and_removal_uses_only_the_visible_index() {
             .iter()
             .any(|n| n.text == "Search" || n.label.starts_with("Remove ")));
 
+        for label in ["Provider name", "Provider query URL", "Add Provider"] {
+            assert!(!nodes.iter().any(|n| n.label == label));
+        }
+
         let mut f = search_frame(2, style);
         let a = "https://example.org/?q={query}";
         let b = "https://example.org/%s";

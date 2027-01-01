@@ -4,7 +4,7 @@ use crate::{
     autofill::AutofillControls,
     general::{GeneralPane, OptionalGroups, Sessions},
     links::LinksSettings,
-    profiles::ProfileControls,
+    profiles::{ProfileControls, ValidateProvider},
     protection::ProtectionControls,
     shortcuts::ShortcutControls,
     SettingsView,
@@ -86,6 +86,28 @@ impl SettingsPanes {
         sessions: PaneSessions,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
+        Self::mount_inner(ui, window, sessions, None, emit)
+    }
+
+    /// Opt in to the draft form on frames that expose custom providers.
+    /// The owner validates committed text and resolves the returned token.
+    pub fn mount_with_provider_validation(
+        ui: &mut Ui,
+        window: &Id,
+        sessions: PaneSessions,
+        validate: impl Fn(u64, &str, &str) -> Option<(u64, bool)> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::mount_inner(ui, window, sessions, Some(Rc::new(validate)), emit)
+    }
+
+    fn mount_inner(
+        ui: &mut Ui,
+        window: &Id,
+        sessions: PaneSessions,
+        validate: Option<Rc<ValidateProvider>>,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
         let PaneSessions {
             navigation,
             general,
@@ -155,7 +177,13 @@ impl SettingsPanes {
                 });
                 profile_controls = scroll_section(ui, &visible, 4, |ui| {
                     let emit = emit.clone();
-                    ProfileControls::mount(ui, window.as_str(), profiles.as_str(), move |e| emit(e))
+                    ProfileControls::mount_inner(
+                        ui,
+                        window.as_str(),
+                        profiles.as_str(),
+                        validate,
+                        move |e| emit(e),
+                    )
                 });
                 shortcut_controls = scroll_section(ui, &visible, 9, |ui| {
                     let emit = emit.clone();
