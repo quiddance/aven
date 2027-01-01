@@ -1,5 +1,6 @@
 #[path = "support/startup.rs"]
 pub mod startup;
+use aven_settings_view::panes::{Pane, PaneSessions, SettingsPanes};
 use aven_settings_view::{Action, Intent, SettingsView};
 use eidos::{batch, eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
 use serde_json::{json, Value};
@@ -220,7 +221,6 @@ mod general;
 
 #[test]
 fn composition_rejects_session_collisions_before_mounting() {
-    use aven_settings_view::panes::{PaneSessions, SettingsPanes};
     use general::{id, sessions};
     let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
     let before = ui.inspect().len();
@@ -259,7 +259,6 @@ fn composition_rejects_session_collisions_before_mounting() {
 
 #[test]
 fn disabled_mismatched_and_replayed_sections_retire_controls() {
-    use aven_settings_view::panes::{Pane, PaneSessions, SettingsPanes};
     use general::{id, sessions};
     let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
     let received = Rc::new(RefCell::new(Vec::new()));
@@ -799,62 +798,89 @@ fn input(ui: &mut Ui, id: u32, text: &str, phase: u8) {
     }
 }
 
+type ProviderCalls = Rc<RefCell<Vec<(u64, String, String)>>>;
+type ProviderEvents = Rc<RefCell<Vec<String>>>;
+
+fn provider_pane() -> (Ui, SettingsPanes, ProviderCalls, ProviderEvents) {
+    use general::{id, sessions};
+    let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = calls.clone();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let output = events.clone();
+    let view = SettingsPanes::mount_with_provider_validation(
+        &mut ui,
+        &id(1),
+        PaneSessions {
+            navigation: id(2),
+            general: sessions(),
+            links: id(6),
+            profiles: id(7),
+            autofill: id(8),
+            shortcuts: id(9),
+            protection: id(10),
+        },
+        move |revision, name, query| {
+            log.borrow_mut()
+                .push((revision, name.to_owned(), query.to_owned()));
+            match (name, query) {
+                ("Duplicate", _) => Some((71, true)),
+                ("Unavailable", _) => None,
+                ("One", "approved") => Some((80 + revision, false)),
+                ("Two", "approved") => Some((82, false)),
+                _ => Some((0, false)),
+            }
+        },
+        move |wire| {
+            output
+                .borrow_mut()
+                .push(String::from_utf8(wire.to_vec()).unwrap())
+        },
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+
+    (ui, view, calls, events)
+}
+
+fn provider_nav(revision: u64, section: u8) -> Vec<u8> {
+    let mut nav = fixtures()[0]["frame"].take();
+    nav.as_object_mut().unwrap().remove("back");
+    nav["selected"] = json!(section);
+    nav["revision"] = json!(revision);
+    serde_json::to_vec(&nav).unwrap()
+}
+
+fn publish_profiles(view: &mut SettingsPanes, revision: u64, style: &str, patch: Value) -> bool {
+    let mut frame = json!({"version":1,"window":WINDOW,"session":general::id(7).as_str(),"revision":revision,"style":style,"ask":true});
+    frame
+        .as_object_mut()
+        .unwrap()
+        .extend(patch.as_object().unwrap().clone());
+    view.present(
+        revision,
+        &provider_nav(revision, 4),
+        Pane::Profiles {
+            revision,
+            frame: frame.to_string().as_bytes(),
+        },
+    )
+}
+
 #[test]
 fn provider_form_requires_current_committed_owner_approval() {
-    use aven_settings_view::panes::{Pane, PaneSessions, SettingsPanes};
-    use general::{id, sessions};
+    use general::id;
     for style in ["mac", "windows"] {
-        let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
-        let calls = Rc::new(RefCell::new(Vec::new()));
-        let log = calls.clone();
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let output = events.clone();
-        let mut view = SettingsPanes::mount_with_provider_validation(
-            &mut ui,
-            &id(1),
-            PaneSessions {
-                navigation: id(2),
-                general: sessions(),
-                links: id(6),
-                profiles: id(7),
-                autofill: id(8),
-                shortcuts: id(9),
-                protection: id(10),
-            },
-            move |revision, name, query| {
-                log.borrow_mut()
-                    .push((revision, name.to_owned(), query.to_owned()));
-                match (name, query) {
-                    ("Duplicate", _) => Some((71, true)),
-                    ("Unavailable", _) => None,
-                    ("One", "approved") => Some((81, false)),
-                    ("Two", "approved") => Some((82, false)),
-                    _ => Some((0, false)),
-                }
-            },
-            move |wire| {
-                output
-                    .borrow_mut()
-                    .push(String::from_utf8(wire.to_vec()).unwrap())
-            },
-        )
-        .unwrap();
-        ui.on_snapshot(|_| Ok(()));
+        let (mut ui, mut view, calls, events) = provider_pane();
         let publish = |view: &mut SettingsPanes, revision: u64, providers: bool| {
-            let mut nav = fixtures()[0]["frame"].take();
-            nav.as_object_mut().unwrap().remove("back");
-            nav["selected"] = json!(4);
-            nav["revision"] = json!(revision);
-            let mut frame = json!({"version":1,"window":WINDOW,"session":id(7).as_str(),"revision":revision,"style":style,"ask":true});
-            if providers {
-                frame["customProviders"] = json!([]);
-            }
-            view.present(
+            publish_profiles(
+                view,
                 revision,
-                nav.to_string().as_bytes(),
-                Pane::Profiles {
-                    revision,
-                    frame: frame.to_string().as_bytes(),
+                style,
+                if providers {
+                    json!({"customProviders":[]})
+                } else {
+                    json!({})
                 },
             )
         };
@@ -924,4 +950,191 @@ fn provider_form_requires_current_committed_owner_approval() {
         assert!(events.borrow().is_empty());
         assert!(calls.borrow().is_empty());
     }
+}
+
+fn resume(previous: u64) -> Value {
+    json!({"customProviders":[],"resumeProviderDraft":previous})
+}
+
+#[test]
+fn resumed_provider_draft_uses_fresh_validation_and_excludes_preedit() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, calls, events) = provider_pane();
+        assert!(publish_profiles(
+            &mut view,
+            1,
+            style,
+            json!({"customProviders":[]})
+        ));
+        let name = node(&ui, "Provider name");
+        let url = node(&ui, "Provider query URL");
+        let add = node(&ui, "Add Provider");
+        input(&mut ui, name, "One", 0);
+        input(&mut ui, url, "approved", 0);
+        input(&mut ui, url, "marked", 1);
+        calls.take();
+        batch(|| {
+            assert!(publish_profiles(&mut view, 3, style, resume(1)));
+            input(&mut ui, name, "Two", 0);
+            click(&mut ui, add);
+        });
+        for (label, old, text) in [
+            ("Provider name", name, "One"),
+            ("Provider query URL", url, "approved"),
+        ] {
+            let fresh = node(&ui, label);
+            assert_ne!(fresh, old);
+            assert!(ui.inspect().iter().any(|n| n.id == fresh && n.text == text));
+        }
+        assert_eq!(calls.take(), [(3, "One".to_owned(), "approved".to_owned())]);
+        assert!(events.borrow().is_empty());
+        let fresh = node(&ui, "Add Provider");
+        click(&mut ui, fresh);
+        assert_eq!(
+            events.take(),
+            [format!(
+                "1|{WINDOW}|{}|3|addProvider|83",
+                general::id(7).as_str()
+            )]
+        );
+        // A failed request can be explicitly resumed. A successful one omits the hint.
+        assert!(publish_profiles(&mut view, 4, style, resume(3)));
+        assert_eq!(calls.take(), [(4, "One".to_owned(), "approved".to_owned())]);
+        assert!(publish_profiles(
+            &mut view,
+            5,
+            style,
+            json!({"customProviders":[]})
+        ));
+        assert!(calls.borrow().is_empty());
+        let add = node(&ui, "Add Provider");
+        click(&mut ui, add);
+        assert!(events.borrow().is_empty());
+        let name = node(&ui, "Provider name");
+        input(&mut ui, name, "Duplicate", 0);
+        calls.take();
+        assert!(publish_profiles(&mut view, 6, style, resume(5)));
+        assert_eq!(calls.take(), [(6, "Duplicate".to_owned(), String::new())]);
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == "A provider with this name already exists."));
+    }
+}
+
+#[test]
+fn provider_resume_never_reaches_across_lost_access_scope_or_invalid_delivery() {
+    for gap in [
+        "style",
+        "wrong revision",
+        "omitted",
+        "clear",
+        "other pane",
+        "unavailable",
+        "overlong name",
+        "overlong query",
+        "control",
+        "invalid",
+    ] {
+        let (mut ui, mut view, calls, events) = provider_pane();
+        assert!(publish_profiles(
+            &mut view,
+            2,
+            "mac",
+            json!({"customProviders":[]})
+        ));
+        let name = node(&ui, "Provider name");
+        let url = node(&ui, "Provider query URL");
+        input(&mut ui, name, "One", 0);
+        input(&mut ui, url, "approved", 0);
+        calls.take();
+        let mut style = "mac";
+        let mut previous = 2;
+        match gap {
+            "style" => style = "windows",
+            "wrong revision" => previous = 1,
+            "omitted" => assert!(publish_profiles(&mut view, 3, style, json!({}))),
+            "clear" => view.clear(3),
+            "other pane" => {
+                let groups = general::groups(1);
+                assert!(view.present(
+                    3,
+                    &provider_nav(3, 1),
+                    Pane::General {
+                        revision: 1,
+                        groups: groups.each_ref().map(Vec::as_slice),
+                        extra: Default::default()
+                    }
+                ));
+            }
+            "invalid" => assert!(!publish_profiles(
+                &mut view,
+                3,
+                style,
+                json!({"customProviders":null})
+            )),
+            "unavailable" => input(&mut ui, name, "Unavailable", 0),
+            "overlong name" => input(&mut ui, name, &"é".repeat(128), 0),
+            "overlong query" => input(&mut ui, url, &"x".repeat(16385), 0),
+            "control" => input(&mut ui, url, "bad\tquery", 0),
+            _ => unreachable!(),
+        }
+        calls.take();
+        assert!(publish_profiles(&mut view, 4, style, resume(previous)));
+        assert!(calls.borrow().is_empty(), "{gap}");
+        for label in ["Provider name", "Provider query URL"] {
+            let new = node(&ui, label);
+            assert!(
+                ui.inspect()
+                    .iter()
+                    .any(|n| n.id == new && n.text.is_empty()),
+                "{gap}"
+            );
+        }
+        let add = node(&ui, "Add Provider");
+        click(&mut ui, add);
+        assert!(events.borrow().is_empty(), "{gap}");
+    }
+}
+
+#[test]
+fn malformed_provider_continuation_retires_the_old_editor() {
+    for invalid in [
+        resume(0),
+        resume(2),
+        resume(3),
+        json!({"resumeProviderDraft":1}),
+        json!({"customProviders":[],"resumeProviderDraft":null}),
+        json!({"customProviders":[],"resumeProviderDraft":"1"}),
+    ] {
+        let (mut ui, mut view, calls, events) = provider_pane();
+        assert!(publish_profiles(
+            &mut view,
+            1,
+            "windows",
+            json!({"customProviders":[]})
+        ));
+        let name = node(&ui, "Provider name");
+        input(&mut ui, name, "One", 0);
+        calls.take();
+        assert!(!publish_profiles(&mut view, 2, "windows", invalid));
+        input(&mut ui, name, "Two", 0);
+        assert!(publish_profiles(&mut view, 3, "windows", resume(1)));
+        assert!(calls.borrow().is_empty() && events.borrow().is_empty());
+    }
+}
+
+#[test]
+fn list_only_mount_accepts_a_valid_continuation_without_an_editor() {
+    use aven_settings_view::profiles::ProfileControls;
+    let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
+    let mut view = ProfileControls::mount(&mut ui, WINDOW, SESSION, |_| panic!()).unwrap();
+    let frame = json!({"version":1,"window":WINDOW,"session":SESSION,"revision":2,
+        "style":"mac","customProviders":[],"resumeProviderDraft":1});
+    assert!(view.apply(2, Some(frame.to_string().as_bytes())));
+    let nodes = ui.inspect();
+    assert!(nodes
+        .iter()
+        .any(|n| n.text == "Command bar search providers"));
+    assert!(!nodes.iter().any(|n| n.label == "Provider name"));
 }

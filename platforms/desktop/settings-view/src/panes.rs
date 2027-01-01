@@ -216,6 +216,9 @@ impl SettingsPanes {
         batch(|| {
             // Revoke every prior action before publishing the selected section.
             // The batch exposes only the final layout, including on error.
+            // Hold committed text only across this delivery. Revocation still
+            // precedes navigation and every previous field loses its binding.
+            let previous = self.profiles.take_editor();
             self.hide();
             if !self.sidebar.apply(revision, Some(navigation)) {
                 return false;
@@ -237,7 +240,8 @@ impl SettingsPanes {
                     self.protection.apply(revision, Some(frame))
                 }
                 (Some(4), Pane::Profiles { revision, frame }) => {
-                    self.profiles.apply(revision, Some(frame))
+                    self.profiles
+                        .apply_with_previous(revision, Some(frame), previous)
                 }
                 (Some(5), Pane::Autofill { revision, frame }) => {
                     self.autofill.apply(revision, Some(frame))
