@@ -130,7 +130,11 @@ final class DesktopProfilePresentation {
             // A successful save clears the editor on the successor frame.
             next.resumeProviderDraft = nil
             next.customProviders?.append(CustomProvider(provider))
-            guard let data = try? JSONEncoder().encode(next) else { return false }
+            return next.fits
+        }
+
+        var fits: Bool {
+            guard let data = try? JSONEncoder().encode(self) else { return false }
             return data.count <= Self.byteLimit
         }
     }
@@ -219,9 +223,11 @@ final class DesktopProfilePresentation {
         let data = delivery.present {
             guard var next = read(scope, current, admitted, availability) else { return nil }
             if let editor = ProviderEditor(next.access) {
-                let resume: UInt64? = editor == previous ? revision - 1 : nil
-                next.frame.resumeProviderDraft = resume
-                draft = (editor, resume)
+                if editor == previous {
+                    next.frame.resumeProviderDraft = revision - 1
+                    if !next.frame.fits { next.frame.resumeProviderDraft = nil }
+                }
+                draft = (editor, next.frame.resumeProviderDraft)
             }
             return next
         }
@@ -260,9 +266,10 @@ final class DesktopProfilePresentation {
         _ name: String, queryURL: String, revision: UInt64, current: Navigation.Host, admitted: Bool,
         availability: Availability
     ) -> (token: UInt64, duplicate: Bool)? {
+        // Even a late edit can carry the first observation of revoked access.
+        let refresh = reader(current, admitted, availability)
         guard revision == self.revision else { return nil }
         pending = nil
-        let refresh = reader(current, admitted, availability)
         var observed: Presentation?
         guard
             delivery.isCurrent({

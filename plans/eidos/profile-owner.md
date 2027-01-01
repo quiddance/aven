@@ -94,7 +94,13 @@ the new saved providers. Frames carry no unsaved name or address.
 
 On a failed save, refresh normally. On a successful save or explicit
 discard, pass `resetProviderDraft: true` to `present`. The 128 KiB Add
-preflight uses this reset frame. Dismissal retires the pane. Missing
+preflight uses this reset frame. If the optional resume field alone would
+exceed the limit, publish the same revision without it and clear the
+draft. The saved list and its actions remain available.
+
+Even a late validation observes a lock or withdrawn admission. With
+access intact, an old edit leaves the current Add token unchanged.
+Dismissal retires the pane. Missing
 capability, loss of access, selection changes and failed publication
 break continuity, including during the wait for a save result. The Mac
 host must report a lock or retire the pane even if it unlocks before
