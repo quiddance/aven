@@ -1,6 +1,7 @@
 //! The owner binds this presentation to one profile. Only the opt-in validator
 //! receives raw draft text. Action messages carry no profile ID, path or URL.
 use crate::preferences::{present, ActionTitle, Binding, Group, Menu, Object, PageStyle};
+use crate::profile_picker::Selection;
 use aven_desktop_identity::Id;
 use eidos::{effect, signal, style, untrack, Align, Choice, Ui};
 use serde::Deserialize;
@@ -60,6 +61,7 @@ pub(super) struct ProviderEditor {
 
 #[derive(Clone, PartialEq)]
 struct Controls {
+    selection: Option<Selection>,
     editor: Option<ProviderEditor>,
     mac: bool,
     engines: Option<(Vec<String>, usize)>,
@@ -312,6 +314,11 @@ fn render(
     binding: Binding,
     validate: Option<Rc<ValidateProvider>>,
 ) -> impl Fn() -> bool {
+    let binding = if let Some(selection) = controls.selection.clone() {
+        binding.when(eidos::memo(move || selection.unchanged()))
+    } else {
+        binding
+    };
     let search = controls.search();
     let before_downloads = search || controls.custom_providers.is_some();
     let download_heading =
@@ -446,7 +453,7 @@ impl ProfileControls {
         revision: u64,
         bytes: Option<&[u8]>,
         previous: Option<ProviderEditor>,
-        expected_mac: Option<bool>,
+        selection: Option<Selection>,
     ) -> bool {
         self.group
             .apply_bounded(revision, bytes, 128 * 1024, |owner, data| {
@@ -496,7 +503,10 @@ impl ProfileControls {
                     "windows" => false,
                     _ => return None,
                 };
-                if expected_mac.is_some_and(|expected| mac != expected) {
+                if selection
+                    .as_ref()
+                    .is_some_and(|expected| mac != expected.mac)
+                {
                     return None;
                 }
                 self.editor = (self.can_validate && custom_providers.is_some()).then(|| {
@@ -512,6 +522,7 @@ impl ProfileControls {
                     }
                 });
                 let controls = Controls {
+                    selection,
                     editor: self.editor.clone(),
                     mac,
                     custom_providers,

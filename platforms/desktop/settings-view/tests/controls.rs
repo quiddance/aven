@@ -1411,3 +1411,42 @@ fn changing_section_or_losing_permission_retires_both_profile_surfaces() {
         assert!(events.borrow().is_empty());
     }
 }
+
+#[test]
+fn pending_profile_switch_blocks_provider_actions_and_draft_edits_in_the_same_batch() {
+    for style in ["mac", "windows"] {
+        for action in ["Add Provider", "Remove Saved"] {
+            let (mut ui, mut view, calls, events) = provider_pane_with_picker(true);
+            let mut page = managed_frames(1, style, 0);
+            page[1]["customProviders"] =
+                json!([{"name":"Saved","queryURL":"https://example.invalid/{query}"}]);
+            assert!(managed(&mut view, 1, 1, page));
+            let name = node(&ui, "Provider name");
+            let query = node(&ui, "Provider query URL");
+            input(&mut ui, name, "One", 0);
+            input(&mut ui, query, "approved", 0);
+            assert_eq!(calls.take().len(), 2);
+            let button = node(&ui, action);
+            let picker = node(&ui, "Browsing profile");
+            batch(|| {
+                assert!(menus::pick(&mut ui, picker, 1));
+                click(&mut ui, button);
+                input(&mut ui, name, "Two", 0);
+                assert!(events.borrow().is_empty());
+            });
+            assert_eq!(
+                events.take(),
+                [format!(
+                    "1|{WINDOW}|{}|1|select|1",
+                    general::id(11).as_str()
+                )]
+            );
+            assert!(calls.borrow().is_empty());
+            // The owner declined the switch and explicitly resumed the original profile.
+            let mut restored = managed_frames(2, style, 0);
+            restored[1]["resumeProviderDraft"] = json!(1);
+            assert!(managed(&mut view, 2, 2, restored));
+            assert_eq!(calls.take(), [(2, "One".to_owned(), "approved".to_owned())]);
+        }
+    }
+}

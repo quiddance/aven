@@ -310,12 +310,12 @@ impl SettingsPanes {
                     self.picker.as_mut().is_some_and(|picker| {
                         // Consume the same revision on both sides even if the header
                         // fails. Nothing becomes visible before the batch completes.
-                        let mac = picker.apply_header(revision, Some(header));
+                        let selection = picker.apply_header(revision, Some(header));
                         self.profiles.apply_with_previous(
                             revision,
-                            mac.map(|_| frame),
+                            selection.as_ref().map(|_| frame),
                             previous,
-                            mac,
+                            selection,
                         )
                     })
                 }

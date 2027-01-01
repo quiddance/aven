@@ -333,12 +333,22 @@ impl Binding {
         width: Option<f32>,
     ) -> Signal<ChoiceState> {
         let state = signal(choices);
+        self.bind_choice(ui, name, state.clone(), width);
+        state
+    }
+
+    fn bind_choice(
+        &self,
+        ui: &mut Ui,
+        name: impl Into<String>,
+        state: Signal<ChoiceState>,
+        width: Option<f32>,
+    ) {
         let live = self.clone();
-        ui.choice(name, state.clone()).style(move || match width {
+        ui.choice(name, state).style(move || match width {
             Some(width) => style! {width:width,shrink:0,enabled:live.enabled()},
             None => style! {grow:1,shrink:1,min_width:0,enabled:live.enabled()},
         });
-        state
     }
 
     pub fn picker(
@@ -349,9 +359,23 @@ impl Binding {
         choices: ChoiceState,
         width: Option<f32>,
     ) -> impl Fn() -> bool + 'static {
+        let selected = choices.selected.clone();
+        let original = signal(choices);
+        self.picker_with_state(ui, field, name, original.clone(), width);
+        move || original.with(|s| s.selected == selected)
+    }
+
+    pub fn picker_with_state(
+        &self,
+        ui: &mut Ui,
+        field: impl Into<String>,
+        name: impl Into<String>,
+        state: Signal<ChoiceState>,
+        width: Option<f32>,
+    ) {
         let field = field.into();
-        let initial = choices.selected.clone();
-        let state = self.local_picker(ui, name, choices, width);
+        let initial = untrack(|| state.with(|choices| choices.selected.clone()));
+        self.bind_choice(ui, name, state.clone(), width);
 
         // A selection queued in the same batch as a draft edit can arrive
         // before native disabling takes effect. Restore the owner selection
@@ -366,8 +390,6 @@ impl Binding {
             });
         }
         let action = self.clone();
-        let original = state.clone();
-        let selected = initial.clone();
         effect(move || {
             if let Some(key) = state
                 .with(|s| s.selected.clone())
@@ -376,7 +398,6 @@ impl Binding {
                 untrack(|| action.send(&field, &key));
             }
         });
-        move || original.with(|s| s.selected == selected)
     }
 }
 
