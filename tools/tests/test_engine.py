@@ -1142,6 +1142,30 @@ class DesktopStagingTests(unittest.TestCase):
             self.assertEqual(missing.read_bytes(), b"core ABI")
             self.assertEqual(before, {target: (target.stat().st_mtime_ns, target.stat().st_mode) for target in before})
 
+    def test_windows_staging_requires_the_matching_sdk_and_dll(self):
+        spec = importlib.util.spec_from_file_location("desktop_build", engine.ROOT / "platforms/desktop/build.py")
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            lock = root / "chromium/adblock/Cargo.lock"
+            lock.parent.mkdir(parents=True)
+            lock.write_bytes(b"first")
+            dll = root / ".local/adblock-target/aarch64-pc-windows-msvc/release/aven_adblock.dll"
+            dll.parent.mkdir(parents=True)
+            dll.write_bytes(b"library")
+            with self.assertRaisesRegex(ValueError, "Rebuild"):
+                build.windows_blocker(root, "arm64")
+            dll.with_suffix(".sdk").write_text(build.blocker_id(root, "arm64", dll))
+            self.assertEqual(build.windows_blocker(root, "arm64"), dll)
+            lock.write_bytes(b"second")
+            with self.assertRaisesRegex(ValueError, "Rebuild"):
+                build.windows_blocker(root, "arm64")
+            lock.write_bytes(b"first")
+            dll.write_bytes(b"other build")
+            with self.assertRaisesRegex(ValueError, "Rebuild"):
+                build.windows_blocker(root, "arm64")
+
     def test_staging_copy_keeps_same_file_and_missing_source_errors(self):
         spec = importlib.util.spec_from_file_location("desktop_build", engine.ROOT / "platforms/desktop/build.py")
         build = importlib.util.module_from_spec(spec)

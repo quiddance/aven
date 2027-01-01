@@ -349,7 +349,9 @@ python3 platforms/desktop/build_windows_adblock.py --arch arm64 \
 The installed Rust toolchain must include `aarch64-pc-windows-msvc` (or
 `x86_64-pc-windows-msvc` for `--arch x64`). The build uses the existing locked
 dependency set and reuses `.local/adblock-target`. Desktop staging requires
-the resulting `aven_adblock.dll` and copies its three license/notice files.
+the resulting `aven_adblock.dll` and its adjacent `aven_adblock.sdk` build receipt.
+The receipt binds the architecture, DLL and Rust lockfile together. Rebuild
+after changing the Lorica pin. Only the DLL and notices ship with the browser.
 Chromium, WinUI, Core and this DLL must be qualified as one candidate before
 replacing the running browser. Windows ARM64 is the verified target for this
 integration; the helper's x64 path still needs target-runtime verification.
