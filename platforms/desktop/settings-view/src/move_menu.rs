@@ -37,7 +37,8 @@ impl Frame {
             .into_iter()
             .enumerate()
             .map(|(index, Object(space))| MenuItem::Action {
-                key: space.enabled.then(|| format!("move|{index}")),
+                // Eidos identifies every item by key, including disabled destinations.
+                key: Some(format!("move|{index}")),
                 label: space.name,
                 enabled: space.enabled,
                 // Mac permits choosing the current Space. Windows disables it.

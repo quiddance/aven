@@ -567,9 +567,29 @@ private func checkSpaceProfile(
     guard site.resolve(request, current: opening) == expected, site.resolve(request, current: opening) == nil else {
         return false
     }
+    typealias Move = DesktopMoveMenu
+    guard workspace.spaces.count == 2, workspace.spaces[0].name == space.name else { return false }
+    let moves: [Move.Effect] = [
+        .move(space: space.id, tab: pin.id, destination: workspace.spaces[0].id),
+        .newSpace(space: space.id, tab: pin.id),
+    ]
+    for move in moves {
+        let invocation = freshSource()
+        let menu =
+            owner.map { Move(scope: invocation.scope, owner: $0, tab: pin.id) }
+            ?? Move(scope: invocation.scope, macSource: source, tab: pin.id)
+        defer { menu.retire() }
+        try send(Data(menu.session.uuidString.utf8))
+        try send(menu.present(invocation))
+        guard let input = readLine() else { return false }
+        let action = Data(input.utf8)
+        guard menu.resolve(action, current: invocation) == move, menu.resolve(action, current: invocation) == nil else {
+            return false
+        }
+    }
     let after = owner?.snapshot ?? workspace
-    return after.selectedSpaceID == workspace.selectedSpaceID && after.spaces.last?.profileID == space.profileID
-        && after.spaces.last?.tabs == space.tabs && after.websiteProfiles == workspace.websiteProfiles
+    return after.selectedSpaceID == workspace.selectedSpaceID && after.spaces == workspace.spaces
+        && after.websiteProfiles == workspace.websiteProfiles
 }
 
 private func checkPinEditor(

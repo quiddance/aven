@@ -547,6 +547,18 @@ fn space_profile(windows: bool) {
     let menu = profile_menu::open_named(&mut ui, "Website Profile");
     // No Website Rule, followed by two identically named profiles.
     profile_menu::invoke(&mut ui, &menu, 3);
+
+    use aven_settings_view::move_menu::MoveMenu;
+    for choice in [1, 3] {
+        let mut ui = Ui::new("Tab", "space.aven.component", 240., 60.);
+        let mut view = MoveMenu::mount(&mut ui, &line(), emit).unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let frame = line();
+        assert!(!frame.contains(".invalid"));
+        assert!(view.apply(1, Some(frame.as_bytes())));
+        let menu = profile_menu::open_named(&mut ui, "Move to");
+        profile_menu::invoke(&mut ui, &menu, choice);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
