@@ -363,3 +363,181 @@ extension DesktopProfilePresentationTests {
             .page(target, .search))
     }
 }
+
+extension DesktopProfilePresentationTests {
+    private func savedProviders(
+        _ providers: [SearchProvider], in scope: Navigation.Scope, enabled: Bool = true,
+        accessible: Bool = true, selection: Profiles.Selection? = nil, search: Profiles.Search? = nil
+    ) -> Profiles.Availability {
+        var snapshot = workspace
+        let active = selection ?? selected
+        XCTAssertTrue(snapshot.updateProfilePreferences(active.profile) { $0.searchProviders = providers })
+        return .macOS(
+            .init(
+                scope: scope, source: source, revision: 1, workspace: snapshot,
+                profile: active.profile, accessible: accessible),
+            selection: active,
+            engine: .init(
+                selection: active, revision: 7, ask: nil, folder: nil, pages: false,
+                search: search, customProviders: enabled))
+    }
+
+    func testSavedProvidersIndependentFromSearchEngines() throws {
+        let navigation = navigation(mac)
+        let pane = Profiles(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let first = try XCTUnwrap(SearchProvider(name: "Docs", queryURL: "https://one.test/?q=%s"))
+        let second = try XCTUnwrap(SearchProvider(name: "Docs", queryURL: "https://two.test/{query}"))
+        let rows = [first, second]
+        let standalone = savedProviders(rows, in: scope)
+        func frame(_ values: Profiles.Availability) throws -> NSDictionary {
+            let data = pane.present(from: scope, current: mac, admitted: true, availability: values)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(data)) as? NSDictionary)
+        }
+        XCTAssertEqual(
+            try frame(standalone),
+            [
+                "window": window.uuidString, "session": pane.session.uuidString, "version": 1,
+                "revision": 1, "style": "mac",
+                "customProviders": [
+                    ["name": "Docs", "queryURL": "https://one.test/?q={query}"],
+                    ["name": "Docs", "queryURL": "https://two.test/{query}"],
+                ],
+            ])
+        let intent = event(pane, "removeProvider|1")
+        let target = Profiles.Target(selection: selected, engineRevision: 7)
+        XCTAssertEqual(
+            pane.resolve(intent, current: mac, admitted: true, availability: standalone),
+            .confirmRemoveProvider(target, second.id))
+        XCTAssertNil(pane.resolve(intent, current: mac, admitted: true, availability: standalone))
+        let empty = savedProviders([], in: scope)
+        XCTAssertEqual(try frame(empty)["customProviders"] as? NSArray, [])
+        XCTAssertNil(pane.resolve(event(pane, "removeProvider|0"), current: mac, admitted: true, availability: empty))
+
+        let engine = UUID()
+        let search = Profiles.Search(
+            selection: selected, revision: 9,
+            providers: [.init(key: engine, name: "Docs"), .init(key: UUID(), name: "Other")],
+            selected: engine, suggestions: nil, manage: false)
+        let disabled = savedProviders(rows, in: scope, enabled: false, search: search)
+        XCTAssertNil(try frame(disabled)["customProviders"])
+        XCTAssertNil(
+            pane.resolve(event(pane, "removeProvider|0"), current: mac, admitted: true, availability: disabled))
+        let both = savedProviders(rows, in: scope, search: search)
+        XCTAssertEqual(try frame(both)["engines"] as? [String], ["Docs", "Other"])
+        XCTAssertEqual(
+            pane.resolve(event(pane, "removeProvider|0"), current: mac, admitted: true, availability: both),
+            .confirmRemoveProvider(target, first.id))
+        _ = try frame(both)
+        XCTAssertEqual(
+            pane.resolve(event(pane, "engine|1"), current: mac, admitted: true, availability: both),
+            .engine(.init(selection: selected, engineRevision: 9), search.providers[1].key))
+    }
+
+    func testSavedProviderRejectsStaleOrForgedRemoval() throws {
+        let navigation = navigation(mac)
+        let pane = Profiles(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let first = try XCTUnwrap(SearchProvider(name: "Café", queryURL: "https://one.test/{query}"))
+        let replacement = try XCTUnwrap(SearchProvider(name: first.name, queryURL: first.queryURL))
+        let edited = try XCTUnwrap(SearchProvider(id: first.id, name: first.name, queryURL: "https://two.test/{query}"))
+        let renamed = try XCTUnwrap(SearchProvider(id: first.id, name: "Cafe\u{301}", queryURL: first.queryURL))
+        let rows = [first, replacement]
+        let values = savedProviders(rows, in: scope)
+        func present() {
+            XCTAssertNotNil(pane.present(from: scope, current: mac, admitted: true, availability: values))
+        }
+        for changed in [
+            savedProviders([replacement, first], in: scope), savedProviders([edited, replacement], in: scope),
+            savedProviders([renamed, replacement], in: scope), savedProviders([first], in: scope),
+            savedProviders(rows, in: scope, enabled: false), savedProviders(rows, in: scope, accessible: false),
+            savedProviders(rows, in: scope, selection: .init(profile: selected.profile, generation: UUID())),
+        ] {
+            present()
+            XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: changed))
+            XCTAssertNil(
+                pane.resolve(event(pane, "removeProvider|0"), current: mac, admitted: true, availability: changed))
+        }
+        for index in ["", "+0", "-0", "01", "-1", "2", "0|1", "0\n", first.id.uuidString, first.queryURL] {
+            present()
+            let forged = event(pane, "removeProvider|" + index)
+            XCTAssertNil(pane.resolve(forged, current: mac, admitted: true, availability: values))
+            XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: values))
+        }
+        present()
+        let stale = event(pane, "removeProvider|0")
+        present()
+        XCTAssertNil(pane.resolve(stale, current: mac, admitted: true, availability: values))
+        XCTAssertTrue(pane.isCurrent(current: mac, admitted: true, availability: values))
+        XCTAssertTrue(navigation.perform(.back, from: scope, current: mac, admitted: true))
+        XCTAssertNil(pane.resolve(event(pane, "removeProvider|0"), current: mac, admitted: true, availability: values))
+    }
+
+    func testSavedProviderBoundsAndIdentity() throws {
+        let navigation = navigation(mac)
+        let pane = Profiles(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        func present(_ rows: [SearchProvider]) -> Data? {
+            pane.present(from: scope, current: mac, admitted: true, availability: savedProviders(rows, in: scope))
+        }
+        let base = "https://one.test/{query}"
+        let full = base + String(repeating: "a", count: 16 * 1024 - base.utf8.count)
+        let rows = try (0..<256).map { try XCTUnwrap(SearchProvider(name: "Docs \($0)", queryURL: base)) }
+        XCTAssertNotNil(present(rows))
+        XCTAssertNil(present(rows + [try XCTUnwrap(SearchProvider(name: "Extra", queryURL: base))]))
+        XCTAssertNil(present([rows[0], rows[0]]))
+        for name in ["bad\nname", String(repeating: "é", count: 128)] {
+            XCTAssertNil(present([try XCTUnwrap(SearchProvider(name: name, queryURL: base))]))
+        }
+        XCTAssertNil(present([try XCTUnwrap(SearchProvider(name: "Docs", queryURL: full + "a"))]))
+        let large = try (0..<8).map {
+            try XCTUnwrap(SearchProvider(name: String(repeating: "a", count: 254) + String($0), queryURL: full))
+        }
+        XCTAssertNotNil(present([large[0]]))
+        XCTAssertNil(present(large))
+        XCTAssertFalse(pane.isCurrent(current: mac, admitted: true, availability: savedProviders(large, in: scope)))
+    }
+
+    func testWindowsCustomProviderUsesOnlySelectedAccessibleProfile() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var seed = workspace
+        let other = AvenProfile(name: "Other")
+        let locked = AvenProfile(name: "Locked")
+        let provider = try XCTUnwrap(SearchProvider(name: "Docs", queryURL: "https://one.test/{query}"))
+        seed.profiles.append(other)
+        XCTAssertTrue(seed.updateProfilePreferences(other.id) { $0.searchProviders = [provider] })
+        let owner = try settingsProfileFixture(
+            seed, locked: locked, file: directory.appendingPathComponent("workspace.json"))
+        defer { withExtendedLifetime(owner) {} }
+        let navigation = navigation(windows)
+        let pane = Profiles(navigation: navigation, owner: owner)
+        func facts(_ profile: UUID) -> Profiles.Availability {
+            let active = Profiles.Selection(profile: profile, generation: generation)
+            return .windows(
+                selection: active,
+                engine: .init(
+                    selection: active, revision: 4, ask: nil, folder: nil, pages: false, customProviders: true))
+        }
+        func present(_ id: UUID) -> Data? {
+            pane.present(from: navigation.snapshot.scope, current: windows, admitted: true, availability: facts(id))
+        }
+        let before = owner.revision
+        XCTAssertNil(present(locked.id))
+        XCTAssertNotNil(present(other.id))
+        let target = Profiles.Target(selection: .init(profile: other.id, generation: generation), engineRevision: 4)
+        XCTAssertEqual(
+            pane.resolve(
+                event(pane, "removeProvider|0"), current: windows, admitted: true, availability: facts(other.id)),
+            .confirmRemoveProvider(target, provider.id))
+        XCTAssertEqual(owner.revision, before)
+        XCTAssertEqual(
+            owner.rawSnapshot?.profiles.first { $0.id == other.id }?.preferences?.searchProviders, [provider])
+        XCTAssertNotNil(present(other.id))
+        owner.protectedAccessChanged()
+        XCTAssertNil(
+            pane.resolve(
+                event(pane, "removeProvider|0"), current: windows, admitted: true, availability: facts(other.id)))
+    }
+}

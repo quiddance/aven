@@ -39,10 +39,11 @@ final class DesktopProfilePresentation {
         let folder: String?
         let pages: Bool
         let search: Search?
+        let customProviders: Bool
 
         init(
             selection: Selection, revision: UInt64, ask: Bool?, folder: String?, pages: Bool,
-            search: Search? = nil
+            search: Search? = nil, customProviders: Bool = false
         ) {
             self.selection = selection
             self.revision = revision
@@ -50,15 +51,27 @@ final class DesktopProfilePresentation {
             self.folder = folder
             self.pages = pages
             self.search = search
+            self.customProviders = customProviders
         }
     }
 
     enum Effect: Equatable {
         case engine(Target, UUID)
+        case confirmRemoveProvider(Target, UUID)
         case suggestions(Target, Bool)
         case ask(Target, Bool)
         case chooseFolder(Target)
         case page(Target, DesktopProfileSettingsPage)
+    }
+
+    private struct CustomProvider: Encodable, Equatable {
+        let name: String
+        let queryURL: String
+
+        // Canonically equivalent Unicode may still identify different URL bytes.
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.name.utf8.elementsEqual(rhs.name.utf8) && lhs.queryURL.utf8.elementsEqual(rhs.queryURL.utf8)
+        }
     }
 
     private struct Frame: Encodable, Equatable {
@@ -73,6 +86,7 @@ final class DesktopProfilePresentation {
         let selected: Int?
         let suggestions: Bool?
         let manage: Bool?
+        let customProviders: [CustomProvider]?
     }
 
     private struct Presentation: DesktopSettingsEvidence {
@@ -85,15 +99,20 @@ final class DesktopProfilePresentation {
 
         func effect(_ suffix: Data) -> Effect? {
             let target = Target(selection: access.selection, engineRevision: engineRevision)
+            func row(_ prefix: String, in indices: Range<Int>) -> Int? {
+                guard suffix.starts(with: prefix.utf8) else { return nil }
+                let value = suffix.dropFirst(prefix.utf8.count)
+                guard let index = Int(String(decoding: value, as: UTF8.self)),
+                    value.elementsEqual(String(index).utf8), indices.contains(index)
+                else { return nil }
+                return index
+            }
+            if let saved = access.customProviders, let index = row("removeProvider|", in: saved.indices) {
+                return .confirmRemoveProvider(target, saved[index].id)
+            }
             if let searchRevision {
                 let search = Target(selection: access.selection, engineRevision: searchRevision)
-                let prefix = "engine|".utf8
-                if suffix.starts(with: prefix) {
-                    let value = suffix.dropFirst(prefix.count)
-                    guard let index = Int(String(decoding: value, as: UTF8.self)),
-                        value.elementsEqual(String(index).utf8), providerKeys.indices.contains(index),
-                        index != frame.selected
-                    else { return nil }
+                if let index = row("engine|", in: providerKeys.indices), index != frame.selected {
                     return .engine(search, providerKeys[index])
                 }
                 if let old = frame.suggestions, suffix.elementsEqual((old ? "suggestions|0" : "suggestions|1").utf8) {
@@ -165,18 +184,22 @@ final class DesktopProfilePresentation {
     ) -> Presentation? {
         guard
             let (evidence, engine) = access.read(
-                scope, host, admitted, availability, session: session, selection: \.selection)
+                scope, host, admitted, availability, session: session, selection: \.selection,
+                customProviders: \.customProviders)
         else { return nil }
         let search = engine.search
         let providers = search?.providers ?? []
         guard search == nil || search?.selection == evidence.selection, providers.count <= 256,
             engine.ask != nil || engine.folder != nil || engine.pages || !providers.isEmpty
-                || search?.suggestions != nil || search?.manage == true
+                || search?.suggestions != nil || search?.manage == true || engine.customProviders
         else { return nil }
 
-        func validLabel(_ label: String) -> Bool {
-            label.utf8.count <= 255 && label.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
+        func validText(_ label: String, limit: Int) -> Bool {
+            label.utf8.count <= limit && label.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
                 && !label.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+        }
+        func validLabel(_ label: String) -> Bool {
+            validText(label, limit: 255)
                 && (!label.contains("-")
                     || label.range(
                         of: "[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", options: .regularExpression) == nil)
@@ -192,11 +215,17 @@ final class DesktopProfilePresentation {
             Set(keys).count == keys.count,
             providers.allSatisfy({ validLabel($0.name) && !$0.name.contains("://") })
         else { return nil }
+        if let saved = evidence.customProviders {
+            guard saved.count <= 256, Set(saved.map(\.id)).count == saved.count,
+                saved.allSatisfy({ validText($0.name, limit: 255) && validText($0.queryURL, limit: 16 * 1024) })
+            else { return nil }
+        }
         let frame = Frame(
             window: scope.window, session: session, revision: revision, style: evidence.style,
             ask: engine.ask, folder: engine.folder, pages: engine.pages ? true : nil,
             engines: providers.isEmpty ? nil : providers.map(\.name), selected: selected,
-            suggestions: search?.suggestions, manage: search?.manage == true ? true : nil)
+            suggestions: search?.suggestions, manage: search?.manage == true ? true : nil,
+            customProviders: evidence.customProviders?.map { CustomProvider(name: $0.name, queryURL: $0.queryURL) })
         return Presentation(
             access: evidence, engineRevision: engine.revision,
             searchRevision: search?.revision, providerKeys: keys,
