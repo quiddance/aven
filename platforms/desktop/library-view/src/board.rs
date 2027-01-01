@@ -252,7 +252,7 @@ impl SpacesBoard {
                 .iter()
                 .all(|c| seen.insert(&c.id) && Id::try_from(c.id.clone()).is_ok() && c.valid())
         {
-            self.clear();
+            self.reset_projection();
             return false;
         }
         batch(|| {
@@ -269,7 +269,14 @@ impl SpacesBoard {
         true
     }
 
+    /// Permanently retire this opening. Mount a fresh one to resume.
     pub fn clear(&mut self) {
+        // No revision can supersede explicit revocation.
+        self.latest = u64::MAX;
+        self.reset_projection();
+    }
+
+    fn reset_projection(&mut self) {
         batch(|| {
             self.dispatch.active.set(None);
             self.cards.set(Vec::new());

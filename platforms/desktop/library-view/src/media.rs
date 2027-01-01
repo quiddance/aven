@@ -178,7 +178,7 @@ impl MediaList {
             files: frame.files,
         };
         if !projection.prepare() {
-            self.clear();
+            self.reset_projection();
             return false;
         }
         batch(|| {
@@ -189,7 +189,14 @@ impl MediaList {
     }
 
     /// Revoke immediately when the owner loses access, closes or changes query.
+    /// Permanently retire this opening. Mount a fresh one to resume.
     pub fn clear(&mut self) {
+        // No revision can supersede explicit revocation.
+        self.latest = u64::MAX;
+        self.reset_projection();
+    }
+
+    fn reset_projection(&mut self) {
         batch(|| {
             self.owner.active.set(None);
             self.projection.set(None);
