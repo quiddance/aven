@@ -1,6 +1,7 @@
 //! Selected-profile archive results for one window, presentation and search lifetime.
 mod rail;
 pub use rail::{LibraryRail, RailAction, RailFrame, RailLayout, RailSection};
+pub mod board;
 mod search;
 use aven_desktop_identity::Id;
 use eidos::{batch, signal, style, Signal, Ui};
