@@ -200,12 +200,10 @@ final class DesktopTrafficPresentation {
                 spaces.append(space.id)
                 frame.spaces.append(space.name)
             }
-            // Eidos ChoiceState includes the two fixed options and decimal keys.
-            var pickerBytes = 16
-            for (index, label) in (["Glance", "Current Space"] + frame.spaces).enumerated() {
-                pickerBytes += 8 + String(index).utf8.count + label.utf8.count
-            }
-            guard pickerBytes <= Frame.limit else { return nil }
+            // Include Glance and Current Space. The per-option allowance also
+            // covers each picker’s decimal keys and Eidos storage overhead.
+            let budget = DesktopSettingsPickerBudget(labels: frame.spaces, overhead: 160)
+            guard budget.fits(ruleCount: current.rules.count) else { return nil }
             for rule in current.rules {
                 guard let index = positions[rule.spaceID], Self.valid(rule.pattern) else { return nil }
                 frame.rules.append(Row(rule, space: index))
@@ -218,7 +216,9 @@ final class DesktopTrafficPresentation {
                 frame.fallback = 2 + index
             }
             frame.canSave = current.isValid(in: workspace)
-            if let index = positions[workspace.selectedSpaceID], current.rules.count < 4096, revision < .max {
+            if let index = positions[workspace.selectedSpaceID], revision < .max,
+                budget.fits(ruleCount: current.rules.count + 1)
+            {
                 var next = frame
                 next.revision += 1
                 next.rules.append(Row(TrafficRule(pattern: "", spaceID: workspace.selectedSpaceID), space: index))
@@ -248,10 +248,32 @@ final class DesktopTrafficPresentation {
             return .save(preferences)
         }
         let parts = action.split(separator: "|", omittingEmptySubsequences: false)
-        guard parts.count == 2, let index = Int(parts[1]), index >= 0, String(index) == parts[1],
-            revision < .max
+        guard parts.count == 2, revision < .max else { return nil }
+        let indices = parts[1].split(separator: ":", omittingEmptySubsequences: false)
+        let picker = parts[0] == "match" || parts[0] == "space"
+        guard indices.count == (picker ? 2 : 1), let index = Int(indices[0]),
+            index >= 0, String(index) == indices[0]
         else { return nil }
+        var frame = presentation.frame
+        frame.revision += 1
+        frame.canAdd = false
         switch parts[0] {
+        case "match", "space":
+            guard next.rules.indices.contains(index), let choice = Int(indices[1]),
+                String(choice) == indices[1]
+            else { return nil }
+            var space = frame.rules[index].space
+            if parts[0] == "match" {
+                let matches = TrafficMatch.allCases
+                guard matches.indices.contains(choice), next.rules[index].match != matches[choice] else { return nil }
+                next.rules[index].match = matches[choice]
+            } else {
+                guard presentation.spaces.indices.contains(choice), space != choice else { return nil }
+                next.rules[index].spaceID = presentation.spaces[choice]
+                space = choice
+            }
+            frame.rules[index] = Row(next.rules[index], space: space)
+            guard frame.fits else { return nil }
         case "add" where index == 1 && presentation.frame.canAdd:
             next.rules.append(TrafficRule(pattern: "", spaceID: presentation.selected))
         case "fallback" where index < presentation.spaces.count + 2 && index != presentation.frame.fallback:
@@ -260,10 +282,7 @@ final class DesktopTrafficPresentation {
             case 1: next.fallback = "current"
             default: next.fallback = presentation.spaces[index - 2].uuidString
             }
-            var frame = presentation.frame
-            frame.revision += 1
             frame.fallback = index
-            frame.canAdd = false
             guard frame.fits else { return nil }
         case "remove" where next.rules.indices.contains(index):
             next.rules.remove(at: index)
@@ -271,12 +290,7 @@ final class DesktopTrafficPresentation {
             let offset = parts[0] == "up" ? -1 : 1
             guard next.rules.indices.contains(index), next.rules.indices.contains(index + offset) else { return nil }
             // Moving a row preserves the encoded length except at a revision digit boundary.
-            if String(revision + 1).count != String(revision).count {
-                var frame = presentation.frame
-                frame.revision += 1
-                frame.canAdd = false
-                guard frame.fits else { return nil }
-            }
+            if String(frame.revision).count != String(revision).count, !frame.fits { return nil }
             next.move(next.rules[index].id, by: offset)
         default: return nil
         }

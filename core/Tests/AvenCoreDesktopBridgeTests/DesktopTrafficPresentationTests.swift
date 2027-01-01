@@ -90,6 +90,64 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         XCTAssertEqual(submit("save|1"), .save(expected))
     }
 
+    func testRulePickersFollowVisibleIdentitiesAndPreserveDraftOrder() throws {
+        let navigation = navigation(mac)
+        let traffic = Traffic(navigation: navigation, macSource: source)
+        var workspace = model()
+        workspace.spaces[1].name = workspace.spaces[0].name
+        let target = workspace.spaces[1].id
+        let hiddenProfile = AvenProfile(name: "Hidden")
+        workspace.profiles.append(hiddenProfile)
+        var hidden = AvenSpace(name: "Hidden", profileID: hiddenProfile.id)
+        hidden.protection = .init(method: .password)
+        workspace.spaces.insert(hidden, at: 1)
+        let sample = Traffic.Mac(
+            scope: navigation.snapshot.scope, source: source, revision: 1, workspace: workspace, locked: [hidden.id])
+        func edit(_ action: String) throws {
+            XCTAssertEqual(try frame(traffic, sample)["spaces"] as? [String], ["Personal", "Personal"])
+            let bytes = event(traffic, action)
+            XCTAssertEqual(traffic.resolve(bytes, current: mac, admitted: true, mac: sample), .edited)
+            XCTAssertNil(traffic.resolve(bytes, current: mac, admitted: true, mac: sample))
+        }
+        try edit("down|0")
+        for (index, match) in TrafficMatch.allCases.enumerated() where match != .host {
+            try edit("match|1:\(index)")
+            let rows = try XCTUnwrap(frame(traffic, sample)["rules"] as? [NSDictionary])
+            XCTAssertEqual(rows[1]["match"] as? String, match.rawValue)
+        }
+        try edit("space|1:1")
+        try edit("match|0:0")
+        _ = try frame(traffic, sample)
+        var expected = try XCTUnwrap(workspace.preferences)
+        expected.trafficRules.reverse()
+        expected.trafficRules[0].match = .host
+        expected.trafficRules[1].match = .equals
+        expected.trafficRules[1].spaceID = target
+        XCTAssertEqual(
+            traffic.resolve(event(traffic, "save|1"), current: mac, admitted: true, mac: sample), .save(expected))
+    }
+
+    func testDestinationIndexIsInvalidatedByAccessChangesAndDraftTargetLock() throws {
+        let navigation = navigation(mac)
+        let traffic = Traffic(navigation: navigation, macSource: source)
+        var workspace = model()
+        workspace.preferences?.trafficRules.removeLast()
+        workspace.spaces[1].protection = .init(method: .password)
+        func sample(_ locked: Bool) -> Traffic.Mac {
+            .init(
+                scope: navigation.snapshot.scope, source: source, revision: 1, workspace: workspace,
+                locked: locked ? [workspace.spaces[1].id] : [])
+        }
+        _ = try frame(traffic, sample(false))
+        XCTAssertNil(traffic.resolve(event(traffic, "space|0:1"), current: mac, admitted: true, mac: sample(true)))
+        _ = try frame(traffic, sample(false))
+        XCTAssertEqual(
+            traffic.resolve(event(traffic, "space|0:1"), current: mac, admitted: true, mac: sample(false)), .edited)
+        _ = try frame(traffic, sample(false))
+        XCTAssertNil(traffic.resolve(event(traffic, "match|0:1"), current: mac, admitted: true, mac: sample(true)))
+        XCTAssertNotNil(try frame(traffic, sample(false))["unavailable"])
+    }
+
     func testProtectedRulesAndUnsavedFallbackStayWithdrawnAfterUnlock() throws {
         for saved in [true, false] {
             let navigation = navigation(mac)
@@ -138,6 +196,9 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         for action in [
             "down|1", "up|0", "up|-1", "down|00", "remove|+1", "remove|2", "add|0", "add|1|",
             "fallback|0", "fallback|4", "fallback|-1", "save|01", "cancel|1\n", "other|1",
+            "match|0", "match|0:0", "match|0:4", "match|2:1", "match|0:01", "match|0:-1", "match|0:1:",
+            "space|00:1", "space|0:+1", "space|-1:0", "space|0:0", "space|0:2", "space|1:", "space|0:1|",
+            "enabled|0:0", "fallback|1:2", "remove|0:1",
         ] {
             _ = try frame(traffic, sample())
             XCTAssertNil(traffic.resolve(event(traffic, action), current: mac, admitted: true, mac: sample()))
@@ -234,10 +295,13 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         workspace.preferences = preferences
         try check()
         preferences.trafficRules = (0..<256).map { _ in TrafficRule(pattern: "x", spaceID: selected) }
+        preferences.trafficRules[0].match = .host
+        let profile = workspace.profiles[0].id
+        workspace.spaces += (1...10).map { _ in AvenSpace(name: "Other", profileID: profile) }
         workspace.preferences = preferences
-        let traffic = Traffic(navigation: navigation, macSource: source)
+        let sizing = Traffic(navigation: navigation, macSource: source)
         let data = try XCTUnwrap(
-            traffic.present(
+            sizing.present(
                 from: scope, current: mac, admitted: true,
                 mac: .init(scope: scope, source: source, revision: 1, workspace: workspace, locked: [])))
         var remaining = (1 << 20) - data.count - 1
@@ -249,6 +313,50 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         XCTAssertEqual(remaining, 0)
         workspace.preferences = preferences
         try check()
+        let traffic = Traffic(navigation: navigation, macSource: source)
+        let sample = Traffic.Mac(scope: scope, source: source, revision: 1, workspace: workspace, locked: [])
+        for action in ["match|0:2", "space|0:10"] {
+            _ = try frame(traffic, sample)
+            XCTAssertNil(traffic.resolve(event(traffic, action), current: mac, admitted: true, mac: sample))
+        }
+        _ = try frame(traffic, sample)
+        XCTAssertEqual(traffic.resolve(event(traffic, "space|0:1"), current: mac, admitted: true, mac: sample), .edited)
+    }
+
+    func testDestinationPickerBudgetIncludesFallbackAndPreflightsAdd() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        var workspace = Workspace()
+        let selected = workspace.selectedSpaceID
+        let profile = workspace.profiles[0].id
+        // 256 options at 4096 bytes each, including overhead. Reserve 160 bytes
+        // from the first option for the two extra fallback choices.
+        workspace.spaces[0].name = String(repeating: "a", count: 4032 - 160)
+        workspace.spaces += (1..<256).map { _ in
+            AvenSpace(name: String(repeating: "x", count: 4032), profileID: profile)
+        }
+        var preferences = BrowserPreferences()
+        preferences.trafficRules = (0..<7).map { _ in TrafficRule(pattern: "x", spaceID: selected) }
+        workspace.preferences = preferences
+        func sample() -> Traffic.Mac {
+            .init(scope: scope, source: source, revision: 1, workspace: workspace, locked: [])
+        }
+        let traffic = Traffic(navigation: navigation, macSource: source)
+        XCTAssertEqual(try frame(traffic, sample())["canAdd"] as? Bool, false)
+        XCTAssertNil(traffic.resolve(event(traffic, "add|1"), current: mac, admitted: true, mac: sample()))
+        _ = try frame(traffic, sample())
+        XCTAssertEqual(
+            traffic.resolve(event(traffic, "remove|0"), current: mac, admitted: true, mac: sample()), .edited)
+        XCTAssertEqual(try frame(traffic, sample())["canAdd"] as? Bool, true)
+        workspace.preferences?.trafficRules.append(TrafficRule(pattern: "x", spaceID: selected))
+        func present() -> Data? {
+            Traffic(navigation: navigation, macSource: source).present(
+                from: scope, current: mac, admitted: true, mac: sample())
+        }
+        XCTAssertNil(present())
+        workspace.preferences?.trafficRules = []
+        workspace.spaces[0].name += "x"
+        XCTAssertNil(present())
     }
 
     func testWindowsSaveUsesCurrentWorkspaceWithoutWriting() throws {
@@ -267,6 +375,10 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         let data = try XCTUnwrap(present())
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
         XCTAssertEqual(json["style"] as? String, "windows")
+        XCTAssertEqual(traffic.resolve(event(traffic, "match|1:2"), current: windows, admitted: true), .edited)
+        XCTAssertNotNil(present())
+        XCTAssertEqual(traffic.resolve(event(traffic, "space|1:0"), current: windows, admitted: true), .edited)
+        XCTAssertNotNil(present())
         XCTAssertEqual(traffic.resolve(event(traffic, "fallback|1"), current: windows, admitted: true), .edited)
         XCTAssertNotNil(present())
         owner.protectedAccessChanged()
@@ -274,6 +386,8 @@ final class DesktopTrafficPresentationTests: XCTestCase {
         XCTAssertNotNil(present())
         var expected = try XCTUnwrap(workspace.preferences)
         expected.externalLinksInGlance = false
+        expected.trafficRules[1].match = .prefix
+        expected.trafficRules[1].spaceID = workspace.selectedSpaceID
         XCTAssertEqual(traffic.resolve(event(traffic, "save|1"), current: windows, admitted: true), .save(expected))
         XCTAssertEqual(owner.rawSnapshot?.preferences, workspace.preferences)
         XCTAssertNotNil(present())
