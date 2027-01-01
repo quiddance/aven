@@ -5,7 +5,7 @@ an inactive Settings preview. The owner supplies preset-only state. Keep
 custom, saved and editor presentations in the native pane. Never replace
 a custom design with the underlying preset. The shared view embeds only
 Aven’s [Fold PNG files](../../assets/aven-icon/fold) through Eidos
-`ImageSource`. The wire accepts no paths or image data.
+`ImageSource`. Each mounted picker retains one source per preset. A preview change reuses the existing image registrations, and clearing the picker releases the images. The wire accepts no paths or image data.
 
 ## Presentation
 

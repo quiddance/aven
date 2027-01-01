@@ -346,7 +346,7 @@ def check_startup(swift, cargo):
 def check_settings(swift, cargo):
     exchange(*build_peers(swift, cargo, "settings", "search_exchange"))
     print(
-        "Settings: verified search, General, site rules, updates, Links, Profiles, Autofill, Shortcuts and Privacy",
+        "Settings: verified search, General, site rules, updates, Links, Profiles, Autofill, Shortcuts, Privacy and icon presets",
         flush=True,
     )
 
