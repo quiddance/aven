@@ -9,7 +9,11 @@ pub use host::{
 };
 
 use aven_find_ui::{Appearance, FindIntent, FindSnapshot, FindView};
-use aven_sidebar_view::{Intent as SidebarIntent, SidebarView};
+use aven_sidebar_view::{
+    footer::Platform,
+    heading::{Heading, HeadingView, Toggle},
+    Intent as SidebarIntent, SidebarView,
+};
 use commands::CommandSlot;
 pub use commands::{CommandEvent, CommandRoute, CommandScope};
 use eidos::{signal, style, Signal, Ui};
@@ -25,6 +29,7 @@ pub struct FindScope {
 
 pub enum Intent {
     Sidebar(SidebarIntent),
+    Pins(Toggle),
     Find(FindScope, FindIntent),
     Command(CommandEvent),
 }
@@ -58,6 +63,7 @@ pub struct DesktopView {
     _receiver: Rc<dyn Fn(Intent) -> bool>,
     page: Option<page::Slot>,
     sidebar: SidebarView,
+    heading: Option<(Platform, HeadingView)>,
     commands: CommandSlot,
     editor: Signal<Option<Editor>>,
     mounted: Rc<RefCell<Option<FindView>>>,
@@ -66,7 +72,7 @@ pub struct DesktopView {
 impl DesktopView {
     /// Call once in the host's layout. Return false from emit for an undelivered edit.
     pub fn mount(ui: &mut Ui, window: String, emit: impl Fn(Intent) -> bool + 'static) -> Self {
-        Self::mount_body(ui, window, false, None, emit)
+        Self::mount_body(ui, window, false, None, None, emit)
     }
 
     fn mount_body(
@@ -74,6 +80,7 @@ impl DesktopView {
         window: String,
         with_page: bool,
         dismiss: Option<commands::Dismiss>,
+        platform: Option<Platform>,
         emit: impl Fn(Intent) -> bool + 'static,
     ) -> Self {
         let receiver = Rc::new(emit);
@@ -86,6 +93,8 @@ impl DesktopView {
         let mounted = Rc::new(RefCell::new(None));
         let handle = mounted.clone();
         let mut sidebar = None;
+        let mut heading = None;
+        let pins = emit.clone();
         let commands = CommandSlot::new();
         let results = emit.clone();
         let mut page = None;
@@ -122,6 +131,14 @@ impl DesktopView {
         };
         ui.row(body, |ui| {
             ui.column(style! {}, |ui| {
+                heading = platform.map(|host| {
+                    (
+                        host,
+                        HeadingView::mount(ui, move |toggle| {
+                            pins(Intent::Pins(toggle));
+                        }),
+                    )
+                });
                 sidebar = Some(SidebarView::mount(ui, move |intent| {
                     clicks(Intent::Sidebar(intent));
                 }));
@@ -140,6 +157,7 @@ impl DesktopView {
             latest: None,
             _receiver: receiver,
             commands,
+            heading,
             sidebar: sidebar.expect("Eidos builds static containers synchronously"),
             editor,
             mounted,
@@ -149,6 +167,16 @@ impl DesktopView {
     /// The owner assigns strictly increasing revisions before delivery, including revocations.
     /// Enter on the UI thread, including inside a snapshot batch. A rejected current frame clears all views.
     pub fn apply(&mut self, window: &str, revision: u64, snapshot: Option<Snapshot<'_>>) -> bool {
+        self.apply_frame(window, revision, snapshot, None)
+    }
+
+    fn apply_frame(
+        &mut self,
+        window: &str,
+        revision: u64,
+        snapshot: Option<Snapshot<'_>>,
+        heading: Option<Heading>,
+    ) -> bool {
         if window != self.window || self.latest.is_some_and(|last| revision <= last) {
             return false;
         }
@@ -157,11 +185,25 @@ impl DesktopView {
             self.clear();
             return true;
         };
-        if self.sidebar.apply(
-            window,
-            snapshot.space,
-            Some((snapshot.sidebar_token, snapshot.sidebar)),
-        ) && self.update_editor(revision, snapshot.space, snapshot.find)
+        let accepted = match (&self.heading, heading) {
+            (Some((_, view)), Some(header)) => self.sidebar.apply_with_heading(
+                view,
+                window,
+                snapshot.space,
+                Some((header, snapshot.sidebar)),
+            ),
+            (None, Some(_)) => false,
+            (_, None) => {
+                self.clear_heading();
+                self.sidebar.apply(
+                    window,
+                    snapshot.space,
+                    Some((snapshot.sidebar_token, snapshot.sidebar)),
+                )
+            }
+        };
+        if accepted
+            && self.update_editor(revision, snapshot.space, snapshot.find)
             && self
                 .commands
                 .bind(window, snapshot.space, revision, snapshot.commands)
@@ -259,7 +301,14 @@ impl DesktopView {
         self.editor.set(None);
     }
 
+    fn clear_heading(&self) {
+        if let Some((_, view)) = &self.heading {
+            view.apply(None);
+        }
+    }
+
     fn clear(&self) {
+        self.clear_heading();
         self.commands.close();
         self.retire_editor();
         self.sidebar.apply(&self.window, "", None);

@@ -664,3 +664,109 @@ mod overlays;
 
 #[path = "support/editor.rs"]
 mod editor;
+
+fn heading() -> Value {
+    json!({"name":"Research","icon":"\u{F042}","collapsed":false})
+}
+
+#[test]
+fn toolbar_and_page_hosts_route_the_current_disclosure_through_sidebar() {
+    for host in [Host::Mac, Host::Windows] {
+        for page in [false, true] {
+            let mut ui = if page {
+                let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+                aven_desktop_view::mount_window_with_page(&mut ui, WINDOW.into(), host).unwrap();
+                ui
+            } else {
+                integrated(host)
+            };
+            let mut first = page_frame(1, 7);
+            first["content"]["heading"] = heading();
+            assert!(send(&mut ui, &first));
+            let id = node(&ui, "Research").id;
+            assert!(!send(&mut ui, &clear(1)));
+            assert_eq!(event(&mut ui, id, 0, ""), 1);
+            event(&mut ui, id, 0, "");
+            assert_eq!(
+                drain(&mut ui),
+                [json!({"version":1,"window":WINDOW,"space":SPACE,
+                "revision":1,"kind":"sidebar","payload":format!("1|{WINDOW}|{SPACE}|{TOKEN}|pins|0")})]
+            );
+
+            let mut next = page_frame(2, 7);
+            next["content"]["heading"] = heading();
+            next["content"]["sidebar_token"] = json!(OTHER);
+            next["content"]["heading"]["collapsed"] = json!(true);
+            next["content"]["sidebar"]["pinsCollapsed"] = json!(true);
+            assert!(send(&mut ui, &next));
+            let live = node(&ui, "Research").id;
+            assert!(!send(&mut ui, &first));
+            assert_eq!(event(&mut ui, live, 0, ""), 1);
+            assert_eq!(
+                drain(&mut ui),
+                [json!({"version":1,"window":WINDOW,"space":SPACE,
+                "revision":2,"kind":"sidebar","payload":format!("1|{WINDOW}|{SPACE}|{OTHER}|pins|1")})]
+            );
+            assert!(send(&mut ui, &clear(3)));
+            assert!(!ui.inspect().iter().any(|n| n.label == "Research"));
+            assert_eq!(event(&mut ui, live, 0, ""), 0);
+            assert!(drain(&mut ui).is_empty());
+        }
+    }
+}
+
+#[test]
+fn omission_retires_only_the_heading_and_requires_a_trusted_placement() {
+    let mut legacy = mount(WINDOW);
+    let mut unsupported = frame(WINDOW, 1);
+    unsupported["content"]["heading"] = heading();
+    assert!(!send(&mut legacy, &unsupported));
+    let mut ui = integrated(Host::Mac);
+    let mut first = combined(1);
+    first["content"]["heading"] = heading();
+    assert!(send(&mut ui, &first));
+    let old = node(&ui, "Research").id;
+    let row = node(&ui, "Regular").id;
+    assert!(send(&mut ui, &combined(2)));
+    assert_eq!(event(&mut ui, old, 0, ""), 0);
+    assert_eq!(event(&mut ui, row, 0, ""), 1);
+    assert_eq!(drain(&mut ui).len(), 1);
+}
+
+#[test]
+fn invalid_heading_retires_the_entire_current_frame() {
+    let invalid = [
+        json!(null),
+        json!(["Research", "\u{F042}", false]),
+        json!({}),
+        json!({"name":"Research","icon":"\u{F042}","collapsed":false,"platform":"Mac"}),
+        json!({"name":"Research","icon":"\u{F042}","collapsed":true}),
+        json!({"name":"Research","icon":"\u{F042}","collapsed":0}),
+        json!({"name":"  ","icon":"\u{F042}","collapsed":false}),
+        json!({"name":"Bad\nName","icon":"\u{F042}","collapsed":false}),
+    ];
+    let icons = ["", "x", "\u{F900}", "\u{F042}\u{F043}"]
+        .map(|icon| json!({"name":"Research","icon":icon,"collapsed":false}));
+    for bad in invalid.into_iter().chain(icons) {
+        let mut ui = integrated(Host::Windows);
+        let mut first = combined(1);
+        first["content"]["heading"] = heading();
+        assert!(send(&mut ui, &first));
+        let ids = [
+            "Research",
+            "Regular",
+            "New Document",
+            "Find Next",
+            "example.test",
+        ]
+        .map(|label| node(&ui, label).id);
+        let mut next = combined(2);
+        next["content"]["heading"] = bad;
+        assert!(!send(&mut ui, &next));
+        for id in ids {
+            assert_eq!(event(&mut ui, id, 0, ""), 0);
+        }
+        assert!(drain(&mut ui).is_empty());
+        assert!(!send(&mut ui, &combined(2)));
+    }
+}
