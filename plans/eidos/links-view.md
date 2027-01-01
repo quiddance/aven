@@ -18,6 +18,8 @@ hover labels and the Shift-click switch wording follow the selected style.
 | Quick View | `hover` | `shift`, `option`, `control`, `command`, `off`. Windows displays Alt and Windows for Option and Command |
 | Quick View | `shift`, `pinned` | Boolean switches |
 
+When registration is unavailable, send `globalDisabled: true` with an off global switch. An already enabled shortcut still allows turning it off. Omit this flag in all other cases.
+
 The owner may include `shortcut` alongside `global` for the visible and
 accessible switch label. Supply a nonblank string of at most 128 UTF-8
 bytes without control characters. The shortcut itself is display-only.
@@ -45,6 +47,6 @@ with Eidos `d3d5f3b` exercise both styles, partial availability, single-use
 actions, stale input, malformed frames and reveal requests.
 
 This inactive view does not register shortcuts, launch windows, persist
-preferences or route links. Owner admission, disabled and error states,
+preferences or route links. [Owner admission](links-owner.md) and the restricted shortcut are covered in isolation. Other disabled and error states,
 native layout, focus, assistive technology, reduced motion and live
 browser effects still need integration and verification on both clients.

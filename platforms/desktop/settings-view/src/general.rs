@@ -37,7 +37,7 @@ impl Sessions {
         })
     }
 
-    fn contains(&self, session: &Id) -> bool {
+    pub(crate) fn contains(&self, session: &Id) -> bool {
         [&self.startup, &self.sidebar, &self.switcher].contains(&session)
             || self.default_browser.as_ref() == Some(session)
             || self.transparency.as_ref() == Some(session)

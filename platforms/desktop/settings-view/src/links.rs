@@ -54,6 +54,8 @@ struct Frame {
     #[serde(default, deserialize_with = "present")]
     global: Option<bool>,
     #[serde(default, deserialize_with = "present")]
+    global_disabled: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
     shortcut: Option<String>,
     #[serde(default, deserialize_with = "present")]
     modifier: Option<bool>,
@@ -86,6 +88,9 @@ impl Frame {
         matches!(self.style.as_str(), "mac" | "windows")
             && (self.glance() || self.quick_view())
             && self.open_glance != Some(false)
+            && self
+                .global_disabled
+                .is_none_or(|disabled| disabled && self.global == Some(false))
             && self.shortcut.as_ref().is_none_or(|key| {
                 self.global.is_some()
                     && key.len() <= 128
@@ -124,10 +129,23 @@ fn render(ui: &mut Ui, frame: Frame, binding: Binding) -> impl Fn() -> bool {
     }
     if let Some(checked) = frame.global {
         let title = frame.shortcut.map_or_else(
-            || "Use the Glance shortcut in any app".to_string(),
+            || {
+                if mac {
+                    "Open Glance with a shortcut in any app"
+                } else {
+                    "Use the Glance shortcut in any app"
+                }
+                .to_string()
+            },
             |key| format!("Open Glance with {key} in any app"),
         );
-        binding.toggle(ui, title, "global", checked, true);
+        binding.toggle(
+            ui,
+            title,
+            "global",
+            checked,
+            frame.global_disabled != Some(true),
+        );
     }
     if let Some(checked) = frame.modifier {
         let keys = if mac { "⌥⌘" } else { "Control + Alt" };
@@ -173,7 +191,11 @@ fn render(ui: &mut Ui, frame: Frame, binding: Binding) -> impl Fn() -> bool {
     if let Some(checked) = frame.pinned {
         binding.toggle(
             ui,
-            "Preview links that open a new tab or window from pinned tabs",
+            if mac {
+                "Preview links that open a new tab or window from pinned tabs"
+            } else {
+                "Preview new-tab or window links from pinned tabs"
+            },
             "pinned",
             checked,
             true,

@@ -211,3 +211,109 @@ fn malformed_cross_scope_and_missing_updates_clear_and_cannot_replay() {
     assert!(!view.apply(rev + 4, Some(&serde_json::to_vec(&frame).unwrap())));
     assert!(!apply(&mut view, &frame));
 }
+
+#[path = "support/general.rs"]
+mod general;
+
+#[test]
+fn composition_rejects_session_collisions_before_mounting() {
+    use aven_settings_view::panes::SettingsPanes;
+    use general::{id, sessions};
+    let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
+    let before = ui.inspect().len();
+    for (nav, links) in [(2, 2), (3, 6), (2, 4), (2, 5)] {
+        assert!(SettingsPanes::mount(
+            &mut ui,
+            &id(1),
+            &id(nav),
+            sessions(),
+            &id(links),
+            |_| panic!()
+        )
+        .is_none());
+        assert_eq!(ui.inspect().len(), before);
+    }
+}
+
+#[test]
+fn disabled_mismatched_and_replayed_sections_retire_controls() {
+    use aven_settings_view::panes::{Pane, SettingsPanes};
+    use general::{id, sessions};
+    let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let output = received.clone();
+    let mut view = SettingsPanes::mount(&mut ui, &id(1), &id(2), sessions(), &id(6), move |wire| {
+        output.borrow_mut().push(wire.to_vec());
+    })
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let nav = |revision, section, enabled| {
+        let mut frame = fixtures()[0]["frame"].take();
+        frame.as_object_mut().unwrap().remove("back");
+        frame["selected"] = json!(section);
+        frame["revision"] = json!(revision);
+        frame["enabled"] = json!(enabled);
+        serde_json::to_vec(&frame).unwrap()
+    };
+    let publish = |view: &mut SettingsPanes, n, section, enabled, r| {
+        let frame=serde_json::to_vec(&json!({"version":1,"window":WINDOW,"session":id(6).as_str(),"revision":r,"style":"windows","openGlance":true})).unwrap();
+        view.present(
+            n,
+            &nav(n, section, enabled),
+            Pane::Links {
+                revision: r,
+                frame: &frame,
+            },
+        )
+    };
+    let open = |ui: &Ui| {
+        ui.inspect()
+            .iter()
+            .find(|n| n.text == "Open Glance")
+            .map(|n| n.id)
+    };
+    assert!(publish(&mut view, 1, 6, true, 1));
+    let first = open(&ui).unwrap();
+    batch(|| {
+        assert!(!publish(&mut view, 2, 6, false, 2));
+        click(&mut ui, first);
+        assert!(publish(&mut view, 3, 6, true, 3));
+    });
+    assert!(received.borrow().is_empty());
+    assert_ne!(open(&ui).unwrap(), first);
+    click(&mut ui, first);
+    let sidebar = node(&ui, "General");
+    assert!(!publish(&mut view, 4, 1, true, 4));
+    assert!(open(&ui).is_none());
+    assert!(!ui
+        .inspect()
+        .iter()
+        .any(|n| n.label == "General" || n.text == "Identity 🗝"));
+    click(&mut ui, sidebar);
+    assert!(publish(&mut view, 5, 6, true, 5));
+    assert_ne!(sidebar, node(&ui, "General"));
+    click(&mut ui, sidebar);
+    assert!(!publish(&mut view, 6, 6, true, 5));
+    assert!(open(&ui).is_none());
+    let groups = general::groups(1);
+    let body = || Pane::General {
+        revision: 1,
+        groups: groups.each_ref().map(Vec::as_slice),
+        extra: Default::default(),
+    };
+    assert!(view.present(7, &nav(7, 1, true), body()));
+    let old = node(&ui, "Sidebar position");
+    assert!(!view.present(7, &nav(7, 1, true), body()));
+    assert!(!ui.inspect().iter().any(|n| n.id == old));
+    view.clear(8);
+    assert!(!publish(&mut view, 8, 6, true, 6));
+    assert!(received.borrow().is_empty());
+    assert!(publish(&mut view, 9, 6, true, 7));
+    let final_open = open(&ui).unwrap();
+    let final_sidebar = node(&ui, "General");
+    drop(view);
+    assert_eq!(Rc::strong_count(&received), 1);
+    click(&mut ui, final_open);
+    click(&mut ui, final_sidebar);
+    assert!(received.borrow().is_empty());
+}

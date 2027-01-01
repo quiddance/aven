@@ -31,7 +31,7 @@ Send `1|window|session|revision|field|value` with the exact issued identifiers.
 A matching prefix consumes the frame even on rejection. Toggles accept only a
 changed 0 or 1, Open Glance accepts 1, hover uses QuickViewHoverModifier raw
 values and archive uses canonical decimal hours validated by BrowserPreferences.
-The shortcut is display-only. Re-read the owner and compare its revision, access,
+Windows supplies `canEnableGlobal` on every read. When that is false and the shortcut is off, the owner sends `globalDisabled` and refuses attempts to enable it. Disabling an existing registration remains available. The shortcut is display-only. Re-read the owner and compare its revision, access,
 scope and visible values before returning a typed effect.
 
 Future hosts must apply an accepted effect immediately through the original

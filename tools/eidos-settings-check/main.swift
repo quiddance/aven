@@ -221,7 +221,100 @@ private func reveal(
     guard readLine() == "updates verified", (owner?.snapshot?.preferences ?? workspace.preferences) == expected
     else { return false }
     pane.retire()
-    return true
+    return try checkLinks(navigation, host, owner: owner, source: source, workspace: workspace, facts: facts)
+}
+
+// Reuse the same Settings window and synthetic stores. OS commands stop at typed effects.
+private func checkLinks(
+    _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
+    workspace initial: Workspace, facts: () -> General.Facts
+) throws -> Bool {
+    var workspace = initial
+    typealias Links = DesktopLinksPresentation
+    let sidebar = DesktopSettingsTransfer(navigation)
+    let general =
+        owner.map { General(navigation: navigation, owner: $0) }
+        ?? General(navigation: navigation, macSource: source)
+    let links =
+        owner.map { Links(navigation: navigation, owner: $0) }
+        ?? Links(navigation: navigation, macSource: source)
+    defer {
+        sidebar.retire()
+        general.retire()
+        links.retire()
+    }
+    for id in [sidebar.session, general.startupSession, general.sidebarSession, general.switcherSession, links.session]
+    {
+        try send(Data(id.uuidString.utf8))
+    }
+    func rows() throws {
+        try send(sidebar.presentCurrent(from: navigation.snapshot.scope, current: host, admitted: true))
+    }
+    func publishGeneral() throws -> Bool {
+        try rows()
+        guard
+            let frame = general.present(
+                from: navigation.snapshot.scope, current: host, admitted: true, facts: facts())
+        else { return false }
+        try send(frame.startup)
+        try send(frame.sidebar)
+        try send(frame.switcher)
+        return true
+    }
+    func select(_ section: SettingsSection) -> Bool {
+        guard let line = readLine() else { return false }
+        let bytes = Data(line.utf8)
+        return sidebar.perform(bytes, current: host, admitted: true)
+            && navigation.snapshot.pane == .section(section)
+            && !sidebar.perform(bytes, current: host, admitted: true)
+    }
+    guard try publishGeneral(), select(.links) else { return false }
+    general.retire()
+    let scope = navigation.snapshot.scope
+    let actions: [Links.Effect] = [.openGlance, .archive(24), .hover(.option), .shift(false)]
+    for (index, expected) in actions.enumerated() {
+        try rows()
+        let availability: Links.Availability =
+            owner != nil
+            ? .windows(capabilities: .all, shortcut: "Ctrl+G", canEnableGlobal: true)
+            : .macOS(
+                .init(
+                    scope: scope, source: source, revision: UInt64(index + 1),
+                    preferences: workspace.preferences ?? .init()),
+                capabilities: .all, shortcut: "⌘G")
+        try send(links.present(from: scope, current: host, admitted: true, availability: availability))
+        guard let line = readLine() else { return false }
+        let bytes = Data(line.utf8)
+        guard let effect = links.resolve(bytes, current: host, admitted: true, availability: availability),
+            effect == expected,
+            links.resolve(bytes, current: host, admitted: true, availability: availability) == nil
+        else { return false }
+        if case .shift(let enabled) = effect {
+            if let owner {
+                guard
+                    setDesktopBrowserPreference(
+                        Unmanaged.passUnretained(owner).toOpaque(), 1, enabled ? 1 : 0, nil) == 0
+                else { return false }
+            } else {
+                guard workspace.updateBrowserPreferences({ $0.quickViewShiftClick = enabled }) != nil else {
+                    return false
+                }
+            }
+        }
+    }
+    try rows()
+    let availability: Links.Availability =
+        owner != nil
+        ? .windows(capabilities: .shift, shortcut: nil, canEnableGlobal: false)
+        : .macOS(
+            .init(scope: scope, source: source, revision: 5, preferences: workspace.preferences ?? .init()),
+            capabilities: .shift, shortcut: nil)
+    try send(links.present(from: scope, current: host, admitted: true, availability: availability))
+    guard (owner?.snapshot?.preferences ?? workspace.preferences)?.quickViewShiftClick == false,
+        select(.general), !links.isCurrent(current: host, admitted: true, availability: availability)
+    else { return false }
+    links.retire()
+    return try publishGeneral() && readLine() == "links verified"
 }
 
 private func mac() throws -> Bool {

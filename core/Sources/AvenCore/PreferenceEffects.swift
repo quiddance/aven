@@ -13,7 +13,7 @@ extension Workspace {
         let previous = preferences ?? BrowserPreferences()
         var next = previous
         change(&next)
-        guard [0, 1, 6, 12, 24, 168, 720].contains(next.glanceArchiveHours),
+        guard BrowserPreferences.isValidGlanceArchiveHours(next.glanceArchiveHours),
             next.grain.isFinite, (0...1).contains(next.grain),
             Set(next.siteTransparencyRules.map(\.host)).count == next.siteTransparencyRules.count,
             next.siteTransparencyRules.allSatisfy({

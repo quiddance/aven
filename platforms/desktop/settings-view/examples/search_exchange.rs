@@ -301,6 +301,108 @@ fn general_pane(window: &str, windows: bool) {
         assert!(!click(&mut ui, ready));
     }
     emit(b"updates verified");
+    drop(pane);
+    links_window(&window, windows);
+}
+
+fn links_window(window: &Id, windows: bool) {
+    use aven_settings_view::panes::{Pane, SettingsPanes};
+    let id = || Id::try_from(line()).unwrap();
+    let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
+    let navigation = id();
+    let sessions = Sessions::new(id(), id(), id()).unwrap();
+    let mut view =
+        SettingsPanes::mount(&mut ui, window, &navigation, sessions, &id(), emit).unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let node = |ui: &Ui, name: &str| {
+        ui.inspect()
+            .into_iter()
+            .find(|n| n.label == name || (name == "Open Glance" && n.text == name))
+            .unwrap_or_else(|| panic!("Missing {name}"))
+            .id
+    };
+    let general = |view: &mut SettingsPanes, revision, delivery| {
+        let nav = line();
+        let groups = [line(), line(), line()];
+        assert!(view.present(
+            delivery,
+            nav.as_bytes(),
+            Pane::General {
+                revision,
+                groups: groups.each_ref().map(|g| g.as_bytes()),
+                extra: OptionalGroups::default(),
+            }
+        ));
+    };
+    general(&mut view, 1, 1);
+    let old = node(&ui, "View");
+    let links = node(&ui, "Links");
+    assert!(click(&mut ui, links));
+    let shift = if windows {
+        "Shift-click opens Quick View"
+    } else {
+        "Open Quick View when clicking links with Shift held"
+    };
+    let mut retired = None;
+    for revision in 1..=5 {
+        let nav = line();
+        let frame = line();
+        assert!(view.present(
+            revision + 1,
+            nav.as_bytes(),
+            Pane::Links {
+                revision,
+                frame: frame.as_bytes()
+            }
+        ));
+        assert_eq!(links, node(&ui, "Links"));
+        assert!(!menus::pick(&mut ui, old, 1));
+        let toggle = node(&ui, shift);
+        if let Some(stale) = retired {
+            assert!(!click(&mut ui, stale));
+        }
+        match revision {
+            1 => {
+                let button = node(&ui, "Open Glance");
+                assert!(click(&mut ui, button));
+                retired = Some(button);
+            }
+            2 => {
+                let menu = node(&ui, "Archive inactive Glance windows after");
+                assert!(menus::pick(&mut ui, menu, 4));
+            }
+            3 => {
+                let menu = node(&ui, "Preview links on hover");
+                assert!(menus::pick(&mut ui, menu, 1));
+            }
+            4 => {
+                // SAFETY: switch dispatch is synchronous and has no text payload.
+                assert_eq!(
+                    unsafe { eidos_ui_event(&mut ui, toggle, 2, Bytes::default(), 0) },
+                    1
+                );
+            }
+            _ => {
+                assert!(!ui
+                    .inspect()
+                    .iter()
+                    .any(|n| n.label == "Open Glance" || n.text == "Open Glance"));
+                let back = node(&ui, "General");
+                assert!(click(&mut ui, back));
+                general(&mut view, 2, 7);
+                assert!(ui.inspect().iter().any(|n| n.text == "Startup"));
+                assert!(!ui.inspect().iter().any(|n| n.label == shift));
+                // SAFETY: a stale switch ID can be dispatched to this still-live root.
+                assert_eq!(
+                    unsafe { eidos_ui_event(&mut ui, toggle, 2, Bytes::default(), 1) },
+                    0
+                );
+            }
+        }
+    }
+    view.clear(8);
+    assert!(!click(&mut ui, links));
+    emit(b"links verified");
 }
 
 fn mac() {

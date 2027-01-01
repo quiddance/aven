@@ -27,7 +27,7 @@ final class DesktopLinksPresentation {
 
     enum Availability {
         case macOS(MacSnapshot, capabilities: Capabilities, shortcut: String?)
-        case windows(capabilities: Capabilities, shortcut: String?)
+        case windows(capabilities: Capabilities, shortcut: String?, canEnableGlobal: Bool)
     }
 
     enum Effect: Equatable {
@@ -49,7 +49,7 @@ final class DesktopLinksPresentation {
         let style: String
         let openGlance: Bool?
         let shortcut: String?
-        let global, modifier, external: Bool?
+        let global, globalDisabled, modifier, external: Bool?
         let archive: Int?
         let hover: QuickViewHoverModifier?
         let shift, pinned: Bool?
@@ -65,7 +65,7 @@ final class DesktopLinksPresentation {
             }
             switch suffix[..<separator] {
             case "openGlance": return openGlance == true && value == "1" ? .openGlance : nil
-            case "global": return toggle(global, Effect.global)
+            case "global": return globalDisabled == true ? nil : toggle(global, Effect.global)
             case "modifier": return toggle(modifier, Effect.modifier)
             case "external": return toggle(external, Effect.external)
             case "shift": return toggle(shift, Effect.shift)
@@ -151,17 +151,20 @@ final class DesktopLinksPresentation {
         let preferences: BrowserPreferences
         let capabilities: Capabilities
         let shortcut: String?
+        let canEnableGlobal: Bool
         switch (host, availability) {
         case (.macOS, .macOS(let mac, let supported, let label)):
             guard mac.source == macSource, mac.scope == scope else { return nil }
             style = "mac"
+            canEnableGlobal = true
             sourceRevision = mac.revision
             preferences = mac.preferences
             capabilities = supported
             shortcut = label
-        case (.windows, .windows(let supported, let label)):
+        case (.windows, .windows(let supported, let label, let enable)):
             guard let owner, !owner.visiting, let workspace = owner.snapshot else { return nil }
             style = "windows"
+            canEnableGlobal = enable
             sourceRevision = owner.revision
             preferences = workspace.preferences ?? BrowserPreferences()
             capabilities = supported
@@ -184,6 +187,8 @@ final class DesktopLinksPresentation {
             window: scope.window, session: session, revision: revision, style: style,
             openGlance: capabilities.contains(.openGlance) ? true : nil, shortcut: shortcut,
             global: capabilities.contains(.global) ? preferences.glanceGlobalShortcut : nil,
+            globalDisabled: capabilities.contains(.global) && !canEnableGlobal && !preferences.glanceGlobalShortcut
+                ? true : nil,
             modifier: capabilities.contains(.modifier) ? preferences.glanceModifierClick : nil,
             external: capabilities.contains(.external) ? preferences.externalLinksInGlance : nil,
             archive: capabilities.contains(.archive) ? preferences.glanceArchiveHours : nil,

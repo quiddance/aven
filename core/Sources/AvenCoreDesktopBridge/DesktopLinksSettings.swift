@@ -70,7 +70,7 @@ public func setDesktopGlanceArchiveHours(
     _ value: Int32, _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
 ) -> Int32 {
     do {
-        guard let owner = linksOwner(handle), [0, 1, 6, 12, 24, 168, 720].contains(value) else {
+        guard let owner = linksOwner(handle), BrowserPreferences.isValidGlanceArchiveHours(Int(value)) else {
             throw WorkspaceStatus.invalid
         }
         try owner.mutate { workspace in

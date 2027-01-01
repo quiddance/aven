@@ -101,7 +101,7 @@ final class DesktopLinksPresentationTests: XCTestCase {
             observation(scope, source: UUID()), observation(scope, revision: 2),
             observation(scope, preferences: changed), observation(scope, capabilities: [.global]),
             observation(scope, shortcut: nil), observation(self.navigation(mac).snapshot.scope),
-            .windows(capabilities: .all, shortcut: nil),
+            .windows(capabilities: .all, shortcut: nil, canEnableGlobal: false),
         ] {
             XCTAssertNotNil(links.present(from: scope, current: mac, admitted: true, availability: values))
             XCTAssertFalse(links.isCurrent(current: mac, admitted: true, availability: next))
@@ -136,7 +136,19 @@ final class DesktopLinksPresentationTests: XCTestCase {
         let navigation = navigation(windows)
         let links = Links(navigation: navigation, owner: try XCTUnwrap(owner))
         let scope = navigation.snapshot.scope
-        let values = Links.Availability.windows(capabilities: [.hover, .pinned], shortcut: nil)
+        let gate = Links(navigation: navigation, owner: try XCTUnwrap(owner))
+        let restricted = Links.Availability.windows(capabilities: .global, shortcut: nil, canEnableGlobal: false)
+        let restrictedFrame = try XCTUnwrap(
+            gate.present(from: scope, current: windows, admitted: true, availability: restricted))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: restrictedFrame) as? NSDictionary)
+        XCTAssertEqual(json["globalDisabled"] as? Bool, true)
+        XCTAssertNil(gate.resolve(event(gate, "global|1"), current: windows, admitted: true, availability: restricted))
+        try owner?.mutate { $0.preferences?.glanceGlobalShortcut = true }
+        XCTAssertNotNil(gate.present(from: scope, current: windows, admitted: true, availability: restricted))
+        XCTAssertEqual(
+            gate.resolve(event(gate, "global|0"), current: windows, admitted: true, availability: restricted),
+            .global(false))
+        let values = Links.Availability.windows(capabilities: [.hover, .pinned], shortcut: nil, canEnableGlobal: false)
         func present() -> Data? {
             links.present(from: scope, current: windows, admitted: true, availability: values)
         }
@@ -159,7 +171,8 @@ final class DesktopLinksPresentationTests: XCTestCase {
         }
         XCTAssertNil(
             links.present(
-                from: scope, current: windows, admitted: true, availability: .windows(capabilities: [], shortcut: nil)))
+                from: scope, current: windows, admitted: true,
+                availability: .windows(capabilities: [], shortcut: nil, canEnableGlobal: false)))
         XCTAssertNotNil(present())
         owner?.protectedAccessChanged()
         XCTAssertNil(change())

@@ -3,6 +3,7 @@ pub mod default_browser;
 pub mod general;
 pub mod header;
 pub mod links;
+pub mod panes;
 mod preferences;
 pub mod sidebar;
 pub mod site_list;
@@ -122,6 +123,8 @@ struct Item {
 
 pub struct SettingsView {
     header_owns_back: bool,
+    current_section: Option<u8>,
+    sink: Rc<dyn Fn(Intent)>,
     window: Rc<str>,
     session: Rc<str>,
     latest: u64,
@@ -163,6 +166,8 @@ impl SettingsView {
         Id::try_from(session.to_owned()).ok()?;
         let view = Self {
             header_owns_back,
+            current_section: None,
+            sink: Rc::new(emit),
             window: window.into(),
             session: session.into(),
             latest: 0,
@@ -174,8 +179,9 @@ impl SettingsView {
         let current = view.active.clone();
         let window = view.window.clone();
         let session = view.session.clone();
+        let target = Rc::downgrade(&view.sink);
         let send = Rc::new(move |revision, action| {
-            if current.get() == Some(revision) {
+            if let Some(emit) = target.upgrade().filter(|_| current.get() == Some(revision)) {
                 emit(Intent {
                     window: window.clone(),
                     session: session.clone(),
@@ -228,6 +234,7 @@ impl SettingsView {
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
+        self.current_section = None;
         let previous = self.active.take();
         let frame = if revision > self.latest {
             self.latest = revision;
@@ -244,6 +251,7 @@ impl SettingsView {
         if previous.is_none() {
             self.lifetime = revision;
         }
+        self.current_section = (frame.enabled && frame.back.is_none()).then_some(frame.selected);
         let item = |key, title, selected| Item {
             lifetime: self.lifetime,
             key,

@@ -110,7 +110,11 @@ fn both_styles_share_one_action_across_all_rows() {
             (5, if style == "mac" { MAC_SHIFT } else { SHIFT }, "shift|0"),
             (
                 6,
-                "Preview links that open a new tab or window from pinned tabs",
+                if style == "mac" {
+                    "Preview links that open a new tab or window from pinned tabs"
+                } else {
+                    "Preview new-tab or window links from pinned tabs"
+                },
                 "pinned|1",
             ),
         ] {
@@ -286,4 +290,24 @@ fn replacing_or_dropping_the_owner_retires_queued_menu_edits() {
         drop(group);
     });
     assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn unavailable_global_registration_keeps_the_off_switch_visible_but_inert() {
+    let (mut ui, mut group, events) = mount();
+    let mut data = frame(1, "windows");
+    data["globalDisabled"] = json!(true);
+    assert!(group.apply(1, Some(&serde_json::to_vec(&data).unwrap())));
+    let control = id(&ui, "Open Glance with Custom ⌘G in any app");
+    assert!(!startup::toggle(&mut ui, control, true));
+    assert!(events.borrow().is_empty());
+    data["global"] = json!(true);
+    data["revision"] = json!(2);
+    assert!(!group.apply(2, Some(&serde_json::to_vec(&data).unwrap())));
+    data.as_object_mut().unwrap().remove("globalDisabled");
+    data["revision"] = json!(3);
+    assert!(group.apply(3, Some(&serde_json::to_vec(&data).unwrap())));
+    let current = id(&ui, "Open Glance with Custom ⌘G in any app");
+    assert!(startup::toggle(&mut ui, current, false));
+    assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|3|global|0")]);
 }

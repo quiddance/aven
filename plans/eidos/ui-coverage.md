@@ -1,13 +1,13 @@
 # Eidos UI coverage · 1 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-686. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-690. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
-| Mac | 36 of 209 (17.2%) | 173 |
-| Windows | 29 of 172 (16.9%) | 143 |
+| Mac | 37 of 209 (17.7%) | 172 |
+| Windows | 32 of 172 (18.6%) | 140 |
 
-At `116404ee` the same inventory had 30 Mac and 23 Windows groups. QUI-680 through QUI-683 brought the totals to 34 and 26 at `7dc7a608`. QUI-685 adds Media on Mac and separate Media and Clipboard rows on Windows. QUI-684 extends the existing Library search group. That brought the totals to 35 and 28 at `43f6682e`. QUI-686 adds the active Folios list on each platform.
+At `116404ee` the same inventory had 30 Mac and 23 Windows groups. QUI-680 through QUI-683 brought the totals to 34 and 26 at `7dc7a608`. QUI-685 adds Media on Mac and separate Media and Clipboard rows on Windows. QUI-684 extends the existing Library search group. That brought the totals to 35 and 28 at `43f6682e`. QUI-686 adds the active Folios list on each platform. At `69f97690` there were 36 and 29 groups. QUI-688 through QUI-690 add Links and the separately inventoried Windows archive interval and global shortcut controls.
 
 Use the case suffixes below with the platform prefix `mac.` or `win.`. When adding a view, update this mapping from Aven source and the component tests. Keep real-browser and parity results separate.
 
@@ -23,6 +23,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 | [Media and Clipboard](media-list.md) | `media-library` | `media-panel`, `clipboard` |
 | [Active Folios list](folios-list.md) | `folio-library` | `folios` |
 | [Settings and About](settings-view.md) | `settings`, `general`, `switch-settings`, `styles`, `updates`, `about` | `settings`, `settings-search`, `general`, `default`, `transparency`, `updates`, `about` |
+| [Links settings](settings-panes.md) | `links-settings` | `links-settings`, `glance-archive`, `global-glance` |
 | [Page controls](permission-view.md) | `trust`, `permission` | `page-actions`, `site-permission` |
 
 ## Limits of the count
@@ -31,5 +32,5 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 - Find includes the field, count, arrows and dismissal. The Windows private-window journey remains separate. Native focus, input, accessibility and actual page results still need verification.
 - The command editor, result rows, frequent sites and provider choices cover parts of several actions. Showing a target does not verify execution. [Recent Tabs](tab-switcher-list.md) is a separate list. Split coverage means selecting a pane through the sidebar. It excludes resizing and arrangement.
 - [Downloads](download-view.md) contributes transfer rows. [Library](library-results.md) covers selected-profile Archived Tabs and its filter. The [shared search field](library-field.md) also filters synthetic Downloads and Media rows. The opt-in Folios list includes New and selection. It excludes the existing editor and file operations. Reading the live clipboard, pasting, preview, file menus, History, other Library sections and cross-profile behavior remain outside this count.
-- Settings includes search, General, [Site Transparency](site-list.md), [Updates](updates-view.md) and [About](about-version.md) details. Mac update coverage is the automatic preference only. Page controls include the [connection indicator](connection-view.md) and permission prompt. None imply a complete panel.
+- Settings includes search, General, [Site Transparency](site-list.md), [Updates](updates-view.md) and [About](about-version.md) details. Mac update coverage is the automatic preference only. Links includes preference controls only. Global shortcut registration and archiving live windows are unverified. Page controls include the [connection indicator](connection-view.md) and permission prompt. None imply a complete panel.
 - New main revisions can expand scope. Reconcile the denominator when new inventory groups are added. Keep this dated comparison available when reporting changes.
