@@ -1,4 +1,4 @@
-# Space disclosure · QUI-702, QUI-725 and QUI-726
+# Space disclosure · QUI-702, QUI-725, QUI-726 and QUI-728
 
 Reviewed on 1 January 2027. Aven `de545190` supplies the reference
 [Mac heading](../../platforms/macos/Sources/AvenUI/SpaceHeader.swift),
@@ -25,6 +25,31 @@ the current snapshot. A valid request consumes the presentation. Execute
 only with the scoped sidebar action and the expected Space in that window,
 then refresh with a fresh token. Ordinary row-only presentations reject the
 request. Do not execute the raw workspace toggle against a later selection.
+
+## Regular desktop window
+
+The [window owner](window-owner.md) can include the same heading when a
+toolbar is present. The host supplies one icon glyph. The owner reads the
+name and collapsed state from the selected regular Space. Keep protected
+Spaces out of this preview even when unlocked. If the owner refuses a frame,
+follow the window contract and send a clear or close before reuse.
+
+The [window host](../../platforms/desktop/desktop-view/src/host.rs) takes
+placement from its mount and binds the heading to the sidebar token in that
+frame. Omitting the heading removes its controls while retaining the sidebar.
+An invalid heading in a current frame clears the Rust model. Follow the
+[native recovery procedure](window-frame.md) on failed delivery. A valid
+toggle consumes the whole frame, so refresh immediately even if the action
+fails. Until then Find and other controls cannot send accepted events.
+
+On 1 January 2027 the [Swift window peer](../../tools/eidos-desktop-check/main.swift)
+and [Rust window peer](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
+extended the Aven `83d3e8a6` fixture for both toolbar layouts. They exercise
+collapse, expansion, omission and clear with an open Find editor and check
+that the pinned folder disappears and returns. Check that
+the address control and query survive each refresh and that a retired
+button cannot change the next frame. This headless exercise uses a disposable
+workspace and the Eidos SDK above. It does not test native keyboard focus.
 
 ## Checks and open work
 

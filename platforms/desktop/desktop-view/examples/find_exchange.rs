@@ -186,6 +186,44 @@ fn combined_window(host: Host, address: &str) {
     assert!(drain(&mut ui).is_empty());
 }
 
+fn toggle_heading(host: Host, address: &str) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    mount_window_with_page(&mut ui, line(), host).unwrap();
+    let name = line();
+    let mut retained = None;
+    let mut last = None;
+    for (visible, pins) in [(true, true), (true, false), (false, true)] {
+        frame(&mut ui);
+        assert_eq!(
+            ui.inspect()
+                .iter()
+                .any(|n| n.label == "Folder Notes, Collapsed"),
+            pins
+        );
+        let field = node(&ui, FIELD);
+        assert_eq!(field.text, QUERY);
+        let ids = (field.id, node(&ui, address).id);
+        assert_eq!(*retained.get_or_insert(ids), ids);
+        if let Some(id) = last {
+            // SAFETY: stale input to this live synthetic root must be ignored.
+            assert_eq!(unsafe { eidos_ui_event(&mut ui, id, 0, bytes(""), 0) }, 0);
+            assert!(drain(&mut ui).is_empty());
+        }
+        if visible {
+            let id = node(&ui, &name).id;
+            event(&mut ui, id, 0, "", 0);
+            last = Some(id);
+        } else {
+            assert!(ui.inspect().iter().all(|n| n.label != name));
+        }
+    }
+    frame(&mut ui);
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label.is_empty() && n.text.is_empty()));
+}
+
 fn dismiss_twice(host: Host) {
     let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
     mount_window_with_command_overlay(&mut ui, line(), host).unwrap();
@@ -276,6 +314,8 @@ fn main() {
     journey();
     combined_window(Host::Mac, "Address bar");
     combined_window(Host::Windows, "example.test");
+    toggle_heading(Host::Mac, "Address bar");
+    toggle_heading(Host::Windows, "example.test");
     dismiss_twice(Host::Mac);
     dismiss_twice(Host::Windows);
     edit_then_dismiss(Host::Mac);

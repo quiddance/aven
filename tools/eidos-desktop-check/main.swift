@@ -216,8 +216,52 @@ private func editThenDismiss() throws -> Bool {
         && root.clear(send: send)
 }
 
+// Refresh only the pinned section while a regular page and Find remain mounted.
+private func toggleHeading() throws -> Bool {
+    let fixture = try ToolbarFixture()
+    guard let url = URL(string: "https://example.test/pin") else { return false }
+    var folder = AvenFolder(name: "Notes")
+    folder.collapsed = true
+    var pin = AvenTab(url: url, title: "Pinned", pinned: true)
+    pin.folderID = folder.id
+    try fixture.owner.mutate {
+        $0.spaces[0].folders = [folder]
+        $0.spaces[0].tabs.insert(pin, at: 0)
+    }
+    guard let model = fixture.owner.snapshot,
+        let space = model.spaces.first(where: { $0.id == model.selectedSpaceID })
+    else { return false }
+    let state = DesktopSidebarState(windowID: fixture.window, spaceID: space.id)
+    let root = DesktopWindowTransfer(owner: fixture.owner, window: fixture.window) { fixture.selection }
+    try FileHandle.standardOutput.write(contentsOf: Data("\(fixture.window.uuidString)\n\(space.name)\n".utf8))
+
+    func show(heading: Bool, opening: Bool = false) -> Bool {
+        let find = DesktopWindowTransfer.Find(
+            document: 1, generation: 1, queryRevision: 1, count: "1 of 2", spokenCount: "1 of 2",
+            previous: true, next: true, close: true, replacement: opening ? query : nil)
+        return root.present(state, find: find, bar: nil, headingIcon: heading ? "\u{F04D}" : nil, send: send)
+    }
+
+    var previous: Data?
+    for collapsed in [false, true] {
+        guard show(heading: true, opening: previous == nil), let line = readLine() else { return false }
+        if let previous, root.resolve(previous, state: state) != nil { return false }
+        let event = Data(line.utf8)
+        guard case .sidebar(.workspace(.togglePins, space.id)) = root.resolve(event, state: state),
+            root.resolve(event, state: state) == nil
+        else { return false }
+        try fixture.owner.regularSidebarAction(in: nil, expectedSpace: space.id, kind: 0, item: nil, anchor: nil)
+        guard fixture.owner.sidebarSnapshot(in: fixture.window, state: state)?.pinsCollapsed == !collapsed
+        else { return false }
+        previous = event
+    }
+    guard show(heading: false), let previous, root.resolve(previous, state: state) == nil else { return false }
+    return root.clear(send: send)
+}
+
 private func checkWindows() throws -> Bool {
     try journey(.macOS) && journey(.windows) && combinedWindow() && combinedWindow()
+        && toggleHeading() && toggleHeading()
         && dismissTwice() && dismissTwice() && editThenDismiss() && editThenDismiss()
 }
 
