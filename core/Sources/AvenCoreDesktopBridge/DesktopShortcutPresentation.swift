@@ -42,7 +42,10 @@ final class DesktopShortcutPresentation {
     private struct Presentation: DesktopSettingsEvidence {
         let scope: Navigation.Scope
         let frame: Frame
-        let query: String
+        let query: Data
+        let space, profile: UUID
+        let tab: UUID?
+        let available: Set<BrowserCommand>?
         let sourceRevision: UInt64
         let access: UInt64?
         let overrides: [String: ShortcutOverride]?
@@ -67,6 +70,7 @@ final class DesktopShortcutPresentation {
     }
 
     private let delivery = DesktopSettingsDelivery<Presentation>()
+    private(set) var resetConfirmation: DesktopShortcutReset?
     var session: UUID { delivery.session }
     var revision: UInt64 { delivery.revision }
     private let navigation: Navigation
@@ -84,11 +88,16 @@ final class DesktopShortcutPresentation {
         self.macSource = macSource
     }
 
-    func retire() { delivery.retire() }
+    func retire() {
+        resetConfirmation?.retire()
+        resetConfirmation = nil
+        delivery.retire()
+    }
 
     func present(
         from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, query: String, mac: Mac? = nil
     ) -> Data? {
+        retire()
         guard let data = delivery.present({ read(scope, current, admitted, query, mac) }), data.count <= 1 << 20 else {
             retire()
             return nil
@@ -97,13 +106,40 @@ final class DesktopShortcutPresentation {
     }
 
     func isCurrent(current: Navigation.Host, admitted: Bool, query: String, mac: Mac? = nil) -> Bool {
-        delivery.isCurrent { read($0, current, admitted, query, mac) }
+        checked(current, admitted, query, mac) != nil
     }
 
     func resolve(
         _ data: Data, current: Navigation.Host, admitted: Bool, query: String, mac: Mac? = nil
     ) -> Effect? {
-        delivery.resolve(data, read: { read($0, current, admitted, query, mac) }) { $0.effect($1) }
+        guard let latest = checked(current, admitted, query, mac) else { return nil }
+        let effect = delivery.resolve(data, read: { _ in latest }) { $0.effect($1) }
+        if effect == .resetAll {
+            resetConfirmation = DesktopShortcutReset(style: latest.frame.style) {
+                [weak self] host, allowed, text, sample in
+                self?.read(latest.scope, host, allowed, text, sample) == latest
+            }
+        }
+        return effect
+    }
+
+    private func checked(_ host: Navigation.Host, _ admitted: Bool, _ query: String, _ mac: Mac?) -> Presentation? {
+        // A late shortcut event can be the first observation of access loss
+        // while the consumed frame is waiting for its confirmation.
+        if let resetConfirmation {
+            if !resetConfirmation.isCurrent(current: host, admitted: admitted, query: query, mac: mac) { retire() }
+            return nil
+        }
+        var latest: Presentation?
+        let matches = delivery.isCurrent { scope in
+            latest = read(scope, host, admitted, query, mac)
+            return latest
+        }
+        guard matches else {
+            retire()
+            return nil
+        }
+        return latest
     }
 
     private func read(
@@ -144,6 +180,11 @@ final class DesktopShortcutPresentation {
         default: return nil
         }
 
+        guard let space = workspace.spaces.first(where: { $0.id == workspace.selectedSpaceID }) else { return nil }
+        let profile = space.selectedTabID.flatMap { workspace.profile(forTab: $0) } ?? space.profileID
+        guard workspace.profiles.contains(where: { $0.id == profile }), owner?.profileIsAccessible(profile) != false
+        else { return nil }
+
         // Preserve numbered positions. The protected name must not participate
         // in matching, even when another Space in the same workspace is open.
         var hidden = Set<BrowserCommand>()
@@ -179,7 +220,8 @@ final class DesktopShortcutPresentation {
             window: scope.window, session: session, revision: revision, style: platform == .macOS ? "mac" : "windows",
             customized: overrides?.isEmpty == false, rows: rows)
         return Presentation(
-            scope: scope, frame: frame, query: query, sourceRevision: sourceRevision, access: access,
+            scope: scope, frame: frame, query: Data(query.utf8), space: space.id, profile: profile,
+            tab: space.selectedTabID, available: mac?.available, sourceRevision: sourceRevision, access: access,
             overrides: overrides, commands: commands, bindings: bindings)
     }
 
@@ -195,5 +237,57 @@ final class DesktopShortcutPresentation {
         case .dismissFeature: return "Dismisses the active panel or cancels Glance address editing."
         default: return ""
         }
+    }
+}
+
+/// A single proposal to remove this platform's overrides. The original
+/// shortcuts owner must remain alive and still describe the entire catalog.
+final class DesktopShortcutReset {
+    typealias Navigation = DesktopSettingsNavigation
+    typealias Mac = DesktopShortcutPresentation.Mac
+    enum Effect: Equatable { case cancel, resetAll }
+
+    fileprivate typealias Check = (Navigation.Host, Bool, String, Mac?) -> Bool
+    private let confirmation = DesktopRemovalConfirmation<Check>()
+    private var pending: Check?
+    private let style: String
+    var session: UUID { confirmation.session }
+
+    fileprivate init(style: String, check: @escaping Check) {
+        self.style = style
+        pending = check
+    }
+
+    func retire() {
+        pending = nil
+        confirmation.retire()
+    }
+
+    func isCurrent(current: Navigation.Host, admitted: Bool, query: String, mac: Mac? = nil) -> Bool {
+        guard let check = pending ?? confirmation.active, check(current, admitted, query, mac) else {
+            retire()
+            return false
+        }
+        return true
+    }
+
+    func present(current: Navigation.Host, admitted: Bool, query: String, mac: Mac? = nil) -> Data? {
+        guard isCurrent(current: current, admitted: admitted, query: query, mac: mac) else { return nil }
+        defer { pending = nil }
+        return confirmation.present {
+            guard let pending else { return nil }
+            return (pending, style, "")
+        }
+    }
+
+    func resolve(_ bytes: Data, current: Navigation.Host, admitted: Bool, query: String, mac: Mac? = nil) -> Effect? {
+        guard confirmation.active != nil else {
+            retire()
+            return nil
+        }
+        guard isCurrent(current: current, admitted: admitted, query: query, mac: mac),
+            let reply = confirmation.resolve(bytes)
+        else { return nil }
+        return reply == .cancel ? .cancel : .resetAll
     }
 }
