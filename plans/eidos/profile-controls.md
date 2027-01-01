@@ -64,9 +64,33 @@ native sources and Eidos revision as QUI-749. It tests duplicate names,
 an invalid address, replacement, normalization of `%s`, editor identity,
 one-shot submission and replay. The pinned toolkit uses the accessible
 field names as placeholders and cannot distinguish marked text equal to
-committed text. Verify both after the Eidos input update. A replacement
-frame currently clears the draft. Retaining it during an unrelated
-refresh for the same profile is still required before activation.
+committed text. Verify both after the Eidos input update.
+
+### Provider draft refresh · QUI-752
+
+An unrelated Profiles refresh can include `resumeProviderDraft` with the
+previous Profiles revision. The owner supplies it only for the same
+accessible profile and editor, including a failed Add that can be corrected.
+Omit it after successful Add, profile reselection or access loss. The field
+requires `customProviders` and a positive unsigned 64-bit integer below the
+incoming revision. Invalid fields retire the presentation.
+
+Only an exact match with the preceding editor in the same window, session
+and platform style can restore text. Without that editor a valid frame
+still displays normally. A clear, pane change, invalid delivery, lost
+provider list or unavailable validation discards the handoff. The view
+keeps only the last committed pair, including partial drafts. A name over
+255 UTF-8 bytes, an address over 16 KiB or a control character in either
+field discards the pair. Marked text and approval tokens never transfer.
+New fields revalidate the restored text before enabling Add. Focus and
+selection are not restored.
+
+The [pane tests](../../platforms/desktop/settings-view/tests/controls.rs)
+cover revision and style changes, stale events, draft bounds, validation
+and clearing. This follows the Windows profile refresh behavior in
+[SettingsWindow.h](../../platforms/windows/WinUI/SettingsWindow.h)
+and the Mac [provider editor](../../platforms/macos/Sources/AvenUI/SearchProviderSettings.swift)
+at Aven `1c4ce937`, reviewed on 2 January 2027.
 
 Folder text must be nonblank and at most 255 UTF-8 bytes. Reject dot,
 double dot, controls, slash, backslash and colon. Supply no full paths.

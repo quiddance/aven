@@ -4,7 +4,7 @@ use crate::preferences::{present, ActionTitle, Binding, Group, Menu, Object, Pag
 use aven_desktop_identity::Id;
 use eidos::{effect, signal, style, untrack, Align, Choice, Ui};
 use serde::Deserialize;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 pub(super) type ValidateProvider = dyn Fn(u64, &str, &str) -> Option<(u64, bool)>;
 
@@ -40,6 +40,8 @@ struct Frame {
     manage: Option<bool>,
     #[serde(rename = "customProviders", default, deserialize_with = "present")]
     custom_providers: Option<Vec<Object<Provider>>>,
+    #[serde(rename = "resumeProviderDraft", default, deserialize_with = "present")]
+    resume_provider_draft: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     ask: Option<bool>,
     #[serde(default, deserialize_with = "present")]
@@ -49,8 +51,16 @@ struct Frame {
 }
 
 #[derive(Clone, PartialEq)]
-struct Controls {
+pub(super) struct ProviderEditor {
     revision: u64,
+    mac: bool,
+    // Each presentation gets its own slot, even when the text is handed on.
+    text: Rc<RefCell<Option<[String; 2]>>>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Controls {
+    editor: Option<ProviderEditor>,
     mac: bool,
     engines: Option<(Vec<String>, usize)>,
     suggestions: Option<bool>,
@@ -142,13 +152,18 @@ impl Validation {
 
 fn provider_form(
     ui: &mut Ui,
-    mac: bool,
     binding: &Binding,
-    revision: u64,
+    editor: ProviderEditor,
     validate: Rc<ValidateProvider>,
 ) {
-    let fields = [signal(String::new()), signal(String::new())];
-    let committed = signal(None::<[String; 2]>);
+    let ProviderEditor {
+        revision,
+        mac,
+        text,
+    } = editor;
+    let initial = text.borrow().clone();
+    let fields = initial.clone().unwrap_or_default().map(signal);
+    let committed = signal(initial);
     let result = signal(Validation::Pending);
     for (index, label) in ["Provider name", "Provider query URL"]
         .into_iter()
@@ -159,10 +174,26 @@ fn provider_form(
         field.style(move || style! {min_width:0,enabled:live.enabled()});
         let pending = result.clone();
         let edits = committed.clone();
+        let active = binding.clone();
+        let retained = text.clone();
         field.on_committed_edit(move |value| {
+            if !active.enabled() {
+                return;
+            }
             // Invalidate synchronously before a queued click in the same batch.
             pending.set(Validation::Pending);
-            edits.update(|pair| pair.get_or_insert_with(Default::default)[index] = value);
+            edits.update(|pair| {
+                let values = pair.get_or_insert_with(Default::default);
+                values[index] = value;
+                // Keep partial drafts for correction. Never fall back to an
+                // older pair if the latest edit exceeds the handoff bounds.
+                let [name, query] = values;
+                let bounded = name.len() <= 255
+                    && query.len() <= 16 * 1024
+                    && !name.contains(char::is_control)
+                    && !query.contains(char::is_control);
+                retained.replace(bounded.then(|| values.clone()));
+            });
         });
     }
     let draft = committed.clone();
@@ -175,7 +206,10 @@ fn provider_form(
         untrack(|| {
             if live.enabled() {
                 checked.set(match validate(revision, &name, &query) {
-                    None => Validation::Unavailable,
+                    None => {
+                        text.take();
+                        Validation::Unavailable
+                    }
                     Some((_, true)) => Validation::Duplicate,
                     Some((0, false)) if !query.is_empty() => Validation::Invalid,
                     Some((0, false)) => Validation::Pending,
@@ -325,8 +359,8 @@ fn render(
             ui.text(|| PROVIDERS.into()).accessibility_heading(2);
         }
         provider_rows(ui, controls.mac, &binding, providers);
-        if let Some(validate) = validate {
-            provider_form(ui, controls.mac, &binding, controls.revision, validate);
+        if let (Some(validate), Some(editor)) = (validate, controls.editor) {
+            provider_form(ui, &binding, editor, validate);
         }
     }
     if let Some(title) = download_heading {
@@ -353,7 +387,11 @@ fn render(
     move || ready.as_ref().is_none_or(|ready| ready())
 }
 
-pub struct ProfileControls(Group<Controls>);
+pub struct ProfileControls {
+    group: Group<Controls>,
+    can_validate: bool,
+    editor: Option<ProviderEditor>,
+}
 
 impl ProfileControls {
     pub fn mount(
@@ -372,26 +410,48 @@ impl ProfileControls {
         validate: Option<Rc<ValidateProvider>>,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Group::mount(
+        let can_validate = validate.is_some();
+        let group = Group::mount(
             ui,
             window,
             session,
             emit,
             Controls::heading,
             move |ui, controls, binding| render(ui, controls, binding, validate.clone()),
-        )
-        .map(Self)
+        )?;
+        Some(Self {
+            group,
+            can_validate,
+            editor: None,
+        })
     }
 
     pub fn reveal(&self, revision: u64) -> bool {
-        self.0.reveal(revision)
+        self.group.reveal(revision)
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
-        self.0
+        let previous = self.take_editor();
+        self.apply_with_previous(revision, bytes, previous)
+    }
+
+    pub(super) fn take_editor(&mut self) -> Option<ProviderEditor> {
+        self.editor.take()
+    }
+
+    pub(super) fn apply_with_previous(
+        &mut self,
+        revision: u64,
+        bytes: Option<&[u8]>,
+        previous: Option<ProviderEditor>,
+    ) -> bool {
+        self.group
             .apply_bounded(revision, bytes, 128 * 1024, |owner, data| {
                 let f: Frame = serde_json::from_slice(data).ok()?;
                 if !owner.matches(f.version, f.window, f.session, f.revision)
+                    || f.resume_provider_draft.is_some_and(|prior| {
+                        prior == 0 || prior >= revision || f.custom_providers.is_none()
+                    })
                     || f.manage == Some(false)
                     || f.pages == Some(false)
                     || f.folder.as_deref().is_some_and(|name| {
@@ -428,17 +488,30 @@ impl ProfileControls {
                     }
                     _ => return None,
                 };
+                let mac = match f.style.as_str() {
+                    "mac" => true,
+                    "windows" => false,
+                    _ => return None,
+                };
+                self.editor = (self.can_validate && custom_providers.is_some()).then(|| {
+                    let initial = previous
+                        .filter(|editor| {
+                            Some(editor.revision) == f.resume_provider_draft && editor.mac == mac
+                        })
+                        .and_then(|editor| editor.text.take());
+                    ProviderEditor {
+                        revision,
+                        mac,
+                        text: Rc::new(RefCell::new(initial)),
+                    }
+                });
                 let controls = Controls {
-                    revision,
+                    editor: self.editor.clone(),
+                    mac,
                     custom_providers,
                     engines,
                     suggestions: f.suggestions,
                     manage: f.manage == Some(true),
-                    mac: match f.style.as_str() {
-                        "mac" => true,
-                        "windows" => false,
-                        _ => return None,
-                    },
                     ask: f.ask,
                     folder: f.folder,
                     pages: f.pages == Some(true),
