@@ -235,3 +235,64 @@ fn frequent_strip_and_history_refresh_leave_page_and_editor_intact() {
         );
     }
 }
+
+#[test]
+fn resizing_long_results_preserves_the_window_and_scope() {
+    use super::overlays::{layout, Geometry};
+    for host in [Host::Mac, Host::Windows] {
+        let (mut ui, owner) = setup(host);
+        let sizes = [(1120., 840.), (760., 400.), (1120., 840.)];
+        let mut geometry = Geometry::new();
+        let page = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+        assert!(send(&mut ui, &page_frame(1, 7)));
+        let back = back_button(&ui);
+        let baseline = sizes.map(|size| {
+            layout(&mut ui, size, &mut geometry);
+            (geometry[&page], geometry[&back])
+        });
+
+        let mut opening = result(2, 2, 0);
+        opening["content"]["find"]["state"]["replace_query"] = json!("seed");
+        let rows = &mut opening["content"]["commands"]["state"]["list"];
+        for i in 1..16 {
+            let mut row = rows[0].clone();
+            row["handle"] = json!(10 + i);
+            row["title"] = json!(format!("Result {i}"));
+            row["hint"] = json!("");
+            row["selected"] = json!(false);
+            rows.as_array_mut().unwrap().push(row);
+        }
+        assert!(send(&mut ui, &opening));
+        let field = node(&ui, LABEL).id;
+        let first = node(&ui, "New Document").id;
+        let last = node(&ui, "Result 15").id;
+        let mut viewport = first;
+        let nodes = ui.inspect();
+        loop {
+            let ancestor = nodes.iter().find(|n| n.id == viewport).unwrap();
+            if ancestor.kind == 6 {
+                break;
+            }
+            viewport = ancestor.parent.expect("Missing results scroller");
+        }
+        assert_eq!(focus_count(&mut ui, field), 1);
+        let mut heights = Vec::new();
+        for (size, (bounds, toolbar)) in sizes.into_iter().zip(baseline) {
+            layout(&mut ui, size, &mut geometry);
+            assert_eq!(geometry[&page], bounds);
+            assert_eq!(geometry[&back], toolbar);
+            assert_eq!(node(&ui, LABEL).id, field);
+            assert_eq!(node(&ui, "Result 15").id, last);
+            let visible = geometry[&viewport];
+            heights.push(visible.height);
+            assert!(visible.height > 43. && visible.height <= 384.);
+            assert!(visible.y >= geometry[&field].y + geometry[&field].height);
+            assert!(visible.y + visible.height <= bounds.y + bounds.height);
+            assert!(geometry[&last].y - geometry[&first].y > visible.height);
+            assert_eq!(focus_count(&mut ui, field), 0);
+        }
+        assert!(heights[0] > heights[1]);
+        assert_eq!(heights[0], heights[2]);
+        assert_eq!(owner.0.take(), [("seed", 2, 2, 0, 0)]);
+    }
+}

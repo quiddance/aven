@@ -27,6 +27,21 @@ It checks the synthetic editor contents in memory and never prints them.
   detachment, close the host, remove its root and verify focus and callback
   silence before the next opening.
 
+## Intent delivery · QUI-736
+
+AppKit may finish dispatching both key events before Eidos delivers the
+command on the main queue. Wait for a nonempty queue using the existing
+five-second deadline, then require exactly one payload with the expected
+bytes. Missing, duplicate and unexpected payloads still fail. Keep the
+silent input cases and the retirement checks independent.
+
+On 1 January 2027 the original synthetic host at Aven `2c87d3c9` passed
+once and failed once with the public Eidos candidate `20a6395`. A diagnostic
+copy observed an empty queue immediately after Shift-Return. The Eidos
+Apple host dispatches its intent callback asynchronously. The corrected
+probe passed six consecutive runs in the hidden guest. This exercises
+a component in isolation. Browser E2Es and visual parity remain separate.
+
 ## Host build and isolation
 
 Build the [combined probe](../README.md) and EidosHost static Apple

@@ -114,13 +114,12 @@ private final class CommandHost {
     private func edit(_ field: NSTextField) async throws {
         let input = editor(field)
         input.insertText("Docs", replacementRange: NSRange(location: 0, length: 0))
-        try await wait { !self.pending.isEmpty }
+        try await expect("edit:1:1")
         precondition(editor(field) === input && input.string == "Docs")
-        expect("edit:1:1")
     }
 
-    private func expect(_ marker: String) {
-        requireKey()
+    private func expect(_ marker: String) async throws {
+        try await wait { !self.pending.isEmpty }
         precondition(pending == [Data(marker.utf8)], "Unexpected command intent")
         pending.removeAll()
     }
@@ -171,7 +170,7 @@ private final class CommandHost {
         precondition(editor(field) === input && input.string == "Docs" && input.selectedRange() == selection)
         requireRow(host, "Docs, Search provider")
         try await key(field, shift: true)
-        expect("submit:2:1:1000")
+        try await expect("submit:2:1:1000")
         precondition(editor(field) === input && input.string == "Docs")
         try await retire(host, field)
     }
@@ -183,14 +182,14 @@ private final class CommandHost {
         let input = editor(field)
         requireRow(host, "Docs, Search provider")
         try await key(field, tab: true)
-        expect("tab:2:1")
+        try await expect("tab:2:1")
         precondition(editor(field) === input && input.string == "Docs")
         try await retire(host, field)
 
         for shift in [false, true] {
             let (root, fresh) = try await mount(shift ? "1T" : "1")
             try await key(fresh, tab: true, shift: shift)
-            if !shift { expect("pass:1:0") }
+            if !shift { try await expect("pass:1:0") }
             precondition(pending.isEmpty && window.firstResponder === destination && fresh.currentEditor() == nil)
             try await retire(root, fresh)
         }

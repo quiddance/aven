@@ -1367,6 +1367,8 @@ On macOS, a committed HTTP error response keeps its server-provided page and ord
 
 ### Command bar
 
+**Command scrolling pilot, 1 January 2027.** The [shared results](../plans/eidos/command-view.md#scrolling) scroll below the editor. On Windows a narrow or short viewport hides the frequent strip until there is room for it and one result. A collapsed list cannot submit a click. Resizing preserves page placement, the editor and retained controls. Native keyboard reveal, focus traversal and visual comparison remain under review.
+
 **Shared result layout, 1 January 2027.** The [isolated command bar](../plans/eidos/command-view.md#result-layout) places frequent sites in equal-width slots between the editor and ranked results. A history warning follows the results. Removing an empty group frees its space. Reordering keeps the current targets and moving back to results leaves the field and page mounted. These controls still use provisional tile content. Native favicons, keyboard badges, scrolling and the separator line remain open.
 
 **Shared editor messages, 1 January 2027.** The [isolated editor](../plans/eidos/command-editor.md#empty-results-and-history) shows a prompt below an empty results list. Mac distinguishes an unmatched command from an empty address or search. Windows uses No matches for a nonempty search without results outside Split View and provider mode. An active provider names the search destination. A failed history lookup shows its own message alongside the current results or prompt. A successful retry clears the warning without replacing the input. These messages take no focus or actions. Dismissing the editor clears them. Keyboard handling, animation and the shipping browser remain unchanged.

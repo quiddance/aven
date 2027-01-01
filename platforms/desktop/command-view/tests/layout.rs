@@ -10,7 +10,7 @@ const INPUT: &str = "Search or Enter URL";
 const HISTORY: &str = "Browsing history is temporarily unavailable.";
 const START: &str = "Enter a web address or search.";
 const WIDTH: f32 = 640.;
-const HEIGHT: f32 = 360.;
+const HEIGHT: f32 = 500.;
 
 fn node(ui: &Ui, label: &str) -> u32 {
     ui.inspect().iter().find(|n| n.label == label).unwrap().id
@@ -23,6 +23,17 @@ fn parent(ui: &Ui, id: u32) -> u32 {
         .unwrap()
         .parent
         .unwrap()
+}
+
+fn scroll_ancestor(ui: &Ui, mut id: u32) -> Option<u32> {
+    let nodes = ui.inspect();
+    loop {
+        let node = nodes.iter().find(|n| n.id == id).unwrap();
+        if node.kind == 6 {
+            return Some(id);
+        }
+        id = node.parent?;
+    }
 }
 
 fn notice(ui: &Ui, text: &str) -> u32 {
@@ -49,24 +60,34 @@ unsafe extern "C" fn measure(_: *mut std::ffi::c_void, id: u32, _: f32, _: f32) 
 fn apply(ui: &mut Ui, editor: &mut CommandEditor, data: &Value, layout: &mut HashMap<u32, Frame>) {
     let revision = data["revision"].as_u64().unwrap();
     assert!(editor.apply(0, revision, Some(&serde_json::to_vec(data).unwrap())));
-    let mut frames = Frames::default();
-    // SAFETY: the synthetic UI is owned here. Copy every frame before mutating it again.
-    unsafe {
-        assert_eq!(eidos_ui_updates(ui, &mut Commands::default()), 1);
-        assert_eq!(
-            eidos_ui_layout(
-                ui,
-                WIDTH,
-                HEIGHT,
-                Some(measure),
-                std::ptr::null_mut(),
-                &mut frames
-            ),
-            1
-        );
-        for i in 0..frames.len {
-            let frame = *frames.data.add(i);
-            layout.insert(frame.id, frame);
+    resize(ui, layout, WIDTH, HEIGHT);
+}
+
+fn resize(ui: &mut Ui, layout: &mut HashMap<u32, Frame>, width: f32, height: f32) {
+    // A viewport change can require another update before Eidos measures the new layout.
+    for _ in 0..2 {
+        let mut frames = Frames::default();
+        // SAFETY: the synthetic UI is owned here. Copy every frame before mutating it again.
+        unsafe {
+            assert_eq!(eidos_ui_updates(ui, &mut Commands::default()), 1);
+            assert_eq!(
+                eidos_ui_layout(
+                    ui,
+                    width,
+                    height,
+                    Some(measure),
+                    std::ptr::null_mut(),
+                    &mut frames
+                ),
+                1
+            );
+            for i in 0..frames.len {
+                let frame = *frames.data.add(i);
+                layout.insert(frame.id, frame);
+            }
+        }
+        if frames.len > 0 {
+            break;
         }
     }
 }
@@ -153,8 +174,17 @@ fn editor_reflows_keyed_tiles_results_and_notices_on_both_platforms() {
         assert_eq!(group(first), group(second));
         assert_ne!(group(a), group(first));
         assert_eq!(column, parent(&ui, group(warning)));
-        let results = layout[&column];
-        assert_eq!(results.y + results.height, top + 92. + 43. + 8.);
+        let viewport = scroll_ancestor(&ui, first).unwrap();
+        assert_eq!(scroll_ancestor(&ui, warning), Some(viewport));
+        assert_eq!(scroll_ancestor(&ui, a), None);
+        let padding = if platform == EditorPlatform::Mac {
+            8.
+        } else {
+            0.
+        };
+        let results = layout[&viewport];
+        assert_eq!(results.y, top - padding);
+        assert_eq!(results.y + results.height, top + 92. + 43. + padding);
 
         data["revision"] = json!(2);
         data["frequent"].as_array_mut().unwrap().reverse();
@@ -214,4 +244,157 @@ fn editor_reflows_keyed_tiles_results_and_notices_on_both_platforms() {
         };
         assert_eq!(serde_json::to_value(handle).unwrap(), json!(5));
     }
+}
+
+#[test]
+fn long_results_scroll_without_moving_the_editor_or_replacing_targets() {
+    for platform in [EditorPlatform::Mac, EditorPlatform::Windows] {
+        let mut ui = Ui::new("Commands", "space.aven.component", WIDTH, HEIGHT);
+        let mut editor = CommandEditor::mount_with_keys(
+            &mut ui,
+            SESSION,
+            INPUT,
+            String::new(),
+            platform,
+            |_| panic!("resize emitted an action"),
+            |_| false,
+        )
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let mut data = json!({
+            "version":1,"session":SESSION,"revision":1,
+            "list":(1..=20).map(|i| row(i,&format!("Row {i}"))).collect::<Vec<_>>(),
+            "frequent":(1..=5).map(|i| row(i+20,&format!("Site {i}"))).collect::<Vec<_>>(),
+            "status":{"historyUnavailable":true}
+        });
+        let mut layout = HashMap::new();
+        apply(&mut ui, &mut editor, &data, &mut layout);
+        let [input, first, last, tile] =
+            [INPUT, "Row 1", "Row 20", "Site 1"].map(|label| node(&ui, label));
+        let warning = notice(&ui, HISTORY);
+        let viewport = scroll_ancestor(&ui, first).unwrap();
+        assert_eq!(scroll_ancestor(&ui, last), Some(viewport));
+        assert_eq!(scroll_ancestor(&ui, warning), Some(viewport));
+        assert_eq!(scroll_ancestor(&ui, input), None);
+        assert_eq!(scroll_ancestor(&ui, tile), None);
+        let editor_frame = layout[&input];
+        let start = editor_frame.y + editor_frame.height + 1.;
+        let mac = platform == EditorPlatform::Mac;
+        // AppKit scrolls the padding with the rows. WinUI keeps it outside.
+        let inset = if mac { 0. } else { 8. };
+        let strip = if mac { 64. } else { 60. };
+        for (height, expected) in [
+            (500., if mac { 206. } else { 194. }),
+            (900., if mac { 384. } else { 368. }),
+            (300., if mac { 98. } else { 84. }),
+        ] {
+            resize(&mut ui, &mut layout, WIDTH, height);
+            let scroll = layout[&viewport];
+            assert_eq!(scroll.height, expected);
+            assert_eq!(scroll.y, start + strip + inset);
+            assert_eq!(layout[&input], editor_frame);
+            assert_eq!(node(&ui, "Row 20"), last);
+            let top = start + strip + 8.;
+            ranked(layout[&first], top);
+            ranked(layout[&last], top + 19. * 46.);
+            ranked(layout[&warning], top + 20. * 46.);
+            assert!(layout[&last].y > scroll.y + scroll.height);
+        }
+        data["revision"] = json!(2);
+        data["frequent"] = json!([]);
+        apply(&mut ui, &mut editor, &data, &mut layout);
+        assert_eq!(scroll_ancestor(&ui, first), Some(viewport));
+        assert_eq!(layout[&viewport].height, if mac { 270. } else { 254. });
+        ranked(layout[&first], start + 8.);
+    }
+}
+
+#[test]
+fn windows_hides_frequent_targets_until_the_panel_has_room_again() {
+    let mut ui = Ui::new("Commands", "space.aven.component", WIDTH, HEIGHT);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let mut editor = CommandEditor::mount_with_keys(
+        &mut ui,
+        SESSION,
+        INPUT,
+        String::new(),
+        EditorPlatform::Windows,
+        move |event| sink.borrow_mut().push(event),
+        |_| false,
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let data = json!({
+        "version":1,"session":SESSION,"revision":1,
+        "list":[row(1,"Result")],
+        "frequent":(1..=5).map(|i| row(i+1,&format!("Site {i}"))).collect::<Vec<_>>()
+    });
+    let mut layout = HashMap::new();
+    apply(&mut ui, &mut editor, &data, &mut layout);
+    let [input, result, tile] = [INPUT, "Result", "Site 5"].map(|label| node(&ui, label));
+    let viewport = scroll_ancestor(&ui, result).unwrap();
+    // At 338 DIP the panel is exactly 16 + 5 × 58 wide. At 250 DIP high
+    // the available 122 DIP can accommodate the strip and one padded result.
+    for (width, height, shown) in [
+        (337., 500., false),
+        (338., 500., true),
+        (640., 245., false),
+        (640., 250., true),
+    ] {
+        resize(&mut ui, &mut layout, width, height);
+        assert_eq!(node(&ui, INPUT), input);
+        assert_eq!(node(&ui, "Site 5"), tile);
+        let start = layout[&input].y + layout[&input].height + 1.;
+        let scroll = layout[&viewport];
+        assert_eq!(scroll.height, 43.);
+        assert_eq!(scroll.y, start + 8. + if shown { 60. } else { 0. });
+        assert_eq!(layout[&result].y, scroll.y);
+        if shown {
+            assert_eq!(layout[&tile].y, start + 8.);
+            assert!((layout[&tile].x + layout[&tile].width - (width - 8.)).abs() < 0.01);
+        } else {
+            let _ = click(&mut ui, tile);
+            assert!(events.borrow().is_empty());
+        }
+    }
+    assert_eq!(click(&mut ui, tile), 1);
+    let emitted = events.borrow();
+    assert_eq!(emitted.len(), 1);
+    let EditorInput::Select(Action::Frequent(handle)) = &emitted[0].input else {
+        panic!("Expected the restored fifth tile");
+    };
+    assert_eq!(serde_json::to_value(handle).unwrap(), json!(6));
+}
+
+#[test]
+fn collapsed_results_cannot_emit_or_validate_an_earlier_click() {
+    let mut ui = Ui::new("Commands", "space.aven.component", WIDTH, HEIGHT);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let mut view =
+        aven_command_view::CommandView::mount(&mut ui, SESSION, move |e| sink.borrow_mut().push(e))
+            .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let data = json!({
+        "version":1,"session":SESSION,"revision":1,
+        "list":[row(1,"Result")],"frequent":[row(2,"Site")]
+    });
+    assert!(view.apply(1, Some(&serde_json::to_vec(&data).unwrap())));
+    let mut layout = HashMap::new();
+    resize(&mut ui, &mut layout, WIDTH, HEIGHT);
+    let target = node(&ui, "Result");
+    let viewport = scroll_ancestor(&ui, target).unwrap();
+    assert_eq!(click(&mut ui, target), 1);
+    let pending = events.borrow_mut().pop().unwrap();
+    assert!(view.is_current(&pending));
+    resize(&mut ui, &mut layout, WIDTH, 100.);
+    assert_eq!(layout[&viewport].height, 0.);
+    assert!(!view.is_current(&pending));
+    let _ = click(&mut ui, target);
+    assert!(events.borrow().is_empty());
+    resize(&mut ui, &mut layout, WIDTH, HEIGHT);
+    assert_eq!(node(&ui, "Result"), target);
+    assert_eq!(click(&mut ui, target), 1);
+    assert!(view.is_current(&events.borrow()[0]));
 }
