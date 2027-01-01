@@ -48,7 +48,7 @@ pub struct Intent {
     pub action: Action,
 }
 
-fn valid(text: &str) -> bool {
+pub(super) fn valid(text: &str) -> bool {
     !text.trim().is_empty() && !text.chars().any(char::is_control)
 }
 
@@ -77,11 +77,15 @@ impl Footer {
 }
 
 fn icon(ui: &mut Ui, glyph: String, size: f32) {
+    catalog_icon(ui, move || glyph.clone(), size);
+}
+
+pub(super) fn catalog_icon(ui: &mut Ui, glyph: impl Fn() -> String + 'static, size: f32) {
     #[cfg(target_os = "windows")]
     const FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
     #[cfg(not(target_os = "windows"))]
     const FAMILY: &str = "Aven Interface Icons";
-    ui.decorative_text(move || glyph.clone())
+    ui.decorative_text(glyph)
         .style(move || style! {font_family:FAMILY,font_size:size});
 }
 
