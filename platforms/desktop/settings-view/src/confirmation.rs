@@ -1,5 +1,5 @@
 //! Inactive Settings confirmations. Only the owner can perform an operation.
-use crate::preferences::Object;
+use crate::{preferences::Object, profiles::valid_text};
 use aven_desktop_identity::Id;
 use eidos::{effect, signal, style, untrack, ButtonVariant, Justify, Overlay, Scope, Ui, Wrap};
 use serde::Deserialize;
@@ -9,7 +9,7 @@ use std::{cell::Cell, rc::Rc};
 /// Dropping the scope withdraws the prompt without answering on the user's behalf.
 fn destructive_dialog(
     ui: &mut Ui,
-    title: &'static str,
+    title: String,
     accept: &'static str,
     body: impl Fn(&mut Ui) + 'static,
     reply: impl FnOnce(bool) + 'static,
@@ -21,10 +21,13 @@ fn destructive_dialog(
         let visible = open.clone();
         let decision = confirmed.clone();
         ui.dialog(
-            Overlay::new(title).width(408.).dismiss_on_outside(false),
+            Overlay::new(title.clone())
+                .width(408.)
+                .dismiss_on_outside(false),
             open.clone(),
             move |ui| {
-                let heading = ui.text(move || title.into());
+                let title = title.clone();
+                let heading = ui.text(move || title.clone());
                 heading.accessibility_heading(1);
                 heading.style(|| style! {font_size:18,font_weight:600});
                 body(ui);
@@ -67,6 +70,94 @@ struct Frame {
     name: String,
 }
 
+enum Target {
+    Profile,
+    Provider,
+}
+
+fn removal(
+    ui: &mut Ui,
+    session: &str,
+    bytes: &[u8],
+    target: Target,
+    emit: impl Fn(&[u8]) + 'static,
+) -> Option<Scope> {
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
+    let Object(frame) = serde_json::from_slice::<Object<Frame>>(bytes).ok()?;
+    if frame.version != 1 || frame.session.as_str() != session {
+        return None;
+    }
+    let mac = match frame.style.as_str() {
+        "mac" => true,
+        "windows" => false,
+        _ => return None,
+    };
+    let name = frame.name;
+    let (title, accept, profile, message) = match target {
+        Target::Profile => {
+            let (profile, message) = if mac && name.is_empty() {
+                (
+                    None,
+                    concat!(
+                        "First remove its Spaces, tabs, Glance windows and archived tabs. ",
+                        "Removing the profile deletes its local scripts. Site data stays on disk."
+                    ),
+                )
+            } else if !mac && valid_text(&name, 4096) {
+                (
+                    Some(format!("Browsing profile: {name}")),
+                    concat!(
+                        "The profile must have no Spaces, tabs, Glance windows or archived tabs. ",
+                        "Its site data will stay on disk."
+                    ),
+                )
+            } else {
+                return None;
+            };
+            (
+                "Remove this profile from Aven?".into(),
+                "Remove Profile",
+                profile,
+                message,
+            )
+        }
+        Target::Provider => {
+            if !valid_text(&name, 255) {
+                return None;
+            }
+            let message = if mac {
+                "Its saved search address will be removed from this profile’s command bar."
+            } else {
+                "Its saved search address will be removed from this profile's command bar."
+            };
+            (
+                format!("Remove “{name}”?"),
+                "Remove Provider",
+                None,
+                message,
+            )
+        }
+    };
+    Some(destructive_dialog(
+        ui,
+        title,
+        accept,
+        move |ui| {
+            if let Some(label) = profile.clone() {
+                ui.text(move || label.clone());
+            }
+            ui.text(move || message.into())
+                .style(|| style! {font_size:13,secondary_text:true});
+        },
+        move |confirmed| {
+            let action = if confirmed { "confirm" } else { "cancel" };
+            emit(format!("1|{}|{action}", frame.session.as_str()).as_bytes());
+        },
+    ))
+}
+
 pub struct ProfileRemoval {
     _dialog: Scope,
 }
@@ -78,53 +169,25 @@ impl ProfileRemoval {
         frame: &[u8],
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        if frame.len() > 64 * 1024 {
-            return None;
-        }
-        let Object(frame) = serde_json::from_slice::<Object<Frame>>(frame).ok()?;
-        if frame.version != 1 || frame.session.as_str() != session {
-            return None;
-        }
-        let name = frame.name;
-        let (profile, message) = match frame.style.as_str() {
-            "mac" if name.is_empty() => (
-                None,
-                concat!(
-                    "First remove its Spaces, tabs, Glance windows and archived tabs. ",
-                    "Removing the profile deletes its local scripts. Site data stays on disk."
-                ),
-            ),
-            "windows"
-                if name.len() <= 4096
-                    && !name.trim().is_empty()
-                    && !name.contains(char::is_control) =>
-            {
-                (
-                    Some(format!("Browsing profile: {name}")),
-                    concat!(
-                        "The profile must have no Spaces, tabs, Glance windows or archived tabs. ",
-                        "Its site data will stay on disk."
-                    ),
-                )
-            }
-            _ => return None,
-        };
-        let dialog = destructive_dialog(
-            ui,
-            "Remove this profile from Aven?",
-            "Remove Profile",
-            move |ui| {
-                if let Some(label) = profile.clone() {
-                    ui.text(move || label.clone());
-                }
-                ui.text(move || message.into())
-                    .style(|| style! {font_size:13,secondary_text:true});
-            },
-            move |confirmed| {
-                let action = if confirmed { "confirm" } else { "cancel" };
-                emit(format!("1|{}|{action}", frame.session.as_str()).as_bytes());
-            },
-        );
-        Some(Self { _dialog: dialog })
+        Some(Self {
+            _dialog: removal(ui, session, frame, Target::Profile, emit)?,
+        })
+    }
+}
+
+pub struct ProviderRemoval {
+    _dialog: Scope,
+}
+
+impl ProviderRemoval {
+    pub fn mount(
+        ui: &mut Ui,
+        session: &str,
+        frame: &[u8],
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Some(Self {
+            _dialog: removal(ui, session, frame, Target::Provider, emit)?,
+        })
     }
 }

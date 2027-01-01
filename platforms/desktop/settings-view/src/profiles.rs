@@ -19,7 +19,7 @@ struct Provider {
     query_url: String,
 }
 
-fn valid_text(value: &str, limit: usize) -> bool {
+pub(super) fn valid_text(value: &str, limit: usize) -> bool {
     value.len() <= limit && !value.trim().is_empty() && !value.contains(char::is_control)
 }
 
