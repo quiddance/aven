@@ -152,28 +152,8 @@ final class DesktopProfilePresentationTests: XCTestCase {
         var seed = workspace
         let other = AvenProfile(name: "Other")
         let locked = AvenProfile(name: "Locked")
-        seed.version = 2
-        seed.profiles += [other, locked]
-        var space = AvenSpace(name: "Private", profileID: locked.id)
-        space.protection = .init(method: .password)
-        seed.spaces.append(space)
-        // Validate the Windows sealed v2 fixture on every test host. No unlock or mount.
-        var protected = seed
-        XCTAssertTrue(protected.setSpaceProtection(.password, space: space.id, profile: locked.id, storageVersion: 2))
-        protected.unsealedSpaces.insert(space.id)
-        let sealed = try protected.sealingSpaces([space.id])
-        let data = try WorkspaceSnapshot.encode(sealed, includeSessionHistory: true)
-        let snapshot = try WorkspaceSnapshot.decode(data).workspace
-        XCTAssertEqual(snapshot.spaces.first { $0.id == space.id }?.protection?.storageVersion, 2)
-        #if os(Windows)
-            try data.write(to: file)
-            var owner: DesktopWorkspace? = try DesktopWorkspace(
-                path: file.path, supportsProtection: true, encrypted: true)
-        #else
-            try JSONEncoder().encode(seed).write(to: file)
-            var owner: DesktopWorkspace? = try DesktopWorkspace(path: file.path, supportsProtection: true)
-        #endif
-        XCTAssertTrue(owner?.rawSnapshot?.spaces.contains { $0.id == space.id && $0.protection != nil } == true)
+        seed.profiles.append(other)
+        var owner: DesktopWorkspace? = try settingsProfileFixture(seed, locked: locked, file: file)
         let navigation = navigation(windows)
         let pane = Profiles(navigation: navigation, owner: try XCTUnwrap(owner))
         func facts(_ profile: UUID) -> Profiles.Availability {

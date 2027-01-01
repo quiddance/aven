@@ -1,6 +1,7 @@
 //! Shared Settings composition. The owner supplies navigation and one section
 //! together, with independent revision counters for each presentation.
 use crate::{
+    autofill::AutofillControls,
     general::{GeneralPane, OptionalGroups, Sessions},
     links::LinksSettings,
     profiles::ProfileControls,
@@ -16,6 +17,10 @@ pub enum Pane<'a> {
         groups: [&'a [u8]; 3],
         extra: OptionalGroups<'a>,
     },
+    Autofill {
+        revision: u64,
+        frame: &'a [u8],
+    },
     Profiles {
         revision: u64,
         frame: &'a [u8],
@@ -26,11 +31,35 @@ pub enum Pane<'a> {
     },
 }
 
+pub struct PaneSessions {
+    pub navigation: Id,
+    pub general: Sessions,
+    pub links: Id,
+    pub profiles: Id,
+    pub autofill: Id,
+}
+
+fn scroll_section<T>(
+    ui: &mut Ui,
+    visible: &Signal<Option<u8>>,
+    section: u8,
+    mount: impl FnOnce(&mut Ui) -> Option<T>,
+) -> Option<T> {
+    let visible = visible.clone();
+    let mut view = None;
+    ui.scroll(style! {grow:1,shrink:1,min_width:0,min_height:0}, |ui| {
+        view = mount(ui)
+    })
+    .visible(move || visible.get() == Some(section));
+    view
+}
+
 pub struct SettingsPanes {
     sidebar: SettingsView,
     general: GeneralPane,
     links: LinksSettings,
     profiles: ProfileControls,
+    autofill: AutofillControls,
     visible: Signal<Option<u8>>,
 }
 
@@ -40,13 +69,17 @@ impl SettingsPanes {
     pub fn mount(
         ui: &mut Ui,
         window: &Id,
-        navigation: &Id,
-        general: Sessions,
-        links: &Id,
-        profiles: &Id,
+        sessions: PaneSessions,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        let ids = [navigation, links, profiles];
+        let PaneSessions {
+            navigation,
+            general,
+            links,
+            profiles,
+            autofill,
+        } = sessions;
+        let ids = [&navigation, &links, &profiles, &autofill];
         if ids
             .iter()
             .enumerate()
@@ -58,14 +91,12 @@ impl SettingsPanes {
         let nav = emit.clone();
         let prefs = emit.clone();
         let visible = signal(None);
-        let first = visible.clone();
-        let second = visible.clone();
-        let third = visible.clone();
-        let profile_actions = emit.clone();
+        let show_general = visible.clone();
+        let mut autofill_controls = None;
         let mut profile_controls = None;
         let mut sidebar = None;
         let mut pane = None;
-        let mut preview = None;
+        let mut link_controls = None;
         ui.row(
             style! {grow:1,shrink:1,min_height:0,align:Align::Stretch},
             |ui| {
@@ -86,25 +117,27 @@ impl SettingsPanes {
                         move |e| prefs(e),
                     ));
                 })
-                .visible(move || first.get() == Some(1));
-                ui.scroll(style! {grow:1,shrink:1,min_width:0,min_height:0}, |ui| {
-                    preview =
-                        LinksSettings::mount(ui, window.as_str(), links.as_str(), move |e| emit(e));
-                })
-                .visible(move || second.get() == Some(6));
-                ui.scroll(style! {grow:1,shrink:1,min_width:0,min_height:0}, |ui| {
-                    profile_controls =
-                        ProfileControls::mount(ui, window.as_str(), profiles.as_str(), move |e| {
-                            profile_actions(e)
-                        });
-                })
-                .visible(move || third.get() == Some(4));
+                .visible(move || show_general.get() == Some(1));
+                link_controls = scroll_section(ui, &visible, 6, |ui| {
+                    let emit = emit.clone();
+                    LinksSettings::mount(ui, window.as_str(), links.as_str(), move |e| emit(e))
+                });
+                profile_controls = scroll_section(ui, &visible, 4, |ui| {
+                    let emit = emit.clone();
+                    ProfileControls::mount(ui, window.as_str(), profiles.as_str(), move |e| emit(e))
+                });
+                autofill_controls = scroll_section(ui, &visible, 5, |ui| {
+                    AutofillControls::mount(ui, window.as_str(), autofill.as_str(), move |e| {
+                        emit(e)
+                    })
+                });
             },
         );
         Some(Self {
             sidebar: sidebar?,
             general: pane?,
-            links: preview?,
+            links: link_controls?,
+            autofill: autofill_controls?,
             profiles: profile_controls?,
             visible,
         })
@@ -136,6 +169,9 @@ impl SettingsPanes {
                 (Some(4), Pane::Profiles { revision, frame }) => {
                     self.profiles.apply(revision, Some(frame))
                 }
+                (Some(5), Pane::Autofill { revision, frame }) => {
+                    self.autofill.apply(revision, Some(frame))
+                }
                 _ => false,
             };
             if valid {
@@ -153,6 +189,7 @@ impl SettingsPanes {
         self.general.clear(0);
         self.links.apply(0, None);
         self.profiles.apply(0, None);
+        self.autofill.apply(0, None);
         self.visible.set(None);
     }
 

@@ -162,15 +162,8 @@ final class DesktopAutofillPresentationTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("workspace.json")
-        var seed = workspace
-        seed.version = 2
         let locked = AvenProfile(name: "Locked")
-        seed.profiles.append(locked)
-        var space = AvenSpace(name: "Private", profileID: locked.id)
-        space.protection = .init(method: .password)
-        seed.spaces.append(space)
-        try JSONEncoder().encode(seed).write(to: file)
-        var owner: DesktopWorkspace? = try DesktopWorkspace(path: file.path, supportsProtection: true)
+        var owner: DesktopWorkspace? = try settingsProfileFixture(workspace, locked: locked, file: file)
         let navigation = navigation(windows)
         let pane = Autofill(navigation: navigation, owner: try XCTUnwrap(owner))
         let settings = ["fillPaymentMethods": false]

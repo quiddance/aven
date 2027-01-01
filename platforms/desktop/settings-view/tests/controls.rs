@@ -217,18 +217,32 @@ mod general;
 
 #[test]
 fn composition_rejects_session_collisions_before_mounting() {
-    use aven_settings_view::panes::SettingsPanes;
+    use aven_settings_view::panes::{PaneSessions, SettingsPanes};
     use general::{id, sessions};
     let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
     let before = ui.inspect().len();
-    for (nav, links) in [(2, 2), (3, 6), (2, 4), (2, 5), (7, 6), (2, 7)] {
+    for (nav, links, auto) in [
+        (2, 2, 8),
+        (3, 6, 8),
+        (2, 4, 8),
+        (2, 5, 8),
+        (7, 6, 8),
+        (2, 7, 8),
+        (2, 6, 2),
+        (2, 6, 3),
+        (2, 6, 6),
+        (2, 6, 7),
+    ] {
         assert!(SettingsPanes::mount(
             &mut ui,
             &id(1),
-            &id(nav),
-            sessions(),
-            &id(links),
-            &id(7),
+            PaneSessions {
+                navigation: id(nav),
+                general: sessions(),
+                links: id(links),
+                profiles: id(7),
+                autofill: id(auto)
+            },
             |_| panic!()
         )
         .is_none());
@@ -238,7 +252,7 @@ fn composition_rejects_session_collisions_before_mounting() {
 
 #[test]
 fn disabled_mismatched_and_replayed_sections_retire_controls() {
-    use aven_settings_view::panes::{Pane, SettingsPanes};
+    use aven_settings_view::panes::{Pane, PaneSessions, SettingsPanes};
     use general::{id, sessions};
     let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
     let received = Rc::new(RefCell::new(Vec::new()));
@@ -246,10 +260,13 @@ fn disabled_mismatched_and_replayed_sections_retire_controls() {
     let mut view = SettingsPanes::mount(
         &mut ui,
         &id(1),
-        &id(2),
-        sessions(),
-        &id(6),
-        &id(7),
+        PaneSessions {
+            navigation: id(2),
+            general: sessions(),
+            links: id(6),
+            profiles: id(7),
+            autofill: id(8),
+        },
         move |wire| {
             output.borrow_mut().push(wire.to_vec());
         },

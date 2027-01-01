@@ -232,6 +232,7 @@ private func checkPanes(
     var workspace = initial
     typealias Links = DesktopLinksPresentation
     typealias Profiles = DesktopProfilePresentation
+    typealias Autofill = DesktopAutofillPresentation
     let sidebar = DesktopSettingsTransfer(navigation)
     let general =
         owner.map { General(navigation: navigation, owner: $0) }
@@ -242,7 +243,11 @@ private func checkPanes(
     let profiles =
         owner.map { Profiles(navigation: navigation, owner: $0) }
         ?? Profiles(navigation: navigation, macSource: source)
+    let autofill =
+        owner.map { Autofill(navigation: navigation, owner: $0) }
+        ?? Autofill(navigation: navigation, macSource: source)
     defer {
+        autofill.retire()
         profiles.retire()
         sidebar.retire()
         general.retire()
@@ -250,7 +255,7 @@ private func checkPanes(
     }
     for id in [
         sidebar.session, general.startupSession, general.sidebarSession, general.switcherSession, links.session,
-        profiles.session,
+        profiles.session, autofill.session,
     ] {
         try send(Data(id.uuidString.utf8))
     }
@@ -362,10 +367,42 @@ private func checkPanes(
     try rows()
     let state = profileState(UInt64(requests.count + 1))
     try send(profiles.present(from: target, current: host, admitted: true, availability: state))
-    guard select(.general), !profiles.isCurrent(current: host, admitted: true, availability: state) else {
+    guard select(.autofill), !profiles.isCurrent(current: host, admitted: true, availability: state) else {
         return false
     }
     profiles.retire()
+    let chosen = Autofill.Selection(profile: profile, generation: UUID())
+    let formScope = navigation.snapshot.scope
+    func formState(_ step: UInt64) -> Autofill.Availability {
+        let engine = Autofill.Engine(
+            selection: chosen, revision: step,
+            preferences: .init([
+                "passwordSuggestions": step == 1, "offerToSavePasswords": false,
+                "automaticSignIn": true, "fillAddresses": false, "fillPaymentMethods": false,
+                "managedAutofillSettings": ["fillAddresses"],
+            ]), hasEngine: true, pending: false)
+        if owner != nil { return .windows(selection: chosen, engine: engine) }
+        return .macOS(
+            .init(
+                scope: formScope, source: source, revision: step, workspace: workspace,
+                profile: profile, accessible: true), selection: chosen, engine: engine)
+    }
+    let form = formState(1)
+    try rows()
+    try send(autofill.present(from: formScope, current: host, admitted: true, availability: form))
+    guard let line = readLine() else { return false }
+    let action = Data(line.utf8)
+    let change = Autofill.Effect.set(.init(selection: chosen, engineRevision: 1), .passwordSuggestions, false)
+    guard autofill.resolve(action, current: host, admitted: true, availability: form) == change,
+        autofill.resolve(action, current: host, admitted: true, availability: form) == nil
+    else { return false }
+    let updated = formState(2)
+    try rows()
+    try send(autofill.present(from: formScope, current: host, admitted: true, availability: updated))
+    guard select(.general), !autofill.isCurrent(current: host, admitted: true, availability: updated) else {
+        return false
+    }
+    autofill.retire()
     return try publishGeneral() && readLine() == "profiles verified"
 }
 

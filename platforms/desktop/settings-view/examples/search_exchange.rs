@@ -306,13 +306,24 @@ fn general_pane(window: &str, windows: bool) {
 }
 
 fn preferences_window(window: &Id, windows: bool) {
-    use aven_settings_view::panes::{Pane, SettingsPanes};
+    use aven_settings_view::panes::{Pane, PaneSessions, SettingsPanes};
     let id = || Id::try_from(line()).unwrap();
     let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
     let navigation = id();
     let sessions = Sessions::new(id(), id(), id()).unwrap();
-    let mut view =
-        SettingsPanes::mount(&mut ui, window, &navigation, sessions, &id(), &id(), emit).unwrap();
+    let mut view = SettingsPanes::mount(
+        &mut ui,
+        window,
+        PaneSessions {
+            navigation,
+            general: sessions,
+            links: id(),
+            profiles: id(),
+            autofill: id(),
+        },
+        emit,
+    )
+    .unwrap();
     ui.on_snapshot(|_| Ok(()));
     let node = |ui: &Ui, name: &str| {
         ui.inspect()
@@ -454,9 +465,18 @@ fn preferences_window(window: &Id, windows: bool) {
                 assert!(click(&mut ui, manage));
             }
             _ => {
-                let back = node(&ui, "General");
-                assert!(click(&mut ui, back));
-                general(&mut view, 3, 15);
+                let section = node(&ui, "Passwords & Autofill");
+                assert!(click(&mut ui, section));
+                let nav = line();
+                let controls = line();
+                assert!(view.present(
+                    15,
+                    nav.as_bytes(),
+                    Pane::Autofill {
+                        revision: 1,
+                        frame: controls.as_bytes()
+                    }
+                ));
                 assert!(!menus::pick(&mut ui, engine, 0));
                 assert!(!click(&mut ui, folder));
                 assert!(!ui
@@ -466,7 +486,35 @@ fn preferences_window(window: &Id, windows: bool) {
             }
         }
     }
-    view.clear(16);
+    let title = "Show built-in password suggestions";
+    let toggle = node(&ui, title);
+    let managed = node(&ui, "Fill addresses and contact details");
+    // SAFETY: the synthetic UI owns these switches for the synchronous dispatch.
+    unsafe {
+        eidos_ui_event(&mut ui, managed, 2, Bytes::default(), 1);
+        assert_eq!(eidos_ui_event(&mut ui, toggle, 2, Bytes::default(), 0), 1);
+    }
+    let nav = line();
+    let controls = line();
+    assert!(view.present(
+        16,
+        nav.as_bytes(),
+        Pane::Autofill {
+            revision: 2,
+            frame: controls.as_bytes()
+        }
+    ));
+    assert_ne!(toggle, node(&ui, title));
+    // SAFETY: a stale ID cannot dispatch on this still-live UI.
+    assert_eq!(
+        unsafe { eidos_ui_event(&mut ui, toggle, 2, Bytes::default(), 1) },
+        0
+    );
+    let back = node(&ui, "General");
+    assert!(click(&mut ui, back));
+    general(&mut view, 3, 17);
+    assert!(!ui.inspect().iter().any(|n| n.label == title));
+    view.clear(18);
     assert!(!click(&mut ui, links));
     emit(b"profiles verified");
 }
