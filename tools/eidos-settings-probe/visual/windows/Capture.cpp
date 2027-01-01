@@ -219,6 +219,7 @@ struct Probe : HiddenHost<Probe> {
         const auto theme =
             dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
         for (int width : {560, 460}) {
+          panel.Width(width);
           Create(width, theme);
           for (int index : {0, 1}) {
             Select(index);
@@ -235,6 +236,9 @@ struct Probe : HiddenHost<Probe> {
             co_await bitmap.RenderAsync(surface);
             const auto pixels = co_await bitmap.GetPixelsAsync();
             Verify(width, theme, index);
+            std::fprintf(stderr, "step=raster %dx%d bytes=%u expected=%dx%d\n",
+                         bitmap.PixelWidth(), bitmap.PixelHeight(),
+                         pixels.Length(), width, height);
             Require(bitmap.PixelWidth() == width &&
                         bitmap.PixelHeight() == height &&
                         pixels.Length() == width * height * 4u,
