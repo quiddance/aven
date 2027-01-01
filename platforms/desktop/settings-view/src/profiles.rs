@@ -1,8 +1,22 @@
 //! The owner binds this presentation to one profile. No profile ID, path or URL is sent back.
-use crate::preferences::{present, ActionTitle, Binding, Group, Menu, PageStyle};
+use crate::preferences::{present, ActionTitle, Binding, Group, Menu, Object, PageStyle};
 use aven_desktop_identity::Id;
-use eidos::{Choice, Ui};
+use eidos::{style, Align, Choice, Ui};
 use serde::Deserialize;
+
+const PROVIDERS: &str = "Command bar search providers";
+
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Provider {
+    name: String,
+    #[serde(rename = "queryURL")]
+    query_url: String,
+}
+
+fn valid_text(value: &str, limit: usize) -> bool {
+    value.len() <= limit && !value.trim().is_empty() && !value.contains(char::is_control)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +34,8 @@ struct Frame {
     suggestions: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     manage: Option<bool>,
+    #[serde(rename = "customProviders", default, deserialize_with = "present")]
+    custom_providers: Option<Vec<Object<Provider>>>,
     #[serde(default, deserialize_with = "present")]
     ask: Option<bool>,
     #[serde(default, deserialize_with = "present")]
@@ -34,6 +50,7 @@ struct Controls {
     engines: Option<(Vec<String>, usize)>,
     suggestions: Option<bool>,
     manage: bool,
+    custom_providers: Option<Vec<Provider>>,
     ask: Option<bool>,
     folder: Option<String>,
     pages: bool,
@@ -51,6 +68,8 @@ impl Controls {
     fn heading(&self) -> &'static str {
         if self.search() {
             "Search"
+        } else if self.custom_providers.is_some() {
+            PROVIDERS
         } else if self.downloads() {
             self.download_heading()
         } else {
@@ -64,6 +83,33 @@ impl Controls {
         } else {
             "Downloads"
         }
+    }
+}
+
+fn provider_rows(ui: &mut Ui, mac: bool, binding: &Binding, providers: Vec<Provider>) {
+    let hint = if mac {
+        "Type a provider’s name in the command bar, then press Tab to search with it."
+    } else {
+        "Type a provider's name in the command bar, then press Tab to search with it."
+    };
+    ui.text(move || hint.into())
+        .style(move || style! {secondary_text:mac, font_size:if mac {12.} else {13.}});
+    for (index, Provider { name, query_url }) in providers.into_iter().enumerate() {
+        let remove = format!("Remove {name}");
+        ui.row(style! {align:Align::Center,gap:12}, |ui| {
+            ui.column(style! {grow:1,shrink:1,min_width:0,gap:3}, |ui| {
+                ui.text(move || name.clone());
+                let address = query_url.clone();
+                let label = ui.text(move || address.clone());
+                label.style(
+                    move || style! {secondary_text:mac,font_size:12,character_ellipsis:true},
+                );
+                if !mac {
+                    label.tooltip(move || query_url.clone());
+                }
+            });
+            binding.remove_button(ui, "removeProvider", index, remove, mac);
+        });
     }
 }
 
@@ -107,9 +153,11 @@ fn page_rows(ui: &mut Ui, mac: bool, binding: &Binding) {
 }
 
 fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> bool {
+    let search = controls.search();
+    let before_downloads = search || controls.custom_providers.is_some();
     let download_heading =
-        (controls.search() && controls.downloads()).then(|| controls.download_heading());
-    let data_heading = (controls.search() || controls.downloads()) && controls.pages;
+        (before_downloads && controls.downloads()).then(|| controls.download_heading());
+    let data_heading = (before_downloads || controls.downloads()) && controls.pages;
     let ready = controls.engines.map(|(labels, selected)| {
         // Labels may repeat. The index identifies a choice only in this revision.
         let items = labels
@@ -146,6 +194,12 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
             checked,
             true,
         );
+    }
+    if let Some(providers) = controls.custom_providers {
+        if search {
+            ui.text(|| PROVIDERS.into()).accessibility_heading(2);
+        }
+        provider_rows(ui, controls.mac, &binding, providers);
     }
     if let Some(title) = download_heading {
         ui.text(move || title.into()).accessibility_heading(2);
@@ -209,17 +263,27 @@ impl ProfileControls {
                     (Some(labels), Some(index))
                         if labels.len() <= 256
                             && index < labels.len()
-                            && labels.iter().all(|label| {
-                                label.len() <= 255
-                                    && !label.trim().is_empty()
-                                    && !label.contains(char::is_control)
-                            }) =>
+                            && labels.iter().all(|label| valid_text(label, 255)) =>
                     {
                         Some((labels, index))
                     }
                     _ => return None,
                 };
+                let custom_providers = match f.custom_providers {
+                    None => None,
+                    Some(rows)
+                        if rows.len() <= 256
+                            && rows.iter().all(|Object(provider)| {
+                                valid_text(&provider.name, 255)
+                                    && valid_text(&provider.query_url, 16 * 1024)
+                            }) =>
+                    {
+                        Some(rows.into_iter().map(|Object(row)| row).collect())
+                    }
+                    _ => return None,
+                };
                 let controls = Controls {
+                    custom_providers,
                     engines,
                     suggestions: f.suggestions,
                     manage: f.manage == Some(true),
@@ -232,7 +296,11 @@ impl ProfileControls {
                     folder: f.folder,
                     pages: f.pages == Some(true),
                 };
-                (controls.search() || controls.downloads() || controls.pages).then_some(controls)
+                (controls.search()
+                    || controls.custom_providers.is_some()
+                    || controls.downloads()
+                    || controls.pages)
+                    .then_some(controls)
             })
     }
 }

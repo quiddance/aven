@@ -421,3 +421,134 @@ fn invalid_search_data_and_refresh_revoke_queued_actions() {
         assert!(events.borrow().is_empty());
     }
 }
+
+const PROVIDERS: &str = "Command bar search providers";
+
+#[test]
+fn provider_list_is_optional_and_removal_uses_only_the_visible_index() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, events) = mount();
+        let hint = if style == "mac" {
+            "Type a provider’s name in the command bar, then press Tab to search with it."
+        } else {
+            "Type a provider's name in the command bar, then press Tab to search with it."
+        };
+        let empty = json!({"version":1,"window":WINDOW,"session":SESSION,"revision":1,
+                           "style":style,"customProviders":[]});
+        assert!(view.apply(1, Some(empty.to_string().as_bytes())));
+        let nodes = ui.inspect();
+        assert_eq!(nodes.iter().filter(|n| n.text == PROVIDERS).count(), 1);
+        assert!(nodes.iter().any(|n| n.text == hint));
+        assert!(!nodes
+            .iter()
+            .any(|n| n.text == "Search" || n.label.starts_with("Remove ")));
+
+        let mut f = search_frame(2, style);
+        let a = "https://example.org/?q={query}";
+        let b = "https://example.org/%s";
+        f["customProviders"] = json!([{"name":"Same","queryURL":a},{"name":"Same","queryURL":b}]);
+        assert!(view.apply(2, Some(f.to_string().as_bytes())));
+        let nodes = ui.inspect();
+        let downloads = if style == "mac" {
+            "Tabs and downloads"
+        } else {
+            "Downloads"
+        };
+        let headings = ["Search", PROVIDERS, downloads, "Browsing data"];
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|n| n.text.as_str())
+                .filter(|s| headings.contains(s))
+                .collect::<Vec<_>>(),
+            headings
+        );
+        assert_eq!(nodes.iter().filter(|n| n.text == "Same").count(), 2);
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|n| n.text.as_str())
+                .filter(|s| [a, b].contains(s))
+                .collect::<Vec<_>>(),
+            [a, b]
+        );
+        let buttons: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.label == "Remove Same")
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(buttons.len(), 2);
+        let folder = id(&ui, FOLDER);
+        assert_eq!(click(&mut ui, buttons[1]), 1);
+        click(&mut ui, buttons[0]);
+        click(&mut ui, folder);
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{SESSION}|2|removeProvider|1")]
+        );
+
+        f["revision"] = json!(3);
+        assert!(view.apply(3, Some(f.to_string().as_bytes())));
+        let stale = ui
+            .inspect()
+            .iter()
+            .find(|n| n.label == "Remove Same")
+            .unwrap()
+            .id;
+        assert!(view.apply(4, Some(search_frame(4, style).to_string().as_bytes())));
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == PROVIDERS || n.text == hint || n.label == "Remove Same"));
+        click(&mut ui, stale);
+        assert!(events.borrow().is_empty());
+    }
+}
+
+#[test]
+fn malformed_providers_revoke_the_whole_presentation() {
+    let (mut ui, mut view, events) = mount();
+    let valid = json!({"name":"One","queryURL":"https://example.org/%s"});
+    let mut rows = vec![valid.clone(); 256];
+    rows[255] = json!({"name":"x".repeat(255),"queryURL":"é".repeat(8192)});
+    let mut f = frame(1, "windows");
+    f["customProviders"] = json!(rows);
+    assert!(view.apply(1, Some(f.to_string().as_bytes())));
+    let last = id(&ui, &format!("Remove {}", "x".repeat(255)));
+    assert_eq!(click(&mut ui, last), 1);
+    assert_eq!(
+        events.take(),
+        [format!("1|{WINDOW}|{SESSION}|1|removeProvider|255")]
+    );
+    let mut revision = 1;
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!([["One", "address"]]),
+        json!([{"name":"One"}]),
+        json!([{"name":"One","queryURL":"address","id":0}]),
+        json!([{"name":" ","queryURL":"address"}]),
+        json!([{"name":"One\n","queryURL":"address"}]),
+        json!([{"name":"é".repeat(128),"queryURL":"address"}]),
+        json!([{"name":"One","queryURL":" "}]),
+        json!([{"name":"One","queryURL":"bad\ttext"}]),
+        json!([{"name":"One","queryURL":"x".repeat(16385)}]),
+        json!(vec![valid.clone(); 257]),
+    ] {
+        revision += 1;
+        let mut f = frame(revision, "mac");
+        f["customProviders"] = json!([valid]);
+        assert!(view.apply(revision, Some(f.to_string().as_bytes())));
+        let stale = id(&ui, "Remove One");
+        revision += 1;
+        f["revision"] = json!(revision);
+        f["customProviders"] = invalid;
+        assert!(!view.apply(revision, Some(f.to_string().as_bytes())));
+        click(&mut ui, stale);
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == FOLDER || n.label == "Remove One"));
+        assert!(events.borrow().is_empty());
+    }
+}
