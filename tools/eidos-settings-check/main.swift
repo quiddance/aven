@@ -552,9 +552,24 @@ private func checkSpaceProfile(
         }
         guard menu.resolve(bytes, current: current) == nil else { return false }
     }
+    let opening = freshSource()
+    typealias SiteMenu = DesktopWebsiteProfileMenu
+    let site =
+        owner.map { SiteMenu(scope: opening.scope, owner: $0, tab: pin.id) }
+        ?? SiteMenu(scope: opening.scope, macSource: source, tab: pin.id)
+    defer { site.retire() }
+    try send(Data(site.session.uuidString.utf8))
+    try send(site.present(opening))
+    guard let line = readLine() else { return false }
+    let request = Data(line.utf8)
+    let expected = SiteMenu.Effect.choose(
+        space: space.id, tab: pin.id, host: "current.invalid", expected: nil, profile: workspace.profiles[1].id)
+    guard site.resolve(request, current: opening) == expected, site.resolve(request, current: opening) == nil else {
+        return false
+    }
     let after = owner?.snapshot ?? workspace
     return after.selectedSpaceID == workspace.selectedSpaceID && after.spaces.last?.profileID == space.profileID
-        && after.spaces.last?.tabs == space.tabs
+        && after.spaces.last?.tabs == space.tabs && after.websiteProfiles == workspace.websiteProfiles
 }
 
 private func checkPinEditor(
