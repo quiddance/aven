@@ -95,7 +95,30 @@ and [History behavior](../../docs/UI_BEHAVIOR.md#aven-profile-history-on-macos)
 supply wording, layout, navigation and paging behavior. Both proposed hosts
 use the same component. [Headless tests](../../platforms/desktop/library-view/tests/history.rs)
 cover valid and invalid states, limits, action scoping, shortcut dispatch and
-stale controls. Native presentation, scrolling, keyboard focus, speech and
-appearance on each host remain unverified. The QUI-754 tests cover one
+stale controls. The QUI-754 tests cover one
 focus request, preedit, committed deletion, consecutive edits, delayed pages
-and retirement. Native composition and live integration remain separate.
+and retirement.
+
+## Native checks
+
+QUI-757 on 1 January 2027 UTC used the same synthetic [sequence](../../tools/eidos-settings-probe/src/history.rs)
+and Eidos `b27be025` on both hosts. Each run starts with one visit, enters
+`x`, receives loading and empty results, clears the query, invokes the
+restored row, loses access, receives a second unavailable snapshot and closes
+with Done. The fixture accepts
+only the expected edit generations, row index and action revisions.
+No browser, user store, real navigation or deletion participates.
+
+- [AppKit](../../tools/eidos-settings-probe/native/HistoryHost.swift) at `74f2694a` passed twice
+  in a hidden Mac guest. The key window retained the same editor and first
+  responder until access loss. Detached visit buttons could no longer act.
+- [WinUI](../../tools/eidos-settings-probe/native/windows/HistoryHost.cpp) at `90781478` passed
+  twice in the Windows ARM64 guest. Programmatic TextBox changes preserved
+  field identity. Automation peers invoked the visit and Done. Clear,
+  Newer and Older were present while authorized and gone on access loss.
+  The window stayed hidden.
+
+Both ARM64 probes were built on the Mac. Run the Mac probe only in the test
+guest with `--guest-history`. The Windows probe uses the hidden host fixture.
+These checks leave Windows focus and keyboard input, native composition,
+scrolling, speech, motion, pixel comparison and live integration open.
