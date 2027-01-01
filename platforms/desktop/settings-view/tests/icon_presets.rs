@@ -54,18 +54,16 @@ fn click(ui: &mut Ui, id: u32) {
     }
 }
 
-#[test]
-fn mac_preview_reuses_the_selected_preset_and_selection_consumes_the_frame() {
-    let (mut ui, mut view, events) = mount();
-    assert!(apply(&mut view, &frame(1, "mac")));
+fn mac_images(ui: &mut Ui, registrations: usize, preview: &[u8]) -> Vec<u32> {
     let mut commands = Commands::default();
     // SAFETY: Read borrowed commands before any subsequent UI operation.
     unsafe {
-        assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
         assert!(commands.len > 0 && !commands.data.is_null());
         let updates = std::slice::from_raw_parts(commands.data, commands.len);
         let pngs: Vec<_> = updates.iter().filter(|c| c.op == 11).collect();
-        assert_eq!(pngs.len(), 4);
+        assert_eq!(pngs.len(), registrations);
+        assert!(!updates.iter().any(|c| c.op == 12));
         for image in &pngs {
             assert_eq!(image.kind, 1);
             assert!(image.text.len > 8 && !image.text.data.is_null());
@@ -94,10 +92,28 @@ fn mac_preview_reuses_the_selected_preset_and_selection_consumes_the_frame() {
             })
             .collect();
         assert_eq!(images.len(), 5);
-        assert_eq!(&images[0][24..], b"Ivory");
-        assert_eq!(&images[0][..4], &images[1][..4]);
+        assert_eq!(&images[0][24..], preview);
         assert!(images[1..].iter().all(|i| i.len() == 24));
+        let resources: Vec<_> = images
+            .iter()
+            .map(|image| u32::from_le_bytes(image[..4].try_into().unwrap()))
+            .collect();
+        if registrations > 0 {
+            assert_eq!(
+                pngs.iter().map(|c| c.id).collect::<Vec<_>>(),
+                resources[1..]
+            );
+        }
+        resources
     }
+}
+
+#[test]
+fn mac_preview_reuses_the_selected_preset_and_selection_consumes_the_frame() {
+    let (mut ui, mut view, events) = mount();
+    assert!(apply(&mut view, &frame(1, "mac")));
+    let first = mac_images(&mut ui, 4, b"Ivory");
+    assert_eq!(first[0], first[1]);
     assert!(!text(&ui, "Apply") && !text(&ui, "Reset to default") && !text(&ui, "Customize"));
     let id = button(&ui, "Midnight");
     click(&mut ui, id);
@@ -108,10 +124,33 @@ fn mac_preview_reuses_the_selected_preset_and_selection_consumes_the_frame() {
     );
     let mut disabled = frame(2, "mac");
     disabled["enabled"] = json!(false);
+    disabled["current"] = json!("midnight");
+    disabled["preview"] = json!("midnight");
     assert!(apply(&mut view, &disabled));
+    let second = mac_images(&mut ui, 0, b"Midnight");
+    assert_eq!(second[1..], first[1..]);
+    assert_eq!(second[0], first[3]);
+    assert_ne!(second[0], first[0]);
     let current = button(&ui, "Cobalt");
     click(&mut ui, current);
     assert!(events.borrow().is_empty());
+
+    view.clear();
+    let mut commands = Commands::default();
+    // SAFETY: Only copy released IDs while the command buffer is live.
+    let mut released: Vec<_> = unsafe {
+        assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+        assert!(commands.len > 0 && !commands.data.is_null());
+        std::slice::from_raw_parts(commands.data, commands.len)
+            .iter()
+            .filter(|c| c.op == 12)
+            .map(|c| c.id)
+            .collect()
+    };
+    released.sort_unstable();
+    let mut tiles = first[1..].to_vec();
+    tiles.sort_unstable();
+    assert_eq!(released, tiles);
 }
 
 #[test]
