@@ -7,29 +7,34 @@ const SESSION: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000002";
 type Log = Rc<RefCell<Vec<String>>>;
 
 fn mount() -> (Ui, ProfileEditor, Log, Log) {
+    mount_editor(false)
+}
+
+fn mount_editor(space: bool) -> (Ui, ProfileEditor, Log, Log) {
     let mut ui = Ui::new("Settings", "space.aven.component", 460., 340.);
     let calls = Log::default();
     let output = Log::default();
     let validations = calls.clone();
     let messages = output.clone();
-    let view = ProfileEditor::mount(
-        &mut ui,
-        SESSION,
-        move |revision, name| {
-            let mut log = validations.borrow_mut();
-            log.push(format!("{revision}:{name}"));
-            match name {
-                "" => None,
-                "zero" => Some(0),
-                _ => Some(log.len() as u64),
-            }
-        },
-        move |bytes| {
-            messages
-                .borrow_mut()
-                .push(String::from_utf8(bytes.to_vec()).unwrap())
-        },
-    )
+    let validate = move |revision: u64, name: &str| {
+        let mut log = validations.borrow_mut();
+        log.push(format!("{revision}:{name}"));
+        match name {
+            "" => None,
+            "zero" => Some(0),
+            _ => Some(log.len() as u64),
+        }
+    };
+    let emit = move |bytes: &[u8]| {
+        messages
+            .borrow_mut()
+            .push(String::from_utf8(bytes.to_vec()).unwrap())
+    };
+    let view = if space {
+        ProfileEditor::mount_new_space(&mut ui, SESSION, validate, emit)
+    } else {
+        ProfileEditor::mount(&mut ui, SESSION, validate, emit)
+    }
     .unwrap();
     ui.on_snapshot(|_| Ok(()));
     (ui, view, calls, output)
@@ -233,4 +238,77 @@ fn invalid_clear_and_drop_retire_queued_actions_and_validation() {
     event(&mut ui, save, 0, "", 0);
     assert_eq!(calls.borrow().len(), 2);
     assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn new_space_requests_name_focus_and_uses_only_committed_create_tickets() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, calls, events) = mount_editor(true);
+        let first = frame(1, style, "create", "", false);
+        assert!(view.apply(1, Some(first.to_string().as_bytes())));
+        let field = id(&ui, "Name");
+        let create = id(&ui, "Create");
+        let nodes = ui.inspect();
+        assert!(nodes.iter().any(|n| n.text == "New Space"));
+        assert_eq!(
+            nodes
+                .iter()
+                .any(|n| n.text == "A place for your tabs, pins, and folders."),
+            style == "mac"
+        );
+        assert!(!nodes
+            .iter()
+            .any(|n| n.text.contains("Profile") || n.text.starts_with("Enter a name.")));
+        let mut commands = Commands::default();
+        // SAFETY: Inspect the borrowed buffer before the next dispatch on this owned UI.
+        unsafe {
+            assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+            assert!(commands.len > 0 && !commands.data.is_null());
+            let updates = std::slice::from_raw_parts(commands.data, commands.len);
+            assert_eq!(
+                updates
+                    .iter()
+                    .filter(|c| c.op == 13)
+                    .map(|c| c.id)
+                    .collect::<Vec<_>>(),
+                [field]
+            );
+        }
+        event(&mut ui, create, 0, "", 0);
+        event(&mut ui, field, 1, "Work", 0);
+        event(&mut ui, field, 1, "marked", 1);
+        event(&mut ui, field, 3, "", 0);
+        event(&mut ui, create, 0, "", 0);
+        event(&mut ui, field, 1, "zero", 2);
+        event(&mut ui, create, 0, "", 0);
+        assert!(events.borrow().is_empty());
+        event(&mut ui, field, 1, "Studio", 0);
+        event(&mut ui, field, 3, "", 0);
+        event(&mut ui, create, 0, "", 0);
+        assert_eq!(events.take(), [format!("1|{SESSION}|1|save|4")]);
+        assert_eq!(calls.take(), ["1:", "1:Work", "1:zero", "1:Studio"]);
+        assert!(!ui.inspect().iter().any(|n| n.text == "Saving changes…"));
+
+        let retry = frame(2, style, "create", "Studio", true);
+        assert!(view.apply(2, Some(retry.to_string().as_bytes())));
+        let failed = if style == "mac" {
+            "The Space was not created. Check the profile and VPN connection, then try again."
+        } else {
+            "The change was not applied. Please try again."
+        };
+        assert!(ui.inspect().iter().any(|n| n.text == failed));
+        event(&mut ui, create, 0, "", 0);
+        let key = escape_invocation(&mut ui);
+        escape(&mut ui, &key);
+        assert_eq!(events.take(), [format!("1|{SESSION}|2|cancel")]);
+        let next = frame(3, style, "create", "Studio", false);
+        assert!(view.apply(3, Some(next.to_string().as_bytes())));
+        let button = id(&ui, "Create");
+        let edit = frame(4, style, "edit", "Other", false);
+        assert!(!view.apply(4, Some(edit.to_string().as_bytes())));
+        assert!(!ui.inspect().iter().any(|n| n.label == "Name"));
+        event(&mut ui, button, 0, "", 0);
+        assert!(events.borrow().is_empty());
+        assert_eq!(calls.take(), ["2:Studio", "3:Studio"]);
+    }
 }

@@ -1,4 +1,4 @@
-//! Inactive Settings name editor. The owner holds the icon, draft and save tickets.
+//! Inactive name editor. The owner holds the icon, draft and save tickets.
 use crate::preferences::Object;
 use aven_desktop_identity::Id;
 use eidos::{
@@ -37,7 +37,14 @@ struct Frame {
 type Validate = dyn Fn(u64, &str) -> Option<u64>;
 type Emit = dyn Fn(&[u8]);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Profile,
+    NewSpace,
+}
+
 struct Owner {
+    target: Target,
     session: Id,
     active: Signal<Option<u64>>,
     validate: Box<Validate>,
@@ -66,7 +73,28 @@ impl ProfileEditor {
         validate: impl Fn(u64, &str) -> Option<u64> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
+        Self::mount_for(ui, session, Target::Profile, validate, emit)
+    }
+
+    /// A separate opening with an owner-selected regular profile and Space symbol.
+    pub fn mount_new_space(
+        ui: &mut Ui,
+        session: &str,
+        validate: impl Fn(u64, &str) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::mount_for(ui, session, Target::NewSpace, validate, emit)
+    }
+
+    fn mount_for(
+        ui: &mut Ui,
+        session: &str,
+        target: Target,
+        validate: impl Fn(u64, &str) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
         let owner = Rc::new(Owner {
+            target,
             session: Id::try_from(session.to_owned()).ok()?,
             active: signal(None),
             validate: Box::new(validate),
@@ -107,6 +135,7 @@ impl ProfileEditor {
                 frame.version == 1
                     && frame.session == self.owner.session
                     && frame.revision == revision
+                    && (self.owner.target == Target::Profile || frame.mode == Mode::Create)
                     && frame.name.len() <= 16384
                     && !frame.name.contains(char::is_control)
                     && (frame.style != Style::Windows || frame.name.encode_utf16().count() <= 4096)
@@ -136,21 +165,29 @@ const FAILED: &str =
 fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
     let revision = page.revision;
     let mac = page.style == Style::Mac;
+    let space = owner.target == Target::NewSpace;
+    let windows_profile = !mac && !space;
     let (title, primary) = match page.mode {
+        Mode::Create if space => ("New Space", "Create"),
         Mode::Create => ("New Profile", "Create Profile"),
         Mode::Edit => ("Edit Profile", "Save"),
     };
     let live = owner.active.clone();
     let enabled = move || live.get() == Some(revision);
     ui.column(
-        style! {padding:24,gap:20,max_width:460,max_height:540,grow:1,shrink:1,min_height:0},
+        style! {padding:24,gap:20,max_width:460,max_height:if space && mac {620} else {540},grow:1,shrink:1,min_height:0},
         |ui| {
             ui.column(style! {gap:6}, |ui| {
                 let heading = ui.text(move || title.into());
                 heading.accessibility_heading(1);
                 heading.style(|| style! {font_size:22,font_weight:600});
                 if mac {
-                    ui.text(|| "Keep sign-ins, history, and extensions separate.".into())
+                    let subtitle = if space {
+                        "A place for your tabs, pins, and folders."
+                    } else {
+                        "Keep sign-ins, history, and extensions separate."
+                    };
+                    ui.text(move || subtitle.into())
                         .style(|| style! {secondary_text:true,font_size:13});
                 }
             });
@@ -167,7 +204,7 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                     ticket.set(None);
                     let token = (validator.validate)(revision, &name).filter(|t| *t != 0);
                     if active() {
-                        if !mac {
+                        if windows_profile {
                             status.set(if token.is_some() { "" } else { INVALID });
                         }
                         ticket.set(token.map(|t| (name, t)));
@@ -176,10 +213,11 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
             };
             check(page.name.clone());
             if page.failed {
-                feedback.set(if mac {
-                    "The profile could not be saved. Try again."
-                } else {
-                    FAILED
+                feedback.set(match (owner.target, mac) {
+                    (Target::Profile, true) => "The profile could not be saved. Try again.",
+                    (Target::Profile, false) => FAILED,
+                    (Target::NewSpace, true) => "The Space was not created. Check the profile and VPN connection, then try again.",
+                    (Target::NewSpace, false) => "The change was not applied. Please try again.",
                 });
             }
             let current = enabled.clone();
@@ -196,7 +234,7 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
             let saving = feedback.clone();
             let save = move || {
                 if let Some(ticket) = token() {
-                    if !mac {
+                    if windows_profile {
                         saving.set("Saving changes…");
                     }
                     sender.send(revision, &format!("save|{ticket}"));
@@ -204,9 +242,11 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
             };
             ui.scroll(style! {grow:1,shrink:1,min_height:0}, |ui| {
                 ui.column(style! {gap:6}, |ui| {
-                    ui.decorative_text(|| "Name".into())
-                        .style(move || style! {secondary_text:mac});
-                    let field = ui.input(if mac { "Name" } else { "Profile name" }, input);
+                    if mac || !space {
+                        ui.decorative_text(|| "Name".into())
+                            .style(move || style! {secondary_text:mac});
+                    }
+                    let field = ui.input(if windows_profile { "Profile name" } else { "Name" }, input);
                     let active = enabled.clone();
                     field.style(move || style! {enabled:active(),min_width:0});
                     field.on_committed_edit(check);
