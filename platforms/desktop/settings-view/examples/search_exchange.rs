@@ -305,6 +305,56 @@ fn general_pane(window: &str, windows: bool) {
     preferences_window(&window, windows);
 }
 
+fn website_rules(window: &Id) {
+    use aven_settings_view::website_rules::WebsiteRules;
+    let mut ui = Ui::new("Website Profiles", "space.aven.component", 580., 430.);
+    let mut rules = WebsiteRules::mount(&mut ui, window.as_str(), &line(), emit).unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let id = |ui: &Ui, label: &str| {
+        ui.inspect()
+            .iter()
+            .find(|n| n.label == label)
+            .unwrap_or_else(|| panic!("Missing {label}"))
+            .id
+    };
+    let mut retired = None;
+    for revision in 1..=4 {
+        assert!(rules.apply(revision, Some(line().as_bytes())));
+        if let Some(stale) = retired {
+            assert!(!click(&mut ui, stale));
+        }
+        if revision == 4 {
+            assert!(ui
+                .inspect()
+                .iter()
+                .any(|n| n.text == "No website profiles assigned"));
+            let done = id(&ui, "Done");
+            assert!(click(&mut ui, done));
+            assert!(!rules.apply(5, None));
+            assert!(!ui
+                .inspect()
+                .iter()
+                .any(|n| n.label == "Done" || n.text == "No website profiles assigned"));
+            assert!(!click(&mut ui, done));
+        } else {
+            let host = if revision == 3 {
+                "z.example"
+            } else {
+                "a.example"
+            };
+            let remove = id(&ui, &format!("Remove rule for {host}"));
+            if revision == 1 {
+                let picker = id(&ui, "Profile for a.example");
+                assert!(menus::pick(&mut ui, picker, 0));
+            } else {
+                assert!(click(&mut ui, remove));
+            }
+            retired = Some(remove);
+        }
+    }
+    emit(b"website rules verified");
+}
+
 fn preferences_window(window: &Id, windows: bool) {
     use aven_settings_view::panes::{Pane, PaneSessions, SettingsPanes};
     let id = || Id::try_from(line()).unwrap();
@@ -410,6 +460,9 @@ fn preferences_window(window: &Id, windows: bool) {
                 let button = node(&ui, name);
                 assert!(click(&mut ui, button));
                 retired = Some(button);
+                if revision == 5 {
+                    website_rules(window);
+                }
             }
             _ => {
                 assert!(!ui.inspect().iter().any(|n| matches!(

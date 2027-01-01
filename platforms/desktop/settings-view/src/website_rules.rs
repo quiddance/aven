@@ -1,9 +1,7 @@
 //! Website Profiles. The owner resolves exact hosts and eligible profiles.
 use crate::preferences::{Binding, Group};
 use aven_desktop_identity::Id;
-use eidos::{
-    effect, signal, style, untrack, Align, ButtonVariant, Choice, ChoiceState, Icon, Justify, Ui,
-};
+use eidos::{style, Align, ButtonVariant, Choice, ChoiceState, Icon, Justify, Ui};
 use serde::{Deserialize, Deserializer};
 
 #[derive(Deserialize)]
@@ -183,22 +181,12 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
                     label.tooltip(move || host.clone());
                 }
 
-                let state = signal(choices(&profiles, row, rule.selected));
-                let initial = format!("{row}:{}", rule.selected);
-                selections.push((state.clone(), initial.clone()));
-                let live = binding.clone();
-                ui.choice(picker, state.clone())
-                    .style(move || style! {width:160,shrink:0,enabled:live.enabled()});
-                let action = binding.clone();
-                effect(move || {
-                    if let Some(key) = state
-                        .with(|s| s.selected.clone())
-                        .filter(|key| *key != initial)
-                    {
-                        untrack(|| action.send("profile", &key));
-                    }
-                });
-
+                selections.push(binding.picker(
+                    ui,
+                    "profile",
+                    picker,
+                    choices(&profiles, row, rule.selected),
+                ));
                 remove_button(ui, &binding, row, remove, mac);
             });
         }
@@ -214,11 +202,7 @@ fn render(ui: &mut Ui, controls: Controls, binding: Binding) -> impl Fn() -> boo
         )
         .style(move || style! {enabled:binding.enabled()});
     });
-    move || {
-        selections
-            .iter()
-            .all(|(state, initial)| state.with(|s| s.selected.as_ref() == Some(initial)))
-    }
+    move || selections.iter().all(|ready| ready())
 }
 
 fn remove_button(ui: &mut Ui, binding: &Binding, row: usize, remove: String, mac: bool) {

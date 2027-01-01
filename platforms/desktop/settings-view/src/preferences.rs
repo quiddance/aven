@@ -199,31 +199,52 @@ impl Menu {
         items: Vec<Choice>,
         initial: String,
     ) -> impl Fn() -> bool {
-        let state = signal(ChoiceState {
+        let choices = ChoiceState {
             items,
-            selected: Some(initial.clone()),
-        });
-        let original = state.clone();
-        let selected = initial.clone();
-        let live = binding.clone();
+            selected: Some(initial),
+        };
+        let mut ready = None;
         ui.row(
             style! {align: Align::Center, justify: Justify::SpaceBetween},
             |ui| {
                 ui.decorative_text(move || title.into());
-                ui.choice(title, state.clone())
-                    .style(move || style! { width: 160, enabled: live.enabled() });
+                ready = Some(binding.picker(ui, field, title, choices));
             },
         );
-        let action = binding.clone();
-        effect(move || {
-            if let Some(key) = state.with(|s| s.selected.clone()).filter(|k| *k != initial) {
-                untrack(|| action.send(field, &key));
-            }
-        });
-
-        move || original.with(|s| s.selected.as_ref() == Some(&selected))
+        ready.expect("row builds its picker synchronously")
     }
 }
+
+impl Binding {
+    pub fn picker(
+        &self,
+        ui: &mut Ui,
+        field: impl Into<String>,
+        name: impl Into<String>,
+        choices: ChoiceState,
+    ) -> impl Fn() -> bool + 'static {
+        let field = field.into();
+        let initial = choices.selected.clone();
+        let state = signal(choices);
+        let live = self.clone();
+        ui.choice(name, state.clone())
+            .style(move || style! {width:160,shrink:0,enabled:live.enabled()});
+
+        let action = self.clone();
+        let original = state.clone();
+        let selected = initial.clone();
+        effect(move || {
+            if let Some(key) = state
+                .with(|s| s.selected.clone())
+                .filter(|k| Some(k) != initial.as_ref())
+            {
+                untrack(|| action.send(&field, &key));
+            }
+        });
+        move || original.with(|s| s.selected == selected)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum PageStyle {
     Plain,

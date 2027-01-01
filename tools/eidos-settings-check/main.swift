@@ -224,6 +224,58 @@ private func reveal(
     return try checkPanes(navigation, host, owner: owner, source: source, workspace: workspace, facts: facts)
 }
 
+// Exercise the sheet in the same synthetic Settings scope as its launcher.
+private func checkWebsiteRules(
+    _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
+    workspace: inout Workspace
+) throws -> Bool {
+    typealias Sheet = DesktopWebsiteRulesPresentation
+    let sheet =
+        owner.map { Sheet(navigation: navigation, owner: $0) }
+        ?? Sheet(navigation: navigation, macSource: source)
+    defer { sheet.retire() }
+    let scope = navigation.snapshot.scope
+    let first = workspace.profiles[0]
+    let second = AvenProfile(name: first.name)
+    func change(_ update: (inout Workspace) -> Void) throws {
+        if let owner {
+            try owner.mutate { update(&$0) }
+        } else {
+            update(&workspace)
+        }
+    }
+    try change {
+        $0.profiles.append(second)
+        precondition($0.setWebsiteProfile(second.id, for: "a.example", isPrivate: false))
+        precondition($0.setWebsiteProfile(first.id, for: "z.example", isPrivate: false))
+    }
+    try send(Data(sheet.session.uuidString.utf8))
+    let actions: [Sheet.Effect] = [
+        .assign(host: "a.example", expected: second.id, requested: first.id),
+        .assign(host: "a.example", expected: first.id, requested: nil),
+        .assign(host: "z.example", expected: first.id, requested: nil),
+        .done,
+    ]
+    for (index, expected) in actions.enumerated() {
+        let mac: Sheet.Mac? =
+            owner == nil
+            ? .init(scope: scope, source: source, revision: UInt64(index + 1), workspace: workspace) : nil
+        try send(sheet.present(from: scope, current: host, admitted: true, mac: mac))
+        guard let input = readLine() else { return false }
+        let bytes = Data(input.utf8)
+        guard sheet.resolve(bytes, current: host, admitted: true, mac: mac) == expected,
+            sheet.resolve(bytes, current: host, admitted: true, mac: mac) == nil
+        else { return false }
+        if case .assign(let name, let previous, let target) = expected {
+            try change {
+                precondition($0.websiteProfiles?[name] == previous)
+                precondition($0.setWebsiteProfile(target, for: name, isPrivate: false))
+            }
+        }
+    }
+    return readLine() == "website rules verified"
+}
+
 // Reuse the same Settings window and synthetic stores. OS commands stop at typed effects.
 private func checkPanes(
     _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
@@ -311,6 +363,10 @@ private func checkPanes(
             effect == expected,
             links.resolve(bytes, current: host, admitted: true, availability: availability) == nil
         else { return false }
+        if case .websites = effect {
+            guard try checkWebsiteRules(navigation, host, owner: owner, source: source, workspace: &workspace)
+            else { return false }
+        }
         if case .shift(let enabled) = effect {
             if let owner {
                 guard
