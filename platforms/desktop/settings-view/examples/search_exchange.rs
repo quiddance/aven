@@ -509,7 +509,7 @@ fn accept_confirmation(ui: &mut Ui, prompt: impl Sized, action: &str) {
     assert!(!click(ui, button));
 }
 
-fn space_profile() {
+fn space_profile(windows: bool) {
     use aven_settings_view::space_profile::SpaceProfile;
     for action in [2, 3] {
         let mut ui = Ui::new("Space", "space.aven.component", 240., 60.);
@@ -518,12 +518,30 @@ fn space_profile() {
         assert!(view.apply(1, Some(line().as_bytes())));
         let menu = profile_menu::open_named(&mut ui, "Set Profile");
         profile_menu::invoke(&mut ui, &menu, action);
+        if action == 3 {
+            name_editor(windows, NameForm::AssignedProfile);
+        }
     }
+    name_editor(windows, NameForm::Folder);
 }
 
-fn name_editor(windows: bool, primary: &str) {
+#[derive(Clone, Copy, PartialEq)]
+enum NameForm {
+    Profile,
+    EditProfile,
+    Space,
+    AssignedProfile,
+    Folder,
+}
+
+fn name_editor(windows: bool, purpose: NameForm) {
     use aven_settings_view::profile_editor::ProfileEditor;
-    let space = primary == "Create";
+    let space = purpose == NameForm::Space;
+    let primary = match purpose {
+        NameForm::Profile => "Create Profile",
+        NameForm::EditProfile => "Save",
+        _ => "Create",
+    };
     let mut ui = Ui::new("Name", "space.aven.component", 460., 400.);
     let validate = |revision: u64, name: &str| {
         emit(
@@ -546,12 +564,16 @@ fn name_editor(windows: bool, primary: &str) {
             },
             emit,
         )
+    } else if purpose == NameForm::Folder {
+        ProfileEditor::mount_new_folder(&mut ui, &line(), validate, emit)
+    } else if purpose == NameForm::AssignedProfile {
+        ProfileEditor::mount_assigned_profile(&mut ui, &line(), validate, emit)
     } else {
         ProfileEditor::mount(&mut ui, &line(), validate, emit)
     }
     .unwrap();
     ui.on_snapshot(|_| Ok(()));
-    let field = if windows && !space {
+    let field = if windows && matches!(purpose, NameForm::Profile | NameForm::EditProfile) {
         "Profile name"
     } else {
         "Name"
@@ -586,6 +608,12 @@ fn name_editor(windows: bool, primary: &str) {
         assert!(menus::pick(&mut ui, profile, 1));
     }
     assert!(click(&mut ui, original));
+    if !windows && matches!(purpose, NameForm::AssignedProfile | NameForm::Folder) {
+        drop(editor);
+        assert!(!click(&mut ui, original));
+        assert!(!ui.inspect().iter().any(|n| n.label == field));
+        return;
+    }
     assert!(editor.apply(2, Some(line().as_bytes())));
     assert!(!click(&mut ui, original));
     assert!(ui
@@ -939,14 +967,14 @@ fn preferences_window(window: &Id, windows: bool) {
                     name_editor(
                         windows,
                         if action == 1 {
-                            "Create Profile"
+                            NameForm::Profile
                         } else {
-                            "Save"
+                            NameForm::EditProfile
                         },
                     );
                     if revision == 14 {
-                        name_editor(windows, "Create");
-                        space_profile();
+                        name_editor(windows, NameForm::Space);
+                        space_profile(windows);
                     }
                 }
             }

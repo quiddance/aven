@@ -495,27 +495,61 @@ private func checkSpaceProfile(
         .assign(space: space.id, profile: workspace.profiles[1].id),
         .newProfile(space: space.id),
     ]
-    for expected in actions {
+    func freshSource() -> Menu.Source {
         let scope = Menu.Scope(window: owner?.primaryWindowID ?? window, space: space.id, generation: UUID())
-        let menu = owner.map { Menu(scope: scope, owner: $0) } ?? Menu(scope: scope, macSource: source)
-        defer { menu.retire() }
-        let current = Menu.Source(
+        return Menu.Source(
             scope: scope, admitted: true,
             availability: owner == nil
                 ? .macOS(
                     source: source, revision: 1, workspace: workspace, isPrivate: false,
                     accessible: Set(workspace.profiles.map(\.id)))
                 : .windows)
+    }
+    for expected in actions {
+        let current = freshSource()
+        let menu = owner.map { Menu(scope: current.scope, owner: $0) } ?? Menu(scope: current.scope, macSource: source)
+        defer { menu.retire() }
         try send(Data(menu.session.uuidString.utf8))
         try send(menu.present(current))
         guard let line = readLine() else { return false }
         let bytes = Data(line.utf8)
-        guard menu.resolve(bytes, current: current) == expected,
+        guard let proposal = menu.resolve(bytes, current: current), proposal == expected,
             menu.resolve(bytes, current: current) == nil
         else { return false }
+        if case .newProfile(let target) = proposal {
+            guard target == space.id, try checkSpaceItem(owner, source, freshSource(), .assignedProfile) else {
+                return false
+            }
+        }
     }
+    guard try checkSpaceItem(owner, source, freshSource(), .folder) else { return false }
     let after = owner?.snapshot ?? workspace
     return after.selectedSpaceID == workspace.selectedSpaceID && after.spaces.last?.profileID == space.profileID
+}
+
+private func checkSpaceItem(
+    _ owner: DesktopWorkspace?, _ source: UUID, _ current: DesktopSpaceProfileMenu.Source,
+    _ kind: DesktopSpaceItemEditor.Kind
+) throws -> Bool {
+    typealias Editor = DesktopSpaceItemEditor
+    let editor =
+        owner.map { Editor(scope: current.scope, owner: $0, kind: kind) }
+        ?? Editor(scope: current.scope, macSource: source, kind: kind)
+    defer { editor.retire() }
+    let save: Editor.Effect
+    switch kind {
+    case .assignedProfile:
+        save = .assignedProfile(
+            space: current.scope.space, name: "Atlas", icon: owner == nil ? "person.crop.circle.fill" : nil)
+    case .folder:
+        save = .folder(space: current.scope.space, name: "Atlas")
+    }
+    try send(Data(editor.session.uuidString.utf8))
+    return try checkNameForm(
+        saves: [save], cancel: .cancel, retry: owner != nil,
+        present: { editor.present(current, failedSave: $0) },
+        validate: { editor.validate(revision: $0.revision, name: $0.name, current: current) },
+        resolve: { editor.resolve($0, current: current) }, withdraw: { false })
 }
 
 private struct NameEdit: Decodable {
@@ -526,11 +560,11 @@ private struct NameEdit: Decodable {
 }
 
 private func checkNameForm<Effect: Equatable>(
-    saves: [Effect], cancel: Effect, present: (Data?) -> Data?, validate: (NameEdit) -> UInt64?,
+    saves: [Effect], cancel: Effect, retry: Bool = true, present: (Data?) -> Data?, validate: (NameEdit) -> UInt64?,
     resolve: (Data) -> Effect?, withdraw: () -> Bool
 ) throws -> Bool {
     var submission: Data?
-    for expected in saves + [cancel] {
+    for expected in saves + (retry ? [cancel] : []) {
         try send(present(submission))
         while true {
             guard let line = readLine() else { return false }
