@@ -1,0 +1,19 @@
+# Shared workspace navigation · QUI-680 through QUI-683
+
+## What is shared
+
+The [footer](sidebar-footer.md), [Library rail](library-rail.md), [drawer](../../platforms/desktop/library-view/src/drawer.rs) and [Manage Spaces board](spaces-board.md) use one Rust/Eidos implementation per component. The same drawer mounts the selected section on either host. The browser owner supplies availability, selection, shortcut help and layout. It owns every effect and revalidates access before dispatch. Neither host implements another view. Use a new drawer per opening.
+
+- Retain the rail through section changes and the current pane through ordinary refreshes. Back and selection consume the current rail revision. Reselecting a section permits the host to restore focus without replacing the pane.
+- Ignore foreign or stale frames. Clear a malformed newer frame and retire the view on access loss. Revisiting a section after switching away creates a new pane even when both changes arrive in one batch. Changing the set of available sections also retires the old buttons.
+- Only authorized projections enter the shared controls. A locked card has its own safe display name and action availability. It cannot contain a profile, tab list or thumbnail. Unlock requests go back to the browser owner.
+
+## Verification and limits
+
+On 1 January 2027 the behavioral references were Aven `afa2544e`, the sources linked in the three component descriptions, [Mac Library](../../platforms/macos/Sources/AvenUI/LibraryView.swift), [Windows Library](../../platforms/windows/WinUI/LibraryView.h) and [the Windows flyout](../../platforms/windows/WinUI/DownloadViews.h). Implementation uses Eidos `d3d5f3b` and the existing Aven icon catalog. The current users' applications still run the original routes.
+
+[The combined fixture](../../tools/eidos-settings-probe/src/workspace.rs) mounts sidebar rows and footer, Library navigation, Downloads, Archived Tabs and Spaces in a single Eidos root. It has synthetic inputs and no browser effects. The [interaction tests](../../tools/eidos-settings-probe/tests/workspace.rs) cover Mac and Windows entry, selection, reselect, Back, reopen, tab selection and retired clicks. The Windows flyout handoff is simulated. [Drawer tests](../../platforms/desktop/library-view/tests/drawer.rs) cover retention, stale input, batched revocation and teardown.
+
+The [AppKit fixture](../../tools/eidos-settings-probe/native/WorkspaceHost.swift) uses the same root. Build on Mac using the combined settings probe static library, EidosHost, WorkspaceProbe.h, AvenIcon.swift and AvenKit's icon catalog and resources. Place AvenIcons.ttf beside the executable. Run only with `--guest-workspace` in a hidden disposable Mac VM with audio and clipboard sharing off. Two separate temporary homes passed with visible controls, retained rail buttons, correctly retired targets and no extra actions. This exercises AppKit target-action delivery. It does not verify physical input or pixels.
+
+Outstanding checks include horizontal overflow and selection reveal with Eidos, native mouse-down timing, real profile changes, menu and edit effects, Windows flyout and WinUI controls, assistive technology, shortcuts, focus, transitions, reduced motion and the visual comparison against current main. The fixture does not open files, restore tabs or authenticate users. Keep existing E2Es unchanged and activation blocked.

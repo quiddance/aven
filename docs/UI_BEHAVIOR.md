@@ -2129,6 +2129,8 @@ Controls have accessible names and tooltips. The page field participates in nati
 
 ## Library, downloads, and media
 
+**Shared navigation pilot, 1 January 2027.** The [isolated workspace](../plans/eidos/workspace-navigation.md) uses one Eidos footer, Library rail and Spaces board. The Mac Downloads action opens Library. The Windows action requests the existing flyout and waits for Open Downloads Library. Selecting a section retains the rail. Back returns to the sidebar. Reopening creates fresh controls and rejects actions from the previous opening. A locked card receives a safe Space name without profile or tab details. The synthetic fixture has no browser, file or authentication effects. Current clients retain their existing entry points, shortcuts, focus, layout, motion and reduced-motion behavior.
+
 The inactive [selected-profile archive projection](../plans/eidos/library-archive.md) checks the owning window and rejects stale selections. The [archive result controls](../plans/eidos/library-results.md) return a scoped request to that owner. They cannot restore a tab directly. The native Library retains its broader archive search.
 
 **Library archive pilot · QUI-608 through QUI-610.** An opt-in [search across eligible profiles](../plans/eidos/library-scope.md) preserves insertion order with the newest addition first, even if timestamps differ. A result belongs to its recorded profile. Private and protected sources remain excluded. Unavailable rows cannot be activated. The [first eligible selection](../plans/eidos/library-intents.md) disables further requests across the whole list until the next owner update. Both scopes recheck record and tab identity before handing a selection to the owner. An ambiguous selection cannot restore a tab.

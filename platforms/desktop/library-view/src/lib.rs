@@ -1,4 +1,6 @@
 //! Selected-profile archive results for one window, presentation and search lifetime.
+mod drawer;
+pub use drawer::LibraryDrawer;
 mod rail;
 pub use rail::{LibraryRail, RailAction, RailFrame, RailLayout, RailSection};
 pub mod board;

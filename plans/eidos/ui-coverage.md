@@ -1,11 +1,13 @@
 # Eidos UI coverage · 1 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft at `116404ee`. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-683. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
-| Mac | 30 of 209 (14.4%) | 179 |
-| Windows | 23 of 172 (13.4%) | 149 |
+| Mac | 34 of 209 (16.3%) | 175 |
+| Windows | 26 of 172 (15.1%) | 146 |
+
+At `116404ee` the same inventory had 30 Mac and 23 Windows groups. QUI-680 through QUI-683 add the two workspace navigation rows below.
 
 Use the case suffixes below with the platform prefix `mac.` or `win.`. When adding a view, update this mapping from Aven source and the component tests. Keep real-browser and parity results separate.
 
@@ -15,12 +17,15 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 | [Toolbar](toolbar-view.md) | `address`, `navigation`, `reload` | `address`, `navigation` |
 | [Command and Recent Tabs](command-window.md) | `command`, `command-input`, `command-tiles`, `command-rank`, `command-select`, `command-provider`, `command-actions`, `recent` | `command`, `results`, `recent` |
 | [Workspace rows](sidebar-view.md) | `tab-row`, `essential`, `folder`, `split` | `rows`, `essentials`, `folders`, `split` |
+| [Footer and Space selection](sidebar-footer.md) | `sidebar-footer`, `space-select` | `footer` |
+| [Library rail](library-rail.md) and [Manage Spaces](spaces-board.md) | `library`, `space-manager` | `library`, `manager` |
 | [Archive and downloads](archive-field.md) | `library-search`, `archive`, `downloads`, `transfer` | `library-search`, `archive`, `downloads`, `transfers` |
 | [Settings and About](settings-view.md) | `settings`, `general`, `switch-settings`, `styles`, `updates`, `about` | `settings`, `settings-search`, `general`, `default`, `transparency`, `updates`, `about` |
 | [Page controls](permission-view.md) | `trust`, `permission` | `page-actions`, `site-permission` |
 
 ## Limits of the count
 
+- [Workspace navigation](workspace-navigation.md) covers fitting Spaces, the Library rail and card actions. Overflow, press timing, gestures, card editing and live profile access remain open.
 - Find includes the field, count, arrows and dismissal. The Windows private-window journey remains separate. Native focus, input, accessibility and actual page results still need verification.
 - The command editor, result rows, frequent sites and provider choices cover parts of several actions. Showing a target does not verify execution. [Recent Tabs](tab-switcher-list.md) is a separate list. Split coverage means selecting a pane through the sidebar. It excludes resizing and arrangement.
 - [Downloads](download-view.md) contributes transfer rows. [Library](library-results.md) covers selected-profile Archived Tabs and its filter. Preview, file menus, History, other Library sections and cross-profile behavior remain outside this count.

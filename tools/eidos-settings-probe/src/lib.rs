@@ -3,11 +3,13 @@ pub use aven_combined_probe::{
     aven_find_create, aven_lorica_page, aven_lorica_privacy, eidos_app_create,
 };
 mod archive_search;
+mod workspace;
 pub use archive_search::aven_archive_search_probe_create;
 use aven_desktop_identity::Id;
 use aven_settings_view::SettingsView;
 use eidos::{Bytes, Ui};
 use std::cell::{Cell, RefCell};
+pub use workspace::aven_workspace_probe_create;
 
 /// Create a synthetic Settings root. Window and session are supplied separately from frame data.
 ///

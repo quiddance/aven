@@ -39,6 +39,7 @@ pub struct RailFrame<'a> {
 
 #[derive(Clone, PartialEq)]
 struct Content {
+    lifetime: u64,
     revision: u64,
     sections: Vec<RailSection>,
     selected: RailSection,
@@ -94,7 +95,7 @@ impl LibraryRail {
             eidos::Layout::Row,
             style! {align:Align::Stretch, shrink:0},
             move || content.get(),
-            |c| (c.layout, c.sections.clone()),
+            |c| c.lifetime,
             move |ui, current| {
                 let Some(dispatch) = dispatch.upgrade() else {
                     return;
@@ -144,25 +145,34 @@ impl LibraryRail {
             .into_iter()
             .filter(|s| frame.available.contains(s))
             .collect();
-        batch(|| {
-            self.dispatch.active.set(None);
-            if sections.len() != frame.available.len()
-                || !sections.contains(&frame.selected)
-                || frame.back_help.trim().is_empty()
-                || frame.back_help.chars().any(char::is_control)
-            {
-                self.content.set(Vec::new());
-                return false;
-            }
-            self.content.set(vec![Content {
-                revision: frame.revision,
-                sections,
-                selected: frame.selected,
-                help: frame.back_help.to_owned(),
-                layout: frame.layout,
-            }]);
-            self.dispatch.active.set(Some(frame.revision));
-            true
+        eidos::untrack(|| {
+            batch(|| {
+                self.dispatch.active.set(None);
+                if sections.len() != frame.available.len()
+                    || !sections.contains(&frame.selected)
+                    || frame.back_help.trim().is_empty()
+                    || frame.back_help.chars().any(char::is_control)
+                {
+                    self.content.set(Vec::new());
+                    return false;
+                }
+                let lifetime = self.content.with(|items| {
+                    items
+                        .first()
+                        .filter(|c| c.layout == frame.layout && c.sections == sections)
+                        .map_or(frame.revision, |c| c.lifetime)
+                });
+                self.content.set(vec![Content {
+                    lifetime,
+                    revision: frame.revision,
+                    sections,
+                    selected: frame.selected,
+                    help: frame.back_help.to_owned(),
+                    layout: frame.layout,
+                }]);
+                self.dispatch.active.set(Some(frame.revision));
+                true
+            })
         })
     }
 
@@ -172,6 +182,11 @@ impl LibraryRail {
             .active
             .get()
             .is_some_and(|r| self.dispatch.send(r, RailAction::Back))
+    }
+
+    pub(crate) fn selected(&self) -> Option<RailSection> {
+        self.content
+            .with(|items| items.first().map(|item| item.selected))
     }
 
     pub fn retire(&mut self) {

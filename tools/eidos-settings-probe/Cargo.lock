@@ -154,6 +154,7 @@ dependencies = [
  "aven-library-view",
  "aven-permission-view",
  "aven-settings-view",
+ "aven-sidebar-view",
  "aven-toolbar-view",
  "eidos",
  "serde_json",

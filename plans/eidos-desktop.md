@@ -28,6 +28,10 @@ The goal is that an existing user cannot tell which implementation is running. C
 
 ## One application codebase
 
+**Maintainer clarification, 1 January 2027.** Unifying the codebase is the primary goal. Build each control and its composition once for every supported platform. Start with built-in Eidos controls and compose shared Aven components in Rust. Keep the same hierarchy, actions, state and tests wherever possible. Supply genuine differences such as available commands, placement, shortcut labels and motion through capabilities. Preserve intentional platform UI such as the Windows title and address bar.
+
+Before accepting native UI code, identify the OS operation that Eidos cannot perform and record the reason in the ticket. Consult Eidos first and delegate reusable gaps there. Keep the remaining adapter limited to that operation. Reviewers should reject a second implementation of a component or business rule even if its screenshots match. This also applies to later platforms.
+
 Embedding describes how a process starts. The target is **one shared window composition**. Both hosts mount the same Rust/Eidos root. It assembles navigation, sidebar, Library, Settings, command bar, overlays and a slot for web content. Platform inputs choose placement, native controls and motion. Independent embedded sections may coexist during migration. Two permanent screen trees or two application controllers fail this plan.
 
 1. **Inventory decisions first (QUI-537).** Trace a gesture through action, state, effect, completion and recovery. Inspect [AvenStore](../platforms/macos/Sources/AvenKit/AvenStore.swift), [AvenCore](../core/Sources/AvenCore), [desktop bindings](../core/Sources/AvenCoreDesktopBridge), WinUI and Chromium adapters. The [older inventory](avenkit-inventory.md) is a starting point. Record each rule’s owner, duplicates, extraction ticket and test.
