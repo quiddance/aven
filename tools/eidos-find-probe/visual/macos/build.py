@@ -14,6 +14,7 @@ ROOT = SOURCE.parents[3]
 OUT = ROOT / ".local/visual-mac"
 COMPOSITION = "mac-composition"
 EIDOS = {
+    "61": "f5a4bf3bf48de78ecbab3ba01a651f9bea5aad5f",
     COMPOSITION: "1480c27978bf5123f335c45a55200d7fb4dd0450",
     "16": "51130b8ad168589a6e1099be2fe72863c9c02ab7",
     "17": "b25384ab0e3d75af01814d74b1f19e0de76962c7",
@@ -85,15 +86,15 @@ def capture_flags(eidos):
     """Both collectors use the same count and overflow fixtures."""
     if eidos == "22":
         return ["-D", "AVEN_FIND_STRUCTURED_COUNT"]
-    if eidos in {COMPOSITION, "23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52", "58"}:
+    if eidos in {COMPOSITION, "23", "30", "38", "39", "40", "42", "44", "45", "46", "49", "52", "58", "61"}:
         return ["-D", "AVEN_FIND_STRUCTURED_COUNT", "-D", "AVEN_FIND_HORIZONTAL_OVERFLOW"]
     return []
 
 
 def composition_flags(eidos, template_probe):
-    if eidos in {COMPOSITION, "58"} and template_probe:
+    if eidos in {COMPOSITION, "58", "61"} and template_probe:
         raise ValueError("The supported API requires an ordinary host")
-    if eidos == COMPOSITION:
+    if eidos in {COMPOSITION, "61"}:
         return ["-D", "AVEN_FIND_PROJECTED", "-D", "AVEN_FIND_COMPOSITION", "-D", "AVEN_FIND_RETAINED_INPUT"]
     if not template_probe:
         return []

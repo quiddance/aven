@@ -815,3 +815,11 @@ synthetic panels do not establish full-window, motion or interaction parity.
 | Mac first retained reference manifest | `732309277acb9c522cefcdadf75c58277ab9ea957655310ce7a70aecb47ba25b` |
 | Mac second fresh reference manifest | `76069084429b378891147a20c4de3ff1f85ce7e23936a31576c5f407080bf911` |
 | Mac second retained reference manifest | `01727448a47d9ac988ab18effc505c347090383bcd572735b0c177d368968276` |
+
+## Mac Find with projected input · QUI-755
+
+In both independent guest sessions the [public Eidos #61 candidate](mac-find-projected.md#public-mac-field-candidate--qui-755)
+matched all 40 fresh and retained panels on main `dbcc4105`. Both
+repeat sets were exact, including the earlier native pixels from QUI-751.
+This uses the projected editor and SwiftUI count. The previous results
+and the Windows failures remain on record.

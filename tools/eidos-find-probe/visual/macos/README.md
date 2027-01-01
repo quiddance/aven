@@ -9,6 +9,15 @@ AppKit root in the same ordinary-page SwiftUI chrome and checks root bounds,
 template images, labels, enabled states and the decorative magnifier.
 Neither executable starts Aven or changes a shipping dependency.
 
+## Projected input on Eidos #61 · QUI-755
+
+Use the [projected configuration](../../../../plans/eidos/mac-find-projected.md#public-mac-field-candidate--qui-755)
+at `f5a4bf3bf48de78ecbab3ba01a651f9bea5aad5f` with `--eidos 61`.
+Add `macos-swiftui-count` to the four ordinary features below. Use
+the matching Swift module, header and combined archive. Build without
+`EIDOS_COMPOSITION_PROBE`, omit `--template-probe` and leave
+`AVEN_TEMPLATE_MODE` unset. Preserve the two original plans and repeats.
+
 ## Ordinary AppKit host on merged Eidos #58 · QUI-751
 
 For the current shared [Find view](../../../../platforms/desktop/find-ui/src/presentation.rs)
