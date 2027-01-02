@@ -50,19 +50,36 @@ fn assert_grid(ui: &mut Ui, style: &str, selected: Option<u32>) -> u32 {
     };
     let mut commands = Commands::default();
     // SAFETY: Copy the identifiers before another call on this owned UI.
-    let checked = unsafe {
+    unsafe {
         assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
         assert!(!commands.data.is_null() && commands.len > 0);
         let updates = std::slice::from_raw_parts(commands.data, commands.len);
+        let name = updates
+            .iter()
+            .find(|c| c.op == 83 && c.id == viewport)
+            .unwrap();
+        assert!(!name.text.data.is_null());
+        assert_eq!(
+            std::slice::from_raw_parts(name.text.data, name.text.len),
+            b"Icons"
+        );
+        for tile in nodes.iter().filter(|n| n.parent == Some(grid)) {
+            assert!(updates
+                .iter()
+                .any(|c| c.id == tile.id && c.op == 0 && c.kind == 15 && c.index == 9));
+            assert!(updates.iter().any(|c| c.id == tile.id
+                && c.op == 81
+                && (c.checked != 0) == (selected == Some(tile.id))));
+        }
         let reveals = updates
             .iter()
             .filter(|c| c.op == 64)
-            .map(|c| (c.id, c.index))
+            .map(|c| (c.id, c.index, c.checked))
             .collect::<Vec<_>>();
         assert_eq!(
             reveals,
             selected
-                .map(|id| (id, viewport))
+                .map(|id| (id, viewport, 1))
                 .into_iter()
                 .collect::<Vec<_>>()
         );
@@ -72,13 +89,7 @@ fn assert_grid(ui: &mut Ui, style: &str, selected: Option<u32>) -> u32 {
             assert_eq!((nav.id, nav.index), (grid, 6));
         }
         assert!(grids.next().is_none());
-        updates
-            .iter()
-            .filter(|c| c.op == 35 && c.checked != 0)
-            .map(|c| c.id)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(checked, selected.into_iter().collect::<Vec<_>>());
+    }
     let tiles: Vec<_> = nodes.iter().filter(|n| n.parent == Some(grid)).collect();
     assert_eq!(tiles.len(), 84);
     assert!(tiles.iter().all(|n| n.kind == 15 && !n.label.is_empty()));
@@ -159,7 +170,10 @@ fn below_fold_person_reveals_only_on_open_and_retry() {
                 let changes = std::slice::from_raw_parts(commands.data, commands.len);
                 assert!(changes
                     .iter()
-                    .any(|c| c.op == 35 && c.id == home && c.checked != 0));
+                    .any(|c| c.op == 81 && c.id == home && c.checked != 0));
+                assert!(changes
+                    .iter()
+                    .any(|c| c.op == 81 && c.id == person && c.checked == 0));
                 assert!(!changes.iter().any(|c| matches!(c.op, 64 | 13)));
             }
         }
@@ -206,11 +220,8 @@ fn presets_share_the_committed_name_and_one_ticket_across_edits_and_retry() {
         assert_eq!(events.take(), [format!("1|{SESSION}|1|save|4")]);
         event(&mut ui, briefcase, 0, "", 0);
         assert!(calls.borrow().is_empty());
-        // SAFETY: Drain the owned UI's old updates before inspecting the retry.
-        let mut commands = Commands::default();
-        unsafe {
-            assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
-        }
+        // The consumed opening retains disabled tiles while waiting for a retry.
+        assert!(!primary_enabled(&mut ui, home));
         assert!(view.apply(2, Some(page(2, style, "Studio", 1).to_string().as_bytes())));
         let fresh_home = id(&ui, "Home");
         assert_ne!(home, fresh_home);
