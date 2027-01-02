@@ -1722,6 +1722,40 @@ fn tab_icon(windows: bool) {
 #[path = "../tests/support/startup.rs"]
 pub mod startup;
 
+fn setup_default(windows: bool) {
+    use aven_settings_view::default_browser::SetupDefaultBrowser;
+    let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
+    let mut setup = SetupDefaultBrowser::mount(&mut ui, &line(), &line(), emit).unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    assert!(setup.apply(1, Some(line().as_bytes())));
+    assert!(shows(
+        &ui,
+        if windows {
+            "Choose Aven for HTTP and HTTPS links in Windows Settings."
+        } else {
+            "macOS will ask you to confirm."
+        }
+    ));
+    let button = ui
+        .inspect()
+        .into_iter()
+        .find(|n| n.label == "Make Aven Default…")
+        .unwrap()
+        .id;
+    assert!(click(&mut ui, button));
+    assert!(setup.apply(2, Some(line().as_bytes())));
+    assert!(shows(
+        &ui,
+        if windows {
+            "Aven is your default browser for HTTP and HTTPS links."
+        } else {
+            "Aven is your default"
+        }
+    ));
+    assert!(ui.inspect().iter().all(|n| n.label != "Make Aven Default…"));
+    emit(b"applied");
+}
+
 fn setup_blocking(heading: &str) {
     let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
     let mut setup =
@@ -1755,4 +1789,6 @@ fn main() {
     tab_icon(true);
     setup_blocking("Built-in protection");
     setup_blocking("Choose what to block");
+    setup_default(false);
+    setup_default(true);
 }
