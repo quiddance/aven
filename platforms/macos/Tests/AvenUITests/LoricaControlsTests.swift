@@ -36,12 +36,12 @@
             let packs = try XCTUnwrap(ProtectionSnapshot.Packs(status, prefs: prefs))
             XCTAssertEqual(packs.suggested, "italy")
             XCTAssertFalse(packs.italy)
-            var lists = ProtectionSnapshot.Lists(status, packs: packs)
+            var lists = ProtectionSnapshot.listStatus(status, packs: packs)
             XCTAssertEqual(lists.summary, "3 lists · Download pending")
             XCTAssertTrue(lists.details.contains("Germany · Awaiting download"))
             status["germany"] = 24
             status["failed"] = 1
-            lists = ProtectionSnapshot.Lists(status, packs: packs)
+            lists = ProtectionSnapshot.listStatus(status, packs: packs)
             XCTAssertEqual(lists.summary, "4 lists · Check failed")
             XCTAssertTrue(lists.details.contains("Cookie · Revision 23"))
             XCTAssertTrue(lists.details.contains("Germany · Revision 24"))
@@ -60,7 +60,7 @@
             XCTAssertEqual(packs.suggested, "spanish")
             XCTAssertEqual(packs.china, false)
             XCTAssertEqual(packs.spanish, true)
-            let lists = ProtectionSnapshot.Lists(data, packs: packs)
+            let lists = ProtectionSnapshot.listStatus(data, packs: packs)
             XCTAssertTrue(lists.details.contains("EasyList Spanish · Revision 42"))
             XCTAssertFalse(lists.details.contains("EasyList China"))
         }
@@ -68,7 +68,7 @@
         func testListHealthKeepsFallbackExplicit() {
             var state: [String: NSNumber] = ["ready": 1, "failed": 1, "revision": 0]
             state["extraLists"] = 5
-            let fallback = ProtectionSnapshot.Lists(state)
+            let fallback = ProtectionSnapshot.listStatus(state)
             XCTAssertTrue(fallback.summary.hasPrefix("2 lists"))
             XCTAssertTrue(fallback.details.contains("Packaged"))
             XCTAssertTrue(fallback.details.contains("remain active"))
@@ -76,7 +76,7 @@
             XCTAssertTrue(fallback.canUpdate)
             state["checking"] = 1
             state["revision"] = 42
-            let busy = ProtectionSnapshot.Lists(state)
+            let busy = ProtectionSnapshot.listStatus(state)
             XCTAssertTrue(busy.details.contains("Revision 42"))
             XCTAssertEqual(busy.summary, "Updating lists…")
             XCTAssertTrue(busy.details.contains("Germany"))

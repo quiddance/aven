@@ -69,7 +69,10 @@ class WindowsFolioBuildTests(unittest.TestCase):
             patch.object(build.subprocess, "run") as run,
         ):
             build.swift(self.args, self.root, [lib, "ntdll.lib"])
-        core, bridge = [args.args[0] for args in run.call_args_list]
+        preferences, core, bridge = [args.args[0] for args in run.call_args_list]
+        self.assertIn("LoricaPreferences", preferences)
+        self.assertIn(self.root / "LoricaPreferences.o", bridge)
+        self.assertIn(self.root / "AvenCore.o", bridge)
         self.assertIn("-O", core)
         self.assertIn("-O", bridge)
         self.assertNotIn("AVEN_DESKTOP_FOLIO", core)

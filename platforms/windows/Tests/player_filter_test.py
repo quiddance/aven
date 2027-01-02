@@ -126,8 +126,11 @@ int main() {
   load(true);
 }
 """
-        settings = browser[browser.index("struct BlockingSettings {") : browser.index("BlockingSettings& Settings()")]
-        host = browser[browser.index("LoricaSitePolicy SitePolicy(") : browser.index("using lorica::RequestType;")]
+        loader = (lorica_test_host.sdk() / "lorica_loader.inc").read_text()
+        settings = loader[
+            loader.index("struct BlockingSettings {") : loader.index("inline BlockingSettings& Settings()")
+        ]
+        host = browser[browser.index("LoricaSitePolicy SitePolicy(") : browser.index("using CosmeticPage =")]
         script = renderer[
             renderer.index("constexpr char kYouTubePlayerScript") : renderer.index("class SiteStyleObserver")
         ]

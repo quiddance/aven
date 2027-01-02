@@ -224,7 +224,7 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if mode := getattr(self.server, "lorica_mode", ""):
-            if self.path in {"/cosmetic-control", "/lorica-frame"}:
+            if self.path in {"/cosmetic-control", "/lorica-frame", "/lorica-scope"}:
                 page = Path(__file__).resolve().parent / "fixtures" / "lorica-graphics.html"
                 reduced = mode in {"webgl", "both"}
                 return self.repair_page(page.read_bytes().replace(b"window.REDUCED", json.dumps(reduced).encode()))
@@ -1059,6 +1059,7 @@ def main(
                 args[resolver] += (
                     ", MAP cosmetic.aven.test 127.0.0.1, MAP shop.destination.test 127.0.0.1, MAP via.bounce.test 127.0.0.1"
                 )
+                args[resolver] += ", MAP probe.graphics.test 127.0.0.1"
                 for host in ("out.reddit.com", "www.example.org", "upgrade.aven.test"):
                     args[resolver] += f", MAP {host} 127.0.0.1:{tls_server.server_port}"
             if full_page_only:
@@ -1339,8 +1340,11 @@ def main(
                                 targets.add("upgrade.aven.test")
                             if report.get("passed") and navigation_hosts != targets:
                                 raise RuntimeError("Unexpected navigation TLS hosts")
-                    if mode and b"lorica-private" in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
+                    ui = (app / "Contents/Frameworks/AvenUI.dylib").read_bytes() if mode else b""
+                    if b"lorica-scope-fixture" in ui or b"lorica-private" in ui:
                         expected.add("lorica-private")
+                        if b"lorica-scope-fixture" in ui:
+                            expected.add("lorica-scope-fixture")
                         if os.environ.get("AVEN_SMOKE_LORICA_LIVE") == "1":
                             expected.add("lorica-live-https")
                     if os.environ.get("AVEN_SMOKE_LORICA_PACKS") == "1":
@@ -1475,6 +1479,18 @@ def main(
                 if mode:
                     if not server.graphics_passed:
                         raise RuntimeError("Missing WebGL document, frame or worker results")
+                    log.seek(0)
+                    bindings = {row for row in log.read().splitlines() if row.startswith("lorica-bound ")}
+                    expected_bindings = set()
+                    if "lorica-scope-fixture" in expected and mode in {"webgl", "both"}:
+                        expected_bindings = {
+                            f"lorica-bound {private} {worker} {child}"
+                            for private in (0, 1)
+                            for worker, child in ((0, 0), (1, 0), (1, 1))
+                        }
+                    if bindings != expected_bindings:
+                        raise RuntimeError(f"Unexpected browser fingerprint scope coverage {bindings}")
+                    report["loricaBindings"] = len(bindings)
                     report["loricaGraphics"] = mode
                 if "native-extension-actions" in expected and server.extension_popup_pending_requests != 2:
                     raise RuntimeError("The popup sizing check did not hold its first load pending")

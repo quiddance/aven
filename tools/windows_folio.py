@@ -187,8 +187,11 @@ def swift(args, work, linker_inputs):
     ]
     for directory in [*library_paths(args), sdk / "windows/aarch64"]:
         common.extend(["-Xlinker", f"/libpath:{directory}"])
-    for module in ("AvenCore", BRIDGE):
-        sources = sorted((ROOT / "core/Sources" / module).glob("*.swift"))
+    adapters = subprocess.check_output([sys.executable, ROOT / "chromium/adblock/sdk.py"], text=True).strip()
+    preferences = Path(adapters).parent / "swift"
+    for module in ("LoricaPreferences", "AvenCore", BRIDGE):
+        directory = preferences if module == "LoricaPreferences" else ROOT / "core/Sources" / module
+        sources = sorted(directory.glob("*.swift"))
         command = [*common, "-module-name", module, "-emit-module-path", work / f"{module}.swiftmodule"]
         if module == BRIDGE:
             command.extend(
@@ -202,6 +205,7 @@ def swift(args, work, linker_inputs):
                     "-I",
                     work,
                     work / "AvenCore.o",
+                    work / "LoricaPreferences.o",
                     "-o",
                     work / f"{BRIDGE}.dll",
                 ]
@@ -209,7 +213,7 @@ def swift(args, work, linker_inputs):
             for item in ["advapi32.lib", *linker_inputs]:
                 command.extend(["-Xlinker", item])
         else:
-            command.extend(["-emit-object", "-static", "-o", work / "AvenCore.o"])
+            command.extend(["-I", work, "-emit-object", "-static", "-o", work / f"{module}.o"])
         subprocess.run([*command, *sources], cwd=work, check=True)
 
 
