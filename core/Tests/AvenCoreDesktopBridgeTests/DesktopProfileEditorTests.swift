@@ -254,3 +254,114 @@ final class DesktopProfileEditorTests: XCTestCase {
         XCTAssertNil(editor.present(from: scope, current: windows, admitted: true, availability: current))
     }
 }
+
+extension DesktopProfileEditorTests {
+    private func frame(_ data: Data?) throws -> NSDictionary {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(data)) as? NSDictionary)
+    }
+
+    func testPresetAndNameShareTicketAndFailedDraft() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let current = facts(scope)
+        let editor = Editor(navigation: navigation, macSource: source, mode: .edit, icons: true)
+        func validate(_ preset: Int?, _ name: String = "  Revised  ") -> UInt64? {
+            editor.validate(
+                revision: editor.revision, name: name, preset: preset, current: mac, admitted: true,
+                availability: current)
+        }
+        func resolve(_ data: Data) -> Editor.Effect? {
+            editor.resolve(data, current: mac, admitted: true, availability: current)
+        }
+        let first = try frame(editor.present(from: scope, current: mac, admitted: true, availability: current))
+        XCTAssertEqual(first["icons"] as? [String: Int], ["selected": 0])
+        let last = SpaceSymbols.presets.count - 1
+        for invalid: Int? in [nil, -2, last + 1, Int.max, Int.min] {
+            let ticket = try XCTUnwrap(validate(last))
+            XCTAssertNil(validate(invalid))
+            XCTAssertNil(resolve(command(editor, "save|\(ticket)")))
+        }
+        let stale = try XCTUnwrap(validate(0))
+        XCTAssertNil(validate(last, "  "))
+        XCTAssertNil(resolve(command(editor, "save|\(stale)")))
+        let previous = try XCTUnwrap(validate(0))
+        let ticket = try XCTUnwrap(validate(last))
+        XCTAssertNil(resolve(command(editor, "save|\(previous)")))
+        let save = command(editor, "save|\(ticket)")
+        XCTAssertEqual(resolve(save), .edit(selected.profile, name: "Revised", icon: SpaceSymbols.presets[last].symbol))
+        XCTAssertNil(resolve(save))
+        let retry = try frame(
+            editor.present(from: scope, current: mac, admitted: true, availability: current, failedSave: save))
+        XCTAssertEqual(retry["name"] as? String, "  Revised  ")
+        XCTAssertEqual(retry["icons"] as? [String: Int], ["selected": last])
+        XCTAssertEqual(retry["failed"] as? Bool, true)
+        XCTAssertNil(resolve(command(editor, "save|\(ticket)")))
+        let restore = try XCTUnwrap(validate(-1))
+        XCTAssertNil(editor.validate(revision: 1, name: "late", current: mac, admitted: true, availability: current))
+        XCTAssertEqual(
+            resolve(command(editor, "save|\(restore)")), .edit(selected.profile, name: "Revised", icon: "circle.fill"))
+        XCTAssertEqual(workspace.profiles[0].name, " Test ")
+    }
+
+    func testCustomIconAndDefaultRemainOwnerOnly() throws {
+        let navigation = navigation(mac)
+        let scope = navigation.snapshot.scope
+        let person = try XCTUnwrap(SpaceSymbols.presets.firstIndex { $0.symbol == "person.crop.circle.fill" })
+        var sample = workspace
+        sample.profiles[0].icon = "🐛"
+        let current = facts(scope, sample: sample)
+        for mode in [Editor.Mode.edit, .create] {
+            let editor = Editor(navigation: navigation, macSource: source, mode: mode, icons: true)
+            let data = try XCTUnwrap(editor.present(from: scope, current: mac, admitted: true, availability: current))
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("🐛"))
+            XCTAssertEqual(try frame(data)["icons"] as? [String: Int], ["selected": mode == .edit ? -1 : person])
+            XCTAssertNotNil(
+                editor.validate(revision: 1, name: "A", preset: 0, current: mac, admitted: true, availability: current))
+            let ticket = try XCTUnwrap(
+                editor.validate(revision: 1, name: "A", preset: -1, current: mac, admitted: true, availability: current)
+            )
+            let expected: Editor.Effect =
+                mode == .edit
+                ? .edit(selected.profile, name: "A", icon: "🐛") : .create(name: "A", icon: "person.crop.circle.fill")
+            XCTAssertEqual(
+                editor.resolve(command(editor, "save|\(ticket)"), current: mac, admitted: true, availability: current),
+                expected)
+        }
+        let plain = Editor(navigation: navigation, macSource: source, mode: .edit)
+        XCTAssertNil(
+            try frame(plain.present(from: scope, current: mac, admitted: true, availability: current))["icons"])
+        XCTAssertNil(
+            plain.validate(revision: 1, name: "A", preset: 0, current: mac, admitted: true, availability: current))
+    }
+
+    func testWindowsPresetCreationAndRevocation() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let owner = try settingsProfileFixture(workspace, locked: AvenProfile(name: "Locked"), file: file)
+        let navigation = navigation(windows)
+        let scope = navigation.snapshot.scope
+        let current = Editor.Availability.windows(selection: selected)
+        let before = owner.revision
+        for preset in [-1, 0, 1] {
+            let editor = Editor(navigation: navigation, owner: owner, mode: .create, icons: true)
+            let initial = try frame(
+                editor.present(from: scope, current: windows, admitted: true, availability: current))
+            XCTAssertEqual(initial["icons"] as? [String: Int], ["selected": -1])
+            let ticket = try XCTUnwrap(
+                editor.validate(
+                    revision: 1, name: " Team ", preset: preset, current: windows, admitted: true, availability: current
+                ))
+            let save = command(editor, "save|\(ticket)")
+            if preset == 1 {
+                owner.protectedAccessChanged()
+                XCTAssertNil(editor.resolve(save, current: windows, admitted: true, availability: current))
+                XCTAssertFalse(editor.isCurrent(current: windows, admitted: true, availability: current))
+            } else {
+                XCTAssertEqual(
+                    editor.resolve(save, current: windows, admitted: true, availability: current),
+                    .create(name: "Team", icon: preset == -1 ? nil : "circle.fill"))
+                XCTAssertEqual(owner.revision, before)
+            }
+        }
+    }
+}

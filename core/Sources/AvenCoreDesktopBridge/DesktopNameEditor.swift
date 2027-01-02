@@ -10,6 +10,10 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         var newName = ""
     }
 
+    private struct Icons: Encodable {
+        let selected: Int
+    }
+
     private struct Frame: Encodable {
         let version = 1
         let session: UUID
@@ -17,6 +21,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         let style, mode, name: String
         let failed: Bool
         let profiles: Profiles?
+        let icons: Icons?
     }
 
     private struct Opening {
@@ -35,6 +40,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
     private var phase = Phase.initial
     private var opening: Opening?
     private var profiles: Profiles?
+    private var icons: Icons?
     private var draft: String?
     private var ticket: UInt64 = 0
     private var pending: Effect?
@@ -50,6 +56,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         phase = .retired
         opening = nil
         profiles = nil
+        icons = nil
         draft = nil
         pending = nil
         submission = nil
@@ -57,7 +64,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
 
     func bind(
         _ authority: Authority, profile id: UUID, in workspace: Workspace, style: String, editing: Bool,
-        profiles: Profiles? = nil, initialText: String? = nil
+        profiles: Profiles? = nil, initialText: String? = nil, initialPreset: (AvenProfile) -> Int? = { _ in nil }
     ) -> Bool {
         guard !retired else { return false }
         let matches = workspace.profiles.filter { $0.id == id }
@@ -76,6 +83,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         } else {
             opening = Opening(authority: authority, profile: profile, style: style, editing: editing)
             self.profiles = profiles
+            icons = initialPreset(profile).map { Icons(selected: $0) }
             draft = editing ? (initialText ?? profile.name) : ""
         }
         return true
@@ -98,7 +106,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         guard let opening, revision < .max, let draft, opening.accepts(draft) else { return nil }
         let frame = Frame(
             session: session, revision: revision + 1, style: opening.style, mode: opening.editing ? "edit" : "create",
-            name: draft, failed: failed, profiles: profiles)
+            name: draft, failed: failed, profiles: profiles, icons: icons)
         guard let data = try? JSONEncoder().encode(frame), data.count <= 64 * 1024 else { return nil }
         return data
     }
@@ -106,7 +114,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
     /// Every current edit invalidates the last ticket, even when the replacement is invalid.
     func validate(
         revision observed: UInt64, name: String, choice: (selected: Int, newName: String)? = nil,
-        propose: (String, AvenProfile) -> Effect?
+        preset: Int? = nil, propose: (String, AvenProfile) -> Effect?
     ) -> UInt64? {
         guard let opening, active, observed == revision else { return nil }
         pending = nil
@@ -121,9 +129,15 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         } else if choice != nil {
             return nil
         }
+        if icons != nil {
+            guard let preset, preset == -1 || SpaceSymbols.presets.indices.contains(preset) else { return nil }
+            icons = Icons(selected: preset)
+        } else if preset != nil {
+            return nil
+        }
         draft = name
-        // A ticket must leave room to redisplay both raw fields on failure.
-        if profiles != nil, nextFrame(failed: true) == nil { return nil }
+        // A ticket must leave room to redisplay the complete draft on failure.
+        if profiles != nil || icons != nil, nextFrame(failed: true) == nil { return nil }
         guard let draft, ticket < .max, let effect = propose(draft, opening.profile) else { return nil }
         pending = effect
         ticket += 1
