@@ -228,7 +228,11 @@ class Fixture(BaseHTTPRequestHandler):
                 page = Path(__file__).resolve().parent / "fixtures" / "lorica-graphics.html"
                 reduced = mode in {"webgl", "both"}
                 body = page.read_bytes().replace(b"window.REDUCED", json.dumps(reduced).encode())
+                body = body.replace(b"/* SDK_MEDIA_PROBE */", self.server.media_probe)
                 return self.repair_page(body.replace(b"/* SDK_CANVAS_PROBE */", self.server.canvas_probe))
+            if self.path in {"/lorica-media-scoped", "/lorica-media-webgpu", "/lorica-media-unavailable"}:
+                self.server.media_checks.append(self.path.removeprefix("/lorica-media-"))
+                return self.repair_page(b"")
             if self.path == "/lorica-canvas-passed":
                 self.server.canvas_checks += 1
                 return self.repair_page(b"")
@@ -903,10 +907,17 @@ def main(
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     server.canvas_checks = 0
     server.canvas_probe = b""
-    if mode and os.environ.get("AVEN_SMOKE_LORICA_CANVAS") == "1":
+    server.media_probe = b""
+    server.media_checks = []
+    lorica_media = os.environ.get("AVEN_SMOKE_LORICA_MEDIA", "") if mode else ""
+    if lorica_media not in {"", "1", "swiftshader"}:
+        raise ValueError("Unknown Lorica media experiment")
+    if mode and (lorica_media or os.environ.get("AVEN_SMOKE_LORICA_CANVAS") == "1"):
         locator = Path(__file__).resolve().parents[1] / "chromium/adblock/sdk.py"
         sdk = Path(subprocess.check_output([sys.executable, locator], text=True).strip()).parent
         server.canvas_probe = (sdk / "tests/canvas.js").read_bytes()
+        if lorica_media:
+            server.media_probe = (sdk / "tests/media.js").read_bytes()
     server.lorica_mode = mode
     server.graphics_passed = False
     server.website_profile_requests = 0
@@ -1057,6 +1068,8 @@ def main(
                 disabled = '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><false/></plist>'
                 args.extend(["--aven-smoke-cosmetic-only", "-AvenAutomaticallyUpdates", disabled])
                 args.append("--no-proxy-server")
+                if lorica_media == "swiftshader":
+                    args.extend(["--use-gl=angle", "--use-angle=swiftshader-webgl", "--enable-unsafe-swiftshader"])
                 if mode == "both" and os.environ.get("AVEN_SMOKE_LORICA_DEFAULTS") == "1":
                     enabled = disabled.replace("<false/>", "<true/>")
                     args.extend(["-AvenDNSAliases", enabled, "-AvenReduceWebGL", enabled])
@@ -1491,6 +1504,10 @@ def main(
                         if server.canvas_checks != 2:
                             raise RuntimeError("Missing regular or private canvas probe")
                         report["loricaCanvas"] = server.canvas_checks
+                    if lorica_media:
+                        if server.media_checks.count("scoped") != 2 or len(server.media_checks) < 4:
+                            raise RuntimeError("Missing regular or private media probes")
+                        report["loricaMedia"] = server.media_checks
                     if not server.graphics_passed:
                         raise RuntimeError("Missing WebGL document, frame or worker results")
                     log.seek(0)

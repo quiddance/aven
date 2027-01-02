@@ -542,6 +542,8 @@ def prepare(lock):
         "lorica_canvas_broker.h",
         "lorica_canvas_broker.inc",
         "lorica_blink.h",
+        "lorica_gl_transfer.h",
+        "lorica_webgpu.h",
         "lorica_blink.inc",
         "lorica_youtube_player.h",
         "lorica_youtube_player_script.inc",

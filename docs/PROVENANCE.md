@@ -2,6 +2,12 @@
 
 Aven's [project policy](../AGENTS.md) governs research, implementation, and publication. The project retains earlier research sources and exposure details in private provenance records. The current UI reference links to Aven source and tests. The [Chromium lock](../platforms/macos/chromium/lock.json) identifies the upstream source used by the embedder and patch.
 
+## Lorica media readbacks — 2 January 2027
+
+Behavior comes from the maintainer's SDK ownership requirement and [QUI-708](https://linear.app/quiddance/issue/QUI-708) and [QUI-709](https://linear.app/quiddance/issue/QUI-709). Keep the existing opt-in control, preserve rendering and playback, and limit information exposed to script.
+
+Implementation inputs were Aven `40c5a02f`, Lorica `61ab144` and the pinned [Chromium Blink modules](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/third_party/blink/renderer/modules/). Chromium shares the typed WebGL read path and constructs adapter information for both WebGPU objects. Offline completion resolves the promise before dispatching the event. [Aven wiring](SITE_FEATURES.md#gpu-and-audio-readbacks) connects these boundaries and the four analyser destinations to Lorica. Quiddance authored the SDK behavior and synthetic probes. No new third-party source, assets, trademarks, lists or dependencies were added.
+
 ## Lorica session lifecycle and adapter audit — 1 January 2027
 
 [QUI-705](https://linear.app/quiddance/issue/QUI-705) and [QUI-706](https://linear.app/quiddance/issue/QUI-706) specify profile and Space isolation and portable ownership. Implementation inputs were the maintainer’s request, Aven `618b8344`, Lorica `3ceec3f0` and the [pinned Chromium browser APIs](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/content/public/browser/). Chromium supplies the active page, storage configuration and dedicated worker creator. Worker enumeration has no parent-first guarantee. Quiddance’s Swift model and Chromium request adapter moved into Lorica under Apache-2.0. No external browser implementation, artwork or new filter data was used. [Ownership and verification](SITE_FEATURES.md#sdk-ownership-and-session-lifetime).

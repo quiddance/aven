@@ -4744,7 +4744,17 @@ diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_
    request->set_is_secure(is_copy_request_secure);
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-@@ -3049,6 +3049,13 @@
+@@ -24,6 +24,9 @@
+  */
+
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
++
++#include "aven_embedder/lorica_blink.h"
++#include "aven_embedder/lorica_gl_transfer.h"
+
+ #include <inttypes.h>
+
+@@ -3049,6 +3052,13 @@
        return status;
      }
    }
@@ -4758,7 +4768,7 @@ diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_
    return ContextGL()->CheckFramebufferStatus(target);
  }
 
-@@ -3944,6 +3951,11 @@
+@@ -3944,6 +3954,11 @@
    if (isContextLost())
      return nullptr;
 
@@ -4770,7 +4780,7 @@ diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_
    WebGLContextAttributes* result =
        ToWebGLContextAttributes(CreationAttributes());
 
-@@ -4146,6 +4158,29 @@
+@@ -4146,6 +4161,29 @@
                                                      GLenum pname) {
    if (isContextLost())
      return ScriptValue::CreateNull(script_state->GetIsolate());
@@ -4800,7 +4810,32 @@ diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_
    const int kIntZero = 0;
    switch (pname) {
      case GL_ACTIVE_TEXTURE:
-@@ -9393,6 +9428,11 @@
+@@ -5497,13 +5535,23 @@
+   if (isContextLost() || !GetDrawingBuffer())
+     return;
+
++  bool transferred = false;
+   {
+     ScopedDrawingBufferBinder binder(GetDrawingBuffer(), framebuffer);
+     if (!binder.Succeeded()) {
+       return;
+     }
++    lorica::media::Transfer receipt(data, width, height);
+     ContextGL()->ReadPixels(x, y, width, height, format, type, data);
+-  }
++    transferred = receipt.complete(drawingBufferFormat());
++  }
++  const auto pack = GetPackPixelStoreParams();
++  lorica::media::ReadPixels(
++      Host()->GetTopExecutionContext(), pixels, offset_in_bytes.ValueOrDie(),
++      transferred, !framebuffer, read_buffer_of_default_framebuffer_ != GL_NONE,
++      format == GL_RGBA, type == GL_UNSIGNED_BYTE, x, y, width, height,
++      drawingBufferWidth(), drawingBufferHeight(), pack.alignment,
++      pack.row_length, pack.skip_rows, pack.skip_pixels);
+ }
+
+ void WebGLRenderingContextBase::RenderbufferStorageImpl(
+@@ -9393,6 +9441,11 @@
      have_depth_buffer = framebuffer_binding_->HasDepthBuffer();
      have_stencil_buffer = framebuffer_binding_->HasStencilBuffer();
    } else {
@@ -5382,7 +5417,7 @@ diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome
 
  #include "third_party/blink/renderer/modules/webgl/webgl_debug_renderer_info.h"
 
-+#include "base/command_line.h"
++#include "aven_embedder/lorica_blink.h"
 +
  namespace blink {
 
@@ -5393,7 +5428,7 @@ diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome
  bool WebGLDebugRendererInfo::Supported(WebGLRenderingContextBase*) {
 -  return true;
 +  // The same extension tracker serves documents and OffscreenCanvas workers.
-+  return !base::CommandLine::ForCurrentProcess()->HasSwitch("aven-reduce-webgl");
++  return lorica::media::DiscloseRenderer();
  }
 
  const char* WebGLDebugRendererInfo::ExtensionName() {
@@ -5545,3 +5580,109 @@ diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome
        SkIRect bounds =
            snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
        DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
+--- a/gpu/command_buffer/client/gles2_implementation.cc
++++ b/gpu/command_buffer/client/gles2_implementation.cc
+@@ -5,6 +5,8 @@
+ // A class to emulate GLES2 over command buffers.
+
+ #include "gpu/command_buffer/client/gles2_implementation.h"
++
++#include "aven_embedder/lorica_gl_transfer.h"
+
+ #include <GLES2/gl2.h>
+ #include <GLES2/gl2ext.h>
+@@ -4823,6 +4825,8 @@
+       }
+       DCHECK_EQ(result->num_rows, copied_rows);
+     }
++    lorica::media::Transfer::Copied(pixels, result->row_length,
++                                    result->num_rows, num_rows);
+     y_index += num_rows;
+     remaining_rows -= num_rows;
+   } while (remaining_rows);
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
++
++#include "aven_embedder/lorica_webgpu.h"
+
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+@@ -126,8 +128,9 @@
+ GPUAdapterInfo* GPUAdapter::CreateAdapterInfoForAdapter() {
+   bool is_fallback_adapter = adapter_type_ == wgpu::AdapterType::CPU;
+
+-  GPUAdapterInfo* info;
+-  if (RuntimeEnabledFeatures::WebGPUDeveloperFeaturesEnabled()) {
++  GPUAdapterInfo* info = lorica::media::AdapterInfo(
++      subgroup_min_size_, subgroup_max_size_, is_fallback_adapter);
++  if (!info && RuntimeEnabledFeatures::WebGPUDeveloperFeaturesEnabled()) {
+     // If WebGPU developer features have been enabled then provide all available
+     // adapter info values.
+     info = MakeGarbageCollected<GPUAdapterInfo>(
+@@ -143,7 +146,7 @@
+     for (const auto& m : memory_heaps_span) {
+       info->AppendMemoryHeapInfo(MakeGarbageCollected<GPUMemoryHeapInfo>(m));
+     }
+-  } else {
++  } else if (!info) {
+     info = MakeGarbageCollected<GPUAdapterInfo>(
+         vendor_, architecture_, subgroup_min_size_, subgroup_max_size_,
+         is_fallback_adapter);
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -24,6 +24,8 @@
+  */
+
+ #include "third_party/blink/renderer/modules/webaudio/offline_audio_context.h"
++
++#include "aven_embedder/lorica_blink.h"
+
+ #include <optional>
+
+@@ -577,6 +579,7 @@
+   Member<AudioBuffer> rendered_buffer = pending_render_targets_.front();
+
+   CHECK(rendered_buffer);
++  lorica::media::Offline(GetExecutionContext(), rendered_buffer.Get());
+   // Keep the target queued across `Resolve()` so synchronous thenable getters
+   // can enqueue more chunks without starting a duplicate render.
+   resolver->Resolve(rendered_buffer.Get());
+--- a/third_party/blink/renderer/modules/webaudio/analyser_node.cc
++++ b/third_party/blink/renderer/modules/webaudio/analyser_node.cc
+@@ -24,6 +24,8 @@
+  */
+
+ #include "third_party/blink/renderer/modules/webaudio/analyser_node.h"
++
++#include "aven_embedder/lorica_blink.h"
+
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_analyser_options.h"
+ #include "third_party/blink/renderer/modules/webaudio/analyser_handler.h"
+@@ -126,19 +128,23 @@
+ void AnalyserNode::getFloatFrequencyData(NotShared<DOMFloat32Array> array) {
+   GetAnalyserHandler().GetFloatFrequencyData(array.Get(),
+                                              context()->currentTime());
++  lorica::media::Analyse(GetExecutionContext(), array.Get(), frequencyBinCount());
+ }
+
+ void AnalyserNode::getByteFrequencyData(NotShared<DOMUint8Array> array) {
+   GetAnalyserHandler().GetByteFrequencyData(array.Get(),
+                                             context()->currentTime());
++  lorica::media::Analyse(GetExecutionContext(), array.Get(), frequencyBinCount());
+ }
+
+ void AnalyserNode::getFloatTimeDomainData(NotShared<DOMFloat32Array> array) {
+   GetAnalyserHandler().GetFloatTimeDomainData(array.Get());
++  lorica::media::Analyse(GetExecutionContext(), array.Get(), fftSize());
+ }
+
+ void AnalyserNode::getByteTimeDomainData(NotShared<DOMUint8Array> array) {
+   GetAnalyserHandler().GetByteTimeDomainData(array.Get());
++  lorica::media::Analyse(GetExecutionContext(), array.Get(), fftSize());
+ }
+
+ void AnalyserNode::ReportDidCreate() {
