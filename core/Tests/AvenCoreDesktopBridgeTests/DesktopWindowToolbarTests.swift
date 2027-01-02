@@ -660,3 +660,144 @@ extension DesktopWindowToolbarTests {
         }
     }
 }
+
+extension DesktopWindowToolbarTests {
+    private func footerEvent(_ frame: Data, _ verb: String) throws -> Data {
+        let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+        let content = try XCTUnwrap(outer["content"] as? [String: Any])
+        let window = try XCTUnwrap(outer["window"] as? String)
+        let space = try XCTUnwrap(content["space"] as? String)
+        let token = try XCTUnwrap(content["sidebar_token"] as? String)
+        let revision = try XCTUnwrap(outer["revision"] as? UInt64)
+        return try JSONSerialization.data(
+            withJSONObject: [
+                "version": 1, "window": window, "space": space, "revision": revision,
+                "kind": "footer", "payload": "1|\(window)|\(space)|\(token)|\(verb)",
+            ], options: .sortedKeys)
+    }
+
+    func testFooterProposalsRequireTheCurrentFittingRegularWindow() throws {
+        for host in [DesktopDynamicPreview.Host.mac, .windows] {
+            let fixture = try ToolbarFixture()
+            try fixture.owner.mutate {
+                $0.spaces[0].name = "Same"
+                $0.spaces[0].symbol = "house.fill"
+                let profile = $0.spaces[0].profileID
+                for _ in 0..<4 {
+                    $0.spaces.append(AvenSpace(name: "Same", symbol: "house.fill", profileID: profile))
+                }
+                $0.sidebarPosition = .right
+            }
+            let state = try state(fixture)
+            let model = try XCTUnwrap(fixture.owner.snapshot)
+            let ids = model.spaces.map(\.id)
+            let icon = "\u{F10A}"
+            func ticket(_ fitting: [UUID], width: Int = 320) -> Root.Footer {
+                Root.Footer(
+                    window: fixture.window, space: state.spaceID, host: host, width: width,
+                    fitting: fitting, catalog: ["house.fill": icon])
+            }
+            let footer = ticket(ids)
+            let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            var frame = Data()
+            func show(_ source: Root.Footer) -> Bool {
+                root.present(state, find: nil, bar: nil, headingIcon: icon, footer: source) {
+                    frame = $0
+                    return true
+                }
+            }
+            XCTAssertFalse(show(ticket([ids[0]])))
+            XCTAssertFalse(show(ticket(Array(ids.reversed()))))
+            let minimum = host == .mac ? 320 : 280
+            XCTAssertFalse(show(ticket(ids, width: minimum - 1)))
+            XCTAssertTrue(show(ticket(ids, width: minimum)))
+            XCTAssertFalse(
+                root.present(state, find: nil, bar: nil, headingIcon: "\u{F04D}", footer: footer) { _ in
+                    XCTFail("Wrong heading glyph")
+                    return true
+                })
+            XCTAssertTrue(show(footer))
+            let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+            let body = try XCTUnwrap(outer["content"] as? [String: Any])
+            let wire = try XCTUnwrap(body["footer"] as? [String: Any])
+            let spaces = try XCTUnwrap(wire["spaces"] as? [[String: String]])
+            XCTAssertEqual(spaces.map { $0["id"] }, ids.map { $0.uuidString })
+            XCTAssertEqual(wire["right"] as? Bool, true)
+            let stale = try footerEvent(frame, "create")
+            let download = host == .mac ? "libraryDownloads" : "downloads"
+            let choices: [(String, Root.FooterProposal?)] = [
+                (download, host == .mac ? .libraryDownloads : .downloads),
+                ("select|\(ids[1])", .select(ids[1])), ("create", .create), ("newTab", nil),
+                ("select|\(UUID())", nil), (host == .mac ? "downloads" : "libraryDownloads", nil),
+            ]
+            for (verb, expected) in choices {
+                XCTAssertTrue(show(footer))
+                XCTAssertNil(root.resolveFooter(stale, state: state, current: footer))
+                let click = try footerEvent(frame, verb)
+                XCTAssertEqual(root.resolveFooter(click, state: state, current: footer), expected)
+                XCTAssertNil(root.resolveFooter(try footerEvent(frame, "create"), state: state, current: footer))
+            }
+            XCTAssertTrue(show(footer))
+            let click = try footerEvent(frame, "create")
+            XCTAssertNil(root.resolveFooter(click, state: state, current: ticket(ids)))
+            XCTAssertNil(root.resolveFooter(click, state: state, current: footer))
+            XCTAssertEqual(fixture.owner.snapshot, model)
+            XCTAssertTrue(show(footer))
+            let old = try footerEvent(frame, "select|\(ids[1])")
+            try fixture.owner.mutate { $0.spaces.swapAt(0, 1) }
+            XCTAssertNil(root.resolveFooter(old, state: state, current: footer))
+            XCTAssertFalse(show(footer))
+        }
+    }
+
+    func testFooterRevalidatesDuringToolbarReadsDeliveryAndDispatch() throws {
+        let fixture = try ToolbarFixture()
+        let state = try state(fixture)
+        let symbol = try XCTUnwrap(fixture.owner.snapshot?.spaces.first?.symbol)
+        let icon = "\u{F10A}"
+        func ticket() -> Root.Footer {
+            Root.Footer(
+                window: fixture.window, space: state.spaceID, host: .mac, width: 320,
+                fitting: [state.spaceID], catalog: [symbol: icon])
+        }
+        var revoke: Root.Footer?
+        let root = Root(owner: fixture.owner, window: fixture.window) {
+            revoke?.retire()
+            return fixture.selection
+        }
+        var frame = Data()
+        let first = ticket()
+        revoke = first
+        XCTAssertFalse(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, footer: first) { _ in
+                XCTFail("Retired before send")
+                return true
+            })
+        revoke = nil
+        let second = ticket()
+        XCTAssertFalse(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, footer: second) {
+                frame = $0
+                second.retire()
+                return true
+            })
+        XCTAssertNil(root.resolveFooter(try footerEvent(frame, "create"), state: state, current: second))
+        for stage in 0..<3 {
+            let source = ticket()
+            XCTAssertTrue(
+                root.present(state, find: nil, bar: nil, headingIcon: icon, footer: source) {
+                    frame = $0
+                    return true
+                })
+            let selection = fixture.selection
+            if stage == 0 { revoke = source }
+            if stage == 1 { fixture.selection.generation = UUID() }
+            if stage == 2 { _ = root.resolve(try event(frame, "back"), state: state) }
+            let click = try footerEvent(frame, "create")
+            XCTAssertNil(root.resolveFooter(click, state: state, current: source))
+            revoke = nil
+            fixture.selection = selection
+            XCTAssertNil(root.resolveFooter(click, state: state, current: source))
+        }
+    }
+}
