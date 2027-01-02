@@ -30,13 +30,16 @@ addresses or raw MIME strings in display fields. Profile, access revision,
 native record key, generation, path, MIME and source stay off the wire.
 
 The only accepted bytes are `1|WINDOW|TOKEN|ROW|ACTION`, with canonical
-UUIDs and a named pause, resume or cancel included in the projection.
+UUIDs and a named action included in the projection. Legacy playback uses
+pause, resume or cancel. [Opt-in Library menus](download-view.md#library-actions--qui-848)
+use a `menu.` prefix. The [direct Reveal control](download-view.md#direct-download-actions--qui-850)
+uses `reveal` and requires current, matching file evidence.
 A recognized choice consumes the frame before another synchronous read.
 The selected scope, row identity, running state, title and relevant live
 capability must still match. Byte progress alone may change. A returned
 target requires immediate native authorization. No ABI or dispatch exists.
 
-## Platform evidence and limits
+## Original playback evidence and limits
 
 Reviewed 31 December 2026 against Aven `d00acba1`, the
 [UI behavior](../../docs/UI_BEHAVIOR.md#library-downloads-and-media),

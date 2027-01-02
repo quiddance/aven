@@ -16,17 +16,20 @@ paths and URLs. Never log frames or intents. Each complete v1 JSON object
 is at most 1 MiB. Use canonical uppercase UUIDs and unique row identities.
 All text must be nonblank without control characters. Supply a fraction
 in [0, 1] only for measured running rows. Omit it for unknown or inactive
-transfers. An empty actions array presents no controls.
+transfers. An empty actions array omits direct buttons. A separate menu
+can still provide the row’s Actions button and context menu.
 
 Supply a positive increasing revision and positive selection lifetime outside
 the frame. Increase the lifetime on selection replacement and after a
 zero-byte clear. Keep row identities stable within a selection. Rejection
 removes the rows and revokes the prior actions. Use a new revision and
 fresh token on retry. A row with unchanged title and identity retains its
-progress control while running. Every revision replaces the clickable nodes
-so a queued click cannot act on a new token. The first choice disables all
+progress control while running. Every revision replaces the direct buttons.
+The Actions button can persist, but a previous menu choice expires. The first choice disables all
 controls for that revision before handing the host the revision, lifetime and
-ASCII `1|WINDOW|TOKEN|ROW|ACTION` with action `pause`, `resume` or `cancel`.
+ASCII `1|WINDOW|TOKEN|ROW|ACTION`. Legacy actions are `pause`, `resume` or
+`cancel`. Opt-in rows also support `reveal` or a prefixed `menu.` choice
+as described below.
 Swift must revalidate the current scope and record before acting.
 Refresh or clear after every attempt, including delivery failures,
 rejections and no-ops. A paused transfer might produce no new event.

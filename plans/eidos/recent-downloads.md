@@ -38,9 +38,12 @@ before any actual native effect.
 The [Swift peer](../../tools/eidos-download-check/main.swift) and
 [Rust peer](../../platforms/desktop/download-view/examples/recent_downloads_exchange.rs)
 exercise dwell, crossing, pause, queued resume, dismissal, empty reopening and
-access loss without touching any files. The [hover tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopDownloadHoverTests.swift)
+access loss without touching any files. The Mac peer also checks the
+[compact Reveal button](download-view.md#direct-download-actions--qui-850)
+with synthetic file evidence. The template must be available before the
+host supplies a row with this control. The [hover tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopDownloadHoverTests.swift)
 cover timing inputs. [Selection tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopDownloadRowsTests.swift)
 cover oversized Mac input and stale actions. [Row tests](../../platforms/desktop/download-view/tests/controls.rs)
 cover both configurations. These checks use simulated events. Live focus,
 Escape, hit testing, native motion, artwork, file verification, completed-row
-age and host text, reveal, drag, menus and paired visuals remain open.
+age and host text, opening Finder, drag, menus and paired visuals remain open.
