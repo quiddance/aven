@@ -175,9 +175,49 @@ fn identical_catalog_artwork_on_both_hosts() {
         let nodes = ui.inspect();
         assert_eq!(
             nodes.iter().filter(|node| node.text == "\u{F042}").count(),
-            3
+            if cfg!(windows) && platform == Platform::Windows {
+                2
+            } else {
+                3
+            }
         );
         assert!(nodes.iter().any(|node| node.text == "\u{F16B}"));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_downloads_uses_one_decorative_catalog_font_icon() {
+    let (mut ui, _view, _events) = mount(data());
+    let parent = button(&ui, "Downloads");
+    let nodes = ui.inspect();
+    let mut children = nodes.iter().filter(|n| n.parent == Some(parent));
+    let icon = children.next().unwrap();
+    assert!(children.next().is_none());
+    assert!(icon.label.is_empty());
+    assert_eq!(icon.text, "note");
+
+    let mut commands = Commands::default();
+    // SAFETY: the test owns the root and reads each nonempty byte slice
+    // synchronously, before another call could replace the command buffer.
+    unsafe {
+        assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+        assert!(commands.len > 0);
+        let batch = std::slice::from_raw_parts(commands.data, commands.len);
+        let mut bindings = batch.iter().filter(|command| command.op == 105);
+        let books = bindings.next().unwrap();
+        assert!(bindings.next().is_none());
+        assert_eq!((books.id, books.index), (icon.id, 19000));
+        for (bytes, expected) in [
+            (&books.text, "ms-appx:///AvenIcons.ttf#Aven Interface Icons"),
+            (&books.label, "\u{F042}"),
+        ] {
+            assert_eq!(bytes.len, expected.len());
+            assert_eq!(
+                std::slice::from_raw_parts(bytes.data, bytes.len),
+                expected.as_bytes()
+            );
+        }
     }
 }
 
