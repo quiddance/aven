@@ -5,7 +5,7 @@ pub mod heading;
 mod rename;
 mod tab_menu;
 use aven_sidebar_ui::{Id, Key, Row, Sidebar, Snapshot, Tab};
-use eidos::{signal, style, Signal, Ui};
+use eidos::{signal, style, GridTrack, Layout, Signal, Ui};
 pub use rename::RenameExit;
 use std::{cell::Cell, rc::Rc};
 
@@ -46,6 +46,7 @@ impl Intent {
 
 #[derive(Clone, PartialEq)]
 struct Control {
+    essential_generation: Option<u64>,
     intent: Intent,
     menu: Option<tab_menu::Opening>,
     editor: Option<rename::Editor>,
@@ -81,6 +82,12 @@ fn title<'a>(text: &'a str, fallback: &'a str) -> &'a str {
 }
 
 impl Item {
+    fn essential(&self) -> Option<&Control> {
+        self.controls
+            .first()
+            .filter(|c| c.essential_generation.is_some())
+    }
+
     fn from_row(snapshot: &Snapshot, row: &Row, generation: u64, presentation: &str) -> Self {
         let window = snapshot.window.as_str();
         let space = snapshot.space.as_str();
@@ -116,6 +123,7 @@ impl Item {
                 _ => Action::Activate(key),
             };
             Control {
+                essential_generation: matches!(row, Row::Essential { .. }).then_some(generation),
                 menu: None,
                 editor: None,
                 intent: intent(action),
@@ -148,6 +156,7 @@ impl Item {
                 let kind = if *live { "Live Folder" } else { "Folder" };
                 let status = if *collapsed { "Collapsed" } else { "Expanded" };
                 vec![Control {
+                    essential_generation: None,
                     menu: None,
                     editor: None,
                     intent: intent(Action::ToggleFolder(id.as_str().into())),
@@ -158,6 +167,7 @@ impl Item {
                 }]
             }
             Row::NewTab {} => vec![Control {
+                essential_generation: None,
                 menu: None,
                 editor: None,
                 intent: intent(Action::NewTab),
@@ -177,7 +187,32 @@ impl Item {
     }
 }
 
-type Emit = Rc<dyn Fn(u64, Intent, Option<tab_menu::Opening>)>;
+type Emit = Rc<dyn Fn(u64, Intent, Option<tab_menu::Opening>, bool)>;
+
+const TILE_HEIGHT: f32 = 52.;
+
+fn essentials(ui: &mut Ui, items: Signal<Vec<Item>>, send: Emit) {
+    // Keep the original projection intact for menu, editor and Clear indices.
+    let rows = items.clone();
+    let grid = ui.for_each_keyed_layout(
+        Layout::Grid,
+        style! {},
+        move || rows.with(|rows| rows.iter().filter_map(Item::essential).cloned().collect()),
+        |tile| (tile.essential_generation, tile.intent.action.clone()),
+        move |ui, tile| {
+            let generation = tile.with(|c| c.essential_generation.unwrap());
+            button(ui, tile, generation, send.clone(), None);
+        },
+    );
+    grid.style(move || {
+        let count = items.with(|rows| rows.iter().filter_map(Item::essential).count());
+        style! {
+            shrink:0, min_width:0, gap:8,
+            grid_columns:vec![GridTrack::fraction(1.); count.clamp(1,4)],
+            grid_auto_row:GridTrack::points(TILE_HEIGHT)
+        }
+    });
+}
 
 fn button(
     ui: &mut Ui,
@@ -191,18 +226,38 @@ fn button(
     let click = control.clone();
     let label = control.clone();
     let status = control.clone();
-    let row = ui.list_item_content(
+    let tile = control.with(|c| c.essential_generation.is_some());
+    let row = ui.selectable_row(
         label.with(|item| item.label.clone()),
         move || selected.with(|item| item.active),
         move || {
             let (intent, opening) = click.with(|item| (item.intent.clone(), item.menu.clone()));
-            emit(generation, intent, opening);
+            emit(generation, intent, opening, tile);
         },
         |ui| {
-            ui.text(move || control.with(|item| item.title.clone()));
-            ui.text(move || status.with(|item| item.status.clone()));
+            let title = move || control.with(|item| item.title.clone());
+            let status = move || status.with(|item| item.status.clone());
+            if tile {
+                ui.column(style! {grow:1,shrink:1,min_width:0}, |ui| {
+                    ui.text(title).style(|| style! {character_ellipsis:true});
+                    ui.text(status)
+                        .style(|| style! {character_ellipsis:true,secondary_text:true});
+                });
+            } else {
+                ui.text(title);
+                ui.text(status);
+            }
         },
     );
+    let tokens = ui.tokens();
+    row.style(move || {
+        let mut style = tokens.list_item_style();
+        if tile {
+            style.height = Some(TILE_HEIGHT);
+            style.shrink = 0.;
+        }
+        style
+    });
     if let Some(binding) = menus.filter(|_| menu.with(|c| c.menu.is_some())) {
         binding.attach(ui, &row, menu);
     }
@@ -229,7 +284,7 @@ pub struct SidebarView {
 
 impl SidebarView {
     pub fn mount(ui: &mut Ui, emit: impl Fn(Intent) + 'static) -> Self {
-        Self::mount_inner(ui, emit, None)
+        Self::mount_with_heading_slot(ui, emit, None, |_| {}).0
     }
 
     pub fn mount_with_tab_menu(
@@ -237,7 +292,7 @@ impl SidebarView {
         emit: impl Fn(Intent) + 'static,
         menu_emit: impl Fn(&[u8]) + 'static,
     ) -> Self {
-        Self::mount_inner(ui, emit, Some(Box::new(menu_emit)))
+        Self::mount_with_heading_slot(ui, emit, Some(Box::new(menu_emit)), |_| {}).0
     }
 
     /// Opt into both the ordinary tab menu and its owner-addressed inline editor.
@@ -248,16 +303,26 @@ impl SidebarView {
         edit: impl Fn(&str, u64, &str) -> bool + 'static,
         finish: impl Fn(&[u8]) + 'static,
     ) -> Self {
-        let mut view = Self::mount_with_tab_menu(ui, emit, menu_emit);
-        view.rename = Some(rename::Binding::new(view.items.clone(), edit, finish));
-        view
+        Self::mount_with_tab_menu(ui, emit, menu_emit).with_rename(edit, finish)
     }
 
-    fn mount_inner(
+    /// Enable inline editing for a composed sidebar with a tab menu.
+    pub fn with_rename(
+        mut self,
+        edit: impl Fn(&str, u64, &str) -> bool + 'static,
+        finish: impl Fn(&[u8]) + 'static,
+    ) -> Self {
+        self.rename = Some(rename::Binding::new(self.items.clone(), edit, finish));
+        self
+    }
+
+    /// Mount the Space heading once in reading order, between Essentials and Space rows.
+    pub fn mount_with_heading_slot<T>(
         ui: &mut Ui,
         emit: impl Fn(Intent) + 'static,
         menu_emit: Option<tab_menu::Emit>,
-    ) -> Self {
+        heading: impl FnOnce(&mut Ui) -> T,
+    ) -> (Self, T) {
         let items = signal(Vec::<Item>::new());
         let menus = menu_emit.map(|emit| Rc::new(tab_menu::Binding::new(items.clone(), emit)));
         let dismiss = menus.clone();
@@ -265,13 +330,16 @@ impl SidebarView {
         let rows = items.clone();
         // A parent may batch an invalidation with other changes before Eidos retires old nodes.
         let current = items.clone();
-        let send: Emit = Rc::new(move |generation, intent, opening| {
+        let send: Emit = Rc::new(move |generation, intent, opening, tile| {
             let present = intent.action == Action::Clear
                 || current.with(|rows| {
                     rows.iter().any(|row| {
                         row.key.0 == generation
                             && row.controls.iter().any(|c| {
-                                c.editor.is_none() && c.intent == intent && c.menu == opening
+                                c.essential_generation.is_some() == tile
+                                    && c.editor.is_none()
+                                    && c.intent == intent
+                                    && c.menu == opening
                             })
                     })
                 });
@@ -282,8 +350,17 @@ impl SidebarView {
                 emit(intent);
             }
         });
+        essentials(ui, items.clone(), send.clone());
+        let heading = heading(ui);
         ui.for_each_keyed(
-            move || rows.get(),
+            move || {
+                rows.with(|rows| {
+                    rows.iter()
+                        .filter(|row| row.essential().is_none())
+                        .cloned()
+                        .collect()
+                })
+            },
             |item| (item.key.clone(), item.clear.as_ref().map(|c| c.serial)),
             move |ui, item| {
                 let generation = item.with(|row| row.key.0);
@@ -318,13 +395,16 @@ impl SidebarView {
                 );
             },
         );
-        Self {
-            items,
-            generation: Cell::new(0),
-            clear: clear::Binding::default(),
-            rename: None,
-            menus,
-        }
+        (
+            Self {
+                items,
+                generation: Cell::new(0),
+                clear: clear::Binding::default(),
+                rename: None,
+                menus,
+            },
+            heading,
+        )
     }
 
     /// Replace synchronously. Failure or loss of access clears this mount.

@@ -122,7 +122,7 @@ pub(super) fn render(ui: &mut Ui, item: Signal<Item>, send: Emit) {
             });
             let button = ui.button_content(
                 format!("Clear Tabs in {}", grant.name),
-                move || send(grant.serial, grant.intent.clone(), None),
+                move || send(grant.serial, grant.intent.clone(), None, false),
                 |ui| {
                     // arrow.down and trash (WinUI alias E74B) in Aven's icon catalog.
                     if mac {

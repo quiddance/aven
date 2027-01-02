@@ -98,7 +98,10 @@ impl DesktopView {
         icon: Option<&tab_icon::Slot>,
         emit: impl Fn(Intent) -> bool + 'static,
     ) -> Self {
-        let platform = sidebar_host.as_ref().map(|host| host.platform);
+        let (platform, menu, rename) = match sidebar_host {
+            Some(host) => (Some(host.platform), Some(host.menu), host.rename),
+            None => (None, None, None),
+        };
         let receiver = Rc::new(emit);
         let weak = Rc::downgrade(&receiver);
         let emit = Rc::new(move |intent| weak.upgrade().is_some_and(|send| send(intent)));
@@ -148,26 +151,25 @@ impl DesktopView {
         };
         ui.row(body, |ui| {
             ui.column(style! {}, |ui| {
-                heading = platform.map(|host| {
-                    (
-                        host,
-                        HeadingView::mount(ui, move |toggle| {
-                            pins(Intent::Pins(toggle));
-                        }),
-                    )
-                });
                 let activate = move |intent| {
                     clicks(Intent::Sidebar(intent));
                 };
-                sidebar = Some(match sidebar_host {
-                    Some(SidebarHost {
-                        menu,
-                        rename: Some((edit, finish)),
-                        ..
-                    }) => SidebarView::mount_with_rename(ui, activate, menu, edit, finish),
-                    Some(host) => SidebarView::mount_with_tab_menu(ui, activate, host.menu),
-                    None => SidebarView::mount(ui, activate),
-                });
+                let (mut view, title) =
+                    SidebarView::mount_with_heading_slot(ui, activate, menu, |ui| {
+                        platform.map(|host| {
+                            (
+                                host,
+                                HeadingView::mount(ui, move |toggle| {
+                                    pins(Intent::Pins(toggle));
+                                }),
+                            )
+                        })
+                    });
+                heading = title;
+                if let Some((edit, finish)) = rename {
+                    view = view.with_rename(edit, finish);
+                }
+                sidebar = Some(view);
             });
             if with_page {
                 let shield = dismiss.map(|send| |ui: &mut Ui| commands.mount_shield(ui, send));
