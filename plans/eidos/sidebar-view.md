@@ -101,3 +101,26 @@ The same paired peers now exercise eight proposals on each layout,
 checking one-shot dispatch, background targeting, unchanged workspace
 revision and Find continuity. This preview does not pin a real browser
 tab or exercise native popup presentation.
+
+## Folder placement · QUI-807
+
+The [shared placement owner](../../core/Sources/AvenCoreDesktopBridge/DesktopTabPlacement.swift)
+uses AvenCore folder paths and existing tab placement decisions. It
+keeps identities and host tickets out of the view. The row menu sends a
+choice index scoped to its opening. Resolution rechecks the path, label,
+row, destination and current permissions. The folder heading and every
+choice share the enclosing record and byte limits.
+
+Mac lists eligible non-live folders before Move to. Windows appends
+prepared placement actions after Move to, in order of Pin, Add to
+Essentials and Move to Folder. It cannot offer standalone Pin alongside
+the placement route. The preview omits an empty submenu. When every
+folder is live, Mac declares the submenu before filtering and its empty
+appearance needs a native check. New Folder With remains separate.
+
+First-party references on 2 January 2027 UTC were Aven main `4c7d4e1c`,
+TabSidebar.swift, SpacesManager.h, SidebarSpaces.h, DesktopRegularWindow.swift
+and FolderTree. At `409da051` the paired check covers parent and nested
+folders with identical leaf names on each layout and Add to Essentials on
+Windows. It checks the proposal, replay, query and background selection.
+Actual placement, focus and native popup appearance remain open.

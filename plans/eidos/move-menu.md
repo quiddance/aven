@@ -60,7 +60,7 @@ the top-level labels, the submenu heading, separator and New Space action
 leaves room for at most 251 Spaces with Show in New Window or 252
 without it when no other actions are present. Deduct each additional
 record, including Split, the Website Profile heading and all its choices,
-Pin and its Mac divider.
+Pin and its Mac divider, Add to Essentials, the folder heading and its choices.
 The 128 KiB JSON limit includes the parent and all submenus together.
 A flat row menu retains its 4 KiB limit.
 
