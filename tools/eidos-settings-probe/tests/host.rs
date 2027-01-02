@@ -2269,3 +2269,39 @@ fn download_filter_probes_accept_only_their_own_sequence_and_retire_search() {
         }
     }
 }
+
+#[test]
+fn regular_window_footer_samples_route_once_and_revoke() {
+    use aven_settings_probe::{aven_footer_probe_create, aven_footer_probe_sample};
+    for (platform, outer) in [(1, "View Library"), (2, "Downloads")] {
+        let mut root = Root(aven_footer_probe_create(platform));
+        assert!(!root.0.is_null());
+        let mut retired = None;
+        for step in 1..=5 {
+            let frame = aven_footer_probe_sample(platform, step, 0);
+            assert_eq!(
+                unsafe { eidos_ui_snapshot(root.0, frame) },
+                1,
+                "platform {platform}, step {step}"
+            );
+            assert!(root.drain().is_empty());
+            if let Some(id) = retired.take() {
+                assert!(root.click(id).is_empty());
+            }
+            if step == 5 {
+                assert_eq!(root.node(outer), None);
+                break;
+            }
+            let label = [outer, "Create New", "Space Home", "Space Work"][step as usize - 1];
+            let id = root.node(label).unwrap();
+            retired = Some(id);
+            if step < 4 {
+                let event = aven_footer_probe_sample(platform, step, 1);
+                assert!(event.len > 0 && !event.data.is_null());
+                // SAFETY: our synthetic factory returns a static, immutable sample.
+                let expected = unsafe { std::slice::from_raw_parts(event.data, event.len) };
+                assert_eq!(root.click(id), [expected]);
+            }
+        }
+    }
+}

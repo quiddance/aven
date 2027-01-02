@@ -48,9 +48,8 @@ fn samples(mac: bool) -> [Sample; 5] {
             content["sidebar_token"] = json!(token);
             content["heading"] = json!({"name":"Work", "icon":"\u{F04D}", "collapsed":false});
             content["toolbar"] =
-                serde_json::from_str(&toolbar.lines().next().unwrap().replace(WORK, WINDOW))
+                serde_json::from_str(&toolbar.lines().nth(index).unwrap().replace(WORK, WINDOW))
                     .unwrap();
-            content["toolbar"]["revision"] = json!(revision);
             if index > 0 {
                 content["find"]["state"]
                     .as_object_mut()
