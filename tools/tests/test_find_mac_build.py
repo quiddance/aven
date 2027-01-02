@@ -93,6 +93,13 @@ class CompositionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build.composition_flags("61", True)
 
+    def test_merge_preserves_public_projected_field_flags(self):
+        self.assertEqual(build.EIDOS["61-merged"], "ce3c7a2b74a62684559bd1bfd017007b98723668")
+        self.assertEqual(build.capture_flags("61-merged"), build.capture_flags("61"))
+        self.assertEqual(build.composition_flags("61-merged", False), build.composition_flags("61", False))
+        with self.assertRaises(ValueError):
+            build.composition_flags("61-merged", True)
+
     def test_diagnostics_stay_opt_in(self):
         for version in ("40", "42", "44", "45", "46", "49", "52"):
             self.assertEqual(build.composition_flags(version, False), [])

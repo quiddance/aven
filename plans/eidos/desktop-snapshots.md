@@ -823,3 +823,47 @@ matched all 40 fresh and retained panels on main `dbcc4105`. Both
 repeat sets were exact, including the earlier native pixels from QUI-751.
 This uses the projected editor and SwiftUI count. The previous results
 and the Windows failures remain on record.
+
+## Find on current main and merged Eidos #61 · QUI-751
+
+On 2 January 2027 both platforms compared Aven main
+`618b8344def7f90cd7be7226a0ccc1ff1b4c07ba` with the shared component.
+The [projected Mac panel](mac-find-projected.md#current-main-and-merged-eidos-source--qui-755)
+matched 40/40 in each of two hidden sessions. The [Windows collector](../../tools/eidos-find-probe/visual/windows/README.md)
+at `78ab5b07ce4b0db42a34945d23b263fe4c835c76` used merged Eidos
+`ce3c7a2b74a62684559bd1bfd017007b98723668` with the ordinary Windows palette.
+It ran hidden on Windows ARM64 10.0.26300.10251, en-US, 100%, SDR, normal
+motion and contrast. All six plans matched the pinned inputs. For each
+state compare main and candidate twice, then both repeat pairs. Cells
+show changed frames / changed pixels / largest channel difference.
+
+| Windows plan | First pair | Repeat pair | Main repeat | Shared repeat | Exact |
+| --- | --- | --- | --- | --- | --- |
+| Initial | 0 | 0 | 0 | 0 | 8/8 |
+| Fresh | 1 / 1 / 10 | 1 / 1 / 8 | 1 / 1 / 10 | 1 / 1 / 8 | 22/24 |
+| Mounted | 16 / 2368 / 219 | 14 / 2366 / 219 | 2 / 2 / 10 | 0 | 8/24 |
+| Retained | 1 / 1 / 10 | 0 | 1 / 1 / 10 | 0 | 6/7 |
+| Absent | 2 / 2 / 10 | 2 / 2 / 10 | 0 | 0 | 6/8 |
+| Private fixture | 0 | 1 / 1 / 9 | 0 | 1 / 1 / 9 | 15/16 |
+
+**Windows failed strict comparison with 65/87 exact states.** Fourteen
+mounted cases reproduced the [query color difference](windows-find-ink.md).
+Eight additional states differed by a single pixel, including six with
+repeat variation. Preserve all differences. No new tolerance, snapshot
+promotion, production switch or full-browser claim.
+
+The host initially rejected ambient compilation flags. The isolated build
+used the pinned toolchain without those overrides. Four VM transport
+failures returned 255 without frames at initial main, retained main repeat,
+initial candidate and fresh candidate repeat. After checking the empty
+guest slot and verifying previously collected files, resume only missing
+runs. All 25 successful invocations verified the runtime and retired
+their temporary copies. The host transfer was retired.
+
+| Windows artifact | SHA-256 |
+| --- | --- |
+| Collector | `61d5fcef0771a5bb1a963c6d61d7cc01d17dd3ca3a486826a2956598b02fe50f` |
+| Plan pins | `a734cf6513fa67618eca0a2a9cfc45a101c4bf75167e07e472e53c4327c22cd6` |
+| Main manifest pins | `6a65ccaa1ff7d602d823a7ce12fbafa507578dd7f729013e16b3b9643742b490` |
+| Candidate manifest pins | `a99f6ae3808c9fbc9197f770b120bb12f26af5191412a1791ca0f6b0ed9ed7ee` |
+| Mounted report | `ba830058bb23cdcaa0474e2c9edc6fb19479a2af17802041856dae7854fc452e` |

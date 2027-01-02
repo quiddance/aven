@@ -99,3 +99,32 @@ accessibility, transitions and the Windows differences remain open.
 | First retained reference manifest | `d88f3d581ae5902ca3a6eca75e7cf0a0d11a69c39e887243aec3a10d45ded731` |
 | Second fresh reference manifest | `1866c4aae421ceba873d06f11c5c3e2da39bb4c64afe8f077236d87ecd6e969a` |
 | Second retained reference manifest | `7e344217281058322e96809e8eccd5af7304d4605bdcc83461bb8b7aeae048de` |
+
+## Current main and merged Eidos source · QUI-755
+
+On 2 January 2027 two independent hidden Mac sessions compared main
+`618b8344def7f90cd7be7226a0ccc1ff1b4c07ba` with draft
+`511a9ee0a12ff6be8c5609630dbc00743bc9b6ad`. Rebuild the native
+reference and projected candidate with the public field configuration
+above. The tested `f5a4bf3b` and [merged #61](https://github.com/quiddance/eidos/pull/61)
+at `ce3c7a2b74a62684559bd1bfd017007b98723668` have the same source tree
+`de22e62261e55e0ea5f976e6a7014bcd4bc12308`.
+
+Each session compared 20 fresh and 20 retained states, in the order
+main, candidate, candidate repeat, main repeat. Both cross comparisons
+and both repeat comparisons matched exactly in each plan. Zero pixels
+changed and the maximum channel delta was zero. All 320 raw frames
+matched their counterparts from the prior public field run. The original
+plans and baseline policy are unchanged. The guest copies were retired
+and both sessions stopped. This covers synthetic Find panels only. The
+browser host, physical input, screen readers and transitions need their
+own checks.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| FindReference | `d6d884f461b072fc53a57c2f05e98e1a24759fd376834a6734c014c3a37cec3e` |
+| FindMounted | `e05a8387f9a7a38c8ff423059122e59e400d03f349358b693bd4546348f8d536` |
+| First fresh report | `7b6bbfd40e7c193369791ae6ee0265697c319d08f64005a3cb640e2fd1c519f1` |
+| First retained report | `8a940783deeb23e2764327735f6042faa5beab42a5f0487145c446dc07b26644` |
+| Second fresh report | `bab6716f82983664824312663c5c4d4b8eb45b7a6c2fc3a371143d43d695b7af` |
+| Second retained report | `cd9991569ac22ef8115fd6471d60a5a4764da09d099300ef58e9bc59bea0a5d3` |

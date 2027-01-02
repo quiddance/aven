@@ -13,6 +13,8 @@ Neither executable starts Aven or changes a shipping dependency.
 
 Use the [projected configuration](../../../../plans/eidos/mac-find-projected.md#public-mac-field-candidate--qui-755)
 at `f5a4bf3bf48de78ecbab3ba01a651f9bea5aad5f` with `--eidos 61`.
+For the identical source tree at the merge commit `ce3c7a2b74a62684559bd1bfd017007b98723668`,
+select `--eidos 61-merged`.
 Add `macos-swiftui-count` to the four ordinary features below. Use
 the matching Swift module, header and combined archive. Build without
 `EIDOS_COMPOSITION_PROBE`, omit `--template-probe` and leave

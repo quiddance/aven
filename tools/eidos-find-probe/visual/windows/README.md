@@ -511,3 +511,10 @@ a count failure. Both strict comparisons still exited 1.
   `6c42b778a9fd7e1bd479a19579fec51170277616e26ee82ee3c41469635efaac`.
 
 These runs used the original required sets. No baseline was promoted.
+
+### Eidos #61 · QUI-751
+
+Use the same ordinary palette configuration as #58 with the clean sibling
+at `ce3c7a2b74a62684559bd1bfd017007b98723668` and `--eidos 61`.
+Keep the attached diagnostic off. The [six-plan comparison](../../../../plans/eidos/desktop-snapshots.md#find-on-current-main-and-merged-eidos-61--qui-751)
+retains all differences, including repeat variation.
