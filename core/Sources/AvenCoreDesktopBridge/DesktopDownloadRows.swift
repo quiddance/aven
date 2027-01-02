@@ -185,7 +185,7 @@ final class DesktopDownloadRows {
             items.allSatisfy({ !$0.record.id.isEmpty && $0.record.started.timeIntervalSince1970.isFinite })
         else { return nil }
         if host == .windows { items.removeAll { $0.record.blocked } }
-        // Each regular row can own two menus. Leave room for both generations during replacement.
+        // Reserve one menu per opted-in row and allow outgoing rows to coexist during replacement.
         guard !menus || items.filter({ $0.capabilities != nil }).count <= 16 else { return nil }
         if host == .mac { return (identity, items, 0) }
         let count = items.filter { $0.record.state == .running }.count

@@ -293,7 +293,12 @@ extension DesktopDownloadRowsTests {
             let owner = Owner(host: host, window: window, menus: true) { selected }
             let changes: [(inout Owner.Selection) -> Void] = [
                 { $0.accessRevision += 1 },
-                { $0.scope.isPrivate = true },
+                { selection in
+                    let scope = selection.scope
+                    selection.scope = .init(
+                        window: scope.window, space: scope.space, profile: scope.profile,
+                        isPrivate: true, presentation: scope.presentation)
+                },
                 { $0.items[0].record.profile = UUID() },
                 { $0.items[0].record.path = "/secret/cafe\u{301}" },
                 { $0.items[0].record.source += "changed" },
