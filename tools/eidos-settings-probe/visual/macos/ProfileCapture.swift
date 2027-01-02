@@ -123,9 +123,13 @@ private enum ProfileCapture {
             let clipboard = NSPasteboard.withUniqueName()
             defer { clipboard.releaseGlobally() }
             #if REGULAR_TAB
-                guard let url = URL(string: "https://example.test/") else { throw Issue.state }
-                let tab = AvenTab(url: url, title: "Example")
-                let other = AvenTab(url: url, title: "Other")
+                guard let url = URL(string: "https://example.test/") else { throw Issue.row("fixture URL") }
+                var tab = AvenTab(url: url, title: "Example")
+                var other = AvenTab(url: url, title: "Other")
+                // AvenStore fills missing visit dates during startup. Seed both before snapshot comparison.
+                let visit = Date()
+                tab.lastVisitedAt = visit
+                other.lastVisitedAt = visit
                 var sample = Workspace()
                 sample.spaces[0].tabs = [tab, other]
                 sample.spaces[0].selectedTabID = frame.index == 1 ? tab.id : other.id
@@ -145,12 +149,24 @@ private enum ProfileCapture {
             defer { store.shutdown() }
             #if REGULAR_TAB
                 if frame.index == 2 { store.selectSidebarTab(tab.id, individual: true) }
-                guard store.space.id == sample.selectedSpaceID, store.space.tabs == [tab, other],
-                    store.space.selectedTabID == sample.spaces[0].selectedTabID,
-                    store.tabSelection.ids.contains(tab.id) == (frame.index == 2),
-                    store.tabForDisplay(tab) == tab, store.pages.isEmpty,
-                    tab.faviconData == nil, tab.icon == nil, tab.folioID == nil
-                else { throw Issue.state }
+                let space = store.space
+                let picked = store.tabSelection.ids.contains(tab.id)
+                guard space.id == sample.selectedSpaceID else { throw Issue.row("unexpected space") }
+                guard space.tabs == [tab, other] else {
+                    throw Issue.row(
+                        "\(frame.id) tabs=\(space.tabs.count) order=\(space.tabs.map(\.id) == [tab.id, other.id]) "
+                            + "example=\(space.tabs.first == tab) other=\(space.tabs.last == other)")
+                }
+                guard space.selectedTabID == sample.spaces[0].selectedTabID, picked == (frame.index == 2) else {
+                    throw Issue.row(
+                        "\(frame.id) active=\(space.selectedTabID == tab.id) other=\(space.selectedTabID == other.id) "
+                            + "picked=\(picked)")
+                }
+                guard store.tabForDisplay(tab) == tab else { throw Issue.row("display snapshot changed") }
+                guard store.pages.isEmpty else { throw Issue.row("unexpected live page") }
+                guard tab.faviconData == nil, tab.icon == nil, tab.folioID == nil else {
+                    throw Issue.row("unexpected favicon, icon or Folio")
+                }
                 let content = referenceRegularTab(tab, store: store)
             #else
                 let selected = sample.profiles[frame.index].id
@@ -221,7 +237,10 @@ private enum ProfileCapture {
         root.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         #if !REFERENCE
-            guard host.root.window === window, host.root.bounds.size == size else { throw Issue.state }
+            guard host.root.window === window, host.root.bounds.size == size else {
+                throw Issue.row(
+                    "\(frame.id) attached=\(host.root.window === window) bounds=\(host.root.bounds) expected=\(size)")
+            }
         #endif
         return try frame.capture(root, window: window, dest: dest)
     }
