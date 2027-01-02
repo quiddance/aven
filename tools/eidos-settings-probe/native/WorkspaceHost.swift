@@ -497,7 +497,13 @@ private final class WorkspaceHost {
         let skip = setupButton("Skip Setup")
         let primary = setupButton(title)
         let buttons = [back, skip, primary]
-        precondition(buttons.allSatisfy { !$0.isDescendant(of: body) })
+        let viewport = scrolls[0].convert(scrolls[0].bounds, to: nil)
+        for (button, name) in zip(buttons, ["Back", "Skip Setup", title]) {
+            precondition(!button.isDescendant(of: body))
+            precondition(button.convert(button.bounds, to: nil).maxY <= viewport.minY)
+            let labels = descendants(button).compactMap { $0 as? NSTextField }.filter(visible)
+            precondition(labels.map(\.stringValue) == [name])
+        }
         let frames = buttons.map { $0.convert($0.bounds, to: pane) }
         precondition(frames[0].maxX <= frames[1].minX && frames[1].maxX <= frames[2].minX)
         precondition(frames.allSatisfy { abs($0.midY - frames[0].midY) < 1 })
