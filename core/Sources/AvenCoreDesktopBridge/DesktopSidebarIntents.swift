@@ -120,13 +120,14 @@ final class DesktopSidebarBinding {
             presentation: UUID, tab: UUID, profile: UUID, revision: UInt64,
             currentSource: () -> DesktopDynamicPreview.Source?
         ) async -> DesktopEssentialIcon? {
-            guard !Task.isCancelled, let initial = currentSource(), initial.host == .mac,
+            guard !Task.isCancelled, let initial = currentSource(), !Task.isCancelled, initial.host == .mac,
                 let icon = essentialIcon(
                     initial, presentation: presentation, tab: tab, profile: profile, revision: revision)
             else { return nil }
             guard !icon.image.isEmpty else { return icon }
             let converted = await DesktopMacFavicon.prepare(icon.image)
-            guard !Task.isCancelled, let fresh = currentSource(), fresh.host == .mac else { return nil }
+            guard !Task.isCancelled, let fresh = currentSource(), !Task.isCancelled, fresh.host == .mac
+            else { return nil }
             return iconDelivery(
                 fresh, presentation: presentation, tab: tab, profile: profile, revision: revision,
                 phase: .complete(original: icon.image, converted: converted))

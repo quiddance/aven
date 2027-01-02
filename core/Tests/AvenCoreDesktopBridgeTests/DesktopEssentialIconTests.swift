@@ -177,6 +177,33 @@ final class DesktopEssentialIconTests: XCTestCase {
         }
 
         @MainActor
+        func testMacIconCancellationDuringEitherSourceObservation() async throws {
+            for cancelAt in [1, 2] {
+                var model = try workspace()
+                model.spaces[0].tabs[0].faviconData = cancelAt == 1 ? nil : try bitmap(.tiff)
+                let owner = try owner(model)
+                let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: model.selectedSpaceID)
+                let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+                let token = try XCTUnwrap(binding.present(state)?.token)
+                let tab = model.spaces[0].tabs[0].id
+                let profile = model.spaces[0].profileID
+                let result = await Task { @MainActor in
+                    var observations = 0
+                    let icon = await binding.macEssentialIcon(
+                        presentation: token, tab: tab, profile: profile, revision: 1
+                    ) {
+                        observations += 1
+                        if observations == cancelAt { withUnsafeCurrentTask { $0?.cancel() } }
+                        return Source(state: state, admitted: true, host: .mac)
+                    }
+                    return (observations, icon == nil)
+                }.value
+                XCTAssertEqual(result.0, cancelAt)
+                XCTAssertTrue(result.1)
+            }
+        }
+
+        @MainActor
         func testMacSavedTIFFPreservesTransparencyAndRejectsLateDelivery() async throws {
             var model = try workspace()
             let original = try bitmap(.tiff)

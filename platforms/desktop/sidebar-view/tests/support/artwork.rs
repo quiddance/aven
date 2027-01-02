@@ -50,10 +50,10 @@ fn request(ui: &mut Ui) -> (u32, u32) {
     }
 }
 
-fn fail(ui: &mut Ui, (image, resource): (u32, u32)) -> i32 {
+fn status(ui: &mut Ui, (image, resource): (u32, u32), result: [u32; 4]) -> i32 {
     let mut payload = resource.to_le_bytes().to_vec();
     payload.extend(1u64.to_le_bytes());
-    for n in [2u32, 0, 0, 1] {
+    for n in result {
         payload.extend(n.to_le_bytes());
     }
     // SAFETY: synchronous synthetic decoder response, borrowed for this call.
@@ -88,7 +88,13 @@ fn image_is_decorative_and_centered_under_the_corner_count() {
             frame(platform, 1, "favicon", ""),
             PNG
         ));
-        let (image, _) = request(&mut ui);
+        let current = request(&mut ui);
+        assert!(text(&ui, GLOBE));
+        assert_eq!(status(&mut ui, current, [0, 0, 0, 0]), 1);
+        assert!(text(&ui, GLOBE));
+        assert_eq!(status(&mut ui, current, [1, 16, 16, 0]), 1);
+        assert!(!text(&ui, GLOBE));
+        let (image, _) = current;
         let badge = ui
             .inspect()
             .into_iter()
@@ -146,13 +152,13 @@ fn stale_decoder_status_and_old_grants_cannot_replace_another_face() {
     let old = request(&mut ui);
     batch(|| {
         assert!(apply(&view, p, frame(p, 2, "favicon", ""), PNG));
-        fail(&mut ui, old);
+        status(&mut ui, old, [1, 16, 16, 0]);
     });
     let current = request(&mut ui);
     assert_ne!(current, old);
-    fail(&mut ui, old);
-    assert!(!text(&ui, GLOBE));
-    assert_eq!(fail(&mut ui, current), 1);
+    status(&mut ui, old, [1, 16, 16, 0]);
+    assert!(text(&ui, GLOBE));
+    assert_eq!(status(&mut ui, current, [2, 0, 0, 1]), 1);
     assert!(text(&ui, GLOBE));
     assert!(apply(&view, p, frame(p, 3, "preset", "house.fill"), &[]));
     assert!(text(&ui, "\u{F10A}"));

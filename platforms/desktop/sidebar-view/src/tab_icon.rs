@@ -47,18 +47,18 @@ impl TabIcon {
                         let source = source.clone();
                         // The keyed branch owns this status. It never writes to the
                         // current grant, even when a decoder finishes during a batch.
-                        let failed = signal(false);
-                        let show = failed.clone();
+                        let ready = signal(false);
+                        let loaded = ready.clone();
                         ui.image(
                             move || Image {
                                 source: source.clone(),
                                 fit: ImageFit::Contain,
                                 description: None,
                             },
-                            move |status| failed.set(matches!(status, ImageStatus::Failed(_))),
+                            move |status| ready.set(matches!(status, ImageStatus::Ready { .. })),
                         )
                         .style(move || style! {width:size,height:size});
-                        ui.show_when(move || show.get(), move |ui| Self::globe(ui, size));
+                        ui.show_when(move || !loaded.get(), move |ui| Self::globe(ui, size));
                     }
                     Self::Glyph(icon) => {
                         let icon = *icon;

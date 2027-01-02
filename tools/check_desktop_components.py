@@ -61,6 +61,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopDownloadHoverTests",
     "AvenCoreDesktopBridgeTests.DesktopDownloadRowsTests",
     "AvenCoreDesktopBridgeTests.DesktopDynamicPreviewTests",
+    "AvenCoreDesktopBridgeTests.DesktopEssentialIconTests",
     "AvenCoreDesktopBridgeTests.DesktopFindIntentsTests",
     "AvenCoreDesktopBridgeTests.DesktopFolderPreviewTests",
     "AvenCoreDesktopBridgeTests.DesktopHistoryPresentationTests",
@@ -323,7 +324,7 @@ def check_library(swift, cargo):
 def check_sidebar(swift, cargo):
     exchange(*build_peers(swift, cargo, "sidebar", "sidebar_exchange"))
     print(
-        "Sidebar: verified scoped clicks, background tab menus, Move to, inline rename, retry, Clear eligibility, refresh and denial",
+        "Sidebar: verified scoped clicks, background tab menus, Move to, inline rename, retry, Clear eligibility, refresh, denial, Essential counts and icons",
         flush=True,
     )
 
