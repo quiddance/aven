@@ -82,11 +82,9 @@ It requires the mounted count to update in place from “0 of 3” to “2 of 3�
 with the spoken label “Match 2 of 3”, preserved caret and no repeat search.
 After Close the projection must detach and all five controls must disappear.
 
-This fixture hosts the panel in a test window. Verification in a running
-browser still needs the [Find journey](../../../plans/eidos/find-journey.md)
-with a disposable Chromium workspace, real page replies and independent
-evidence of the shared projection. Store-only smoke checks cannot prove that
-the field was mounted.
+The panel test uses a test window. The Chromium mode below verifies part of
+the [Find journey](../../../plans/eidos/find-journey.md) independently of
+the panel test. Store-only smoke checks cannot prove that the field mounted.
 
 ## Chromium guest mode · QUI-786
 
@@ -156,3 +154,26 @@ retained query must produce one match on the second page instead of three.
 Zero can be an intermediate engine state. This narrower check does not
 establish final negative reply timing, shortcut delivery, pointer hit testing,
 page draft retention, highlight appearance or the entire Find journey.
+
+## Two isolated browser runs on 2 January 2027
+
+Aven `b765dd0b` and merged Eidos #61 `ce3c7a2b` ran twice in separate
+hidden, offline Mac guest sessions. Each used a fresh workspace with audio
+and clipboard sharing disabled. Both processes exited zero with the exact
+success line. The projected field remained active for edits, the count
+tracked navigation across three matches, switching tabs dismissed Find
+and the second page returned one match when Find reopened.
+
+An earlier build refused the directory check before testing Find. The
+revised check compares the physical path with Darwin realpath and reports
+individual guard failures. Both subsequent guest wrappers returned nonzero
+during cleanup. Notification services still held files, so the wrappers
+left them alone. A separate check after restart verified both guest roots
+absent and the VM stopped. The browser assertions passed. The wrappers
+still require a separate cleanup check in this situation.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Host build receipt | `8d9c494ff0494a6651d04c22ed4c2d0a2817c59d2cd62250ebdbb45a6ba9ac18` |
+| Signed browser | `59feb361f7ba4d8e5b05d0c1c03698eb65371e6d533ce679f596c689bf455507` |
+| Signed UI | `5360907c8904f1b78e714f405768c73ff1b61ecff1433776e7eef429687e0dce` |
