@@ -1724,8 +1724,14 @@ pub mod startup;
 
 fn setup_blocking(heading: &str) {
     let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
-    let mut setup =
-        aven_settings_view::setup::SetupBlocking::mount(&mut ui, &line(), &line(), emit).unwrap();
+    let mut setup = aven_settings_view::setup::SetupBlocking::mount(
+        &mut ui,
+        &line(),
+        &line(),
+        eidos::signal(460.),
+        emit,
+    )
+    .unwrap();
     ui.on_snapshot(|_| Ok(()));
     for (index, state) in [[true, true], [false, true], [false, false]]
         .into_iter()
