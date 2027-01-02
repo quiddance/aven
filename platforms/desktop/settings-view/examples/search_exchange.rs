@@ -1941,6 +1941,53 @@ fn setup_ready(windows: bool) {
     );
 }
 
+fn setup_tour(windows: bool, replay: bool) {
+    owned::with_app(
+        || {
+            let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 640., 520.);
+            let tour = aven_settings_view::setup::SetupTour::mount(
+                &mut ui,
+                &line(),
+                &line(),
+                eidos::signal(640.),
+                emit,
+            )
+            .unwrap();
+            ui.on_snapshot(|_| Ok(()));
+            (ui, tour)
+        },
+        |ui, mut tour| {
+            for (index, title) in [
+                "Spaces and profiles",
+                "Essentials and pins",
+                "Command bar",
+                "Split view",
+                "Glance",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert!(tour.apply(index as u64 + 1, Some(line().as_bytes())));
+                let controls = ui.inspect();
+                assert!(controls.iter().any(|node| node.label == title));
+                assert_eq!(
+                    controls.iter().any(|node| node.label == "Back"),
+                    !replay || index != 0
+                );
+                let primary = match (windows && index == 4, replay) {
+                    (true, true) => "Done",
+                    (true, false) => "Start Browsing",
+                    _ => "Continue",
+                };
+                let action = controls.iter().find(|node| node.label == primary).unwrap();
+                assert!(click(ui, action.id));
+                let _ = click(ui, action.id);
+                emit(b"applied");
+            }
+        },
+    );
+}
+
 fn main() {
     mac();
     windows();
@@ -1960,4 +2007,7 @@ fn main() {
     setup_search_page(true);
     setup_ready(false);
     setup_ready(true);
+    setup_tour(false, false);
+    setup_tour(true, false);
+    setup_tour(true, true);
 }
