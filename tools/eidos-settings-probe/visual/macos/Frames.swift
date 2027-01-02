@@ -76,7 +76,7 @@ struct Frame {
     }
 
     #if PRESETS
-        private func verifyPreset(_ root: NSView, window: NSWindow) throws {
+        private func verifyPreset(_ root: NSView, window: NSWindow, bitmap: NSBitmapImageRep?) throws {
             let expected = SpaceSymbols.presets[preset].name
             func reject(_ reason: String) throws -> Never {
                 FileHandle.standardError.write(Data("Preset \(id) expected \(expected): \(reason)\n".utf8))
@@ -91,37 +91,64 @@ struct Frame {
             let tile: CGRect
             let clip: CGRect
             #if REFERENCE
-                var visited = Set<ObjectIdentifier>()
-                var buttons: [NSAccessibilityProtocol] = []
-                var scrolls: [CGRect] = []
-                func inspect(_ node: AnyObject) {
-                    guard visited.insert(ObjectIdentifier(node)).inserted, let ax = node as? NSAccessibilityProtocol
-                    else { return }
-                    if ax.accessibilityRole() == .button { buttons.append(ax) }
-                    if ax.accessibilityRole() == .scrollArea { scrolls.append(ax.accessibilityFrame()) }
-                    for child in NSAccessibility.unignoredChildren(from: ax.accessibilityChildren() ?? []) {
-                        inspect(child as AnyObject)
+                // SwiftUI can omit its buttons from the in-process accessibility tree.
+                // Convert from the real scrolled document, never an assumed initial offset.
+                let scrolls = descendants(root, NSScrollView.self)
+                guard scrolls.count == 1, let scroll = scrolls.first, let document = scroll.documentView,
+                    scroll.window === window, !scroll.isHiddenOrHasHiddenAncestor
+                else { try reject("reference scroll views \(scrolls.count), expected one visible document") }
+                let viewport = scroll.contentView
+                clip = viewport.convert(viewport.visibleRect, to: nil)
+                let bounds = document.bounds
+                let offset = scroll.documentVisibleRect
+                // Pinned SpaceIconPicker uses six flexible columns, 6pt gaps and 34pt rows.
+                guard bounds.width > 30, abs(bounds.height - 554) <= 1, abs(clip.height - 194) <= 1 else {
+                    try reject("grid document \(bounds), visible \(offset), clip \(clip)")
+                }
+                let width = (bounds.width - 30) / 6
+                func rect(_ index: Int) -> CGRect {
+                    let top = CGFloat(index / 6) * 40
+                    let y = document.isFlipped ? bounds.minY + top : bounds.maxY - top - 34
+                    let x = bounds.minX + CGFloat(index % 6) * (width + 6)
+                    return document.convert(CGRect(x: x, y: y, width: width, height: 34), to: nil)
+                }
+                tile = rect(preset)
+                if let bitmap {
+                    let capture = root.convert(root.bounds, to: nil)
+                    let visible = clip.intersection(capture)
+                    let scale = window.backingScaleFactor
+                    // The selection stroke uses 70% accent tint. Sample the two straight
+                    // horizontal edges, away from glyphs and rounded corners. Allow a point
+                    // of raster rounding, but require color across both edges of one tile.
+                    func tinted(_ frame: CGRect) throws -> Bool {
+                        let center = frame.midX - capture.minX
+                        for edge in [capture.maxY - frame.maxY + 0.5, capture.maxY - frame.minY - 0.5] {
+                            var hits = 0
+                            for dx in stride(from: -12, through: 12, by: 3) {
+                                let x = Int((center + CGFloat(dx)) * scale)
+                                for y in Int((edge - 1) * scale)...Int((edge + 1) * scale) {
+                                    guard (0..<bitmap.pixelsWide).contains(x), (0..<bitmap.pixelsHigh).contains(y),
+                                        let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+                                    else { throw Issue.image }
+                                    let r = color.redComponent, g = color.greenComponent, b = color.blueComponent
+                                    if max(r, g, b) - min(r, g, b) > 0.22 {
+                                        hits += 1
+                                        break
+                                    }
+                                }
+                            }
+                            if hits < 7 { return false }
+                        }
+                        return true
                     }
-                }
-                inspect(root)
-                let selected = buttons.filter { $0.isAccessibilitySelected() }
-                let matches = buttons.filter {
-                    $0.accessibilityLabel() == expected || $0.accessibilityTitle() == expected
-                }
-                guard selected.count == 1, let button = selected.first, matches.count == 1,
-                    matches.first === button, button.isAccessibilityEnabled()
-                else {
-                    try reject(
-                        "SwiftUI buttons \(buttons.count), matching \(matches.count), selected \(selected.count)")
-                }
-                tile = window.convertFromScreen(button.accessibilityFrame())
-                let native = descendants(root, NSScrollView.self)
-                if native.count == 1, let viewport = native.first?.contentView {
-                    clip = viewport.convert(viewport.visibleRect, to: nil)
-                } else if scrolls.count == 1, let viewport = scrolls.first {
-                    clip = window.convertFromScreen(viewport)
-                } else {
-                    try reject("SwiftUI scroll areas \(scrolls.count), AppKit scroll views \(native.count)")
+                    var marked = [Int]()
+                    for index in SpaceSymbols.presets.indices {
+                        let candidate = rect(index)
+                        if visible.contains(candidate), try tinted(candidate) { marked.append(index) }
+                    }
+                    guard marked == [preset] else {
+                        try reject("reference tinted indices \(marked), tile \(tile), offset \(offset), clip \(clip)")
+                    }
                 }
             #else
                 let buttons = descendants(root, NSButton.self)
@@ -147,14 +174,14 @@ struct Frame {
     #endif
 
     func capture(_ root: NSView, window: NSWindow, dest: URL) throws -> [String: Any] {
-        func verify() throws {
+        func verify(_ bitmap: NSBitmapImageRep? = nil) throws {
             guard NSApp.isActive, window.isKeyWindow, NSApp.keyWindow === window, window.isVisible,
                 window.firstResponder === window, root.window === window, root.bounds.size == size,
                 root.visibleRect.contains(root.bounds),
                 root.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance
             else { throw Issue.environment }
             #if PRESETS
-                try verifyPreset(root, window: window)
+                try verifyPreset(root, window: window, bitmap: bitmap)
             #endif
         }
         try verify()
@@ -163,7 +190,7 @@ struct Frame {
             CGFloat(bitmap.pixelsWide) == size.width * scale, CGFloat(bitmap.pixelsHigh) == size.height * scale
         else { throw Issue.image }
         root.cacheDisplay(in: root.bounds, to: bitmap)
-        try verify()
+        try verify(bitmap)
         var bytes = Data(capacity: bitmap.pixelsWide * bitmap.pixelsHigh * 4)
         for y in 0..<bitmap.pixelsHigh {
             for x in 0..<bitmap.pixelsWide {

@@ -128,11 +128,16 @@ correction or cropping applies. Inspect repeated results before drawing
 conclusions about selection, spacing or scrolling. No emoji entry, keyboard
 navigation or enclosing sheet is exercised.
 
-Preset captures check selection immediately before and after caching the
-window. Exactly one enabled button must report the expected selection.
-The reference uses SwiftUI accessibility labels, selection and screen
-frames. The candidate checks AppKit buttons and their visible bounds.
-Both require the complete tile inside the visible scroll area. If the
-guest cannot expose the selection or scroll geometry, keep the diagnostic
-and treat the capture as incomplete. Different frame hashes alone cannot
-verify an offscreen selection.
+The reference guest exposed no SwiftUI buttons to in-process accessibility
+inspection. The collector instead uses the actual AppKit scroll clip and
+document conversion, including the live scroll offset. The pinned grid has
+six equal columns, 6-point gaps and fourteen 34-point rows. Check that the
+entire expected tile is visible before and after caching. In the unchanged
+bitmap, sample nine positions along each straight horizontal border. Require
+at least seven on each edge with sRGB channel spread above 0.22 within one
+point of the stroke center. Only the expected fully visible tile may pass.
+This distinguishes the picker's 70% accent stroke from its neutral controls
+in the synthetic guest. A low-chroma accent or missing scroll geometry
+can fail the check. Keep the diagnostic and treat that run as incomplete.
+The candidate still requires a unique enabled, selected AppKit button with
+the expected accessibility label and full bounds visible in its scroll clip.
