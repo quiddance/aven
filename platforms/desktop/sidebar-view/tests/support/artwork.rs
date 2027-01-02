@@ -311,6 +311,8 @@ fn ordinary_icons_keep_labels_actions_and_native_leading_slots() {
         } else {
             assert_eq!(frames[&title].x - icon.x, 27.);
         }
+        let trailing = if p == Platform::Mac { 40. } else { 10. };
+        assert_eq!(frames[&title].width, button.width - 37. - trailing);
         assert_eq!(click(&mut ui, image.0), 0);
         for (button, tab) in [(pin, 3), (regular, 7), (folder_pin, 6)] {
             assert_eq!(click(&mut ui, button), 1);
@@ -391,4 +393,137 @@ fn ordinary_image_budget_releases_superseded_bytes_and_reserves_tile_capacity() 
         row(p, 128, "regular", 2, "favicon"),
         &encoded
     ));
+}
+
+fn check_appearance(ui: &mut Ui, node: u32, check: impl FnOnce(eidos::Appearance)) {
+    let mut commands = Commands::default();
+    // SAFETY: inspect the borrowed native appearance before changing this UI.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
+        let style = (0..commands.len)
+            .rev()
+            .map(|i| &*commands.data.add(i))
+            .find(|c| c.op == 5 && c.id == node)
+            .unwrap()
+            .appearance;
+        check(style);
+    }
+}
+
+fn check_title_style(ui: &mut Ui, title: u32, weight: u32) {
+    const TAIL: u32 = 1 << 24;
+    const INSET_FREE: u32 = 1 << 26;
+    check_appearance(ui, title, |style| {
+        assert_eq!((style.font_size, style.font_weight), (13., weight));
+        assert_eq!(style.mask & (TAIL | INSET_FREE), TAIL | INSET_FREE);
+    });
+}
+
+#[test]
+fn decorated_title_tracks_active_only_and_keeps_selection_in_the_button_name() {
+    for p in [Platform::Mac, Platform::Windows] {
+        let (mut ui, view, events) = mount();
+        let button = node(&ui, "Regular");
+        let title = ui
+            .inspect()
+            .into_iter()
+            .find(|n| n.text == "Regular")
+            .unwrap()
+            .id;
+        assert!(deliver(&view, p, row(p, 7, "regular", 1, "globe"), &[]));
+        check_title_style(&mut ui, title, 400);
+        let mut data: Value = serde_json::from_slice(DATA).unwrap();
+        data["rows"][8]["split"]["panes"][1]["active"] = json!(false);
+        data["rows"][8]["split"]["panes"][0]["selected"] = json!(false);
+        data["rows"][4]["folderPin"]["tab"]["selected"] = json!(false);
+        data["rows"][7]["regular"]["tab"]["selected"] = json!(true);
+        let mut frames = std::collections::HashMap::new();
+        for (active, status, weight) in [
+            (true, "Active, in tab selection", 500),
+            (false, "In tab selection", 400),
+        ] {
+            data["rows"][7]["regular"]["tab"]["active"] = json!(active);
+            data["rows"][1]["pin"]["tab"]["active"] = json!(!active);
+            let name = format!("Updated {active} with a long title");
+            data["rows"][7]["regular"]["tab"]["title"] = json!(name);
+            assert!(view.apply(W, S, Some((TOKEN, data.to_string().as_bytes()))));
+            assert_eq!(node(&ui, &format!("{name}, {status}")), button);
+            assert!(ui.inspect().iter().any(|n| n.id == title && n.text == name));
+            assert!(!text(&ui, status));
+            check_title_style(&mut ui, title, weight);
+            for width in [244., 144.] {
+                super::essentials::layout(&mut ui, width, &mut frames);
+                let rect = frames[&button];
+                let label = frames[&title];
+                assert_eq!((rect.width, rect.height), (width, 37.));
+                assert_eq!(label.x - rect.x, 37.);
+                assert_eq!(label.width, width - 37. - 40.);
+            }
+        }
+        assert_eq!(click(&mut ui, button), 1);
+        assert!(events.borrow_mut().pop().unwrap().action == Action::Activate(id(7)));
+        assert!(!view.apply_row_icon(p, TOKEN, &id(7), 2, None));
+        assert!(text(&ui, "In tab selection"));
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.id == title && n.parent == Some(button)));
+    }
+}
+
+fn check_row_tint(ui: &mut Ui, button: u32, expected: Option<u32>) {
+    check_appearance(ui, button, |style| {
+        assert_eq!(style.corner_radius, 11.);
+        assert_eq!(
+            (style.mask & 1 != 0).then_some(style.background_rgba),
+            expected
+        );
+    });
+}
+
+#[test]
+fn selection_only_tint_follows_theme_and_clears_on_active_or_deselect() {
+    for (p, light, dark) in [
+        (Platform::Mac, 0x0000001a, 0xffffff1a),
+        (Platform::Windows, 0x1a202b1a, 0xf5f7fa1a),
+    ] {
+        let (mut ui, view, _) = mount();
+        let button = node(&ui, "Pinned");
+        assert!(deliver(&view, p, row(p, 3, "pin", 1, "globe"), &[]));
+        check_row_tint(&mut ui, button, None);
+        let mut data: Value = serde_json::from_slice(DATA).unwrap();
+        data["rows"][1]["pin"]["tab"]["selected"] = json!(true);
+        assert!(view.apply(W, S, Some((TOKEN, data.to_string().as_bytes()))));
+        check_row_tint(&mut ui, button, Some(light));
+        let bytes: Vec<_> = [2, 2, 1, 0, 0xfada22ff, 0x102030ff]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        // SAFETY: this synthetic environment is read synchronously.
+        unsafe {
+            assert_eq!(
+                eidos::eidos_ui_environment(
+                    &mut ui,
+                    Bytes {
+                        data: bytes.as_ptr(),
+                        len: bytes.len()
+                    }
+                ),
+                1
+            );
+        }
+        check_row_tint(&mut ui, button, Some(dark));
+        for (active, picked, tint) in [
+            (true, true, None),
+            (false, true, Some(dark)),
+            (false, false, None),
+        ] {
+            data["rows"][1]["pin"]["tab"]["active"] = json!(active);
+            data["rows"][1]["pin"]["tab"]["selected"] = json!(picked);
+            data["rows"][8]["split"]["panes"][1]["active"] = json!(!active);
+            assert!(view.apply(W, S, Some((TOKEN, data.to_string().as_bytes()))));
+            check_row_tint(&mut ui, button, tint);
+        }
+        assert_eq!(node(&ui, "Pinned"), button);
+    }
 }
