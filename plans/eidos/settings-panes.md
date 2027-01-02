@@ -129,6 +129,14 @@ uses disposable settings. The native probes inspect the initial field and
 button and their retirement. Live saving, recovery from persistence errors,
 native composition, focus, speech and visual parity remain open.
 
+At Aven `230bc17e` and Eidos `920cb437`, AppKit `805a5399615a49cf`
+and WinUI `de227f3577127e89` (executable SHA-256 prefixes) passed twice
+each on isolated ARM64 guests. The form was empty and enabled, Add was
+disabled and both disappeared on return to General. The paired fixture
+submits a URL with a percent-encoded IPv6 zone separator and checks the
+decoded exact host on the next frame. QUI-909 tracks retaining a draft
+when an unrelated setting changes.
+
 ## Diagnostics controls
 
 QUI-747 uses the [Mac summary](../../platforms/macos/Sources/AvenUI/DiagnosticsSettings.swift)

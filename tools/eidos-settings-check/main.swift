@@ -1210,7 +1210,8 @@ private func checkPanes(
         let revision: UInt64
         let text: String
     }
-    let newSite = SiteBlockingException(host: "[fe80::1%25en_0]", allowAds: true, allowTrackers: true)
+    // Foundation decodes the URL’s %25 zone separator before Lorica brackets the host.
+    let newSite = SiteBlockingException(host: "[fe80::1%en_0]", allowAds: true, allowTrackers: true)
     for (index, expected) in [Protection.Effect.addException(newSite), .duplicateException].enumerated() {
         let current = protectionState(UInt64(7 + index), enabled: true)
         try rows()

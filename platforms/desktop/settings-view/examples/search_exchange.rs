@@ -1496,8 +1496,8 @@ fn preferences_window(window: &Id, windows: bool) {
                     composition(&mut ui, field, false);
                     assert!(click(&mut ui, add));
                 } else {
-                    assert!(shows(&ui, "[fe80::1%25en_0]"));
-                    edit(&mut ui, field, "[fe80::1%25en_0]");
+                    assert!(shows(&ui, "[fe80::1%en_0]"));
+                    edit(&mut ui, field, "[fe80::1%en_0]");
                     assert_eq!(eidos_ui_event(&mut ui, field, 3, Bytes::default(), 0), 1);
                 }
                 stale = Some((add, true));
