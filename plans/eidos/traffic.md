@@ -8,7 +8,9 @@ for the lifetime of the sheet. No OS routing changes occur in the preview.
 
 The list preserves priority order. Match changes the condition type and
 Space changes the destination of one rule. Pattern edits update the current draft in place.
-The enabled state is still shown as text.
+The shared [Enabled checkbox](traffic-enabled.md) updates exactly one rule.
+The [owner](traffic-enabled-owner.md) accepts `enabled|row:0` to disable
+or `enabled|row:1` to enable it in the current revision.
 An empty list explains that the default destination is used. Add Rule
 appends a blank rule targeting the current accessible Space. Move Rule
 Up and Move Rule Down swap neighboring rules. Remove Rule deletes one
@@ -102,5 +104,7 @@ through both hosts. On 1 January 2027 the peers also checked a matching
 URL, invalid text and a retained unmatched URL while switching from Glance
 to Current Space. The pattern exercise clears and replaces a matching
 rule and checks Save availability, the resulting destination and editor
-identity. Enabled checkboxes remain outside this preview. Native focus, keyboard behavior, motion, screenshots, persistence
+identity. On 2 January 2027, QUI-783 extended the exchange to disable
+the redirected rule after reordering, check its URL against the default
+destination and verify the proposed Save retains that edit. Native focus, keyboard behavior, motion, screenshots, persistence
 and external link dispatch still require verification.

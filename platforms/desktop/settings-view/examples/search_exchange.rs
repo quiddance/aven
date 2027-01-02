@@ -424,7 +424,7 @@ fn traffic(window: &Id) {
         TrafficControl::mount(&mut ui, window.as_str(), &line(), preview, pattern, emit).unwrap();
     ui.on_snapshot(|_| Ok(()));
     let mut retired = None;
-    for revision in 1..=7 {
+    for revision in 1..=8 {
         assert!(view.apply(revision, Some(line().as_bytes())));
         if let Some(stale) = retired {
             assert!(!click(&mut ui, stale));
@@ -480,6 +480,11 @@ fn traffic(window: &Id) {
             4 => id("Default destination", 0),
             5 => id("Match", 0),
             6 => id("Space", 1),
+            7 => {
+                edit(&mut ui, test, "https://updated.example/path");
+                assert!(shows(&ui, "Opens in Personal"));
+                id("Enabled", 1)
+            }
             _ => id("Save", 0),
         };
         match revision {
@@ -489,7 +494,7 @@ fn traffic(window: &Id) {
         }
         retired = Some(id("Cancel", 0));
     }
-    assert!(!view.apply(8, None));
+    assert!(!view.apply(9, None));
     assert!(!click(&mut ui, retired.unwrap()));
     emit(b"traffic verified");
 }

@@ -339,7 +339,7 @@ private func checkTraffic(
         let row: Int?
         let text: String
     }
-    for step in 1...7 {
+    for step in 1...8 {
         try send(sheet.present(from: scope, current: host, admitted: true, mac: mac))
         let event: Data
         while true {
@@ -363,13 +363,14 @@ private func checkTraffic(
             sheet.resolve(event, current: host, admitted: true, mac: mac) == nil,
             (owner?.snapshot ?? workspace).preferences == initial
         else { return false }
-        if step == 7 {
+        if step == 8 {
             // The two Space labels are identical. After reordering, edit different rows.
             var moved = second
             moved.match = .host
             var redirected = first
             redirected.spaceID = other.id
             redirected.pattern = "updated.example"
+            redirected.enabled = false
             guard case .save(let proposed) = result, proposed.trafficRules == [moved, redirected],
                 !proposed.externalLinksInGlance, proposed.defaultLinkSpaceID == nil
             else { return false }
