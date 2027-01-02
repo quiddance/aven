@@ -1736,14 +1736,22 @@ fn setup_default(windows: bool) {
             "macOS will ask you to confirm."
         }
     ));
-    let button = ui
-        .inspect()
-        .into_iter()
-        .find(|n| n.label == "Make Aven Default…")
-        .unwrap()
-        .id;
-    assert!(click(&mut ui, button));
-    assert!(setup.apply(2, Some(line().as_bytes())));
+    let request = |ui: &mut Ui| {
+        let button = ui
+            .inspect()
+            .into_iter()
+            .find(|n| n.label == "Make Aven Default…")
+            .unwrap()
+            .id;
+        assert!(click(ui, button));
+    };
+    request(&mut ui);
+    if windows {
+        assert!(setup.apply(2, Some(line().as_bytes())));
+        assert!(shows(&ui, "Could not open Windows default apps settings."));
+        request(&mut ui);
+    }
+    assert!(setup.apply(if windows { 3 } else { 2 }, Some(line().as_bytes())));
     assert!(shows(
         &ui,
         if windows {

@@ -72,12 +72,22 @@ and a polite status for `checking`, `unavailable`, `neither`, `http`,
 itself. Both styles hide the action for `both` and reject an enabled
 completed frame. Invalid or stale deliveries remove the controls.
 
+Windows setup also accepts an optional `report` from the immediate action
+callback in [Onboarding.h](../../platforms/windows/WinUI/Onboarding.h#L275).
+The [Windows host](../../platforms/windows/chromium/window.cc#L11117) can
+report `nightly`, `registrationFailed` or `launchFailed`. The corresponding
+fixed message temporarily replaces the association text. The button remains
+available for another request. A fresh check omits the report and shows
+the association again. Reject arbitrary copy, explicit nulls, completed or
+disabled states and Mac reports. General does not accept this field.
+
 Reviewed Aven `6a7a4596` and Eidos `20a9906b` on 2 January 2027 UTC using
 the Mac and Windows setup and icon sources above and
 [Windows association copy](../../platforms/windows/WinUI/DefaultBrowserStatus.h).
 [Headless tests](../../platforms/desktop/settings-view/tests/default_browser.rs)
 exercise copy, availability, partial associations, one-shot actions and
-withdrawal. The paired exchange above supplies synthetic incomplete then
-completed observations for each style. No real association check or system
+withdrawal. The paired exchange supplies synthetic incomplete then
+completed observations for each style, including a Windows launch failure
+and retry before completion. No real association check or system
 request runs here. Navigation labels, return-to-app refresh, OS prompts,
 native accessibility and visual parity remain outside this preview.

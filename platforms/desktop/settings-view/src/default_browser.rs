@@ -76,7 +76,7 @@ impl DefaultBrowser {
                     ui.text(|| "Open web links in Aven by default.".into());
                     open_button(ui, binding, can_open, Surface::General);
                 });
-                association(ui, status, &previous, Surface::General);
+                association(ui, status, None, &previous, Surface::General);
                 || true
             },
         )
@@ -130,14 +130,46 @@ fn open_button(ui: &mut Ui, binding: Binding, can_open: bool, surface: Surface) 
     });
 }
 
-fn association(ui: &mut Ui, status: Status, previous: &Cell<Option<Status>>, surface: Surface) {
-    let changed = previous.replace(Some(status)) != Some(status);
-    if let Some(message) = status.message() {
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Report {
+    Nightly,
+    RegistrationFailed,
+    LaunchFailed,
+}
+
+impl Report {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Nightly => "Nightly cannot be set as your default browser.",
+            Self::RegistrationFailed => "Could not register Aven for web links. Try again.",
+            Self::LaunchFailed => "Could not open Windows default apps settings.",
+        }
+    }
+}
+
+fn report<'de, D: Deserializer<'de>>(data: D) -> Result<Option<Report>, D::Error> {
+    Report::deserialize(serde::de::value::StringDeserializer::new(
+        String::deserialize(data)?,
+    ))
+    .map(Some)
+}
+
+fn association(
+    ui: &mut Ui,
+    status: Status,
+    report: Option<Report>,
+    previous: &Cell<Option<&'static str>>,
+    surface: Surface,
+) {
+    let message = report.map(Report::message).or_else(|| status.message());
+    let changed = previous.replace(message) != message;
+    if let Some(message) = message {
         let label = ui.text(move || message.into());
         if surface == Surface::WindowsSetup {
             label.windows_live_polite();
         }
-        if changed && status != Status::Checking {
+        if changed && (report.is_some() || status != Status::Checking) {
             label.windows_announce_polite(message);
         }
     }
@@ -151,6 +183,8 @@ struct SetupFrame {
     session: Id,
     revision: u64,
     style: String,
+    #[serde(default, deserialize_with = "report")]
+    report: Option<Report>,
     can_open: bool,
     #[serde(deserialize_with = "status")]
     status: Status,
@@ -181,8 +215,16 @@ fn mac_setup_label(ui: &mut Ui, current: bool) {
         .style(|| style! {font_size:14,secondary_text:true});
 }
 
+#[derive(Clone, PartialEq)]
+struct SetupValues {
+    surface: Surface,
+    status: Status,
+    report: Option<Report>,
+    can_open: bool,
+}
+
 /// The wizard owns navigation, OS availability and the actual default request.
-pub struct SetupDefaultBrowser(Group<(Surface, Status, bool)>);
+pub struct SetupDefaultBrowser(Group<SetupValues>);
 
 impl SetupDefaultBrowser {
     pub fn mount(
@@ -192,13 +234,20 @@ impl SetupDefaultBrowser {
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
         let previous = Cell::new(None);
-        Group::<(Surface, Status, bool)>::mount_with_target(
+        Group::<SetupValues>::mount_with_target(
             ui,
             window,
             session,
             signal(None),
             emit,
-            move |ui, (surface, status, can_open), binding| {
+            move |ui,
+                  SetupValues {
+                      surface,
+                      status,
+                      report,
+                      can_open,
+                  },
+                  binding| {
                 let mac = surface == Surface::MacSetup;
                 let current = status == Status::Both;
                 let content =
@@ -216,7 +265,7 @@ impl SetupDefaultBrowser {
                                 "Windows lets you choose which browser opens web links.".into()
                             })
                             .style(|| style! {font_size:16});
-                            association(ui, status, &previous, surface);
+                            association(ui, status, report, &previous, surface);
                         }
                         if !current {
                             open_button(ui, binding, can_open, surface);
@@ -250,7 +299,15 @@ impl SetupDefaultBrowser {
                 "windows" if f.status != Status::Mac => Surface::WindowsSetup,
                 _ => return None,
             };
-            Some((surface, f.status, f.can_open))
+            if f.report.is_some() && (surface != Surface::WindowsSetup || !f.can_open) {
+                return None;
+            }
+            Some(SetupValues {
+                surface,
+                status: f.status,
+                report: f.report,
+                can_open: f.can_open,
+            })
         })
     }
 }

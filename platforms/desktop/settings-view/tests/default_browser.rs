@@ -359,3 +359,71 @@ fn setup_rejects_invalid_frames_and_preserves_partial_windows_status() {
     assert!(!view.apply(revision, Some(setup.as_bytes())));
     assert!(ui.inspect().iter().all(|n| n.label != SETUP));
 }
+
+#[test]
+fn setup_reports_replace_the_check_message_until_a_new_observation() {
+    let mut ui = ui();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let output = events.clone();
+    let mut view = aven_settings_view::default_browser::SetupDefaultBrowser::mount(
+        &mut ui,
+        WINDOW,
+        SESSION,
+        move |event| output.borrow_mut().push(event.to_vec()),
+    )
+    .unwrap();
+    let mut revision = 0;
+    for (report, message) in [
+        ("nightly", "Nightly cannot be set as your default browser."),
+        (
+            "registrationFailed",
+            "Could not register Aven for web links. Try again.",
+        ),
+        (
+            "launchFailed",
+            "Could not open Windows default apps settings.",
+        ),
+    ] {
+        revision += 1;
+        let mut value = frame(revision, "checking", true);
+        value["style"] = json!("windows");
+        value["report"] = json!(report);
+        assert!(view.apply(revision, Some(value.to_string().as_bytes())));
+        let nodes = ui.inspect();
+        assert!(nodes.iter().any(|n| n.text == message));
+        assert!(nodes
+            .iter()
+            .all(|n| n.text != "Checking the default browser…"));
+        let retry = nodes.iter().find(|n| n.label == SETUP).unwrap().id;
+        assert_eq!(click(&mut ui, retry), 1);
+        assert_eq!(click(&mut ui, retry), 0);
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{SESSION}|{revision}|setupDefault|open").into_bytes()]
+        );
+        revision += 1;
+        let next = setup_frame(revision, "windows", "checking", true);
+        assert!(view.apply(revision, Some(next.as_bytes())));
+        assert!(ui.inspect().iter().all(|n| n.text != message));
+    }
+    for (style, status, enabled, report) in [
+        ("mac", "neither", true, json!("nightly")),
+        ("windows", "both", false, json!("launchFailed")),
+        ("windows", "neither", false, json!("registrationFailed")),
+        ("windows", "neither", true, json!("arbitrary message")),
+        ("windows", "neither", true, json!({"nightly":null})),
+        ("windows", "neither", true, Value::Null),
+    ] {
+        revision += 1;
+        let mut value = frame(revision, status, enabled);
+        value["style"] = json!(style);
+        value["report"] = report;
+        assert!(!view.apply(revision, Some(value.to_string().as_bytes())));
+        assert!(ui.inspect().iter().all(|n| n.label != SETUP));
+    }
+    let mut general =
+        DefaultBrowser::mount(&mut ui, WINDOW, SESSION, |_| panic!("unexpected action")).unwrap();
+    let mut invalid = frame(1, "neither", true);
+    invalid["report"] = json!("nightly");
+    assert!(!general.apply(1, Some(invalid.to_string().as_bytes())));
+}
