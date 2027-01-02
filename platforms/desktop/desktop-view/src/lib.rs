@@ -7,10 +7,10 @@ pub mod switcher;
 mod tab_icon;
 pub mod toast;
 pub use host::{
-    mount_window, mount_window_with_artwork, mount_window_with_command_editor,
-    mount_window_with_command_overlay, mount_window_with_page, mount_window_with_rename,
-    mount_window_with_tab_icon, mount_window_with_toolbar, ArtworkHandle, ArtworkTarget,
-    CommandOwner, CommandSource, RenameHandle,
+    mount_window, mount_window_with_archive, mount_window_with_artwork,
+    mount_window_with_command_editor, mount_window_with_command_overlay, mount_window_with_page,
+    mount_window_with_rename, mount_window_with_tab_icon, mount_window_with_toolbar, ArtworkHandle,
+    ArtworkTarget, CommandOwner, CommandSource, RenameHandle,
 };
 pub use toast::ToastView;
 
@@ -71,6 +71,7 @@ struct SidebarHost {
     platform: Platform,
     menu: HostOutput,
     footer: HostOutput,
+    archive: Option<host::archive::Slot>,
     rename: Option<(RenameEdit, HostOutput)>,
 }
 
@@ -81,6 +82,7 @@ pub struct DesktopView {
     page: Option<page::Slot>,
     sidebar: SidebarView,
     footer: Option<host::footer::Slot>,
+    archive: Option<host::archive::Slot>,
     heading: Option<(Platform, HeadingView)>,
     commands: CommandSlot,
     editor: Signal<Option<Editor>>,
@@ -102,14 +104,15 @@ impl DesktopView {
         icon: Option<&tab_icon::Slot>,
         emit: impl Fn(Intent) -> bool + 'static,
     ) -> Self {
-        let (platform, menu, rename, footer_emit) = match sidebar_host {
+        let (platform, menu, rename, footer_emit, archive) = match sidebar_host {
             Some(host) => (
                 Some(host.platform),
                 Some(host.menu),
                 host.rename,
                 Some(host.footer),
+                host.archive,
             ),
-            None => (None, None, None, None),
+            None => (None, None, None, None, None),
         };
         let receiver = Rc::new(emit);
         let weak = Rc::downgrade(&receiver);
@@ -197,6 +200,9 @@ impl DesktopView {
             if let (Some(slot), Some(list)) = (&footer, viewport.as_ref()) {
                 slot.constrain(&column, list);
             }
+            if let Some(slot) = &archive {
+                slot.mount(ui, &column);
+            }
             if with_page {
                 let shield = dismiss.map(|send| |ui: &mut Ui| commands.mount_shield(ui, send));
                 page = Some(page::mount(
@@ -226,6 +232,7 @@ impl DesktopView {
             commands,
             heading,
             footer,
+            archive,
             sidebar: sidebar.expect("Eidos builds static containers synchronously"),
             editor,
             mounted,
@@ -384,6 +391,9 @@ impl DesktopView {
     }
 
     fn clear(&self) {
+        if let Some(slot) = &self.archive {
+            slot.close();
+        }
         self.clear_footer();
         self.clear_heading();
         self.commands.close();

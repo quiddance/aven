@@ -93,7 +93,7 @@ pub(super) fn decode(raw: &RawValue, heading: &Heading) -> Option<(Footer, u16)>
 
 // Reserve the page space available at the minimum desktop window width
 // with the default sidebar (desktop/prototype/appearance.h).
-fn fits(window: f32, width: u16) -> bool {
+pub(super) fn fits(window: f32, width: u16) -> bool {
     window - f32::from(width) >= 560. - 320.
 }
 

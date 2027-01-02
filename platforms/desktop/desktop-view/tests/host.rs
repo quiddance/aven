@@ -566,22 +566,26 @@ fn page_replacement_or_interruption_cancels_queued_focus_before_rebinding() {
             request["content"]["focus_page"] = json!(7);
             assert!(send(&mut ui, &request));
             assert!(send(&mut ui, &next));
-            let mut commands = Commands::default();
-            let mut steps = Vec::new();
-            // SAFETY: copy opcodes while this root still owns the command batch.
-            unsafe {
-                assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
-                for index in 0..commands.len {
-                    let cmd = &*commands.data.add(index);
-                    if cmd.id == id && matches!(cmd.op, 13 | 65 | 8) {
-                        steps.push(cmd.op);
-                    }
-                }
-            }
-            assert_eq!(&steps[..2], &[13, 65]);
-            assert!(steps[2..].iter().all(|op| *op == 8));
+            assert_canceled_focus(&mut ui, id);
         }
     }
+}
+
+fn assert_canceled_focus(ui: &mut Ui, id: u32) {
+    let mut commands = Commands::default();
+    let mut steps = Vec::new();
+    // SAFETY: copy opcodes while this root still owns the command batch.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
+        for index in 0..commands.len {
+            let cmd = &*commands.data.add(index);
+            if cmd.id == id && matches!(cmd.op, 13 | 65 | 8) {
+                steps.push(cmd.op);
+            }
+        }
+    }
+    assert_eq!(&steps[..2], &[13, 65]);
+    assert!(steps[2..].iter().all(|op| *op == 8));
 }
 
 #[test]
@@ -983,3 +987,6 @@ mod footer;
 
 #[path = "support/sidebar_scroll.rs"]
 mod sidebar_scroll;
+
+#[path = "support/archive.rs"]
+mod archive;

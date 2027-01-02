@@ -1,4 +1,6 @@
 //! One inactive, synchronous host boundary per regular window.
+pub(super) mod archive;
+pub use archive::mount_window_with_archive;
 mod artwork;
 pub(super) mod footer;
 use crate::{CommandScope, DesktopView, FindScope, Intent, Snapshot};
@@ -44,6 +46,8 @@ struct Content<'a> {
     heading: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     footer: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    archive: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     artwork_style: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
@@ -304,6 +308,7 @@ pub fn mount_window_with_tab_icon(
 type Edit = Rc<dyn Fn(u64, &str, u64, &str) -> bool>;
 
 enum Body {
+    Archive(archive::Callbacks),
     Rename(Edit, Option<crate::tab_icon::Callbacks>),
     Controls,
     Page,
@@ -385,6 +390,15 @@ fn mount(
             platform,
             menu: forward(ui.host_intents(), "menu"),
             footer: forward(ui.host_intents(), "footer"),
+            archive: match &body {
+                Body::Archive(callbacks) => Some(archive::Slot::new(
+                    ui,
+                    platform,
+                    callbacks.clone(),
+                    forward(ui.host_intents(), "archive"),
+                )),
+                _ => None,
+            },
             rename,
         });
         let icon = match &body {
@@ -444,7 +458,7 @@ fn mount(
         {
             return Err("Rejected desktop frame".into());
         }
-        if let Some(accepted) = state.receive(frame) {
+        if let Some(accepted) = state.receive(frame, bytes.len()) {
             return if accepted {
                 Ok(())
             } else {
@@ -595,7 +609,7 @@ impl Window {
     // Some(false) rejects stale editor results without mutating the live window.
     // Preflight the complete transfer before touching any controls. Preserve the raw nested
     // bytes so duplicate keys reach each component's own decoder.
-    fn receive(&mut self, frame: Frame<'_>) -> Option<bool> {
+    fn receive(&mut self, frame: Frame<'_>, size: usize) -> Option<bool> {
         let window = frame.window.as_str();
         let revision = frame.revision.get();
         if frame.version != 1 {
@@ -729,6 +743,28 @@ impl Window {
         } else {
             None
         };
+        let archive = if let Some(raw) = content.archive {
+            if size > 1024 * 1024
+                || heading.is_some()
+                || footer.is_some()
+                || actions.iter().any(Option::is_some)
+                || content.commands.is_some()
+                || content.empty.is_some()
+                || content.focus_page.is_some()
+                || content.counts.is_some()
+                || content.new_tab_help.is_some()
+                || content.artwork_style.is_some()
+            {
+                return None;
+            }
+            let slot = self.view.archive.as_ref()?;
+            let Some(next) = slot.prepare(raw, space, revision)? else {
+                return Some(false);
+            };
+            Some(next)
+        } else {
+            None
+        };
         let mut delivery = None;
         let find = if let Some(find) = content.find {
             let find: Find = object(find.get().as_bytes())?;
@@ -790,7 +826,9 @@ impl Window {
                 if !toolbar.apply(Some(raw.get().as_bytes())) {
                     return None;
                 }
-                if editing && previous != toolbar.last_selection() {
+                if (editing || archive.as_ref().is_some_and(|a| a.continuation()))
+                    && previous != toolbar.last_selection()
+                {
                     return None;
                 }
                 if let Some((scope, _)) = &find {
@@ -809,6 +847,9 @@ impl Window {
             .toolbar
             .as_ref()
             .and_then(ToolbarView::last_navigation_page);
+        if archive.is_some() {
+            page_key?;
+        }
         let empty = if let Some(raw) = content.empty {
             self.view.page.as_ref()?;
             let data: EmptyData = object(raw.get().as_bytes())?;
@@ -914,9 +955,19 @@ impl Window {
                 return None;
             }
         }
+        let showing_archive = archive.is_some();
+        if let Some(slot) = &self.view.archive {
+            if let Some(next) = archive {
+                self.view.sidebar.apply(window, "", None);
+                slot.publish(next);
+            } else {
+                slot.sidebar();
+            }
+        }
         // Only publish after every component accepted the same window snapshot.
         if let Some(slot) = &self.view.page {
-            let interrupt = self.space.as_deref() != Some(space)
+            let interrupt = showing_archive
+                || self.space.as_deref() != Some(space)
                 || scope.is_some()
                 || input.is_some()
                 || editing;

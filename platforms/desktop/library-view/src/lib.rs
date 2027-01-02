@@ -70,16 +70,21 @@ struct Frame {
     session: Id,
     revision: u64,
     restoring: bool,
-    rows: Vec<Row>,
+    rows: Vec<Object<Row>>,
 }
 
 impl Frame {
-    fn valid(&self, session: &Id, revision: u64) -> bool {
+    fn decode(data: &[u8], issue: Option<SearchIssue>) -> Option<Self> {
+        let Object(frame) = serde_json::from_slice::<Object<Self>>(data).ok()?;
+        frame.valid(issue).then_some(frame)
+    }
+
+    fn valid(&self, issue: Option<SearchIssue>) -> bool {
         let mut seen = HashSet::new();
         self.version == 1
-            && &self.session == session
-            && self.revision == revision
-            && self.rows.iter().all(|row| {
+            && self.revision != 0
+            && (issue.is_none() || (self.rows.is_empty() && !self.restoring))
+            && self.rows.iter().all(|Object(row)| {
                 seen.insert(&row.id)
                     && !row.title.contains('\0')
                     && !row.title.contains("://")
@@ -188,6 +193,12 @@ pub struct ArchiveView {
 }
 
 impl ArchiveView {
+    /// Validate a pending projection before the containing drawer mounts its section.
+    pub fn validate_frame(data: &[u8], issue: Option<SearchIssue>) -> Option<(String, u64)> {
+        let frame = Frame::decode(data, issue)?;
+        Some((frame.session.as_str().into(), frame.revision))
+    }
+
     pub fn mount(
         ui: &mut Ui,
         session: &str,
@@ -346,12 +357,10 @@ impl ArchiveView {
                     self.lifetime = revision;
                 }
                 bytes
-                    .and_then(|data| serde_json::from_slice::<Frame>(data).ok())
-                    .filter(|f| f.valid(&self.session, revision))
+                    .and_then(|data| Frame::decode(data, issue))
+                    .filter(|f| f.session == self.session && f.revision == revision)
                     .and_then(|frame| match issue {
-                        Some(SearchIssue::QueryTooLong) => {
-                            (frame.rows.is_empty() && !frame.restoring).then(Vec::new)
-                        }
+                        Some(SearchIssue::QueryTooLong) => Some(Vec::new()),
                         None => self.render(frame, empty, age),
                     })
             } else {
@@ -394,7 +403,7 @@ impl ArchiveView {
         frame
             .rows
             .into_iter()
-            .map(|row| {
+            .map(|Object(row)| {
                 let age = age(row.closed_at);
                 if age.contains('\0') {
                     return None;
