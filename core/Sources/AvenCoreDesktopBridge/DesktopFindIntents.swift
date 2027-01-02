@@ -100,6 +100,11 @@ final class DesktopFindIntents<Page: Equatable> {
         source === root && self.generation == generation && session.presentation?.page == page
     }
 
+    /// A stop callback can open and close another field before focus is restored.
+    func dismissed(generation: UInt64) -> Bool {
+        root == nil && self.generation == generation && session.presentation == nil
+    }
+
     struct Buttons {
         let previous, next, close: Bool
     }

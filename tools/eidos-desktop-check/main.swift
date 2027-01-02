@@ -624,7 +624,11 @@ private func batchFind(_ host: Find.Session.Host) throws -> Bool {
         for _ in 0..<2 {
             guard let line = readLine(), batch.append(Data(line.utf8)) else { return false }
         }
-        let effects = root.drainFindBatch(batch, state: state) { (true, false) }
+        var effects: [Find.Effect] = []
+        root.drainFindBatch(batch, state: state, current: { (true, false) }) { effect in
+            effects.append(effect)
+            return true
+        }
         switch step {
         case 0:
             guard find.revision == 3, effects.count == 2, case .search(1, _, "東京", true, false) = effects[0],

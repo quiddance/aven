@@ -1017,59 +1017,76 @@ extension DesktopWindowTransfer {
         return ticket
     }
 
+    /// Apply each effect synchronously. The renderer must accept or reject a search
+    /// before the next command can decide whether to continue that request.
     func drainFindBatch(
         _ ticket: FindBatch, state: DesktopSidebarState,
-        current: () -> (admitted: Bool, composing: Bool)
-    ) -> [FindOwner.Effect] {
-        guard !sending, !submitting, batch === ticket, state.windowID == window, state.spaceID == currentSpace else {
-            return []
-        }
+        current: () -> (admitted: Bool, composing: Bool), apply: (FindOwner.Effect) -> Bool
+    ) {
+        guard !sending, !submitting, batch === ticket, state.windowID == window, state.spaceID == currentSpace,
+            let page = findPage, let toolbar
+        else { return }
+        sending = true
         let messages = ticket.messages
         ticket.seal()
-        defer { batch = nil }
+        defer {
+            batch = nil
+            sending = false
+        }
         let find = ticket.find
         func ownsField() -> Bool {
             ticket.revision == revision && currentFind?.queryRevision == find.revision
                 && find.owns(root, generation: ticket.generation, on: ticket.document)
         }
-        func retire() -> [FindOwner.Effect] {
-            guard ownsField() else { return [] }
+        func retire() {
+            guard ownsField() else { return }
             currentFind = nil
             findPage = nil
-            return find.retire()
+            for effect in find.retire() { _ = apply(effect) }
         }
-        func eligibility() -> (admitted: Bool, composing: Bool) {
-            sending = true
-            defer { sending = false }
-            let result = current()
-            guard let findPage, let toolbar, toolbar.displayedPage == findPage, toolbar.matchesDisplayedPage(),
-                owner?.visiting == false, currentSpace == state.spaceID, sidebar.isCurrent(state), ownsField()
-            else { return (false, false) }
-            return result
+        var composing = false
+        func eligible(closed: Bool = false) -> Bool {
+            func matches() -> Bool {
+                closed ? find.dismissed(generation: ticket.generation) : ownsField()
+            }
+            guard matches(), toolbar.displayedPage == page, toolbar.matchesDisplayedPage(), matches() else {
+                return false
+            }
+            let live = current()
+            composing = live.composing
+            return live.admitted && owner?.visiting == false && currentSpace == state.spaceID
+                && sidebar.isCurrent(state) && matches()
+        }
+        func deliver(_ effects: [FindOwner.Effect]) -> Bool {
+            let closed = currentFind == nil
+            for effect in effects {
+                let accepted = apply(effect)
+                if !accepted, case .search(_, let request, _, _, _) = effect {
+                    find.rejected(request)
+                }
+                if case .focusPage = effect { return false }
+                guard (!closed || accepted), eligible(closed: closed) else { return false }
+            }
+            return !closed
         }
 
-        guard ticket.query == find.revision, ownsField(), ticket.overflow || !messages.isEmpty else { return [] }
-        guard !ticket.overflow, eligibility().admitted else { return retire() }
-        var effects: [FindOwner.Effect] = []
-        var pending: [FindOwner.Pending] = []
+        guard ticket.query == find.revision, ownsField(), ticket.overflow || !messages.isEmpty else { return }
         retireFolderMenu()
         retireTabMenu()
+        guard !ticket.overflow, eligible() else { return retire() }
+        var pending: [FindOwner.Pending] = []
         for payload in messages {
             guard case .find(let delivery) = ingestFind(payload, findOwner: find, document: ticket.document)
             else { continue }
             switch delivery {
             case .ignored: break
             case .apply(let applied):
-                effects += applied
-                if find.session.presentation == nil { return effects }
+                guard deliver(applied) else { return retire() }
             case .deferred(let action): pending.append(action)
             }
         }
         for action in pending {
-            let live = eligibility()
-            guard live.admitted else { return retire() }
-            effects += find.dispatch(action, on: ticket.document, eligible: !live.composing)
+            guard deliver(find.dispatch(action, on: ticket.document, eligible: !composing)) else { return retire() }
         }
-        return effects
     }
 }

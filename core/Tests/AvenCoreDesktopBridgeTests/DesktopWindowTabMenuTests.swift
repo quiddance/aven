@@ -63,6 +63,34 @@ final class DesktopWindowTabMenuTests: XCTestCase {
             ], options: .sortedKeys)
     }
 
+    func testDeniedOrOverflowingFindBatchRetiresMenu() throws {
+        for overflow in [true, false] {
+            let (fixture, state, menu) = try setupMenu()
+            let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            let field = Root.Find(
+                document: 1, generation: 1, queryRevision: 1, count: "", spokenCount: "",
+                previous: false, next: false, close: true, replacement: "")
+            var frame = Data()
+            XCTAssertTrue(
+                root.present(state, find: field, bar: nil, headingIcon: icon, tabMenu: menu) {
+                    frame = $0; return true
+                })
+            let click = try event(frame, "mute")
+            let find = Root.FindOwner(host: .macOS)
+            XCTAssertNotNil(find.bind(root.root, generation: 1, revision: 1, on: 1))
+            let batch = try XCTUnwrap(root.beginFindBatch(find, document: 1))
+            let input = try JSONSerialization.data(
+                withJSONObject: [
+                    "version": 1, "window": state.windowID.uuidString, "space": state.spaceID.uuidString,
+                    "revision": 1, "kind": "find", "payload": #"{"generation":1,"action":"find.close"}"#,
+                ], options: .sortedKeys)
+            XCTAssertTrue(batch.append(input))
+            if overflow { XCTAssertFalse(batch.append(Data(count: (1 << 20) + 1))) }
+            root.drainFindBatch(batch, state: state, current: { (overflow, false) }) { _ in true }
+            XCTAssertNil(root.resolveTabMenu(click, state: state, current: menu))
+        }
+    }
+
     func testFindAndMenuUseOneWindowRevisionAndNeverSelectBackgroundRow() throws {
         for windows in [false, true] {
             let (fixture, state, initial) = try setupMenu(windows: windows)
