@@ -72,3 +72,38 @@ both layouts. The [paired check](../../platforms/desktop/command-view/examples/k
 uses synthetic history failure and recovery, with no browsing data.
 Live provider transitions, native announcement, visual parity and motion
 still need verification.
+
+## Add to Split guidance (QUI-876)
+
+Reviewed 2 January 2027 against Aven `a2e4f427`, including the
+[Mac editor and warning](../../platforms/macos/Sources/AvenUI/CommandBar.swift),
+[Windows hint and notices](../../platforms/windows/WinUI/CommandBar.h)
+and [regular Windows eligibility](../../platforms/windows/chromium/window.cc).
+The inactive regular window may request `splitGuidance: .available` when
+the host supports modifier submission. Omit it for existing peers or
+unsupported hosts. The optional v1 editor status field `split` carries
+only `ready`, `full` or `noPage`. No event or shortcut was added.
+
+The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopCommandBar.swift)
+previews the enabled selection on a copy of the workflow and checks
+[the same window, pane and capacity rules as submission](../../core/Sources/AvenCoreDesktopBridge/WorkspaceBridge.swift).
+Only navigation destinations qualify. Existing-tab insertion, commands,
+providers that change modes, Folios, unavailable destinations, private
+editors and Add Split editors remain outside this presentation slice.
+A ready destination shows the native shortcut hint beside the retained
+field. This narrower slice suppresses the shortcut at capacity.
+
+Only after a host refusal, pass `.refused(session:revision:)` for the
+displayed command frame. The [transfer](../../core/Sources/AvenCoreDesktopBridge/DesktopCommandTransfer.swift)
+requires the same live selection and lookup. Each committed edit retires
+that frame, even for an identical draft. The owner derives the reason.
+Full and missing-page messages precede the ranked rows. Refresh without
+the refusal to clear it. Neither the hint nor the warning accepts actions.
+[Keyboard admission](command-keyboard.md) and submission remain unchanged.
+
+[Owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopCommandStatusTests.swift),
+[decoder checks](../../platforms/desktop/command-ui/tests/transfer.rs)
+and [editor checks](../../platforms/desktop/command-view/tests/editor.rs)
+cover scoped refusals, malformed status, retained controls and both layouts.
+The warning is text only. Native icon, scrolling to the warning, announcement,
+visual parity and live modifier routing remain unverified or deferred.

@@ -93,6 +93,7 @@ fn status_must_describe_the_list_and_use_only_the_matching_fields() {
         json!({"historyUnavailable":true}),
         json!({"historyUnavailable":false}),
         json!({"historyUnavailable":false,"empty":null}),
+        json!({"historyUnavailable":false,"empty":"start","split":"full"}),
         json!({"historyUnavailable":false,"empty":"other"}),
         json!({"historyUnavailable":true,"empty":"query"}),
         json!({"historyUnavailable":true,"empty":"commands"}),
@@ -116,10 +117,24 @@ fn status_must_describe_the_list_and_use_only_the_matching_fields() {
         json!({"historyUnavailable":true,"empty":"start"}),
         json!({"historyUnavailable":true,"provider":null}),
         json!({"historyUnavailable":true,"empty":null}),
+        json!({"historyUnavailable":true,"split":null}),
+        json!({"historyUnavailable":true,"split":"unknown"}),
     ] {
         let mut model = CommandRows::new(SESSION).unwrap();
         let mut data = frames().remove(0);
         data["status"] = status;
         assert!(!model.replace(1, Some(&serde_json::to_vec(&data).unwrap())));
     }
+}
+
+#[test]
+fn split_guidance_requires_an_enabled_selected_result() {
+    let mut model = CommandRows::new(SESSION).unwrap();
+    let mut data = frames().remove(0);
+    data["status"] = json!({"historyUnavailable":false,"split":"ready"});
+    assert!(model.replace(1, Some(&serde_json::to_vec(&data).unwrap())));
+    data["revision"] = json!(2);
+    data["list"][0]["enabled"] = json!(false);
+    assert!(!model.replace(2, Some(&serde_json::to_vec(&data).unwrap())));
+    assert!(model.rows().is_none());
 }

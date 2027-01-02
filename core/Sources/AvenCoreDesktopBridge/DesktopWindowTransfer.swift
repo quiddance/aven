@@ -265,7 +265,8 @@ final class DesktopWindowTransfer {
 
     func present(
         _ state: DesktopSidebarState, find: Find?, bar: DesktopCommandBar?,
-        focusPage: PageFocus? = nil, commandEditor: UUID? = nil, headingIcon: String? = nil,
+        focusPage: PageFocus? = nil, commandEditor: UUID? = nil,
+        splitGuidance: DesktopCommandTransfer.SplitGuidance? = nil, headingIcon: String? = nil,
         emptySearch: EmptySearch? = nil, tabMenu: TabMenu? = nil, folderMenu: FolderMenuReader? = nil,
         sidebarDetails: SidebarDetails? = nil, footer: Footer? = nil, archive: DesktopWindowArchive? = nil,
         downloads: DesktopWindowDownloads? = nil, send: (Data) -> Bool
@@ -381,7 +382,7 @@ final class DesktopWindowTransfer {
             bytes.append(Data(#","find":"#.utf8))
             bytes.append(encoded)
         }
-        guard commandEditor == nil || bar != nil else { return false }
+        guard splitGuidance == nil || commandEditor != nil, commandEditor == nil || bar != nil else { return false }
         if commands?.bar !== bar || commands?.transfer.editorID != commandEditor {
             commands?.transfer.retire()
             commands = bar.map {
@@ -390,7 +391,7 @@ final class DesktopWindowTransfer {
         }
         if let commands {
             guard commands.bar.belongs(to: owner, window: window, space: state.spaceID),
-                let rows = commands.transfer.refresh()
+                let rows = commands.transfer.refresh(splitGuidance: splitGuidance)
             else { return false }
             let session = commands.transfer.session.uuidString
             let edit = commandEditor == nil ? "" : #","generation":\#(commands.transfer.editGeneration)"#
@@ -425,6 +426,7 @@ final class DesktopWindowTransfer {
             if footer != nil, footerGrant?.current(owner) != true { return false }
             return sidebar.isCurrent(state, presentation: presentation.token)
                 && commands?.transfer.editorIsCurrent != false
+                && (splitGuidance == nil || commands?.transfer.splitGuidanceIsCurrent == true)
                 && (tabMenu == nil || rowMenu != nil)
         }
         func deliver() -> Bool {

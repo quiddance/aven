@@ -1163,12 +1163,25 @@ final class DesktopWorkspace {
     }
 
     func validateSplitCommand(in child: UUID?, space: UUID, selected: UUID, split: AvenSplit?) throws {
+        guard try splitCommandAvailability(in: child, space: space, selected: selected, split: split) == .ready
+        else { throw WorkspaceStatus.invalid }
+    }
+
+    enum SplitAvailability: String, Encodable { case ready, noPage, full }
+
+    func splitCommandAvailability(
+        in child: UUID?, space: UUID, selected: UUID?, split: AvenSplit?
+    ) throws -> SplitAvailability {
         guard !visiting, !hasPresentedQuickView(in: child),
             let snapshot = commandSnapshot(in: child), snapshot.selectedSpaceID == space,
             let index = snapshot.spaceIndex(space), snapshot.spaces[index].selectedTabID == selected,
-            snapshot.spaces[index].activeSplit == split, snapshot.spaces[index].visibleTabIDs.count < SplitLayout.limit
+            snapshot.spaces[index].activeSplit == split
         else { throw WorkspaceStatus.invalid }
-        try validateSplitMembers(snapshot.spaces[index].visibleTabIDs, in: snapshot, space: index)
+        guard selected != nil else { return .noPage }
+        let members = snapshot.spaces[index].visibleTabIDs
+        guard members.count < SplitLayout.limit else { return .full }
+        try validateSplitMembers(members, in: snapshot, space: index)
+        return .ready
     }
 
     func splitRegularWindow(

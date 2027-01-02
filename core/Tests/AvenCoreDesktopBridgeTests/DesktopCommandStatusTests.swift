@@ -5,12 +5,24 @@ import XCTest
 @testable import AvenCoreDesktopBridge
 
 final class DesktopCommandStatusTests: XCTestCase {
-    private func fixture(name: String = "Docs") throws -> (DesktopWorkspace, DesktopCommandBar, SearchProvider) {
+    private func fixture(name: String = "Docs", pages: Int = 0) throws -> (
+        DesktopWorkspace, DesktopCommandBar, SearchProvider
+    ) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("workspace.json")
         var model = Workspace()
+        if pages > 0 {
+            let tabs = try (0..<pages).map { index in
+                AvenTab(url: try XCTUnwrap(URL(string: "https://pane\(index).test/")))
+            }
+            model.spaces[0].tabs = tabs
+            model.spaces[0].selectedTabID = tabs[0].id
+            if pages == SplitLayout.limit {
+                model.spaces[0].splits = [AvenSplit(tabIDs: tabs.map(\.id), layout: .grid, anchor: tabs[0].id)]
+            }
+        }
         let provider = try XCTUnwrap(SearchProvider(name: name, queryURL: "https://docs.test/?q={query}"))
         var preferences = ProfilePreferences()
         preferences.searchProviders = [provider]
@@ -35,6 +47,61 @@ final class DesktopCommandStatusTests: XCTestCase {
                 XCTFail("No history read expected")
                 return nil
             })
+    }
+
+    private func split(_ transfer: DesktopCommandTransfer, _ guidance: DesktopCommandTransfer.SplitGuidance)
+        throws -> String?
+    {
+        let bytes = try XCTUnwrap(transfer.refresh(splitGuidance: guidance))
+        let value = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        return (value["status"] as? [String: Any])?["split"] as? String
+    }
+
+    func testSplitRefusalRequiresDisplayedDestinationAndExpiresOnEdit() throws {
+        for (pages, reason) in [(0, "noPage"), (SplitLayout.limit, "full")] {
+            let (owner, bar, _) = try fixture(pages: pages)
+            defer { withExtendedLifetime(owner) {} }
+            let editor = UUID()
+            let transfer = DesktopCommandTransfer(bar: bar, includeFrequent: false, editorID: editor)
+            XCTAssertTrue(transfer.commitEdit(editor: editor, generation: 1, draft: "https://destination.test/"))
+            let before = owner.rawSnapshot
+            let lookup = bar.editorLookup
+            XCTAssertNil(try split(transfer, .available))
+            let refused = DesktopCommandTransfer.SplitGuidance.refused(session: transfer.session, revision: 1)
+            XCTAssertNil(transfer.refresh(splitGuidance: .refused(session: UUID(), revision: 1)))
+            XCTAssertEqual(try split(transfer, refused), reason)
+            XCTAssertEqual(owner.rawSnapshot, before)
+            XCTAssertEqual(bar.editorLookup, lookup)
+            XCTAssertNil(transfer.refresh(splitGuidance: refused))
+            XCTAssertTrue(transfer.commitEdit(editor: editor, generation: 2, draft: "https://destination.test/"))
+            XCTAssertNil(transfer.refresh(splitGuidance: .refused(session: transfer.session, revision: 2)))
+            XCTAssertNil(try frame(transfer)["status"])
+        }
+    }
+
+    func testSplitGuidanceIsOptInAndRejectsCommandsAndStaleOwners() throws {
+        let (owner, bar, _) = try fixture(pages: 1)
+        XCTAssertTrue(bar.configureCatalog(.all))
+        let editor = UUID()
+        let transfer = DesktopCommandTransfer(bar: bar, includeFrequent: false, editorID: editor)
+        XCTAssertTrue(transfer.commitEdit(editor: editor, generation: 1, draft: "https://destination.test/"))
+        XCTAssertNil(try frame(transfer)["status"])
+        XCTAssertEqual(try split(transfer, .available), "ready")
+        XCTAssertTrue(transfer.commitEdit(editor: editor, generation: 2, draft: ">library"))
+        XCTAssertNil(try split(transfer, .available))
+        bar.moveSelection(1)
+        XCTAssertNil(transfer.refresh(splitGuidance: .refused(session: transfer.session, revision: 3)))
+        let legacy = DesktopCommandTransfer(bar: bar, includeFrequent: false)
+        XCTAssertNil(legacy.refresh(splitGuidance: .available))
+        let adding = try XCTUnwrap(DesktopCommandBar(workspace: owner, editCurrent: false, addingSplit: true))
+        let excluded = DesktopCommandTransfer(bar: adding, includeFrequent: false, editorID: UUID())
+        XCTAssertNil(excluded.refresh(splitGuidance: .available))
+        try owner.mutate { workspace in
+            let other = AvenSpace(name: "Other", profileID: workspace.profiles[0].id)
+            workspace.spaces.append(other)
+            workspace.selectedSpaceID = other.id
+        }
+        XCTAssertNil(transfer.refresh(splitGuidance: .available))
     }
 
     func testEmptyHintsFollowCommittedEditorOnlyAndDoNotIncludeTheDraft() throws {

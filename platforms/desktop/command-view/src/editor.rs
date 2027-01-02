@@ -1,5 +1,5 @@
-use super::{Action, CommandView};
-use eidos::{batch, signal, Signal, SubmitModifiers, Ui};
+use super::{Action, CommandView, Split};
+use eidos::{batch, signal, style, Signal, SubmitModifiers, Ui};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -62,6 +62,32 @@ struct Opening {
 }
 
 impl Opening {
+    fn field(self: &Rc<Self>, ui: &mut Ui, label: String) {
+        let field = ui.input(label, signal(self.seed.take()));
+        field.style(|| style! {grow:1,shrink:1,min_width:0});
+        field.automation_id("CommandBarInput");
+        field.plain_input(0, 0);
+        let edits = self.clone();
+        field.on_committed_edit(move |text| edits.send(EditorInput::Edit(text)));
+        let submissions = self.clone();
+        let submit = move |mods| submissions.send(EditorInput::Submit(mods));
+        if let Some(keys) = &self.keys {
+            let tabs = self.clone();
+            let admit = keys.admit.clone();
+            field.on_plain_tab(move || tabs.tab(admit.as_ref()));
+        }
+        if self
+            .keys
+            .as_ref()
+            .is_some_and(|keys| keys.platform == EditorPlatform::Windows)
+        {
+            field.on_submit_once_with_modifiers(submit);
+        } else {
+            field.on_submit_with_modifiers(submit);
+        }
+        field.request_focus();
+    }
+
     fn send(&self, input: EditorInput) {
         let Some(revision) = self.revision.get() else {
             return;
@@ -223,32 +249,36 @@ impl CommandEditor {
                 let Some(mount) = mount.upgrade() else {
                     return;
                 };
-                let field = ui.input(label.clone(), signal(mount.seed.take()));
-                field.automation_id("CommandBarInput");
-                field.plain_input(0, 0);
-                let edits = mount.clone();
-                field.on_committed_edit(move |text| edits.send(EditorInput::Edit(text)));
-                let submissions = mount.clone();
-                let submit = move |mods| submissions.send(EditorInput::Submit(mods));
-                if let Some(keys) = &mount.keys {
-                    let tabs = mount.clone();
-                    let admit = keys.admit.clone();
-                    field.on_plain_tab(move || tabs.tab(admit.as_ref()));
-                }
-                if mount
-                    .keys
-                    .as_ref()
-                    .is_some_and(|keys| keys.platform == EditorPlatform::Windows)
-                {
-                    field.on_submit_once_with_modifiers(submit);
-                } else {
-                    field.on_submit_with_modifiers(submit);
-                }
+                let view = mount.view.borrow();
+                let split = view.split.clone();
+                let mac = view.platform == EditorPlatform::Mac;
+                drop(view);
+                ui.row(style! {align:eidos::Align::Center}, |ui| {
+                    mount.field(ui, label.clone());
+                    ui.show_when(
+                        move || split.get() == Some(Split::Ready),
+                        move |ui| {
+                            let (text, size, name) = if mac {
+                                ("⌥↩ Add to Split", 11., "Option Return: Add to Split View")
+                            } else {
+                                (
+                                    "Alt+Enter  Add to Split",
+                                    12.,
+                                    "Alt Enter: Add to Split View",
+                                )
+                            };
+                            let hint = ui.text(move || text.into());
+                            hint.style(
+                                move || style! {font_size:size,secondary_text:true,shrink:0},
+                            );
+                            hint.text_accessible_label(move || name.into());
+                        },
+                    );
+                });
                 let selection = mount.clone();
                 mount.view.borrow().attach(ui, move |intent| {
                     selection.send(EditorInput::Select(intent.action))
                 });
-                field.request_focus();
             },
         );
     }

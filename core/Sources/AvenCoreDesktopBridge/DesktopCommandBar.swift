@@ -592,6 +592,29 @@ final class DesktopCommandBar {
         let historyUnavailable: Bool
         let empty: Empty?
         let provider: String?
+        var split: DesktopWorkspace.SplitAvailability?
+    }
+
+    func editorStatus(rows: DesktopCommandRows, guidance: DesktopCommandTransfer.SplitGuidance?) -> EditorStatus? {
+        let base = editorStatus
+        guard let guidance, acceptsEditorInput, !commandsOnly, let workspace,
+            let row = rows.list.first(where: { $0.selected }), row.enabled
+        else { return base }
+        // Preview runs the existing submission rules on a workflow copy. Switching
+        // an existing tab needs additional destination checks outside this slice.
+        let (kind, _) = resolveSubmission(index: nil, providerOnly: false, asSplit: true, preview: true)
+        guard kind == .navigate else { return base }
+        guard
+            let availability = try? workspace.splitCommandAvailability(
+                in: child, space: spaceID, selected: splitAnchor, split: initialSplit)
+        else { return base }
+        switch (guidance, availability) {
+        case (.available, .ready), (.refused, .full), (.refused, .noPage):
+            var result = base ?? EditorStatus(historyUnavailable: false, empty: nil, provider: nil)
+            result.split = availability
+            return result
+        default: return base
+        }
     }
 
     /// Sample only after a validated projection. Enumeration has already retired
