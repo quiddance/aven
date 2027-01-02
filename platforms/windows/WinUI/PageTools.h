@@ -492,7 +492,7 @@ void BuildOverview() {
   normal_.Children().Append(rows);
   privacy_.Spacing(3);
   privacy_.Children().Append(
-      Line(L"shield.lefthalf.filled", Caption(L"Site protection", 12, true)));
+      Line(L"aven.armour", Caption(L"Aven Armour", 12, true)));
   counts_ = Caption(L"", 11);
   counts_.Foreground(style_.secondary());
   counts_.TextWrapping(TextWrapping::Wrap);

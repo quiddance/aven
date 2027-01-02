@@ -326,7 +326,10 @@ class UpdateVerificationTests(unittest.TestCase):
         with patch.object(engine.subprocess, "run", return_value=success) as run:
             engine.run("codesign", "--verify", "/fixture.app")
             self.assertEqual(run.call_args.args[0][0], "codesign")
-            self.assertEqual(run.call_args.kwargs["env"]["PATH"], engine.os.environ["PATH"])
+            shims = str(Path.home() / ".local/share/aven-build-guard/bin")
+            original = engine.os.environ["PATH"].split(engine.os.pathsep)
+            expected = [p for p in original if p != shims]
+            self.assertEqual(run.call_args.kwargs["env"]["PATH"].split(engine.os.pathsep), expected)
             engine.run("caffeinate", "autoninja", "-C", "out")
             tool_directory = engine.LOCAL / "depot_tools"
             self.assertEqual(run.call_args.args[0][1], str(tool_directory / "autoninja"))
@@ -1060,7 +1063,7 @@ class DesktopStagingTests(unittest.TestCase):
             script = root / "platforms/desktop/build.py"
             sources = {
                 "platforms/macos/chromium/lock.json": json.dumps({"commit": git("rev-parse", "HEAD").decode().strip()}),
-                "platforms/linux/args.gn": 'target_cpu = "x64"\n',
+                "platforms/linux/args.gn": 'target_os = "linux"\ntarget_cpu = "x64"\n',
                 "platforms/desktop/chromium/desktop.cc": "shared desktop source",
                 "platforms/linux/chromium/window.cc": "Linux window source",
                 "platforms/linux/chromium/space_editor.h": "Linux Space editor",
@@ -1111,7 +1114,7 @@ class DesktopStagingTests(unittest.TestCase):
             args = chromium / "out/aven-linux-arm64/args.gn"
             preserve = "--preserve-gn-args"
             rejected = [
-                ((preserve,), "requires --stage-only"),
+                ((preserve,), "requires an existing regular file"),
                 (("--stage-only", preserve, "--gn-args="), "cannot be used with --gn-args"),
                 (("--stage-only", preserve), "requires an existing regular file"),
             ]
@@ -1124,8 +1127,8 @@ class DesktopStagingTests(unittest.TestCase):
                     self.assertFalse(args.exists())
                     self.assertEqual(git("status", "--porcelain"), b"")
 
-            initial_args = b'target_cpu = "arm64"\r\n# tuned output\r\n'
-            template_args = b'target_cpu = "arm64"' + engine.os.linesep.encode()
+            initial_args = b'target_os = "linux"\r\ntarget_cpu = "arm64"\r\n# tuned output\r\n'
+            template_args = initial_args.split(b"#")[0].replace(b"\r\n", engine.os.linesep.encode())
             args.parent.mkdir(parents=True)
             if sys.platform == "darwin":
                 external_args = root / "external-args.gn"

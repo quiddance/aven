@@ -27,6 +27,24 @@ inline TextBlock SettingsText(const wchar_t* value,
   return text;
 }
 
+inline Grid SettingsIconHeading(const wchar_t* title, const wchar_t* symbol) {
+  Grid row;
+  row.ColumnSpacing(6);
+  ColumnDefinition mark;
+  mark.Width({0, GridUnitType::Auto});
+  row.ColumnDefinitions().Append(mark);
+  row.ColumnDefinitions().Append(ColumnDefinition());
+  auto icon = NamedGlyph(symbol, 16);
+  icon.VerticalAlignment(VerticalAlignment::Center);
+  Automation::AutomationProperties::SetAccessibilityView(
+      icon, Automation::Peers::AccessibilityView::Raw);
+  row.Children().Append(icon);
+  auto heading = SettingsText(title, 14, true);
+  Grid::SetColumn(heading, 1);
+  row.Children().Append(heading);
+  return row;
+}
+
 inline Border SettingsCard(const UIElement& content,
                            Thickness padding = {0, 0, 0, 0}) {
   auto card =

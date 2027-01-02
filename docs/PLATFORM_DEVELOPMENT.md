@@ -95,7 +95,7 @@ Until then, stay on this task and report any blocker. A push, passing checks or 
 
 ## Build and runtime boundaries
 
-Source isolation does not isolate shared compiler resources. Continue serializing Chromium compilation across platforms and honoring the existing operation lease, producer retirement checks and input freezes. A worktree-local lock must not bypass the shared lock for a reused engine checkout or output directory.
+On the Mac build host, [install and verify the shared zsh guard and Codex hook](BUILD_SESSIONS.md#host-guard) before using linked worktrees. Source isolation does not isolate shared compiler resources. Continue serializing Chromium compilation across platforms and honoring the existing operation lease, producer retirement checks and input freezes. A worktree-local lock must not bypass the shared lock for a reused engine checkout or output directory.
 
 Check `make build-status` for the [active Chromium pin and existing engine owners](CHROMIUM_UPDATES.md#one-active-chromium-version) before allocating an engine. Reuse the existing bounded platform build/staging locations and qualified caches. Explicitly identify the worktree source root, engine checkout, target SDK, output paths and VM source mapping before building. Never silently build from the common checkout when the requested changes live in a platform worktree. Do not clone the entire `.local` tree per feature, link mutable outputs between candidates, overwrite a running runtime or erase another platform's cache.
 

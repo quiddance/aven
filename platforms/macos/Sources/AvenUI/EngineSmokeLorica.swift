@@ -357,7 +357,7 @@ extension EngineSmoke {
                 guard let target = actions.protectionDetail else { throw ProtectionFailure("Missing document") }
                 navigation.detail = target
                 guard await waitFor({ button("Site not working?") != nil })
-                else { throw ProtectionFailure("Site protection disclosure did not open") }
+                else { throw ProtectionFailure("Aven Armour disclosure did not open") }
                 try await Task.sleep(for: .milliseconds(250))
             }
             if !packs {
@@ -469,7 +469,7 @@ extension EngineSmoke {
             try await click("Back")
             try await click("Back")
             guard await waitFor({ button("Blocked requests") == nil }) else {
-                throw ProtectionFailure("Site protection did not return to Page Actions")
+                throw ProtectionFailure("Aven Armour did not return to Page Actions")
             }
             try await openProtection()
             let original = shortcutStore.preferences.contentBlocking

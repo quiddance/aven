@@ -28,6 +28,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check local build entry points
+        run: python3 tools/check_build_policy.py
       - name: Read the pinned Custos revision
         id: sdk
         run: python3 tools/folio_build.py --custos >> "$GITHUB_OUTPUT"

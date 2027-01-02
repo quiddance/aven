@@ -2,9 +2,9 @@
 
 The macOS editor mounts independent Eidos controls and an Eidos GPU canvas in each pane. It uses the [shared design direction](../../docs/FOLIO_DESIGN.md) and the same [canvas session](../../platforms/macos/Sources/AvenUI/FolioCanvas.swift) as the SwiftUI fallback. The browser owns document lifetime, tabs, splits and local storage.
 
-## Site protection
+## Aven Armour
 
-The page factory mounts `lorica_ui::page_panel()` as a dedicated detail. The root Back action returns to Page Actions. Nested Back actions stay inside Lorica. The same native library exports the [Lorica controls](https://github.com/quiddance/lorica/tree/f24b8ce337545bb1115d0eb5aec068247bf17843/ui). Cargo resolves Lorica’s Eidos dependency to the host checkout to preserve one runtime. Aven owns saved settings, the document lifetime, the list worker and the existing site editor. The filter engine stays independent of this UI library.
+Aven supplies its product name to both Lorica factories. The page factory mounts `lorica_ui::page_panel_with_title` as a dedicated detail. The root Back action returns to Page Actions. Nested Back actions stay inside Lorica. The same native library exports the [Lorica controls](https://github.com/quiddance/lorica/tree/144896ff7fdbbe112af0459f66498be76d86002c/ui). Cargo resolves Lorica’s Eidos dependency to the host checkout to preserve one runtime. Aven owns saved settings, the document lifetime, the list worker and the existing site editor. The filter engine stays independent of this UI library.
 
 For a sibling build with Eidos and Custos prepared, run `sh tools/folio-eidos/build.sh` before SwiftPM resolves the package. The normal engine build prepares this host even without Canvas. Aven enables the two surfaces when it finds the built-in host and its `lorica-v1` marker. Builds without Eidos or with a separate module host keep native controls. The pinned standalone workflow below also runs the offscreen Lorica tests.
 

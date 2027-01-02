@@ -10,9 +10,14 @@
   },
   "originals": {
     "ConnectionInsecure": ["fill"],
-    "ConnectionSecure": ["fill"]
+    "ConnectionSecure": ["fill"],
+    "ProtectionArmour": ["fill"]
   },
   "icons": {
+    "aven.armour": {
+      "source": "ProtectionArmour",
+      "weight": "fill"
+    },
     "airplane": {
       "source": "Airplane",
       "weight": "regular"

@@ -8935,7 +8935,7 @@ class WindowsWindow final : public Desktop,
     if (result != AVEN_WORKSPACE_OK && report)
       report(sink, result == AVEN_WORKSPACE_INVALID && action == ContentBlockingAction::kAddSite
           ? L"Enter a valid website address."
-          : L"Could not save content blocking settings. Try again.");
+          : L"Could not save Aven Armour settings. Try again.");
     return result == AVEN_WORKSPACE_OK;
   }
   template <typename Context>

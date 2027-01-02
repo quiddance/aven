@@ -7,6 +7,7 @@ PLATFORM ?= macos
 help:
 	@echo "make build-test [SUITE=sync]      Run a disposable test session"
 	@echo "make build-status|build-audit     Inspect sessions or inventory compiler outputs"
+	@echo "make chromium-pin                Print the effective local Chromium lock as JSON"
 	@echo "make chromium-check              Compare the Chromium pin with Aven and upstream Stable"
 	@echo "make build-clean                  Reconcile the recorded idle test session"
 	@echo 'make build PLATFORM=macos|ios|ios-simulator  Build Aven for an Apple destination (default macos)'
@@ -65,7 +66,10 @@ windows-run:
 
 run-windows: windows-run
 
-.PHONY: chromium-check
+.PHONY: chromium-check chromium-pin
+chromium-pin:
+	@python3 tools/chromium_host.py --pin
+
 chromium-check:
 	python3 tools/chromium_host.py
 

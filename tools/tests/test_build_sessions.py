@@ -17,8 +17,8 @@ class SessionTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
-        self.store = self.root / "storage"
-        self.store.mkdir(mode=0o700)
+        self.store = self.root / ".local/build-sessions"
+        self.store.mkdir(mode=0o700, parents=True)
         for name, value in (("storage", self.store), ("git", "fixture")):
             mock = patch.object(sessions, name, return_value=value)
             mock.start()
@@ -195,15 +195,27 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(directory.exists())
 
     def test_early_folio_failure_keeps_generated_project_inside_session(self):
+        subprocess.run(["git", "init", "--quiet", self.root], check=True)
+        tools = self.root / "tools"
+        shutil.copytree(
+            sessions.ROOT / "tools/folio-eidos", tools / "folio-eidos", ignore=shutil.ignore_patterns("target")
+        )
+        for name in ("engine.py", "build_sessions.py"):
+            shutil.copyfile(sessions.ROOT / "tools" / name, tools / name)
         sdk = self.root / "sdk"
         (sdk / "eidos").mkdir(parents=True)
         fake = self.root / "cargo"
         fake.write_text("#!/bin/sh\nexit 33\n")
         fake.chmod(0o700)
-        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"], AVEN_FOLIO_SDK=str(sdk)):
+        with patch.dict(
+            os.environ,
+            PYTHON=sys.executable,
+            PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+            AVEN_FOLIO_SDK=str(sdk),
+        ):
             self.guard.side_effect = ValueError("inspect")
             with self.assertRaisesRegex(ValueError, "inspect"):
-                sessions.run(self.root, "folio", ["sh", sessions.ROOT / "tools/folio-eidos/build.sh"])
+                sessions.run(self.root, "folio", ["sh", tools / "folio-eidos/build.sh"])
             self.guard.side_effect = None
         stage = self.pending() / "stage"
         self.assertEqual((stage / "eidos").resolve(), sdk / "eidos")

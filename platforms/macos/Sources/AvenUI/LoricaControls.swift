@@ -376,7 +376,7 @@
 
         private func change(_ edit: (inout ContentBlockingPreferences) -> Void) {
             defer { refresh() }
-            if !store.changeBlocking(edit) { error = "Could not save site protection settings." }
+            if !store.changeBlocking(edit) { error = "Could not save Aven Armour settings." }
         }
     }
 
@@ -459,7 +459,7 @@
             private func unavailable() {
                 closeHost()
                 subviews.forEach { $0.removeFromSuperview() }
-                let message = NSTextField(labelWithString: "Site protection unavailable.")
+                let message = NSTextField(labelWithString: "Aven Armour is unavailable.")
                 if page {
                     let back = NSButton(title: "Back", target: self, action: #selector(returnToOverview))
                     let row = NSStackView(views: [back, message])

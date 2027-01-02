@@ -1,6 +1,14 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
+if [ -d .git ] || [ -f .git ]; then
+    if [ -z "${AVEN_BUILD_SCRATCH:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
+        exec "${PYTHON:-python3.14}" tools/build_sessions.py test --suite folio-host
+    fi
+    if [ -n "${AVEN_BUILD_SCRATCH:-}" ]; then
+        "${PYTHON:-python3.14}" -c 'import sys; sys.path.insert(0, "tools"); import build_sessions as s; s.current(s.ROOT)'
+    fi
+fi
 eidos="$(cd "${AVEN_FOLIO_SDK:-..}/eidos" && pwd -P)"
 out="${AVEN_FOLIO_SDK:-$PWD/.local}/folio-eidos"
 export CARGO_TARGET_DIR="$out/target"

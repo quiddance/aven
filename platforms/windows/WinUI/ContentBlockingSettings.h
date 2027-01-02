@@ -25,7 +25,8 @@ class ContentBlockingSettings {
         owner_(std::move(owner)),
         admitted_(std::move(admitted)) {
     root_.Spacing(12);
-    root_.Children().Append(SettingsText(L"Site protection", 14, true));
+    root_.Children().Append(
+        SettingsIconHeading(L"Aven Armour", L"aven.armour"));
     StackPanel controls;
     Name(ads_, L"Block ads");
     Name(trackers_, L"Block trackers");
@@ -47,7 +48,7 @@ class ContentBlockingSettings {
     button.Width({0, GridUnitType::Auto});
     entry.ColumnDefinitions().Append(button);
     site_.PlaceholderText(L"Site address, e.g. example.com");
-    Name(site_, L"Site address for content blocking exception");
+    Name(site_, L"Site address for Aven Armour exception");
     site_.Margin({0, 0, 12, 0});
     add_.Content(box_value(L"Add Site"));
     Name(add_, L"Add site exception");
@@ -143,8 +144,8 @@ class ContentBlockingSettings {
     UpdateAdd();
     error_.Text(
         !readable_
-            ? L"Could not read content blocking settings. Reopen Settings."
-        : !available_ ? L"The content blocker is unavailable. Reopen Aven."
+            ? L"Could not read Aven Armour settings. Reopen Settings."
+        : !available_ ? L"Aven Armour is unavailable. Reopen Aven."
                       : error_text_);
     return readable_;
   }
@@ -229,7 +230,7 @@ class ContentBlockingSettings {
         peer.RaiseNotificationEvent(
             AutomationNotificationKind::ActionCompleted,
             AutomationNotificationProcessing::MostRecent,
-            L"Content blocking settings saved. Reload open pages to apply "
+            L"Aven Armour settings saved. Reload open pages to apply "
             L"changes.",
             L"Aven.ContentBlocking");
     } catch (const hresult_error&) {
@@ -263,7 +264,7 @@ class ContentBlockingSettings {
     calling_ = false;
     error_text_ = std::move(error);
     if (!saved && error_text_.empty())
-      error_text_ = L"Could not save content blocking settings. Try again.";
+      error_text_ = L"Could not save Aven Armour settings. Try again.";
     if (Refresh() && saved && !life.expired() && available_)
       AnnounceSaved();
     return saved && !life.expired();

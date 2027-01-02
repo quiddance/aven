@@ -18,13 +18,13 @@ struct ContentBlockingSettings: View {
                 }
                 #if AVEN_LORICA
                     if exceptionsOpen {
-                        Button("Back to Site protection") {
+                        Button("Back to Aven Armour") {
                             exceptionsOpen = false
                             validation = nil
                         }
                         exceptions
                     } else {
-                        SettingsGroup("Site protection", verticalInset: 4) {
+                        SettingsGroup("Aven Armour", symbol: "aven.armour", verticalInset: 4) {
                             if let browserID, let source = store.browserSettingsSource(browserID) {
                                 ProfileControls(owner: store, source: source) { exceptionsOpen = true }
                                     .id(source.settingsWindowID)
@@ -34,7 +34,7 @@ struct ContentBlockingSettings: View {
                         }
                     }
                 #else
-                    SettingsGroup("Content blocking") {
+                    SettingsGroup("Aven Armour", symbol: "aven.armour") {
                         SettingsToggle("Block ads", isOn: setting(\.blockAds))
                         Divider()
                         SettingsToggle("Block trackers", isOn: setting(\.blockTrackers))

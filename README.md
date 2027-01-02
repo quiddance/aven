@@ -107,6 +107,8 @@ For iPhone and iPad, see the [WebKit build guide](platforms/ios/README.md). With
 
 The Mac build targets Apple Silicon Macs running macOS 14 or later. You'll need Xcode, Python 3.11 or later, Git, and Rust with Cargo.
 
+After cloning, [install and enable the Aven build guard](docs/BUILD_SESSIONS.md#host-guard) before building. One setup covers this clone and its linked worktrees. The guide includes zsh activation, the Codex hook, verification and removal.
+
 #### Get Chromium after cloning
 
 ```sh
@@ -168,14 +170,13 @@ open .local/AvenPreview.app
 
 For [local Folios](docs/UI_BEHAVIOR.md#local-folios-on-macos-development-candidate), place matching `aven-canvas` and `eidos` checkouts beside this checkout. The native renderer requires `eidos/crates/eidos-canvas` next to the canvas checkout, including when you override its path. Use Swift 6.2 or newer. See the [native editor guide](tools/folio-eidos/README.md). The macOS build and preview tools detect `../aven-canvas/render/src/folio.rs` or accept an absolute `AVEN_CANVAS_PATH` pointing at its root. They build its locked Rust static library before SwiftPM. Without the canvas checkout, Folios are hidden. The dedicated preview opens directly in Folios on its default isolated workspace. Production browser startup and custom preview workspace paths retain their regular entry flow.
 
-After building the preview, run `swift test --scratch-path .local/swift-build --filter Folio` on a Metal-capable Mac. The preview uses `.local/preview-workspace.json.folios/` for documents. Preserve this directory across preview rebuilds. For the floating [Eidos toolbar](tools/folio-eidos/README.md), place `eidos` beside this checkout before building the preview. Without Eidos, Folios use the SwiftUI fallback. See the [cross-platform design guide](docs/FOLIO_DESIGN.md).
+After building the preview, run `make build-test SUITE=folio` on a Metal-capable Mac. The preview uses `.local/preview-workspace.json.folios/` for documents. Preserve this directory across preview rebuilds. For the floating [Eidos toolbar](tools/folio-eidos/README.md), place `eidos` beside this checkout before building the preview. Without Eidos, Folios use the SwiftUI fallback. See the [cross-platform design guide](docs/FOLIO_DESIGN.md).
 
-Before syncing the engine, you can run these tests in an isolated host session. On your regular desktop, limit Swift tests to reviewed non-window suites with `--filter`.
+Before syncing the engine, use [disposable sessions](docs/BUILD_SESSIONS.md) for focused checks. Keep the full Swift suite in an isolated session. On your regular desktop, select reviewed non-window tests only.
 
 ```sh
-mkdir -p .local
-export AVEN_TEST_SCRATCH="$(mktemp -d "$(pwd -P)/.local/aven-import-tests.XXXXXX")"
-swift test --scratch-path .local/swift-build
+make build-status
+swift test --filter 'ModuleSettingsTests|ModuleRegistryTests'
 python3 -m unittest discover -s tools/tests -v
 ```
 
@@ -186,6 +187,6 @@ python3 -m unittest discover -s tools/tests -v
 - [Product requirements](REQUIREMENTS.md) and [UI behavior](docs/UI_BEHAVIOR.md) describe how Aven works.
 - [Desktop feature parity](docs/FEATURE_PARITY.md) maps macOS workflows to the Windows and Linux ports.
 - [Managed services](docs/MANAGED_SERVICES.md) explains how to opt into Tessera on macOS. Standalone builds work without it.
-- [Site controls](docs/SITE_FEATURES.md) covers content blocking, site styles, permissions, and browser services.
+- [Site controls](docs/SITE_FEATURES.md) covers Aven Armour, content blocking, site styles, permissions, and browser services.
 - [Code style](docs/CODE_STYLE.md) covers formatting and lint checks.
 - [Research policy](AGENTS.md) and [source and release checks](docs/PROVENANCE.md) record the project's sources and provenance.

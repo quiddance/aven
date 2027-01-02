@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 if __package__:
     from . import build_sessions as sessions
@@ -24,10 +25,22 @@ PENDING = "chromium-pending.json"
 
 
 def active(root):
-    # Use a committed pin even when the caller has edited its candidate lock.
-    ref = MAIN if sessions.git(root, "for-each-ref", "--format=%(refname)", MAIN) == MAIN else "HEAD"
-    pin = engine.validate_lock(json.loads(sessions.git(sessions.common(root), "show", f"{ref}:{PIN}")))
-    return ref, pin
+    """Use the reviewed Git blob. Neither HEAD nor a local candidate is a fallback."""
+    common = sessions.common(root)
+    sessions.require(
+        sessions.git(common, "for-each-ref", "--format=%(refname)", MAIN) == MAIN,
+        "Missing reviewed Chromium pin. Run git fetch origin main.",
+    )
+    pin = engine.validate_lock(json.loads(sessions.git(common, "show", f"{MAIN}:{PIN}")))
+    return MAIN, pin
+
+
+def pin_json(root):
+    print(json.dumps(active(root)[1], sort_keys=True))
+
+
+def require_pin(root, expected):
+    sessions.require(active(root)[1] == expected, "Chromium pin changed or runtime is stale. Requalify before reuse.")
 
 
 def local_roots(root, *, reporting=False):
@@ -117,21 +130,98 @@ def operation(root, lock, *, explicit, action="sync"):
                     continue
                 if candidate or not target.exists():
                     raise ValueError(f"Review the existing Chromium staging slot before allocating another: {slot}")
-        # A killed parent drops its flock even if gclient or Ninja survives.
-        # Record intent before any child starts. Leave it on interruption.
-        record = dict(pid=os.getpid(), action=action, target=str(target), lock=lock)
-        sessions.write_record(pending, record)
-        try:
+        with producer(pending, target, lock, action):
             yield
-        except (OSError, ValueError):
-            pending.unlink()
-            raise
-        except subprocess.CalledProcessError as error:
-            if 0 < error.returncode < 128:
-                pending.unlink()
-            raise
-        else:
-            pending.unlink()
+            require_pin(root, pin)
+
+
+@contextlib.contextmanager
+def producer(pending, target, lock, action):
+    # A killed parent drops its flock even if gclient or Ninja survives.
+    # Record intent before any child starts. Leave it on interruption.
+    record = dict(pid=os.getpid(), action=action, target=str(target), lock=lock)
+    path = os.environ["PATH"]
+    sessions.write_record(pending, record)
+    try:
+        os.environ["PATH"] = sessions.managed_path()
+        yield
+    except (OSError, ValueError):
+        pending.unlink()
+        raise
+    # Even exit 1 can conceal a killed nested Ninja process. Keep the
+    # receipt for every subprocess failure until retirement is verified.
+    else:
+        pending.unlink()
+    finally:
+        os.environ["PATH"] = path
+
+
+def desktop_tools(root, pin):
+    """Resolve the common pinned depot_tools even when PATH names another GN."""
+    tools = sessions.common(root) / ".local/depot_tools"
+    sessions.identity(tools)
+    sessions.identity(tools / ".git")
+    sessions.require(
+        sessions.git(tools, "rev-parse", "--verify", "HEAD") == pin["depot_tools_commit"]
+        and not sessions.git(tools, "status", "--porcelain", "--untracked-files=normal"),
+        "Qualify the clean pinned depot_tools checkout before building",
+    )
+    for name in ("gn", "autoninja"):
+        path = tools / name
+        sessions.require(
+            path.resolve() == path and path.is_file() and os.access(path, os.X_OK), f"Invalid {name} launcher"
+        )
+    return tools
+
+
+def preview_source(root, config):
+    source = Path(config["source"])
+    sessions.require(
+        config["qualified"] is True
+        and source in sessions.checkouts(root)
+        and sessions.common(source) == sessions.common(root)
+        and engine.read_lock(source / PIN) == config["chromium"] == active(source)[1],
+        "Review the qualified Linux preview checkout",
+    )
+    return source
+
+
+@contextlib.contextmanager
+def cross(root, platform, arch, src=None, *, qualified=None, compile_desktop=False):
+    """Hold the Mac producer lease through staging, GN and compilation."""
+    sessions.require(platform in ("linux", "windows") and arch in ("arm64", "x64"), "Unknown cross target")
+    store = sessions.storage(root)
+    with sessions.lease(store, "chromium.lock"):
+        pending = store / PENDING
+        sessions.require(not os.path.lexists(pending), f"Check interrupted Chromium producer: {pending}")
+        _, pin = active(root)
+        if qualified is not None:
+            sessions.require(pin == qualified, "Requalify the Linux preview for the active pin")
+        kind = f"aven-{platform}-cross"
+        slot = sessions.common(root) / ".local" / kind / pin["version"].split(".")[0]
+        if src is not None:
+            sessions.require(
+                src.absolute() == slot / "src", f"Expected the registered {platform} checkout at {slot}/src"
+            )
+        sessions.identity(slot)
+        sessions.require(revision(slot) == pin["commit"], f"Wrong {platform} Chromium HEAD")
+        for local in local_roots(root):
+            for other in slots(local, kind):
+                if other != slot and revision(other) == pin["commit"]:
+                    raise ValueError(f"Duplicate {platform} checkout at {other}")
+        target = slot / "src/out" / f"aven-{'win' if platform == 'windows' else platform}-{arch}"
+        for path in (target.parent, target, slot / "src/aven_desktop"):
+            if os.path.lexists(path):
+                sessions.identity(path)
+        tools = desktop_tools(root, pin) if compile_desktop else None
+        with producer(pending, target, pin, f"{platform}-{arch}"):
+            if tools:
+                os.environ["PATH"] = str(tools) + os.pathsep + os.environ["PATH"]
+            yield pin
+            if tools:
+                desktop_tools(root, pin)
+            require_pin(root, pin)
+            sessions.require(revision(slot) == pin["commit"], "Chromium source changed during the build")
 
 
 def describe(label, lock, pin):
@@ -139,10 +229,24 @@ def describe(label, lock, pin):
     print(f"{label}: {lock['version']} {lock['commit']} ({state})")
 
 
+def describe_worktree(root, pin):
+    path = root / PIN
+    try:
+        sessions.require(path.resolve() == path and path.is_file(), "Invalid lock path")
+        local = engine.read_lock(path)
+    except (ValueError, OSError, TypeError):
+        print("Worktree file unavailable or invalid. Local builds follow the reviewed pin.")
+        return
+    if local == pin:
+        describe("Worktree", local, pin)
+    else:
+        print(f"Worktree file: {local['version']} {local['commit']} (local builds follow the reviewed pin)")
+
+
 def report(root, *, measure=False):
     ref, pin = active(root)
     print(f"Chromium pin ({ref}): {pin['version']} {pin['commit']}")
-    describe("Worktree", engine.read_lock(root / PIN), pin)
+    describe_worktree(root, pin)
     print("Engine storage · report only · source HEAD does not verify binaries")
     pending = sessions.common(root) / ".local/build-sessions" / PENDING
     if pending.exists() or pending.is_symlink():
@@ -209,8 +313,7 @@ def check(root):
 
     ref, pin = active(root)
     print(f"Chromium pin ({ref}): {pin['version']} {pin['commit']}")
-    caller = engine.read_lock(root / PIN)
-    describe("Worktree", caller, pin)
+    describe_worktree(root, pin)
     upstream = published("main")
     describe("Aven main", upstream, pin)
     tag = release_plan.previous_tag(pages("releases"))
@@ -234,12 +337,14 @@ def check(root):
     print(f"Broad Mac ARM64 Stable: {version} {commit} · {action}")
     if pin != upstream:
         raise ValueError("Local pin differs from Aven main. Fetch origin main and review before building.")
-    if caller != pin:
-        raise ValueError("Worktree lock differs from the reviewed pin. Check the task checkout before building.")
+    require_pin(root, pin)
 
 
 if __name__ == "__main__":
     try:
-        check(engine.ROOT)
+        if sys.argv[1:] == ["--pin"]:
+            pin_json(engine.ROOT)
+        else:
+            check(engine.ROOT)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         sys.exit(f"Chromium check failed: {error}")
