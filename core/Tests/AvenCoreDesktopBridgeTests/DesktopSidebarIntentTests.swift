@@ -95,9 +95,10 @@ final class DesktopSidebarIntentTests: XCTestCase {
                 let workspace = try XCTUnwrap(owner.snapshot)
                 var mac: DesktopSidebarBinding.MacNewTabShortcut?
                 if host == .mac {
-                    let controller = ShortcutController(
-                        platform: .macOS, overrides: workspace.shortcutOverrides(for: .macOS))
-                    mac = .init(presentation: token, revision: 1, workspace: workspace, controller: controller) {
+                    mac = .init(
+                        presentation: token, revision: 1, workspace: workspace, legacyPosition: { _ in nil },
+                        available: { _ in true }
+                    ) {
                         if $0 == ShortcutBinding("t", modifiers: ShortcutBinding.command) { return "⌘T" }
                         return $0 == changed ? "⌥⇧⌘J" : ""
                     }
@@ -127,6 +128,36 @@ final class DesktopSidebarIntentTests: XCTestCase {
         }
     }
 
+    func testMacNewTabUsesCurrentOverridesBeforeLayoutAndDisplay() throws {
+        let (owner, state, _) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let source = DesktopDynamicPreview.Source(state: state, admitted: true, host: .mac)
+        let original = try XCTUnwrap(owner.snapshot)
+        let legacy = ShortcutBinding(
+            "ж", modifiers: ShortcutBinding.command | ShortcutBinding.shift | ShortcutBinding.option)
+        for saved in [ShortcutBinding?.none, legacy] {
+            try owner.mutate { $0.setShortcutOverrides(["newTab": ShortcutOverride(binding: saved)], for: .macOS) }
+            let token = try XCTUnwrap(binding.present(state)?.token)
+            let stale = DesktopSidebarBinding.MacNewTabShortcut(
+                presentation: token, revision: 1, workspace: original,
+                legacyPosition: { _ in nil }, available: { _ in true }
+            ) { _ in "⌘T" }
+            XCTAssertNil(binding.newTabHelp(source, presentation: token, revision: 1, mac: stale))
+            var formatted: [ShortcutBinding] = []
+            let current = DesktopSidebarBinding.MacNewTabShortcut(
+                presentation: token, revision: 2, workspace: try XCTUnwrap(owner.snapshot),
+                legacyPosition: { $0 == "ж" ? "j" : nil }, available: { _ in true }
+            ) { key in
+                formatted.append(key)
+                return "⌥⇧⌘J"
+            }
+            let bytes = try XCTUnwrap(binding.newTabHelp(source, presentation: token, revision: 2, mac: current))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? IntegrationData)
+            XCTAssertEqual(formatted, saved == nil ? [] : [ShortcutBinding("j", modifiers: legacy.modifiers)])
+            XCTAssertEqual(frame.string("help"), saved == nil ? "New Tab" : "New Tab (⌥⇧⌘J)")
+        }
+    }
+
     func testMacNewTabObservationMustMatchLayoutRevisionAndPresentation() throws {
         let (owner, state, _) = try fixture()
         let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
@@ -136,7 +167,7 @@ final class DesktopSidebarIntentTests: XCTestCase {
         func sample(_ revision: UInt64, _ display: String) -> DesktopSidebarBinding.MacNewTabShortcut? {
             .init(
                 presentation: token, revision: revision, workspace: workspace,
-                controller: ShortcutController(platform: .macOS)
+                legacyPosition: { _ in nil }, available: { _ in true }
             ) { _ in display }
         }
         XCTAssertNil(binding.newTabHelp(source, presentation: token, revision: 1))

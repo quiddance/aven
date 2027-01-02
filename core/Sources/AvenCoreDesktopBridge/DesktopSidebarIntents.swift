@@ -91,7 +91,7 @@ final class DesktopSidebarBinding {
         return Presentation(token: token, bytes: bytes)
     }
 
-    /// Capture the regular Mac controller and ShortcutBinding.display together
+    /// Resolve the regular Mac shortcuts from the exact settings stamped below
     /// on the owner loop. Advance revision when the keyboard layout changes.
     struct MacNewTabShortcut {
         fileprivate let presentation: UUID
@@ -100,13 +100,17 @@ final class DesktopSidebarBinding {
         fileprivate let label: String
 
         init?(
-            presentation: UUID, revision: UInt64, workspace: Workspace, controller: ShortcutController,
+            presentation: UUID, revision: UInt64, workspace: Workspace,
+            legacyPosition: (String) -> String?, available: (BrowserCommand) -> Bool,
             display: (ShortcutBinding) -> String
         ) {
-            guard controller.platform == .macOS, controller.scope == .regular else { return nil }
             self.presentation = presentation
             self.revision = revision
             overrides = workspace.shortcutOverrides(for: .macOS)
+            let controller = ShortcutController(
+                platform: .macOS, scope: .regular,
+                overrides: ShortcutController.resolvingLegacyKeys(in: overrides, position: legacyPosition),
+                available: available)
             if let first = controller.bindings[.newTab]?.first {
                 label = display(first)
                 guard !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
