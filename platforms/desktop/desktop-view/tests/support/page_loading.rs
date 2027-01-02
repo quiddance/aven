@@ -29,11 +29,15 @@ fn updates(ui: &mut Ui) -> Vec<(u32, u32, u32, f64)> {
     // SAFETY: inspect borrowed native properties before another UI operation.
     unsafe {
         assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
+        assert!(commands.len == 0 || !commands.data.is_null());
         for i in 0..commands.len {
             let c = &*commands.data.add(i);
             assert!(!matches!(c.op, 13 | 30));
             if matches!(c.op, 0 | 8) && c.kind == 9 {
                 let ext = c.native_extension;
+                assert!(!ext.name.data.is_null() && !ext.properties.data.is_null());
+                assert_eq!(ext.name.len, b"dev.eidos.progress-ring".len());
+                assert_eq!(ext.properties.len, 12);
                 assert_eq!(
                     std::slice::from_raw_parts(ext.name.data, ext.name.len),
                     b"dev.eidos.progress-ring"
@@ -167,6 +171,7 @@ fn adaptive_surface_tracks_owner_color_and_native_windows_palette() {
         // SAFETY: copy only scalar colors and geometry from this owned UI.
         unsafe {
             assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+            assert!(commands.len == 0 || !commands.data.is_null());
             for i in 0..commands.len {
                 let c = &*commands.data.add(i);
                 if c.op == 5 && Some(c.id) == ring.parent {
