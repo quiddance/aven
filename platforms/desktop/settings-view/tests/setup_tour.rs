@@ -2,6 +2,8 @@
 mod layout;
 #[path = "support/owned.rs"]
 mod owned;
+#[path = "support/reveal.rs"]
+mod reveal;
 
 use aven_settings_view::setup::SetupTour;
 use eidos::{batch, eidos_ui_event, signal, Bytes, Signal, Ui};
@@ -252,4 +254,84 @@ fn mac_cancel_skips_and_a_replay_cannot_replace_a_first_run() {
         assert!(f.events.take().is_empty());
         assert!(!ui.inspect().iter().any(|node| node.kind == 15));
     });
+}
+
+#[test]
+fn lesson_change_reveals_the_current_heading_without_focus() {
+    for style in ["mac", "windows"] {
+        exercise(|ui, mut f| {
+            assert!(f.tour.apply(
+                1,
+                Some(frame(1, style, "spaces", false).to_string().as_bytes())
+            ));
+            reveal::requests(ui);
+            batch(|| {
+                for (n, lesson) in [(2, "pins"), (3, "commandBar")] {
+                    assert!(f.tour.apply(
+                        n,
+                        Some(frame(n, style, lesson, false).to_string().as_bytes())
+                    ));
+                }
+            });
+            let target = reveal::target(ui, "Command bar");
+            assert_eq!(reveal::requests(ui), [target]);
+            assert!(f.tour.apply(
+                4,
+                Some(frame(4, style, "splits", false).to_string().as_bytes())
+            ));
+            assert!(!f.tour.apply(5, None));
+            assert!(reveal::requests(ui).is_empty());
+        });
+    }
+}
+
+#[test]
+fn only_the_fixed_mac_skip_failure_can_be_shown_and_then_withdrawn() {
+    const MESSAGE: &str = "Couldn’t save setup.";
+    for lesson in ["spaces", "pins", "commandBar", "splits", "glance"] {
+        exercise(|ui, mut f| {
+            assert!(f.tour.apply(
+                1,
+                Some(frame(1, "mac", lesson, false).to_string().as_bytes())
+            ));
+            let skip = button(ui, "Skip Setup");
+            click(ui, skip);
+            assert_eq!(
+                f.events.take(),
+                [format!("1|{WINDOW}|{SESSION}|1|setupTour|skip")]
+            );
+            let mut failed = frame(2, "mac", lesson, false);
+            failed["failure"] = json!(MESSAGE);
+            assert!(f.tour.apply(2, Some(failed.to_string().as_bytes())));
+            let target = reveal::target(ui, MESSAGE);
+            assert_eq!(reveal::requests(ui), [target]);
+            let retry = button(ui, "Skip Setup");
+            click(ui, skip);
+            click(ui, retry);
+            assert_eq!(
+                f.events.take(),
+                [format!("1|{WINDOW}|{SESSION}|2|setupTour|skip")]
+            );
+            assert!(f.tour.apply(
+                3,
+                Some(frame(3, "mac", lesson, false).to_string().as_bytes())
+            ));
+            assert!(!ui.inspect().iter().any(|node| node.text == MESSAGE));
+        });
+    }
+    for (style, message) in [
+        ("mac", Value::Null),
+        ("mac", json!("raw error")),
+        ("windows", json!(MESSAGE)),
+    ] {
+        exercise(|ui, mut f| {
+            let mut rejected = frame(1, style, "pins", false);
+            rejected["failure"] = message;
+            assert!(!f.tour.apply(1, Some(rejected.to_string().as_bytes())));
+            assert!(!ui
+                .inspect()
+                .iter()
+                .any(|node| node.kind == 15 || node.text == MESSAGE));
+        });
+    }
 }

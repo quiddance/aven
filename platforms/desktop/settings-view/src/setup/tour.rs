@@ -1,7 +1,7 @@
 //! Inactive lesson presentations. Only the owner may advance the tour.
 use super::{
     navigation::Navigation,
-    stage::{mac_heading, Content, Stage},
+    stage::{failure_text, mac_heading, save_failed, Content, Stage},
     windows_heading,
 };
 use crate::preferences::{present, symbol, Binding};
@@ -30,6 +30,8 @@ struct Frame {
     replay: bool,
     #[serde(default, deserialize_with = "present")]
     shortcut: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    failure: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -38,6 +40,7 @@ struct Tour {
     lesson: Lesson,
     replay: bool,
     shortcut: Option<String>,
+    failed: bool,
 }
 
 pub struct SetupTour(Stage<Tour>);
@@ -89,6 +92,7 @@ impl SetupTour {
                 lesson,
                 replay: frame.replay,
                 shortcut: frame.shortcut,
+                failed: save_failed(mac, frame.failure.as_deref())?,
             })
         })
     }
@@ -236,7 +240,7 @@ impl Content for Tour {
                     |ui| {
                         ui.text(|| "Aven".into())
                             .style(|| style! {font_size:18,font_weight:600});
-                        mac_heading(ui, lesson.title(), detail);
+                        mac_heading(ui, lesson.title(), detail, !self.failed);
                         ui.row(style! {gap:8,align:Align::Center}, |ui| {
                             symbol(ui, lesson.glyph(true), 12., false);
                             ui.text(move || instruction.clone()).style(|| {
@@ -244,6 +248,9 @@ impl Content for Tour {
                                 shrink:1,min_width:0}
                             });
                         });
+                        if self.failed {
+                            failure_text(ui).scroll_into_view();
+                        }
                     },
                 );
                 ui.separator(Orientation::Vertical);
@@ -258,7 +265,7 @@ impl Content for Tour {
             ui.row(style! {}, |ui| symbol(ui, lesson.glyph(false), 34., false));
             ui.text(move || format!("Tour  ·  {} of 5", lesson as usize + 1))
                 .style(|| style! {font_size:14,font_weight:600});
-            windows_heading(ui, lesson.title());
+            windows_heading(ui, lesson.title()).scroll_into_view();
             ui.text(move || lesson.windows_detail().into())
                 .style(|| style! {font_size:16});
             lesson.examples(ui, false);

@@ -92,10 +92,29 @@ impl<T: Content> Drop for Stage<T> {
     }
 }
 
-pub(super) fn mac_heading(ui: &mut Ui, title: &'static str, detail: &'static str) {
+const FAILURE: &str = "Couldn’t save setup.";
+
+pub(super) fn save_failed(mac: bool, failure: Option<&str>) -> Option<bool> {
+    match failure {
+        None => Some(false),
+        Some(FAILURE) if mac => Some(true),
+        _ => None,
+    }
+}
+
+pub(super) fn failure_text(ui: &mut Ui) -> eidos::Element {
+    let message = ui.text(|| FAILURE.into());
+    message.style(|| style! {font_size:12,error_text:true});
+    message
+}
+
+pub(super) fn mac_heading(ui: &mut Ui, title: &'static str, detail: &'static str, reveal: bool) {
     ui.column(style! {gap:8}, |ui| {
         let heading = ui.text(move || title.into());
         heading.accessibility_heading(1);
+        if reveal {
+            heading.scroll_into_view();
+        }
         heading.style(|| style! {font_family:"Georgia",font_size:32,foreground:0x242629ff});
         ui.text(move || detail.into())
             .style(|| style! {font_size:13,foreground:0x635e57ff});
