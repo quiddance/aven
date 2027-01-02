@@ -1896,6 +1896,8 @@ The current Core128/WinUI75/Chromium `6DAF0DDF…` ordinary-display Quick View r
 
 ### Hover preview and Glance
 
+**Shared Glance preview, 2 January 2027 UTC.** The inactive [Open in Space controls](../plans/eidos/glance-promotion.md) share one destination menu on both desktops. The primary button targets the current Space. Choose Space lists destinations in order and allows eligible alternatives when the current target is unavailable. Dismissing the menu leaves the page unchanged. Mac displays the ⌘O hint. The preview adds no motion and stops at a validated proposal. The native path still owns shortcuts, actual transfers, focus and transitions. The preview uses a text menu trigger. Exact chevron placement, Windows shortcut help, screen reader output and guest comparisons remain open.
+
 Mac Glance page colors, 11 December 2026: the material background belongs only
 to Glance’s address-bar row. The page area does not inherit its vibrancy, so the
 same web content keeps its regular-tab colors in light and dark appearance.

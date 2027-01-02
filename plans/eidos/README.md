@@ -2,6 +2,10 @@
 
 See the [case-by-case Eidos UI coverage](ui-coverage.md) for a count of interactions with a rendered control and the limits of that estimate.
 
+## Main reconciliation on 2 January 2027
+
+[Windows ARM64 installer rehearsal #331](https://github.com/quiddance/aven/pull/331) entered the integration branch at main `1e654a7d`. Its changes leave the standalone [preset comparison](profile-icon-grid.md) inputs unchanged. [Glance destinations](glance-promotion.md) add one partially rendered group on each desktop.
+
 ## Main reconciliation on 1 January 2027
 
 From `f7c1719f` through `890f4ff2` in draft #293.
