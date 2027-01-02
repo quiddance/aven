@@ -945,3 +945,6 @@ fn sibling_actions_retire_pending_choices_without_changing_their_own_route() {
         assert_eq!(events[0]["kind"], kind);
     }
 }
+
+#[path = "support/rename.rs"]
+mod rename;

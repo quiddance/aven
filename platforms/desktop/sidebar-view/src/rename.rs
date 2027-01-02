@@ -192,6 +192,16 @@ impl Editor {
         self.0.serial
     }
 
+    pub fn matches_menu(
+        &self,
+        menus: &tab_menu::Binding,
+        platform: super::footer::Platform,
+    ) -> bool {
+        let frame = &self.0.frame;
+        let mac = platform == super::footer::Platform::Mac;
+        (frame.style == "mac") == mac && menus.matches_target(&frame.presentation, &frame.tab, mac)
+    }
+
     fn retry(&self, frame: &Frame) -> bool {
         let state = &self.0;
         let old = &state.frame;

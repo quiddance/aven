@@ -169,6 +169,13 @@ impl HeadingView {
         }
     }
 
+    pub(super) fn matches(&self, heading: &Heading) -> bool {
+        self.current.with(|m| {
+            m.as_ref()
+                .is_some_and(|active| !active.used && &active.heading == heading)
+        })
+    }
+
     /// A new grant or a new toggle requires a fresh presentation from the owner.
     pub fn apply(&self, heading: Option<Heading>) -> bool {
         let Some(heading) = heading.filter(Heading::valid) else {

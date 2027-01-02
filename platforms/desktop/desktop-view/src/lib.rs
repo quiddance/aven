@@ -6,7 +6,8 @@ pub mod switcher;
 pub mod toast;
 pub use host::{
     mount_window, mount_window_with_command_editor, mount_window_with_command_overlay,
-    mount_window_with_page, mount_window_with_toolbar, CommandOwner, CommandSource,
+    mount_window_with_page, mount_window_with_rename, mount_window_with_toolbar, CommandOwner,
+    CommandSource, RenameHandle,
 };
 pub use toast::ToastView;
 
@@ -14,7 +15,7 @@ use aven_find_ui::{Appearance, FindIntent, FindSnapshot, FindView};
 use aven_sidebar_view::{
     footer::Platform,
     heading::{Heading, HeadingView, Toggle},
-    Intent as SidebarIntent, SidebarView,
+    Attachment, Intent as SidebarIntent, SidebarView,
 };
 use commands::CommandSlot;
 pub use commands::{CommandEvent, CommandRoute, CommandScope};
@@ -62,6 +63,13 @@ impl PartialEq for Editor {
 
 type HostOutput = Box<dyn Fn(&[u8])>;
 
+type RenameEdit = Box<dyn Fn(&str, u64, &str) -> bool>;
+struct SidebarHost {
+    platform: Platform,
+    menu: HostOutput,
+    rename: Option<(RenameEdit, HostOutput)>,
+}
+
 pub struct DesktopView {
     window: String,
     latest: Option<u64>,
@@ -85,10 +93,10 @@ impl DesktopView {
         window: String,
         with_page: bool,
         dismiss: Option<commands::Dismiss>,
-        sidebar_host: Option<(Platform, HostOutput)>,
+        sidebar_host: Option<SidebarHost>,
         emit: impl Fn(Intent) -> bool + 'static,
     ) -> Self {
-        let (platform, menu_output) = sidebar_host.unzip();
+        let platform = sidebar_host.as_ref().map(|host| host.platform);
         let receiver = Rc::new(emit);
         let weak = Rc::downgrade(&receiver);
         let emit = Rc::new(move |intent| weak.upgrade().is_some_and(|send| send(intent)));
@@ -149,8 +157,13 @@ impl DesktopView {
                 let activate = move |intent| {
                     clicks(Intent::Sidebar(intent));
                 };
-                sidebar = Some(match menu_output {
-                    Some(output) => SidebarView::mount_with_tab_menu(ui, activate, output),
+                sidebar = Some(match sidebar_host {
+                    Some(SidebarHost {
+                        menu,
+                        rename: Some((edit, finish)),
+                        ..
+                    }) => SidebarView::mount_with_rename(ui, activate, menu, edit, finish),
+                    Some(host) => SidebarView::mount_with_tab_menu(ui, activate, host.menu),
                     None => SidebarView::mount(ui, activate),
                 });
             });
@@ -194,7 +207,7 @@ impl DesktopView {
         revision: u64,
         snapshot: Option<Snapshot<'_>>,
         heading: Option<Heading>,
-        tab_menu: Option<&[u8]>,
+        attachment: Option<Attachment<'_>>,
     ) -> bool {
         if window != self.window || self.latest.is_some_and(|last| revision <= last) {
             return false;
@@ -205,12 +218,12 @@ impl DesktopView {
             return true;
         };
         let accepted = match (&self.heading, heading) {
-            (Some((_, view)), Some(header)) => self.sidebar.apply_with_heading_and_menu(
+            (Some((_, view)), Some(header)) => self.sidebar.apply_with_heading_and_attachment(
                 view,
                 window,
                 snapshot.space,
                 Some((header, snapshot.sidebar)),
-                tab_menu,
+                attachment,
             ),
             (None, Some(_)) => false,
             (_, None) => {

@@ -116,7 +116,7 @@ final class DesktopToolbarBinding {
         return selection.navigation == nil || navigation.isCurrent()
     }
 
-    func present(send: (Data) -> Bool) -> Bool {
+    func present(retainingSelection: Bool = false, send: (Data) -> Bool) -> Bool {
         guard !busy else { return false }
         busy = true
         var accepted = false
@@ -128,7 +128,8 @@ final class DesktopToolbarBinding {
         cancelled = false
         guard revision < .max else { return false }
         revision += 1
-        guard let selection = read(), !cancelled, selection.consistent else { return false }
+        guard let selection = read(), !cancelled, selection.consistent, !retainingSelection || selection == displayed
+        else { return false }
         sample.value = selection
         guard let label = address.present() else { return false }
         let buttons = selection.navigation == nil ? nil : navigation.present()

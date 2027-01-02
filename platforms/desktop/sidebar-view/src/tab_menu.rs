@@ -92,6 +92,8 @@ struct Frame {
 }
 
 struct Grant {
+    tab: Id,
+    mac: bool,
     session: Id,
     presentation: Id,
     children: Vec<String>,
@@ -166,6 +168,8 @@ impl Frame {
         }
         let mac = host == Some("mac");
         let token = Token(Rc::new(Grant {
+            tab: self.tab,
+            mac,
             session,
             presentation,
             children,
@@ -313,6 +317,13 @@ impl Binding {
             emit,
             rows,
         }
+    }
+
+    pub fn matches_target(&self, presentation: &Id, tab: &Id, mac: bool) -> bool {
+        self.last.borrow().as_ref().is_some_and(|last| {
+            let grant = &last.0;
+            &grant.presentation == presentation && &grant.tab == tab && grant.mac == mac
+        })
     }
 
     pub fn used(&self, session: &Id) -> bool {

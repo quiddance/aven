@@ -31,8 +31,7 @@ final class DesktopWindowTabMenuTests: XCTestCase {
     private func event(_ frame: Data, _ action: String, kind: String = "tabMenu") throws -> Data {
         let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
         let content = try XCTUnwrap(envelope["content"] as? [String: Any])
-        let menu = try XCTUnwrap(content["tab_menu"] as? [String: Any])
-        let move = try XCTUnwrap(menu["moveTo"] as? [String: Any])
+        let menu = try XCTUnwrap(content[kind == "rename" ? "rename" : "tab_menu"] as? [String: Any])
         let token = try XCTUnwrap(content["sidebar_token"] as? String)
         let window = try XCTUnwrap(envelope["window"] as? String)
         let space = try XCTUnwrap(content["space"] as? String)
@@ -41,15 +40,17 @@ final class DesktopWindowTabMenuTests: XCTestCase {
         XCTAssertEqual(menu["presentation"] as? String, token)
         XCTAssertNotNil(content["heading"])
         XCTAssertNotNil(content["toolbar"])
-        let website = try XCTUnwrap(menu["websiteProfile"] as? [String: Any])
-        let target: [String: Any]
-        if action.hasPrefix("choose|") {
-            target = website
-        } else {
-            target = action.hasPrefix("move|") || action == "new" ? move : menu
+        var target = menu
+        if kind != "rename" {
+            let website = try XCTUnwrap(menu["websiteProfile"] as? [String: Any])
+            let move = try XCTUnwrap(menu["moveTo"] as? [String: Any])
+            if action.hasPrefix("choose|") { target = website }
+            if action.hasPrefix("move|") || action == "new" { target = move }
         }
+        let revision = try XCTUnwrap(target["revision"] as? UInt64)
         let session = try XCTUnwrap(target["session"] as? String)
-        let payload = kind == "sidebar" ? "1|\(window)|\(space)|\(token)|\(action)" : "1|\(session)|1|\(action)"
+        let payload =
+            kind == "sidebar" ? "1|\(window)|\(space)|\(token)|\(action)" : "1|\(session)|\(revision)|\(action)"
         return try JSONSerialization.data(
             withJSONObject: [
                 "version": 1, "revision": try XCTUnwrap(envelope["revision"] as? UInt64),
@@ -281,5 +282,160 @@ final class DesktopWindowTabMenuTests: XCTestCase {
                 frame = $0; return false
             })
         XCTAssertNil(root.resolveTabMenu(try event(frame, "window"), state: state, current: sample))
+    }
+}
+
+extension DesktopWindowTabMenuTests {
+    private func beginRename(_ root: Root, state: DesktopSidebarState, sample: Root.TabMenu) throws -> Data {
+        let find = Root.Find(
+            document: 1, generation: 1, queryRevision: 1, count: "1/2", spokenCount: "1 of 2",
+            previous: true, next: true, close: true, replacement: "Test")
+        var frame = Data()
+        XCTAssertTrue(
+            root.present(state, find: find, bar: nil, headingIcon: icon, tabMenu: sample) {
+                frame = $0
+                return true
+            })
+        XCTAssertFalse(root.presentRename(state, rootRevision: root.revision, current: sample) { _ in true })
+        let click = try event(frame, "rename")
+        XCTAssertEqual(
+            root.resolveTabMenu(click, state: state, current: sample), .rename(space: sample.space, tab: sample.tab))
+        XCTAssertNil(root.resolveTabMenu(click, state: state, current: sample))
+        return frame
+    }
+
+    private func content(_ frame: Data) throws -> NSDictionary {
+        let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? NSDictionary)
+        return try XCTUnwrap(envelope["content"] as? NSDictionary)
+    }
+
+    func testRenameContinuesSidebarAndFindOnlyForCurrentWindowRevision() throws {
+        for windows in [false, true] {
+            let (fixture, state, initial) = try setupMenu(windows: windows)
+            let original = fixture.owner.rawSnapshot
+            var sample = initial
+            sample.host =
+                windows
+                ? .windows(row: 17, duplicate: true, window: 18, editing: .init(actions: 1, rename: 2))
+                : .macOS(showWindow: true, editing: true)
+            let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            let previous = try content(beginRename(root, state: state, sample: sample))
+            var frame = Data()
+            func show(_ revision: UInt64, failed: Bool = false) -> Bool {
+                root.presentRename(state, rootRevision: revision, failed: failed, current: sample) {
+                    frame = $0
+                    return true
+                }
+            }
+            XCTAssertTrue(show(1))
+            XCTAssertFalse(show(1))
+            XCTAssertFalse(show(2))
+            let current = try content(frame)
+            XCTAssertNil(current["tab_menu"])
+            XCTAssertEqual(current["sidebar_token"] as? String, previous["sidebar_token"] as? String)
+            for field in ["sidebar", "heading"] {
+                XCTAssertEqual(current[field] as? NSDictionary, previous[field] as? NSDictionary)
+            }
+            let toolbar = try XCTUnwrap(current["toolbar"] as? NSDictionary)
+            let initialToolbar = try XCTUnwrap(previous["toolbar"] as? NSDictionary)
+            XCTAssertEqual(toolbar["page"] as? UInt64, initialToolbar["page"] as? UInt64)
+            XCTAssertNotEqual(toolbar["revision"] as? UInt64, initialToolbar["revision"] as? UInt64)
+            let find = try XCTUnwrap(current["find"] as? NSDictionary)
+            let findState = try XCTUnwrap(find["state"] as? NSDictionary)
+            XCTAssertNil(findState["replace_query"])
+            XCTAssertEqual(findState["count"] as? String, "1/2")
+            let field = try XCTUnwrap(current["rename"] as? NSDictionary)
+            let session = try XCTUnwrap(UUID(uuidString: XCTUnwrap(field["session"] as? String)))
+            let draft = "  New name  "
+            XCTAssertFalse(
+                root.editRename(
+                    rootRevision: 1, session: session, revision: 1, draft: draft, state: state, current: sample))
+            XCTAssertTrue(
+                root.editRename(
+                    rootRevision: 2, session: session, revision: 1, draft: draft, state: state, current: sample))
+            let submit = try event(frame, "submit", kind: "rename")
+            XCTAssertNil(root.resolve(submit, state: state))
+            XCTAssertEqual(
+                root.resolveRename(submit, state: state, current: sample),
+                .save(space: sample.space, tab: sample.tab, name: "New name"))
+            XCTAssertNil(root.resolveRename(submit, state: state, current: sample))
+            XCTAssertEqual(show(2, failed: true), windows)
+            if windows {
+                let retry = try XCTUnwrap(content(frame)["rename"] as? NSDictionary)
+                XCTAssertEqual(retry["draft"] as? String, draft)
+                XCTAssertEqual(retry["revision"] as? UInt64, 2)
+                XCTAssertNil(root.resolveRename(submit, state: state, current: sample))
+                XCTAssertFalse(show(2, failed: true))
+                let cancel = try event(frame, "cancel", kind: "rename")
+                XCTAssertEqual(root.resolveRename(cancel, state: state, current: sample), .cancel)
+                XCTAssertNil(root.resolveRename(cancel, state: state, current: sample))
+            }
+            XCTAssertEqual(fixture.owner.rawSnapshot, original)
+        }
+    }
+
+    func testRenameRechecksForegroundAfterToolbarReaderBeforeReturningProposal() throws {
+        let (fixture, state, initial) = try setupMenu(windows: true)
+        var sample = initial
+        sample.host = .windows(row: 17, duplicate: true, window: 18, editing: .init(actions: 1, rename: 2))
+        var onRead: (() -> Void)?
+        let root = Root(owner: fixture.owner, window: fixture.window) {
+            onRead?()
+            return fixture.selection
+        }
+        _ = try beginRename(root, state: state, sample: sample)
+        var frame = Data()
+        XCTAssertTrue(
+            root.presentRename(state, rootRevision: 1, current: sample) {
+                frame = $0
+                return true
+            })
+        let submit = try event(frame, "submit", kind: "rename")
+        onRead = {
+            XCTAssertNil(root.resolveRename(submit, state: state, current: sample))
+            sample.admitted = false
+        }
+        XCTAssertNil(root.resolveRename(submit, state: state, current: sample))
+        XCTAssertFalse(sample.admitted)
+        onRead = nil
+        sample.admitted = true
+        XCTAssertNil(root.resolveRename(submit, state: state, current: sample))
+    }
+
+    func testRenameRejectsRevokedAdmissionAndChangedToolbarOnDelivery() throws {
+        for reason in ["refresh", "selection", "read", "send", "denial", "sibling"] {
+            let (fixture, state, initial) = try setupMenu()
+            var sample = initial
+            sample.host = .macOS(showWindow: true, editing: true)
+            var onRead: (() -> Void)?
+            let root = Root(owner: fixture.owner, window: fixture.window) {
+                onRead?()
+                return fixture.selection
+            }
+            let menu = try beginRename(root, state: state, sample: sample)
+            switch reason {
+            case "refresh": XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
+            case "selection": fixture.selection.generation = UUID()
+            case "read":
+                onRead = {
+                    XCTAssertFalse(root.clear { _ in true })
+                    root.retireTabMenu()
+                }
+            case "sibling": _ = root.resolve(try event(menu, "toggle", kind: "sidebar"), state: state)
+            default: break
+            }
+            var sent = false
+            XCTAssertFalse(
+                root.presentRename(state, rootRevision: 1, current: sample) { _ in
+                    sent = true
+                    if reason == "send" { root.retireTabMenu() }
+                    if reason == "denial" { sample.admitted = false }
+                    return true
+                }, reason)
+            XCTAssertEqual(sent, reason == "send" || reason == "denial")
+            onRead = nil
+            sample.admitted = true
+            XCTAssertFalse(root.presentRename(state, rootRevision: root.revision, current: sample) { _ in true })
+        }
     }
 }
