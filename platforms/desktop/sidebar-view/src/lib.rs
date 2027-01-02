@@ -166,7 +166,7 @@ impl Item {
     }
 }
 
-type Emit = Rc<dyn Fn(u64, Intent)>;
+type Emit = Rc<dyn Fn(u64, Intent, Option<tab_menu::Opening>)>;
 
 fn button(
     ui: &mut Ui,
@@ -183,7 +183,10 @@ fn button(
     let row = ui.list_item_content(
         label.with(|item| item.label.clone()),
         move || selected.with(|item| item.active),
-        move || emit(generation, click.with(|item| item.intent.clone())),
+        move || {
+            let (intent, opening) = click.with(|item| (item.intent.clone(), item.menu.clone()));
+            emit(generation, intent, opening);
+        },
         |ui| {
             ui.text(move || control.with(|item| item.title.clone()));
             ui.text(move || status.with(|item| item.status.clone()));
@@ -226,10 +229,14 @@ impl SidebarView {
         let rows = items.clone();
         // A parent may batch an invalidation with other changes before Eidos retires old nodes.
         let current = items.clone();
-        let send: Emit = Rc::new(move |generation, intent| {
+        let send: Emit = Rc::new(move |generation, intent, opening| {
             let present = current.with(|rows| {
                 rows.iter().any(|row| {
-                    row.key.0 == generation && row.controls.iter().any(|c| c.intent == intent)
+                    row.key.0 == generation
+                        && row
+                            .controls
+                            .iter()
+                            .any(|c| c.intent == intent && c.menu == opening)
                 })
             });
             if present {

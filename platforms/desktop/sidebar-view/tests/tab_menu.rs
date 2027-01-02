@@ -92,6 +92,38 @@ fn changing_attachment_replaces_only_the_addressed_button() {
     assert!(!apply(&view, 2, &frame(2)));
 }
 
+fn click(ui: &mut Ui, target: u32) {
+    // SAFETY: the test owns the live UI and sends a synchronous click.
+    unsafe {
+        assert_eq!(eidos_ui_event(ui, target, 0, Bytes::default(), 0), 1);
+    }
+}
+
+#[test]
+fn a_consumed_menu_revokes_an_already_queued_click_on_the_same_row() {
+    for (action, command) in [(1, "duplicate"), (2, "window")] {
+        let (mut ui, view, events) = mount();
+        assert!(apply(&view, 1, &frame(1)));
+        let target = node(&ui, "Regular");
+        let menu = open(&mut ui, target);
+        batch(|| {
+            invoke(&mut ui, &menu, action);
+            click(&mut ui, target);
+        });
+        assert_eq!(
+            *events.borrow(),
+            [format!("1|{}|1|{command}", id(101)).into_bytes()]
+        );
+        let fresh = node(&ui, "Regular");
+        assert_ne!(fresh, target);
+        click(&mut ui, fresh);
+        assert_eq!(
+            events.borrow()[1],
+            format!("1|{}|{}|{}|tab|{}", id(0), id(1), id(201), id(7)).into_bytes()
+        );
+    }
+}
+
 #[test]
 fn a_queued_choice_cannot_cross_refresh_click_or_retirement() {
     let (mut ui, view, events) = mount();
@@ -105,10 +137,7 @@ fn a_queued_choice_cannot_cross_refresh_click_or_retirement() {
     assert!(events.borrow().is_empty());
     let current = open(&mut ui, target);
     batch(|| {
-        // SAFETY: the test owns the live UI and sends a synchronous click.
-        unsafe {
-            assert_eq!(eidos_ui_event(&mut ui, target, 0, Bytes::default(), 0), 1);
-        }
+        click(&mut ui, target);
         invoke(&mut ui, &current, 2);
     });
     assert_eq!(
