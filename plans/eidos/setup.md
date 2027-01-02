@@ -212,3 +212,32 @@ and paired [Swift](../../tools/eidos-settings-check/main.swift) and
 [Rust](../../platforms/desktop/settings-view/examples/search_exchange.rs)
 exchange use synthetic openings. Native wizard composition, keyboard focus,
 actual screen-reader output, transition timing and pixel parity remain open.
+
+## Composed preference pages · QUI-884
+
+The [page](../../platforms/desktop/settings-view/src/setup/composition.rs)
+mounts one of the three existing choice panels in a scroll view and keeps
+the same navigation row outside it. On Mac this is the choice column only.
+Windows centers its content up to 590 units wide. Pass the inner blocking
+row width separately from the width of the outer footer. Reflow preserves
+the current controls.
+
+Create a fresh [page owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSetupPage.swift)
+for a single step and opening. Bind the body and navigation to distinct
+sessions. Apply the two original frames together with the same revision.
+A mismatch in page, default status or style, a missing frame, a repeated
+revision or a decoding failure withdraws both halves. A new opening is
+required to change the step or platform. The first proposal spends the
+whole presentation. In particular a pending search change must prevent
+Save from using the old value, even during one batch. A Windows launch
+report can refresh both halves only for the corresponding accepted request.
+
+On 2 January 2027 UTC the behavioral sources were the Mac and Windows
+setup views on main `40c5a02f` listed above and the shared owners from
+`4692f4bf`. The [page tests](../../platforms/desktop/settings-view/tests/setup_page.rs)
+cover reflow, withdrawal and competing actions. The paired exchange selects
+Bing with a queued Save, then requests Save with a queued Google selection.
+Only the first action in each pair should reach the owner. The preview
+does not persist preferences or request system changes. Artwork, window
+focus, page transitions, native interaction and visual comparisons of
+the composed pages remain unverified.
