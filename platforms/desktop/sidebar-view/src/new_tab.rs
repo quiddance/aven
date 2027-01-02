@@ -38,7 +38,7 @@ impl Hint {
         }
     }
 
-    pub fn style(&self, style: &mut Style) {
+    fn style(&self, style: &mut Style) {
         style.padding_x = Some(if self.mac { 12. } else { 10. });
         style.padding_y = Some(0.);
         style.height = Some(36.);
@@ -47,7 +47,28 @@ impl Hint {
     }
 }
 
-pub(super) fn content(ui: &mut Ui, hint: Signal<Hint>) {
+/// Mount the same standalone New Tab row without a shortcut grant.
+pub fn mount_new_tab(ui: &mut Ui, platform: Platform, activate: impl FnMut() + 'static) {
+    mount(ui, eidos::signal(Hint::plain(Some(platform), 0)), activate);
+}
+
+pub(super) fn mount(ui: &mut Ui, hint: Signal<Hint>, activate: impl FnMut() + 'static) {
+    let row = ui.selectable_row(
+        "New Tab",
+        || false,
+        activate,
+        |ui| content(ui, hint.clone()),
+    );
+    bind(&row, hint.clone());
+    let tokens = ui.tokens();
+    row.style(move || {
+        let mut style = tokens.list_item_style();
+        hint.with(|help| help.style(&mut style));
+        style
+    });
+}
+
+fn content(ui: &mut Ui, hint: Signal<Hint>) {
     ui.decorative_text(|| footer::PLUS.into()).style(move || {
         let mac = hint.with(|h| h.mac);
         let mut glyph = footer::catalog_style(if mac { 13. } else { 15. });
@@ -65,7 +86,7 @@ pub(super) fn content(ui: &mut Ui, hint: Signal<Hint>) {
     });
 }
 
-pub(super) fn bind(row: &Element, hint: Signal<Hint>) {
+fn bind(row: &Element, hint: Signal<Hint>) {
     let tooltip = hint.clone();
     row.tooltip(move || tooltip.with(|h| h.help.clone()));
     row.windows_accelerator_key(move || hint.with(|h| h.accelerator.clone()));

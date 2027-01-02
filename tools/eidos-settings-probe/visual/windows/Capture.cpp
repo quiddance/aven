@@ -1,7 +1,10 @@
-// Inactive, synthetic Profiles header or icon presets. Read only this XAML
-// grid.
+// Inactive, synthetic Profiles header, icon presets or New Tab. Read only this
+// XAML grid.
 #include "WinFixture.h"
 #include "../ProfileCapture.h"
+#ifdef AVEN_NEW_TAB_CAPTURE
+#include "../NewTabCapture.h"
+#endif
 
 #include <chrono>
 #include <cmath>
@@ -19,10 +22,23 @@
 #pragma comment(lib, "dwrite.lib")
 
 #include "ProfileSettings.h"
+#include "SidebarStyle.h"
 
 namespace {
 using Tree = xaml::Media::VisualTreeHelper;
 using AX = xaml::Automation::AutomationProperties;
+#if defined(AVEN_NEW_TAB_CAPTURE) && defined(AVEN_PRESET_CAPTURE)
+#error Select only one collector
+#endif
+#ifdef AVEN_NEW_TAB_CAPTURE
+constexpr bool newTab = true;
+constexpr bool presets = false;
+constexpr int widths[] = {300, 244};
+constexpr auto createRoot = [](uint32_t platform, int width, int) {
+  return aven_new_tab_capture_create(platform, static_cast<float>(width));
+};
+#else
+constexpr bool newTab = false;
 #ifdef AVEN_PRESET_CAPTURE
 constexpr bool presets = true;
 constexpr auto createRoot = aven_preset_capture_create;
@@ -32,8 +48,10 @@ constexpr bool presets = false;
 constexpr auto createRoot = aven_profile_capture_create;
 constexpr int widths[] = {560, 460};
 #endif
-constexpr int contentHeight = presets ? 190 : 176;
-constexpr int height = 216;
+#endif
+constexpr int margin = newTab ? 0 : 50;
+constexpr int contentHeight = newTab ? 36 : presets ? 190 : 176;
+constexpr int height = newTab ? 36 : 216;
 constexpr int inset = (height - contentHeight) / 2;
 constexpr auto& catalog = aven::winui::kSpaceIcons;
 static_assert(std::wstring_view(catalog[0].name) == L"Circle" &&
@@ -81,19 +99,21 @@ void CheckFontFile() {
   winrt::check_hresult(
       factory->CreateFontFace(DWRITE_FONT_FACE_TYPE_TRUETYPE, 1, files, 0,
                               DWRITE_FONT_SIMULATIONS_NONE, face.put()));
-  auto check = [&](const wchar_t* symbol) {
-    const auto glyph = aven::icons::FontGlyph(symbol);
+  auto checkGlyph = [&](const wchar_t* glyph) {
     Require(glyph && glyph[0] && !glyph[1], "missing profile icon");
     const UINT32 code = glyph[0];
     UINT16 index{};
     winrt::check_hresult(face->GetGlyphIndices(&code, 1, &index));
     Require(index != 0, "profile glyph unavailable");
   };
-  if (presets) {
+  if (newTab) {
+    checkGlyph(L"\uE710");  // SidebarStyle.h, the catalog's plus alias.
+    checkGlyph(aven::icons::FontGlyph(L"plus"));
+  } else if (presets) {
     for (const auto& icon : catalog)
-      check(icon.symbol);
+      checkGlyph(aven::icons::FontGlyph(icon.symbol));
   } else {
-    check(L"person.crop.circle.fill");
+    checkGlyph(aven::icons::FontGlyph(L"person.crop.circle.fill"));
   }
 }
 
@@ -174,7 +194,7 @@ struct PresetGrid {
     // Never modify or crop any pixel sent to the comparator.
     const int left = 25 + static_cast<int>(x + w / 2) - 10;
     const int top = inset + static_cast<int>(y + h / 2) - 10;
-    const int stride = 4 * (width + 50);
+    const int stride = 4 * (width + margin);
     const auto start = pixels + top * stride + left * 4;
     for (int row = 0; row < 20; ++row)
       for (int col = 0; col < 20; ++col)
@@ -213,6 +233,78 @@ struct Header {
   }
 };
 
+// Same opaque untinted surface and normal-contrast foreground as
+// BrowserBackground::Apply. Both roots render over the same solid brush.
+using Rgba = winrt::Windows::UI::Color;
+Rgba Background(xaml::ElementTheme theme) {
+  return theme == xaml::ElementTheme::Dark
+             ? aven::winui::Color(aven::desktop::appearance::kDarkBackground)
+             : Rgba{255, 255, 255, 255};
+}
+
+struct NewTabRow {
+  controls::Button button{nullptr};
+
+  void Inspect(const xaml::DependencyObject& node) {
+    if (auto found = node.try_as<controls::Button>()) {
+      Require(!button, "duplicate New Tab button");
+      button = found;
+      return;
+    }
+    for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
+      Inspect(Tree::GetChild(node, i));
+  }
+
+  void Verify(const controls::Grid& surface,
+              int width,
+              xaml::ElementTheme theme,
+              const uint8_t* pixels) const {
+    Require(button && button.IsLoaded() && button.IsEnabled() &&
+                button.FocusState() == xaml::FocusState::Unfocused &&
+                button.ActualTheme() == theme &&
+                AX::GetName(button) == L"New Tab" &&
+                button.ActualWidth() == width && button.ActualHeight() == 36,
+            "unexpected New Tab button");
+    const auto point = button.TransformToVisual(surface).TransformPoint({0, 0});
+    Require(point.X == 0 && point.Y == 0, "New Tab row offset");
+    const auto children = button.Content().as<controls::Panel>().Children();
+    Require(children.Size() == 2, "unexpected New Tab contents");
+    const auto title = children.GetAt(1).as<controls::TextBlock>();
+    Require(title.IsLoaded() && title.Text() == L"New Tab" &&
+                title.FontSize() == 13 && title.ActualWidth() > 0,
+            "wrong New Tab label");
+    const auto family = aven::winui::SharedIconFont().Source();
+    if (reference) {
+      const auto icon = children.GetAt(0).as<controls::FontIcon>();
+      Require(icon.IsLoaded() && icon.Glyph() == L"\uE710" &&
+                  icon.FontSize() == 15 && icon.FontFamily().Source() == family,
+              "wrong native plus");
+    } else {
+      const auto icon = children.GetAt(0).as<controls::TextBlock>();
+      Require(icon.IsLoaded() &&
+                  icon.Text() == aven::icons::FontGlyph(L"plus") &&
+                  icon.FontSize() == 15 && icon.FontFamily().Source() == family,
+              "wrong Eidos plus");
+    }
+    if (!pixels)
+      return;
+    const auto bg = Background(theme);
+    const uint8_t expected[] = {bg.B, bg.G, bg.R, 255};
+    Require(!std::memcmp(pixels, expected, 4), "unexpected New Tab background");
+    bool plus = false, text = false;
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x) {
+        const auto pixel = pixels + 4 * (y * width + x);
+        Require(pixel[3] == 255, "nonopaque New Tab capture");
+        if (std::memcmp(pixel, expected, 4)) {
+          plus |= x >= 8 && x < 33;
+          text |= x >= 37 && x < 125;
+        }
+      }
+    Require(plus && text, "blank New Tab artwork or title");
+  }
+};
+
 struct Probe : HiddenHost<Probe> {
   controls::Grid surface{nullptr};
   std::shared_ptr<int> life = std::make_shared<int>(0);
@@ -228,18 +320,32 @@ struct Probe : HiddenHost<Probe> {
   }
 
   void Create(int width, xaml::ElementTheme theme, int index) {
-    phase = presets ? "mount presets" : "mount header";
+    phase = newTab    ? "mount New Tab"
+            : presets ? "mount presets"
+                      : "mount header";
     panel.RequestedTheme(theme);
-    surface = aven::winui::SettingsBackground();
+    if (newTab) {
+      surface = controls::Grid();
+      surface.Background(aven::winui::Brush(Background(theme)));
+    } else {
+      surface = aven::winui::SettingsBackground();
+    }
     surface.RequestedTheme(theme);
     surface.HorizontalAlignment(xaml::HorizontalAlignment::Left);
-    surface.Width(width + 50);
+    surface.Width(width + margin);
     surface.Height(height);
-    surface.Padding({presets ? 25. : 24., inset, presets ? 25. : 26., inset});
+    if (!newTab)
+      surface.Padding({presets ? 25. : 24., inset, presets ? 25. : 26., inset});
     controls::StackPanel header;
     header.Spacing(12);
     surface.Children().Append(header);
-    if (reference && presets) {
+    if (reference && newTab) {
+      aven::winui::SidebarStyle style;
+      style.Apply(theme == xaml::ElementTheme::Dark ? Rgba{255, 245, 247, 250}
+                                                    : Rgba{255, 26, 32, 43},
+                  false);
+      header.Children().Append(style.NewTabButton());
+    } else if (reference && presets) {
       icons = aven::winui::IconPicker::Create(catalog[index ? 32 : 0].symbol,
                                               L"Use Default");
       // Keep the original scroll, loaded handler, tiles and selected state.
@@ -305,7 +411,7 @@ struct Probe : HiddenHost<Probe> {
     const auto origin = surface.TransformToVisual(panel).TransformPoint({0, 0});
     Require(surface.IsLoaded() && surface.ActualTheme() == theme &&
                 origin.X == 0 && origin.Y == 0 &&
-                surface.ActualWidth() == width + 50 &&
+                surface.ActualWidth() == width + margin &&
                 surface.ActualHeight() == height,
             "capture bounds or theme");
     Require(surface.Children().Size() == 1 &&
@@ -314,6 +420,12 @@ struct Probe : HiddenHost<Probe> {
                         .as<xaml::FrameworkElement>()
                         .ActualHeight() <= contentHeight,
             "content exceeds viewport");
+    if (newTab) {
+      NewTabRow row;
+      row.Inspect(surface);
+      row.Verify(surface, width, theme, pixels);
+      return;
+    }
     if (presets) {
       PresetGrid grid;
       grid.Inspect(surface);
@@ -367,13 +479,14 @@ struct Probe : HiddenHost<Probe> {
         const auto theme =
             dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
         for (int width : widths) {
-          panel.Width(width + 50);
-          const int rasterWidth = width + 50;
-          for (int index : {0, 1}) {
+          panel.Width(width + margin);
+          const int rasterWidth = width + margin;
+          for (int index = 0; index < (newTab ? 1 : 2); ++index) {
             // Preset reveal is a mount action. Profiles exercise an update.
             if (presets || index == 0)
               Create(width, theme, index);
-            Select(index);
+            if (!newTab)
+              Select(index);
             for (int turn = 0; turn < 2; ++turn) {
               surface.UpdateLayout();
               co_await compositor.RequestCommitAsync();
@@ -381,7 +494,9 @@ struct Probe : HiddenHost<Probe> {
               co_await ui;
               Require(!window.Visible(), "capture window became visible");
             }
-            phase = presets ? "render presets" : "render header";
+            phase = newTab    ? "render New Tab"
+                    : presets ? "render presets"
+                              : "render header";
             Verify(width, theme, index);
             xaml::Media::Imaging::RenderTargetBitmap bitmap;
             co_await bitmap.RenderAsync(surface);
@@ -395,7 +510,7 @@ struct Probe : HiddenHost<Probe> {
                     "unexpected raster dimensions");
             Verify(width, theme, index, pixels.data());
             Write(pixels, rasterWidth, dark, index);
-            if (presets || index == 1) {
+            if (newTab || presets || index == 1) {
               panel.Children().Clear();
               surface.Children().Clear();
               native.reset();
@@ -451,8 +566,9 @@ int wmain(int argc, wchar_t** argv) {
   Require(mode == L"--main" || mode == L"--candidate", "invalid capture mode");
   reference = mode == L"--main";
   RunHidden<Probe>();
-  std::fputs(presets ? "PASS: hidden WinUI preset capture\n"
-                     : "PASS: hidden WinUI Profiles capture\n",
+  std::fputs(newTab    ? "PASS: hidden WinUI New Tab capture\n"
+             : presets ? "PASS: hidden WinUI preset capture\n"
+                       : "PASS: hidden WinUI Profiles capture\n",
              stderr);
   return 0;
 }

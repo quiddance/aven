@@ -23,7 +23,13 @@ struct Frame {
     let width: Int
     let index: Int
 
-    #if PRESETS
+    #if NEW_TAB
+        static let widths = [300, 244]
+        static let journey = "sidebar-new-tab"
+        var size: CGSize { CGSize(width: CGFloat(width), height: 36) }
+        var state: String { "resting" }
+        var selection: String { "none" }
+    #elseif PRESETS
         static let widths = [412, 360]
         static let journey = "settings-presets"
         var size: CGSize { CGSize(width: CGFloat(width), height: 230) }
@@ -45,9 +51,13 @@ struct Frame {
         var frames: [Frame] = []
         for dark in [false, true] {
             for width in widths {
-                for index in 0...1 {
-                    frames.append(Frame(dark: dark, width: width, index: index))
-                }
+                #if NEW_TAB
+                    frames.append(Frame(dark: dark, width: width, index: 0))
+                #else
+                    for index in 0...1 {
+                        frames.append(Frame(dark: dark, width: width, index: index))
+                    }
+                #endif
             }
         }
         return frames
@@ -184,7 +194,25 @@ struct Frame {
                 root.visibleRect.contains(root.bounds),
                 root.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance
             else { throw Issue.environment }
-            #if PRESETS
+            #if NEW_TAB
+                guard !window.frame.contains(NSEvent.mouseLocation), NSEvent.pressedMouseButtons == 0,
+                    window.screen?.visibleFrame.contains(window.frame) == true
+                else { throw Issue.environment }
+                #if !REFERENCE
+                    func buttons(_ parent: NSView) -> [NSButton] {
+                        parent.subviews.flatMap { child -> [NSButton] in
+                            if let button = child as? NSButton { return [button] }
+                            return buttons(child)
+                        }
+                    }
+                    let matches = buttons(root)
+                    guard matches.count == 1, let button = matches.first, button.isEnabled,
+                        button.accessibilityLabel() == "New Tab", !button.isHiddenOrHasHiddenAncestor,
+                        button.convert(button.bounds, to: root) == root.bounds,
+                        button.visibleRect.contains(button.bounds)
+                    else { throw Issue.state }
+                #endif
+            #elseif PRESETS
                 try verifyPreset(root, window: window, bitmap: bitmap)
             #endif
         }
@@ -204,6 +232,12 @@ struct Frame {
                 }
             }
         }
+        #if NEW_TAB
+            // A blank viewport is never a valid resting row, even if both sides match.
+            guard let background = bytes.first,
+                stride(from: 0, to: bytes.count, by: 4).contains(where: { abs(Int(bytes[$0]) - Int(background)) > 16 })
+            else { throw Issue.image }
+        #endif
         try bytes.write(to: dest.appendingPathComponent(id + ".raw"), options: .withoutOverwriting)
         var row = try metadata(scale: scale)
         row["sha256"] = sha256(bytes)

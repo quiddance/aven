@@ -11,6 +11,7 @@ mod tab_icon;
 mod tab_menu;
 use aven_sidebar_ui::{Id, Key, Row, Sidebar, Snapshot, Tab};
 use eidos::{signal, style, GridTrack, Layout, Signal, Ui};
+pub use new_tab::mount_new_tab;
 pub use rename::RenameExit;
 use std::{cell::Cell, rc::Rc};
 
@@ -246,8 +247,13 @@ fn button(
     let tile = control.with(|c| c.essential_generation.is_some());
     let art = tab_icon::current(&control, decorations.faces.clone());
     let face = art.clone();
-    let new_tab =
-        control.with(|c| (c.intent.action == Action::NewTab).then(|| decorations.new_tab.clone()));
+    let activate = move || {
+        let (intent, opening) = click.with(|item| (item.intent.clone(), item.menu.clone()));
+        emit(generation, intent, opening, tile);
+    };
+    if control.with(|c| c.intent.action == Action::NewTab) {
+        return new_tab::mount(ui, decorations.new_tab.clone(), activate);
+    }
     let folder = control.with(|c| matches!(c.intent.action, Action::ToggleFolder(_)));
     let plain = folder.then(|| {
         let source = control.clone();
@@ -256,16 +262,11 @@ fn button(
     let row = ui.selectable_row(
         label.with(|item| item.label.clone()),
         move || selected.with(|item| item.active),
-        move || {
-            let (intent, opening) = click.with(|item| (item.intent.clone(), item.menu.clone()));
-            emit(generation, intent, opening, tile);
-        },
+        activate,
         |ui| {
             if tile {
                 let tile = counts::Tile::new(&control, decorations, art.unwrap());
                 counts::content(ui, control, tile);
-            } else if let Some(help) = &new_tab {
-                new_tab::content(ui, help.clone());
             } else if let Some(plain) = &plain {
                 folder::content(ui, control, plain.clone());
             } else if let Some(face) = art {
@@ -278,9 +279,6 @@ fn button(
     );
     let tokens = ui.tokens();
     let layout = face.clone();
-    if let Some(help) = &new_tab {
-        new_tab::bind(&row, help.clone());
-    }
     row.style(move || {
         let mut style = tokens.list_item_style();
         if tile {
@@ -288,8 +286,6 @@ fn button(
             style.padding_y = Some(0.);
             style.height = Some(TILE_HEIGHT);
             style.shrink = 0.;
-        } else if let Some(help) = &new_tab {
-            help.with(|hint| hint.style(&mut style));
         } else if plain.as_ref().is_some_and(|visible| visible.get()) {
             style.height = Some(37.);
             style.padding_x = Some(6.);

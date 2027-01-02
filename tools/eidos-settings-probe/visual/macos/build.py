@@ -1,4 +1,4 @@
-"""Link the two synthetic Profiles collectors on the Mac host. Never launch them."""
+"""Link the paired synthetic collectors on the Mac host. Never launch them."""
 
 import argparse
 import fcntl
@@ -13,6 +13,13 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[3]
 OUT = ROOT / ".local/visual-profile-mac"
+NEW_TAB_OUT = ROOT / ".local/visual-new-tab-mac"
+NEW_TAB_MAIN = "40c5a02ff465a0097dd6cb204c49282e9c7a5246"
+UI = Path("platforms/macos/Sources/AvenUI")
+TAB_SHA = "784807111e65cc07e9c1a0417395d90f069f4e3f3abf36386694e396ad5bef2a"
+BUTTON_SHA = "b048c5183a49b748a0db703a2045f04b474e9050acf7d81d974c8a3eee37bb87"
+STYLE_SHA = "76de306c06bdf28f3b67cb4a0072d995fd84bf6d5afdb463abcafb37508632b2"
+ROW_STYLE_SHA = "97999313b3756e81c740a01bd5fa89ae64e744eda5fb8f15caa519d911e62360"
 PRESET_OUT = ROOT / ".local/visual-preset-mac"
 PRESET_MAIN = "4c7d4e1cc79047bea07133dc43fdff39b64df176"
 LORICA = "6b96591b814217bcd0b93de9e72f4045b421d398"
@@ -64,6 +71,40 @@ def preset_view(path):
         raise SystemExit("Unexpected SpaceIconPicker.swift or preset grid")
     view = b"".join([*lines[:51], *lines[53:]]).replace(b"struct SpaceIconPicker:", b"struct ReferencePresets:")
     return b"@testable import AvenUI\n" + view
+
+
+def new_tab_view(root):
+    """Extract the resting button. Omit store commands, tooltip and the bounds preference."""
+    tab = (root / UI / "TabSidebar.swift").read_bytes()
+    style = (root / UI / "SidebarStyle.swift").read_bytes()
+    row = tab.splitlines(keepends=True)[558:567]
+    lines = style.splitlines(keepends=True)
+    styles = b"".join(lines[:15] + lines[39:86])
+    for data, expected in ((tab, TAB_SHA), (style, STYLE_SHA), (b"".join(row), BUTTON_SHA), (styles, ROW_STYLE_SHA)):
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise SystemExit("Unexpected New Tab row or AvenButtonStyle source")
+    return b"".join(
+        [
+            styles,
+            b"struct ReferenceNewTab: View {\n    var body: some View {\n",
+            row[0],
+            b'                                fatalError("Capture only")\n',
+            *row[2:-1],
+            row[-1].split(b".help(")[0],
+            b"\n    }\n}\n",
+        ]
+    )
+
+
+def verify_new_tab_sources():
+    # The cached catalog objects are from PRESET_MAIN. Report that actual revision
+    # even when the relevant source trees match the newer main exactly.
+    sources = ["core/Sources", "platforms/macos/Sources", "platforms/ios/Sources", "assets/icons"]
+    if git(ROOT, "diff", "--name-only", PRESET_MAIN, NEW_TAB_MAIN, "--", *sources):
+        raise SystemExit("New Tab main differs from cached Swift or icon sources")
+    if git(ROOT, "diff", "--name-only", NEW_TAB_MAIN, "HEAD", "--", "assets/icons"):
+        raise SystemExit("Candidate icon assets changed")
+    print("New Tab cached reference", PRESET_MAIN, "source equivalent through", NEW_TAB_MAIN)
 
 
 def verify_preset_sources(root, backend):
@@ -127,16 +168,18 @@ def lorica_objects(root, ref, debug, commands):
 
 
 def link(args, out):
-    baseline = PRESET_MAIN if args.presets else MAIN
+    baseline = PRESET_MAIN if args.presets or args.new_tab else MAIN
     reference_root = FIND["reference_sources"](args.reference_root, baseline)
     candidate = git(ROOT, "rev-parse", "HEAD")
     if git(ROOT, "status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("Expected a clean candidate checkout")
     backend = ROOT.parent / "eidos"
-    if args.presets:
+    if args.presets or args.new_tab:
         if candidate == baseline:
             raise SystemExit("Expected a distinct preset candidate")
         verify_preset_sources(reference_root, backend)
+        if args.new_tab:
+            verify_new_tab_sources()
     elif git(backend, "rev-parse", "HEAD") != FIND["EIDOS"]["58"] or git(backend, "status", "--porcelain"):
         raise SystemExit("Expected clean Eidos #58")
     host = args.host.resolve(strict=True)
@@ -165,7 +208,11 @@ def link(args, out):
         objects.extend(lorica_objects(reference_root, ref, debug, commands))
     with tempfile.TemporaryDirectory(dir=out) as directory:
         work = Path(directory)
-        if args.presets:
+        if args.new_tab:
+            extracted = work / "ReferenceNewTab.swift"
+            extracted.write_bytes(new_tab_view(reference_root))
+            print("New Tab", BUTTON_SHA, "row style", ROW_STYLE_SHA, "generated", digest(extracted))
+        elif args.presets:
             extracted = work / "ReferencePresets.swift"
             extracted.write_bytes(preset_view(reference_root / PICKER))
             print("preset grid", GRID_SHA, "generated", digest(extracted))
@@ -189,7 +236,7 @@ def link(args, out):
             "-I",
             host,
             "-import-objc-header",
-            SOURCE.parent / "ProfileCapture.h",
+            SOURCE.parent / ("NewTabCapture.h" if args.new_tab else "ProfileCapture.h"),
             frontend,
             archive,
             "-framework",
@@ -197,23 +244,25 @@ def link(args, out):
             "-framework",
             "CoreText",
         ]
-        if args.presets:
+        if args.presets or args.new_tab:
             # Share the verified Aven catalog without linking the browser UI into the candidate.
             catalog = debug / "Aven_AvenKit.bundle/Resources/AvenIcons.json"
             if digest(catalog) != digest(ROOT / "platforms/macos/Sources/AvenKit/Resources/AvenIcons.json"):
                 raise SystemExit("Unexpected reference icon bundle")
-            mounted.extend(
-                [
-                    "-I",
-                    debug / "Modules",
-                    *maps,
-                    ROOT / "platforms/macos/Sources/AvenUI/AvenIcon.swift",
-                    debug / "AvenCore.build/SpaceSymbols.swift.o",
-                    debug / "AvenCore.build/SpaceIconPresets.swift.o",
-                    debug / "AvenKit.build/AvenIconCatalog.swift.o",
-                    debug / "AvenKit.build/resource_bundle_accessor.swift.o",
-                ]
-            )
+            artwork = [
+                "-I",
+                debug / "Modules",
+                *maps,
+                (reference_root if args.new_tab else ROOT) / UI / "AvenIcon.swift",
+                debug / "AvenCore.build/SpaceSymbols.swift.o",
+                debug / "AvenCore.build/SpaceIconPresets.swift.o",
+                debug / "AvenKit.build/AvenIconCatalog.swift.o",
+                debug / "AvenKit.build/resource_bundle_accessor.swift.o",
+            ]
+            if args.new_tab:
+                reference = ["-D", "REFERENCE", extracted, *artwork]
+            else:
+                mounted.extend(artwork)
         targets = [
             ("ProfileReference", baseline, reference),
             ("ProfileMounted", candidate, mounted),
@@ -238,6 +287,7 @@ def link(args, out):
                     "-module-cache-path",
                     out / "cache",
                     *(["-D", "PRESETS"] if args.presets else []),
+                    *(["-D", "NEW_TAB"] if args.new_tab else []),
                     SOURCE / "ProfileCapture.swift",
                     SOURCE / "Frames.swift",
                     stamp,
@@ -259,9 +309,11 @@ def main():
         parser.add_argument("--" + key, type=Path, required=True)
     for key in ("host-sha256", "archive-sha256", "module-sha256"):
         parser.add_argument("--" + key, required=True)
-    parser.add_argument("--presets", action="store_true", help="Capture the standalone Space preset grid")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--new-tab", action="store_true", help="Capture the resting sidebar New Tab button")
+    mode.add_argument("--presets", action="store_true", help="Capture the standalone Space preset grid")
     args = parser.parse_args()
-    out = PRESET_OUT if args.presets else OUT
+    out = NEW_TAB_OUT if args.new_tab else PRESET_OUT if args.presets else OUT
     out.mkdir(parents=True, exist_ok=True)
     shared = Path(git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     with ExitStack() as stack:
