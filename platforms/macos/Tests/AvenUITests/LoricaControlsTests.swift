@@ -346,6 +346,9 @@
                 let initial = view.frame.height
                 XCTAssertGreaterThan(initial, 60)
                 XCTAssertNil(view.window)
+                if page {
+                    XCTAssertEqual(try button(view, "Back").accessibilityLabel(), "Back, Aven Armour, news.example")
+                }
                 let first = try button(view, page ? "Blocked requests" : "Protection level")
                 first.performClick(nil)
                 fit()

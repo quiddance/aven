@@ -117,19 +117,37 @@ fn toolbar() -> Ui {
 
 eidos::app!(toolbar);
 
+const ARMOUR_TITLE: &str = "Aven Armour";
+
 #[no_mangle]
 pub extern "C" fn aven_lorica_privacy() -> *mut Ui {
-    eidos::create_app(lorica_ui::privacy)
+    eidos::create_app(|| lorica_ui::privacy_with_title(ARMOUR_TITLE))
 }
 
 #[no_mangle]
 pub extern "C" fn aven_lorica_page() -> *mut Ui {
-    eidos::create_app(lorica_ui::page_panel)
+    eidos::create_app(|| lorica_ui::page_panel_with_title(ARMOUR_TITLE))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_protection_surfaces_use_the_browser_title() {
+        for create in [aven_lorica_privacy, aven_lorica_page] {
+            let app = create();
+            assert!(!app.is_null());
+            // SAFETY: This test owns the app on this thread. Copy the title before destroying it.
+            let title = unsafe {
+                let bytes = eidos::eidos_ui_title(app);
+                let title = std::slice::from_raw_parts(bytes.data, bytes.len).to_vec();
+                eidos::eidos_ui_destroy(app);
+                title
+            };
+            assert_eq!(title, b"Aven Armour");
+        }
+    }
+
     #[test]
     fn state_is_atomic_and_scoped_to_the_selected_group() {
         assert!(State::read(&[0; 4]).is_err());

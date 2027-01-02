@@ -132,7 +132,7 @@ package struct CommandAction: Equatable, Sendable {
         let aliases: String =
             switch section {
             case .general: "default browser sidebar language appearance tab switcher ctrl tab gallery recent tabs"
-            case .privacy: "ad blocker tracking cookies transparency"
+            case .privacy: "ad blocker tracking cookies transparency armor content blocking site protection exceptions"
             case .profiles: "search engines"
             case .autofill: "save passwords addresses payments"
             case .links: "traffic control website profiles quick view glance routing"

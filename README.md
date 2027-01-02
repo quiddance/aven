@@ -186,6 +186,6 @@ python3 -m unittest discover -s tools/tests -v
 - [Product requirements](REQUIREMENTS.md) and [UI behavior](docs/UI_BEHAVIOR.md) describe how Aven works.
 - [Desktop feature parity](docs/FEATURE_PARITY.md) maps macOS workflows to the Windows and Linux ports.
 - [Managed services](docs/MANAGED_SERVICES.md) explains how to opt into Tessera on macOS. Standalone builds work without it.
-- [Site controls](docs/SITE_FEATURES.md) covers content blocking, site styles, permissions, and browser services.
+- [Site controls](docs/SITE_FEATURES.md) covers Aven Armour, content blocking, site styles, permissions, and browser services.
 - [Code style](docs/CODE_STYLE.md) covers formatting and lint checks.
 - [Research policy](AGENTS.md) and [source and release checks](docs/PROVENANCE.md) record the project's sources and provenance.

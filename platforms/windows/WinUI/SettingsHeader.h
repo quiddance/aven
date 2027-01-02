@@ -371,7 +371,8 @@ class SettingsHeader {
       add(Section::kPrivacy, L"Space VPN",
           L"connections server gateway protocol");
     if (c.blocking) {
-      add(Section::kPrivacy, L"Content blocking", L"block ads trackers");
+      add(Section::kPrivacy, L"Aven Armour",
+          L"block ads trackers content blocking site protection armor");
       add(Section::kPrivacy, L"Site exceptions", L"allow ads trackers");
     }
     if (c.search)
