@@ -50,7 +50,7 @@ final class DesktopWindowTransfer {
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case sidebar, commands, find, toolbar, dismiss, empty, tabMenu, rename }
+        enum Kind: String, Codable { case sidebar, commands, find, toolbar, dismiss, empty, tabMenu, rename, tabIcon }
         let version: UInt8
         let window: UUID
         let space: UUID
@@ -81,6 +81,8 @@ final class DesktopWindowTransfer {
         // Exact authorized content through the heading, before the menu and toolbar.
         let sidebar: Data
         var editor: DesktopTabRename?
+        var icon: DesktopTabIcon?
+        var iconSubmission: Data?
     }
     private var rowMenu: RowOpening?
     private var emptyToken: UUID?
@@ -105,9 +107,10 @@ final class DesktopWindowTransfer {
 
     /// Call synchronously on dismissal or any loss of row admission, including from
     /// the toolbar reader or send callback during present. Delivery checks this before
-    /// and after send. This also retires nested menus and any inline rename.
+    /// and after send. This also retires nested menus and any tab editor.
     /// Call after a successful Windows save to discard its pending retry.
     func retireTabMenu() {
+        rowMenu?.icon?.retire()
         rowMenu?.editor?.retire()
         rowMenu?.menu.retire()
         rowMenu = nil
@@ -325,7 +328,7 @@ final class DesktopWindowTransfer {
         guard let event = Event.read(bytes), event.window == window, event.space == state.spaceID,
             event.revision == revision
         else { return nil }
-        if event.kind != .tabMenu && event.kind != .rename { retireTabMenu() }
+        if event.kind != .tabMenu && event.kind != .rename && event.kind != .tabIcon { retireTabMenu() }
         return event
     }
 
@@ -419,7 +422,7 @@ final class DesktopWindowTransfer {
         guard let event = currentEvent(bytes, state: state) else { return nil }
         let payload = Data(event.payload.utf8)
         switch event.kind {
-        case .dismiss, .tabMenu, .rename: return nil
+        case .dismiss, .tabMenu, .rename, .tabIcon: return nil
         case .empty:
             guard let token = emptyToken, event.payload == token.uuidString, let toolbar, let owner else { return nil }
             sending = true
@@ -526,13 +529,16 @@ extension DesktopWindowTransfer {
         -> DesktopTabMenu.Effect?
     {
         guard !submitting, let event = currentEvent(bytes, state: state), event.kind == .tabMenu,
-            let opening = rowMenu, opening.editor == nil
+            let opening = rowMenu, opening.editor == nil, opening.icon == nil
         else { return nil }
         return withRow(opening, state: state, current: current) { source in
             let effect = opening.menu.resolve(Data(event.payload.utf8), current: source)
             if case .rename? = effect {
                 guard let editor = opening.menu.takeRename(source) else { retireTabMenu(); return nil }
                 rowMenu?.editor = editor
+            } else if case .icon? = effect {
+                guard let icon = opening.menu.takeIcon(source) else { retireTabMenu(); return nil }
+                rowMenu?.icon = icon
             } else {
                 retireTabMenu()
             }
@@ -547,7 +553,21 @@ extension DesktopWindowTransfer {
         current: @autoclosure () -> TabMenu?, send: (Data) -> Bool
     ) -> Bool {
         guard !submitting, revision == rootRevision, let opening = rowMenu, let editor = opening.editor,
-            failed ? editor.canRetry : editor.revision == 0, let toolbar, start()
+            failed ? editor.canRetry : editor.revision == 0
+        else { return false }
+        return presentRowEditor(
+            opening, state: state, current: current, field: "rename",
+            encode: { source in
+                failed ? editor.failedSave(revision: editor.revision, current: source) : editor.present(source)
+            }, isCurrent: editor.isCurrent, send: { bytes, _ in send(bytes) })
+    }
+
+    private func presentRowEditor(
+        _ opening: RowOpening, state: DesktopSidebarState, current: () -> TabMenu?, field: String,
+        encode: (DesktopTabMenu.Source) -> Data?, isCurrent: (DesktopTabMenu.Source) -> Bool,
+        send: (Data, DesktopTabMenu.Source) -> Bool
+    ) -> Bool {
+        guard let toolbar, start()
         else { return false }
         var accepted = false
         defer {
@@ -561,12 +581,11 @@ extension DesktopWindowTransfer {
                 retainingSelection: true,
                 send: { frame in
                     guard let source = rowSource(opening, state: state, current: current),
-                        let rename = failed
-                            ? editor.failedSave(revision: editor.revision, current: source) : editor.present(source)
+                        let editor = encode(source)
                     else { return false }
                     var bytes = opening.sidebar
-                    bytes.append(Data(#","rename":"#.utf8))
-                    bytes.append(rename)
+                    bytes.append(Data(#","\#(field)":"#.utf8))
+                    bytes.append(editor)
                     if let find {
                         guard let page = toolbar.displayedPage, page == findPage, let encoded = find.encoded() else {
                             return false
@@ -576,8 +595,8 @@ extension DesktopWindowTransfer {
                     }
                     bytes.append(Data(#","toolbar":"#.utf8))
                     bytes.append(frame)
-                    return deliverContent(bytes, send: send)
-                }), let source = rowSource(opening, state: state, current: current), editor.isCurrent(source)
+                    return deliverContent(bytes) { send($0, source) }
+                }), let source = rowSource(opening, state: state, current: current), isCurrent(source)
         else { return false }
         currentFind = find
         accepted = true
@@ -607,6 +626,64 @@ extension DesktopWindowTransfer {
         return withRow(opening, state: state, current: current) { source in
             let effect = editor.resolve(Data(event.payload.utf8), current: source)
             if editor.retired { retireTabMenu() }
+            return effect
+        }
+    }
+
+    typealias IconValidator = (UInt64, UUID, UInt64, Int, String) -> UInt64?
+
+    /// The initial validation runs inside snapshot delivery. Use the checked source
+    /// without re-entering the toolbar reader. Recheck both after delivery.
+    func presentTabIcon(
+        _ state: DesktopSidebarState, rootRevision: UInt64, failed: Bool = false,
+        current: @autoclosure () -> TabMenu?, send: (Data, IconValidator) -> Bool
+    ) -> Bool {
+        guard !submitting, revision == rootRevision, let opening = rowMenu, let icon = opening.icon,
+            failed ? opening.iconSubmission != nil : icon.revision == 0
+        else { return false }
+        let accepted = presentRowEditor(
+            opening, state: state, current: current, field: "tab_icon",
+            encode: { icon.present($0, failedSave: opening.iconSubmission) }, isCurrent: icon.isCurrent
+        ) { bytes, source in
+            send(bytes) { root, session, revision, preset, emoji in
+                guard root == self.revision, self.rowMenu?.icon === icon, icon.session == session,
+                    self.sidebar.isCurrent(state, presentation: opening.scope.generation)
+                else { return nil }
+                return icon.validate(revision: revision, preset: preset, emoji: emoji, current: source)
+            }
+        }
+        if accepted { rowMenu?.iconSubmission = nil }
+        return accepted
+    }
+
+    func validateTabIcon(
+        rootRevision: UInt64, session: UUID, revision: UInt64, preset: Int, emoji: String,
+        state: DesktopSidebarState, current: @autoclosure () -> TabMenu?
+    ) -> UInt64? {
+        guard rootRevision == self.revision, let opening = rowMenu, let icon = opening.icon,
+            icon.session == session, icon.revision == revision, revision > 0, opening.iconSubmission == nil
+        else { return nil }
+        return withRow(opening, state: state, current: current) { source in
+            let ticket = icon.validate(revision: revision, preset: preset, emoji: emoji, current: source)
+            if icon.retired { retireTabMenu() }
+            return ticket
+        }
+    }
+
+    func resolveTabIcon(_ bytes: Data, state: DesktopSidebarState, current: @autoclosure () -> TabMenu?)
+        -> DesktopTabIcon.Effect?
+    {
+        guard let event = currentEvent(bytes, state: state), event.kind == .tabIcon,
+            let opening = rowMenu, let icon = opening.icon, icon.revision > 0, opening.iconSubmission == nil
+        else { return nil }
+        return withRow(opening, state: state, current: current) { source in
+            let payload = Data(event.payload.utf8)
+            let effect = icon.resolve(payload, current: source)
+            if icon.retired {
+                retireTabMenu()
+            } else if case .save? = effect {
+                rowMenu?.iconSubmission = payload
+            }
             return effect
         }
     }

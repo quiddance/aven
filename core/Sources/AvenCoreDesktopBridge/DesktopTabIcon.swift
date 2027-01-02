@@ -26,6 +26,7 @@ final class DesktopTabIcon: CustomReflectable {
     private var target: DesktopTabMenu.EditTarget?
     private var choice: DesktopIconChoice?
     private let windows: Bool
+    var retired: Bool { actions.retired }
     var session: UUID { actions.session }
     var revision: UInt64 { actions.revision }
     var customMirror: Mirror { Mirror(self, children: [:]) }

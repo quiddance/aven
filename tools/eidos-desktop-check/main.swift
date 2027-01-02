@@ -320,6 +320,63 @@ private func renameInWindow(
     return true
 }
 
+private struct IconDraft: Decodable {
+    let root, revision: UInt64
+    let session: UUID
+    let preset: Int
+    let emoji: String
+}
+
+private func iconInWindow(
+    _ root: DesktopWindowTransfer, _ state: DesktopSidebarState, windows: Bool, tab: UUID,
+    sample: () -> DesktopWindowTransfer.TabMenu?
+) -> Bool {
+    defer { root.retireTabMenu() }
+    func receive(_ validate: DesktopWindowTransfer.IconValidator) -> String? {
+        while let line = readLine() {
+            guard let draft = try? JSONDecoder().decode(IconDraft.self, from: Data(line.utf8)) else { return line }
+            guard draft.root == root.revision else { return nil }
+            let ticket = validate(draft.root, draft.session, draft.revision, draft.preset, draft.emoji)
+            do {
+                try FileHandle.standardOutput.write(contentsOf: Data("\(ticket ?? 0)\n".utf8))
+            } catch { return nil }
+        }
+        return nil
+    }
+    func exchange(failed: Bool) -> Data? {
+        let previous = root.revision
+        guard
+            root.presentTabIcon(
+                state, rootRevision: previous, failed: failed, current: sample(),
+                send: { frame, validate in
+                    do {
+                        try FileHandle.standardOutput.write(contentsOf: frame + Data([10]))
+                    } catch { return false }
+                    return receive(validate) == "ready"
+                }), root.revision == previous + 1
+        else { return nil }
+        return receive { window, session, revision, preset, emoji in
+            root.validateTabIcon(
+                rootRevision: window, session: session, revision: revision, preset: preset,
+                emoji: emoji, state: state, current: sample())
+        }.map { Data($0.utf8) }
+    }
+    let saved = DesktopTabIcon.Effect.save(
+        space: state.spaceID, tab: tab, icon: windows ? SpaceSymbols.presets[1].symbol : "🏠")
+    guard let first = exchange(failed: false),
+        root.resolveTabIcon(first, state: state, current: sample()) == saved,
+        root.resolveTabIcon(first, state: state, current: sample()) == nil
+    else { return false }
+    if windows {
+        guard let retry = exchange(failed: true),
+            root.resolveTabIcon(first, state: state, current: sample()) == nil,
+            root.resolveTabIcon(retry, state: state, current: sample()) == .cancel,
+            root.resolveTabIcon(retry, state: state, current: sample()) == nil
+        else { return false }
+    }
+    return true
+}
+
 private func rowMenu(windows: Bool) throws -> Bool {
     let fixture = try ToolbarFixture()
     let owner = fixture.owner
@@ -400,6 +457,13 @@ private func rowMenu(windows: Bool) throws -> Bool {
             owner.commandSnapshot(in: nil)?.websiteProfiles?["background.invalid"] == nil,
             owner.commandSnapshot(in: nil)?.spaces.first?.selectedTabID == first.selectedTabID
         else { return false }
+        if case .icon = effect {
+            guard iconInWindow(root, state, windows: windows, tab: tab.id, sample: sample),
+                owner.revision == revision, let space = owner.commandSnapshot(in: nil)?.spaces.first,
+                space.selectedTabID == first.selectedTabID,
+                space.tabs.first(where: { $0.id == tab.id })?.icon == nil
+            else { return false }
+        }
         if case .rename = effect {
             guard renameInWindow(root, state, windows: windows, tab: tab.id, sample: sample),
                 owner.revision == revision, let space = owner.commandSnapshot(in: nil)?.spaces.first,
