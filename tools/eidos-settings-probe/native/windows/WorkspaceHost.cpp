@@ -64,6 +64,81 @@ void FindButton(const xaml::DependencyObject& node,
     FindButton(Tree::GetChild(node, i), name, result);
 }
 
+using Switch = controls::ToggleSwitch;
+using Radio = controls::RadioButton;
+using SwitchPeer = xaml::Automation::Peers::ToggleSwitchAutomationPeer;
+using TogglePeer = xaml::Automation::Peers::ToggleButtonAutomationPeer;
+using ButtonPeer = xaml::Automation::Peers::ButtonAutomationPeer;
+
+// Disabled UI Automation peers may reject the call before reaching the control.
+template <class Action>
+void TryInactiveSetupAction(Action action) {
+  try {
+    action();
+  } catch (const winrt::hresult_error& error) {
+    // UIA_E_ELEMENTNOTENABLED.
+    if (static_cast<unsigned>(error.code().value) != 0x80040200u)
+      throw;
+  }
+}
+
+struct SetupControls {
+  Switch ads{nullptr}, trackers{nullptr};
+  Button defaults{nullptr};
+  Radio engines[5]{nullptr, nullptr, nullptr, nullptr, nullptr};
+  unsigned radioCount = 0, labels = 0;
+  bool loaded = true;
+
+  void Read(const xaml::DependencyObject& node) {
+    if (node.try_as<controls::TextBlock>()) {
+      ++labels;
+      return;
+    }
+    if (auto control = node.try_as<controls::Control>()) {
+      loaded = loaded && control.IsLoaded();
+      Require(control.Visibility() == xaml::Visibility::Visible,
+              "hidden setup control");
+      if (auto toggle = node.try_as<Switch>()) {
+        const auto name = AX::GetName(toggle);
+        Require(name == L"Block ads" || name == L"Block trackers",
+                "unexpected setup switch");
+        auto& target = name == L"Block ads" ? ads : trackers;
+        Require(!target, "duplicate setup switch");
+        target = toggle;
+      } else if (auto button = node.try_as<Button>()) {
+        Require(!defaults && AX::GetName(button) == L"Make Aven Default…",
+                "unexpected setup button");
+        defaults = button;
+      } else if (auto radio = node.try_as<Radio>()) {
+        Require(radioCount < 5, "extra setup engine");
+        engines[radioCount++] = radio;
+      } else {
+        Require(false, "unexpected setup control");
+      }
+      return;
+    }
+    using Tree = xaml::Media::VisualTreeHelper;
+    for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
+      Read(Tree::GetChild(node, i));
+  }
+
+  void VerifyEngines(unsigned selected, bool enabled) const {
+    constexpr const wchar_t* names[] = {
+        L"DuckDuckGo  ·  duckduckgo.com", L"Google  ·  google.com",
+        L"Microsoft Bing  ·  bing.com", L"Brave  ·  search.brave.com",
+        L"Ecosia  ·  ecosia.org"};
+    Require(radioCount == 5, "missing setup engine");
+    for (unsigned i = 0; i < radioCount; ++i) {
+      const auto& choice = engines[i];
+      Require(
+          winrt::unbox_value<winrt::hstring>(choice.Content()) == names[i] &&
+              choice.IsEnabled() == enabled && choice.IsChecked() &&
+              choice.IsChecked().Value() == (i == selected),
+          "wrong setup engine order, state or availability");
+    }
+  }
+};
+
 struct Probe : HiddenHost<Probe> {
   FindRoot surface;
   Field editor{nullptr};
@@ -73,6 +148,8 @@ struct Probe : HiddenHost<Probe> {
 
   uint32_t footerStep = 1;
   float footerY = 0;
+  uint32_t setupPage = 1, setupStep = 1;
+  SetupControls setup;
   controls::ScrollViewer::ViewChanged_revoker scrolled;
   Button retiredHome{nullptr};
 
@@ -569,7 +646,139 @@ struct Probe : HiddenHost<Probe> {
     retiredHome = nullptr;
     panel.Children().Clear();
     surface.Dispose();
-    Shutdown();
+    StartSetup();
+  }
+
+  void StartSetup() {
+    phase = "setup preview";
+    setupStep = 1;
+    Attach(aven_setup_probe_create(2, setupPage));
+    Check(eidos_windows_host_resize(surface.host, 460, 400));
+    NextSetup();
+  }
+
+  std::string_view SetupSample(bool event) const {
+    const auto bytes =
+        aven_setup_probe_sample(2, setupPage, setupStep, event ? 1 : 0);
+    if (setupStep == 4 && !event) {
+      Require(!bytes.len, "nonempty setup retirement");
+      return "";
+    }
+    Require(bytes.data && bytes.len, "missing setup sample");
+    return {reinterpret_cast<const char*>(bytes.data), bytes.len};
+  }
+
+  void NextSetup() {
+    Require(pending.empty(), "missing setup event");
+    surface.Snapshot(SetupSample(false));
+    Later(&Probe::VerifySetup);
+  }
+
+  void VerifySetup() {
+    surface.root.UpdateLayout();
+    SetupControls next;
+    next.Read(surface.root);
+    if (!next.loaded) {
+      Later(&Probe::VerifySetup);
+      return;
+    }
+    if (setupStep == 4) {
+      Require(!next.ads && !next.trackers && !next.defaults &&
+                  !next.radioCount && !next.labels,
+              "setup survived clear");
+      if (setup.ads)
+        setup.ads.IsOn(true);
+      if (setup.radioCount)
+        TogglePeer(setup.engines[4]).Toggle();
+      setup = {};
+      Later(&Probe::FinishSetup);
+      return;
+    }
+    const bool finalState = setupStep == 3;
+    if (setupPage == 1) {
+      phase = "setup blocking";
+      Require(
+          next.ads && next.trackers && !next.defaults && !next.radioCount &&
+              next.ads != setup.ads && next.trackers != setup.trackers &&
+              next.ads.IsEnabled() == !finalState &&
+              next.trackers.IsEnabled() == !finalState &&
+              next.ads.IsOn() == (setupStep == 1) &&
+              next.trackers.IsOn() == !finalState &&
+              CountText(surface.root, L"Choose what to block") == 1 &&
+              CountText(surface.root,
+                        L"Content blocking is unavailable in this build.") ==
+                  finalState,
+          "wrong setup blocking state");
+      if (setup.ads)
+        setup.ads.IsOn(!setup.ads.IsOn());
+    } else if (setupPage == 2) {
+      phase = "setup default";
+      const auto message =
+          setupStep == 1
+              ? L"Choose Aven for HTTP and HTTPS links in Windows Settings."
+          : setupStep == 2
+              ? L"Could not open Windows default apps settings."
+              : L"Aven is your default browser for HTTP and HTTPS links.";
+      Require(!next.ads && !next.trackers && !next.radioCount &&
+                  CountText(surface.root, L"Open links in Aven") == 1 &&
+                  CountText(surface.root, message) == 1 &&
+                  (finalState ? !next.defaults
+                              : next.defaults && next.defaults.IsEnabled() &&
+                                    next.defaults != setup.defaults &&
+                                    CountText(next.defaults,
+                                              L"Make Aven Default…") == 1),
+              "wrong setup default state");
+      if (setup.defaults)
+        TryInactiveSetupAction([this] { ButtonPeer(setup.defaults).Invoke(); });
+    } else {
+      phase = "setup search";
+      Require(!next.ads && !next.trackers && !next.defaults &&
+                  CountText(surface.root, L"Choose a search engine") == 1 &&
+                  CountText(surface.root, L"Default search engine") == 1 &&
+                  next.engines[0] != setup.engines[0],
+              "wrong setup search page");
+      next.VerifyEngines(setupStep == 1 ? 0 : finalState ? 1 : 2, true);
+    }
+    setup = next;
+    Later(&Probe::EditSetup);
+  }
+
+  void EditSetup() {
+    Require(pending.empty(), "stale setup event");
+    if (setupStep < 3) {
+      pending = SetupSample(true);
+      if (setupPage == 1) {
+        SwitchPeer(setupStep == 1 ? setup.ads : setup.trackers).Toggle();
+        Require(!setup.ads.IsEnabled() && !setup.trackers.IsEnabled(),
+                "setup switches still active");
+      } else if (setupPage == 2) {
+        ButtonPeer(setup.defaults).Invoke();
+        Require(!setup.defaults.IsEnabled(), "setup default still active");
+      } else {
+        const auto index = setupStep == 1 ? 2u : 1u;
+        TogglePeer(setup.engines[index]).Toggle();
+        setup.VerifyEngines(index, false);
+      }
+      Require(!pending.empty(), "expected deferred setup event");
+    } else if (setupPage == 1) {
+      TryInactiveSetupAction([this] { SwitchPeer(setup.ads).Toggle(); });
+      Require(!setup.ads.IsOn(), "disabled setup switch changed");
+    } else if (setupPage == 3) {
+      TogglePeer(setup.engines[1]).Toggle();
+      setup.VerifyEngines(1, true);
+    }
+    ++setupStep;
+    Later(&Probe::NextSetup);
+  }
+
+  void FinishSetup() {
+    Require(pending.empty(), "retired setup event");
+    panel.Children().Clear();
+    surface.Dispose();
+    if (++setupPage <= 3)
+      StartSetup();
+    else
+      Shutdown();
   }
 };
 }  // namespace
