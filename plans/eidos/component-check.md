@@ -12,14 +12,6 @@ Check `make build-status` before and after. The [build session](../../docs/BUILD
 
 Historical cache warning. After switching the Eidos sibling symlink, check the resolved path, revision and clean status. A staged checkout can predate a cached library built at the same logical path. In QUI-783 the native tests saw #60 but the explicit Apple target still loaded #59. Use a fresh session after an SDK change. Verify both the target-specific peer build and the native tests.
 
-For repeated checks in the migration checkout, set `CARGO_INCREMENTAL=0`,
-`CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0` in the build
-shell. This keeps debug assertions enabled. Reuse the same Cargo target
-for the Windows and Mac probes. Inspect its allocated size before starting
-another build. If it has reached 8 GiB, check that all jobs are terminal
-and retire disposable outputs before continuing. Preserve standalone
-hosts, evidence and any required reproduction outside the compiler cache.
-
 On 2 January 2027 UTC the Eidos #65 merge `920cb437` included the reviewed
 font icon revision `323f25b5` as its second parent. The backends, crates
 and public headers match. The full tree differs because #64 updated the

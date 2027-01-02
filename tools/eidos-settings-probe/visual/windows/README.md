@@ -134,7 +134,7 @@ editor, the disclosure button, the emoji controls or keyboard navigation.
 
 ## Resting New Tab row · QUI-832
 
-Use main `40c5a02ff465a0097dd6cb204c49282e9c7a5246` and a distinct
+Use main `271a93bcce72dc4c88e16e425e9b67bd0f35a495` and a distinct
 candidate. Verify the same source and font inputs as the preset comparison.
 Compile [Capture.cpp](Capture.cpp) with `AVEN_NEW_TAB_CAPTURE` only as the
 collector mode and the candidate’s pinned Eidos. The reference uses
@@ -157,7 +157,7 @@ row only, excluding hover, focus, shortcut help and command execution.
 
 ## Settled regular tab · QUI-839
 
-Use the same verified main `40c5a02ff465a0097dd6cb204c49282e9c7a5246`,
+Use the same verified main `271a93bcce72dc4c88e16e425e9b67bd0f35a495`,
 opaque background, guarded guest and four-run procedure as New Tab.
 Compile with only `AVEN_REGULAR_TAB_CAPTURE` as the collector mode.
 The existing friend seam in [SidebarSpaces](../../../../platforms/windows/WinUI/SidebarSpaces.h)
@@ -176,7 +176,7 @@ These captures exclude hover, keyboard focus, Quick View and interaction.
 
 ## Empty Library Downloads panel · QUI-859
 
-Use the verified main `40c5a02ff465a0097dd6cb204c49282e9c7a5246` and
+Use the verified main `271a93bcce72dc4c88e16e425e9b67bd0f35a495` and
 a candidate including the shared empty Downloads probe and the search
 placeholder ellipsis. Follow the same host cross-build, font verification
 and hidden guest procedure as QUI-839. Define only
@@ -201,7 +201,7 @@ only, excluding interaction, populated results and transfers.
 
 ## Regular sidebar footer · QUI-871
 
-Use verified main `40c5a02ff465a0097dd6cb204c49282e9c7a5246` and the
+Use verified main `271a93bcce72dc4c88e16e425e9b67bd0f35a495` and the
 QUI-839 cross-build and hidden guest procedure. Define only
 `AVEN_FOOTER_CAPTURE` as the collector mode. Include
 `../FooterCapture.h` from the candidate and link its matching

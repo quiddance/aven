@@ -161,7 +161,7 @@ and [row style](../../../../platforms/macos/Sources/AvenUI/SidebarStyle.swift)
 with a trap in place of the action. The collector excludes tooltip and
 geometry reporting. The build verifies the row and style source hashes.
 It labels cached objects with their actual revision `4c7d4e1c` and checks
-the Swift sources and icon assets against main `40c5a02f`. Neither Lorica
+the Swift sources and icon assets against main `271a93bc`. Neither Lorica
 nor Chromium participates. The mounted executable uses the sidebar's
 [New Tab control](../../../../platforms/desktop/sidebar-view/src/new_tab.rs).
 
@@ -179,8 +179,8 @@ These checks exclude hover, keyboard activation, tooltips and motion.
 
 Pass `--regular-tab` to [build.py](build.py), with the same paths
 and binary digests as for New Tab. Use a clean checkout at main
-`40c5a02ff465a0097dd6cb204c49282e9c7a5246` with its own Swift
-objects and Lorica `d7d62a53e542f9364216e255d63cfd0d02608d61`.
+`271a93bcce72dc4c88e16e425e9b67bd0f35a495` with its own Swift
+objects and Lorica `e871f31523ae04cc3cfb2aba772419bdf92d5fc3`.
 The builder checks the full
 [TabSidebar.swift](../../../../platforms/macos/Sources/AvenUI/TabSidebar.swift)
 and the original label and close button source before linking. The
@@ -223,9 +223,9 @@ Do not accept a static capture as evidence of animation or input.
 ## Empty Downloads body · QUI-859
 
 Use the host build command above with `--empty-downloads`. Supply the
-clean main checkout at `40c5a02ff465a0097dd6cb204c49282e9c7a5246`, its
+clean main checkout at `271a93bcce72dc4c88e16e425e9b67bd0f35a495`, its
 verified AvenUI debug objects, release Custos archive and pinned
-LoricaPreferences `d7d62a53e542f9364216e255d63cfd0d02608d61`. Use the
+LoricaPreferences `e871f31523ae04cc3cfb2aba772419bdf92d5fc3`. Use the
 same clean Eidos #65 tree as the preset check. Verify the candidate
 Settings probe archive exports `aven_download_empty_probe_create`.
 The bounded output slot is `.local/visual-empty-downloads-mac` with
@@ -272,7 +272,7 @@ and `ProfileMounted` binaries. Use the isolated guest procedure and repeat
 sequence above. Supply the verified AvenKit bundle to the reference and
 AvenIcons.ttf plus its LICENSE to the candidate.
 
-Reviewed Aven main `40c5a02ff465a0097dd6cb204c49282e9c7a5246` on 2 January 2027.
+Reviewed Aven main `271a93bcce72dc4c88e16e425e9b67bd0f35a495` on 2 January 2027.
 The reference uses the hash-checked [AvenView](../../../../platforms/macos/Sources/AvenUI/AvenView.swift)
 displayed Space helper, footer, Downloads button and regular Create New menu
 with the original SidebarFooter, DownloadButton and SpaceIcon. It excludes
