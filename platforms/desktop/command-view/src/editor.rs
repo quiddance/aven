@@ -258,20 +258,20 @@ impl CommandEditor {
                     ui.show_when(
                         move || split.get() == Some(Split::Ready),
                         move |ui| {
-                            let (text, size) = if mac {
-                                ("⌥↩ Add to Split", 11.)
+                            let (text, size, name) = if mac {
+                                ("⌥↩ Add to Split", 11., "Option Return: Add to Split View")
                             } else {
-                                ("Alt+Enter  Add to Split", 12.)
+                                (
+                                    "Alt+Enter  Add to Split",
+                                    12.,
+                                    "Alt Enter: Add to Split View",
+                                )
                             };
                             let hint = ui.text(move || text.into());
                             hint.style(
                                 move || style! {font_size:size,secondary_text:true,shrink:0},
                             );
-                            if mac {
-                                hint.text_accessible_label(|| {
-                                    "Option Return: Add to Split View".into()
-                                });
-                            }
+                            hint.text_accessible_label(move || name.into());
                         },
                     );
                 });

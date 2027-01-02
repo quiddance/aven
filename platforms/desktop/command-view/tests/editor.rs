@@ -456,9 +456,13 @@ fn split_guidance_tracks_the_current_editor_without_new_actions() {
     use aven_command_view::EditorPlatform::{Mac, Windows};
     use serde_json::json;
     let shown = |ui: &Ui, text: &str| ui.inspect().iter().any(|n| n.text == text);
-    for (platform, hint) in [
-        (Mac, "⌥↩ Add to Split"),
-        (Windows, "Alt+Enter  Add to Split"),
+    for (platform, hint, name) in [
+        (Mac, "⌥↩ Add to Split", "Option Return: Add to Split View"),
+        (
+            Windows,
+            "Alt+Enter  Add to Split",
+            "Alt Enter: Add to Split View",
+        ),
     ] {
         let mut ui = Ui::new("Commands", "space.aven.component", 640., 360.);
         let mut view = CommandEditor::mount_with_keys(
@@ -483,10 +487,26 @@ fn split_guidance_tracks_the_current_editor_without_new_actions() {
         let input = node(&ui, LABEL);
         let result = node(&ui, "Destination");
         assert!(shown(&ui, hint));
+        let id = ui.inspect().iter().find(|n| n.text == hint).unwrap().id;
+        let mut commands = Commands::default();
+        let mut names = Vec::new();
+        // SAFETY: copy the standalone text labels before mutating this UI again.
+        unsafe {
+            assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+            for i in 0..commands.len {
+                let cmd = &*commands.data.add(i);
+                if cmd.id == id && cmd.op == 47 {
+                    assert!(cmd.text.len > 0);
+                    names.push(std::slice::from_raw_parts(cmd.text.data, cmd.text.len).to_vec());
+                }
+            }
+        }
+        assert_eq!(names, [name.as_bytes()]);
         let full = "Split View is full (4 pages). Remove a pane to add another.";
         let missing = "Open a page before creating a split.";
         assert!(view.apply(0, 2, Some(&split(2, "full"))));
         assert!(shown(&ui, full) && !shown(&ui, hint));
+        assert!(!ui.inspect().iter().any(|n| n.id == id || n.label == name));
         assert!(view.apply(0, 3, Some(&split(3, "noPage"))));
         assert!(shown(&ui, missing) && !shown(&ui, full));
         assert!(shown(&ui, "Browsing history is temporarily unavailable."));
