@@ -51,7 +51,8 @@ final class DesktopWindowTransfer {
 
     private struct Event: Codable {
         enum Kind: String, Codable {
-            case sidebar, commands, find, toolbar, dismiss, empty, footer, archive, tabMenu, folderMenu, rename, tabIcon
+            case sidebar, commands, find, toolbar, dismiss, empty, footer, archive, downloads, tabMenu, folderMenu,
+                rename, tabIcon
         }
         let version: UInt8
         let window: UUID
@@ -89,7 +90,7 @@ final class DesktopWindowTransfer {
     private(set) var artwork: Artwork?
     private var installing: Artwork?
     private var rowMenu: RowOpening?
-    private var drawer: DesktopWindowArchive?
+    private var drawer: (any DesktopWindowDrawer)?
     private var footerGrant: FooterGrant?
     private var emptyToken: UUID?
     private var currentSpace: UUID?
@@ -267,13 +268,20 @@ final class DesktopWindowTransfer {
         focusPage: PageFocus? = nil, commandEditor: UUID? = nil, headingIcon: String? = nil,
         emptySearch: EmptySearch? = nil, tabMenu: TabMenu? = nil, folderMenu: FolderMenuReader? = nil,
         sidebarDetails: SidebarDetails? = nil, footer: Footer? = nil, archive: DesktopWindowArchive? = nil,
-        send: (Data) -> Bool
+        downloads: DesktopWindowDownloads? = nil, send: (Data) -> Bool
     ) -> Bool {
         // A refresh must not carry the old query across undrained input.
-        guard archive == nil || archive === drawer,
+        let requested: (any DesktopWindowDrawer)?
+        if let archive {
+            guard downloads == nil else { return false }
+            requested = archive
+        } else {
+            requested = downloads
+        }
+        guard requested == nil || requested === drawer,
             batch == nil || find?.generation != batch?.generation, start()
         else { return false }
-        if archive == nil {
+        if requested == nil {
             drawer?.retire()
             drawer = nil
         }
@@ -298,13 +306,13 @@ final class DesktopWindowTransfer {
             #"{"space":"\#(state.spaceID.uuidString)","sidebar_token":"\#(presentation.token.uuidString)","sidebar":"#
                 .utf8)
         bytes.append(presentation.bytes)
-        if let archive {
+        if let requested {
             guard let toolbar, headingIcon == nil, footer == nil, sidebarDetails == nil, folderMenu == nil,
                 tabMenu == nil, focusPage == nil, bar == nil, emptySearch == nil, !editing, !submitting,
-                archive.admitted(owner, state: state, page: toolbar.displayedPage),
-                let body = archive.frame(revision: revision)
+                requested.admitted(owner, state: state, page: toolbar.displayedPage),
+                let body = requested.frame(revision: revision)
             else { return false }
-            bytes.append(Data(#","archive":"#.utf8))
+            bytes.append(Data((archive == nil ? #","downloads":"# : #","archive":"#).utf8))
             bytes.append(body)
         }
         if let emptySearch {
@@ -409,9 +417,9 @@ final class DesktopWindowTransfer {
                 guard artwork === provisional, sidebar.acceptsArtwork(state, presentation: presentation.token)
                 else { return false }
             }
-            if let archive {
-                guard archive.admitted(owner, state: state, page: toolbar?.displayedPage),
-                    archive.matchesFrame(revision)
+            if let requested {
+                guard requested.admitted(owner, state: state, page: toolbar?.displayedPage),
+                    requested.matchesFrame(revision)
                 else { return false }
             }
             if footer != nil, footerGrant?.current(owner) != true { return false }
@@ -425,7 +433,7 @@ final class DesktopWindowTransfer {
         if let toolbar {
             guard
                 toolbar.present(
-                    retainingSelection: archive != nil,
+                    retainingSelection: requested != nil,
                     send: { frame in
                         if emptySearch != nil, toolbar.displayedPage != nil { return false }
                         if let focusPage {
@@ -490,7 +498,9 @@ final class DesktopWindowTransfer {
         }
         guard let event = Event.read(bytes), event.window == window, event.space == state.spaceID,
             event.revision == revision, event.kind != .find || batch == nil,
-            drawer == nil || event.kind == .archive || event.kind == .find || event.kind == .toolbar
+            drawer == nil || event.kind == .find || event.kind == .toolbar
+                || (event.kind == .archive && drawer is DesktopWindowArchive)
+                || (event.kind == .downloads && drawer is DesktopWindowDownloads)
         else { return nil }
         if event.kind != .find && event.kind != .footer { footerGrant = nil }
         if event.kind != .find, let artwork { retireArtwork(artwork) }
@@ -589,7 +599,7 @@ final class DesktopWindowTransfer {
         guard let event = currentEvent(bytes, state: state) else { return nil }
         let payload = Data(event.payload.utf8)
         switch event.kind {
-        case .dismiss, .footer, .archive, .tabMenu, .folderMenu, .rename, .tabIcon: return nil
+        case .dismiss, .footer, .archive, .downloads, .tabMenu, .folderMenu, .rename, .tabIcon: return nil
         case .empty:
             guard let token = emptyToken, event.payload == token.uuidString, let toolbar, let owner else { return nil }
             sending = true
@@ -1258,8 +1268,11 @@ extension DesktopWindowTransfer {
 extension DesktopWindowTransfer {
     /// Start from an admitted regular page and a fitting drawer, reserving at least
     /// 240 points for the page. The mounted host checks the actual viewport.
-    func openArchive(_ state: DesktopSidebarState, host: DesktopArchiveSearch.Host, width: Int) -> DesktopWindowArchive?
-    {
+    private func openDrawer<D: DesktopWindowDrawer>(
+        _ state: DesktopSidebarState, host: DesktopArchiveSearch.Host, width: Int,
+        profiles: DesktopLibraryArchive.Profiles,
+        make: (DesktopWorkspace, DesktopWindowOpening) -> D?
+    ) -> D? {
         guard !sending, !submitting, drawer == nil, commands == nil, batch == nil, emptyToken == nil,
             rowMenu?.editor == nil, rowMenu?.icon == nil, let owner, !owner.visiting,
             currentSpace == state.spaceID, let toolbar, let page = toolbar.displayedPage,
@@ -1272,44 +1285,61 @@ extension DesktopWindowTransfer {
         retireFolderMenu()
         footerGrant = nil
         guard toolbar.matchesDisplayedSelection(), sidebar.isCurrent(state),
-            let archive = DesktopWindowArchive(owner: owner, state: state, host: host, width: width, page: page),
-            archive.admitted(owner, state: state, page: toolbar.displayedPage)
+            let location = DesktopWindowOpening(
+                owner: owner, state: state, host: host, width: width, page: page, profiles: profiles),
+            location.admitted(owner, state: state, page: toolbar.displayedPage),
+            let opening = make(owner, location)
         else { return nil }
-        drawer = archive
-        return archive
+        drawer = opening
+        return opening
     }
 
-    private func checkArchive(_ archive: DesktopWindowArchive, state: DesktopSidebarState) -> Bool {
-        guard let owner, let toolbar, archive.admitted(owner, state: state, page: toolbar.displayedPage),
+    func openArchive(_ state: DesktopSidebarState, host: DesktopArchiveSearch.Host, width: Int) -> DesktopWindowArchive?
+    {
+        openDrawer(state, host: host, width: width, profiles: .allEligible) {
+            DesktopWindowArchive(owner: $0, location: $1)
+        }
+    }
+
+    func openDownloads(
+        _ state: DesktopSidebarState, host: DesktopArchiveSearch.Host, width: Int,
+        filter: DownloadFilter = DownloadFilter()
+    ) -> DesktopWindowDownloads? {
+        openDrawer(state, host: host, width: width, profiles: .selected) {
+            DesktopWindowDownloads(owner: $0, location: $1, filter: filter)
+        }
+    }
+
+    private func checkDrawer(_ current: any DesktopWindowDrawer, state: DesktopSidebarState) -> Bool {
+        guard let owner, let toolbar, current.admitted(owner, state: state, page: toolbar.displayedPage),
             toolbar.matchesDisplayedSelection(), sidebar.isCurrent(state),
-            archive.admitted(owner, state: state, page: toolbar.displayedPage)
+            current.admitted(owner, state: state, page: toolbar.displayedPage)
         else {
-            archive.retire()
+            current.retire()
             return false
         }
         return true
     }
 
     /// Synchronous input only. Do not enqueue the draft with window events.
-    func editArchive(
-        _ archive: DesktopWindowArchive, state: DesktopSidebarState, revision: UInt64,
+    func editDrawer(
+        _ current: any DesktopWindowDrawer, state: DesktopSidebarState, revision: UInt64,
         opening: UUID, action: DesktopArchiveSearch.Action
     ) -> Bool {
-        guard !sending, !submitting, archive === drawer, archive.opening == opening, self.revision == revision
+        guard !sending, !submitting, current === drawer, current.opening == opening, self.revision == revision
         else { return false }
         sending = true
         defer { sending = false }
-        return checkArchive(archive, state: state) && archive.commit(action, revision: revision)
+        return checkDrawer(current, state: state) && current.commit(action, revision: revision)
     }
 
-    func resolveArchive(_ bytes: Data, state: DesktopSidebarState, current: DesktopWindowArchive)
-        -> DesktopWindowArchive.Proposal?
-    {
-        guard !submitting, current === drawer, let event = currentEvent(bytes, state: state), event.kind == .archive
+    func resolveDrawer<D: DesktopWindowDrawer>(_ bytes: Data, state: DesktopSidebarState, current: D) -> D.Proposal? {
+        guard !submitting, current === drawer, let event = currentEvent(bytes, state: state),
+            event.kind == .archive || event.kind == .downloads
         else { return nil }
         sending = true
         defer { sending = false }
-        guard checkArchive(current, state: state) else { return nil }
+        guard checkDrawer(current, state: state) else { return nil }
         return current.resolve(event.payload, revision: revision)
     }
 }

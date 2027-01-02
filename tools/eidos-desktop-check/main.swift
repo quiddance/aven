@@ -676,31 +676,63 @@ private func footer(_ host: DesktopDynamicPreview.Host) throws -> Bool {
     return root.clear(send: send)
 }
 
-private func archiveDrawer(_ host: DesktopArchiveSearch.Host) throws -> Bool {
+private func libraryDrawer(_ host: DesktopArchiveSearch.Host, downloads: Bool) throws -> Bool {
     let fixture = try ToolbarFixture()
     let owner = fixture.owner
     guard let url = URL(string: "https://archive.invalid/hidden-path"),
         let space = owner.snapshot?.spaces.first
     else { return false }
     let record = ArchivedTab(tab: AvenTab(url: url, title: "東京"), spaceID: space.id, profileID: space.profileID)
-    try owner.mutate { $0.archivedTabs = [record] }
+    try owner.mutate {
+        if downloads {
+            $0.profiles[0].name = "Work"
+        } else {
+            $0.archivedTabs = [record]
+        }
+    }
+    var transfer = DownloadRecord(
+        id: "private-transfer", profile: space.profileID, name: "Example.txt", path: "/hidden-path/Example.txt",
+        source: "https://example.invalid/hidden-path", mime: "", state: .running,
+        started: Date(timeIntervalSince1970: 1_700_000_000))
+    transfer.received = 25
+    transfer.total = 100
+    let item = DesktopDownloadRows.Item(
+        record: transfer, generation: UUID(), fileType: "Document", windowsPercent: 25, externallyRemoved: false,
+        capabilities: .init(filePresent: false, verifiedPreview: false, copyFile: false, windowsMask: 4))
     let initial = owner.revision
     let state = DesktopSidebarState(windowID: fixture.window, spaceID: space.id)
     let root = DesktopWindowTransfer(owner: owner, window: fixture.window) { fixture.selection }
     try FileHandle.standardOutput.write(contentsOf: Data((fixture.window.uuidString + "\n").utf8))
-    func show(_ archive: DesktopWindowArchive?) -> Bool {
+    func show(_ drawer: (any DesktopWindowDrawer)?) -> Bool {
+        let library = drawer as? DesktopWindowDownloads
+        if let library {
+            guard let request = library.request,
+                library.supply(request.value.query.isEmpty ? [item] : [], for: request)
+            else { return false }
+        }
         let find = DesktopWindowTransfer.Find(
             document: 1, generation: 1, queryRevision: 1, count: "1 of 2", spokenCount: "1 of 2",
             previous: true, next: true, close: true, replacement: root.revision == 0 ? query : nil)
         return root.present(
-            state, find: find, bar: nil, headingIcon: archive == nil ? "\u{F04D}" : nil,
-            archive: archive
+            state, find: find, bar: nil, headingIcon: drawer == nil ? "\u{F04D}" : nil,
+            archive: drawer as? DesktopWindowArchive, downloads: library
         ) { frame in
             !frame.contains(10) && frame.range(of: Data("hidden-path".utf8)) == nil
-                && frame.range(of: Data("absent".utf8)) == nil && send(frame)
+                && frame.range(of: Data("absent".utf8)) == nil
+                && frame.range(of: Data("private-transfer".utf8)) == nil && send(frame)
         }
     }
-    guard show(nil), let drawer = root.openArchive(state, host: host, width: 420) else { return false }
+    guard show(nil) else { return false }
+    let drawer: any DesktopWindowDrawer
+    if downloads {
+        var filter = DownloadFilter()
+        filter.state = .running
+        guard let library = root.openDownloads(state, host: host, width: 420, filter: filter) else { return false }
+        drawer = library
+    } else {
+        guard let archive = root.openArchive(state, host: host, width: 420) else { return false }
+        drawer = archive
+    }
     for generation in UInt64(1)...2 {
         let clear = generation == 2
         let kind = clear ? "clear" : "edit"
@@ -716,19 +748,36 @@ private func archiveDrawer(_ host: DesktopArchiveSearch.Host) throws -> Bool {
         }
         let action = DesktopArchiveSearch.Action(
             editor: drawer.editor, generation: generation, text: text, clear: clear)
-        guard root.editArchive(drawer, state: state, revision: root.revision, opening: drawer.opening, action: action)
+        guard root.editDrawer(drawer, state: state, revision: root.revision, opening: drawer.opening, action: action)
         else { return false }
         try FileHandle.standardOutput.write(contentsOf: Data("accepted\n".utf8))
         guard readLine() == "applied" else { return false }
         drawer.live.text = text
         drawer.live.generation = generation
     }
-    let expected = DesktopLibraryArchive.Restore(window: fixture.window, profile: record.profileID, record: record.id)
-    for proposal in [DesktopWindowArchive.Proposal.restore(expected), .back] {
-        guard show(drawer), let line = readLine(),
-            root.resolveArchive(Data(line.utf8), state: state, current: drawer) == proposal,
-            root.resolveArchive(Data(line.utf8), state: state, current: drawer) == nil
+    func receive<D: DesktopWindowDrawer>(_ current: D) -> D.Proposal? {
+        guard show(current), let line = readLine(),
+            let proposal = root.resolveDrawer(Data(line.utf8), state: state, current: current),
+            root.resolveDrawer(Data(line.utf8), state: state, current: current) == nil
+        else { return nil }
+        return proposal
+    }
+    if let library = drawer as? DesktopWindowDownloads {
+        let expected = DesktopDownloadRows.Target(
+            scope: library.location.scope, record: transfer.id, generation: item.generation, action: .pause, menu: true)
+        guard let request = library.request, request.value.state == .running,
+            case .filter(let reset) = receive(library), reset.scope == expected.scope,
+            reset.revision == request.revision,
+            reset.value == DownloadFilter(), library.request?.value == reset.value,
+            case .row(let target) = receive(library), target == expected,
+            case .back = receive(library)
         else { return false }
+    } else if let archive = drawer as? DesktopWindowArchive {
+        let expected = DesktopLibraryArchive.Restore(
+            window: fixture.window, profile: record.profileID, record: record.id)
+        guard receive(archive) == .restore(expected), receive(archive) == .back else { return false }
+    } else {
+        return false
     }
     return show(nil) && root.clear(send: send) && owner.revision == initial
 }
@@ -743,7 +792,8 @@ private func checkWindows() throws -> Bool {
         && sidebarDetails(.mac, artwork: true) && sidebarDetails(.windows, artwork: true)
         && batchFind(.macOS) && batchFind(.windows)
         && footer(.mac) && footer(.windows)
-        && archiveDrawer(.mac) && archiveDrawer(.windows)
+        && libraryDrawer(.mac, downloads: false) && libraryDrawer(.windows, downloads: false)
+        && libraryDrawer(.mac, downloads: true) && libraryDrawer(.windows, downloads: true)
 }
 
 exit((try? checkWindows()) == true ? 0 : 1)
