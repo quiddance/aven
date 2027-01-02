@@ -26,11 +26,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aven-menu-view"
+version = "0.0.0"
+dependencies = [
+ "aven-desktop-identity",
+ "eidos",
+ "serde",
+]
+
+[[package]]
 name = "aven-settings-view"
 version = "0.0.0"
 dependencies = [
  "aven-address-view",
  "aven-desktop-identity",
+ "aven-menu-view",
  "eidos",
  "serde",
  "serde_json",

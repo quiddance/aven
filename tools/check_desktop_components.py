@@ -19,6 +19,7 @@ CRATES = (
     "platforms/desktop/identity",
     "platforms/desktop/about-view",
     "platforms/desktop/address-view",
+    "platforms/desktop/menu-view",
     "platforms/desktop/sidebar-ui",
     "platforms/desktop/sidebar-view",
     "platforms/desktop/command-ui",
@@ -309,7 +310,7 @@ def check_library(swift, cargo):
 
 def check_sidebar(swift, cargo):
     exchange(*build_peers(swift, cargo, "sidebar", "sidebar_exchange"))
-    print("Sidebar: verified scoped clicks, background tab menus, refresh and denial", flush=True)
+    print("Sidebar: verified scoped clicks, background tab menus, Move to, refresh and denial", flush=True)
 
 
 def check_switcher(swift, cargo):

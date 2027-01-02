@@ -16,6 +16,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aven-menu-view"
+version = "0.0.0"
+dependencies = [
+ "aven-desktop-identity",
+ "eidos",
+ "serde",
+]
+
+[[package]]
 name = "aven-sidebar-ui"
 version = "0.0.0"
 dependencies = [
@@ -28,6 +37,7 @@ dependencies = [
 name = "aven-sidebar-view"
 version = "0.0.0"
 dependencies = [
+ "aven-menu-view",
  "aven-sidebar-ui",
  "eidos",
  "serde",

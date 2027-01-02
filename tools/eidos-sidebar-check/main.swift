@@ -16,7 +16,12 @@ private func checkRowMenus(
     typealias Menu = DesktopTabMenu
     let store = UUID()
     let space = state.spaceID
-    let expected: [Menu.Effect] = [.duplicate(space: space, tab: tab), .window(space: space, tab: tab)]
+    guard workspace.spaces.count == 2, workspace.spaces[0].id == space else { return false }
+    let expected: [Menu.Effect] = [
+        .duplicate(space: space, tab: tab), .window(space: space, tab: tab),
+        .move(.move(space: space, tab: tab, destination: workspace.spaces[1].id)),
+        .move(.newSpace(space: space, tab: tab)),
+    ]
     for windows in [false, true] {
         for effect in expected {
             guard let shown = binding.present(state) else { return false }
@@ -35,7 +40,7 @@ private func checkRowMenus(
                             source: store, revision: 1, workspace: workspace, isPrivate: false,
                             accessible: Set(workspace.profiles.map(\.id)))),
                 host: windows ? .windows(row: 9, duplicate: true, window: 10) : .macOS(showWindow: true))
-            guard let frame = menu.present(source) else { return false }
+            guard let frame = menu.present(source, includeMove: true) else { return false }
             try send(Data(shown.token.uuidString.utf8))
             try send(shown.bytes)
             try send(frame)
