@@ -90,8 +90,8 @@ Use the same host command with `--presets`. This passes `-D PRESETS` to both
 collectors and writes ProfileReference and ProfileMounted in the separate,
 bounded `.local/visual-preset-mac` slot. The original header mode still
 requires Eidos #58. Preset mode requires a clean Eidos
-`85be105919e6dbd590ebceedea246ba84f9fe7ea` or its merged origin/main with
-identical tree `f0cc941b6da8eeffdfeddb92d2bfa00da7039be0`.
+`cf2ad929ad016834256471b22ede14ff7eb12e3f` or its merged origin/main with
+identical tree `d7e6817d8aa1f0fe409053808d8bb22627aad5ea`.
 Supply the matching Settings probe archive with `aven_preset_capture_create`
 and the matching Apple host module, archive and header.
 

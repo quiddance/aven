@@ -91,7 +91,9 @@ old clicks and clearing, then **failed** the accessible name on all three
 populated frames. At the first step the title was “Choose Space” but
 AppKit reported “go down”. The strict check stays in place. With the same driver at Aven `e0650720`
 and the unpublished Eidos candidate `a5d94919`, both Mac runs passed all
-three accessible names and the interaction sequence. The merged Eidos
-pin still has the original failure.
+three accessible names and the interaction sequence. Two more Mac runs used the controls-only
+[Eidos #63](https://github.com/quiddance/eidos/pull/63) revision `cf2ad929`
+with the same Aven driver. Both passed the strict name and interaction
+checks without the separate picker artwork changes.
 Both drivers operated in isolated guests, without opening a menu, activating
 a browser or using a real profile. This is not a pixel comparison.
