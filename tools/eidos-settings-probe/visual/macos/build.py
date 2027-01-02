@@ -399,7 +399,7 @@ def link(args, out):
             "-framework",
             "CoreText",
         ]
-        if args.presets or args.new_tab or args.empty_downloads:
+        if args.presets or args.new_tab or args.empty_downloads or args.footer:
             # Share the verified Aven catalog without linking the browser UI into the candidate.
             catalog = debug / "Aven_AvenKit.bundle/Resources/AvenIcons.json"
             if digest(catalog) != digest(ROOT / "platforms/macos/Sources/AvenKit/Resources/AvenIcons.json"):

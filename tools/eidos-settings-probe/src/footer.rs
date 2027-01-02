@@ -140,15 +140,42 @@ pub extern "C" fn aven_footer_capture_create(platform: u32, state: u32) -> *mut 
     if state > 3 {
         return std::ptr::null_mut();
     }
-    eidos::create_app(|| capture(platform, state))
+    eidos::create_app(|| capture(platform, state, None))
 }
 
-fn capture(platform: Platform, state: u32) -> Ui {
+/// Mac capture only. Preflight all Space presets and plus before host transfer.
+#[cfg(target_os = "macos")]
+#[no_mangle]
+pub extern "C" fn aven_footer_capture_create_with_tints(
+    state: u32,
+    primary: u32,
+    secondary: u32,
+) -> *mut Ui {
+    if state > 3 {
+        return std::ptr::null_mut();
+    }
+    eidos::create_app(|| {
+        capture(
+            Platform::Mac,
+            state,
+            Some((eidos::Color(primary), eidos::Color(secondary))),
+        )
+    })
+}
+
+fn capture(platform: Platform, state: u32, _tints: Option<(eidos::Color, eidos::Color)>) -> Ui {
     let mut ui = Ui::new("Footer", "space.aven.footercapture", 320., 44.);
     let intents = ui.host_intents();
-    let view = FooterView::mount(&mut ui, move |_| {
+    let emit = move |_| {
         intents.send(b"unexpected footer activation");
-    });
+    };
+    let view = match _tints {
+        #[cfg(target_os = "macos")]
+        Some((primary, secondary)) => {
+            FooterView::mount_with_mac_templates(&mut ui, primary, secondary, emit)
+        }
+        _ => FooterView::mount(&mut ui, emit),
+    };
     let spaces = choices().map(|(id, label, icon)| Space {
         id: id.into(),
         label: label.into(),
@@ -172,6 +199,17 @@ fn capture(platform: Platform, state: u32) -> Ui {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tinted_capture_validates_state_and_transfers_ownership() {
+        for state in 0..=4 {
+            let root = aven_footer_capture_create_with_tints(state, 0x000000ff, 0x00000080);
+            assert_eq!(root.is_null(), state == 4);
+            // SAFETY: each successful factory call has exactly one owner on this thread.
+            unsafe { eidos::eidos_ui_destroy(root) };
+        }
+    }
+
     #[test]
     fn footer_matrix_has_four_buttons_and_one_selected_space() {
         for (platform, state) in [(0, 0), (3, 0), (1, 4), (2, u32::MAX)] {
@@ -186,7 +224,7 @@ mod tests {
 
                 let mut expected = None;
                 let root = eidos::create_app(|| {
-                    let ui = capture(layout, state);
+                    let ui = capture(layout, state, None);
                     let nodes = ui.inspect();
                     let button = |label: &str| {
                         let mut matches = nodes.iter().filter(|node| node.label == label);

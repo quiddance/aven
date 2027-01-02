@@ -1,7 +1,7 @@
 import AppKit
 import CoreText
 import SwiftUI
-#if REFERENCE || PRESETS || EMPTY_DOWNLOADS
+#if REFERENCE || PRESETS || EMPTY_DOWNLOADS || FOOTER
     import AvenCore
     import AvenKit
 #endif
@@ -65,13 +65,18 @@ private enum ProfileCapture {
                 else { throw Issue.resources }
             }
         #endif
-        #if PRESETS
+        #if PRESETS || (FOOTER && !REFERENCE)
             let presets = SpaceSymbols.presets
             guard presets.count == 84, presets[0].symbol == "circle.fill",
                 presets[32].symbol == "person.crop.circle.fill",
                 Set(presets.map(\.symbol)).count == presets.count,
                 presets.allSatisfy({ AvenIconCatalog.commands(for: $0.symbol)?.isEmpty == false })
             else { throw Issue.resources }
+            #if FOOTER
+                guard !presets.contains(where: { $0.symbol == "plus" }),
+                    AvenIconCatalog.commands(for: "plus")?.isEmpty == false
+                else { throw Issue.resources }
+            #endif
         #elseif REFERENCE && FOOTER
             for key in ["briefcase.fill", "house.fill", "books.vertical", "plus"] {
                 guard AvenIconCatalog.commands(for: key)?.isEmpty == false else { throw Issue.resources }
@@ -82,7 +87,8 @@ private enum ProfileCapture {
             guard AvenIconCatalog.commands(for: "plus")?.isEmpty == false else { throw Issue.resources }
         #elseif REFERENCE && !EMPTY_DOWNLOADS
             guard AvenIconCatalog.commands(for: "person.crop.circle.fill") != nil else { throw Issue.resources }
-        #elseif !REFERENCE
+        #endif
+        #if !REFERENCE && !PRESETS
             let folder = exe.deletingLastPathComponent()
             let font = folder.appendingPathComponent("AvenIcons.ttf") as CFURL
             guard FileManager.default.isReadableFile(atPath: folder.appendingPathComponent("LICENSE").path),
@@ -247,6 +253,12 @@ private enum ProfileCapture {
             #endif
         #else
             let registry = EidosNativeRegistry()
+            #if PRESETS || FOOTER
+                for preset in SpaceSymbols.presets {
+                    registry.registerTemplateImage(preset.symbol, image: AvenIcon.image(preset.symbol, size: 16))
+                    guard registry.hasTemplateImage(preset.symbol) else { throw Issue.resources }
+                }
+            #endif
             #if EMPTY_DOWNLOADS
                 for (key, size) in [
                     ("play.fill", 16), ("pause.fill", 16), ("line.3.horizontal.decrease.circle", 16),
@@ -272,16 +284,16 @@ private enum ProfileCapture {
                 .reduce(UInt32(0)) { ($0 << 8) | UInt32((min(1, max(0, $1)) * 255).rounded()) }
                 let pointer = aven_loading_capture_create(frame.dark ? 1 : 0, UInt32(frame.index), rgba)
             #elseif FOOTER
-                let pointer = aven_footer_capture_create(1, UInt32(frame.index))
+                registry.registerTemplateImage("plus", image: AvenIcon.image("plus", size: 15))
+                guard registry.hasTemplateImage("plus") else { throw Issue.resources }
+                let primary = try rgba(.labelColor, appearance)
+                let secondary = try rgba(.secondaryLabelColor, appearance)
+                let pointer = aven_footer_capture_create_with_tints(UInt32(frame.index), primary, secondary)
             #elseif REGULAR_TAB
                 let pointer = aven_regular_tab_capture_create(1, Float(size.width), UInt32(frame.index))
             #elseif NEW_TAB
                 let pointer = aven_new_tab_capture_create(1, Float(size.width))
             #elseif PRESETS
-                for preset in SpaceSymbols.presets {
-                    registry.registerTemplateImage(preset.symbol, image: AvenIcon.image(preset.symbol, size: 16))
-                    guard registry.hasTemplateImage(preset.symbol) else { throw Issue.resources }
-                }
                 let pointer = aven_preset_capture_create(1, UInt32(size.width), UInt32(size.height))
             #else
                 let pointer = aven_profile_capture_create(1, UInt32(size.width), UInt32(size.height))
@@ -367,9 +379,57 @@ private enum ProfileCapture {
         let result = try frame.capture(root, window: window, dest: dest)
         #if REFERENCE && (EMPTY_DOWNLOADS || FOOTER)
             try verifyStore()
+        #elseif FOOTER
+            try verifyTemplates(host.root, frame, appearance, primary, secondary)
         #elseif EMPTY_DOWNLOADS
             guard host.updateSnapshot(Data()) else { throw Issue.state }
         #endif
         return result
     }
+
+    #if FOOTER && !REFERENCE
+        private static func rgba(_ color: NSColor, _ appearance: NSAppearance) throws -> UInt32 {
+            var resolved: NSColor?
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = color.usingColorSpace(.sRGB)
+            }
+            guard let resolved else { throw Issue.environment }
+            return [resolved.redComponent, resolved.greenComponent, resolved.blueComponent, resolved.alphaComponent]
+                .reduce(UInt32(0)) { ($0 << 8) | UInt32((min(1, max(0, $1)) * 255).rounded()) }
+        }
+
+        private static func verifyTemplates(
+            _ root: NSView, _ frame: Frame, _ appearance: NSAppearance, _ primary: UInt32, _ secondary: UInt32
+        ) throws {
+            func descendants<T: NSView>(_ parent: NSView, _ type: T.Type) -> [T] {
+                parent.subviews.flatMap { child -> [T] in
+                    if let match = child as? T { return [match] }
+                    return descendants(child, type)
+                }
+            }
+            let buttons = descendants(root, NSButton.self)
+            let work = frame.index & 1 == 0
+            let expected: [(String, String, CGFloat, UInt32)] = [
+                ("Space Work", "briefcase.fill", 16, work ? primary : secondary),
+                ("Space Home", "house.fill", 16, work ? secondary : primary),
+                ("Create New", "plus", 15, primary),
+            ]
+            for (label, symbol, size, tint) in expected {
+                guard let button = buttons.first(where: { $0.accessibilityLabel() == label }),
+                    descendants(button, NSTextField.self).isEmpty
+                else { throw Issue.row("\(frame.id) expected template button for \(label)") }
+                let images = descendants(button, NSImageView.self)
+                guard images.count == 1, let view = images.first,
+                    !view.isHiddenOrHasHiddenAncestor, !view.isAccessibilityElement(),
+                    view.bounds.size == NSSize(width: size, height: size), view.visibleRect.contains(view.bounds),
+                    let image = view.image, image.isTemplate, image.size == view.bounds.size,
+                    let original = AvenIcon.image(symbol, size: size).tiffRepresentation,
+                    image.tiffRepresentation == original
+                else { throw Issue.row("\(frame.id) unexpected template for \(label)") }
+                guard let color = view.contentTintColor, try rgba(color, appearance) == tint else {
+                    throw Issue.row("\(frame.id) unexpected tint for \(label)")
+                }
+            }
+        }
+    #endif
 }

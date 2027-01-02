@@ -53,12 +53,26 @@ impl Root {
 }
 
 fn mount(footer: Footer) -> (Root, FooterView, Events) {
+    mount_with_tints(footer, None)
+}
+
+fn mount_with_tints(
+    footer: Footer,
+    _tints: Option<(eidos::Color, eidos::Color)>,
+) -> (Root, FooterView, Events) {
     let events = Events::default();
     let output = events.clone();
     let mut mounted = None;
     let app = eidos::create_app(|| {
         let mut ui = Ui::new("Footer", "space.aven.component", 320., 44.);
-        let view = FooterView::mount(&mut ui, move |event| output.borrow_mut().push(event));
+        let emit = move |event| output.borrow_mut().push(event);
+        let view = match _tints {
+            #[cfg(target_os = "macos")]
+            Some((primary, secondary)) => {
+                FooterView::mount_with_mac_templates(&mut ui, primary, secondary, emit)
+            }
+            _ => FooterView::mount(&mut ui, emit),
+        };
         ui.on_snapshot(|_| Ok(()));
         assert!(view.apply(Some(footer)));
         mounted = Some(view);
@@ -434,4 +448,97 @@ fn footer_feedback_follows_selection_and_palette_without_rebinding() {
         assert_eq!(events.borrow().len(), 1);
         assert_eq!(events.borrow()[0].action, Action::SelectSpace("A".into()));
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn registered_mac_templates_keep_native_sizes_and_follow_selection() {
+    // Deliberately distinct sentinels verify forwarding, not production colors.
+    let primary = eidos::Color(0x112233ff);
+    let secondary = eidos::Color(0x445566aa);
+    let mut footer = Footer {
+        platform: Platform::Mac,
+        ..data()
+    };
+    footer.spaces[0].icon = "\u{F04D}".into();
+    footer.spaces[1].icon = "\u{F10A}".into();
+    footer.spaces.push(Space {
+        id: "C".into(),
+        label: "Space C".into(),
+        icon: "\u{E000}".into(),
+    });
+    let (mut ui, view, events) = mount_with_tints(footer.clone(), Some((primary, secondary)));
+    let child = |ui: &Root, name: &str| {
+        let parent = button(ui, name);
+        let nodes = ui.inspect();
+        let mut children = nodes.iter().filter(|n| n.parent == Some(parent));
+        let icon = children.next().unwrap();
+        assert!(children.next().is_none());
+        assert!(icon.label.is_empty());
+        (parent, icon.id, icon.text.clone())
+    };
+    let icons = |ui: &Root| ["Space A", "Space B", "Create New"].map(|name| child(ui, name));
+    let before = icons(&ui);
+    assert_eq!(child(&ui, "Downloads").2, "\u{F042}");
+    assert_eq!(child(&ui, "Space C").2, "\u{E000}");
+    let commands = ui.updates();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.op == 0 && c.kind == 16)
+            .count(),
+        3
+    );
+    for ((_, id, key), (expected, color)) in before.iter().zip([
+        ("required:briefcase.fill", primary),
+        ("required:house.fill", secondary),
+        ("required:plus", primary),
+    ]) {
+        assert_eq!(key, expected);
+        let create = commands.iter().find(|c| c.op == 0 && c.id == *id).unwrap();
+        assert_eq!(create.kind, 16);
+        assert_eq!(create.label.len, 0);
+        assert_eq!(create.text.len, expected.len());
+        // SAFETY: each nonempty string is consumed before the next UI call.
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(create.text.data, create.text.len) },
+            expected.as_bytes()
+        );
+        let ink = commands
+            .iter()
+            .find(|c| c.id == *id && c.op == 5)
+            .unwrap()
+            .appearance;
+        assert_eq!(ink.foreground_rgba, color.0);
+    }
+    let mut frames = eidos::Frames::default();
+    // SAFETY: this root owns the returned geometry until the next host call.
+    unsafe {
+        assert_eq!(
+            eidos::eidos_ui_layout(
+                ui.0.as_ptr(),
+                320.,
+                44.,
+                None,
+                std::ptr::null_mut(),
+                &mut frames
+            ),
+            1
+        );
+        assert!(frames.len > 0);
+        let layout = std::slice::from_raw_parts(frames.data, frames.len);
+        for ((parent, id, _), size) in before.iter().zip([16., 16., 15.]) {
+            let frame = layout.iter().find(|f| f.id == *id).unwrap();
+            let control = layout.iter().find(|f| f.id == *parent).unwrap();
+            assert_eq!((control.width, control.height), (28., 28.));
+            assert_eq!((frame.width, frame.height), (size, size));
+        }
+    }
+    footer.selected = "B".into();
+    assert!(view.apply(Some(footer)));
+    assert_eq!(icons(&ui), before);
+    let changed = appearance(&mut ui);
+    assert_eq!(changed[&before[0].1].foreground_rgba, secondary.0);
+    assert_eq!(changed[&before[1].1].foreground_rgba, primary.0);
+    assert!(events.borrow().is_empty());
 }
