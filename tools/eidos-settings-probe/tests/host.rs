@@ -2116,7 +2116,10 @@ fn glance_requires_the_current_address_then_the_current_primary() {
         assert!(chooser(&root).is_none());
         show(&mut root, b"3");
         assert!(root.click(primary).is_empty());
-        assert!(root.click(chooser(&root).unwrap()).is_empty());
+        let menu = chooser(&root).unwrap();
+        // The live UI must reject the click itself, even if no host intent is emitted.
+        assert_eq!(unsafe { eidos_ui_event(root.0, menu, 0, bytes(&[]), 0) }, 0);
+        assert!(root.drain().is_empty());
         show(&mut root, b"4");
         assert!(root.node("Open in Work").is_none());
         assert!(root.click(edit).is_empty());

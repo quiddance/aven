@@ -28,8 +28,7 @@ private enum GlanceHost {
     private static func cleared(_ root: NSView, retired: [NSButton] = []) {
         hidden(root)
         precondition(controls(root, NSButton.self).isEmpty, "Glance actions remained mounted")
-        precondition(
-            controls(root, NSTextField.self).allSatisfy { $0.isHiddenOrHasHiddenAncestor || $0.stringValue.isEmpty })
+        precondition(controls(root, NSTextField.self).allSatisfy { $0.stringValue.isEmpty })
         for button in retired {
             precondition(!button.isDescendant(of: root) && button.target == nil && button.action == nil)
         }
