@@ -20,9 +20,13 @@ function probe(canvas, version, reduced) {
   return ok ? "ok" : "drawing";
 }
 
+/* SDK_CANVAS_PROBE */
 const reduced = Boolean(window.REDUCED);
 async function check() {
   const results = [];
+  const scoped = location.pathname.startsWith("/lorica-scope");
+  const canvas = scoped && typeof loricaCheckCanvas === "function"
+    ? await loricaCheckCanvas(reduced) : null;
   for (const version of ["webgl", "webgl2"]) {
     results.push(probe(document.createElement("canvas"), version, reduced));
     const code = `postMessage((${probe})(new OffscreenCanvas(2, 2), "${version}", ${reduced}))`;
@@ -39,12 +43,14 @@ async function check() {
     }
   }
   if (self !== top) {
-    parent.postMessage(results, "*");
+    const owner = scoped ? "probe.graphics.test" : "127.0.0.1";
+    parent.postMessage({results, canvas}, `http://${owner}:${location.port}`);
     return;
   }
   for (const host of [location.hostname, "localhost"]) {
     const frame = document.createElement("iframe");
-    frame.src = `http://${host}:${location.port}/lorica-frame`;
+    const path = scoped ? "lorica-scope-frame" : "lorica-frame";
+    frame.src = `http://${host}:${location.port}/${path}`;
     const report = new Promise(resolve => {
       function receive(e) {
         if (e.source !== frame.contentWindow || e.origin !== new URL(frame.src).origin) return;
@@ -54,7 +60,9 @@ async function check() {
       window.addEventListener("message", receive);
     });
     document.body.append(frame);
-    results.push(...await report);
+    const child = await report;
+    if (canvas !== child.canvas) throw Error("frame");
+    results.push(...child.results);
     frame.remove();
   }
   const failures = results.filter(value => value !== "ok");
@@ -63,6 +71,11 @@ async function check() {
       (control && getComputedStyle(document.getElementById("static")).display === "none")) {
     document.title = "Graphics failure " + results.join(",");
     return;
+  }
+  if (canvas !== null) {
+    await loricaCanvasWorkloads();
+    await loricaCanvasTaint(`http://other.graphics.test:${location.port}/folio.png`);
+    await fetch("/lorica-canvas-passed", {cache: "no-store"});
   }
   await fetch("/lorica-graphics-passed", {cache: "no-store"});
   document.title = control ? "control" : "scoped";

@@ -5,6 +5,10 @@ mojom("transparency_mojom") {
   sources = [ "aven_transparency.mojom" ]
 }
 
+mojom("lorica_canvas_mojom") {
+  sources = [ "lorica_canvas.mojom" ]
+}
+
 mojom("vpn_mojom") {
   generate_blink = true
   sources = [ "aven_vpn.mojom" ]
