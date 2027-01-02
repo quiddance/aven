@@ -1,6 +1,8 @@
 //! A single owner-addressed ordinary tab. No display text or tab ID in callbacks.
 use super::{Control, Item};
-use aven_menu_view::{present, MoveFrame, Object, MOVE_TITLE};
+use aven_menu_view::{
+    fits_menu, present, MoveFrame, Object, ProfileFrame, ProfileTarget, MOVE_TITLE,
+};
 use aven_sidebar_ui::{Id, Row, Snapshot};
 use eidos::{Element, MenuItem, Signal, Ui};
 use serde::Deserialize;
@@ -28,17 +30,19 @@ struct Frame {
     new_window: Availability,
     #[serde(default, deserialize_with = "present")]
     move_to: Option<Object<MoveFrame>>,
+    #[serde(default, deserialize_with = "present")]
+    website_profile: Option<Object<ProfileFrame>>,
 }
 
 struct Grant {
     session: Id,
     presentation: Id,
-    moves: Option<String>,
+    children: Vec<String>,
 }
 
 impl Grant {
     fn used(&self, id: &Id) -> bool {
-        &self.session == id || self.moves.as_deref() == Some(id.as_str())
+        &self.session == id || self.children.iter().any(|child| child == id.as_str())
     }
 }
 
@@ -54,10 +58,12 @@ impl PartialEq for Token {
 }
 impl Eq for Token {}
 
+type Request = Option<(Token, String)>;
+
 #[derive(Clone)]
 pub(super) struct Opening {
     token: Token,
-    items: Rc<Vec<MenuItem<(Token, String)>>>,
+    items: Rc<Vec<MenuItem<Request>>>,
 }
 
 impl PartialEq for Opening {
@@ -67,11 +73,12 @@ impl PartialEq for Opening {
 }
 
 impl Frame {
-    fn project(self) -> Option<Opening> {
+    fn project(self, children: Vec<String>) -> Option<Opening> {
         let Self {
             session,
             presentation,
             move_to,
+            website_profile,
             duplicate,
             new_window,
             ..
@@ -79,19 +86,15 @@ impl Frame {
         let token = Token(Rc::new(Grant {
             session,
             presentation,
-            moves: move_to
-                .as_ref()
-                .map(|Object(m)| m.session.as_str().to_owned()),
+            children,
         }));
         let key = |session: &Id, action: &str| {
             (token.clone(), format!("1|{}|1|{action}", session.as_str()))
         };
         let mut items = Vec::new();
-        let mut labels = Vec::new();
         let mut add = |action, label: &'static str, enabled| {
-            labels.push(label);
             items.push(MenuItem::Action {
-                key: key(&token.0.session, action),
+                key: Some(key(&token.0.session, action)),
                 label: label.into(),
                 enabled,
                 checked: None,
@@ -105,13 +108,29 @@ impl Frame {
                 matches!(new_window, Availability::Enabled),
             );
         }
+        if let Some(Object(website)) = website_profile {
+            let target = ProfileTarget::Website;
+            let children = website.project(target, |choice| {
+                choice.map(|suffix| key(&website.session, &suffix))
+            })?;
+            // The native submenu has no disabled representation. Omit it upstream.
+            if children.is_empty() {
+                return None;
+            }
+            items.push(MenuItem::Submenu {
+                label: target.title().into(),
+                items: children,
+            });
+        }
         if let Some(Object(moves)) = move_to {
-            labels.push(MOVE_TITLE);
-            let children = moves.project(&labels, |suffix| key(&moves.session, &suffix))?;
+            let children = moves.project(&[], |suffix| Some(key(&moves.session, &suffix)))?;
             items.push(MenuItem::Submenu {
                 label: MOVE_TITLE.into(),
                 items: children,
             });
+        }
+        if !fits_menu(&items) {
+            return None;
         }
         Some(Opening {
             token,
@@ -147,19 +166,41 @@ impl Binding {
             return None;
         }
         let Object(frame): Object<Frame> = serde_json::from_slice(bytes).ok()?;
-        let moves = frame.move_to.as_ref().map(|Object(m)| m);
+        let mut last = self.last.borrow_mut();
+        let mut children: Vec<String> = Vec::new();
+        for (version, revision, session) in [
+            frame
+                .website_profile
+                .as_ref()
+                .map(|Object(f)| (f.version, f.revision, &f.session)),
+            frame
+                .move_to
+                .as_ref()
+                .map(|Object(f)| (f.version, f.revision, &f.session)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if version != 1
+                || revision != 1
+                || session == &frame.session
+                || session == &frame.presentation
+                || children.iter().any(|s| s == session.as_str())
+                || last.as_ref().is_some_and(|old| old.0.used(session))
+            {
+                return None;
+            }
+            children.push(session.as_str().to_owned());
+        }
         if frame.version != 1
             || frame.revision != 1
+            || frame.session == frame.presentation
             || frame.window != snapshot.window
             || frame.space != snapshot.space
             || frame.presentation.as_str() != presentation
-            || (moves.is_none() && bytes.len() > 4096)
-            || moves
-                .is_some_and(|m| m.version != 1 || m.revision != 1 || m.session == frame.session)
-            || self.last.borrow().as_ref().is_some_and(|old| {
-                old.0.used(&frame.session)
-                    || moves.is_some_and(|m| old.0.used(&m.session))
-                    || old.0.presentation == frame.presentation
+            || (children.is_empty() && bytes.len() > 4096)
+            || last.as_ref().is_some_and(|old| {
+                old.0.used(&frame.session) || old.0.presentation == frame.presentation
             })
         {
             return None;
@@ -168,8 +209,8 @@ impl Binding {
             .rows
             .iter()
             .position(|row| matches!(row, Row::Regular { tab } if tab.id == frame.tab))?;
-        let opening = frame.project()?;
-        *self.last.borrow_mut() = Some(opening.token.clone());
+        let opening = frame.project(children)?;
+        *last = Some(opening.token.clone());
         Some((index, opening))
     }
 
@@ -201,7 +242,10 @@ impl Binding {
                         .unwrap_or_default()
                 })
             },
-            move |(opening, action)| {
+            move |request| {
+                let Some((opening, action)) = request else {
+                    return;
+                };
                 let Some(owner) = owner.upgrade() else { return };
                 if owner.revoke(Some(&opening)) {
                     (owner.emit)(action.as_bytes());
