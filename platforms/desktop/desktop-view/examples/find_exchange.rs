@@ -1,4 +1,6 @@
 //! A disposable regular-window root. All input comes from the paired synthetic owner.
+#[path = "../../sidebar-view/tests/support/tab_menu.rs"]
+pub mod tab_menu;
 use aven_command_view::{EditorEvent, EditorInput, TabRequest};
 use aven_desktop_view::{
     mount_window, mount_window_with_command_editor, mount_window_with_command_overlay,
@@ -82,6 +84,10 @@ fn event(ui: &mut Ui, id: u32, kind: u32, text: &str, flags: u8) {
         unsafe { eidos_ui_event(ui, id, kind, bytes(text), flags) },
         1
     );
+    forward_one(ui);
+}
+
+fn forward_one(ui: &mut Ui) {
     let events = drain(ui);
     assert_eq!(events.len(), 1);
     assert!(!events[0].contains(&b'\n'));
@@ -184,6 +190,32 @@ fn combined_window(host: Host, address: &str) {
         0
     );
     assert!(drain(&mut ui).is_empty());
+}
+
+fn row_menu(host: Host, address: &str) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    mount_window_with_page(&mut ui, line(), host).unwrap();
+    let name = line();
+    let mut retained = None;
+    for item in [1, 2, 4, 5] {
+        frame(&mut ui);
+        let field = node(&ui, FIELD);
+        assert_eq!(field.text, QUERY);
+        let ids = (field.id, node(&ui, address).id);
+        assert_eq!(*retained.get_or_insert(ids), ids);
+        let _heading = node(&ui, &name);
+        let row = node(&ui, "Background");
+        let menu = tab_menu::open(&mut ui, row.id);
+        tab_menu::invoke(&mut ui, &menu, item);
+        forward_one(&mut ui);
+        assert_eq!(node(&ui, "Background").label, "Background");
+        assert_eq!(node(&ui, FIELD).id, field.id);
+    }
+    frame(&mut ui);
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label != "Background" && n.label != FIELD));
 }
 
 fn toggle_heading(host: Host, address: &str) {
@@ -342,6 +374,8 @@ fn main() {
     combined_window(Host::Windows, "example.test");
     toggle_heading(Host::Mac, "Address bar");
     toggle_heading(Host::Windows, "example.test");
+    row_menu(Host::Mac, "Address bar");
+    row_menu(Host::Windows, "example.test");
     empty_browser(Host::Mac, "Search or enter a URL (⌘T)");
     empty_browser(Host::Windows, "Search or enter a URL");
     dismiss_twice(Host::Mac);
