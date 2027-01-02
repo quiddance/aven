@@ -139,6 +139,12 @@ private final class FolderHost {
         let fresh = rows()
         let replay = fresh.map(queued)
         for invoke in stale { invoke() }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        let current = rows()
+        precondition(pending.isEmpty && current[0] === fresh[0] && current[1] === fresh[1])
+        precondition(editor(query) === input && input.string.isEmpty)
         fresh[1].performClick(nil)
         try await expect("open:1")
         precondition(query.window == nil && query.currentEditor() == nil)

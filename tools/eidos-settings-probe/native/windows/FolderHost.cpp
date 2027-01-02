@@ -119,6 +119,28 @@ struct Probe : HiddenHost<Probe> {
     Require(false, "detached folder control");
   }
 
+  void CheckLabels(const xaml::DependencyObject& node,
+                   const wchar_t* detail,
+                   unsigned& count) const {
+    if (auto label = node.try_as<Label>(); label && !label.Text().empty()) {
+      Visible(label);
+      Require(count < 2 && label.Text() == (count == 0 ? L"Notes" : detail),
+              "unexpected folder row text");
+      ++count;
+      return;
+    }
+    for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
+      CheckLabels(Tree::GetChild(node, i), detail, count);
+  }
+
+  float RowTop(const Button& row, const wchar_t* detail) const {
+    Visible(row);
+    unsigned count = 0;
+    CheckLabels(row, detail, count);
+    Require(count == 2, "missing folder row text");
+    return row.TransformToVisual(surface.root).TransformPoint({0, 0}).Y;
+  }
+
   void Verify() {
     const auto p = Read();
     if (step == 4) {
@@ -141,7 +163,7 @@ struct Probe : HiddenHost<Probe> {
     if (step == 1)
       editor = p.field;
     Visible(p.field);
-    Require(editor == p.field && editor.IsEnabled() &&
+    Require(editor == p.field && editor.IsEnabled() && !editor.IsReadOnly() &&
                 editor.Text() == (step == 2 ? L"x" : L""),
             "folder field replaced or draft lost");
     if (step == 2) {
@@ -153,8 +175,8 @@ struct Probe : HiddenHost<Probe> {
       Require(!p.empty && p.first && p.second && p.first.IsEnabled() &&
                   p.second.IsEnabled(),
               "missing folder results");
-      Visible(p.first);
-      Visible(p.second);
+      Require(RowTop(p.first, L"First") < RowTop(p.second, L"Second"),
+              "reversed folder results");
       if (step == 3) {
         current = p.second;
         Require(previous != current, "reused stale folder row");
