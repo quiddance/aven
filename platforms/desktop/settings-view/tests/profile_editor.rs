@@ -2,7 +2,7 @@
 pub mod menus;
 
 use aven_settings_view::profile_editor::ProfileEditor;
-use eidos::{eidos_ui_event, eidos_ui_shortcut, eidos_ui_updates, Bytes, Commands, Ui};
+use eidos::{eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
 use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc};
 
@@ -154,38 +154,98 @@ fn initial_validation_commits_preedit_and_retry_use_only_the_current_ticket() {
     }
 }
 
-fn escape_invocation(ui: &mut Ui) -> Vec<u8> {
+struct Dialog {
+    panel: u32,
+    primary: u32,
+    cancel: u32,
+    limits: Vec<(u32, u32)>,
+}
+
+// The native host routes keys. Inspect its binding, then activate exactly the
+// button referenced by the command without simulating OS keyboard delivery.
+fn dialog_keys(ui: &mut Ui) -> Dialog {
     let mut commands = Commands::default();
-    // SAFETY: Read this UI's command bytes before dispatching anything else.
+    // SAFETY: Copy the IDs before calling the UI again.
     unsafe {
         assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
         assert!(commands.len > 0 && !commands.data.is_null());
-        let cmd = std::slice::from_raw_parts(commands.data, commands.len)
-            .iter()
-            .rev()
-            .find(|c| c.op == 15 && c.index == 1)
-            .unwrap();
-        assert_eq!(cmd.text.len, 28);
-        assert!(!cmd.text.data.is_null());
-        let payload = std::slice::from_raw_parts(cmd.text.data, cmd.text.len);
-        assert_eq!(payload[8..12], 1u32.to_le_bytes());
-        let mut invocation = 1u32.to_le_bytes().to_vec();
-        invocation.extend(cmd.id.to_le_bytes());
-        invocation.extend_from_slice(&payload[..8]);
-        invocation
+        let updates = std::slice::from_raw_parts(commands.data, commands.len);
+        assert!(!updates.iter().any(|c| c.op == 15 && c.index == 1));
+        let mut bindings = updates.iter().filter(|c| c.op == 77);
+        let cmd = bindings.next().unwrap();
+        assert!(bindings.next().is_none());
+        Dialog {
+            panel: cmd.id,
+            primary: cmd.index,
+            cancel: cmd.kind,
+            limits: updates
+                .iter()
+                .filter(|c| c.op == 67)
+                .map(|c| (c.id, c.index))
+                .collect(),
+        }
     }
 }
 
-fn escape(ui: &mut Ui, invocation: &[u8]) {
-    // SAFETY: Invocation bytes live through synchronous shortcut dispatch.
-    unsafe {
-        eidos_ui_shortcut(
-            ui,
-            Bytes {
-                data: invocation.as_ptr(),
-                len: invocation.len(),
-            },
-        );
+#[test]
+fn dialog_targets_belong_to_the_current_form_and_retire_on_replacement() {
+    for style in ["mac", "windows"] {
+        for (editor, mode, action) in [
+            (Editor::Profile, "create", "Create Profile"),
+            (Editor::Profile, "edit", "Save"),
+            (Editor::Space, "create", "Create"),
+            (Editor::Folder, "create", "Create"),
+            (Editor::Assigned, "create", "Create"),
+            (Editor::PinnedUrl, "edit", "Save"),
+        ] {
+            let (mut ui, mut view, _, events) = mount_editor(editor);
+            let present = |ui: &mut Ui, view: &mut ProfileEditor, revision| {
+                let page = if matches!(editor, Editor::Space) {
+                    let mut page = space_frame(revision, style, "Work", false);
+                    page["profiles"]["selected"] = json!(2);
+                    page["profiles"]["newName"] = json!("Studio");
+                    page
+                } else {
+                    frame(revision, style, mode, "Work", false)
+                };
+                assert!(view.apply(revision, Some(page.to_string().as_bytes())));
+                let keys = dialog_keys(ui);
+                assert_eq!(keys.primary, id(ui, action));
+                assert_eq!(keys.cancel, id(ui, "Cancel"));
+                let nodes = ui.inspect();
+                for child in nodes.iter().filter(|n| matches!(n.kind, 3 | 4)) {
+                    let mut current = child.id;
+                    while current != keys.panel {
+                        current = nodes
+                            .iter()
+                            .find(|n| n.id == current)
+                            .unwrap()
+                            .parent
+                            .unwrap();
+                    }
+                }
+                if cfg!(windows) && style == "windows" && matches!(editor, Editor::Profile) {
+                    assert_eq!(keys.limits, [(id(ui, "Profile name"), 4096)]);
+                } else {
+                    assert!(keys.limits.is_empty());
+                }
+                keys
+            };
+            let old = present(&mut ui, &mut view, 1);
+            let keys = present(&mut ui, &mut view, 2);
+            assert!(!ui.inspect().iter().any(|n| n.id == old.panel));
+            event(&mut ui, old.primary, 0, "", 0);
+            event(&mut ui, old.cancel, 0, "", 0);
+            assert!(events.borrow().is_empty());
+            event(&mut ui, keys.primary, 0, "", 0);
+            event(&mut ui, keys.cancel, 0, "", 0);
+            assert_eq!(events.take(), [format!("1|{SESSION}|2|save|2")]);
+            let final_keys = present(&mut ui, &mut view, 3);
+            drop(view);
+            event(&mut ui, final_keys.cancel, 0, "", 0);
+            event(&mut ui, final_keys.primary, 0, "", 0);
+            assert!(events.borrow().is_empty());
+        }
     }
 }
 
@@ -199,7 +259,7 @@ fn edit_replaces_draft_and_cancel_and_escape_each_revoke_the_frame() {
         let field = id(&ui, "Profile name");
         let save = id(&ui, "Save");
         let cancel = id(&ui, "Cancel");
-        let key = escape_invocation(&mut ui);
+        let escape = dialog_keys(&mut ui).cancel;
         event(&mut ui, field, 1, "", 0);
         assert!(ui
             .inspect()
@@ -209,7 +269,7 @@ fn edit_replaces_draft_and_cancel_and_escape_each_revoke_the_frame() {
         if revision == 1 {
             event(&mut ui, cancel, 0, "", 0);
         }
-        escape(&mut ui, &key);
+        event(&mut ui, escape, 0, "", 0);
         assert_eq!(events.take(), [format!("1|{SESSION}|{revision}|cancel")]);
         event(&mut ui, cancel, 0, "", 0);
         assert!(events.borrow().is_empty());
@@ -336,8 +396,8 @@ fn new_space_requests_name_focus_and_uses_only_committed_create_tickets() {
         };
         assert!(ui.inspect().iter().any(|n| n.text == failed));
         event(&mut ui, create, 0, "", 0);
-        let key = escape_invocation(&mut ui);
-        escape(&mut ui, &key);
+        let escape = dialog_keys(&mut ui).cancel;
+        event(&mut ui, escape, 0, "", 0);
         assert_eq!(events.take(), [format!("1|{SESSION}|2|cancel")]);
         let next = space_frame(3, style, "Studio", false);
         assert!(view.apply(3, Some(next.to_string().as_bytes())));
@@ -641,9 +701,9 @@ fn addressed_space_items_reject_edits_and_picker_data_and_allow_cancel() {
         let page = frame(3, "mac", "create", "", false);
         assert!(view.apply(3, Some(page.to_string().as_bytes())));
         let cancel = id(&ui, "Cancel");
-        let key = escape_invocation(&mut ui);
+        let escape = dialog_keys(&mut ui).cancel;
         event(&mut ui, cancel, 0, "", 0);
-        escape(&mut ui, &key);
+        event(&mut ui, escape, 0, "", 0);
         assert_eq!(events.take(), [format!("1|{SESSION}|3|cancel")]);
     }
 }
