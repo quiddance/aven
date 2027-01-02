@@ -303,7 +303,9 @@ The [shared opening](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowDrawe
 validates the active page, window, Space and owner context for either section.
 The [Downloads owner](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowDownloads.swift)
 uses one request ticket per accepted response. A replacement invalidates prior
-row actions even under the same query. This preview scopes all results to the
+row actions even under the same query. A queued Back action remains valid
+for the same displayed editor and generation while progress changes. After an
+edit, a stale Back cannot dismiss the new results. This preview scopes all results to the
 selected regular profile, including All Profiles. The
 [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowToolbarTests.swift)
 exercise repeated queries, request replay, loss of access and reentrant changes.
