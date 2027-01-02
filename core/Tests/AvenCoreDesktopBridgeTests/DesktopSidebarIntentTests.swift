@@ -206,6 +206,140 @@ final class DesktopSidebarIntentTests: XCTestCase {
         XCTAssertNil(binding.newTabHelp(source, presentation: next, revision: 1, mac: sample(1, "⌘T")))
     }
 
+    private typealias Close = DesktopSidebarClose
+
+    private func closeSource(_ owner: DesktopWorkspace, _ state: DesktopSidebarState, _ binding: DesktopSidebarBinding)
+        throws -> Close.Source
+    {
+        let token = try XCTUnwrap(binding.present(state)?.token)
+        return Close.Source(
+            window: state.windowID, space: state.spaceID, presentation: token,
+            tab: try SidebarFixture.id(7), profile: try XCTUnwrap(owner.snapshot?.spaces.first?.profileID),
+            host: .mac, ticket: 41, admitted: true, renaming: false)
+    }
+
+    private func closeAction(_ source: Close.Source) -> Data {
+        Data("1|\(source.window)|\(source.space)|\(source.presentation)|close|\(source.tab)".utf8)
+    }
+
+    func testCloseReturnsOnlyAnAddressedProposalAndConsumesSiblingTickets() throws {
+        let (owner, state, file) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        try owner.mutate { $0.spaces[0].splits = [] }
+        let before = try Data(contentsOf: file)
+        let revision = owner.revision
+        for host in [DesktopDynamicPreview.Host.mac, .windows] {
+            var source = try closeSource(owner, state, binding)
+            source.host = host
+            let data = try XCTUnwrap(binding.presentClose(state, current: source))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? IntegrationData)
+            XCTAssertEqual(Set(frame.keys), ["version", "window", "space", "presentation", "tab", "style", "name"])
+            XCTAssertEqual(frame.string("name"), host == .mac ? "Close Tab" : "Close Regular")
+            XCTAssertEqual(frame.string("style"), host.rawValue)
+            XCTAssertEqual(frame.id("tab"), source.tab)
+            var second = source
+            second.tab = try SidebarFixture.id(8)
+            XCTAssertNil(binding.presentClose(state, current: second))
+            second.ticket += 1
+            XCTAssertNotNil(binding.presentClose(state, current: second))
+            let action = closeAction(source)
+            XCTAssertNil(binding.resolve(action, state: state))
+            XCTAssertNil(binding.resolveClose(action + Data([0]), state: state, current: source))
+            XCTAssertEqual(
+                binding.resolveClose(action, state: state, current: source),
+                .init(window: source.window, space: source.space, tab: source.tab))
+            XCTAssertNil(binding.resolveClose(action, state: state, current: source))
+            XCTAssertNil(binding.resolveClose(closeAction(second), state: state, current: second))
+        }
+        XCTAssertEqual(owner.revision, revision)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+    }
+
+    func testCloseRejectsUnavailableRowsAndChangedOwnership() throws {
+        let (owner, state, _) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        for id in [2, 3, 6, 8, 9, 11] {
+            var source = try closeSource(owner, state, binding)
+            source.tab = try SidebarFixture.id(id)
+            XCTAssertNil(binding.presentClose(state, current: source))
+        }
+        var batch = state
+        batch.selection = TabSelection(spaceID: state.spaceID, ids: try [SidebarFixture.id(7), SidebarFixture.id(8)])
+        let multi = try closeSource(owner, batch, binding)
+        XCTAssertNil(binding.presentClose(batch, current: multi))
+        let changes: [(inout Close.Source) -> Void] = [
+            { $0.ticket = 0 }, { $0.admitted = false }, { $0.renaming = true }, { $0.profile = UUID() },
+            { $0.tab = UUID() }, { $0.window = UUID() }, { $0.space = UUID() }, { $0.presentation = UUID() },
+        ]
+        for change in changes {
+            let source = try closeSource(owner, state, binding)
+            var changed = source
+            change(&changed)
+            XCTAssertNil(binding.presentClose(state, current: changed))
+            XCTAssertNotNil(binding.presentClose(state, current: source))
+            XCTAssertNil(binding.resolveClose(closeAction(source), state: state, current: changed))
+            XCTAssertNil(binding.resolveClose(closeAction(source), state: state, current: source))
+        }
+    }
+
+    func testCloseRetiresOnSiblingPreviewAndNewPresentation() throws {
+        let (owner, state, _) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let old = try closeSource(owner, state, binding)
+        XCTAssertNotNil(binding.presentClose(state, current: old))
+        let source = try closeSource(owner, state, binding)
+        XCTAssertNotNil(binding.presentClose(state, current: source))
+        XCTAssertNil(binding.resolveClose(closeAction(old), state: state, current: old))
+        let sibling = Data(
+            "1|\(source.window)|\(source.space)|\(source.presentation)|tab|\(try SidebarFixture.id(3))".utf8)
+        XCTAssertNotNil(binding.resolve(sibling, state: state))
+        XCTAssertNil(binding.resolveClose(closeAction(source), state: state, current: source))
+        XCTAssertNil(binding.presentClose(state, current: source))
+        let fresh = try closeSource(owner, state, binding)
+        XCTAssertNotNil(binding.presentClose(state, current: fresh))
+        let preview = DesktopFolderPreview(
+            binding: binding, presentation: fresh.presentation, folder: try SidebarFixture.id(4))
+        XCTAssertNotNil(preview.present(.init(state: state, admitted: true, host: .macOS(store: UUID(), revision: 1))))
+        preview.retire()
+        XCTAssertNil(binding.resolveClose(closeAction(fresh), state: state, current: fresh))
+        XCTAssertNil(binding.presentClose(state, current: fresh))
+    }
+
+    func testCloseRevalidatesCurrentRowsAndPendingUnload() throws {
+        let (owner, state, _) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let original = try closeSource(owner, state, binding)
+        XCTAssertNotNil(binding.presentClose(state, current: original))
+        try owner.mutate { $0.spaces[0].tabs[4].title = "Updated" }
+        XCTAssertNil(binding.resolveClose(closeAction(original), state: state, current: original))
+        let current = try closeSource(owner, state, binding)
+        XCTAssertNotNil(binding.presentClose(state, current: current))
+        let page = UUID()
+        let ticket = try owner.beginRegularTabClose(in: state.windowID, tab: current.tab, page: page)
+        XCTAssertNil(binding.resolveClose(closeAction(current), state: state, current: current))
+        try owner.finishRegularTabClose(in: state.windowID, tab: current.tab, page: page, token: ticket, allowed: false)
+        XCTAssertNil(binding.resolveClose(closeAction(current), state: state, current: current))
+    }
+
+    func testCloseCannotOutliveQuickViewOrTicketReplacement() throws {
+        let (owner, state, _) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let source = try closeSource(owner, state, binding)
+        XCTAssertNotNil(binding.presentClose(state, current: source))
+        let page = UUID()
+        let preview = try XCTUnwrap(
+            owner.beginQuickView(source: source.tab, page: page, profile: source.profile, in: nil))
+        XCTAssertNil(binding.resolveClose(closeAction(source), state: state, current: source))
+        XCTAssertTrue(owner.discardQuickView(id: preview, page: page, in: nil))
+        XCTAssertNil(binding.resolveClose(closeAction(source), state: state, current: source))
+        let fresh = try closeSource(owner, state, binding)
+        XCTAssertNotNil(binding.presentClose(state, current: fresh))
+        var newer = fresh
+        newer.ticket += 1
+        XCTAssertNil(binding.resolveClose(closeAction(fresh), state: state, current: newer))
+        XCTAssertNil(binding.resolveClose(closeAction(fresh), state: state, current: fresh))
+    }
+
     func testRejectMalformedHiddenAndRetiredIntents() throws {
         let (owner, state, _) = try fixture()
         let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
