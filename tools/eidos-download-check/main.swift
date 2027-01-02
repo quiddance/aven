@@ -89,19 +89,30 @@ private func exchange(_ host: Rows.Host) throws -> Bool {
     else { return false }
     let reveal = Rows.Target(
         scope: selected.scope, record: completed.record.id, generation: completed.generation, action: .reveal)
-    func checkReveal(_ update: Rows.Update?, resolve: (Data, Rows.Stamp) -> Rows.Target?) throws -> Bool {
+    func check(_ update: Rows.Update?, expected: Rows.Target, resolve: (Data, Rows.Stamp) -> Rows.Target?) throws
+        -> Bool
+    {
         guard let update else { return false }
         try publish(update)
         guard let click = readLine() else { return false }
-        return resolve(Data(click.utf8), update.stamp) == reveal && resolve(Data(click.utf8), update.stamp) == nil
+        return resolve(Data(click.utf8), update.stamp) == expected && resolve(Data(click.utf8), update.stamp) == nil
+    }
+    func compact(_ expected: Rows.Target) throws -> Bool {
+        let recent = DesktopRecentDownloads(host: host, window: window) { selected }
+        defer { recent.retire() }
+        guard let show = recent.send(.button(true))?.hover.pending?.token else { return false }
+        return try check(recent.send(.timer(show))?.update, expected: expected, resolve: recent.resolve)
     }
     if host == .windows {
-        return try checkReveal(regular.refresh(), resolve: regular.resolve)
+        guard try check(regular.refresh(), expected: reveal, resolve: regular.resolve) else { return false }
+    } else {
+        guard try compact(reveal) else { return false }
     }
-    let recent = DesktopRecentDownloads(host: host, window: window) { selected }
-    defer { recent.retire() }
-    guard let show = recent.send(.button(true))?.hover.pending?.token else { return false }
-    return try checkReveal(recent.send(.timer(show))?.update, resolve: recent.resolve)
+    selected.scope = .init(window: window, space: space.id, profile: profile, isPrivate: false, presentation: UUID())
+    selected.items[0].capabilities?.windowsMask = 0
+    selected.items[0].capabilities?.recentOpen = true
+    return try compact(
+        .init(scope: selected.scope, record: completed.record.id, generation: completed.generation, action: .open))
 }
 
 exit((try? exchange(CommandLine.arguments.contains("--windows") ? .windows : .mac)) == true ? 0 : 1)

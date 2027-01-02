@@ -24,12 +24,15 @@ final class DesktopDownloadRows {
         }
     }
 
-    /// Fresh host evidence for a Library or compact Mac row, never sent to the view.
+    /// Fresh host evidence for a Library or compact row, never sent to the view.
     struct Capabilities: Equatable {
         var filePresent: Bool
         var verifiedPreview: Bool
         var copyFile: Bool
         var windowsMask: UInt32 = 0
+        /// Confirm the file still matches the record identity and may be opened
+        /// from this Recent presentation. Never infer this from Library permissions.
+        var recentOpen = false
     }
 
     struct Item {
@@ -89,6 +92,7 @@ final class DesktopDownloadRows {
         let title, status: String
         let running: Bool
         let progress: Double?
+        let openName: String?
         let actions: [Control]
         let menu: [Choice]?
     }
@@ -112,7 +116,7 @@ final class DesktopDownloadRows {
     }
 
     /// Foundation string equality folds Unicode equivalents. File and transfer
-    /// identities must match the exact bytes observed when the menu was issued.
+    /// identities must match the exact bytes observed when the action was issued.
     private struct Evidence: Equatable {
         let fields: [Data]
         let state: DownloadState
@@ -143,7 +147,7 @@ final class DesktopDownloadRows {
     }
 
     private let menus: Bool
-    private let recentReveal: Bool
+    private let recent: Bool
     private let host: Host
     private let window: UUID
     private let read: () -> Selection?
@@ -157,7 +161,7 @@ final class DesktopDownloadRows {
 
     init(host: Host, window: UUID, menus: Bool = false, recent: Bool = false, read: @escaping () -> Selection?) {
         self.menus = menus && !recent
-        recentReveal = recent && host == .mac
+        self.recent = recent && !menus
         self.host = host
         self.window = window
         self.read = read
@@ -203,7 +207,7 @@ final class DesktopDownloadRows {
         let record = item.record
         guard !record.blocked else { return [] }
         if host == .mac {
-            if recentReveal, identity?.scope.profiles == .selected, case .reveal = display.rowControl,
+            if recent, identity?.scope.profiles == .selected, case .reveal = display.rowControl,
                 item.capabilities?.verifiedPreview == true, filePresent(item)
             {
                 return [Control(action: .reveal, label: "Show in Finder", name: "Show \(record.name) in Finder")]
@@ -316,10 +320,19 @@ final class DesktopDownloadRows {
                     }
             })
         else { return nil }
+        var openName: String?
+        if recent, identity?.scope.profiles == .selected, display.canOpen,
+            item.capabilities?.recentOpen == true, filePresent(item)
+        {
+            let label = host == .mac ? "\(name), \(status)" : "Open \(name)"
+            if label.utf8.count <= 4096, !label.contains("\u{2028}"), !label.contains("\u{2029}") {
+                openName = label
+            }
+        }
         let menu = choices(item, display: display)
         return Row(
             id: id, title: name, status: status, running: running, progress: progress,
-            actions: controls(item, display, menu: menu), menu: menu)
+            openName: openName, actions: controls(item, display, menu: menu), menu: menu)
     }
 
     private var stamp: Stamp { Stamp(revision: revision, lifetime: lifetime) }
@@ -351,7 +364,7 @@ final class DesktopDownloadRows {
             let key = Key(item)
             let id = handles[key]?.id ?? UUID()
             guard let row = row(item, id: id, count: rows.isEmpty ? count : 0) else { return withdrawn() }
-            let needsEvidence = row.menu != nil || row.actions.contains { $0.action == .reveal }
+            let needsEvidence = row.menu != nil || row.openName != nil || row.actions.contains { $0.action == .reveal }
             next[key] = Handle(
                 id: id, canResume: item.record.canResume, evidence: needsEvidence ? Evidence(item) : nil)
             rows.append(row)
@@ -373,12 +386,9 @@ final class DesktopDownloadRows {
         let menu = shown.menu?.first {
             $0.enabled && bytes.elementsEqual((rowPrefix + "menu." + $0.action.rawValue).utf8)
         }
-        guard
-            let action = menu?.action
-                ?? shown.actions.first(where: {
-                    bytes.elementsEqual((rowPrefix + $0.action.rawValue).utf8)
-                })?.action
-        else { return nil }
+        let primary = shown.openName != nil && bytes.elementsEqual((rowPrefix + "open").utf8)
+        let trailing = shown.actions.first { bytes.elementsEqual((rowPrefix + $0.action.rawValue).utf8) }
+        guard let action = primary ? Action.open : (menu?.action ?? trailing?.action) else { return nil }
         busy = true
         defer { busy = false }
         active = nil
@@ -388,10 +398,12 @@ final class DesktopDownloadRows {
             action != .resume || (handle.canResume && item.record.canResume),
             let fresh = row(item, id: shown.id, count: 0), fresh.title == shown.title, fresh.running == shown.running
         else { return nil }
-        if menu != nil || action == .reveal || (menus && host == .windows) {
+        if primary || menu != nil || action == .reveal || (menus && host == .windows) {
             guard let evidence = handle.evidence, Evidence(item) == evidence else { return nil }
         }
-        if let menu {
+        if primary {
+            guard let name = shown.openName, fresh.openName?.utf8.elementsEqual(name.utf8) == true else { return nil }
+        } else if let menu {
             guard fresh.menu?.contains(menu) == true else { return nil }
         } else if !fresh.actions.contains(where: { $0.action == action }) {
             return nil
