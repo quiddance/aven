@@ -31,7 +31,8 @@
         "path": "Работа",
         "depth": 0,
         "collapsed": true,
-        "live": false
+        "live": false,
+        "plain": true
       }
     },
     {
@@ -42,7 +43,8 @@
         "path": "Работа › 東京",
         "depth": 1,
         "collapsed": true,
-        "live": false
+        "live": false,
+        "plain": true
       }
     },
     {

@@ -234,3 +234,6 @@ mod clear;
 
 #[path = "support/essentials.rs"]
 mod essentials;
+
+#[path = "support/folder.rs"]
+mod folder;

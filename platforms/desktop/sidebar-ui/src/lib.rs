@@ -50,6 +50,8 @@ pub enum Row {
         depth: u8,
         collapsed: bool,
         live: bool,
+        #[serde(default, deserialize_with = "plain_folder")]
+        plain: bool,
     },
     Split {
         id: Id,
@@ -68,6 +70,15 @@ pub enum Key<'a> {
     Split(&'a Id),
     Divider,
     NewTab,
+}
+
+// Omission preserves older projections, including unrecognized marks.
+fn plain_folder<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    if bool::deserialize(input)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom("plain must be true when present"))
+    }
 }
 
 impl Row {
@@ -118,8 +129,15 @@ impl Snapshot {
             if !keys.insert(row.key()) {
                 return false;
             }
-            if let Row::Folder { name, path, .. } = row {
-                if name.contains('\0') || path.contains('\0') {
+            if let Row::Folder {
+                name,
+                path,
+                live,
+                plain,
+                ..
+            } = row
+            {
+                if (*live && *plain) || name.contains('\0') || path.contains('\0') {
                     return false;
                 }
             }
