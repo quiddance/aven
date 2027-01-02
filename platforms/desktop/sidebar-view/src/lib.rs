@@ -5,7 +5,7 @@ mod empty;
 mod folder;
 pub mod footer;
 pub mod heading;
-#[path = "../../icons/tab_icon.rs"]
+#[path = "../../components/tab_icon.rs"]
 mod icon_slot;
 mod new_tab;
 mod rename;

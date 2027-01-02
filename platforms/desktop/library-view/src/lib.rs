@@ -11,7 +11,7 @@ mod folder;
 pub use folder::FolderPreview;
 pub mod folios;
 mod history;
-#[path = "../../icons/tab_icon.rs"]
+#[path = "../../components/tab_icon.rs"]
 mod icon_slot;
 #[path = "../../find-ui/src/windows_ink.rs"]
 mod windows_ink;
