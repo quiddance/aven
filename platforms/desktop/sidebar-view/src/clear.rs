@@ -23,7 +23,7 @@ pub(super) struct Grant {
     pub serial: u64,
     intent: Intent,
     name: String,
-    mac: bool,
+    pub(super) mac: bool,
     enabled: bool,
     cleared: bool,
 }
