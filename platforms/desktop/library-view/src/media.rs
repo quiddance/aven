@@ -150,9 +150,11 @@ impl MediaList {
                         active: owner.active.clone(),
                         revision: p.revision,
                     };
-                    ui.style(|| style! {padding:12,gap:10});
+                    ui.style(|| style! {padding_x:12,gap:10});
                     controls.clipboard(ui, &p.clipboard, p.filtered);
                     controls.files(ui, &p.files, p.filtered);
+                    // One trailing gap plus this spacer gives the 20-point bottom inset.
+                    ui.column(style! {height:10,shrink:0}, |_| {});
                 },
             );
         })

@@ -464,6 +464,12 @@ fn shared_header_frames_one_retained_editor_per_section() {
                 (12., 12., 42.)
             );
             assert_eq!(row.height, 66.);
+            if section == "Media" {
+                let clipboard = nodes.iter().find(|n| n.text == "Clipboard").unwrap();
+                let heading = bounds(clipboard.parent.unwrap());
+                assert_eq!(heading.y, row.y + row.height);
+                assert_eq!(heading.x, row.x + 12.);
+            }
             let mut right = editor.x + editor.width;
             if let Some(button) = filter {
                 let trailing = bounds(button.id);
