@@ -413,3 +413,34 @@ This body does not place a popup or handle hover transfer, music controls,
 live reads, customization screens, browser navigation or motion. Entry text
 currently truncates to one line in the preview. Native two-line rendering,
 focus, assistive technology and visual comparison remain open.
+
+## Essential counts · QUI-825
+
+The [shared count](../../platforms/desktop/sidebar-view/src/counts.rs)
+belongs to its existing tile. A positive count appears at the lower trailing
+edge on Mac and upper left on Windows. When showing title and status, the
+tile reserves the measured badge width so both labels can truncate without
+overlap. The count adds no separate action, keyboard stop or spoken label.
+Updating it leaves the tile and its activation intact.
+
+[DesktopEssentialScope](../../core/Sources/AvenCoreDesktopBridge/DesktopEssentialCounts.swift)
+checks the current regular Space, profile, live sidebar membership, service
+settings and the cached entries. Only tab identifiers and positive counts
+are sent with the scoped frame. This does not initiate a read. A temporary
+failure can retain a saved count. Sign-out, disabling badges, empty results
+or loss of eligibility remove it on the next delivery. A frame replaces
+the complete set. Invalid data for the current scope clears counts without
+granting new actions. A later revision for the wrong presentation cannot
+update the current tiles.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`,
+[Mac badge](../../platforms/macos/Sources/AvenUI/DynamicEssentialPreview.swift)
+and [Windows badge](../../platforms/windows/WinUI/EssentialPreview.h).
+[Shared layout tests](../../platforms/desktop/sidebar-view/tests/support/essentials.rs)
+include two digits, four columns and a 244-unit sidebar.
+[Owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopDynamicPreviewTests.swift)
+cover disabled counts, stale data, access loss and saved items.
+The [Swift](../../tools/eidos-sidebar-check/main.swift) and
+[Rust](../../platforms/desktop/sidebar-view/examples/sidebar_exchange.rs)
+peers exercise a synthetic mailbox on each layout. Live updates, native hit
+testing, high contrast, Mac monospaced digits and pixel parity remain open.
