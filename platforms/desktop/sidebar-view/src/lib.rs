@@ -284,7 +284,7 @@ pub struct SidebarView {
 
 impl SidebarView {
     pub fn mount(ui: &mut Ui, emit: impl Fn(Intent) + 'static) -> Self {
-        Self::mount_inner(ui, emit, None)
+        Self::mount_with_heading_slot(ui, emit, None, |_| {}).0
     }
 
     pub fn mount_with_tab_menu(
@@ -292,7 +292,7 @@ impl SidebarView {
         emit: impl Fn(Intent) + 'static,
         menu_emit: impl Fn(&[u8]) + 'static,
     ) -> Self {
-        Self::mount_inner(ui, emit, Some(Box::new(menu_emit)))
+        Self::mount_with_heading_slot(ui, emit, Some(Box::new(menu_emit)), |_| {}).0
     }
 
     /// Opt into both the ordinary tab menu and its owner-addressed inline editor.
@@ -303,16 +303,26 @@ impl SidebarView {
         edit: impl Fn(&str, u64, &str) -> bool + 'static,
         finish: impl Fn(&[u8]) + 'static,
     ) -> Self {
-        let mut view = Self::mount_with_tab_menu(ui, emit, menu_emit);
-        view.rename = Some(rename::Binding::new(view.items.clone(), edit, finish));
-        view
+        Self::mount_with_tab_menu(ui, emit, menu_emit).with_rename(edit, finish)
     }
 
-    fn mount_inner(
+    /// Enable inline editing for a composed sidebar with a tab menu.
+    pub fn with_rename(
+        mut self,
+        edit: impl Fn(&str, u64, &str) -> bool + 'static,
+        finish: impl Fn(&[u8]) + 'static,
+    ) -> Self {
+        self.rename = Some(rename::Binding::new(self.items.clone(), edit, finish));
+        self
+    }
+
+    /// Mount the Space heading once in reading order, between Essentials and Space rows.
+    pub fn mount_with_heading_slot<T>(
         ui: &mut Ui,
         emit: impl Fn(Intent) + 'static,
         menu_emit: Option<tab_menu::Emit>,
-    ) -> Self {
+        heading: impl FnOnce(&mut Ui) -> T,
+    ) -> (Self, T) {
         let items = signal(Vec::<Item>::new());
         let menus = menu_emit.map(|emit| Rc::new(tab_menu::Binding::new(items.clone(), emit)));
         let dismiss = menus.clone();
@@ -341,6 +351,7 @@ impl SidebarView {
             }
         });
         essentials(ui, items.clone(), send.clone());
+        let heading = heading(ui);
         ui.for_each_keyed(
             move || {
                 rows.with(|rows| {
@@ -384,13 +395,16 @@ impl SidebarView {
                 );
             },
         );
-        Self {
-            items,
-            generation: Cell::new(0),
-            clear: clear::Binding::default(),
-            rename: None,
-            menus,
-        }
+        (
+            Self {
+                items,
+                generation: Cell::new(0),
+                clear: clear::Binding::default(),
+                rename: None,
+                menus,
+            },
+            heading,
+        )
     }
 
     /// Replace synchronously. Failure or loss of access clears this mount.

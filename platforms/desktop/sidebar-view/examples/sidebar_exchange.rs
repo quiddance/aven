@@ -70,11 +70,13 @@ fn main() {
     let menu_window = window.clone();
     let space = line();
     let mut ui = Ui::new("Sidebar", "space.aven.component", 320., 720.);
-    let heading = HeadingView::mount(&mut ui, |toggle| send(&toggle.wire()));
-    let view = SidebarView::mount_with_rename(
+    let (view, heading) = SidebarView::mount_with_heading_slot(
         &mut ui,
         |intent| send(&intent.wire()),
-        send,
+        Some(Box::new(send)),
+        |ui| HeadingView::mount(ui, |toggle| send(&toggle.wire())),
+    );
+    let view = view.with_rename(
         |session, revision, draft| {
             send(format!("{session}|{revision}|{draft}").as_bytes());
             true

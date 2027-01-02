@@ -68,18 +68,20 @@ impl Fixture {
         ui.column(style! {width:300,height:670,align:Align::Stretch}, |ui| {
             let owner = self.clone();
             let presentation = opening.to_owned();
-            let heading = HeadingView::mount(ui, move |toggle| {
-                let route = owner.route.get();
-                if route.section.is_none()
-                    && route.revision == revision
-                    && toggle.window == WINDOW
-                    && toggle.presentation == presentation
-                    && toggle.space == SPACE
-                    && !toggle.collapsed
-                {
-                    owner.sink.send("collapse");
-                }
-            });
+            let mount_heading = |ui: &mut Ui| {
+                HeadingView::mount(ui, move |toggle| {
+                    let route = owner.route.get();
+                    if route.section.is_none()
+                        && route.revision == revision
+                        && toggle.window == WINDOW
+                        && toggle.presentation == presentation
+                        && toggle.space == SPACE
+                        && !toggle.collapsed
+                    {
+                        owner.sink.send("collapse");
+                    }
+                })
+            };
             let work = Space {
                 id: SPACE.into(),
                 label: "Work".into(),
@@ -95,9 +97,14 @@ impl Fixture {
             };
             let mut sidebar = None;
             ui.column(style! {grow:1,min_height:0}, |ui| {
-                sidebar = Some(SidebarView::mount(ui, |_| {}));
+                sidebar = Some(SidebarView::mount_with_heading_slot(
+                    ui,
+                    |_| {},
+                    None,
+                    mount_heading,
+                ));
             });
-            let sidebar = sidebar.unwrap();
+            let (sidebar, heading) = sidebar.unwrap();
             assert!(sidebar.apply_with_heading(&heading, WINDOW, SPACE, Some((header, ROWS))));
             let owner = self.clone();
             let route = self.route.clone();

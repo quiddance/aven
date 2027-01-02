@@ -431,7 +431,7 @@ fn page_updates(ui: &mut Ui, id: u32) -> (Vec<u64>, Vec<bool>) {
     (keys, visibility)
 }
 
-fn page_size(ui: &mut Ui, id: u32, width: f32, height: f32) -> (f32, f32) {
+fn layout(ui: &mut Ui, width: f32, height: f32) -> Vec<eidos::Frame> {
     let mut frames = eidos::Frames::default();
     // SAFETY: copy geometry before any subsequent mutation of this owned UI.
     unsafe {
@@ -439,14 +439,18 @@ fn page_size(ui: &mut Ui, id: u32, width: f32, height: f32) -> (f32, f32) {
             eidos::eidos_ui_layout(ui, width, height, None, std::ptr::null_mut(), &mut frames),
             1
         );
-        for index in 0..frames.len {
-            let f = &*frames.data.add(index);
-            if f.id == id {
-                return (f.width, f.height);
-            }
-        }
+        (0..frames.len)
+            .map(|index| *frames.data.add(index))
+            .collect()
     }
-    panic!("missing page geometry");
+}
+
+fn page_size(ui: &mut Ui, id: u32, width: f32, height: f32) -> (f32, f32) {
+    let page = layout(ui, width, height)
+        .into_iter()
+        .find(|f| f.id == id)
+        .expect("missing page geometry");
+    (page.width, page.height)
 }
 
 fn page_frame(n: u64, key: u64) -> Value {
@@ -683,6 +687,14 @@ fn toolbar_and_page_hosts_route_the_current_disclosure_through_sidebar() {
             let mut first = page_frame(1, 7);
             first["content"]["heading"] = heading();
             assert!(send(&mut ui, &first));
+            assert!(drain(&mut ui).is_empty());
+            let frames = layout(&mut ui, 900., 700.);
+            let [tile, title, pin] = ["Essential Mail", "Research", "Pinned"].map(|label| {
+                let id = node(&ui, label).id;
+                frames.iter().find(|f| f.id == id).unwrap()
+            });
+            assert!(tile.height > 0. && tile.y + tile.height <= title.y);
+            assert!(title.height > 0. && title.y + title.height <= pin.y);
             let id = node(&ui, "Research").id;
             assert!(!send(&mut ui, &clear(1)));
             assert_eq!(event(&mut ui, id, 0, ""), 1);
