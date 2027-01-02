@@ -254,8 +254,20 @@ impl ProfileEditor {
         validate: impl Fn(u64, i32, &str) -> Option<u64> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_for(
-            ui,
+        let (editor, attach) = Self::prepare_tab_icon(session, normalize, validate, emit)?;
+        attach(ui);
+        Some(editor)
+    }
+
+    /// A window can validate the opening synchronously before Eidos attaches
+    /// its keyed child at the end of the current snapshot batch.
+    pub fn prepare_tab_icon(
+        session: &str,
+        normalize: impl Fn(&str) -> String + 'static,
+        validate: impl Fn(u64, i32, &str) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<(Self, impl FnOnce(&mut Ui))> {
+        Self::prepare_for(
             session,
             Target::TabIcon,
             None,
@@ -366,6 +378,20 @@ impl ProfileEditor {
         validate: impl Fn(u64, &Draft) -> Option<u64> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
+        let (editor, attach) =
+            Self::prepare_for(session, target, has_template, normalize, validate, emit)?;
+        attach(ui);
+        Some(editor)
+    }
+
+    fn prepare_for(
+        session: &str,
+        target: Target,
+        has_template: Option<Box<HasTemplate>>,
+        normalize: Option<Box<Normalize>>,
+        validate: impl Fn(u64, &Draft) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<(Self, impl FnOnce(&mut Ui))> {
         let owner = Rc::new(Owner {
             target,
             session: Id::try_from(session.to_owned()).ok()?,
@@ -379,23 +405,28 @@ impl ProfileEditor {
         let frame = signal(None::<Rc<Frame>>);
         let pages = frame.clone();
         let weak = Rc::downgrade(&owner);
-        ui.for_each_keyed_layout(
-            eidos::Layout::Column,
-            style! {grow:1,shrink:1,min_height:0},
-            move || pages.get().into_iter().collect(),
-            |frame| frame.revision,
-            move |ui, item| {
-                if let Some(owner) = weak.upgrade() {
-                    let page = item.get();
-                    untrack(|| render(ui, &page, owner));
-                }
+        let attach = move |ui: &mut Ui| {
+            ui.for_each_keyed_layout(
+                eidos::Layout::Column,
+                style! {grow:1,shrink:1,min_height:0},
+                move || pages.get().into_iter().collect(),
+                |frame| frame.revision,
+                move |ui, item| {
+                    if let Some(owner) = weak.upgrade() {
+                        let page = item.get();
+                        untrack(|| render(ui, &page, owner));
+                    }
+                },
+            );
+        };
+        Some((
+            Self {
+                owner,
+                latest: 0,
+                frame,
             },
-        );
-        Some(Self {
-            owner,
-            latest: 0,
-            frame,
-        })
+            attach,
+        ))
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {

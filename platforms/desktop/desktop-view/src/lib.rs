@@ -3,11 +3,12 @@ mod commands;
 mod host;
 mod page;
 pub mod switcher;
+mod tab_icon;
 pub mod toast;
 pub use host::{
     mount_window, mount_window_with_command_editor, mount_window_with_command_overlay,
-    mount_window_with_page, mount_window_with_rename, mount_window_with_toolbar, CommandOwner,
-    CommandSource, RenameHandle,
+    mount_window_with_page, mount_window_with_rename, mount_window_with_tab_icon,
+    mount_window_with_toolbar, CommandOwner, CommandSource, RenameHandle,
 };
 pub use toast::ToastView;
 
@@ -85,7 +86,7 @@ pub struct DesktopView {
 impl DesktopView {
     /// Call once in the host's layout. Return false from emit for an undelivered edit.
     pub fn mount(ui: &mut Ui, window: String, emit: impl Fn(Intent) -> bool + 'static) -> Self {
-        Self::mount_body(ui, window, false, None, None, emit)
+        Self::mount_body(ui, window, false, None, None, None, emit)
     }
 
     fn mount_body(
@@ -94,6 +95,7 @@ impl DesktopView {
         with_page: bool,
         dismiss: Option<commands::Dismiss>,
         sidebar_host: Option<SidebarHost>,
+        icon: Option<&tab_icon::Slot>,
         emit: impl Fn(Intent) -> bool + 'static,
     ) -> Self {
         let platform = sidebar_host.as_ref().map(|host| host.platform);
@@ -175,6 +177,7 @@ impl DesktopView {
                     mount_commands,
                     mount_find,
                     shield,
+                    icon,
                     move |token| empty(Intent::Empty(token)),
                 ));
             } else {

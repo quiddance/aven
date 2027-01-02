@@ -31,17 +31,20 @@ final class DesktopWindowTabMenuTests: XCTestCase {
     private func event(_ frame: Data, _ action: String, kind: String = "tabMenu") throws -> Data {
         let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
         let content = try XCTUnwrap(envelope["content"] as? [String: Any])
-        let menu = try XCTUnwrap(content[kind == "rename" ? "rename" : "tab_menu"] as? [String: Any])
+        let key = ["rename": "rename", "tabIcon": "tab_icon"][kind] ?? "tab_menu"
+        let menu = try XCTUnwrap(content[key] as? [String: Any])
         let token = try XCTUnwrap(content["sidebar_token"] as? String)
         let window = try XCTUnwrap(envelope["window"] as? String)
         let space = try XCTUnwrap(content["space"] as? String)
-        XCTAssertEqual(menu["window"] as? String, window)
-        XCTAssertEqual(menu["space"] as? String, space)
-        XCTAssertEqual(menu["presentation"] as? String, token)
+        if key != "tab_icon" {
+            XCTAssertEqual(menu["window"] as? String, window)
+            XCTAssertEqual(menu["space"] as? String, space)
+            XCTAssertEqual(menu["presentation"] as? String, token)
+        }
         XCTAssertNotNil(content["heading"])
         XCTAssertNotNil(content["toolbar"])
         var target = menu
-        if kind != "rename" {
+        if key == "tab_menu" {
             let website = try XCTUnwrap(menu["websiteProfile"] as? [String: Any])
             let move = try XCTUnwrap(menu["moveTo"] as? [String: Any])
             if action.hasPrefix("choose|") { target = website }
@@ -286,7 +289,9 @@ final class DesktopWindowTabMenuTests: XCTestCase {
 }
 
 extension DesktopWindowTabMenuTests {
-    private func beginRename(_ root: Root, state: DesktopSidebarState, sample: Root.TabMenu) throws -> Data {
+    private func beginEditor(_ root: Root, state: DesktopSidebarState, sample: Root.TabMenu, changeIcon: Bool = false)
+        throws -> Data
+    {
         let find = Root.Find(
             document: 1, generation: 1, queryRevision: 1, count: "1/2", spokenCount: "1 of 2",
             previous: true, next: true, close: true, replacement: "Test")
@@ -297,9 +302,12 @@ extension DesktopWindowTabMenuTests {
                 return true
             })
         XCTAssertFalse(root.presentRename(state, rootRevision: root.revision, current: sample) { _ in true })
-        let click = try event(frame, "rename")
-        XCTAssertEqual(
-            root.resolveTabMenu(click, state: state, current: sample), .rename(space: sample.space, tab: sample.tab))
+        XCTAssertFalse(root.presentTabIcon(state, rootRevision: root.revision, current: sample) { _, _ in true })
+        let click = try event(frame, changeIcon ? "icon" : "rename")
+        let expected: DesktopTabMenu.Effect =
+            changeIcon
+            ? .icon(space: sample.space, tab: sample.tab) : .rename(space: sample.space, tab: sample.tab)
+        XCTAssertEqual(root.resolveTabMenu(click, state: state, current: sample), expected)
         XCTAssertNil(root.resolveTabMenu(click, state: state, current: sample))
         return frame
     }
@@ -319,7 +327,7 @@ extension DesktopWindowTabMenuTests {
                 ? .windows(row: 17, duplicate: true, window: 18, editing: .init(actions: 1, rename: 2))
                 : .macOS(showWindow: true, editing: true)
             let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
-            let previous = try content(beginRename(root, state: state, sample: sample))
+            let previous = try content(beginEditor(root, state: state, sample: sample))
             var frame = Data()
             func show(_ revision: UInt64, failed: Bool = false) -> Bool {
                 root.presentRename(state, rootRevision: revision, failed: failed, current: sample) {
@@ -383,7 +391,7 @@ extension DesktopWindowTabMenuTests {
             onRead?()
             return fixture.selection
         }
-        _ = try beginRename(root, state: state, sample: sample)
+        _ = try beginEditor(root, state: state, sample: sample)
         var frame = Data()
         XCTAssertTrue(
             root.presentRename(state, rootRevision: 1, current: sample) {
@@ -412,7 +420,7 @@ extension DesktopWindowTabMenuTests {
                 onRead?()
                 return fixture.selection
             }
-            let menu = try beginRename(root, state: state, sample: sample)
+            let menu = try beginEditor(root, state: state, sample: sample)
             switch reason {
             case "refresh": XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
             case "selection": fixture.selection.generation = UUID()
@@ -436,6 +444,111 @@ extension DesktopWindowTabMenuTests {
             onRead = nil
             sample.admitted = true
             XCTAssertFalse(root.presentRename(state, rootRevision: root.revision, current: sample) { _ in true })
+        }
+    }
+
+    func testTabIconPreservesPageFindAndBackgroundTargetAcrossValidationAndRetry() throws {
+        for windows in [false, true] {
+            let (fixture, state, initial) = try setupMenu(windows: windows)
+            let original = fixture.owner.rawSnapshot
+            var sample = initial
+            sample.host =
+                windows
+                ? .windows(row: 17, duplicate: true, window: 18, editing: .init(actions: 1, rename: 2))
+                : .macOS(showWindow: true, editing: true)
+            let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            let previous = try content(beginEditor(root, state: state, sample: sample, changeIcon: true))
+            XCTAssertFalse(root.presentRename(state, rootRevision: 1, current: sample) { _ in true })
+            var frame = Data()
+            func show(_ revision: UInt64, failed: Bool = false) -> Bool {
+                root.presentTabIcon(state, rootRevision: revision, failed: failed, current: sample) { bytes, validate in
+                    frame = bytes
+                    guard let field = (try? self.content(bytes))?["tab_icon"] as? NSDictionary,
+                        let raw = field["session"] as? String, let session = UUID(uuidString: raw)
+                    else { return false }
+                    XCTAssertFalse(root.clear { _ in true })
+                    XCTAssertNil(validate(root.revision, UUID(), revision, 1, ""))
+                    XCTAssertNil(validate(root.revision - 1, session, revision, 1, ""))
+                    let initial = validate(root.revision, session, revision, failed ? 1 : -1, "")
+                    XCTAssertEqual(initial != nil, windows)
+                    return true
+                }
+            }
+            XCTAssertTrue(show(1))
+            XCTAssertFalse(show(1))
+            XCTAssertFalse(show(2))
+            let current = try content(frame)
+            XCTAssertNil(current["tab_menu"])
+            XCTAssertNil(current["rename"])
+            XCTAssertEqual(current["sidebar_token"] as? String, previous["sidebar_token"] as? String)
+            let toolbar = try XCTUnwrap(current["toolbar"] as? NSDictionary)
+            let before = try XCTUnwrap(previous["toolbar"] as? NSDictionary)
+            XCTAssertEqual(toolbar["page"] as? UInt64, before["page"] as? UInt64)
+            XCTAssertNotEqual(toolbar["revision"] as? UInt64, before["revision"] as? UInt64)
+            let find = try XCTUnwrap(current["find"] as? NSDictionary)
+            let status = try XCTUnwrap(find["state"] as? NSDictionary)
+            XCTAssertNil(status["replace_query"])
+            XCTAssertEqual(status["count"] as? String, "1/2")
+            let field = try XCTUnwrap(current["tab_icon"] as? NSDictionary)
+            let session = try XCTUnwrap(UUID(uuidString: XCTUnwrap(field["session"] as? String)))
+            func edit(_ revision: UInt64) -> UInt64? {
+                root.validateTabIcon(
+                    rootRevision: revision, session: session, revision: 1,
+                    preset: windows ? 1 : -1, emoji: windows ? "" : "🏠", state: state, current: sample)
+            }
+            XCTAssertNil(edit(1))
+            let old = try XCTUnwrap(edit(2))
+            let ticket = try XCTUnwrap(edit(2))
+            let stale = try event(frame, "save|\(old)", kind: "tabIcon")
+            XCTAssertNil(root.resolveTabIcon(stale, state: state, current: sample))
+            let save = try event(frame, "save|\(ticket)", kind: "tabIcon")
+            XCTAssertNil(root.resolve(save, state: state))
+            XCTAssertEqual(
+                root.resolveTabIcon(save, state: state, current: sample),
+                .save(space: state.spaceID, tab: sample.tab, icon: windows ? SpaceSymbols.presets[1].symbol : "🏠"))
+            XCTAssertNil(root.resolveTabIcon(save, state: state, current: sample))
+            XCTAssertNil(edit(2))
+            XCTAssertEqual(show(2, failed: true), windows)
+            if windows {
+                let retry = try XCTUnwrap(content(frame)["tab_icon"] as? NSDictionary)
+                XCTAssertEqual(retry["session"] as? String, session.uuidString)
+                XCTAssertEqual(retry["revision"] as? UInt64, 2)
+                XCTAssertEqual(retry["failed"] as? Bool, true)
+                XCTAssertEqual((retry["icons"] as? NSDictionary)?["selected"] as? Int, 1)
+                XCTAssertNil(root.resolveTabIcon(save, state: state, current: sample))
+                let cancel = try event(frame, "cancel", kind: "tabIcon")
+                XCTAssertEqual(root.resolveTabIcon(cancel, state: state, current: sample), .cancel)
+                XCTAssertNil(root.resolveTabIcon(cancel, state: state, current: sample))
+                XCTAssertFalse(show(3, failed: true))
+            }
+            XCTAssertEqual(fixture.owner.rawSnapshot, original)
+        }
+    }
+
+    func testIconRechecksRowAndToolbarOnMountAndSubmit() throws {
+        for reason in ["during", "denied", "toolbar", "retired"] {
+            let (fixture, state, initial) = try setupMenu()
+            var sample = initial
+            sample.host = .macOS(showWindow: true, editing: true)
+            let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            _ = try beginEditor(root, state: state, sample: sample, changeIcon: true)
+            var frame = Data()
+            let mounted = root.presentTabIcon(state, rootRevision: 1, current: sample) { bytes, _ in
+                frame = bytes
+                if reason == "during" { sample.admitted = false }
+                return true
+            }
+            XCTAssertEqual(mounted, reason != "during")
+            let reset = try event(frame, "website", kind: "tabIcon")
+            switch reason {
+            case "denied": sample.admitted = false
+            case "toolbar": fixture.selection.generation = UUID()
+            case "retired": root.retireTabMenu()
+            default: break
+            }
+            XCTAssertNil(root.resolveTabIcon(reset, state: state, current: sample))
+            sample.admitted = true
+            XCTAssertNil(root.resolveTabIcon(reset, state: state, current: sample))
         }
     }
 }
