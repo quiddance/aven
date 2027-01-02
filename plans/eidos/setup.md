@@ -335,3 +335,45 @@ exercises every lesson for Mac setup, Windows setup and Windows Help.
 Examples are static text with decorative labels. Illustration detail,
 animation, reduced motion, physical keys, speech and pixel comparisons
 remain open.
+
+## Native Ready and tour actions · QUI-889
+
+On 2 January 2027 UTC the isolated [AppKit](../../tools/eidos-settings-probe/native/WorkspaceHost.swift)
+and [WinUI](../../tools/eidos-settings-probe/native/windows/WorkspaceHost.cpp)
+hosts each passed twice on ARM64 using Eidos `20a9906b`. Both binaries
+were built on the Mac. AppKit ran `b13e7135`, using the two verified
+AvenKit icon and resource objects from `40c5a02f`. The corresponding
+sources and assets were unchanged through `271a93bc`. WinUI ran
+`755c0e50`, which differs only in documentation. The first cross-link
+attempt stopped at the environment check. Supplying only the pinned
+Windows SDK settings to the linker resolved the conflict with global
+compiler flags. Both guest stages and the Windows transfer were retired.
+
+Both hosts use the [same synthetic inputs](../../tools/eidos-settings-probe/src/setup.rs).
+Each row supplies three independent frames and then withdraws the page.
+The tour frames select Spaces, Command bar and Glance. The scripts check
+the expected action bytes, disabled controls and retired targets.
+
+| Host and state | First action | Second action | Third action |
+| --- | --- | --- | --- |
+| Mac Ready | Disable reporting | Explore Aven | Start Browsing |
+| Mac tour | Continue | Back | Skip Setup |
+| Windows Ready | Take a Tour | Start Browsing | Take a Tour |
+| Windows tour | Continue | Back | Start Browsing |
+| Windows Help replay | Close Tour | Back | Done |
+
+Executable SHA-256 digests were
+`e1942852ab576a067d7825ffee62d2ed8905ccbaed7a3a3a411c90b50206e8d6`
+on Mac and
+`c2cb988912654a973bc5085ec6a5c4021bb61baccb7cb9f4b23fa9469a995fec`
+on Windows. Pins and Split view were covered by the paired exchange
+and shared view tests. The native probes do not exercise persistence,
+real browser navigation or the full sequence of lesson transitions.
+
+The first paired run checked lesson headings as button labels. After
+switching to rendered text and checking the repeated Windows Glance
+caption, the complete desktop session at `755c0e50` passed 720 Swift
+cases, 897 Rust test executions across 27 configurations, 27 Windows
+ARM64 compilation checks and 11 paired exchanges. This includes shared
+view tests for all five lessons. The 58 paths containing smoke or E2E
+match main `271a93bc` byte for byte. No full browser suite ran here.
