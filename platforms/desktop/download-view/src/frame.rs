@@ -25,6 +25,44 @@ pub(super) struct Row {
     pub progress: Option<f64>,
     #[serde(deserialize_with = "objects")]
     pub actions: Vec<Choice>,
+    #[serde(default, deserialize_with = "menu")]
+    pub menu: Vec<MenuChoice>,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MenuChoice {
+    pub action: String,
+    pub label: String,
+    pub enabled: bool,
+}
+
+fn menu<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<MenuChoice>, D::Error> {
+    use serde::de::Error;
+    let choices: Vec<MenuChoice> = objects(d)?;
+    let mut seen = HashSet::new();
+    if choices.is_empty()
+        || !choices.iter().all(|choice| {
+            matches!(
+                choice.action.as_str(),
+                "open"
+                    | "copyFile"
+                    | "preview"
+                    | "reveal"
+                    | "pause"
+                    | "resume"
+                    | "cancel"
+                    | "copyLink"
+                    | "remove"
+            ) && seen.insert(&choice.action)
+                && text(&choice.label)
+                && choice.label.len() <= 256
+                && !choice.label.contains(['\u{2028}', '\u{2029}'])
+        })
+    {
+        return Err(D::Error::custom("invalid download menu"));
+    }
+    Ok(choices)
 }
 
 #[derive(Deserialize, PartialEq)]

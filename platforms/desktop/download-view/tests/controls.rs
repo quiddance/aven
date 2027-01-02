@@ -376,3 +376,135 @@ fn recent_mac_playback_requires_current_hover() {
         [(1, 2, format!("1|{WINDOW}|{}|{}|resume", id(12), id(31)))]
     );
 }
+
+#[path = "../../settings-view/tests/support/menu_model.rs"]
+mod menu_model;
+#[path = "../../settings-view/tests/support/native_menu.rs"]
+mod native_menu;
+
+fn library_frame(token: u64, count: u64) -> serde_json::Value {
+    let mut frame: serde_json::Value =
+        serde_json::from_slice(&recent_payload(token, count)).unwrap();
+    for row in frame["rows"].as_array_mut().unwrap() {
+        row["menu"] = serde_json::json!([
+            {"action":"open","label":"Open","enabled":false},
+            {"action":"copyFile","label":"Copy","enabled":true},
+            {"action":"remove","label":"Hide from Aven","enabled":true}
+        ]);
+    }
+    frame
+}
+
+#[test]
+fn shared_library_menu_preserves_rows_and_expires_native_presentations() {
+    for host in [
+        windows(),
+        #[cfg(target_vendor = "apple")]
+        Host::Mac,
+    ] {
+        let (mut ui, mut view, events) = mount(host);
+        assert!(view.apply(1, 1, library_frame(11, 1).to_string().as_bytes()));
+        let actions = button(&ui, "Actions for Row 0");
+        let row = ui
+            .inspect()
+            .iter()
+            .find(|n| n.id == actions)
+            .unwrap()
+            .parent
+            .unwrap();
+        menu_model::assert_menu(
+            &mut ui,
+            &[
+                (1, 0, "Open"),
+                (2, 1, "Copy"),
+                (0, 0, ""),
+                (3, 1, "Hide from Aven"),
+            ],
+        );
+        let disabled = native_menu::open_button(&mut ui, row, 6);
+        native_menu::invoke(&mut ui, &disabled, 1);
+        assert!(events.borrow().is_empty());
+        let stale = native_menu::open_button(&mut ui, actions, 0);
+        assert!(view.apply(2, 1, library_frame(12, 1).to_string().as_bytes()));
+        assert_eq!(actions, button(&ui, "Actions for Row 0"));
+        native_menu::invoke(&mut ui, &stale, 2);
+        assert!(events.borrow().is_empty());
+        view.hover(1, Some(&id(50)));
+        let pause = button(&ui, "Pause 0");
+        let current = native_menu::open_button(&mut ui, row, 6);
+        assert_eq!(stale[..8], current[..8]);
+        native_menu::invoke(&mut ui, &current, 2);
+        native_menu::invoke(&mut ui, &current, 2);
+        click(&mut ui, pause);
+        assert_eq!(
+            events.take(),
+            [(
+                2,
+                1,
+                format!("1|{WINDOW}|{}|{}|menu.copyFile", id(12), id(50))
+            )]
+        );
+        assert!(view.apply(3, 1, library_frame(13, 1).to_string().as_bytes()));
+        let pending = native_menu::open_button(&mut ui, actions, 0);
+        let pause = button(&ui, "Pause 0");
+        batch(|| {
+            assert_eq!(click(&mut ui, pause), 1);
+            native_menu::invoke(&mut ui, &pending, 3);
+        });
+        assert_eq!(
+            events.take(),
+            [(3, 1, format!("1|{WINDOW}|{}|{}|pause", id(13), id(50)))]
+        );
+        assert!(view.apply(4, 1, library_frame(14, 1).to_string().as_bytes()));
+        let pending = native_menu::open_button(&mut ui, actions, 0);
+        assert!(view.apply(5, 1, &recent_payload(15, 1)));
+        native_menu::invoke(&mut ui, &pending, 2);
+        assert_eq!(click(&mut ui, actions), 0);
+        assert!(events.borrow().is_empty());
+    }
+}
+
+#[test]
+fn library_menu_requires_strict_grants_and_reserved_slots() {
+    use serde_json::json;
+    let (mut ui, mut view, events) = mount(windows());
+    assert!(view.apply(1, 1, library_frame(11, 16).to_string().as_bytes()));
+    let actions = button(&ui, "Actions for Row 0");
+    let stale = native_menu::open_button(&mut ui, actions, 0);
+    assert!(!view.apply(2, 1, library_frame(12, 17).to_string().as_bytes()));
+    native_menu::invoke(&mut ui, &stale, 2);
+    assert!(events.borrow().is_empty());
+    assert!(view.apply(3, 1, &recent_payload(13, 40)));
+    let choice = json!({"action":"open","label":"Open","enabled":true});
+    for (index, invalid) in [
+        json!(null),
+        json!([]),
+        json!([choice, choice]),
+        json!([["open", "Open", true]]),
+        json!([{"action":"bogus","label":"Open","enabled":true}]),
+        json!([{"action":"remove","label":"Hide","enabled":1}]),
+        json!([{"action":"open","label":"Open","enabled":true,"extra":1}]),
+        json!([{"action":"open","label":" ","enabled":true}]),
+        json!([{"action":"open","label":"a\u{2028}b","enabled":true}]),
+        json!([{"action":"open","label":"é".repeat(129),"enabled":true}]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut payload = library_frame(14, 1);
+        payload["rows"][0]["menu"] = invalid;
+        assert!(!view.apply(index as u64 + 4, 1, payload.to_string().as_bytes()));
+    }
+    let (_, mut recent, _) = mount_rows(windows(), true);
+    assert!(!recent.apply(1, 1, library_frame(11, 1).to_string().as_bytes()));
+    let mut missing = DownloadView::mount(
+        &mut ui,
+        windows(),
+        WINDOW,
+        |key| key != "ellipsis",
+        |_, _, _| {},
+    )
+    .unwrap();
+    assert!(missing.apply(1, 1, frame().as_bytes()));
+    assert!(!missing.apply(2, 1, library_frame(12, 1).to_string().as_bytes()));
+}
