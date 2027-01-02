@@ -292,9 +292,30 @@ impl Fixture {
             } else {
                 RailLayout::Mac
             };
-            let mut view =
-                ArchiveSearch::mount_header(ui, &session, prompt, layout, false, edit, |_, _| {})
-                    .unwrap();
+            let owner = self.clone();
+            let current = projection.clone();
+            let revision = 1;
+            let mut view = ArchiveSearch::mount_header(
+                ui,
+                &session,
+                prompt,
+                layout,
+                false,
+                edit,
+                move |generation, intent| {
+                    // ArchiveSearch owns row eligibility and one-shot dispatch. Only
+                    // acknowledge the current synthetic opening, never forward its data.
+                    if owner.route.get().admits_body(Archived, opening)
+                        && current.get().0 == generation
+                        && intent.wire().starts_with(
+                            format!("1|{}|{revision}|", sample_id(opening, generation)).as_bytes(),
+                        )
+                    {
+                        owner.sink.send("restore");
+                    }
+                },
+            )
+            .unwrap();
             effect(move || {
                 let (generation, sample) = projection.get();
                 let token = sample_id(opening, generation);
@@ -312,7 +333,7 @@ impl Fixture {
                             opening: &session,
                             generation,
                             session: &token,
-                            revision: 1,
+                            revision,
                             body: Some(&serde_json::to_vec(&data).unwrap())
                         },
                         if windows && sample == Sample::Empty {

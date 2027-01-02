@@ -179,3 +179,76 @@ fn windows_workspace() {
 fn mac_workspace() {
     exercise(1)
 }
+
+#[test]
+fn archive_restore_acknowledges_only_the_current_workspace_grant() {
+    const FIRST: &str = "Restore 東京, archive.invalid · recent";
+    for (platform, prompt) in [
+        (2, "Search Archived Tabs"),
+        #[cfg(target_vendor = "apple")]
+        (1, "Search Archived Tabs…"),
+    ] {
+        let root = Window(aven_workspace_probe_create(platform));
+        assert!(!root.0.is_null());
+        root.drain(&[]);
+        root.open(platform);
+        root.click(root.id("Archived Tabs"), &["archive"]);
+        let editor = root.id(prompt);
+        let back = root.id("Back to Browser");
+        let first = root.id(FIRST);
+        let sibling = root.id("Restore Archived Tab, archive.invalid · recent");
+        root.click(
+            root.id("Restore Internal, settings · recent · Unavailable"),
+            &[],
+        );
+        // The owned UI and input bytes outlive each synchronous event.
+        let press = |id| unsafe { eidos_ui_event(root.0, id, 0, bytes(&[]), 0) };
+        eidos::batch(|| {
+            press(first);
+            press(sibling);
+            press(first);
+        });
+        root.drain(&["restore"]);
+        assert_eq!(root.id("Back to Browser"), back);
+        assert_eq!(root.id(FIRST), first);
+        root.click(first, &[]);
+
+        assert_eq!(
+            unsafe { eidos_ui_event(root.0, editor, 1, bytes("東京".as_bytes()), 0) },
+            1
+        );
+        root.drain(&["edit"]);
+        let filtered = root.id(FIRST);
+        assert_ne!(first, filtered);
+        root.click(first, &[]);
+        let clear = root.id("Clear Search");
+        eidos::batch(|| {
+            press(clear);
+            press(filtered);
+        });
+        root.drain(&["clear"]);
+        assert_eq!(root.id(prompt), editor);
+        let cleared = root.id(FIRST);
+        assert_ne!(cleared, filtered);
+        root.click(filtered, &[]);
+        root.click(cleared, &["restore"]);
+        root.click(cleared, &[]);
+
+        root.click(back, &["back"]);
+        root.open(platform);
+        root.click(root.id("Archived Tabs"), &["archive"]);
+        let reopened = root.id(FIRST);
+        assert_ne!(reopened, cleared);
+        root.click(cleared, &[]);
+        let spaces = root.id("Spaces");
+        eidos::batch(|| {
+            press(spaces);
+            press(reopened);
+        });
+        root.drain(&["spaces"]);
+        root.click(reopened, &[]);
+        root.click(root.id("Archived Tabs"), &["archive"]);
+        root.click(reopened, &[]);
+        root.click(root.id(FIRST), &["restore"]);
+    }
+}
