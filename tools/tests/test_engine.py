@@ -359,7 +359,7 @@ class UpdateVerificationTests(unittest.TestCase):
         )
 
     def testBlockerBuildUsesLockedDependenciesAndTestsBeforeReleaseBuild(self):
-        with patch.object(engine, "run") as run:
+        with patch.dict(os.environ, GITHUB_ACTIONS="false"), patch.object(engine, "run") as run:
             engine.build_adblock()
         calls = [call.args for call in run.call_args_list]
         self.assertEqual(len(calls), 2)
@@ -372,6 +372,18 @@ class UpdateVerificationTests(unittest.TestCase):
             self.assertIn("--locked", arguments)
             self.assertIn("CARGO_HOME=" + str(engine.LOCAL / "cargo-home"), arguments)
             self.assertIn(engine.ROOT / "chromium/adblock/Cargo.toml", arguments)
+
+    def test_source_kit_adblock_build_does_not_require_a_git_checkout(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, GITHUB_ACTIONS="false"),
+            patch.object(engine, "ROOT", Path(folder)),
+            patch.object(engine, "run") as run,
+        ):
+            engine.build_adblock()
+        tests, release = [call.args for call in run.call_args_list]
+        self.assertEqual(tests[4:6], ("cargo", "test"))
+        self.assertEqual(release[4:7], ("cargo", "build", "--release"))
 
     def testFailedMissingAndStaleVerificationCannotBeAccepted(self):
         for receipt, lock, inputs in [

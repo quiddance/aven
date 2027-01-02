@@ -6,10 +6,15 @@ out="${AVEN_FOLIO_SDK:-$PWD/.local}/folio-eidos"
 export CARGO_TARGET_DIR="$out/target"
 if [ -n "${AVEN_BUILD_SCRATCH:-}" ]; then
     export CARGO_TARGET_DIR="$AVEN_BUILD_SCRATCH/cargo"
+    work=$(mktemp -d "$AVEN_BUILD_SCRATCH/stage/macos.XXXXXXXX")
+    if [ -n "${AVEN_FOLIO_SDK:-}" ]; then
+        ln -s "$eidos" "$AVEN_BUILD_SCRATCH/stage/eidos"
+    fi
+else
+    mkdir -p "$out"
+    work=$(mktemp -d "${AVEN_FOLIO_SDK:-$out}/macos.XXXXXXXX")
+    trap 'rm -rf "$work"' EXIT
 fi
-mkdir -p "$out"
-work=$(mktemp -d "${AVEN_FOLIO_SDK:-$out}/macos.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
 project="$work/project"
 toolbar="$PWD/tools/folio-eidos"
 if [ -n "${AVEN_FOLIO_SDK:-}" ]; then

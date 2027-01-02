@@ -33,6 +33,11 @@ def git(root, *args):
 
 
 def common(root):
+    require(
+        not any(key in os.environ for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")),
+        "Unset Git path overrides",
+    )
+    require((root / ".git").exists(), "Expected a linked worktree or checkout root")
     directory = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     require(directory.name == ".git" and directory.resolve() == directory, "Expected a regular Git checkout")
     return directory.parent
@@ -159,7 +164,10 @@ def verify(store, record):
     directory = store / record["name"]
     require(identity(directory) == record["directory"] and directory.stat().st_dev == device, "Changed session")
     require(set(record["areas"]) == set(AREAS), "Invalid session areas")
-    for child in directory.iterdir():
+    children = list(directory.iterdir())
+    if record.get("retiring") is not True:
+        require({child.name for child in children} == set(AREAS), "Changed area or missing session directory")
+    for child in children:
         require(child.name in AREAS and identity(child) == record["areas"][child.name], f"Changed area: {child}")
     return directory
 
@@ -410,10 +418,6 @@ def audit(root):
 
 
 def main():
-    require(
-        not any(key in os.environ for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")),
-        "Unset Git path overrides",
-    )
     if sys.argv[1:2] == ["run"]:
         command = sys.argv[2:]
         require(command and command[0] in ("cargo", "swift"), "Use run cargo or run swift")
@@ -424,6 +428,7 @@ def main():
                     arg.startswith(
                         ("--target-dir", "--config", "--artifact-dir", "--out-dir", "--release", "--profile")
                     )
+                    or re.match(r"^-[qv]*r", arg)
                     for arg in command
                 ),
                 "Use session defaults for disposable Cargo checks",
@@ -468,7 +473,7 @@ def main():
         elif args.suite == "folio-sibling":
             command = ["sh", "tools/folio-eidos/check.sh"]
         elif args.suite == "folio":
-            command = [sys.executable, "tools/folio_build.py", "--test"]
+            command = [os.environ.get("PYTHON") or "python3.14", "tools/folio_build.py", "--test"]
         else:
             crate = {"sync": "core/sync-provider", "modules": "modules", "adblock": "chromium/adblock"}[args.suite]
             command = ["cargo", "test", "--manifest-path", f"{crate}/Cargo.toml", "--locked", "--workspace"]

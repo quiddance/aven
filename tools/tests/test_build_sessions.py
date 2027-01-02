@@ -182,6 +182,36 @@ class SessionTests(unittest.TestCase):
             self.recover()
         self.assertEqual((directory / "cargo/new").read_text(), "preserve")
 
+    def test_missing_area_only_allowed_after_retirement_started(self):
+        directory = self.strand()
+        (directory / "swift").rmdir()
+        with self.assertRaisesRegex(ValueError, "missing session"):
+            self.recover()
+        path = self.store / "pending.json"
+        record = sessions.read_record(path)
+        record["retiring"] = True
+        sessions.write_record(path, record)
+        self.recover()
+        self.assertFalse(directory.exists())
+
+    def test_early_folio_failure_keeps_generated_project_inside_session(self):
+        sdk = self.root / "sdk"
+        (sdk / "eidos").mkdir(parents=True)
+        fake = self.root / "cargo"
+        fake.write_text("#!/bin/sh\nexit 33\n")
+        fake.chmod(0o700)
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"], AVEN_FOLIO_SDK=str(sdk)):
+            self.guard.side_effect = ValueError("inspect")
+            with self.assertRaisesRegex(ValueError, "inspect"):
+                sessions.run(self.root, "folio", ["sh", sessions.ROOT / "tools/folio-eidos/build.sh"])
+            self.guard.side_effect = None
+        stage = self.pending() / "stage"
+        self.assertEqual((stage / "eidos").resolve(), sdk / "eidos")
+        self.assertTrue(list(stage.glob("macos.*/tools/folio-eidos/Cargo.toml")))
+        self.assertFalse(list(sdk.glob("macos.*")))
+        self.recover()
+        self.assertTrue((sdk / "eidos").is_dir())
+
     def test_crash_at_receipt_rotation(self):
         with (
             patch.object(sessions, "finish", side_effect=OSError("stopped")),
@@ -195,6 +225,8 @@ class SessionTests(unittest.TestCase):
     def test_reject_output_overrides(self):
         for command in (
             ["cargo", "test", "--target-dir", "/elsewhere"],
+            ["cargo", "build", "-qr"],
+            ["cargo", "build", "-r"],
             ["swift", "test", "--scratch-path=/elsewhere"],
         ):
             with patch.object(sys, "argv", ["build_sessions.py", "run", *command]), self.assertRaises(ValueError):
@@ -211,6 +243,10 @@ class SessionTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
+    def test_imported_runner_rejects_git_directory_overrides(self):
+        with patch.dict(os.environ, GIT_COMMON_DIR="/other"), self.assertRaisesRegex(ValueError, "Git path overrides"):
+            sessions.run(sessions.ROOT, "folio", ["unused"])
+
     def test_failed_or_incomplete_scan_never_authorizes_removal(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp).resolve()

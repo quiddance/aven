@@ -2,6 +2,7 @@
 """Build the macOS UI with a trusted external Eidos bundle in an isolated scratch directory."""
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -29,7 +30,13 @@ def build(bundle: Path, eidos: Path, test_example: bool) -> None:
     staging = session / "stage" if session else LOCAL
     staging.mkdir(exist_ok=True)
     # A fresh import path invalidates SwiftPM's cached link plan even when only Rust changed.
-    with tempfile.TemporaryDirectory(prefix="module-input-", dir=staging) as temporary:
+    # Keep the managed input under the lease until all child processes retire.
+    workspace = (
+        contextlib.nullcontext(tempfile.mkdtemp(prefix="module-input-", dir=staging))
+        if session
+        else tempfile.TemporaryDirectory(prefix="module-input-", dir=staging)
+    )
+    with workspace as temporary:
         generated = Path(temporary)
         run(
             "cargo",

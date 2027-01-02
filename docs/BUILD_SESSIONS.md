@@ -18,7 +18,7 @@ make build-clean
 | `modules` | Rust module workspace with its sibling Eidos checkout |
 | `module-host` | Example bundle, AvenUI build and focused module tests. The library expires at exit |
 | `adblock` | Locked filter tests. Engine preparation also runs its test step in a session |
-| `folio` | Pinned native SDK and offscreen editor tests. Local `tools/folio_build.py --test` routes here automatically |
+| `folio` | Pinned native SDK and offscreen editor tests with `python3.14` (override with `PYTHON`). Local `tools/folio_build.py --test` routes here automatically |
 | `folio-sibling` | Existing sibling checks in `tools/folio-eidos/check.sh`, including the GPU package. Preserve the host's UI test restrictions |
 | `desktop` | Migration-only component runner. Requires its reviewed non-window suite, clean pinned siblings, prebuilt Custos, cached dependencies and the Windows ARM64 Rust target |
 
