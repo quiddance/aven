@@ -45,9 +45,7 @@ pub(super) fn decode(raw: &RawValue, heading: &Heading) -> Option<(Footer, u16)>
     // AvenView sidebar resize limits. Only accept the owner's complete fitting
     // strip: two outer insets, two fixed edge controls and the centered Spaces.
     // Mac SidebarFooter adds two HStack gaps, WinUI uses adjacent grid columns.
-    // Eidos #63 has a desktop minimum of 32 for content buttons (including
-    // selectable rows), even with FooterView's requested width of 28.
-    const TARGET: usize = 32;
+    const TARGET: usize = aven_sidebar_view::footer::BUTTON_SIZE as usize;
     let count = data.spaces.len();
     if data.style != style
         || data.new_tab_only

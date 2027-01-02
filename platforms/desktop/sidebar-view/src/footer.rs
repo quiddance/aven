@@ -200,8 +200,12 @@ impl Controls {
     }
 }
 
+/// Match both Aven desktop footers, including Eidos content button minima.
+pub const BUTTON_SIZE: u16 = 28;
+
 fn button_style() -> eidos::Style {
-    style! {width:28,height:28,shrink:0,padding_x:0,padding_y:0,radius:7,align:Align::Center,justify:Justify::Center,button_variant:ButtonVariant::Plain}
+    let size = f32::from(BUTTON_SIZE);
+    style! {width:size,height:size,min_width:size,min_height:size,shrink:0,padding_x:0,padding_y:0,radius:7,align:Align::Center,justify:Justify::Center,button_variant:ButtonVariant::Plain}
 }
 
 pub struct FooterView {

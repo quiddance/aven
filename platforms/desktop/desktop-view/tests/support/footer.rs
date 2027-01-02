@@ -117,7 +117,7 @@ fn footer_fits_beside_native_page_and_retires_while_find_and_sidebar_survive() {
 
 #[test]
 fn require_fitting_choices_including_gaps_and_preserve_page_at_minimum_window_size() {
-    for (host, count, width) in [(Host::Mac, 5, 320), (Host::Windows, 6, 320)] {
+    for (host, count, width) in [(Host::Mac, 5, 292), (Host::Windows, 6, 288)] {
         let mut ui = Ui::new("Window", "space.aven.synthetic", 560., 520.);
         aven_desktop_view::mount_window_with_page(&mut ui, WINDOW.into(), host).unwrap();
         let data = |revision, width| {
@@ -145,15 +145,21 @@ fn require_fitting_choices_including_gaps_and_preserve_page_at_minimum_window_si
         let last_name = format!("Space {}", count - 1);
         let last = bounds(&last_name);
         let gap = if matches!(host, Host::Mac) { 12. } else { 0. };
-        assert_eq!(first.width, 32.);
+        for control in [start, first, last, end] {
+            assert_eq!((control.width, control.height), (28., 28.));
+        }
+        let sidebar = width as f32;
         assert_eq!(first.x - start.x - start.width, gap);
         assert_eq!(end.x - last.x - last.width, gap);
-        assert_eq!(end.x + end.width, 308.);
+        assert_eq!(end.x + end.width, sidebar - 12.);
         let page = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
-        assert_eq!(frames.iter().find(|f| f.id == page).unwrap().width, 240.);
+        assert_eq!(
+            frames.iter().find(|f| f.id == page).unwrap().width,
+            560. - sidebar
+        );
         for label in ["Find in page", "Find Previous", "Find Next", "Close Find"] {
             let field = bounds(label);
-            assert!(field.width > 0. && field.x >= 320. && field.x + field.width <= 560.);
+            assert!(field.width > 0. && field.x >= sidebar && field.x + field.width <= 560.);
         }
         assert!(!send(&mut ui, &data(2, width - 1)));
         assert_eq!(event(&mut ui, last.id, 0, ""), 0);

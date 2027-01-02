@@ -683,7 +683,7 @@ extension DesktopWindowToolbarTests {
                 $0.spaces[0].name = "Same"
                 $0.spaces[0].symbol = "house.fill"
                 let profile = $0.spaces[0].profileID
-                for _ in 0..<4 {
+                for _ in 0..<(host == .mac ? 4 : 5) {
                     $0.spaces.append(AvenSpace(name: "Same", symbol: "house.fill", profileID: profile))
                 }
                 $0.sidebarPosition = .right
@@ -708,7 +708,7 @@ extension DesktopWindowToolbarTests {
             }
             XCTAssertFalse(show(ticket([ids[0]])))
             XCTAssertFalse(show(ticket(Array(ids.reversed()))))
-            let minimum = host == .mac ? 320 : 280
+            let minimum = host == .mac ? 292 : 288
             XCTAssertFalse(show(ticket(ids, width: minimum - 1)))
             XCTAssertTrue(show(ticket(ids, width: minimum)))
             XCTAssertFalse(

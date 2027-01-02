@@ -301,6 +301,79 @@ private final class WorkspaceHost {
         precondition(host.close() == nil && pending.isEmpty)
     }
 
+    private func footerControls(reversed: Bool) -> [NSButton] {
+        let downloads = button("sidebar.downloads")
+        let create = button("sidebar.create")
+        let work = button("sidebar.space.AAAAAAAA-BBBB-CCCC-DDDD-000000000001")
+        let home = button("sidebar.space.AAAAAAAA-BBBB-CCCC-DDDD-000000000012")
+        let controls = [downloads, create, work, home]
+        precondition(
+            controls.map { $0.accessibilityLabel() } == ["View Library", "Create New", "Space Work", "Space Home"])
+        precondition(work.isAccessibilitySelected() && !home.isAccessibilitySelected())
+        let glyphs = ["\u{F042}", "\u{F16B}", "\u{F04D}", "\u{F10A}"]
+        for (control, glyph) in zip(controls, glyphs) {
+            let labels = descendants(control).compactMap { $0 as? NSTextField }
+            precondition(labels.count == 1 && labels[0].stringValue == glyph && visible(labels[0]))
+            precondition(!labels[0].isAccessibilityElement())
+        }
+        let frames = controls.map { $0.convert($0.bounds, to: pane) }
+        let left = frames[reversed ? 1 : 0]
+        let right = frames[reversed ? 0 : 1]
+        precondition(
+            frames.allSatisfy { $0.size == NSSize(width: 28, height: 28) && $0.midY == left.midY }
+                && left.minX == 12 && right.maxX == 320 - 12
+                && frames[3].minX - frames[2].maxX == 12 && (frames[2].midX + frames[3].midX) / 2 == 160,
+            "Unexpected footer layout \(frames)")
+        return controls
+    }
+
+    private func exerciseFooter() async throws {
+        requireKey()
+        guard let pointer = aven_footer_probe_create(1) else { fatalError("Missing footer factory") }
+        let host = EidosHost(application: pointer, registry: EidosNativeRegistry())
+        host.onIntent = { [weak self] event in self?.pending.append(event) }
+        host.lifecycle(0)
+        pane.addSubview(host.root)
+        host.resize(pane.bounds.size)
+        func sample(_ step: UInt32, event: Bool = false) -> Data {
+            let bytes = aven_footer_probe_sample(1, step, event ? 1 : 0)
+            guard let data = bytes.data, (1...1_048_576).contains(bytes.len) else {
+                fatalError("Missing footer sample \(step)")
+            }
+            return Data(bytes: data, count: bytes.len)
+        }
+        var retained: [NSButton] = []
+        var find: NSTextField?
+        for step in UInt32(1)...4 {
+            requireKey()
+            precondition(pending.isEmpty && host.updateSnapshot(sample(step)))
+            pane.layoutSubtreeIfNeeded()
+            let fields = descendants(pane).compactMap { $0 as? NSTextField }.filter {
+                $0.accessibilityIdentifier() == "find.query"
+            }
+            guard fields.count == 1, let field = fields.first, visible(field), field.stringValue == "seed",
+                find == nil || find === field
+            else { fatalError("Unexpected Find editor in footer frame \(step)") }
+            find = field
+            let controls = footerControls(reversed: step == 2)
+            if step == 4 {
+                retained = controls
+                break
+            }
+            let control = controls[step == 3 ? 3 : Int(step) - 1]
+            precondition(pending.isEmpty)
+            control.performClick(nil)
+            try await wait { !self.pending.isEmpty }
+            precondition(pending == [sample(step, event: true)], "Unexpected footer event at step \(step)")
+            pending.removeAll()
+            try await stale(controls)
+        }
+        precondition(retained.count == 4 && host.updateSnapshot(sample(5)))
+        pane.layoutSubtreeIfNeeded()
+        try await stale(retained)
+        precondition(find?.window == nil && host.close() == nil && pending.isEmpty)
+    }
+
     private func run() async throws {
         Self.requireGuest()
         let folder = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
@@ -332,6 +405,8 @@ private final class WorkspaceHost {
         pane.addSubview(host.root)
         host.resize(pane.bounds.size)
         try await exercise(host)
+        host.root.removeFromSuperview()
+        try await exerciseFooter()
     }
 
     static func main() {
