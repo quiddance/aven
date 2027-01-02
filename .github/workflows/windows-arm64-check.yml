@@ -8,9 +8,13 @@ permissions:
   contents: read
 jobs:
   desktop:
-    runs-on: windows-11-vs2026-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-11-arm, windows-11-vs2026-arm]
+    runs-on: ${{ matrix.image }}
     permissions: {}
-    timeout-minutes: 3
+    timeout-minutes: 6
     steps:
       - name: Measure desktop focus with a blank WPF window
         shell: powershell
@@ -44,17 +48,24 @@ jobs:
               $window.Show()
               $owner = [Windows.Interop.WindowInteropHelper]::new($window).Handle
               if (!$window.IsVisible -or $owner -eq [IntPtr]::Zero) { throw 'No WPF window' }
-              $active = $window.Activate()
-              $samples = 0
-              $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-              for ($i = 0; $i -lt 4; $i++) {
-                  Start-Sleep -Milliseconds 500
-                  $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-                  if ([DesktopProbe]::GetForegroundWindow() -eq $owner) { $samples++ }
+              foreach ($delay in 0, 10, 45, 150) {
+                  $until = [DateTime]::UtcNow.AddSeconds($delay)
+                  do {
+                      $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+                      Start-Sleep -Milliseconds 250
+                  } while ([DateTime]::UtcNow -lt $until)
+                  $active = $window.Activate()
+                  $samples = 0
+                  for ($i = 0; $i -lt 4; $i++) {
+                      Start-Sleep -Milliseconds 500
+                      $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+                      if ([DesktopProbe]::GetForegroundWindow() -eq $owner) { $samples++ }
+                  }
+                  $inputDesktop = [DesktopProbe]::ReceivesInput()
+                  $hasForeground = [DesktopProbe]::GetForegroundWindow() -ne [IntPtr]::Zero
+                  Write-Host "Input desktop=$inputDesktop Foreground present=$hasForeground Activated=$active Samples=$samples/4"
+                  if ($samples -eq 4) { break }
               }
-              $inputDesktop = [DesktopProbe]::ReceivesInput()
-              $hasForeground = [DesktopProbe]::GetForegroundWindow() -ne [IntPtr]::Zero
-              Write-Host "Input desktop=$inputDesktop Foreground present=$hasForeground Activated=$active Samples=$samples/4"
           } finally {
               $window.Close()
           }
