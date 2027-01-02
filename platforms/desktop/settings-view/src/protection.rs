@@ -128,7 +128,7 @@ impl ProtectionControls {
 fn diagnostics(ui: &mut Ui, binding: Binding, mac: bool, state: Diagnostics) {
     ui.text(|| "Diagnostics".into()).accessibility_heading(2);
     let (title, field) = if mac {
-        ("Share diagnostics with Aven", "shareDiagnostics")
+        (MAC_REPORTING, "shareDiagnostics")
     } else {
         explanation(
             ui,
@@ -178,7 +178,9 @@ fn explanation(ui: &mut Ui, text: &'static str) {
         .style(|| style! {secondary_text:true,font_size:13});
 }
 
-fn mac_summary(ui: &mut Ui) {
+pub(crate) const MAC_REPORTING: &str = "Share diagnostics with Aven";
+
+pub(crate) fn mac_summary(ui: &mut Ui) {
     // Semibold headings and regular items from desktop/icons/aven_font_icons.h.
     let shared = [
         ("Shared if enabled", "\u{F0C1}"),

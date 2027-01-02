@@ -3,6 +3,8 @@ mod composition;
 pub use composition::SetupPage;
 mod navigation;
 pub use navigation::SetupNavigation;
+mod ready;
+pub use ready::SetupReady;
 mod search;
 pub use search::SetupSearch;
 
@@ -29,11 +31,15 @@ impl Page {
     }
 
     pub(crate) fn windows_heading(self, ui: &mut Ui) {
-        let heading = ui.text(move || self.windows_title().into());
-        heading.accessibility_heading(1);
-        heading.windows_live_polite();
-        heading.style(|| style! {font_family:"Georgia",font_size:32,font_weight:600});
+        windows_heading(ui, self.windows_title());
     }
+}
+
+fn windows_heading(ui: &mut Ui, title: &'static str) {
+    let heading = ui.text(move || title.into());
+    heading.accessibility_heading(1);
+    heading.windows_live_polite();
+    heading.style(|| style! {font_family:"Georgia",font_size:32,font_weight:600});
 }
 
 #[derive(Deserialize)]
@@ -190,6 +196,26 @@ fn guarded_choice<T: Copy + PartialEq + 'static>(
     }
 }
 
+fn setup_switch(
+    ui: &mut Ui,
+    binding: &Binding,
+    title: &'static str,
+    field: &'static str,
+    checked: bool,
+    available: bool,
+) {
+    let state = signal(checked);
+    let edited = guarded_choice(
+        state.clone(),
+        binding.clone(),
+        available,
+        move |action, value| {
+            action.send(field, if value { "1" } else { "0" });
+        },
+    );
+    binding.switch_with_action(ui, title, state, available, edited);
+}
+
 impl Choices {
     fn rows(&self, ui: &mut Ui, binding: &Binding, row_width: &Signal<f32>) {
         let mac = self.mac;
@@ -229,16 +255,7 @@ impl Choices {
                             .style(|| style! {font_size:12,secondary_text:true});
                     }
                 });
-                let state = signal(checked);
-                let edited = guarded_choice(
-                    state.clone(),
-                    binding.clone(),
-                    self.enabled,
-                    move |action, value| {
-                        action.send(field, if value { "1" } else { "0" });
-                    },
-                );
-                binding.switch_with_action(ui, title, state, self.enabled, edited);
+                setup_switch(ui, binding, title, field, checked, self.enabled);
             };
             if mac {
                 ui.row(
