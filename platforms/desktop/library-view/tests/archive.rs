@@ -265,3 +265,114 @@ mod search;
 
 #[path = "support/rail.rs"]
 mod rail;
+
+#[test]
+fn composed_archive_keeps_one_restore_with_live_details_and_current_authority() {
+    use aven_library_view::{ArchiveSearch, RailLayout, SearchFrame};
+    const OPEN: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000031";
+    for layout in [RailLayout::Mac, RailLayout::MacCompact, RailLayout::Windows] {
+        let mac = layout != RailLayout::Windows;
+        let mut ui = Ui::new("Library", "space.aven.component", 480., 600.);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let output = events.clone();
+        let mut view = ArchiveSearch::mount_header(
+            &mut ui,
+            OPEN,
+            "Search",
+            layout,
+            false,
+            |_, _, _| true,
+            move |generation, intent| output.borrow_mut().push((generation, intent.wire())),
+        )
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let mut present = |revision, restoring, name, age: &str| {
+            let mut frame = fixture()["frame"].take();
+            frame["revision"] = json!(revision);
+            frame["restoring"] = json!(restoring);
+            frame["rows"][0]["title"] = json!(name);
+            view.apply(
+                SearchFrame {
+                    opening: OPEN,
+                    generation: 0,
+                    session: SESSION,
+                    revision,
+                    body: Some(&serde_json::to_vec(&frame).unwrap()),
+                },
+                "No Archived Tabs",
+                |_| age.into(),
+            )
+        };
+        assert!(present(1, false, "東京", "recent"));
+        let first = node(&ui, FIRST);
+        let blocked = node(&ui, "Restore Internal, settings · recent · Unavailable");
+        let visible = |ui: &Ui, text: &str| {
+            assert!(
+                ui.inspect().iter().any(|n| n.text == text),
+                "missing {text}"
+            )
+        };
+        visible(&ui, "東京");
+        if mac {
+            visible(&ui, "archive.invalid");
+            visible(&ui, "recent");
+        } else {
+            visible(&ui, "archive.invalid  ·  recent");
+            visible(&ui, "settings  ·  recent  ·  Unavailable");
+        }
+        if !mac || cfg!(target_vendor = "apple") {
+            let icon = if mac {
+                "required:arrow.uturn.backward"
+            } else {
+                "\u{E777}"
+            };
+            assert_eq!(ui.inspect().iter().filter(|n| n.text == icon).count(), 3);
+        }
+        let help = updates(&mut ui, |cmd| {
+            if !matches!(cmd.op, 33 | 52) || cmd.text.len == 0 {
+                return None;
+            }
+            // SAFETY: copy the native command's nonempty text before the next UI call.
+            let bytes = unsafe { std::slice::from_raw_parts(cmd.text.data, cmd.text.len) };
+            Some((cmd.id, cmd.op, String::from_utf8(bytes.to_vec()).unwrap()))
+        });
+        assert!(help.contains(&(first, 33, if mac { "Restore Tab" } else { "東京" }.into())));
+        if !mac {
+            assert!(help.contains(&(
+                blocked,
+                52,
+                "This address or profile is unavailable.".into()
+            )));
+        }
+        click(&mut ui, blocked);
+        assert!(present(2, true, "Updated", "earlier"));
+        assert_eq!(
+            first,
+            node(&ui, "Restore Updated, archive.invalid · earlier")
+        );
+        visible(
+            &ui,
+            if mac {
+                "earlier"
+            } else {
+                "archive.invalid  ·  earlier"
+            },
+        );
+        assert!(availability(&mut ui).contains(&(first, false)));
+        click(&mut ui, first);
+        assert!(events.borrow().is_empty());
+        assert!(present(3, false, "Updated", "earlier"));
+        assert!(availability(&mut ui).contains(&(first, true)));
+        click(&mut ui, first);
+        click(&mut ui, first);
+        assert!(!present(2, false, "Stale", "recent"));
+        click(&mut ui, first);
+        assert_eq!(
+            *events.borrow(),
+            vec![(
+                0,
+                format!("1|{SESSION}|3|AAAAAAAA-BBBB-CCCC-DDDD-000000000004").into_bytes()
+            )]
+        );
+    }
+}
