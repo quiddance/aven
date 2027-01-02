@@ -59,7 +59,7 @@ fn click(ui: &mut Ui, id: u32) {
     }
 }
 
-fn updates<T>(ui: &mut Ui, read: impl Fn(&eidos::Command) -> Option<T>) -> Vec<T> {
+fn updates<T>(ui: &mut Ui, mut read: impl FnMut(&eidos::Command) -> Option<T>) -> Vec<T> {
     let mut result = Vec::new();
     let mut commands = Commands::default();
     // SAFETY: copy scalar updates before making any further call on the owned UI.
@@ -95,6 +95,7 @@ fn swift_fixture_keeps_owner_order_identity_and_exact_restore_bytes() {
     let expected = data["intent"].as_str().unwrap().as_bytes().to_owned();
     let frame = &mut data["frame"];
     assert!(apply(&mut view, frame));
+    assert!(!ui.inspect().iter().any(|n| n.text == "\u{F0F0}"));
     let first = node(&ui, FIRST);
     let last = node(&ui, LAST);
     let disabled = node(&ui, "Restore Internal, settings · earlier · Unavailable");
@@ -328,7 +329,26 @@ fn composed_archive_keeps_one_restore_with_live_details_and_current_authority() 
             };
             assert_eq!(ui.inspect().iter().filter(|n| n.text == icon).count(), 3);
         }
+        let globe_ids = |ui: &Ui| {
+            ui.inspect()
+                .into_iter()
+                .filter(|n| n.text == "\u{F0F0}")
+                .map(|n| n.id)
+                .collect::<Vec<_>>()
+        };
+        let icons = globe_ids(&ui);
+        assert_eq!(icons.len(), 3);
+        let mut styled = std::collections::HashSet::new();
         let help = updates(&mut ui, |cmd| {
+            if cmd.op == 5 && icons.contains(&cmd.id) {
+                styled.insert(cmd.id);
+                assert_eq!(cmd.appearance.font_size, 14.);
+                if mac {
+                    assert_ne!(cmd.appearance.mask & (1 << 22), 0);
+                } else {
+                    assert_eq!(cmd.appearance.foreground_rgba, 0x1a202bb8);
+                }
+            }
             if !matches!(cmd.op, 33 | 52) || cmd.text.len == 0 {
                 return None;
             }
@@ -336,6 +356,7 @@ fn composed_archive_keeps_one_restore_with_live_details_and_current_authority() 
             let bytes = unsafe { std::slice::from_raw_parts(cmd.text.data, cmd.text.len) };
             Some((cmd.id, cmd.op, String::from_utf8(bytes.to_vec()).unwrap()))
         });
+        assert_eq!(styled.len(), icons.len());
         assert!(help.contains(&(first, 33, if mac { "Restore Tab" } else { "東京" }.into())));
         if !mac {
             assert!(help.contains(&(
@@ -344,8 +365,41 @@ fn composed_archive_keeps_one_restore_with_live_details_and_current_authority() 
                 "This address or profile is unavailable.".into()
             )));
         }
+        let nodes = ui.inspect();
+        let glyph = nodes.iter().find(|n| n.id == icons[0]).unwrap();
+        assert!(glyph.label.is_empty());
+        let slot = glyph.parent.unwrap();
+        let title = nodes.iter().find(|n| n.text == "東京").unwrap();
+        let mut frames = eidos::Frames::default();
+        // SAFETY: inspect the owned root's layout before any further UI calls.
+        unsafe {
+            assert_eq!(
+                eidos::eidos_ui_layout(
+                    &mut ui,
+                    480.,
+                    600.,
+                    None,
+                    std::ptr::null_mut(),
+                    &mut frames
+                ),
+                1
+            );
+            assert!(frames.len > 0 && !frames.data.is_null());
+            let layout = std::slice::from_raw_parts(frames.data, frames.len);
+            let bounds = |id| layout.iter().find(|f| f.id == id).unwrap();
+            let icon = bounds(slot);
+            assert_eq!((icon.width, icon.height), (16., 16.));
+            assert_eq!(icon.x - bounds(first).x, if mac { 12. } else { 10. });
+            assert_eq!(
+                bounds(title.id).x - icon.x - icon.width,
+                if mac { 12. } else { 9. }
+            );
+        }
+        click(&mut ui, glyph.id);
+        assert!(events.borrow().is_empty());
         click(&mut ui, blocked);
         assert!(present(2, true, "Updated", "earlier"));
+        assert_eq!(globe_ids(&ui), icons);
         assert_eq!(
             first,
             node(&ui, "Restore Updated, archive.invalid · earlier")

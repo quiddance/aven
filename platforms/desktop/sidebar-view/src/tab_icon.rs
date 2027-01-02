@@ -1,8 +1,8 @@
 //! Display only. The owner chooses the displayed tab, icon source and tooltip.
 //! Images arrive as bounded encoded bytes, never paths or network locations.
 use super::{
-    footer::{catalog_icon, catalog_style, Platform},
-    Action, Control, Id, Item, Row, SidebarView,
+    footer::{catalog_icon, Platform},
+    icon_slot, Action, Control, Id, Item, Row, SidebarView,
 };
 use aven_menu_view::{present, valid_text, Object};
 use eidos::{
@@ -66,51 +66,46 @@ pub(super) enum TabIcon {
 
 impl TabIcon {
     pub(super) fn render(&self, ui: &mut Ui, size: f32, windows: Option<Memo<Tints>>) {
-        ui.stack(
-            style! {width:size,height:size,align:Align::Center,justify_items:Align::Center},
-            |ui| {
-                match self {
-                    Self::Favicon(source) => {
-                        let source = source.clone();
-                        // The keyed branch owns this status. It never writes to the
-                        // current grant, even when a decoder finishes during a batch.
-                        let ready = signal(false);
-                        let loaded = ready.clone();
-                        ui.image(
-                            move || Image {
-                                source: source.clone(),
-                                fit: ImageFit::Contain,
-                                description: None,
-                            },
-                            move |status| ready.set(matches!(status, ImageStatus::Ready { .. })),
-                        )
-                        .style(move || style! {width:size,height:size});
-                        ui.show_when(
-                            move || !loaded.get(),
-                            move |ui| Self::globe(ui, size, windows.clone()),
-                        );
-                    }
-                    Self::Glyph(icon) => {
-                        let icon = *icon;
-                        catalog_icon(ui, move || icon.to_string(), size);
-                    }
-                    Self::Emoji(value) => {
-                        let value = value.clone();
-                        ui.decorative_text(move || value.clone())
-                            .style(move || style! {font_size:size,inset_free_text:true});
-                    }
-                    Self::Folio => catalog_icon(ui, || "\u{F0C0}".into(), size - 2.),
-                    Self::Globe => Self::globe(ui, size, windows.clone()),
+        icon_slot::slot(ui, size, |ui| {
+            match self {
+                Self::Favicon(source) => {
+                    let source = source.clone();
+                    // The keyed branch owns this status. It never writes to the
+                    // current grant, even when a decoder finishes during a batch.
+                    let ready = signal(false);
+                    let loaded = ready.clone();
+                    ui.image(
+                        move || Image {
+                            source: source.clone(),
+                            fit: ImageFit::Contain,
+                            description: None,
+                        },
+                        move |status| ready.set(matches!(status, ImageStatus::Ready { .. })),
+                    )
+                    .style(move || style! {width:size,height:size});
+                    ui.show_when(
+                        move || !loaded.get(),
+                        move |ui| Self::globe(ui, size, windows.clone()),
+                    );
                 }
-            },
-        );
+                Self::Glyph(icon) => {
+                    let icon = *icon;
+                    catalog_icon(ui, move || icon.to_string(), size);
+                }
+                Self::Emoji(value) => {
+                    let value = value.clone();
+                    ui.decorative_text(move || value.clone())
+                        .style(move || style! {font_size:size,inset_free_text:true});
+                }
+                Self::Folio => catalog_icon(ui, || "\u{F0C0}".into(), size - 2.),
+                Self::Globe => Self::globe(ui, size, windows.clone()),
+            }
+        });
     }
 
     fn globe(ui: &mut Ui, size: f32, windows: Option<Memo<Tints>>) {
-        ui.decorative_text(|| "\u{F0F0}".into()).style(move || {
-            let mut glyph = catalog_style(size - 2.);
-            glyph.foreground = windows.as_ref().map(|colors| colors.get().secondary);
-            glyph
+        icon_slot::globe(ui, size, false, move || {
+            windows.as_ref().map(|colors| colors.get().secondary)
         });
     }
 }
