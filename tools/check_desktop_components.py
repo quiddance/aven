@@ -297,7 +297,7 @@ def check_find(swift, cargo):
         )
     )
     print(
-        "Find: both layouts verified navigation, document replacement, toolbar, copying, split, Website Profile, Move to, Pin, folder placement, Windows Essentials and dismissal",
+        "Find: both layouts verified navigation, document replacement, toolbar, copying, editing, split, Website Profile, Move to, Pin, folder placement, Windows Essentials and dismissal",
         flush=True,
     )
 

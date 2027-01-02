@@ -200,10 +200,11 @@ fn row_menu(host: Host, address: &str) {
     // Mac starts with clean and exact links. Windows offers Copy Link after Split.
     // Split precedes Duplicate on Mac and follows Show in New Window on Windows.
     // Mac lists folders before Move to. Windows places them after Pin and Add to Essentials.
+    // Mac groups Rename with Icon and Mute. Windows places Rename before placement Pin.
     // Skip the checked No Website Rule and current Space.
     let order: &[u32] = match host {
-        Host::Mac => &[3, 4, 5, 7, 8, 12, 13, 14, 9, 10, 1, 2],
-        Host::Windows => &[3, 1, 2, 6, 7, 9, 10, 11, 13, 14, 12, 4],
+        Host::Mac => &[6, 7, 8, 10, 11, 15, 16, 17, 12, 13, 1, 2, 3, 4, 5],
+        Host::Windows => &[3, 1, 2, 8, 9, 11, 12, 14, 16, 17, 15, 4, 5, 13, 6],
     };
     for &item in order {
         frame(&mut ui);

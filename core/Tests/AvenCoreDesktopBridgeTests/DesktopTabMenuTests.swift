@@ -1050,7 +1050,7 @@ extension DesktopTabMenuTests {
         func accepts() -> Bool {
             var source = mac(workspace)
             source.host = .macOS(
-                showWindow: true, pin: true, copyLink: .init(address: address, generation: 1), editing: true)
+                showWindow: true, pin: true, copyLink: .init(tab: tab, address: address, generation: 1), editing: true)
             return menu(source).present(source, includeMove: true) != nil
         }
         // 256 records including four dividers, 12 header bytes and 107 fixed label bytes.

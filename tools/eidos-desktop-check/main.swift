@@ -326,10 +326,10 @@ private func rowMenu(windows: Bool) throws -> Bool {
                 ? .windows(
                     row: 31, duplicate: true, window: 9, split: 23,
                     placement: .init(pin: 24, essential: 25, folders: [parent.id: 26, child.id: 27]),
-                    copyLink: .init(tab: tab.id, address: url, generation: 1))
+                    copyLink: .init(tab: tab.id, address: url, generation: 1), editing: .init(actions: 51, rename: 52))
                 : .macOS(
                     showWindow: true, split: true, pin: true, folders: true,
-                    copyLink: .init(tab: tab.id, address: url, generation: 1)))
+                    copyLink: .init(tab: tab.id, address: url, generation: 1), editing: true))
     }
     var effects: [DesktopTabMenu.Effect] = [
         .split(space: first.id, tab: tab.id),
@@ -352,6 +352,9 @@ private func rowMenu(windows: Bool) throws -> Bool {
                 confirmation: "Clean link copied"))
         effects.append(.copy(space: first.id, tab: tab.id, text: url.absoluteString, confirmation: "Exact URL copied"))
     }
+    effects.append(.icon(space: first.id, tab: tab.id))
+    effects.append(.rename(space: first.id, tab: tab.id))
+    effects.append(.mute(space: first.id, tab: tab.id, muted: true))
     try FileHandle.standardOutput.write(contentsOf: Data("\(fixture.window.uuidString)\n\(first.name)\n".utf8))
     for (index, effect) in effects.enumerated() {
         let find = DesktopWindowTransfer.Find(
