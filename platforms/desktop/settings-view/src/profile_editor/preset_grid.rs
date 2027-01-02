@@ -18,7 +18,8 @@ fn section(
 ) {
     let height = if mac { 194 } else { 190 };
     let scroll = |ui: &mut Ui| {
-        ui.scroll(style! {height:height,shrink:0}, viewport);
+        ui.scroll(style! {height:height,shrink:0}, viewport)
+            .scroll_accessible_label(|| "Icons".into());
     };
     if mac {
         ui.column(style! {gap:10,shrink:0}, |ui| {
@@ -77,14 +78,14 @@ pub(super) fn render(
                         let current = selected.clone();
                         let pick = choose.clone();
                         let active = enabled.clone();
-                        let tile = ui.selectable_row(
+                        let tile = ui.toggle_button_content(
                             name,
                             move || current() == index,
                             move || pick(index),
                             |ui| artwork(ui, mac, key, glyph, if mac {16.} else {17.}),
                         );
                         if index == initial {
-                            tile.scroll_into_view();
+                            tile.scroll_into_view_centered();
                         }
                         tile.tooltip(move || name.into());
                         let palette = scheme.clone();
@@ -97,7 +98,7 @@ pub(super) fn render(
                             if mac {
                                 style.radius = Some(8.);
                                 style.button_variant = ButtonVariant::Plain;
-                                // Leave the selected accent to the native row.
+                                // The native toggle supplies the selected accent and outline.
                                 if marked() != index {
                                     let dark = palette.get() == Some(ColorScheme::Dark);
                                     style.background = Some(Color(if dark { 0xffffff0b } else { 0x0000000b }));
