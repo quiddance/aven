@@ -334,7 +334,8 @@ fn malformed_or_over_budget_submenu_retires_the_entire_menu() {
     let mut menu = with_moves(2);
     menu["newWindow"] = json!("hidden");
     menu["moveTo"]["spaces"] = json!(vec![json!({"name":"Work","enabled":true}); 252]);
-    let oversized = format!("{:131073}", menu.to_string());
+    let mut oversized = menu.to_string();
+    oversized.push_str(&" ".repeat(128 * 1024 + 1 - oversized.len()));
     assert!(!view.apply_with_tab_menu(
         &id(0),
         &id(1),
