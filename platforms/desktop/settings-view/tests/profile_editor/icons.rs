@@ -40,12 +40,32 @@ fn assert_grid(ui: &mut Ui, style: &str, selected: Option<u32>) {
         .unwrap()
         .parent
         .unwrap();
+    let mut ancestor = grid;
+    let viewport = loop {
+        let node = nodes.iter().find(|n| n.id == ancestor).unwrap();
+        if node.kind == 6 {
+            break node.id;
+        }
+        ancestor = node.parent.unwrap();
+    };
     let mut commands = Commands::default();
     // SAFETY: Copy the identifiers before another call on this owned UI.
     let checked = unsafe {
         assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
         assert!(!commands.data.is_null() && commands.len > 0);
         let updates = std::slice::from_raw_parts(commands.data, commands.len);
+        let reveals = updates
+            .iter()
+            .filter(|c| c.op == 64)
+            .map(|c| (c.id, c.index))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reveals,
+            selected
+                .map(|id| (id, viewport))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
         let mut grids = updates.iter().filter(|c| c.op == 76);
         if style == "windows" {
             let nav = grids.next().unwrap();
@@ -62,6 +82,32 @@ fn assert_grid(ui: &mut Ui, style: &str, selected: Option<u32>) {
     let tiles: Vec<_> = nodes.iter().filter(|n| n.parent == Some(grid)).collect();
     assert_eq!(tiles.len(), 84);
     assert!(tiles.iter().all(|n| n.kind == 15 && !n.label.is_empty()));
+}
+
+#[test]
+fn below_fold_person_reveals_only_on_open_and_retry() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, _, _) = editor(|_| true);
+        for revision in [1, 2] {
+            let draft = page(revision, style, "Work", 32);
+            assert!(view.apply(revision, Some(draft.to_string().as_bytes())));
+            let person = id(&ui, "Person");
+            assert_grid(&mut ui, style, Some(person));
+            let home = id(&ui, "Home");
+            event(&mut ui, home, 0, "", 0);
+            let mut commands = Commands::default();
+            // SAFETY: Inspect this UI's pending changes before the next event.
+            unsafe {
+                assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+                assert!(commands.len > 0 && !commands.data.is_null());
+                let changes = std::slice::from_raw_parts(commands.data, commands.len);
+                assert!(changes
+                    .iter()
+                    .any(|c| c.op == 35 && c.id == home && c.checked != 0));
+                assert!(!changes.iter().any(|c| matches!(c.op, 64 | 13)));
+            }
+        }
+    }
 }
 
 #[test]

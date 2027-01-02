@@ -1,7 +1,7 @@
 //! Selection and validation belong to the enclosing form. This grid observes
 //! the committed preset and reports a click without managing a second draft.
 use crate::{preferences::symbol, space_presets::PRESETS};
-use eidos::{style, Align, ButtonVariant, Color, ColorScheme, GridTrack, Justify, Ui};
+use eidos::{style, untrack, Align, ButtonVariant, Color, ColorScheme, GridTrack, Justify, Ui};
 
 const COLUMNS: usize = 6;
 
@@ -12,6 +12,7 @@ pub(super) fn render(
     enabled: impl Fn() -> bool + Clone + 'static,
     choose: impl Fn(i32) + Clone + 'static,
 ) {
+    let initial = untrack(&selected);
     let scheme = ui.color_scheme();
     if mac {
         ui.decorative_text(|| "Icon".into())
@@ -35,6 +36,9 @@ pub(super) fn render(
                             move || pick(index),
                             |ui| artwork(ui, mac, key, glyph),
                         );
+                        if index == initial {
+                            tile.scroll_into_view();
+                        }
                         tile.tooltip(move || name.into());
                         let palette = scheme.clone();
                         let marked = selected.clone();

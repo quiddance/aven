@@ -44,8 +44,11 @@ Reviewed 2 January 2027 UTC at Aven `9cfd3942`, catalog generation
 check the grid command and direct children, initial selection, template
 preflight, stale nodes, retry, composition and same-batch validation.
 
-The native pickers reveal the current preset on opening and name their
-scroll region Icons. Eidos #62 lacks those two bindings here. The Windows
+On opening and retry, the selected tile requests a single reveal in the
+inner grid viewport. Eidos #62 `Element::scroll_into_view` scrolls just
+enough to show the tile without moving focus. The native pickers aim to
+center it. No reveal is requested for −1 or for subsequent tile clicks.
+The native scroll region name Icons remains unavailable here. The Windows
 grid stops horizontal navigation at row boundaries, while WinUI’s native
 picker can cross to the adjacent row. Eidos selection uses selectable
 buttons and Windows item status. Native toggle semantics, screen reader
