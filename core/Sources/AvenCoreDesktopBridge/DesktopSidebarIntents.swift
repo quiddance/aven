@@ -27,6 +27,9 @@ final class DesktopSidebarBinding {
         let access: UInt64
         let workspace: UInt64
         let rows: UInt64
+        let context: UInt64
+        var countRevision: UInt64 = 0
+        var countHost: DesktopDynamicPreview.Host?
         let headingActive: Bool
         var clearIssued = false
         var clear: DesktopSidebarClear?
@@ -81,8 +84,22 @@ final class DesktopSidebarBinding {
         let token = UUID()
         current = Stamp(
             token: token, state: state, access: owner.protectedAccessRevision,
-            workspace: owner.revision, rows: revisions.rows, headingActive: headingActive)
+            workspace: owner.revision, rows: revisions.rows, context: revisions.context, headingActive: headingActive)
         return Presentation(token: token, bytes: bytes)
+    }
+
+    /// Issue a full replacement without refreshing, re-presenting rows or
+    /// dismissing the current preview. A denied current update clears counts.
+    func essentialCounts(_ input: DesktopDynamicPreview.Source, presentation: UUID, revision: UInt64) -> Data? {
+        guard let stamp = current, stamp.token == presentation, revision > stamp.countRevision,
+            stamp.countHost == nil || stamp.countHost == input.host
+        else { return nil }
+        current?.countRevision = revision
+        current?.countHost = input.host
+        guard input.admitted, isCurrent(input.state), let owner,
+            let projection = DesktopEssentialScope(owner, state: input.state), projection.context == stamp.context
+        else { return nil }
+        return projection.counts(window: window, presentation: presentation, revision: revision, host: input.host)
     }
 
     /// Identical rows can be presented again while a native menu is tracking.

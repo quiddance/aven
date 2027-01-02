@@ -63,28 +63,13 @@ final class DesktopDynamicPreview: DesktopSidebarPreview, CustomReflectable {
     private func read(_ input: Source) -> EssentialPreviewState? {
         let state = input.state
         let result: EssentialPreviewState? = binding?.previewContent(self, state: state) { owner in
-            let child = state.windowID == owner.primaryWindowID ? nil : state.windowID
-            guard input.admitted, !owner.visiting,
-                let context = owner.commandRevisions(in: child)?.context,
-                let rows = owner.sidebarSnapshot(in: state.windowID, state: state),
-                rows.rows.contains(where: { row in
-                    if case .tab(let item, .essentials) = row.content { return item.id == tab }
-                    return false
-                }),
-                let workspace = owner.commandSnapshot(in: child),
-                let space = workspace.spaces.first(where: { $0.id == state.spaceID }),
-                space.protection == nil, owner.spaceIsAccessible(space.id),
-                workspace.canUseProfile(space.profileID, inSpace: space.id), owner.profileIsAccessible(space.profileID),
-                let page = space.tabs.first(where: { $0.id == tab }),
-                let source = (space.dynamicEssentials ?? .init()).source(for: page, playerMatchesProfile: false)
+            guard input.admitted, let projection = DesktopEssentialScope(owner, state: state),
+                let (source, preview) = projection.cached(tab)
             else { return nil }
-            let current = Scope(host: input.host, profile: space.profileID, context: context, source: source)
-            guard scope == nil || scope == current,
-                let preview = owner.integrations.reads.cachedPreview(
-                    tab: tab, profile: space.profileID, source: source),
-                preview.items.count <= source.settings.limit,
-                preview.items.allSatisfy({ source.acceptsItem($0.url) })
-            else { return nil }
+            let current = Scope(
+                host: input.host, profile: projection.space.profileID,
+                context: projection.context, source: source)
+            guard scope == nil || scope == current else { return nil }
             scope = current
             return preview
         }
