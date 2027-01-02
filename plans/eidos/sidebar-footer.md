@@ -180,3 +180,43 @@ on Mac and
 `d47f4211e84423b296552116e84a2cd16623718ad71859c8740a0f0b460b8b01`
 on Windows. Windows transfer receipt SHA-256 is
 `3c99ca0100b2d5a31f023d12e37b57cbd7bf8f610a039368e51aeb6efacdfe9b`.
+
+## Native footer artwork · QUI-874
+
+On 2 January 2027 UTC the [shared footer](../../platforms/desktop/sidebar-view/src/footer.rs)
+at `dd334e64` used [Eidos #65](https://github.com/quiddance/eidos/pull/65)
+(`920cb437`). Aven main `271a93bc` supplied both native references.
+Both main and candidate repeated byte for byte in the isolated guests.
+The comparison covers two appearances, two dock sides and two selected
+Spaces at 100% scale. It includes every pixel, with no masks or tolerance.
+
+| Platform | QUI-872 differences | QUI-874 differences | Exact frames |
+| --- | ---: | ---: | ---: |
+| macOS | 9,122 | 2,340 / 112,640 | 0/8 |
+| Windows ARM64 | 1,216 | 0 / 133,120 | 8/8 |
+
+Windows uses the regular Aven Books glyph in a decorative WinUI FontIcon,
+matching [DownloadViews](../../platforms/windows/WinUI/DownloadViews.h).
+The [collector](../../tools/eidos-settings-probe/visual/windows/Capture.cpp)
+requires the correct font and size and checks focus and pointer exclusion.
+The Downloads button keeps its action and accessible name.
+
+On Mac the [collector](../../tools/eidos-settings-probe/visual/macos/ProfileCapture.swift)
+registers the original Space, Books and plus artwork. Each button has one
+decorative template image. The host supplies label colors at mount time.
+Using templates alone at `7bb61a7c` left 8,076 differing pixels.
+Following [AvenView](../../platforms/macos/Sources/AvenUI/AvenView.swift),
+selection uses 10% of the primary label's own opacity. The [component test](../../platforms/desktop/sidebar-view/tests/footer.rs)
+checks tint changes and selection on retained controls. All eight reference
+frames matched the earlier Mac trial. Glyph rendering and selection edges
+still differ. The template mount is opt-in for the collector. The regular
+Mac workspace keeps the existing glyph path. Live theme changes, active
+transfers, hover, motion, keyboard navigation and assistive technology are
+outside the comparison. QUI-874 remains open. Neither browser route changed.
+
+The paired report SHA-256 values are
+`4b22ef8bf2fcc16247bfb8f94d5fd45465bd6037fa0688f691e5ea73303eab5f`
+on Mac and
+`c72c6812de3ada8ea005891fc22916b2a4b1bd29384aace49d488f8e91134580`
+on Windows. Windows transfer receipt SHA-256 is
+`8fe523da56fa3f0e24fb63c311e49c1a01a8447e5f34c03ebbe835b08b5fde2d`.
