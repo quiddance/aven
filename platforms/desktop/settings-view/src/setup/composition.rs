@@ -62,64 +62,36 @@ impl SetupPage {
         let active = signal(None);
         let mac = signal(None);
         let visible = mac.clone();
-        let platform = mac.clone();
-        let top = mac.clone();
-        let max = mac.clone();
         let emit = Rc::new(emit);
         let output = emit.clone();
         let send = move |bytes: &[u8]| output(bytes);
         let mut body = None;
         let mut navigation = None;
         ui.column(style! {grow:1,shrink:1,min_height:0,min_width:0}, |ui| {
-            ui.scroll(style! {grow:1,shrink:1,min_height:0,min_width:0}, |ui| {
-                // Onboarding.h uses 28 above and 16 below its centered panel.
-                ui.column(style! {height:12}, |_| {})
-                    .visible(move || top.get() == Some(false));
-                ui.row(style! {}, |ui| {
-                    ui.column(style! {}, |ui| {
-                        body = match page {
-                            Page::Blocking => SetupBlocking::mount_active(
-                                ui,
-                                window,
-                                body_session,
-                                row_width,
-                                active.clone(),
-                                send,
-                            )
-                            .map(Body::Blocking),
-                            Page::DefaultBrowser => SetupDefaultBrowser::mount_active(
-                                ui,
-                                window,
-                                body_session,
-                                active.clone(),
-                                send,
-                            )
-                            .map(Body::DefaultBrowser),
-                            Page::Search => SetupSearch::mount_active(
-                                ui,
-                                window,
-                                body_session,
-                                active.clone(),
-                                send,
-                            )
-                            .map(Body::Search),
-                        };
-                    })
-                    .style(move || {
-                        if max.get() == Some(false) {
-                            style! {min_width:0,grow:1,shrink:1,max_width:590}
-                        } else {
-                            style! {min_width:0,grow:1,shrink:1}
-                        }
-                    });
-                })
-                .style(move || {
-                    if platform.get() == Some(false) {
-                        style! {padding_x:28,padding_y:16,justify:Justify::Center}
-                    } else {
-                        style! {padding:32}
+            panel(ui, mac.clone(), |ui| {
+                body = match page {
+                    Page::Blocking => SetupBlocking::mount_active(
+                        ui,
+                        window,
+                        body_session,
+                        row_width,
+                        active.clone(),
+                        send,
+                    )
+                    .map(Body::Blocking),
+                    Page::DefaultBrowser => SetupDefaultBrowser::mount_active(
+                        ui,
+                        window,
+                        body_session,
+                        active.clone(),
+                        send,
+                    )
+                    .map(Body::DefaultBrowser),
+                    Page::Search => {
+                        SetupSearch::mount_active(ui, window, body_session, active.clone(), send)
+                            .map(Body::Search)
                     }
-                });
+                };
             });
             // A radio activation changes its signal immediately. Don't save or
             // leave the page before its observer runs at the end of a batch.
@@ -175,4 +147,33 @@ impl Drop for SetupPage {
     fn drop(&mut self) {
         self.mac.set(None);
     }
+}
+
+pub(super) fn panel(ui: &mut Ui, platform: Signal<Option<bool>>, build: impl FnOnce(&mut Ui)) {
+    let top = platform.clone();
+    let max = platform.clone();
+    ui.scroll(style! {grow:1,shrink:1,min_height:0,min_width:0}, |ui| {
+        // Onboarding.h uses 28 above and 16 below its centered panel.
+        ui.column(style! {height:12}, |_| {})
+            .visible(move || top.get() == Some(false));
+        ui.row(style! {}, |ui| {
+            ui.column(style! {}, |ui| {
+                build(ui);
+            })
+            .style(move || {
+                if max.get() == Some(false) {
+                    style! {min_width:0,grow:1,shrink:1,max_width:590}
+                } else {
+                    style! {min_width:0,grow:1,shrink:1}
+                }
+            });
+        })
+        .style(move || {
+            if platform.get() == Some(false) {
+                style! {padding_x:28,padding_y:16,justify:Justify::Center}
+            } else {
+                style! {padding:32}
+            }
+        });
+    });
 }

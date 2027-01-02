@@ -113,11 +113,30 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
             emit: Rc::new(emit),
             heading: Rc::default(),
         };
-        let items = view.items.clone();
         let heading = view.heading.clone();
-        let active = view.active.clone();
-        let sink = Rc::downgrade(&view.emit);
-        let prefix = format!("1|{window}|{session}");
+        view.region(ui, move |ui, values, binding| {
+            let revision = binding.revision;
+            let (element, ready) = render(ui, values, binding);
+            heading.replace(Some(Heading {
+                revision,
+                element,
+                ready: Box::new(ready),
+            }));
+            let mounted = heading.clone();
+            on_cleanup(move || {
+                // Replacement can mount before the prior revision is disposed.
+                mounted.borrow_mut().take_if(|h| h.revision == revision);
+            });
+        });
+        Some(view)
+    }
+
+    /// Mount another part of this same presentation (such as its fixed footer).
+    pub fn region(&self, ui: &mut Ui, render: impl Fn(&mut Ui, T, Binding) + 'static) {
+        let items = self.items.clone();
+        let active = self.active.clone();
+        let sink = Rc::downgrade(&self.emit);
+        let prefix = format!("1|{}|{}", self.window.as_str(), self.session.as_str());
         // Value-only edits preserve queued native events. Retire the controls
         // and their observers when the owner replaces the revision.
         ui.for_each_keyed(
@@ -125,7 +144,7 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
             |(revision, _)| *revision,
             move |ui, item| {
                 let (revision, values) = item.get();
-                let (element, ready) = render(
+                render(
                     ui,
                     values,
                     Binding {
@@ -136,19 +155,8 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
                         sink: sink.clone(),
                     },
                 );
-                heading.replace(Some(Heading {
-                    revision,
-                    element,
-                    ready: Box::new(ready),
-                }));
-                let mounted = heading.clone();
-                on_cleanup(move || {
-                    // Replacement can mount before the prior revision is disposed.
-                    mounted.borrow_mut().take_if(|h| h.revision == revision);
-                });
             },
         );
-        Some(view)
     }
 
     /// Read validated data inside a batch, before either group renders.

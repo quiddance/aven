@@ -21,10 +21,9 @@ struct Frame {
 }
 
 #[derive(Clone, PartialEq)]
-struct Navigation {
+pub(super) struct Navigation {
     mac: bool,
-    page: Page,
-    is_default: bool,
+    step: Option<(Page, bool)>,
 }
 
 pub struct SetupNavigation(Group<Navigation>);
@@ -78,7 +77,7 @@ impl SetupNavigation {
     }
 
     pub(super) fn matches(&self, page: Page, mac: bool, is_default: bool) -> bool {
-        self.0.presented(|nav| (nav.page, nav.mac, nav.is_default)) == Some((page, mac, is_default))
+        self.0.presented(|nav| (nav.mac, nav.step)) == Some((mac, Some((page, is_default))))
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
@@ -100,50 +99,71 @@ impl SetupNavigation {
             };
             Some(Navigation {
                 mac,
-                page,
-                is_default: frame.is_default,
+                step: Some((page, frame.is_default)),
             })
         })
     }
 }
 
 impl Navigation {
-    fn footer(&self, ui: &mut Ui, binding: &Binding, width: Signal<f32>) -> Element {
+    pub(super) fn ready(mac: bool) -> Self {
+        Self { mac, step: None }
+    }
+
+    pub(super) fn footer(&self, ui: &mut Ui, binding: &Binding, width: Signal<f32>) -> Element {
         let mac = self.mac;
-        let (primary, verb) = match self.page {
-            Page::Search => ("Save and Continue", "save"),
-            Page::DefaultBrowser if !self.is_default => ("Not Now", "next"),
+        let (primary, verb) = match self.step {
+            None => ("Start Browsing", "finish"),
+            Some((Page::Search, _)) => ("Save and Continue", "save"),
+            Some((Page::DefaultBrowser, false)) => ("Not Now", "next"),
             _ => ("Continue", "next"),
         };
         if mac {
             ui.separator(Orientation::Horizontal);
         }
+        let choice = self.step.is_some();
         let mut keys = None;
         let grid = ui.grid(style! {}, |ui| {
-            let back = self.button(ui, binding, "Back", "back", false);
+            let back = (mac || choice).then(|| self.button(ui, binding, "Back", "back", false));
             if mac {
                 ui.column(style! {}, |_| {});
             }
-            self.button(ui, binding, "Skip Setup", "skip", false);
+            if choice {
+                self.button(ui, binding, "Skip Setup", "skip", false);
+            } else if !mac {
+                self.button(ui, binding, "Take a Tour", "tour", false);
+            }
             let next = self.button(ui, binding, primary, verb, true);
             if mac {
-                keys = Some((next, back));
+                keys = back.map(|back| (next, back));
             } else {
-                let hint = self.page.windows_title();
+                let hint = self
+                    .step
+                    .map_or(super::ready::TITLE, |(page, _)| page.windows_title());
                 next.button_accessible_hint(move || hint.into());
             }
         });
         if let Some((next, back)) = keys {
             grid.dialog_keys(&next, &back);
-            grid.style(|| {
+            grid.style(move || {
                 let auto = GridTrack::default();
+                let mut columns = vec![auto, GridTrack::fraction(1.), auto];
+                if choice {
+                    columns.push(auto);
+                }
                 style! {padding_x:26,padding_y:16,gap:12,align:Align::Center,
-                grid_columns:vec![auto,GridTrack::fraction(1.),auto,auto]}
+                grid_columns:columns}
             });
         } else {
             grid.style(move || {
                 // Onboarding.h measures the outer Grid, not the window or its body.
-                let count = if width.get() < 480. { 1 } else { 3 };
+                let count = if width.get() < 480. {
+                    1
+                } else if choice {
+                    3
+                } else {
+                    2
+                };
                 style! {padding_x:16,padding_y:12,gap:10,justify:Justify::Center,
                 grid_columns:vec![GridTrack::default();count]}
             });
@@ -153,7 +173,7 @@ impl Navigation {
         grid
     }
 
-    fn button(
+    pub(super) fn button(
         &self,
         ui: &mut Ui,
         binding: &Binding,
@@ -164,9 +184,14 @@ impl Navigation {
         let action = binding.clone();
         let live = binding.clone();
         let mac = self.mac;
+        let field = if self.step.is_some() {
+            "setupNavigation"
+        } else {
+            "setupReady"
+        };
         let button = ui.button_content(
             title,
-            move || action.send("setupNavigation", verb),
+            move || action.send(field, verb),
             |ui| {
                 let label = ui.decorative_text(move || title.into());
                 if mac {
