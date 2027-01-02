@@ -5,6 +5,7 @@
 #include <vector>
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.UI.Text.h>
 
 namespace {
 using AX = xaml::Automation::AutomationProperties;
@@ -15,7 +16,9 @@ struct Probe : HiddenHost<Probe> {
   FindRoot surface;
   Button firstTile{nullptr}, secondTile{nullptr};
   Button stale{nullptr};
-  bool pending{};
+  std::string_view pending;
+  using Tab = std::pair<Button, controls::TextBlock>;
+  std::vector<Tab> tabs;
   float headingTop{};
   double tileWidth{};
 
@@ -24,11 +27,11 @@ struct Probe : HiddenHost<Probe> {
     Require(app != nullptr, "missing Essentials factory");
     surface.Attach(panel, app, this, [](void* context, EidosBytes payload) {
       auto& probe = *static_cast<Probe*>(context);
-      Require(probe.pending && payload.data &&
+      Require(!probe.pending.empty() && payload.data &&
                   std::string_view(reinterpret_cast<const char*>(payload.data),
-                                   payload.len) == "activate:5",
+                                   payload.len) == probe.pending,
               "unexpected Essentials action");
-      probe.pending = false;
+      probe.pending = {};
     });
     Check(eidos_windows_host_resize(surface.host, 304, 320));
   }
@@ -186,7 +189,7 @@ struct Probe : HiddenHost<Probe> {
       headingTop = top;
       tileWidth = tile(1).ActualWidth();
       stale = tile(5);
-      pending = true;
+      pending = "activate:5";
       Click(stale);
       Later(&Probe::Shrink);
     } else {
@@ -195,18 +198,93 @@ struct Probe : HiddenHost<Probe> {
       Require(top < headingTop && tile(1).ActualWidth() > tileWidth,
               "tiles did not reflow");
       Click(stale);
-      Later(&Probe::Close);
+      Later(&Probe::ShowTabs);
     }
   }
 
   void Shrink() {
-    Require(!pending, "missing Essentials action");
+    Require(pending.empty(), "missing Essentials action");
     phase = "shrink";
     surface.Snapshot(phase);
     Later(&Probe::Verify);
   }
 
+  void ShowTabs() {
+    phase = "tabs";
+    surface.Snapshot(phase);
+    Later(&Probe::VerifyTabs);
+  }
+
+  void RefreshTabs() {
+    Require(pending.empty(), "missing Inbox action");
+    phase = "refresh";
+    surface.Snapshot(phase);
+    Later(&Probe::VerifyTabs);
+  }
+
+  void VerifyTabs() {
+    surface.root.UpdateLayout();
+    Controls tree;
+    tree.Read(surface.root);
+    for (const auto& entry : tree.buttons) {
+      if (!entry.second.IsLoaded()) {
+        Later(&Probe::VerifyTabs);
+        return;
+      }
+    }
+    auto row = [&](const wchar_t* title, const wchar_t* name,
+                   bool active = false) {
+      const auto button = tree.buttons.at(name);
+      Visible(button);
+      Require(button.IsEnabled(), "disabled regular tab");
+      Face face;
+      face.Read(button);
+      controls::TextBlock glyph{nullptr}, text{nullptr};
+      for (const auto& label : face.labels) {
+        if (label.Visibility() == xaml::Visibility::Collapsed)
+          continue;
+        Visible(label);
+        if (label.Text() == L"\uF0F0" && !glyph)
+          glyph = label;
+        else if (label.Text() == title && !text)
+          text = label;
+        else
+          Require(false, "unexpected visible regular tab status");
+      }
+      Require(glyph && text && !face.image,
+              "missing regular tab globe or title");
+      const auto left = glyph.TransformToVisual(button).TransformPoint({0, 0});
+      const auto right = text.TransformToVisual(button).TransformPoint({0, 0});
+      Require(left.X >= 0 && left.X + glyph.ActualWidth() <= right.X &&
+                  right.X < button.ActualWidth(),
+              "misplaced regular tab title");
+      Require(button.ActualHeight() == 37 && right.X == 37 &&
+                  text.FontSize() == 13 &&
+                  text.FontWeight().Weight == (active ? 500 : 400),
+              "incorrect regular title layout or weight");
+      return Tab{button, text};
+    };
+    const bool refreshed = !tabs.empty();
+    const std::vector<Tab> current{
+        row(L"Notes", refreshed ? L"Notes" : L"Notes, Active", !refreshed),
+        refreshed ? row(L"Updated", L"Updated, Active, in tab selection", true)
+                  : row(L"Inbox", L"Inbox, In tab selection"),
+        row(L"Tasks", L"Tasks, In tab selection")};
+    if (refreshed) {
+      Require(current == tabs, "regular tab controls replaced on refresh");
+      pending = "activate:notes";
+      Click(current[0].first);
+      Later(&Probe::Close);
+    } else {
+      tabs = current;
+      pending = "activate:inbox";
+      Click(current[1].first);
+      Later(&Probe::RefreshTabs);
+    }
+  }
+
   void Close() {
+    Require(pending.empty(), "missing Notes action");
     phase = "close";
     surface.Snapshot(phase);
     Later(&Probe::FinishProbe);
@@ -217,6 +295,7 @@ struct Probe : HiddenHost<Probe> {
     Controls controls;
     controls.Read(surface.root);
     Require(controls.buttons.empty(), "sidebar survived close");
+    tabs.clear();
     firstTile = nullptr;
     secondTile = nullptr;
     stale = nullptr;
