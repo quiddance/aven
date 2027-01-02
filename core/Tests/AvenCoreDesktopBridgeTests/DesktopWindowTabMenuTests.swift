@@ -31,7 +31,7 @@ final class DesktopWindowTabMenuTests: XCTestCase {
     private func event(_ frame: Data, _ action: String, kind: String = "tabMenu") throws -> Data {
         let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
         let content = try XCTUnwrap(envelope["content"] as? [String: Any])
-        let key = ["rename": "rename", "tabIcon": "tab_icon"][kind] ?? "tab_menu"
+        let key = ["rename": "rename", "tabIcon": "tab_icon", "folderMenu": "folder_menu"][kind] ?? "tab_menu"
         let menu = try XCTUnwrap(content[key] as? [String: Any])
         let token = try XCTUnwrap(content["sidebar_token"] as? String)
         let window = try XCTUnwrap(envelope["window"] as? String)
@@ -656,5 +656,104 @@ extension DesktopWindowTabMenuTests {
                 return true
             })
         XCTAssertNil(root.pageFocusTarget(state))
+    }
+}
+
+extension DesktopWindowTabMenuTests {
+    func testFolderMenuUsesCurrentHeaderAndNeverIssuesTabEdits() throws {
+        for host in [DesktopDynamicPreview.Host.mac, .windows] {
+            let (fixture, state, tab) = try setupMenu(windows: host == .windows)
+            let folder = AvenFolder(name: "Source")
+            let target = AvenFolder(name: "Same")
+            try fixture.owner.mutate { $0.spaces[0].folders = [folder, AvenFolder(name: "Same"), target] }
+            let original = fixture.owner.rawSnapshot
+            let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            var ticket: UInt64 = 1
+            let read: Root.FolderMenuReader = { token in
+                .init(
+                    window: state.windowID, space: state.spaceID, presentation: token, folder: folder.id,
+                    host: host, ticket: ticket, admitted: true, isPrivate: false, editing: false, sharing: false)
+            }
+            var frame = Data()
+            func show(_ command: String) throws -> Data {
+                XCTAssertTrue(
+                    root.present(state, find: nil, bar: nil, headingIcon: icon, folderMenu: read) {
+                        frame = $0
+                        return true
+                    })
+                return try event(frame, command, kind: "folderMenu")
+            }
+            let stale = try show("remove")
+            let move = try show("move|1")
+            XCTAssertNil(root.resolveFolderMenu(stale, state: state, current: read))
+            XCTAssertEqual(root.resolveFolderMenu(move, state: state, current: read)?.action, .move(under: target.id))
+            XCTAssertNil(root.resolveFolderMenu(move, state: state, current: read))
+            let rename = try show("rename")
+            XCTAssertEqual(root.resolveFolderMenu(rename, state: state, current: read)?.action, .rename)
+            XCTAssertFalse(root.presentRename(state, rootRevision: root.revision, current: tab) { _ in true })
+            let replacement = try show("icon")
+            ticket += 1
+            XCTAssertNil(root.resolveFolderMenu(replacement, state: state, current: read))
+            ticket -= 1
+            XCTAssertNil(root.resolveFolderMenu(replacement, state: state, current: read))
+            let sibling = try show("remove")
+            let header = try content(frame)
+            let token = try XCTUnwrap(header["sidebar_token"] as? String)
+            let payload = "1|\(state.windowID)|\(state.spaceID)|\(token)|folder|\(folder.id)"
+            let click = try JSONSerialization.data(
+                withJSONObject: [
+                    "version": 1, "revision": root.revision, "window": state.windowID.uuidString,
+                    "space": state.spaceID.uuidString, "payload": payload, "kind": "sidebar",
+                ], options: .sortedKeys)
+            XCTAssertNotNil(root.resolve(click, state: state))
+            XCTAssertNil(root.resolveFolderMenu(sibling, state: state, current: read))
+            XCTAssertFalse(root.present(state, find: nil, bar: nil, folderMenu: read) { _ in true })
+            XCTAssertFalse(
+                root.present(state, find: nil, bar: nil, headingIcon: icon, tabMenu: tab, folderMenu: read) { _ in true
+                })
+            XCTAssertEqual(original, fixture.owner.rawSnapshot)
+        }
+    }
+
+    func testFolderMenuRechecksAdmissionAfterToolbarReadAndSend() throws {
+        let (fixture, state, _) = try setupMenu(windows: true)
+        let folder = AvenFolder(name: "Source")
+        try fixture.owner.mutate { $0.spaces[0].folders = [folder] }
+        var revokeOnRead = false
+        var admitted = true
+        let root = Root(owner: fixture.owner, window: fixture.window) {
+            if revokeOnRead { admitted = false }
+            return fixture.selection
+        }
+        let read: Root.FolderMenuReader = { token in
+            .init(
+                window: state.windowID, space: state.spaceID, presentation: token, folder: folder.id,
+                host: .windows, ticket: 1, admitted: admitted, isPrivate: false, editing: false, sharing: false)
+        }
+        revokeOnRead = true
+        XCTAssertFalse(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, folderMenu: read) { _ in
+                XCTFail("Revoked folder reached the native host")
+                return true
+            })
+        revokeOnRead = false
+        admitted = true
+        XCTAssertFalse(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, folderMenu: read) { _ in
+                root.retireFolderMenu()
+                return true
+            })
+        var frame = Data()
+        XCTAssertTrue(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, folderMenu: read) {
+                frame = $0
+                return true
+            })
+        let click = try event(frame, "remove", kind: "folderMenu")
+        revokeOnRead = true
+        XCTAssertNil(root.resolveFolderMenu(click, state: state, current: read))
+        revokeOnRead = false
+        admitted = true
+        XCTAssertNil(root.resolveFolderMenu(click, state: state, current: read))
     }
 }

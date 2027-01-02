@@ -475,15 +475,23 @@ private func rowMenu(windows: Bool) throws -> Bool {
     return root.clear(send: send)
 }
 
-private func sidebarDetails(_ host: DesktopDynamicPreview.Host) throws -> Bool {
+private func sidebarDetails(_ host: DesktopDynamicPreview.Host, folderMenu: Bool = false) throws -> Bool {
     let fixture = try ToolbarFixture()
     guard let inbox = URL(string: "https://mail.google.com/mail/u/0/") else { return false }
     var mail = AvenTab(url: inbox, title: "Mail", pinned: true)
     mail.essential = true
+    let parent = AvenFolder(name: "Parent")
+    var source = AvenFolder(name: "Source")
+    source.parentID = parent.id
+    let destination = AvenFolder(name: "Same")
     let owner = fixture.owner
     try owner.mutate {
         $0.spaces[0].tabs.insert(mail, at: 0)
         $0.spaces[0].dynamicEssentials?.badges = true
+        if folderMenu {
+            $0.spaces[0].folders = [parent, source, AvenFolder(name: "Same"), destination]
+            $0.spaces[0].nestedOrder = [.folder(source.id)]
+        }
     }
     // Complete one synthetic cache read locally. No service or renderer is connected.
     let api = owner.integrations
@@ -501,7 +509,12 @@ private func sidebarDetails(_ host: DesktopDynamicPreview.Host) throws -> Bool {
     let state = DesktopSidebarState(windowID: fixture.window, spaceID: model.selectedSpaceID)
     let root = DesktopWindowTransfer(owner: owner, window: fixture.window) { fixture.selection }
     try FileHandle.standardOutput.write(contentsOf: Data((fixture.window.uuidString + "\n").utf8))
-    for index in 0..<3 {
+    let reader: DesktopWindowTransfer.FolderMenuReader = { token in
+        .init(
+            window: state.windowID, space: state.spaceID, presentation: token, folder: source.id,
+            host: host, ticket: 1, admitted: true, isPrivate: false, editing: false, sharing: false)
+    }
+    for index in 0..<(folderMenu ? 2 : 3) {
         let find = DesktopWindowTransfer.Find(
             document: 1, generation: 1, queryRevision: 1, count: "1 of 2", spokenCount: "1 of 2",
             previous: true, next: true, close: true, replacement: index == 0 ? query : nil)
@@ -514,14 +527,25 @@ private func sidebarDetails(_ host: DesktopDynamicPreview.Host) throws -> Bool {
                 ) {
                     $0 == ShortcutBinding("t", modifiers: ShortcutBinding.command) ? "⌘T" : ""
                 }
-            }, admitted: { index != 1 })
-        guard root.present(state, find: find, bar: nil, headingIcon: "\u{F04D}", sidebarDetails: details, send: send)
+            }, admitted: { folderMenu || index != 1 })
+        guard
+            root.present(
+                state, find: find, bar: nil, headingIcon: "\u{F04D}",
+                folderMenu: folderMenu && index == 1 ? reader : nil, sidebarDetails: details, send: send)
         else { return false }
     }
-    guard let line = readLine(), case .sidebar(.command(.newTab)) = root.resolve(Data(line.utf8), state: state),
-        owner.commandSnapshot(in: nil) == model
-    else { return false }
-    return root.clear(send: send)
+    guard let line = readLine() else { return false }
+    let event = Data(line.utf8)
+    if folderMenu {
+        let expected = DesktopFolderMenu.Proposal(
+            window: state.windowID, space: state.spaceID, folder: source.id, action: .move(under: destination.id))
+        guard root.resolveFolderMenu(event, state: state, current: reader) == expected,
+            root.resolveFolderMenu(event, state: state, current: reader) == nil
+        else { return false }
+    } else {
+        guard case .sidebar(.command(.newTab)) = root.resolve(event, state: state) else { return false }
+    }
+    return owner.commandSnapshot(in: nil) == model && root.clear(send: send)
 }
 
 private func checkWindows() throws -> Bool {
@@ -530,6 +554,7 @@ private func checkWindows() throws -> Bool {
         && emptyBrowser(.macOS) && emptyBrowser(.windows)
         && dismissTwice() && dismissTwice() && editThenDismiss() && editThenDismiss()
         && sidebarDetails(.mac) && sidebarDetails(.windows)
+        && sidebarDetails(.mac, folderMenu: true) && sidebarDetails(.windows, folderMenu: true)
 }
 
 exit((try? checkWindows()) == true ? 0 : 1)

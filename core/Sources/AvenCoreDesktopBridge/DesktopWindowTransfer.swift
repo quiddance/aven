@@ -50,7 +50,9 @@ final class DesktopWindowTransfer {
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case sidebar, commands, find, toolbar, dismiss, empty, tabMenu, rename, tabIcon }
+        enum Kind: String, Codable {
+            case sidebar, commands, find, toolbar, dismiss, empty, tabMenu, folderMenu, rename, tabIcon
+        }
         let version: UInt8
         let window: UUID
         let space: UUID
@@ -114,6 +116,14 @@ final class DesktopWindowTransfer {
         rowMenu?.editor?.retire()
         rowMenu?.menu.retire()
         rowMenu = nil
+    }
+
+    /// Read the live host ticket for the supplied sidebar presentation. Do not
+    /// cache the observation across toolbar reads or native menu dismissal.
+    typealias FolderMenuReader = (UUID) -> DesktopFolderMenu.Source?
+
+    func retireFolderMenu() {
+        sidebar.retireFolderMenu()
     }
 
     private func invalidate() {
@@ -229,10 +239,12 @@ final class DesktopWindowTransfer {
     func present(
         _ state: DesktopSidebarState, find: Find?, bar: DesktopCommandBar?,
         focusPage: PageFocus? = nil, commandEditor: UUID? = nil, headingIcon: String? = nil,
-        emptySearch: EmptySearch? = nil, tabMenu: TabMenu? = nil, sidebarDetails: SidebarDetails? = nil,
+        emptySearch: EmptySearch? = nil, tabMenu: TabMenu? = nil, folderMenu: FolderMenuReader? = nil,
+        sidebarDetails: SidebarDetails? = nil,
         send: (Data) -> Bool
     ) -> Bool {
         guard start() else { return false }
+        let editing = rowMenu?.editor != nil || rowMenu?.icon != nil
         retireTabMenu()
         var accepted = false
         defer {
@@ -264,6 +276,15 @@ final class DesktopWindowTransfer {
         if let headingIcon {
             guard let encoded = heading(headingIcon, in: owner, spaceID: state.spaceID) else { return false }
             bytes.append(Data(#","heading":"#.utf8))
+            bytes.append(encoded)
+        }
+        if let folderMenu {
+            guard headingIcon != nil, tabMenu == nil, bar == nil, commandEditor == nil, focusPage == nil,
+                emptySearch == nil, !submitting, !editing, let source = folderMenu(presentation.token),
+                sidebarDetails == nil || sidebarDetails?.host == source.host,
+                let encoded = sidebar.presentFolderMenu(state, current: source)
+            else { return false }
+            bytes.append(Data(#","folder_menu":"#.utf8))
             bytes.append(encoded)
         }
         if let tabMenu {
@@ -321,7 +342,13 @@ final class DesktopWindowTransfer {
         // The selection reader can change the workspace. Validate the root on both sides
         // of the toolbar's synchronous send, including its post-delivery selection read.
         func stillCurrent() -> Bool {
-            sidebar.isCurrent(state, presentation: presentation.token) && commands?.transfer.editorIsCurrent != false
+            if let folderMenu {
+                guard let fresh = folderMenu(presentation.token), sidebar.folderMenuSource(state) == fresh else {
+                    return false
+                }
+            }
+            return sidebar.isCurrent(state, presentation: presentation.token)
+                && commands?.transfer.editorIsCurrent != false
                 && (tabMenu == nil || rowMenu != nil)
         }
         func deliver() -> Bool {
@@ -376,12 +403,14 @@ final class DesktopWindowTransfer {
     private func currentEvent(_ bytes: Data, state: DesktopSidebarState) -> Event? {
         guard !sending else { return nil }
         guard owner?.visiting == false, currentSpace == state.spaceID, sidebar.isCurrent(state) else {
+            retireFolderMenu()
             retireTabMenu()
             return nil
         }
         guard let event = Event.read(bytes), event.window == window, event.space == state.spaceID,
             event.revision == revision
         else { return nil }
+        if event.kind != .folderMenu { retireFolderMenu() }
         if event.kind != .tabMenu && event.kind != .rename && event.kind != .tabIcon { retireTabMenu() }
         return event
     }
@@ -476,7 +505,7 @@ final class DesktopWindowTransfer {
         guard let event = currentEvent(bytes, state: state) else { return nil }
         let payload = Data(event.payload.utf8)
         switch event.kind {
-        case .dismiss, .tabMenu, .rename, .tabIcon: return nil
+        case .dismiss, .tabMenu, .folderMenu, .rename, .tabIcon: return nil
         case .empty:
             guard let token = emptyToken, event.payload == token.uuidString, let toolbar, let owner else { return nil }
             sending = true
@@ -576,6 +605,19 @@ extension DesktopWindowTransfer {
             let source = rowSource(opening, state: state, current: current)
         else { retireTabMenu(); return nil }
         return perform(source)
+    }
+
+    /// Folder actions never continue through the tab rename or icon editor.
+    func resolveFolderMenu(_ bytes: Data, state: DesktopSidebarState, current: FolderMenuReader)
+        -> DesktopFolderMenu.Proposal?
+    {
+        guard !submitting, let event = currentEvent(bytes, state: state), event.kind == .folderMenu else { return nil }
+        sending = true
+        defer { sending = false }
+        guard let opening = sidebar.folderMenuSource(state), toolbar?.matchesDisplayedSelection() == true,
+            current(opening.presentation) == opening, sidebar.folderMenuSource(state) == opening
+        else { retireFolderMenu(); return nil }
+        return sidebar.resolveFolderMenu(Data(event.payload.utf8), state: state, current: opening)
     }
 
     /// Supply live expressions so revocation from the toolbar reader precedes host admission.
