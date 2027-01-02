@@ -198,13 +198,13 @@ fn row_menu(host: Host, address: &str) {
     let name = line();
     let mut retained = None;
     // Split precedes Duplicate on Mac and follows Show in New Window on Windows.
-    // Pin follows Move to on both hosts. Only Mac inserts a divider.
+    // Mac lists folders before Move to. Windows places them after Pin and Add to Essentials.
     // Skip the checked No Website Rule and current Space.
-    let order = match host {
-        Host::Mac => [1, 2, 3, 5, 6, 8, 9, 10],
-        Host::Windows => [3, 1, 2, 5, 6, 8, 9, 10],
+    let order: &[u32] = match host {
+        Host::Mac => &[1, 2, 3, 5, 6, 10, 11, 12, 7, 8],
+        Host::Windows => &[3, 1, 2, 5, 6, 8, 9, 10, 12, 13, 11],
     };
-    for item in order {
+    for &item in order {
         frame(&mut ui);
         let field = node(&ui, FIELD);
         assert_eq!(field.text, QUERY);

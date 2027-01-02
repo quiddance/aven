@@ -299,10 +299,14 @@ private func rowMenu(windows: Bool) throws -> Bool {
     else { return false }
     guard let profile = owner.snapshot?.profiles.first, owner.snapshot?.profiles.count == 1 else { return false }
     let second = AvenProfile(name: profile.name)
+    let parent = AvenFolder(name: "Reading")
+    var child = AvenFolder(name: parent.name)
+    child.parentID = parent.id
     let tab = AvenTab(url: url, title: "Background")
     let other = AvenSpace(name: first.name, profileID: first.profileID)
     try owner.mutate {
         $0.profiles.append(second)
+        $0.spaces[0].folders = [parent, child]
         $0.spaces[0].tabs.append(tab)
         $0.spaces.append(other)
     }
@@ -319,10 +323,12 @@ private func rowMenu(windows: Bool) throws -> Bool {
                     source: store, revision: 1, workspace: model, isPrivate: false,
                     accessible: Set(model.profiles.map(\.id))),
             host: windows
-                ? .windows(row: 31, duplicate: true, window: 9, split: 23, pin: 24)
-                : .macOS(showWindow: true, split: true, pin: true))
+                ? .windows(
+                    row: 31, duplicate: true, window: 9, split: 23,
+                    placement: .init(pin: 24, essential: 25, folders: [parent.id: 26, child.id: 27]))
+                : .macOS(showWindow: true, split: true, pin: true, folders: true))
     }
-    let effects: [DesktopTabMenu.Effect] = [
+    var effects: [DesktopTabMenu.Effect] = [
         .split(space: first.id, tab: tab.id),
         .duplicate(space: first.id, tab: tab.id), .window(space: first.id, tab: tab.id),
         .website(.choose(space: first.id, tab: tab.id, host: "background.invalid", expected: nil, profile: profile.id)),
@@ -330,7 +336,10 @@ private func rowMenu(windows: Bool) throws -> Bool {
         .move(.move(space: first.id, tab: tab.id, destination: other.id)),
         .move(.newSpace(space: first.id, tab: tab.id)),
         .pin(space: first.id, tab: tab.id),
+        .folder(space: first.id, tab: tab.id, folder: parent.id),
+        .folder(space: first.id, tab: tab.id, folder: child.id),
     ]
+    if windows { effects.append(.essential(space: first.id, tab: tab.id)) }
     try FileHandle.standardOutput.write(contentsOf: Data("\(fixture.window.uuidString)\n\(first.name)\n".utf8))
     for (index, effect) in effects.enumerated() {
         let find = DesktopWindowTransfer.Find(

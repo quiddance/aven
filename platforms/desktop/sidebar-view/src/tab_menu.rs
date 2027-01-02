@@ -176,7 +176,7 @@ impl Frame {
         if essentials == Some(true) {
             items.push(action("essential", "Add to Essentials", true));
         }
-        if let Some(Object(folders)) = folders {
+        if let Some(Object(folders)) = folders.as_ref() {
             let labels = &folders.labels;
             if labels.is_empty() || !valid_choices(labels.iter().map(String::as_str), None, false) {
                 return None;
