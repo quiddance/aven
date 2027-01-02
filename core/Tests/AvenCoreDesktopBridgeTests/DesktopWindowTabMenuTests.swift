@@ -59,11 +59,17 @@ final class DesktopWindowTabMenuTests: XCTestCase {
 
     func testFindAndMenuUseOneWindowRevisionAndNeverSelectBackgroundRow() throws {
         for windows in [false, true] {
-            let (fixture, state, sample) = try setupMenu(windows: windows)
+            let (fixture, state, initial) = try setupMenu(windows: windows)
+            var sample = initial
+            sample.host =
+                windows
+                ? .windows(row: 17, duplicate: true, window: 18, split: 19)
+                : .macOS(showWindow: true, split: true)
             let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
             let before = fixture.owner.rawSnapshot
             let destination = try XCTUnwrap(before?.spaces.last?.id)
             let actions: [(String, DesktopTabMenu.Effect)] = [
+                ("split", .split(space: sample.space, tab: sample.tab)),
                 ("duplicate", .duplicate(space: sample.space, tab: sample.tab)),
                 ("window", .window(space: sample.space, tab: sample.tab)),
                 ("move|1", .move(.move(space: sample.space, tab: sample.tab, destination: destination))),

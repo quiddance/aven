@@ -29,6 +29,8 @@ struct Frame {
     duplicate: bool,
     new_window: Availability,
     #[serde(default, deserialize_with = "present")]
+    split_view: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     move_to: Option<Object<MoveFrame>>,
     #[serde(default, deserialize_with = "present")]
     website_profile: Option<Object<ProfileFrame>>,
@@ -81,6 +83,7 @@ impl Frame {
             website_profile,
             duplicate,
             new_window,
+            split_view,
             ..
         } = self;
         let token = Token(Rc::new(Grant {
@@ -91,22 +94,27 @@ impl Frame {
         let key = |session: &Id, action: &str| {
             (token.clone(), format!("1|{}|1|{action}", session.as_str()))
         };
-        let mut items = Vec::new();
-        let mut add = |action, label: &'static str, enabled| {
-            items.push(MenuItem::Action {
-                key: Some(key(&token.0.session, action)),
-                label: label.into(),
-                enabled,
-                checked: None,
-            });
+        let action = |suffix, label: &str, enabled| MenuItem::Action {
+            key: Some(key(&token.0.session, suffix)),
+            label: label.into(),
+            enabled,
+            checked: None,
         };
-        add("duplicate", "Duplicate", duplicate);
+        let mut items = vec![action("duplicate", "Duplicate", duplicate)];
         if !matches!(new_window, Availability::Hidden) {
-            add(
+            items.push(action(
                 "window",
                 "Show in New Window",
                 matches!(new_window, Availability::Enabled),
-            );
+            ));
+        }
+        if let Some(style) = split_view {
+            let index = match style.as_str() {
+                "mac" => 0,
+                "windows" => items.len(),
+                _ => return None,
+            };
+            items.insert(index, action("split", "Open in Split View", true));
         }
         if let Some(Object(website)) = website_profile {
             let target = ProfileTarget::Website;

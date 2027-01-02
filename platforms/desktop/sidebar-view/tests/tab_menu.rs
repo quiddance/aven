@@ -488,3 +488,106 @@ fn reject_invalid_profiles_cross_session_reuse_and_combined_overflow() {
     menu["websiteProfile"]["profiles"][246] = json!("x".repeat(50));
     assert!(apply(&view, 2, &menu));
 }
+
+#[test]
+fn split_uses_the_parent_session_and_host_order_before_submenus() {
+    for (style, split, actions) in [
+        (
+            "mac",
+            1,
+            ["Open in Split View", "Duplicate", "Show in New Window"],
+        ),
+        (
+            "windows",
+            3,
+            ["Duplicate", "Show in New Window", "Open in Split View"],
+        ),
+    ] {
+        let (mut ui, view, events) = mount();
+        let mut menu = with_profiles(1);
+        menu["splitView"] = json!(style);
+        assert!(apply(&view, 1, &menu));
+        menu_model::assert_tree(
+            &mut ui,
+            &[
+                (0, 1, 0, 1, actions[0]),
+                (0, 2, 0, 1, actions[1]),
+                (0, 3, 0, 1, actions[2]),
+                (2, 0, 0, 1, "Website Profile"),
+                (0, 4, 1, 3, "No Website Rule"),
+                (0, 5, 1, 7, "Personal"),
+                (0, 6, 1, 3, "Personal"),
+                (2, 0, 0, 1, "Move to"),
+                (0, 7, 1, 6, "Work"),
+                (0, 8, 1, 1, "Work"),
+                (1, 0, 1, 0, ""),
+                (0, 9, 1, 1, "New Space…"),
+            ],
+        );
+        let target = node(&ui, "Regular");
+        let current = open(&mut ui, target);
+        batch(|| {
+            invoke(&mut ui, &current, split);
+            invoke(&mut ui, &current, 6);
+            click(&mut ui, target);
+        });
+        assert_eq!(
+            events.take(),
+            [format!("1|{}|1|split", id(101)).into_bytes()]
+        );
+    }
+}
+
+#[test]
+fn stale_split_cannot_become_a_different_action_after_refresh() {
+    let (mut ui, view, events) = mount();
+    let mut menu = frame(1);
+    menu["splitView"] = json!("windows");
+    menu["newWindow"] = json!("hidden");
+    assert!(apply(&view, 1, &menu));
+    menu_model::assert_menu(
+        &mut ui,
+        &[(1, 1, "Duplicate"), (2, 1, "Open in Split View")],
+    );
+    let target = node(&ui, "Regular");
+    let stale = open(&mut ui, target);
+    batch(|| {
+        assert!(apply(&view, 2, &frame(2)));
+        invoke(&mut ui, &stale, 2);
+    });
+    assert_eq!(target, node(&ui, "Regular"));
+    let fresh = open(&mut ui, target);
+    invoke(&mut ui, &stale, 2);
+    invoke(&mut ui, &fresh, 2);
+    assert_eq!(
+        events.take(),
+        [format!("1|{}|1|window", id(102)).into_bytes()]
+    );
+}
+
+#[test]
+fn split_requires_an_exact_style_and_space_in_the_complete_menu() {
+    let (_ui, view, _events) = mount();
+    for bad in [
+        Value::Null,
+        json!(true),
+        json!("Mac"),
+        json!("windows "),
+        json!(""),
+        json!({"mac":null}),
+    ] {
+        let mut menu = frame(1);
+        menu["splitView"] = bad;
+        assert!(!apply(&view, 1, &menu));
+    }
+    let mut menu = with_profiles(1);
+    menu["splitView"] = json!("mac");
+    menu["websiteProfile"]["profiles"] = json!(vec!["Work"; 247]);
+    assert!(!apply(&view, 1, &menu));
+    // 256 records. The additional 18-byte action leaves 60,302 bytes for profile labels.
+    menu["websiteProfile"]["profiles"] = json!(vec!["x".repeat(246); 246]);
+    menu["websiteProfile"]["profiles"][245] = json!("x".repeat(33));
+    assert!(!apply(&view, 1, &menu));
+    menu["websiteProfile"]["profiles"][245] = json!("x".repeat(32));
+    assert!(apply(&view, 1, &menu));
+}
