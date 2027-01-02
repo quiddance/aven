@@ -134,7 +134,39 @@ private func exchange(_ host: Rows.Host) throws -> Bool {
         result.value == query.resetting(mediaOnly: false), result.value.query == query.query,
         library.resolveFilter(Data(reset.utf8), from: filtered.stamp) == nil
     else { return false }
-    return true
+    func checkFilter(_ value: DownloadFilter, expecting expected: DownloadFilter) throws -> Bool {
+        selected.filter = .init(value: value, revision: UUID(), profiles: [profile])
+        guard let update = library.refresh(), !update.bytes.isEmpty else { return false }
+        try publish(update)
+        guard let action = readLine(), let next = library.resolveFilter(Data(action.utf8), from: update.stamp)
+        else { return false }
+        return next.value == expected && next.revision == selected.filter?.revision
+            && library.resolveFilter(Data(action.utf8), from: update.stamp) == nil
+    }
+    let calendar = Calendar(identifier: .gregorian)
+    func sample(_ name: String, _ day: Int, _ hour: Int) throws -> Rows.Item {
+        guard let started = calendar.date(from: DateComponents(year: 2024, month: 2, day: day, hour: hour))
+        else { throw CocoaError(.coderInvalidValue) }
+        var record = completed.record
+        record.started = started
+        record.id = name
+        record.name = name + ".txt"
+        record.path = (host == .mac ? "/synthetic/" : #"C:\synthetic\"#) + record.name
+        record.fileIdentity = name
+        record.source = "https://example.test/" + record.name
+        return Rows.Item(
+            record: record, generation: UUID(), fileType: completed.fileType, externallyRemoved: false,
+            capabilities: completed.capabilities)
+    }
+    selected.items = try [sample("Example", 12, 14), sample("Next", 12, 12), sample("Older", 11, 12)]
+    var images = result.value
+    images.kind = .image
+    guard try checkFilter(result.value, expecting: images) else { return false }
+    selected.items = []
+    guard try checkFilter(images, expecting: result.value) else { return false }
+    var complete = DownloadFilter()
+    complete.state = .complete
+    return try checkFilter(DownloadFilter(), expecting: complete)
 }
 
 exit((try? exchange(CommandLine.arguments.contains("--windows") ? .windows : .mac)) == true ? 0 : 1)
