@@ -7,6 +7,7 @@ use aven_sidebar_ui::{Id, Sidebar};
 use aven_sidebar_view::{
     footer::{Platform, Space},
     heading::Heading,
+    Attachment, RenameExit,
 };
 use aven_toolbar_view::{Host, ToolbarView};
 use eidos::{style, HostIntents, Ui};
@@ -40,6 +41,8 @@ struct Content<'a> {
     heading: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     tab_menu: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    rename: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     empty: Option<&'a RawValue>,
     #[serde(borrow)]
@@ -103,7 +106,8 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValu
 struct Window {
     toolbar: Option<ToolbarView>,
     view: DesktopView,
-    tab_menu: Cell<bool>,
+    secondary: Cell<bool>,
+    rename_pending: Cell<bool>,
     space: Option<String>,
     find: Delivery,
     find_scope: Option<FindScope>,
@@ -113,17 +117,17 @@ struct Window {
 /// The window ID must come from the owner, independently of the first frame.
 /// Install once on a fresh UI. On rejection, send a newer clear or retire the host.
 pub fn mount_window(ui: &mut Ui, window: String) -> Result<(), String> {
-    mount(ui, window, None, Body::Controls)
+    mount(ui, window, None, Body::Controls).map(drop)
 }
 
 /// Mount a regular window requiring a complete toolbar with every non-null frame.
 pub fn mount_window_with_toolbar(ui: &mut Ui, window: String, host: Host) -> Result<(), String> {
-    mount(ui, window, Some(host), Body::Controls)
+    mount(ui, window, Some(host), Body::Controls).map(drop)
 }
 
 /// Require the combined toolbar frame and a host registration for space.aven.page v1.
 pub fn mount_window_with_page(ui: &mut Ui, window: String, host: Host) -> Result<(), String> {
-    mount(ui, window, Some(host), Body::Page)
+    mount(ui, window, Some(host), Body::Page).map(drop)
 }
 
 /// Page probe with a pointer shield behind the command results.
@@ -132,7 +136,7 @@ pub fn mount_window_with_command_overlay(
     window: String,
     host: Host,
 ) -> Result<(), String> {
-    mount(ui, window, Some(host), Body::CommandOverlay)
+    mount(ui, window, Some(host), Body::CommandOverlay).map(drop)
 }
 
 /// Outer context for a synchronous event. Never queue draft text.
@@ -165,6 +169,7 @@ pub fn mount_window_with_command_editor(
         Some(host),
         Body::Editor(platform, Rc::new(owner)),
     )
+    .map(drop)
 }
 
 fn source<'a>(
@@ -216,14 +221,52 @@ fn factory(
     })
 }
 
+/// Forward only a settled exit observed for this exact owner delivery.
+pub struct RenameHandle(Weak<RefCell<Window>>);
+
+impl RenameHandle {
+    pub fn finish(
+        &self,
+        root_revision: u64,
+        session: &str,
+        revision: u64,
+        reason: RenameExit,
+    ) -> bool {
+        self.0.upgrade().is_some_and(|host| {
+            host.try_borrow().is_ok_and(|state| {
+                state.view.latest == Some(root_revision)
+                    && state.view.sidebar.finish_rename(session, revision, reason)
+            })
+        })
+    }
+}
+
+/// Page host with synchronous committed edits. Drafts never enter host intents.
+pub fn mount_window_with_rename(
+    ui: &mut Ui,
+    window: String,
+    host: Host,
+    edit: impl Fn(u64, &str, u64, &str) -> bool + 'static,
+) -> Result<RenameHandle, String> {
+    mount(ui, window, Some(host), Body::Rename(Rc::new(edit)))
+}
+
+type Edit = Rc<dyn Fn(u64, &str, u64, &str) -> bool>;
+
 enum Body {
+    Rename(Edit),
     Controls,
     Page,
     CommandOverlay,
     Editor(EditorPlatform, Rc<dyn CommandOwner>),
 }
 
-fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Result<(), String> {
+fn mount(
+    ui: &mut Ui,
+    window: String,
+    placement: Option<Host>,
+    body: Body,
+) -> Result<RenameHandle, String> {
     let id = Id::try_from(window)?;
     let intents = ui.host_intents();
     let host = Rc::new_cyclic(|weak: &Weak<RefCell<Window>>| {
@@ -269,7 +312,30 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
             Host::Mac => Platform::Mac,
             Host::Windows => Platform::Windows,
         });
-        let sidebar_host = platform.map(|host| (host, forward(ui.host_intents(), "tabMenu")));
+        let rename = if let Body::Rename(edit) = &body {
+            let root = weak.clone();
+            let edit = edit.clone();
+            let callback: crate::RenameEdit = Box::new(move |session, revision, text| {
+                let Some(host) = root.upgrade() else {
+                    return false;
+                };
+                let Ok(state) = host.try_borrow() else {
+                    return false;
+                };
+                state
+                    .view
+                    .latest
+                    .is_some_and(|current| edit(current, session, revision, text))
+            });
+            Some((callback, forward(ui.host_intents(), "rename")))
+        } else {
+            None
+        };
+        let sidebar_host = platform.map(|platform| crate::SidebarHost {
+            platform,
+            menu: forward(ui.host_intents(), "tabMenu"),
+            rename,
+        });
         let mut view = DesktopView::mount_body(
             ui,
             id.as_str().into(),
@@ -289,7 +355,8 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
         RefCell::new(Window {
             toolbar,
             view,
-            tab_menu: Cell::new(false),
+            secondary: Cell::new(false),
+            rename_pending: Cell::new(false),
             space: None,
             find: Delivery::default(),
             find_scope: None,
@@ -299,6 +366,7 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
     if placement.is_some() && host.borrow().toolbar.is_none() {
         return Err("Invalid toolbar mount".into());
     }
+    let handle = RenameHandle(Rc::downgrade(&host));
     ui.on_snapshot(move |bytes| {
         let mut state = host
             .try_borrow_mut()
@@ -328,7 +396,7 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
         }
         Err("Rejected desktop frame".into())
     });
-    Ok(())
+    Ok(handle)
 }
 
 impl Window {
@@ -341,7 +409,8 @@ impl Window {
             toolbar.apply(None);
         }
         self.view.clear();
-        self.tab_menu.set(false);
+        self.secondary.set(false);
+        self.rename_pending.set(false);
         self.space = None;
         self.find_scope = None;
         self.command_revision = None;
@@ -369,16 +438,24 @@ impl Window {
         };
 
         // The first interaction also ends the owner's secondary grant.
-        if self.tab_menu.replace(false) && kind != "tabMenu" {
+        if !matches!(kind, "tabMenu" | "rename") && self.secondary.replace(false) {
             self.view.sidebar.retire_tab_menu();
         }
-        intents.send(
+        let sent = intents.send(
             json!({
                 "version":1, "window": self.view.window, "space":space,
                 "revision":revision, "kind":kind, "payload":payload
             })
             .to_string(),
-        )
+        );
+        self.rename_pending.set(
+            sent && match kind {
+                "tabMenu" => payload.ends_with("|rename"),
+                "rename" => payload.ends_with("|submit") || payload.ends_with("|blur"),
+                _ => false,
+            },
+        );
+        sent
     }
 
     fn emit(&self, intents: &HostIntents, intent: Intent) -> bool {
@@ -443,7 +520,7 @@ impl Window {
         };
         let content: Content = object(frame.content.get().as_bytes())?;
         let space = content.space.as_str();
-        let tab_menu = if let Some(raw) = content.tab_menu {
+        let attachment = if let Some(raw) = content.tab_menu.or(content.rename) {
             if self.toolbar.is_none()
                 || content.heading.is_none()
                 || content.commands.is_some()
@@ -453,7 +530,18 @@ impl Window {
             {
                 return None;
             }
-            Some(raw.get().as_bytes())
+            let bytes = raw.get().as_bytes();
+            if content.rename.is_some() {
+                if content.tab_menu.is_some()
+                    || !self.rename_pending.get()
+                    || self.view.latest?.checked_add(1)? != revision
+                {
+                    return None;
+                }
+                Some(Attachment::Rename(bytes))
+            } else {
+                Some(Attachment::Menu(bytes))
+            }
         } else {
             None
         };
@@ -560,6 +648,9 @@ impl Window {
                 if !toolbar.apply(Some(raw.get().as_bytes())) {
                     return None;
                 }
+                if content.rename.is_some() && previous != toolbar.last_navigation_page() {
+                    return None;
+                }
                 if let Some((scope, _)) = &find {
                     // A same-URL reload can replace the native document without
                     // changing the visible address. Require a fresh editor then.
@@ -620,6 +711,14 @@ impl Window {
             None
         };
         let scope = find.as_ref().map(|(scope, _)| scope.clone());
+        if content.rename.is_some()
+            && (scope != self.find_scope
+                || find
+                    .as_ref()
+                    .is_some_and(|(_, state)| state.replace_query.is_some() || state.select_all))
+        {
+            return None;
+        }
         let snapshot = Snapshot {
             space,
             sidebar_token: content.sidebar_token.as_str(),
@@ -629,7 +728,7 @@ impl Window {
         };
         if !self
             .view
-            .apply_frame(window, revision, Some(snapshot), heading, tab_menu)
+            .apply_frame(window, revision, Some(snapshot), heading, attachment)
         {
             return None;
         }
@@ -655,7 +754,9 @@ impl Window {
         if let Some(target) = focus {
             target.request_focus();
         }
-        self.tab_menu.set(tab_menu.is_some());
+        self.secondary
+            .set(content.tab_menu.is_some() || content.rename.is_some());
+        self.rename_pending.set(false);
         self.space = Some(space.into());
         self.command_revision = input.map(|c| c.revision.get());
         self.find_scope = scope;

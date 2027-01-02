@@ -204,7 +204,7 @@ fn button(
     row.button_accessible_label(move || label.with(|item| item.label.clone()));
 }
 
-enum Attachment<'a> {
+pub enum Attachment<'a> {
     Menu(&'a [u8]),
     Rename(&'a [u8]),
 }
@@ -320,10 +320,20 @@ impl SidebarView {
         self.replace(window, space, delivery, None).is_some()
     }
 
-    /// A sibling control took the interaction while native menu tracking was pending.
+    /// A sibling interaction retires both menu tracking and any resulting inline editor.
     pub fn retire_tab_menu(&self) {
         if let Some(binding) = &self.menus {
             binding.revoke(None);
+        }
+        if self.rename.is_some() {
+            let index = self.items.with(|rows| {
+                rows.iter()
+                    .position(|row| row.controls.first().is_some_and(|c| c.editor.is_some()))
+            });
+            if let Some(index) = index {
+                self.items
+                    .update(|rows| rows[index].controls[0].editor = None);
+            }
         }
     }
 
@@ -396,17 +406,41 @@ impl SidebarView {
         delivery: Option<(heading::Heading, &[u8])>,
         menu: Option<&[u8]>,
     ) -> bool {
+        self.apply_with_heading_and_attachment(
+            view,
+            window,
+            space,
+            delivery,
+            menu.map(Attachment::Menu),
+        )
+    }
+
+    pub fn apply_with_heading_and_attachment(
+        &self,
+        view: &heading::HeadingView,
+        window: &str,
+        space: &str,
+        delivery: Option<(heading::Heading, &[u8])>,
+        attachment: Option<Attachment<'_>>,
+    ) -> bool {
         eidos::batch(|| {
             if let Some((header, bytes)) = delivery {
+                let previous =
+                    matches!(attachment, Some(Attachment::Rename(_))).then(|| self.items.get());
                 if header.window == window
                     && header.space.id == space
                     && self.replace(
                         window,
                         space,
                         Some((&header.presentation, bytes)),
-                        menu.map(Attachment::Menu),
+                        attachment,
                     ) == Some(header.collapsed)
-                    && view.apply(Some(header))
+                    && match previous {
+                        Some(rows) => {
+                            view.matches(&header) && self.matches_menu(header.platform, rows)
+                        }
+                        None => view.apply(Some(header)),
+                    }
                 {
                     return true;
                 }
@@ -414,6 +448,31 @@ impl SidebarView {
             self.items.set(Vec::new());
             view.apply(None);
             false
+        })
+    }
+
+    // A menu handoff replaces only its addressed button. A retry keeps
+    // even that field, including its native selection and composition.
+    fn matches_menu(&self, platform: footer::Platform, mut prior: Vec<Item>) -> bool {
+        let Some(menus) = &self.menus else {
+            return false;
+        };
+        self.items.with(|rows| {
+            let Some((index, editor)) = rows
+                .iter()
+                .enumerate()
+                .find_map(|(i, row)| Some((i, row.controls.first()?.editor.as_ref()?)))
+            else {
+                return false;
+            };
+            let Some(old) = prior
+                .get_mut(index)
+                .and_then(|row| row.controls.first_mut())
+            else {
+                return false;
+            };
+            old.editor.get_or_insert_with(|| editor.clone());
+            editor.matches_menu(menus, platform) && *rows == prior
         })
     }
 
