@@ -7,10 +7,11 @@ final class DesktopTabMenu {
     typealias Scope = DesktopSpaceAccess.Scope
 
     enum Host: Equatable {
-        case macOS(showWindow: Bool)
+        case macOS(showWindow: Bool, split: Bool = false)
         // A nonzero row ticket implies the Duplicate binding exists. The detach callback
         // may be absent (nil), present but unavailable (zero), or issue a live ticket.
-        case windows(row: UInt64, duplicate: Bool, window: UInt64?)
+        // Split needs a current, nonzero host query ticket as well as Core eligibility.
+        case windows(row: UInt64, duplicate: Bool, window: UInt64?, split: UInt64? = nil)
     }
 
     /// Admission covers the mounted, visible button and current presentation, including
@@ -21,6 +22,7 @@ final class DesktopTabMenu {
     }
 
     enum Effect: Equatable {
+        case split(space: UUID, tab: UUID)
         case duplicate(space: UUID, tab: UUID)
         case window(space: UUID, tab: UUID)
         case website(DesktopWebsiteProfileMenu.Effect)
@@ -34,10 +36,33 @@ final class DesktopTabMenu {
         let session: UUID
         let revision: UInt64
         let window, space, presentation, tab: UUID
+        let splitView: String?
         let duplicate: Bool
         let newWindow: Window
         var websiteProfile: DesktopCheckedMenu.ProfileFrame?
         var moveTo: DesktopMoveMenu.Frame?
+    }
+
+    private struct Split: Equatable {
+        let group: AvenSplit?
+        let visible: [AvenTab]
+
+        init?(_ space: AvenSpace, snapshot: DesktopSpaceAccess.Snapshot, owner: DesktopWorkspace?) {
+            group = space.activeSplit
+            let ids = space.visibleTabIDs
+            guard ids.count <= SplitLayout.limit, Set(ids).count == ids.count else { return nil }
+            var panes: [AvenTab] = []
+            for id in ids {
+                guard let pane = space.tabs.first(where: { $0.id == id }),
+                    snapshot.workspace.spaces.lazy.flatMap(\.tabs).filter({ $0.id == id }).prefix(2).count == 1,
+                    let profile = snapshot.workspace.profile(forTab: id),
+                    snapshot.workspace.canUseProfile(profile, inSpace: space.id),
+                    snapshot.macGrants?.contains(profile) ?? (owner?.profileIsAccessible(profile) == true)
+                else { return nil }
+                panes.append(pane)
+            }
+            visible = panes
+        }
     }
 
     private struct Opening: Equatable {
@@ -48,6 +73,7 @@ final class DesktopTabMenu {
         let index: Int
         let selected: UUID?
         let profile, copyProfile: UUID
+        let split: Split?
         let frame: Frame
     }
 
@@ -96,8 +122,9 @@ final class DesktopTabMenu {
         let duplicate: Bool
         let window: Window
         let copyProfile: UUID
+        var split: Split?
         switch (snapshot.evidence, source.host) {
-        case (.macOS, .macOS(let showWindow)):
+        case (.macOS, .macOS(let showWindow, let offered)):
             // Run the store's duplicate policy on a value copy only. No selection change.
             var scratch = snapshot.workspace
             let website = scratch.websiteProfile(for: row.url, isPrivate: false)
@@ -105,10 +132,14 @@ final class DesktopTabMenu {
                 let effective = scratch.profile(forTab: copy),
                 scratch.canUseProfile(effective, inSpace: space.id), snapshot.macGrants?.contains(effective) == true
             else { return nil }
+            if offered {
+                guard let panes = Split(space, snapshot: snapshot, owner: nil) else { return nil }
+                split = panes
+            }
             copyProfile = effective
             duplicate = true
             window = showWindow ? .enabled : .hidden
-        case (.windows, .windows(let ticket, let available, let detach)):
+        case (.windows, .windows(let ticket, let available, let detach, let splitTicket)):
             guard ticket != 0, let owner else { return nil }
             let child = scope.window == owner.primaryWindowID ? nil : scope.window
             guard
@@ -117,6 +148,20 @@ final class DesktopTabMenu {
                 prepared.value == row.url.absoluteString, owner.profileIsAccessible(prepared.profile),
                 snapshot.workspace.canUseProfile(prepared.profile, inSpace: space.id)
             else { return nil }
+            if let splitTicket, splitTicket != 0 {
+                var revision: UInt64 = 0
+                var rows: UInt64 = 0
+                do {
+                    _ = try owner.splitRegularWindow(
+                        in: child, expectedSpace: space.id, selected: space.selectedTabID, target: tab,
+                        operation: .open,
+                        layout: "", workspaceRevision: &revision, rowsRevision: &rows, commit: false)
+                    split = Split(space, snapshot: snapshot, owner: owner)
+                } catch {
+                    // SplitBoard omits a command whose opening query fails.
+                    split = nil
+                }
+            }
             copyProfile = prepared.profile
             duplicate = available
             window = detach.map { $0 == 0 ? .disabled : .enabled } ?? .hidden
@@ -124,11 +169,12 @@ final class DesktopTabMenu {
         }
         let frame = Frame(
             session: session, revision: 1, window: scope.window, space: space.id,
-            presentation: scope.generation, tab: tab, duplicate: duplicate, newWindow: window)
+            presentation: scope.generation, tab: tab, splitView: split == nil ? nil : snapshot.evidence.style,
+            duplicate: duplicate, newWindow: window)
         return Opening(
             evidence: snapshot.evidence, grants: snapshot.macGrants, host: source.host,
             row: row, index: index, selected: space.selectedTabID, profile: profile, copyProfile: copyProfile,
-            frame: frame)
+            split: split, frame: frame)
     }
 
     func present(_ source: Source, includeMove: Bool = false, includeWebsite: Bool = false) -> Data? {
@@ -139,6 +185,7 @@ final class DesktopTabMenu {
         var frame = opening.frame
         var labels = ["Duplicate"]
         if frame.newWindow != .hidden { labels.append("Show in New Window") }
+        if frame.splitView != nil { labels.append("Open in Split View") }
         if includeWebsite, DesktopWebsiteProfileMenu.offered(for: opening.row, on: opening.evidence) {
             let child = DesktopWebsiteProfileMenu(scope: scope, access: access, tab: tab)
             website = child
@@ -220,6 +267,11 @@ final class DesktopTabMenu {
             return effect.map(Effect.move)
         }
         guard isCurrent(current), let active else { return nil }
+        if let split = active.split, bytes.elementsEqual((prefix + "split").utf8) {
+            retire()
+            // Mac keeps the command visible even when a fifth pane would be declined.
+            return split.visible.count < SplitLayout.limit ? .split(space: scope.space, tab: tab) : nil
+        }
         if active.frame.duplicate && bytes.elementsEqual((prefix + "duplicate").utf8) {
             retire()
             return .duplicate(space: scope.space, tab: tab)

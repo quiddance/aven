@@ -301,15 +301,20 @@ extension DesktopTabMenuTests {
         var workspace = model()
         let profile = workspace.profiles[0].id
         for _ in 1..<251 { workspace.spaces.append(AvenSpace(name: "X", profileID: profile)) }
-        func accepts(show: Bool) -> Bool {
-            let source = mac(workspace, show: show)
+        func accepts(show: Bool, split: Bool = false) -> Bool {
+            var source = mac(workspace, show: show)
+            source.host = .macOS(showWindow: show, split: split)
             return menu(source).present(source, includeMove: true) != nil
         }
         // 256 records, 12 header bytes and 46 bytes of fixed labels.
         for index in 0..<250 { workspace.spaces[index].name = String(repeating: "x", count: 241) }
         workspace.spaces[250].name = String(repeating: "y", count: 108)
         XCTAssertTrue(accepts(show: true))
+        XCTAssertFalse(accepts(show: true, split: true))
+        // Show in New Window and Open in Split View each add one 18-byte label.
+        XCTAssertTrue(accepts(show: false, split: true))
         workspace.spaces[250].name += "x"
+        XCTAssertFalse(accepts(show: false, split: true))
         XCTAssertFalse(accepts(show: true))
         XCTAssertTrue(accepts(show: false))
         workspace.spaces[250].name = "X"
@@ -443,5 +448,100 @@ extension DesktopTabMenuTests {
         workspace.profiles.append(AvenProfile(name: "Z"))
         XCTAssertFalse(accepts())
         XCTAssertTrue(accepts(move: false))
+    }
+}
+
+extension DesktopTabMenuTests {
+    private func splitFrame(_ parent: Menu, _ source: Menu.Source, style: String?) throws {
+        let data = try XCTUnwrap(parent.present(source))
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        if let style {
+            XCTAssertEqual(frame["splitView"] as? String, style)
+        } else {
+            XCTAssertNil(frame["splitView"])
+        }
+    }
+
+    private func fullSplit() -> Workspace {
+        var workspace = model()
+        let members = [selected, UUID(), UUID(), UUID()]
+        let url = workspace.spaces[0].tabs[0].url
+        workspace.spaces[0].tabs += members.dropFirst().map { AvenTab(id: $0, url: url) }
+        workspace.spaces[0].setSplit(members, layout: .grid)
+        return workspace
+    }
+
+    func testMacSplitUsesSelectedOrBackgroundRowAndConsumesDeclinedChoice() throws {
+        for target in [selected, tab] {
+            let workspace = model()
+            var source = mac(workspace)
+            source.host = .macOS(showWindow: false, split: true)
+            let parent = Menu(scope: source.workspace.scope, macSource: store, tab: target)
+            try splitFrame(parent, source, style: "mac")
+            XCTAssertNil(parent.resolve(action(parent, "split|0"), current: source))
+            XCTAssertEqual(
+                parent.resolve(action(parent, "split"), current: source),
+                .split(space: workspace.selectedSpaceID, tab: target))
+            XCTAssertNil(parent.resolve(action(parent, "duplicate"), current: source))
+        }
+        var full = mac(fullSplit())
+        full.host = .macOS(showWindow: true, split: true)
+        let denied = menu(full)
+        try splitFrame(denied, full, style: "mac")
+        XCTAssertNil(denied.resolve(action(denied, "split"), current: full))
+        XCTAssertFalse(denied.isCurrent(full))
+    }
+
+    func testMacSplitRechecksAnchorAccessSelectionAndHost() throws {
+        var workspace = model()
+        let other = AvenProfile(name: "Other")
+        workspace.profiles.append(other)
+        workspace.spaces[0].tabs[0].profileID = other.id
+        for change in ["anchor", "grant", "selection", "host"] {
+            var source = mac(workspace)
+            source.host = .macOS(showWindow: true, split: true)
+            let parent = menu(source)
+            try splitFrame(parent, source, style: "mac")
+            var changed = workspace
+            if change == "anchor" {
+                changed.spaces[0].tabs[0].url = try XCTUnwrap(URL(string: "https://next.invalid/"))
+            }
+            if change == "selection" { changed.spaces[0].selectedTabID = tab }
+            var current = mac(changed, presentation: source.workspace.scope.generation)
+            if change == "grant" {
+                current.workspace.availability = .macOS(
+                    source: store, revision: 1, workspace: changed, isPrivate: false,
+                    accessible: [workspace.profiles[0].id])
+            }
+            if change != "host" { current.host = source.host }
+            XCTAssertNil(parent.resolve(action(parent, "split"), current: current))
+            XCTAssertFalse(parent.isCurrent(source))
+        }
+    }
+
+    func testWindowsSplitChecksCorePreviewAndTicketWithoutMutation() throws {
+        for (workspace, target, ticket, stale) in [
+            (model(), selected, 8, false), (model(), tab, 8, false), (model(), tab, 0, false),
+            (model(), tab, 8, true), (fullSplit(), tab, 8, false),
+        ] {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            try JSONEncoder().encode(workspace).write(to: file)
+            let owner = try DesktopWorkspace(path: file.path)
+            let before = owner.rawSnapshot
+            let scope = Menu.Scope(window: owner.primaryWindowID, space: workspace.selectedSpaceID, generation: UUID())
+            let parent = Menu(scope: scope, owner: owner, tab: target)
+            var source = Menu.Source(
+                workspace: .init(scope: scope, admitted: true, availability: .windows),
+                host: .windows(row: 1, duplicate: true, window: nil, split: UInt64(ticket)))
+            let offered = ticket != 0 && workspace.spaces[0].activeSplit == nil
+            try splitFrame(parent, source, style: offered ? "windows" : nil)
+            if stale { source.host = .windows(row: 1, duplicate: true, window: nil, split: 9) }
+            XCTAssertEqual(
+                parent.resolve(action(parent, "split"), current: source),
+                offered && !stale ? .split(space: scope.space, tab: target) : nil)
+            XCTAssertEqual(parent.isCurrent(source), !offered)
+            XCTAssertEqual(owner.rawSnapshot, before)
+        }
     }
 }
