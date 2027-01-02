@@ -20,7 +20,7 @@ PYTHON
 swiftc -O -g -emit-library -module-name AvenUI -package-name "$package" -I .build/debug/Modules \
   -module-cache-path .build/ModuleCache -parse-as-library tools/diagnostics/Probe.swift \
   "$kit"/{BrowserDiagnostics,DiagnosticStack,DiagnosticTransport}.swift \
-  .build/debug/AvenCore.build/*.swift.o -o "$probe/AvenUI.dylib"
+  .build/debug/AvenCore.build/*.swift.o .build/debug/LoricaPreferences.build/*.swift.o -o "$probe/AvenUI.dylib"
 swiftc -module-cache-path .build/ModuleCache tools/diagnostics/main.swift -o "$probe/driver"
 registration=$(python3 tools/symbolicate_diagnostics.py "$probe/AvenUI.dylib.dSYM" \
   --register dev --binary "$probe/AvenUI.dylib")

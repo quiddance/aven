@@ -15,6 +15,8 @@ class ContentBlockingTests(unittest.TestCase):
         fixture = r"""
 #include "platforms/windows/chromium/content_blocking.h"
 #include <cassert>
+#include <array>
+#include <vector>
 #include <limits>
 #include <string_view>
 #include <utility>
@@ -40,31 +42,49 @@ struct ResourceRequest {
   int resource_type=0,destination=0;
 };
 }
-namespace content {
-struct Page;
-struct WeakDocumentPtr {
-  Page* frame=nullptr;
-  Page* AsRenderFrameHostIfValid() const;
+namespace network::mojom {
+struct URLResponseHead {
+  std::vector<std::string> dns_aliases;
+  bool network_accessed=true, was_fetched_via_cache=false, was_fetched_via_service_worker=false,
+       was_in_prefetch_cache=false;
 };
+}
+namespace url { struct Origin {
+  static auto Create(const GURL&) {return network::Origin{};}
+}; }
+namespace base {
+template<typename T> struct WeakPtr {
+  T* value=nullptr;
+  explicit operator bool() const {return value && value->live;}
+  T& operator*() const {return *value;}
+};
+}
+namespace content {
+constexpr int INVALIDATE_TYPE_TAB=1;
 struct Page {
   GURL top;
   PageBlockCounts counts{};
   bool live=true;
-  Page& GetPage(){return *this;}
   Page& GetMainDocument(){return *this;}
-  WeakDocumentPtr GetWeakDocumentPtr(){return {this};}
+  bool IsPrimary() const {return true;}
+  auto* GetBrowserContext(){return this;}
+  bool IsOffTheRecord() const {return false;}
+  base::WeakPtr<Page> GetWeakPtr(){return {this};}
   GURL GetLastCommittedURL() const {return top;}
+  void NotifyNavigationStateChanged(int){}
+  auto& page(){return *this;}
+  std::map<std::string,PageBlockCounts> destinations{};
+  void Add(uint8_t,const GURL&,bool);
 };
-Page* WeakDocumentPtr::AsRenderFrameHostIfValid() const {
-  return frame && frame->live ? frame : nullptr;
-}
 class WebContents { public:
   Page* primary;
+  static auto* FromRenderFrameHost(Page* frame){return frame;}
   Page& GetPrimaryPage(){return *primary;}
   GURL GetLastCommittedURL() const {return primary->top;}
 };
+ADD_COUNTS
 }
-struct PageCounts {
+struct BlockingCounts {
   static auto* GetForPage(content::Page& page){return &page;}
   static auto* GetOrCreateForPage(content::Page& page){return &page;}
 };
@@ -73,7 +93,8 @@ struct CosmeticPage {
   static void PolicyChanged() { ++refreshes; }
 };
 const char* RequestType(int){return "script";}
-uint8_t Match(std::string_view name,const char*,const char*,const char*,bool ads,bool trackers){
+uint8_t Match(const char* raw,const char*,const char*,const char*,bool ads,bool trackers){
+  std::string_view name(raw);
   return (ads && (name=="ad" || name=="both") ? 1 : 0) |
          (trackers && (name=="tracker" || name=="both") ? 2 : 0);
 }
@@ -83,8 +104,9 @@ struct Engine { decltype(&Match) match=&Match; decltype(&lorica_site_policy) pol
 Engine& Rules(){static Engine rules;return rules;}
 SETTINGS
 BlockingSettings& Settings(){static BlockingSettings settings;return settings;}
-HOST
+using lorica::AllowedCategories;
 POLICY
+const Hooks native{&Match, &lorica_site_policy};
 namespace aven {
 COUNTS
 SET
@@ -95,7 +117,7 @@ int main() {
   const auto check=[&](const char* host,bool ads,bool trackers) {
     content::Page page{{host}};
     content::WebContents tab{&page};
-    RequestPolicy policy(request,&tab,&page);
+    RequestPolicy policy(request,&tab,&page,native);
     assert(policy.Blocks({"ad"},"GET")==ads);
     assert(policy.Blocks({"tracker"},"GET")==trackers);
     assert(policy.Blocks({"both"},"GET")==(ads || trackers));
@@ -117,14 +139,14 @@ int main() {
 
   content::Page first{{"example.test"}},second{{"example.test"}},next{{"other.test"}};
   content::WebContents regular{&first},work{&second};
-  RequestPolicy redirect(request,&regular,&first);
+  RequestPolicy redirect(request,&regular,&first,native);
   SetContentBlocking(true,true,{{"example.test",2}});
   for(auto* tab:{&regular,&work}) {
-    assert(RequestPolicy(request,tab,tab->primary).Blocks({"both"},"GET"));
+    assert(RequestPolicy(request,tab,tab->primary,native).Blocks({"both"},"GET"));
     assert(BlockCounts(tab).ads==1 && BlockCounts(tab).trackers==0);
   }
   SetContentBlocking(true,true,{});
-  assert(RequestPolicy(request,&work,&second).Blocks({"both"},"GET"));
+  assert(RequestPolicy(request,&work,&second,native).Blocks({"both"},"GET"));
   assert(second.counts.requests==2 && second.counts.ads==2 && second.counts.trackers==1);
   regular.primary=&next;
   assert(redirect.Blocks({"both"},"GET"));
@@ -138,10 +160,15 @@ int main() {
   check("example.test",false,false);
 }
 """
+        loader = (lorica_test_host.sdk() / "lorica_loader.inc").read_text()
+        method = links_settings_test.method(loader, "  void Add(")
+        fixture = fixture.replace("ADD_COUNTS", method.replace("void Add(", "void Page::Add("))
         for key, start, end in [
-            ("SETTINGS", "struct BlockingSettings {", "BlockingSettings& Settings()"),
-            ("HOST", "LoricaSitePolicy SitePolicy(", "using lorica::RequestType;"),
-            ("POLICY", "struct RequestPolicy {", "class BlockingRequest :"),
+            ("SETTINGS", "struct BlockingSettings {", "inline BlockingSettings& Settings()"),
+            ("POLICY", "struct Hooks {", "class BlockingRequest :"),
+        ]:
+            fixture = fixture.replace(key, loader[loader.index(start) : loader.index(end)])
+        for key, start, end in [
             ("COUNTS", "PageBlockCounts BlockCounts(", "bool ContentBlockingAvailable()"),
             ("SET", "void SetContentBlocking(", "}  // namespace aven"),
         ]:
@@ -164,6 +191,8 @@ int main() {
             self,
             r"""
 #include <cassert>
+#include <array>
+#include <vector>
 #include <string>
 struct GURL {
   std::string url;

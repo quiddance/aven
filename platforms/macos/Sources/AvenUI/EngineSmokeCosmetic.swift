@@ -112,6 +112,18 @@ extension EngineSmoke {
         guard await waitFor({ page.title == "control" }) else {
             finish(error: "Private graphics check failed"); return false
         }
+        // Keep the loopback generic-hiding control separate. Use a real
+        // site key for graphics, with local-only resolution in both windows.
+        var parts = URLComponents(url: fixture.appendingPathComponent("lorica-scope"), resolvingAgainstBaseURL: false)
+        parts?.host = "probe.graphics.test"
+        guard let scoped = parts?.url else { finish(error: "Invalid scope fixture"); return false }
+        for target in [regular, page] {
+            target.load(scoped)
+            guard await waitFor({ target.committedURL == scoped && target.title == "scoped" && !target.loading }) else {
+                finish(error: "Scoped graphics fixture failed"); return false
+            }
+        }
+        checks.append("lorica-scope-fixture")
         if ProcessInfo.processInfo.environment["AVEN_SMOKE_LORICA_LIVE"] == "1" {
             for target in [regular, page] {
                 for host in ["example.com", "example.org"] {

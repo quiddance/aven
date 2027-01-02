@@ -39,8 +39,8 @@ public func setDesktopContentBlockingException(
         let rule = SiteBlockingException(host: host, allowAds: ads == 1, allowTrackers: trackers == 1)
         try owner.mutate { workspace in
             if addOnly == 1 {
-                let current = (workspace.preferences ?? BrowserPreferences()).contentBlocking.exception(for: host)
-                if current.allowAds || current.allowTrackers { return }
+                let blocking = (workspace.preferences ?? BrowserPreferences()).contentBlocking
+                guard blocking.newException(for: host) != nil else { return }
             }
             guard workspace.updateBrowserPreferences({ $0.contentBlocking.replaceException(rule) }) != nil else {
                 throw WorkspaceStatus.invalid

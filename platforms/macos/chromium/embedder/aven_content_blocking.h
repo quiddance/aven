@@ -6,6 +6,7 @@
 class GURL;
 
 namespace content {
+class BrowserContext;
 class NavigationHandle;
 class RenderFrameHost;
 class WebContents;
@@ -14,7 +15,10 @@ class WebContents;
 bool AvenDNSAliasesEnabled();
 bool AvenHideWebGLDebugInfo();
 bool AvenProtectNavigation(const GURL& url);
-void AvenObserveCosmeticFiltering(content::WebContents* contents);
+void AvenBeginPrivateProtection(content::BrowserContext* context);
+void AvenEndPrivateProtection(content::BrowserContext* context);
+void AvenProtectionSpaceChanged(content::WebContents* contents);
+void AvenObserveProtection(content::WebContents* contents);
 
 struct AvenBlockedCounts {
   uint64_t ads = 0;

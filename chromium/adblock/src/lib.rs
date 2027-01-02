@@ -45,7 +45,7 @@ mod advanced;
 #[cfg(test)]
 mod cosmetic;
 #[cfg(test)]
-mod navigation;
+mod fingerprint;
 
 #[cfg(test)]
 mod tests {
