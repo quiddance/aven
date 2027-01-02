@@ -1,0 +1,54 @@
+# Shared profile preset grid · QUI-789
+
+[New and Edit Profile](profile-editor.md) can opt into the
+[preset grid](../../platforms/desktop/settings-view/src/profile_editor/preset_grid.rs)
+with `ProfileEditor::mount_with_icons`. The caller supplies a template
+availability check, a validator for revision, committed name and preset
+index, and the existing action receiver. Other openings retain their exact
+wire contract and reject icon data.
+
+Each opt-in frame requires an `icons` object containing only `selected`.
+Indices start at zero in [catalog order](../../platforms/desktop/settings-view/src/space_presets.rs).
+An index of −1 leaves every tile unselected and tells the owner to keep
+the original or default icon, including custom artwork. Missing, null,
+positional and out-of-range selections retire that frame. A Mac frame
+requires the host to confirm every catalog key through the current template
+registry before rendering. The host must retain those registrations for the
+opening. If unavailable, retain the native editor.
+
+- The editor still requests name focus. The six-column grid has named
+  buttons with matching tooltips. Windows gives it one Tab stop and moves
+  focus with arrows, Home and End. Mac keeps normal button navigation. Activating a tile selects it without submitting. Selecting
+  the same tile again keeps the current choice.
+- A changed preset or committed name immediately revokes the old save
+  ticket and validates the pair. Save and field Return use the same
+  [composition and key checks](editor-keys.md). Cancel discards the draft.
+  Only the ticket crosses the existing save channel. A retry needs a
+  higher revision carrying both values from the owner.
+- Mac shows the Icon caption and decorative 16-point template images.
+  The tiles are 34 points tall with 6-point gaps in a 194-point viewport.
+  Windows uses 17-unit regular Aven font glyphs, 34-unit tiles, 5-unit
+  gaps, a 190-unit viewport and a 10-unit trailing gutter. Eidos supplies
+  selection feedback. There is no new animation or persistence.
+
+## Evidence and limits
+
+Reviewed 2 January 2027 UTC at Aven `9cfd3942`, catalog generation
+`41ee1345` and Eidos `85be1059`. First-party sources include
+[ProfileEditor](../../platforms/macos/Sources/AvenUI/ProfileEditor.swift),
+[SpaceIconPicker](../../platforms/macos/Sources/AvenUI/SpaceIconPicker.swift),
+[ProfileSettings](../../platforms/windows/WinUI/ProfileSettings.h),
+[IconPicker](../../platforms/windows/WinUI/IconPicker.h) and the
+[Aven artwork catalog](../../assets/icons/catalog.json). The
+[synthetic tests](../../platforms/desktop/settings-view/tests/profile_editor/icons.rs)
+check the grid command and direct children, initial selection, template
+preflight, stale nodes, retry, composition and same-batch validation.
+
+The native pickers reveal the current preset on opening and name their
+scroll region Icons. Eidos #62 lacks those two bindings here. The Windows
+grid stops horizontal navigation at row boundaries, while WinUI’s native
+picker can cross to the adjacent row. Eidos selection uses selectable
+buttons and Windows item status. Native toggle semantics, screen reader
+announcements, scrolling, artwork, selection borders and keyboard behavior
+need host verification. Emoji entry, the Windows Use Default action and
+the Mac identity preview remain outside this preset-only opening.

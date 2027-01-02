@@ -19,6 +19,7 @@ mod session_menu;
 pub mod shortcuts;
 pub mod sidebar;
 pub mod site_list;
+mod space_presets;
 pub mod space_profile;
 pub mod startup;
 pub mod switcher;
