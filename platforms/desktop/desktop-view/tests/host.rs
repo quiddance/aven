@@ -990,3 +990,6 @@ mod sidebar_scroll;
 
 #[path = "support/archive.rs"]
 mod archive;
+
+#[path = "support/downloads.rs"]
+mod downloads;

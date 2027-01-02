@@ -1,6 +1,6 @@
 //! One inactive, synchronous host boundary per regular window.
-pub(super) mod archive;
-pub use archive::mount_window_with_archive;
+pub(super) mod library;
+pub use library::{mount_window_with_archive, mount_window_with_downloads};
 mod artwork;
 pub(super) mod footer;
 use crate::{CommandScope, DesktopView, FindScope, Intent, Snapshot};
@@ -48,6 +48,8 @@ struct Content<'a> {
     footer: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     archive: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    downloads: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     artwork_style: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
@@ -308,7 +310,7 @@ pub fn mount_window_with_tab_icon(
 type Edit = Rc<dyn Fn(u64, &str, u64, &str) -> bool>;
 
 enum Body {
-    Archive(archive::Callbacks),
+    Library(library::Callbacks),
     Rename(Edit, Option<crate::tab_icon::Callbacks>),
     Controls,
     Page,
@@ -390,12 +392,12 @@ fn mount(
             platform,
             menu: forward(ui.host_intents(), "menu"),
             footer: forward(ui.host_intents(), "footer"),
-            archive: match &body {
-                Body::Archive(callbacks) => Some(archive::Slot::new(
+            library: match &body {
+                Body::Library(callbacks) => Some(library::Slot::new(
                     ui,
                     platform,
                     callbacks.clone(),
-                    forward(ui.host_intents(), "archive"),
+                    forward(ui.host_intents(), callbacks.kind()),
                 )),
                 _ => None,
             },
@@ -743,7 +745,7 @@ impl Window {
         } else {
             None
         };
-        let archive = if let Some(raw) = content.archive {
+        let drawer = if let Some(raw) = content.archive.or(content.downloads) {
             if size > 1024 * 1024
                 || heading.is_some()
                 || footer.is_some()
@@ -757,7 +759,10 @@ impl Window {
             {
                 return None;
             }
-            let slot = self.view.archive.as_ref()?;
+            let slot = self.view.library.as_ref()?;
+            if !slot.accepts(content.archive.is_some(), content.downloads.is_some()) {
+                return None;
+            }
             let Some(next) = slot.prepare(raw, space, revision)? else {
                 return Some(false);
             };
@@ -826,7 +831,7 @@ impl Window {
                 if !toolbar.apply(Some(raw.get().as_bytes())) {
                     return None;
                 }
-                if (editing || archive.as_ref().is_some_and(|a| a.continuation()))
+                if (editing || drawer.as_ref().is_some_and(|a| a.continuation()))
                     && previous != toolbar.last_selection()
                 {
                     return None;
@@ -847,7 +852,7 @@ impl Window {
             .toolbar
             .as_ref()
             .and_then(ToolbarView::last_navigation_page);
-        if archive.is_some() {
+        if drawer.is_some() {
             page_key?;
         }
         let empty = if let Some(raw) = content.empty {
@@ -955,9 +960,9 @@ impl Window {
                 return None;
             }
         }
-        let showing_archive = archive.is_some();
-        if let Some(slot) = &self.view.archive {
-            if let Some(next) = archive {
+        let showing_drawer = drawer.is_some();
+        if let Some(slot) = &self.view.library {
+            if let Some(next) = drawer {
                 self.view.sidebar.apply(window, "", None);
                 slot.publish(next);
             } else {
@@ -966,7 +971,7 @@ impl Window {
         }
         // Only publish after every component accepted the same window snapshot.
         if let Some(slot) = &self.view.page {
-            let interrupt = showing_archive
+            let interrupt = showing_drawer
                 || self.space.as_deref() != Some(space)
                 || scope.is_some()
                 || input.is_some()

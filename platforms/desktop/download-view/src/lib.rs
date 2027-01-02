@@ -278,6 +278,90 @@ pub struct DownloadView {
     rows: Signal<Option<Vec<Item>>>,
 }
 
+/// Regular Library mounted beside a page. The host supplies immutable
+/// resource availability for the lifetime of this window and reserves the
+/// same menu slots as DownloadView::mount_with_filter.
+#[derive(Clone)]
+pub struct DownloadDrawer {
+    window: String,
+    host: Host,
+    narrow: Signal<bool>,
+    available: Rc<dyn Fn(&str) -> bool>,
+}
+
+impl DownloadDrawer {
+    pub fn new(
+        window: &str,
+        host: Host,
+        narrow: Signal<bool>,
+        available: impl Fn(&str) -> bool + 'static,
+    ) -> Option<Self> {
+        Id::try_from(window.to_owned()).ok()?;
+        if !filtered_resources(&available) || !row_resources(&host, &available) {
+            return None;
+        }
+        Some(Self {
+            window: window.into(),
+            host,
+            narrow,
+            available: Rc::new(available),
+        })
+    }
+
+    /// Check the entire filtered frame before replacing the window's sidebar.
+    pub fn validate_frame(&self, bytes: &[u8]) -> Option<String> {
+        let frame = Frame::decode(
+            bytes,
+            &self.host,
+            !self.host.mac() && (self.available)("magnifyingglass"),
+            false,
+        )?;
+        (frame.window.as_str() == self.window
+            && frame.filter.is_some()
+            && frame.rows.is_empty() == frame.empty.is_some()
+            && frame.menus_fit((self.available)("ellipsis")))
+        .then(|| frame.token.as_str().into())
+    }
+
+    pub fn mount(
+        &self,
+        ui: &mut Ui,
+        field: impl FnOnce(&mut Ui),
+        emit: impl Fn(u64, u64, &[u8]) + 'static,
+    ) -> Option<DownloadView> {
+        DownloadView::mount_rows(
+            ui,
+            self.host.clone(),
+            &self.window,
+            self.available.as_ref(),
+            Rc::new(emit),
+            Surface::Drawer,
+            |ui, controls| Some(filter::mount(ui, controls, self.narrow.clone(), field)),
+        )
+    }
+}
+
+enum Surface {
+    Regular,
+    Recent,
+    Drawer,
+}
+
+fn filtered_resources(available: &dyn Fn(&str) -> bool) -> bool {
+    available(filter::ICON) && available(results::ICON)
+}
+
+fn row_resources(host: &Host, available: &dyn Fn(&str) -> bool) -> bool {
+    available("play.fill") && available("pause.fill") && (host.mac() || available("xmark"))
+}
+
+impl Frame {
+    fn menus_fit(&self, available: bool) -> bool {
+        let count = self.rows.iter().filter(|r| !r.menu.is_empty()).count();
+        count == 0 || (available && count <= 16)
+    }
+}
+
 impl DownloadView {
     /// Verify registered Mac templates or packaged Windows glyphs before mounting.
     /// Hosts using Library menus must reserve 16 Eidos menu slots and allow
@@ -289,9 +373,15 @@ impl DownloadView {
         available: impl Fn(&str) -> bool,
         emit: impl Fn(u64, u64, &[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_rows(ui, host, window, available, Rc::new(emit), false, |_, _| {
-            None
-        })
+        Self::mount_rows(
+            ui,
+            host,
+            window,
+            available,
+            Rc::new(emit),
+            Surface::Regular,
+            |_, _| None,
+        )
     }
 
     /// Mount the compact popup body. The host owns placement, scrolling and dismissal.
@@ -302,9 +392,15 @@ impl DownloadView {
         available: impl Fn(&str) -> bool,
         emit: impl Fn(u64, u64, &[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_rows(ui, host, window, available, Rc::new(emit), true, |_, _| {
-            None
-        })
+        Self::mount_rows(
+            ui,
+            host,
+            window,
+            available,
+            Rc::new(emit),
+            Surface::Recent,
+            |_, _| None,
+        )
     }
 
     /// Mount the regular Library header and rows. The host supplies its
@@ -319,7 +415,7 @@ impl DownloadView {
         field: impl FnOnce(&mut Ui),
         emit: impl Fn(u64, u64, &[u8]) + 'static,
     ) -> Option<Self> {
-        if !available(filter::ICON) || !available(results::ICON) {
+        if !filtered_resources(&available) {
             return None;
         }
         Self::mount_rows(
@@ -328,7 +424,7 @@ impl DownloadView {
             window,
             available,
             Rc::new(emit),
-            false,
+            Surface::Regular,
             |ui, controls| Some(filter::mount(ui, controls, narrow, field)),
         )
     }
@@ -339,14 +435,12 @@ impl DownloadView {
         window: &str,
         available: impl Fn(&str) -> bool,
         emit: Emit,
-        recent: bool,
+        surface: Surface,
         header: impl FnOnce(&mut Ui, Controls) -> Option<filter::Header>,
     ) -> Option<Self> {
         let window = Id::try_from(window.to_owned()).ok()?;
-        if !available("play.fill")
-            || !available("pause.fill")
-            || (!host.mac() && !available("xmark"))
-        {
+        let recent = matches!(surface, Surface::Recent);
+        if !row_resources(&host, &available) {
             return None;
         }
         // Reveal is compact-only on Mac and Library-menu-only on Windows.
@@ -380,27 +474,36 @@ impl DownloadView {
         let mac_library = filtered && controls.host.mac();
         let read = rows.clone();
         let build = controls.clone();
-        ui.for_each_keyed_layout(
-            Layout::Column,
-            style! {gap:if recent || mac_library {4}else{0},padding_x:if mac_library {12}else{0}},
-            move || read.get().unwrap_or_default(),
-            |i| {
-                (
-                    i.lifetime,
-                    i.row.id.as_str().to_owned(),
-                    i.row.title.clone(),
-                    !i.row.menu.is_empty(),
-                    // A queued Open must never be retargeted to a newer grant.
-                    i.row.open_name.as_ref().map(|_| i.revision),
-                )
-            },
-            move |ui, item| {
-                if filtered {
-                    results::day(ui, item.clone(), build.host.mac());
-                }
-                build.build(ui, item);
-            },
-        );
+        let list = |ui: &mut Ui| {
+            ui.for_each_keyed_layout(
+                Layout::Column,
+                style! {gap:if recent || mac_library {4}else{0},padding_x:if mac_library {12}else{0}},
+                move || read.get().unwrap_or_default(),
+                |i| {
+                    (
+                        i.lifetime,
+                        i.row.id.as_str().to_owned(),
+                        i.row.title.clone(),
+                        !i.row.menu.is_empty(),
+                        // A queued Open must never be retargeted to a newer grant.
+                        i.row.open_name.as_ref().map(|_| i.revision),
+                    )
+                },
+                move |ui, item| {
+                    if filtered {
+                        results::day(ui, item.clone(), build.host.mac());
+                    }
+                    build.build(ui, item);
+                },
+            );
+        };
+        if matches!(surface, Surface::Drawer) {
+            let shown = rows.clone();
+            ui.scroll(style! {grow:1,shrink:1,min_height:0}, list)
+                .visible(move || shown.with(|v| v.as_ref().is_some_and(|rows| !rows.is_empty())));
+        } else {
+            list(ui);
+        }
         Some(Self {
             window,
             revision: 0,
@@ -446,18 +549,11 @@ impl DownloadView {
             .flatten()
             // AvenKit DownloadIndex.recent and pinned_downloads.h kRecentCount.
             .filter(|f| !self.controls.recent || f.rows.len() <= if host.mac() { 5 } else { 12 })
-            .filter(|f| {
-                let count = f.rows.iter().filter(|r| !r.menu.is_empty()).count();
-                count == 0 || (self.menu_available && count <= 16)
-            })
+            .filter(|f| f.menus_fit(self.menu_available))
             .filter(|f| self.filter.is_some() || f.filter.is_none())
             .filter(|f| f.window == self.window && self.latest.as_ref() != Some(&f.token));
         let Some(frame) = frame else {
-            if let Some(header) = &self.filter {
-                header.set(None);
-            }
-            self.rows.set(None);
-            self.controls.hover.set(None);
+            self.withdraw();
             return clear;
         };
         let prefix = format!("1|{}|{}", self.window.as_str(), frame.token.as_str());
@@ -493,14 +589,20 @@ impl DownloadView {
         self.rows.set(Some(rows));
         true
     }
-}
 
-impl Drop for DownloadView {
-    fn drop(&mut self) {
+    /// Retire the displayed projection while the retained field awaits a new query result.
+    pub fn withdraw(&self) {
+        self.controls.hover.set(None);
         self.controls.active.set(None);
         if let Some(header) = &self.filter {
             header.set(None);
         }
         self.rows.set(None);
+    }
+}
+
+impl Drop for DownloadView {
+    fn drop(&mut self) {
+        self.withdraw();
     }
 }

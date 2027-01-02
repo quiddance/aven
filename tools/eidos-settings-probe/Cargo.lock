@@ -64,6 +64,7 @@ version = "0.0.0"
 dependencies = [
  "aven-command-ui",
  "aven-command-view",
+ "aven-download-view",
  "aven-find-ui",
  "aven-find-wire",
  "aven-library-view",
