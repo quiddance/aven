@@ -98,9 +98,15 @@ impl Window {
         if platform == 2 {
             self.click(entry, &["flyout"]);
             self.interrupted(true);
+            assert!(unsafe { (*self.0).inspect() }
+                .iter()
+                .any(|n| n.text == "Downloading · 2 transfers"));
             self.preview(b"hide-recent", false);
             self.click(entry, &[]);
             self.flyout(true);
+            let nodes = unsafe { (*self.0).inspect() };
+            assert!(nodes.iter().any(|n| n.text == "Downloading"));
+            assert!(!nodes.iter().any(|n| n.text.contains("2 transfers")));
         } else {
             self.click(entry, &["downloads"]);
         }

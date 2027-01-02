@@ -49,6 +49,10 @@ struct Route {
 }
 
 impl Route {
+    fn admits_body(self, section: RailSection, opening: u64) -> bool {
+        self.section == Some(section) && self.body_revision == opening
+    }
+
     fn set_folios(&mut self, available: bool) {
         self.revision += 1;
         self.body_revision = self.revision;
@@ -233,12 +237,13 @@ impl Fixture {
     }
 
     fn content(&self, ui: &mut Ui, section: RailSection) {
-        let session = format!("BBBBBBBB-BBBB-CCCC-DDDD-{:012X}", self.route.get().revision);
+        let opening = self.route.get().body_revision;
+        let session = format!("BBBBBBBB-BBBB-CCCC-DDDD-{opening:012X}");
         if section == Spaces {
             let owner = self.clone();
             let expected = session.clone();
             let mut view = SpacesBoard::mount(ui, &session, move |intent| {
-                if owner.route.get().section == Some(Spaces)
+                if owner.route.get().admits_body(Spaces, opening)
                     && intent.session == expected
                     && intent.revision == 1
                     && intent.space.as_deref() == Some(SPACE)
@@ -252,14 +257,12 @@ impl Fixture {
             on_cleanup(move || drop(view));
             return;
         }
-        let opening = self.route.get().body_revision;
         let projection = signal((0u64, Sample::All));
         let input = projection.clone();
         let owner = self.clone();
         let edit = move |generation, text: String, clear| {
             let route = owner.route.get();
-            if route.section != Some(section)
-                || route.body_revision != opening
+            if !route.admits_body(section, opening)
                 || !owner.sink.send(if clear { "clear" } else { "edit" })
             {
                 return false;
@@ -320,7 +323,7 @@ impl Fixture {
         let field = LibraryField::mount(ui, &session, prompt, "", false, edit).unwrap();
         on_cleanup(move || drop(field));
         if section == Folios {
-            self.folios(ui, session, projection);
+            self.folios(ui, opening, session, projection);
             return;
         }
         let body = self.clone();
@@ -337,7 +340,7 @@ impl Fixture {
                 let current = active.clone();
                 let route = body.route.clone();
                 body.results(ui, section, token, sample, move || {
-                    route.get().section == Some(section) && current.get().0 == revision
+                    route.get().admits_body(section, opening) && current.get().0 == revision
                 });
             },
         );
@@ -345,7 +348,13 @@ impl Fixture {
 
     // Only the synthetic owner can admit a choice. Recheck access and the live edit
     // before the next reactive update, when old buttons might still be mounted.
-    fn folios(&self, ui: &mut Ui, session: String, projection: Signal<(u64, Sample)>) {
+    fn folios(
+        &self,
+        ui: &mut Ui,
+        opening: u64,
+        session: String,
+        projection: Signal<(u64, Sample)>,
+    ) {
         // Deliberately reuse synthetic IDs to exercise stale input after reopening.
         fn entries(sample: Sample) -> impl Iterator<Item = (String, String)> {
             let count = match sample {
@@ -370,7 +379,10 @@ impl Fixture {
             let route = owner.route.get();
             let (generation, sample) = input.get();
             let (version, _) = current.get();
-            if !route.folios || route.section != Some(Folios) || revision != version + generation {
+            if !route.folios
+                || !route.admits_body(Folios, opening)
+                || revision != version + generation
+            {
                 return;
             }
             let (marker, choice) = match action {
@@ -444,7 +456,13 @@ impl Fixture {
         projection: Signal<(u64, Sample)>,
         edit: impl Fn(u64, String, bool) -> bool + 'static,
     ) {
-        let (host, fixture) = self.transfers();
+        let (host, mut fixture) = self.transfers();
+        // DesktopDownloadRows keeps the aggregate transfer count in the
+        // Windows transfer list, never in this regular Library projection.
+        if self.platform == Platform::Windows {
+            assert_eq!(fixture["rows"][0]["title"], "Example.txt");
+            fixture["rows"][0]["status"] = "Downloading".into();
+        }
         let owner = self.clone();
         let resets = signal(0u64);
         let issued = resets.clone();
@@ -457,8 +475,7 @@ impl Fixture {
         }
         .mount(ui, host, edit, move |revision, lifetime, bytes| {
             let route = owner.route.get();
-            if route.section != Some(Downloads)
-                || route.body_revision != opening
+            if !route.admits_body(Downloads, opening)
                 || lifetime != 1
                 || revision != query.get().0 + issued.get() + 1
             {

@@ -355,3 +355,45 @@ fn download_filters_stay_with_the_editor_and_expire_on_navigation() {
         assert_eq!(root.markers(), [b"filter".to_vec()]);
     }
 }
+
+#[test]
+fn revoking_folios_retires_media_and_spaces_actions_before_the_drawer_refreshes() {
+    for platform in [
+        2,
+        #[cfg(target_vendor = "apple")]
+        1,
+    ] {
+        for (section, label, marker) in [
+            (
+                "Media",
+                "Recent Files, Studio.png, Image · Today",
+                "selection",
+            ),
+            ("Spaces", "Tab Draft in Work", "tab"),
+        ] {
+            let root = Root(aven_workspace_probe_create(platform));
+            assert!(!root.0.is_null());
+            let snapshot = |input: &str| unsafe { eidos_ui_snapshot(root.0, bytes(input)) };
+            root.click(root.id("Downloads"));
+            if platform == 2 {
+                assert_eq!(snapshot("open-downloads-library"), 1);
+            }
+            assert_eq!(snapshot("allow-sample-folios"), 1);
+            root.click(root.id(section));
+            let stale = root.id(label);
+            root.markers();
+            eidos::batch(|| {
+                assert_eq!(snapshot("revoke-sample-folios"), 1);
+                root.click(stale);
+            });
+            assert!(
+                root.markers().is_empty(),
+                "{section} accepted a retired action"
+            );
+            let fresh = root.id(label);
+            assert_ne!(fresh, stale);
+            root.click(fresh);
+            assert_eq!(root.markers(), [marker.as_bytes()]);
+        }
+    }
+}
