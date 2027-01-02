@@ -1,4 +1,4 @@
-"""Synthetic WinUI Profiles, icon preset and New Tab streams. No guest or browser required."""
+"""Synthetic WinUI Profiles, icon preset and sidebar row streams. No guest or browser required."""
 
 import hashlib
 import importlib.util
@@ -105,6 +105,30 @@ class ProfileFrames(unittest.TestCase):
                 (item["journey"], item["input"], item["state"], item["selection"]),
                 ("sidebar-new-tab", "mount-0", "resting", "none"),
             )
+
+    def test_regular_tab_requires_all_twelve_ordered_full_rows(self):
+        baseline = "40c5a02ff465a0097dd6cb204c49282e9c7a5246"
+        for height, indexes in [(36, (0, 1, 2)), (37, (0, 1)), (37, (0, 2, 1))]:
+            self.prepare((300, 244), height, indexes)
+            self.reject([*self.args, "--regular-tab"])
+        self.prepare((300, 244), 37, (0, 1, 2))
+        self.reject(self.args)
+        self.args.append("--regular-tab")
+        self.reject([*self.args, "--new-tab"])
+        self.reject([*self.args, "--presets"])
+        self.reject([*self.args[:4], baseline, *self.args[5:]])
+        spec = self.check_pair(baseline, [300, 300, 300, 244, 244, 244] * 2)
+        self.assertEqual(
+            [(f["id"], f["height"], f["journey"], f["input"], f["selection"]) for f in spec["frames"]],
+            [
+                (f"{theme}-{width}-{state}", 37, "sidebar-regular-tab", f"mount-{index}", selection)
+                for theme in ("light", "dark")
+                for width in (300, 244)
+                for index, (state, selection) in enumerate(
+                    (("inactive", "none"), ("active", "none"), ("selected", "selected"))
+                )
+            ],
+        )
 
     def check_pair(self, revision, widths):
         with redirect_stdout(io.StringIO()):

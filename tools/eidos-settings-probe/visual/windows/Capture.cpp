@@ -1,5 +1,5 @@
-// Inactive, synthetic Profiles header, icon presets or New Tab. Read only this
-// XAML grid.
+// Inactive, synthetic Profiles header, icon presets or sidebar rows. Read only
+// this XAML grid.
 #include "WinFixture.h"
 #include "../ProfileCapture.h"
 #ifdef AVEN_NEW_TAB_CAPTURE
@@ -23,12 +23,62 @@
 
 #include "ProfileSettings.h"
 #include "SidebarStyle.h"
+#ifdef AVEN_REGULAR_TAB_CAPTURE
+#include "../RegularTabCapture.h"
+#include "SidebarSpaces.h"
+
+namespace aven::winui {
+struct SidebarSpacesTest {
+  SidebarStyle style;
+  std::unique_ptr<SidebarSpaces> sidebar;
+  SidebarSpaces::RowControls visual;
+
+  Grid Create(bool dark, int index) {
+    using Color = winrt::Windows::UI::Color;
+    style.Apply(dark ? Color{255, 245, 247, 250} : Color{255, 26, 32, 43},
+                false);
+    sidebar = std::make_unique<SidebarSpaces>(
+        style, [](auto, auto, auto) { Finish(1, "unexpected tab action"); },
+        [] {}, [] { return false; }, [](bool) {}, [](const Button&) {}, true,
+        nullptr);
+    SidebarSpaces::Row row{};
+    row.kind = SidebarRowKind::kRegular;
+    row.id = "example";
+    row.title = L"Example";
+    row.selected = index == 1;
+    if (index == 2)
+      sidebar->batch_ids_.insert(row.id);
+    auto root = sidebar->TabRow(row, visual, false);
+    sidebar->RefreshTabVisual(row, visual, false);
+    return root;
+  }
+
+  void Verify() const {
+    const auto& close = visual.close;
+    Require(close && close.IsLoaded() && close.Opacity() == 0 &&
+                close.Visibility() == Visibility::Visible &&
+                visual.button.Padding().Right == 40 && !visual.quick_view,
+            "unexpected native Close slot");
+    const auto icon = visual.tab.icon.root.Children().GetAt(0).as<FontIcon>();
+    Require(icon.IsLoaded() && icon.Glyph() == L"\uE774" &&
+                icon.FontFamily().Source() == SharedIconFont().Source(),
+            "unexpected native globe");
+  }
+};
+}  // namespace aven::winui
+#endif
 
 namespace {
 using Tree = xaml::Media::VisualTreeHelper;
 using AX = xaml::Automation::AutomationProperties;
-#if defined(AVEN_NEW_TAB_CAPTURE) && defined(AVEN_PRESET_CAPTURE)
+#if (defined(AVEN_NEW_TAB_CAPTURE) + defined(AVEN_PRESET_CAPTURE) + \
+     defined(AVEN_REGULAR_TAB_CAPTURE)) > 1
 #error Select only one collector
+#endif
+#ifdef AVEN_REGULAR_TAB_CAPTURE
+constexpr bool regularTab = true;
+#else
+constexpr bool regularTab = false;
 #endif
 #ifdef AVEN_NEW_TAB_CAPTURE
 constexpr bool newTab = true;
@@ -39,7 +89,14 @@ constexpr auto createRoot = [](uint32_t platform, int width, int) {
 };
 #else
 constexpr bool newTab = false;
-#ifdef AVEN_PRESET_CAPTURE
+#ifdef AVEN_REGULAR_TAB_CAPTURE
+constexpr bool presets = false;
+constexpr int widths[] = {300, 244};
+constexpr auto createRoot = [](uint32_t platform, int width, int index) {
+  return aven_regular_tab_capture_create(platform, static_cast<float>(width),
+                                         static_cast<uint32_t>(index));
+};
+#elif defined(AVEN_PRESET_CAPTURE)
 constexpr bool presets = true;
 constexpr auto createRoot = aven_preset_capture_create;
 constexpr int widths[] = {412, 360};
@@ -49,9 +106,14 @@ constexpr auto createRoot = aven_profile_capture_create;
 constexpr int widths[] = {560, 460};
 #endif
 #endif
-constexpr int margin = newTab ? 0 : 50;
-constexpr int contentHeight = newTab ? 36 : presets ? 190 : 176;
-constexpr int height = newTab ? 36 : 216;
+constexpr bool sidebarRow = regularTab || newTab;
+constexpr int stateCount = regularTab ? 3 : newTab ? 1 : 2;
+constexpr int margin = sidebarRow ? 0 : 50;
+constexpr int contentHeight = regularTab ? 37
+                              : newTab   ? 36
+                              : presets  ? 190
+                                         : 176;
+constexpr int height = sidebarRow ? contentHeight : 216;
 constexpr int inset = (height - contentHeight) / 2;
 constexpr auto& catalog = aven::winui::kSpaceIcons;
 static_assert(std::wstring_view(catalog[0].name) == L"Circle" &&
@@ -106,7 +168,10 @@ void CheckFontFile() {
     winrt::check_hresult(face->GetGlyphIndices(&code, 1, &index));
     Require(index != 0, "profile glyph unavailable");
   };
-  if (newTab) {
+  if (regularTab) {
+    checkGlyph(L"\uE774");
+    checkGlyph(aven::icons::FontGlyph(L"globe"));
+  } else if (newTab) {
     checkGlyph(L"\uE710");  // SidebarStyle.h, the catalog's plus alias.
     checkGlyph(aven::icons::FontGlyph(L"plus"));
   } else if (presets) {
@@ -305,7 +370,82 @@ struct NewTabRow {
   }
 };
 
+#ifdef AVEN_REGULAR_TAB_CAPTURE
+struct RegularTabRow {
+  controls::Button button{nullptr};
+  controls::TextBlock title{nullptr}, globe{nullptr};
+
+  void Inspect(const xaml::DependencyObject& node) {
+    if (const auto found = node.try_as<controls::Button>()) {
+      if (found.Opacity() == 0 && reference)
+        return;
+      Require(!button, "extra regular tab button");
+      button = found;
+    }
+    if (const auto label = node.try_as<controls::TextBlock>()) {
+      if (label.Text() == L"Example")
+        title = label;
+      else if (label.Text() == aven::icons::FontGlyph(L"globe"))
+        globe = label;
+    }
+    for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
+      Inspect(Tree::GetChild(node, i));
+  }
+
+  void Verify(const controls::Grid& surface,
+              int width,
+              xaml::ElementTheme theme,
+              int index,
+              const uint8_t* pixels) const {
+    constexpr const wchar_t* names[] = {L"Example", L"Example, Active",
+                                        L"Example, In tab selection"};
+    Require(button && button.IsLoaded() && button.IsEnabled() &&
+                button.FocusState() == xaml::FocusState::Unfocused &&
+                button.ActualTheme() == theme &&
+                button.ActualWidth() == width &&
+                button.ActualHeight() == height &&
+                AX::GetName(button) == names[reference ? 0 : index],
+            "wrong regular tab button");
+    const auto point = button.TransformToVisual(surface).TransformPoint({0, 0});
+    Require(point.X == 0 && point.Y == 0 && title && title.IsLoaded() &&
+                title.FontSize() == 13 && title.ActualWidth() > 0 &&
+                title.FontWeight().Weight == (index == 1 ? 500 : 400),
+            "wrong regular tab title or bounds");
+    if (!reference)
+      Require(globe && globe.IsLoaded() &&
+                  globe.FontFamily().Source() ==
+                      aven::winui::SharedIconFont().Source(),
+              "missing Eidos globe");
+    if (!pixels)
+      return;
+    const auto bg = Background(theme);
+    const uint8_t expected[] = {bg.B, bg.G, bg.R, 255};
+    Require(!std::memcmp(pixels, expected, 4), "unexpected sidebar background");
+    const auto center = pixels + 4 * ((height / 2) * width + width / 2);
+    Require((std::memcmp(center, expected, 4) != 0) == (index != 0),
+            "unexpected regular tab selection background");
+    bool iconInk = false, titleInk = false;
+    for (int y = 0; y < height; ++y) {
+      const auto line = pixels + 4 * y * width;
+      const auto fill = line + 4 * (width / 2);
+      for (int x = 0; x < width; ++x) {
+        const auto pixel = line + 4 * x;
+        Require(pixel[3] == 255, "nonopaque regular tab");
+        if (std::memcmp(pixel, fill, 4)) {
+          iconInk |= x >= 12 && x < 30;
+          titleInk |= x >= 37 && x < 110;
+        }
+      }
+    }
+    Require(iconInk && titleInk, "blank regular tab artwork or title");
+  }
+};
+#endif
+
 struct Probe : HiddenHost<Probe> {
+#ifdef AVEN_REGULAR_TAB_CAPTURE
+  std::unique_ptr<aven::winui::SidebarSpacesTest> tab;
+#endif
   controls::Grid surface{nullptr};
   std::shared_ptr<int> life = std::make_shared<int>(0);
   std::unique_ptr<aven::winui::ProfileSettings> native;
@@ -320,11 +460,12 @@ struct Probe : HiddenHost<Probe> {
   }
 
   void Create(int width, xaml::ElementTheme theme, int index) {
-    phase = newTab    ? "mount New Tab"
-            : presets ? "mount presets"
-                      : "mount header";
+    phase = regularTab ? "regular tab"
+            : newTab   ? "mount New Tab"
+            : presets  ? "mount presets"
+                       : "mount header";
     panel.RequestedTheme(theme);
-    if (newTab) {
+    if (sidebarRow) {
       surface = controls::Grid();
       surface.Background(aven::winui::Brush(Background(theme)));
     } else {
@@ -334,11 +475,20 @@ struct Probe : HiddenHost<Probe> {
     surface.HorizontalAlignment(xaml::HorizontalAlignment::Left);
     surface.Width(width + margin);
     surface.Height(height);
-    if (!newTab)
+    if (!sidebarRow)
       surface.Padding({presets ? 25. : 24., inset, presets ? 25. : 26., inset});
     controls::StackPanel header;
     header.Spacing(12);
     surface.Children().Append(header);
+#ifdef AVEN_REGULAR_TAB_CAPTURE
+    if (reference) {
+      tab = std::make_unique<aven::winui::SidebarSpacesTest>();
+      header.Children().Append(
+          tab->Create(theme == xaml::ElementTheme::Dark, index));
+      panel.Children().Append(surface);
+      return;
+    }
+#endif
     if (reference && newTab) {
       aven::winui::SidebarStyle style;
       style.Apply(theme == xaml::ElementTheme::Dark ? Rgba{255, 245, 247, 250}
@@ -375,7 +525,7 @@ struct Probe : HiddenHost<Probe> {
           });
       header.Children().Append(native->header());
     } else {
-      auto* app = createRoot(2, width, contentHeight);
+      auto* app = createRoot(2, width, regularTab ? index : contentHeight);
       Require(app != nullptr, "missing capture factory");
       controls::StackPanel slot;
       candidate.Attach(slot, app, this, [](void*, EidosBytes) {
@@ -420,6 +570,14 @@ struct Probe : HiddenHost<Probe> {
                         .as<xaml::FrameworkElement>()
                         .ActualHeight() <= contentHeight,
             "content exceeds viewport");
+#ifdef AVEN_REGULAR_TAB_CAPTURE
+    if (tab)
+      tab->Verify();
+    RegularTabRow regular;
+    regular.Inspect(surface);
+    regular.Verify(surface, width, theme, index, pixels);
+    return;
+#endif
     if (newTab) {
       NewTabRow row;
       row.Inspect(surface);
@@ -481,11 +639,11 @@ struct Probe : HiddenHost<Probe> {
         for (int width : widths) {
           panel.Width(width + margin);
           const int rasterWidth = width + margin;
-          for (int index = 0; index < (newTab ? 1 : 2); ++index) {
-            // Preset reveal is a mount action. Profiles exercise an update.
-            if (presets || index == 0)
+          for (int index = 0; index < stateCount; ++index) {
+            // Only Profiles exercise an update on the existing mount.
+            if (regularTab || presets || index == 0)
               Create(width, theme, index);
-            if (!newTab)
+            if (!sidebarRow)
               Select(index);
             for (int turn = 0; turn < 2; ++turn) {
               surface.UpdateLayout();
@@ -494,9 +652,10 @@ struct Probe : HiddenHost<Probe> {
               co_await ui;
               Require(!window.Visible(), "capture window became visible");
             }
-            phase = newTab    ? "render New Tab"
-                    : presets ? "render presets"
-                              : "render header";
+            phase = regularTab ? "regular tab"
+                    : newTab   ? "render New Tab"
+                    : presets  ? "render presets"
+                               : "render header";
             Verify(width, theme, index);
             xaml::Media::Imaging::RenderTargetBitmap bitmap;
             co_await bitmap.RenderAsync(surface);
@@ -510,9 +669,12 @@ struct Probe : HiddenHost<Probe> {
                     "unexpected raster dimensions");
             Verify(width, theme, index, pixels.data());
             Write(pixels, rasterWidth, dark, index);
-            if (newTab || presets || index == 1) {
+            if (sidebarRow || presets || index == 1) {
               panel.Children().Clear();
               surface.Children().Clear();
+#ifdef AVEN_REGULAR_TAB_CAPTURE
+              tab.reset();
+#endif
               native.reset();
               icons.reset();
               picker = nullptr;
@@ -566,9 +728,10 @@ int wmain(int argc, wchar_t** argv) {
   Require(mode == L"--main" || mode == L"--candidate", "invalid capture mode");
   reference = mode == L"--main";
   RunHidden<Probe>();
-  std::fputs(newTab    ? "PASS: hidden WinUI New Tab capture\n"
-             : presets ? "PASS: hidden WinUI preset capture\n"
-                       : "PASS: hidden WinUI Profiles capture\n",
+  std::fputs(regularTab ? "PASS: hidden WinUI regular tab capture\n"
+             : newTab   ? "PASS: hidden WinUI New Tab capture\n"
+             : presets  ? "PASS: hidden WinUI preset capture\n"
+                        : "PASS: hidden WinUI Profiles capture\n",
              stderr);
   return 0;
 }
