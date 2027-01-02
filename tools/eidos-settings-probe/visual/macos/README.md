@@ -263,3 +263,29 @@ scroll viewport, opaque output and separate header and empty content ink.
 All pixels remain in the comparison, including unused space and any layout
 differences. This covers the resting Downloads body only. Populated rows,
 loading, menus, search editing and the complete Library remain outside it.
+
+## Regular sidebar footer · QUI-871
+
+Use the regular tab build inputs and replace `--regular-tab` with `--footer`.
+The output slot is `.local/visual-footer-mac` with the same `ProfileReference`
+and `ProfileMounted` binaries. Use the isolated guest procedure and repeat
+sequence above. Supply the verified AvenKit bundle to the reference and
+AvenIcons.ttf plus its LICENSE to the candidate.
+
+Reviewed Aven main `40c5a02ff465a0097dd6cb204c49282e9c7a5246` on 2 January 2027.
+The reference uses the hash-checked [AvenView](../../../../platforms/macos/Sources/AvenUI/AvenView.swift)
+displayed Space helper, footer, Downloads button and regular Create New menu
+with the original SidebarFooter, DownloadButton and SpaceIcon. It excludes
+the tab-only branch. The harness supplies idle state and rejects selection
+and editing requests. It uses temporary synthetic storage, a unique pasteboard,
+no engine, no active downloads and no file monitor. The candidate mounts
+[FooterView](../../src/footer.rs) with the same two Spaces.
+
+Each run writes eight complete opaque 320 × 44 frames at 1×, ordered light
+then dark, each with left-work, left-home, right-work and right-home states.
+For example, the first raw frame is `light-320-left-work.raw`. Check
+`PASS captured 8 synthetic sidebar footer frames` and the manifest. The
+collector requires visible ink in all four control regions, checks selection
+and docking, and saves every pixel without masking. This covers resting
+appearance only. Pointer, keyboard, menus, transfers and scrolling are outside
+this comparison.
