@@ -1,4 +1,6 @@
 //! Synthetic, non-shipping Find surface. Browser decisions belong to its host.
+#[cfg(any(test, target_os = "windows"))]
+mod browser;
 mod presentation;
 
 // The WinUI builder checks the archive before linking a host that sends the
