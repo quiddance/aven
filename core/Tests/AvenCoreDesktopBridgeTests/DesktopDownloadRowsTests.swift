@@ -855,3 +855,126 @@ extension DesktopDownloadRowsTests {
         }
     }
 }
+
+extension DesktopDownloadRowsTests {
+    private func filterEvent(_ frame: Frame, _ action: String) -> Data {
+        Data("1|\(window.uuidString)|\(frame.token.uuidString)|filter|\(action)".utf8)
+    }
+
+    func testFilterChoicesPreserveQueryAndShareAuthorityWithRows() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var record = item("Example.txt")
+            record.kind = .document
+            record.capabilities = .init(filePresent: false, verifiedPreview: false, copyFile: false, windowsMask: 4)
+            var selected = selection([record])
+            let other = AvenProfile(name: "Same")
+            selected.workspace.profiles[0].name = other.name
+            selected.workspace.profiles.append(other)
+            var query = DownloadFilter()
+            query.query = "Example"
+            query.state = .running
+            query.profile = profile
+            query.kind = .document
+            let revision = DownloadQueries().revision
+            selected.filter = .init(value: query, revision: revision, profiles: [profile, other.id])
+            let owner = Owner(host: host, window: window, menus: true) { selected }
+            let update = try XCTUnwrap(owner.refresh())
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: update.bytes) as? [String: Any])
+            let filter = try XCTUnwrap(json["filter"] as? [String: Any])
+            XCTAssertEqual(Set(filter.keys), ["profiles", "profile", "status", "kind"])
+            XCTAssertEqual(filter["profiles"] as? [String], ["Same", "Same"])
+            XCTAssertEqual(filter["profile"] as? Int, 1)
+            XCTAssertEqual(filter["status"] as? Int, 1)
+            XCTAssertEqual(filter["kind"] as? Int, 4)
+            for id in [profile, other.id, revision] {
+                XCTAssertFalse(String(decoding: update.bytes, as: UTF8.self).contains(id.uuidString))
+            }
+            func propose(_ action: String) throws -> DownloadFilter {
+                let (stamp, frame) = try show(owner)
+                let bytes = filterEvent(frame, action)
+                let proposal = try XCTUnwrap(owner.resolveFilter(bytes, from: stamp))
+                XCTAssertEqual(proposal.scope, selected.scope)
+                XCTAssertEqual(proposal.revision, revision)
+                XCTAssertEqual(proposal.value.query, query.query)
+                XCTAssertNil(owner.resolveFilter(bytes, from: stamp))
+                XCTAssertNil(owner.resolve(try event(frame, "menu.pause"), from: stamp))
+                return proposal.value
+            }
+            XCTAssertEqual(try propose("reset"), query.resetting(mediaOnly: false))
+            XCTAssertEqual(try propose("kind.5").kind, .archive)
+            XCTAssertEqual(try propose("status.2").state, .complete)
+            XCTAssertNil(try propose("profile.0").profile)
+            let (stamp, frame) = try show(owner)
+            XCTAssertNotNil(owner.resolve(try event(frame, "menu.pause"), from: stamp))
+            XCTAssertNil(owner.resolveFilter(filterEvent(frame, "reset"), from: stamp))
+            let switched = try propose("profile.2")
+            XCTAssertEqual(switched.profile, other.id)
+            selected.filter?.value = switched
+            XCTAssertTrue(try XCTUnwrap(owner.refresh()).bytes.isEmpty)
+        }
+    }
+
+    func testFilterRevalidatesSiblingRowsAndCannotEnterRecent() throws {
+        var selected = selection([item("Example.txt")])
+        selected.filter = .init(value: DownloadFilter(), revision: UUID(), profiles: [profile])
+        let recent = Owner(host: .mac, window: window, recent: true) { selected }
+        XCTAssertTrue(try XCTUnwrap(recent.refresh()).bytes.isEmpty)
+        let owner = Owner(host: .mac, window: window, menus: true) { selected }
+        let (stamp, frame) = try show(owner)
+        let pause = try event(frame, "pause")
+        selected.filter?.revision = UUID()
+        XCTAssertNil(owner.resolve(pause, from: stamp))
+        XCTAssertNil(owner.resolveFilter(filterEvent(frame, "reset"), from: stamp))
+        let (current, fresh) = try show(owner)
+        XCTAssertNil(owner.resolveFilter(filterEvent(fresh, "status.0"), from: current))
+        XCTAssertNotNil(owner.resolve(try event(fresh, "pause"), from: current))
+    }
+
+    func testFilterRejectsStaleAndUnsupportedResults() throws {
+        var original = selection([item("Example.txt")])
+        var query = DownloadFilter()
+        query.query = "café"
+        original.filter = .init(value: query, revision: UUID(), profiles: [profile])
+        var selected = original
+        let owner = Owner(host: .windows, window: window, menus: true) { selected }
+        let changes: [(inout Owner.Selection) -> Void] = [
+            { $0.filter?.revision = UUID() },
+            { $0.filter?.value.query = "cafe\u{301}" },
+            { $0.workspace.profiles[0].name = "Changed" },
+            { $0.accessRevision += 1 },
+            { $0.filter = nil },
+        ]
+        for change in changes {
+            let (stamp, frame) = try show(owner)
+            let event = filterEvent(frame, "status.2")
+            change(&selected)
+            XCTAssertNil(owner.resolveFilter(event, from: stamp))
+            selected = original
+            XCTAssertNil(owner.resolveFilter(event, from: stamp))
+        }
+        let invalid: [(inout Owner.Selection) -> Void] = [
+            { $0.filter?.value.mediaOnly = true },
+            { $0.filter?.value.state = .complete },
+            { $0.filter?.value.kind = .image },
+            { $0.filter?.profiles.append(UUID()) },
+            { $0.filter?.profiles.append($0.scope.profile) },
+            { $0.items[0].record.profile = UUID() },
+            { $0.workspace.profiles[0].name = "Bad\nLabel" },
+            { $0.scope.profiles = .allEligible },
+        ]
+        for change in invalid {
+            selected = original
+            change(&selected)
+            XCTAssertTrue(try XCTUnwrap(owner.refresh()).bytes.isEmpty)
+        }
+        selected = original
+        selected.filter?.profiles = []
+        let (stamp, frame) = try show(owner)
+        for unsupported in ["profile.0", "profile.1", "kind.7", "status.5", "status.01", "reset|"] {
+            XCTAssertNil(owner.resolveFilter(filterEvent(frame, unsupported), from: stamp))
+        }
+        let next = try show(owner)
+        XCTAssertNil(owner.resolveFilter(filterEvent(frame, "reset"), from: stamp))
+        XCTAssertNotNil(owner.resolveFilter(filterEvent(next.1, "reset"), from: next.0))
+    }
+}
