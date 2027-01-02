@@ -143,7 +143,7 @@ pub extern "C" fn aven_footer_capture_create(platform: u32, state: u32) -> *mut 
     eidos::create_app(|| capture(platform, state, None))
 }
 
-/// Mac capture only. Preflight all Space presets and plus before host transfer.
+/// Mac capture only. Preflight all Space presets, Books and plus before host transfer.
 #[cfg(target_os = "macos")]
 #[no_mangle]
 pub extern "C" fn aven_footer_capture_create_with_tints(

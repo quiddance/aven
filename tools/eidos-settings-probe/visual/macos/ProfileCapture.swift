@@ -74,6 +74,7 @@ private enum ProfileCapture {
             else { throw Issue.resources }
             #if FOOTER
                 guard !presets.contains(where: { $0.symbol == "plus" }),
+                    AvenIconCatalog.commands(for: "books.vertical")?.isEmpty == false,
                     AvenIconCatalog.commands(for: "plus")?.isEmpty == false
                 else { throw Issue.resources }
             #endif
@@ -285,7 +286,9 @@ private enum ProfileCapture {
                 let pointer = aven_loading_capture_create(frame.dark ? 1 : 0, UInt32(frame.index), rgba)
             #elseif FOOTER
                 registry.registerTemplateImage("plus", image: AvenIcon.image("plus", size: 15))
-                registry.registerTemplateImage("footer.books.vertical", image: AvenIcon.image("books.vertical", size: 20))
+                registry.registerTemplateImage(
+                    "footer.books.vertical", image: AvenIcon.image("books.vertical", size: 20)
+                )
                 guard registry.hasTemplateImage("plus"), registry.hasTemplateImage("footer.books.vertical") else {
                     throw Issue.resources
                 }

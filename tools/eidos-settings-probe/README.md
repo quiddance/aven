@@ -183,12 +183,12 @@ Each delivery is a positive, strictly increasing little-endian UInt64 revision f
 
 ## Build on the Mac host
 
-Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `920cb43701b89963f67cf692dbbeda907c3195fc`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `6b96591b`. Use an isolated candidate slot.
+Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `920cb43701b89963f67cf692dbbeda907c3195fc`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `e871f315`. Run the following steps together in a [disposable build session](../../docs/BUILD_SESSIONS.md).
 
 ```zsh
 (
 set -e
-export CARGO_TARGET_DIR="$PWD/.local/rust"
+: "${AVEN_BUILD_SCRATCH:?disposable session required}" "${CARGO_TARGET_DIR:?}"
 cd tools/eidos-settings-probe
 cargo fmt --check
 cargo tree --offline --locked -i eidos
@@ -205,7 +205,7 @@ Check native definitions with Xcode LLVM. Expect one strong text definition of e
 
 ```zsh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-for lib in .local/rust/aarch64-apple-darwin/debug/libaven_settings_probe.a .local/rust/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
+for lib in "$CARGO_TARGET_DIR"/aarch64-apple-darwin/debug/libaven_settings_probe.a "$CARGO_TARGET_DIR"/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
   xcrun llvm-nm --no-llvm-bc --defined-only --extern-only "$lib" |
     grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_download_reveal_probe_create|aven_download_filter_probe_create|aven_download_empty_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_mac_search_probe_create|aven_mac_search_session_create|aven_about_probe_create|aven_archive_probe_create|aven_command_probe_create|aven_switcher_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
 done
@@ -216,16 +216,16 @@ Build the [synthetic consumer](native/main.swift) without launching it. Compile 
 ```zsh
 set -e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-out="$PWD/.local/settings-host"
+out="$AVEN_BUILD_SCRATCH/stage/settings-host"
 mkdir -p "$out"
 cp ../eidos/include/eidos_ui.h "$out/"
 printf 'module EidosBridge { header "eidos_ui.h" export * }\n' > "$out/module.modulemap"
 sources=(../eidos/backends/apple/*.swift)
 xcrun swiftc -j 4 -Onone -target arm64-apple-macosx14.0 -module-cache-path "$out/cache" -I "$out" -Xfrontend -import-module -Xfrontend EidosBridge -emit-library -static -emit-module -module-name EidosHost -emit-module-path "$out/EidosHost.swiftmodule" ${sources:#*/main.swift} -o "$out/libEidosHost.a"
-xcrun swift build --scratch-path .local/swift-build --target AvenCore -j 4 > "$out/build.log" 2>&1
+xcrun swift build --scratch-path "$AVEN_BUILD_SCRATCH/swift" --target AvenCore -j 4 > "$out/build.log" 2>&1
 tail -2 "$out/build.log"
-core="$PWD/.local/swift-build/debug"
-lib="$PWD/.local/rust/aarch64-apple-darwin/debug/libaven_settings_probe.a"
+core="$AVEN_BUILD_SCRATCH/swift/debug"
+lib="$CARGO_TARGET_DIR/aarch64-apple-darwin/debug/libaven_settings_probe.a"
 probe=tools/eidos-settings-probe/native
 xcrun swiftc -Onone -j 4 -target arm64-apple-macosx14.0 -package-name aven -module-cache-path "$out/cache" -I "$out" -I "$core/Modules" -import-objc-header "$probe/SettingsProbe.h" "$probe/main.swift" core/Sources/AvenCoreDesktopBridge/DesktopSettings{Navigation,Search,Transfer}.swift "$core"/AvenCore.build/*.swift.o "$out/libEidosHost.a" "$lib" -framework AppKit -framework CoreText -o "$out/SettingsHost"
 codesign --force --sign - "$out/SettingsHost"

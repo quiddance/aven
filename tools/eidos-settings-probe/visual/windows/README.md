@@ -223,5 +223,5 @@ reserved area, including any visible overflow within it. In each theme, states
 dock side changes the outer actions. The selected Space changes in place
 between the two positions in the middle. Pass `--footer` to the four-stream
 `frames.py` command above and compare every pixel via
-`desktop_snapshots.py paired`. Preserve the idle books glyph at 19 DIPs
-in main and 20 in the initial candidate.
+`desktop_snapshots.py paired`. Both collectors require the idle Books FontIcon at 19 DIPs.
+The candidate also checks that it cannot receive focus or pointer input.

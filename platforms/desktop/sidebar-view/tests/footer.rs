@@ -454,7 +454,7 @@ fn footer_feedback_follows_selection_and_palette_without_rebinding() {
 #[test]
 fn registered_mac_templates_keep_native_sizes_and_follow_selection() {
     // Deliberately distinct sentinels verify forwarding, not production colors.
-    let primary = eidos::Color(0x112233ff);
+    let primary = eidos::Color(0x112233aa);
     let secondary = eidos::Color(0x445566aa);
     let mut footer = Footer {
         platform: Platform::Mac,
@@ -539,6 +539,8 @@ fn registered_mac_templates_keep_native_sizes_and_follow_selection() {
     assert!(view.apply(Some(footer)));
     assert_eq!(icons(&ui), before);
     let changed = appearance(&mut ui);
+    assert_eq!(changed[&before[0].0].background_rgba, 0);
+    assert_eq!(changed[&before[1].0].background_rgba, 0x11223311);
     assert_eq!(changed[&before[0].1].foreground_rgba, secondary.0);
     assert_eq!(changed[&before[1].1].foreground_rgba, primary.0);
     assert!(events.borrow().is_empty());

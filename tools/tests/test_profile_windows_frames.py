@@ -16,6 +16,7 @@ SPEC = importlib.util.spec_from_file_location("profile_windows_frames", SOURCE)
 frames = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(frames)
 MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
+SIDEBAR_MAIN = "271a93bcce72dc4c88e16e425e9b67bd0f35a495"
 HEAD = "c" * 40
 BUILD = "b" * 64
 
@@ -83,7 +84,7 @@ class ProfileFrames(unittest.TestCase):
         self.check_pair(baseline, [462, 462, 410, 410] * 2)
 
     def test_new_tab_requires_four_complete_unpadded_resting_rows(self):
-        baseline = "40c5a02ff465a0097dd6cb204c49282e9c7a5246"
+        baseline = SIDEBAR_MAIN
         self.reject([*self.args, "--new-tab"])
         for widths, height, indexes in [((244, 300), 36, (0,)), ((300, 244), 37, (0,)), ((300, 244), 36, (0, 1))]:
             self.prepare(widths, height, indexes)
@@ -106,8 +107,26 @@ class ProfileFrames(unittest.TestCase):
                 ("sidebar-new-tab", "mount-0", "resting", "none"),
             )
 
+    def test_footer_requires_both_dock_sides_and_full_reserved_height(self):
+        for height, indexes in [(44, (0, 1, 2, 3)), (52, (0, 1)), (52, (0, 1, 3, 2))]:
+            self.prepare((320,), height, indexes)
+            self.reject([*self.args, "--footer"])
+        self.prepare((320,), 52, (0, 1, 2, 3))
+        self.args.append("--footer")
+        self.reject([*self.args[:4], SIDEBAR_MAIN, *self.args[5:]])
+        spec = self.check_pair(SIDEBAR_MAIN, [320] * 8)
+        self.assertEqual(
+            [(f["height"], f["journey"], f["state"], f["selection"]) for f in spec["frames"]],
+            [
+                (52, "sidebar-footer", f"{side}-{space}", space)
+                for side in ("left", "right")
+                for space in ("work", "home")
+            ]
+            * 2,
+        )
+
     def test_regular_tab_requires_all_twelve_ordered_full_rows(self):
-        baseline = "40c5a02ff465a0097dd6cb204c49282e9c7a5246"
+        baseline = SIDEBAR_MAIN
         for height, indexes in [(36, (0, 1, 2)), (37, (0, 1)), (37, (0, 2, 1))]:
             self.prepare((300, 244), height, indexes)
             self.reject([*self.args, "--regular-tab"])

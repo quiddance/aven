@@ -173,7 +173,15 @@ impl Controls {
     ) {
         let tints = self.tints.clone();
         let resting = selected.clone();
-        button.style(move || button_style(platform, tints.get(), resting()));
+        #[cfg(target_os = "macos")]
+        let mac_selection = self.templates.map(|(primary, _)| {
+            // Color.primary.opacity(0.10) multiplies the label's own opacity.
+            let alpha = ((primary.0 & 0xff) + 5) / 10;
+            Color((primary.0 & 0xffffff00) | alpha)
+        });
+        #[cfg(not(target_os = "macos"))]
+        let mac_selection = None;
+        button.style(move || button_style(platform, tints.get(), resting(), mac_selection));
         let tints = self.tints.clone();
         button.button_feedback(move || {
             // Eidos replaces the resting fill. On Mac, SidebarHover paints
@@ -310,7 +318,12 @@ impl Controls {
 /// Match both Aven desktop footers, including Eidos content button minima.
 pub const BUTTON_SIZE: u16 = 28;
 
-fn button_style(platform: Platform, tints: Tints, selected: bool) -> eidos::Style {
+fn button_style(
+    platform: Platform,
+    tints: Tints,
+    selected: bool,
+    mac_selection: Option<Color>,
+) -> eidos::Style {
     let size = f32::from(BUTTON_SIZE);
     let mut style = style! {width:size,height:size,min_width:size,min_height:size,shrink:0,padding_x:0,padding_y:0,radius:7,align:Align::Center,justify:Justify::Center,button_variant:ButtonVariant::Plain};
     let mac = platform == Platform::Mac;
@@ -319,7 +332,7 @@ fn button_style(platform: Platform, tints: Tints, selected: bool) -> eidos::Styl
     // WinUI SpaceButton uses SidebarStyle.result (11%, 35% in high contrast).
     if selected {
         style.background = Some(if mac {
-            tints.mac_row(false)
+            mac_selection.unwrap_or_else(|| tints.mac_row(false))
         } else {
             Color(rgb | if tints.high_contrast { 89 } else { 28 })
         });

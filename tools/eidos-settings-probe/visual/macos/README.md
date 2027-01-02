@@ -269,8 +269,10 @@ loading, menus, search editing and the complete Library remain outside it.
 Use the regular tab build inputs and replace `--regular-tab` with `--footer`.
 The output slot is `.local/visual-footer-mac` with the same `ProfileReference`
 and `ProfileMounted` binaries. Use the isolated guest procedure and repeat
-sequence above. Supply the verified AvenKit bundle to the reference and
-AvenIcons.ttf plus its LICENSE to the candidate.
+sequence above. Supply the verified AvenKit bundle to both executables and
+AvenIcons.ttf plus its LICENSE to the candidate. The candidate preflights
+the 84 Space presets, Books and plus before registering native templates.
+It checks the image, tint and accessibility of each mounted icon.
 
 Reviewed Aven main `271a93bcce72dc4c88e16e425e9b67bd0f35a495` on 2 January 2027.
 The reference uses the hash-checked [AvenView](../../../../platforms/macos/Sources/AvenUI/AvenView.swift)
