@@ -487,11 +487,95 @@ private final class WorkspaceHost {
         "Brave  search.brave.com", "Ecosia  ecosia.org",
     ]
 
+    private func lessonControls(_ page: UInt32, step: UInt32, body: NSView, scroll: NSScrollView)
+        -> (controls: [NSControl], activate: NSControl?)
+    {
+        let content = descendants(body)
+        func reveal(_ view: NSView) {
+            precondition(view.isDescendant(of: body))
+            view.scrollToVisible(view.bounds)
+            pane.layoutSubtreeIfNeeded()
+            precondition(visible(view))
+        }
+        @discardableResult
+        func caption(_ name: String) -> NSTextField {
+            let fields = content.compactMap { $0 as? NSTextField }.filter { $0.stringValue == name }
+            guard fields.count == 1, let field = fields.first else { fatalError("Missing setup caption " + name) }
+            reveal(field)
+            return field
+        }
+        func button(_ name: String) -> NSButton {
+            let control = setupButton(name)
+            let labels = descendants(control).compactMap { $0 as? NSTextField }.filter(visible)
+            precondition(labels.map(\.stringValue) == [name])
+            return control
+        }
+        let ready = page == 5
+        let back = button("Back")
+        let primary = button(ready ? "Start Browsing" : "Continue")
+        let footer = ready ? [back, primary] : [button("Skip Setup"), back, primary]
+        let before = footer.map { $0.convert($0.bounds, to: nil) }
+        let viewport = scroll.convert(scroll.bounds, to: nil)
+        precondition(footer.allSatisfy { !$0.isDescendant(of: body) })
+        precondition(before.allSatisfy { $0.maxY <= viewport.minY && abs($0.midY - before[0].midY) < 1 })
+        for (left, right) in zip(before, before.dropFirst()) { precondition(left.maxX <= right.minX) }
+        defer { precondition(footer.map { $0.convert($0.bounds, to: nil) } == before) }
+
+        let switches = content.compactMap { $0 as? NSSwitch }
+        if ready {
+            precondition(!content.contains { ($0 as? NSTextField)?.stringValue == "Couldn’t save setup." })
+            caption(step < 3 ? "Make yourself at home." : "Make yourself\nat home.")
+            caption("Aven is ready for you.")
+            caption("Want a quick look around?")
+            caption("Explore Aven")
+            let explore = button("Explore Aven")
+            precondition(explore.isDescendant(of: body))
+            let name = "Share diagnostics with Aven"
+            if step == 3 {
+                precondition(switches.isEmpty && !content.contains { ($0 as? NSTextField)?.stringValue == name })
+                return ([back, primary, explore], primary)
+            }
+            caption(name)
+            caption("Change anytime in Settings → Privacy.")
+            guard switches.count == 1, let toggle = switches.first, toggle.accessibilityLabel() == name,
+                toggle.isEnabled, toggle.state == (step == 1 ? .on : .off)
+            else { fatalError("Unexpected Ready reporting choice") }
+            reveal(toggle)
+            if step == 2 { reveal(explore) }
+            return ([back, primary, explore, toggle], step == 1 ? (toggle as NSControl) : explore)
+        }
+
+        precondition(switches.isEmpty)
+        let lessons = [
+            (
+                "Spaces and profiles", "A place for every part of your life. Separate profiles keep sign-ins apart.",
+                "Switch Spaces at the bottom of the sidebar.", "\u{F04E}", "Project brief"
+            ),
+            (
+                "Command bar", "Tabs, history and the web. One place to find them.",
+                "Press ⌘T to open the command bar.", "\u{F132}", "Search for trail"
+            ),
+            (
+                "Glance", "A small window for a quick detour.",
+                "Choose New Glance… from the File menu.", "\u{F003}", "Field Notes"
+            ),
+        ]
+        let (title, detail, instruction, glyph, example) = lessons[Int(step) - 1]
+        caption(title)
+        caption(detail)
+        caption(instruction)
+        let symbol = caption(glyph)
+        precondition(symbol.font?.familyName == "Aven Interface Icons" && symbol.font?.pointSize == 12)
+        caption(example)
+        return (footer, step == 1 ? primary : step == 2 ? back : footer[0])
+    }
+
     private func composedSetupControls(_ page: UInt32, step: UInt32) -> (controls: [NSControl], activate: NSControl?) {
         let scrolls = descendants(pane).compactMap { $0 as? NSScrollView }.filter(visible)
         guard scrolls.count == 1, let body = scrolls[0].documentView else {
             fatalError("Expected one scrollable setup body")
         }
+        if page == 5 || page == 6 { return lessonControls(page, step: step, body: body, scroll: scrolls[0]) }
         let title = page == 3 ? "Save and Continue" : page == 2 && step < 3 ? "Not Now" : "Continue"
         let back = setupButton("Back")
         let skip = setupButton("Skip Setup")
@@ -659,6 +743,7 @@ private final class WorkspaceHost {
         try await exerciseFooter()
         for page in UInt32(1)...3 { try await exerciseSetup(page) }
         for page in UInt32(1)...3 { try await exerciseSetup(page, composed: true) }
+        for page in UInt32(5)...6 { try await exerciseSetup(page, composed: true) }
     }
 
     static func main() {
