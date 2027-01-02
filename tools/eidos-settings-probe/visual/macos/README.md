@@ -90,8 +90,8 @@ Use the same host command with `--presets`. This passes `-D PRESETS` to both
 collectors and writes ProfileReference and ProfileMounted in the separate,
 bounded `.local/visual-preset-mac` slot. The original header mode still
 requires Eidos #58. Preset mode requires a clean Eidos
-`20a9906bec507fdef34b48486c455684b91b7be5` or a clean origin/main with
-identical tree `d7e6817d8aa1f0fe409053808d8bb22627aad5ea`.
+`920cb43701b89963f67cf692dbbeda907c3195fc` or a clean origin/main with
+identical tree `f05cc8b3b5be54616e9a634f3cfa2a97d941ad2c`.
 Supply the matching Settings probe archive with `aven_preset_capture_create`
 and the matching Apple host module, archive and header.
 
@@ -226,7 +226,7 @@ Use the host build command above with `--empty-downloads`. Supply the
 clean main checkout at `40c5a02ff465a0097dd6cb204c49282e9c7a5246`, its
 verified AvenUI debug objects, release Custos archive and pinned
 LoricaPreferences `d7d62a53e542f9364216e255d63cfd0d02608d61`. Use the
-same clean Eidos #63 tree as the preset check. Verify the candidate
+same clean Eidos #65 tree as the preset check. Verify the candidate
 Settings probe archive exports `aven_download_empty_probe_create`.
 The bounded output slot is `.local/visual-empty-downloads-mac` with
 `ProfileReference` and `ProfileMounted`.

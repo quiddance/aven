@@ -6,7 +6,7 @@ A click must disable playback immediately. A second click cannot produce a dupli
 
 ## Host build
 
-Use Apple Silicon and Xcode. Build the combined [settings probe archive](../README.md) with [Eidos #63](https://github.com/quiddance/eidos/tree/20a9906bec507fdef34b48486c455684b91b7be5), requiring one strong definition each of `aven_download_probe_create`, `aven_download_reveal_probe_create`, `aven_download_filter_probe_create` and `aven_download_empty_probe_create`. Use the [Mac Find build](../../eidos-find-probe/visual/macos/README.md) reference AvenKit objects, module maps and matching AppKit host library. Verify the reference icon source and catalog against the candidate. Set `debug` to the reference Swift debug directory, `host` to the EidosHost module directory and `lib` to the verified ARM64 archive. In zsh from the Aven root run the following without launching the executable.
+Use Apple Silicon and Xcode. Build the combined [settings probe archive](../README.md) with [Eidos #65](https://github.com/quiddance/eidos/tree/920cb43701b89963f67cf692dbbeda907c3195fc), requiring one strong definition each of `aven_download_probe_create`, `aven_download_reveal_probe_create`, `aven_download_filter_probe_create` and `aven_download_empty_probe_create`. Use the [Mac Find build](../../eidos-find-probe/visual/macos/README.md) reference AvenKit objects, module maps and matching AppKit host library. Verify the reference icon source and catalog against the candidate. Set `debug` to the reference Swift debug directory, `host` to the EidosHost module directory and `lib` to the verified ARM64 archive. In zsh from the Aven root run the following without launching the executable.
 
 ```zsh
 set -e
