@@ -95,15 +95,24 @@ identical tree `d7e6817d8aa1f0fe409053808d8bb22627aad5ea`.
 Supply the matching Settings probe archive with `aven_preset_capture_create`
 and the matching Apple host module, archive and header.
 
-The reference source for the manifest and comparator is
-`1e654a7df75cfda617b6b91ee2bd684488b9af43`. The verified object build and
-`--reference-root` remain `430a586276f1b90307ed8b6689ffbeac2e9a637b`.
-Both revisions must be available locally. Retain the link log and build
-receipt separately. The linker checks that the package manifest, dependency
-resolution, core and client Swift sources, resources and Mac bridge match
-between those revisions. It checks the shared preset and artwork inputs
-against the candidate too. Chromium embedder changes are outside this
-standalone view. No browser or store starts in preset mode.
+For this mode use a clean `--reference-root` at Aven main
+`4c7d4e1cc79047bea07133dc43fdff39b64df176` for the Swift build, generated
+reference view, manifest and comparator. Build from that checkout with
+`xcrun swift build --scratch-path "$REFERENCE_SCRATCH/swift" --disable-automatic-resolution -j 6 --target AvenUI`.
+Use a fresh Swift scratch directory and the verified release Custos archive
+at `$REFERENCE_SCRATCH/cargo/release/libcustos.a`. Preserve the separate link
+and build receipts, including the Swift description, modules and resource
+bundle hashes. The historical preset evidence remains at `1e654a7d` with
+objects built from `430a5862`. Never reuse those objects or restamp captures
+for this comparison.
+
+The new manifest requires LoricaPreferences. The linker checks
+`Package.resolved`, the clean `swift/checkouts/lorica` checkout at
+`6b96591b814217bcd0b93de9e72f4045b421d398`, and the complete tracked
+`sdk/swift` source set against the SwiftPM command and object inventory.
+It records the linked Lorica object digests. Keep the candidate distinct
+and verify the common preset catalog and artwork against the reference.
+No Chromium build, browser or store is involved in preset mode.
 
 First-party source review on 2 January 2027 used Aven's
 [SpaceIconPicker.swift](../../../../platforms/macos/Sources/AvenUI/SpaceIconPicker.swift)

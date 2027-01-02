@@ -2,6 +2,8 @@
 
 import hashlib
 import importlib.util
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -49,6 +51,43 @@ class PresetReference(unittest.TestCase):
                 self.assertRaises(SystemExit),
             ):
                 build.verify_preset_sources("root", "sdk")
+
+    def test_preset_requires_matching_lorica_sources_and_complete_object_set(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            ref = root / "scratch"
+            checkout = ref / "swift/checkouts/lorica"
+            debug = ref / "swift/debug"
+            source = checkout / "sdk/swift/Settings.swift"
+            obj = debug / "LoricaPreferences.build/Settings.swift.o"
+            for path in (source, obj):
+                path.parent.mkdir(parents=True)
+                path.touch()
+            pin = {"identity": "lorica", "state": {"revision": build.LORICA}}
+            resolved = root / "Package.resolved"
+            resolved.write_text(json.dumps({"pins": [pin]}))
+            command = {"moduleName": "LoricaPreferences", "sources": [str(source)], "objects": [str(obj)]}
+            with (
+                patch.dict(build.FIND, reference_sources=Mock(return_value=checkout)),
+                patch.object(build, "git", return_value="sdk/swift/Settings.swift"),
+                patch("builtins.print"),
+            ):
+
+                def verify(entry):
+                    return build.lorica_objects(root, ref, debug, {"reference": entry})
+
+                self.assertEqual(verify(command), [obj])
+                build.FIND["reference_sources"].assert_called_once_with(checkout, build.LORICA)
+                for field in ("sources", "objects"):
+                    with self.subTest(field=field), self.assertRaises(SystemExit):
+                        verify(dict(command, **{field: [str(root / Path(command[field][0]).name)]}))
+                obj.with_name("Extra.o").touch()
+                with self.assertRaises(SystemExit):
+                    verify(command)
+                obj.with_name("Extra.o").unlink()
+                resolved.write_text(json.dumps({"pins": []}))
+                with self.assertRaises(SystemExit):
+                    verify(command)
 
     def test_original_capture_inputs_remain_distinct(self):
         self.assertEqual(build.MAIN, "430a586276f1b90307ed8b6689ffbeac2e9a637b")
