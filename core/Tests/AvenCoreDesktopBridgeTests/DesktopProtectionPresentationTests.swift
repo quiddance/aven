@@ -342,3 +342,119 @@ final class DesktopProtectionPresentationTests: XCTestCase {
         withExtendedLifetime(owner) {}
     }
 }
+
+extension DesktopProtectionPresentationTests {
+    private typealias Ready = DesktopSetupReady
+
+    func testReadyGrantsBindOpeningAdmissionAndLiveObservation() throws {
+        let other = UUID()
+        for style in [Setup.Style.mac, .windows] {
+            let scope = Setup.Scope(window: window, opening: UUID(), style: style, profiles: [source, other])
+            let pane = Ready(scope: scope)
+            var progress = OnboardingProgress()
+            XCTAssertFalse(progress.advance())
+            let live = Ready.Source(
+                scope: scope, revision: 1, admitted: true,
+                observation: style == .mac
+                    ? .mac(
+                        progress: progress, tourRequested: false, importOnly: false, pending: true,
+                        awaitingChoice: false, reporting: false, failure: nil)
+                    : .windows(page: .ready, profile: source))
+            func action(_ verb: String) -> Data {
+                Data("1|\(window)|\(pane.session)|\(pane.revision)|\(verb)".utf8)
+            }
+            let bytes = try XCTUnwrap(pane.present(live))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+            XCTAssertEqual(
+                frame,
+                [
+                    "window": window.uuidString, "session": pane.session.uuidString, "revision": 1, "version": 1,
+                    "style": style.rawValue,
+                ] as NSDictionary)
+            let old = action("setupReady|tour")
+            XCTAssertNotNil(pane.present(live))
+            XCTAssertNil(pane.resolve(old, current: live))
+            XCTAssertEqual(pane.resolve(action("setupReady|tour"), current: live), .tour)
+            XCTAssertNil(pane.resolve(action("setupReady|finish"), current: live))
+            XCTAssertNotNil(pane.present(live))
+            XCTAssertEqual(pane.resolve(action("setupReady|back"), current: live), style == .mac ? .back : nil)
+            XCTAssertNotNil(pane.present(live))
+            XCTAssertEqual(pane.resolve(action("setupReady|finish"), current: live), .finish)
+            for verb in ["setupReporting|1", "setupNavigation|next", "setupReady|finish|"] {
+                XCTAssertNotNil(pane.present(live))
+                XCTAssertNil(pane.resolve(action(verb), current: live))
+                XCTAssertNil(pane.resolve(action("setupReady|finish"), current: live))
+            }
+            var denied = live, replaced = live, reopened = live, changed = live
+            denied.admitted = false
+            replaced.revision += 1
+            reopened.scope = Setup.Scope(window: window, opening: UUID(), style: style, profiles: scope.profiles)
+            changed.observation =
+                style == .mac
+                ? .mac(
+                    progress: progress, tourRequested: false, importOnly: false, pending: true,
+                    awaitingChoice: false, reporting: true, failure: nil)
+                : .windows(page: .ready, profile: other)
+            for stale in [denied, replaced, reopened, changed] {
+                XCTAssertNotNil(pane.present(live))
+                XCTAssertNil(pane.resolve(action("setupReady|finish"), current: stale))
+                XCTAssertNil(pane.resolve(action("setupReady|finish"), current: live))
+            }
+            XCTAssertNotNil(pane.present(live))
+            pane.retire()
+            XCTAssertNil(pane.resolve(action("setupReady|finish"), current: live))
+            for page in [DesktopOnboarding.Page.closed, .spaces, .saving, .ready] {
+                var invalid = live
+                invalid.observation = .windows(page: page, profile: page == .ready ? UUID() : source)
+                XCTAssertNil(pane.present(invalid))
+            }
+        }
+    }
+
+    func testReadyReportingNeedsPendingFirstRunChoiceAndExactDraft() throws {
+        let scope = Setup.Scope(window: window, opening: UUID(), style: .mac, profiles: [source])
+        let pane = Ready(scope: scope)
+        var progress = OnboardingProgress()
+        func read(
+            requested: Bool = false, importOnly: Bool = false, pending: Bool = true, awaiting: Bool = true,
+            choice: Bool = false, failure: Ready.Failure? = .save
+        ) -> Ready.Source {
+            Ready.Source(
+                scope: scope, revision: 1, admitted: true,
+                observation: .mac(
+                    progress: progress, tourRequested: requested, importOnly: importOnly,
+                    pending: pending, awaitingChoice: awaiting, reporting: choice, failure: failure))
+        }
+        func action(_ value: Int) -> Data {
+            Data("1|\(window)|\(pane.session)|\(pane.revision)|setupReporting|\(value)".utf8)
+        }
+        XCTAssertNil(pane.present(read()))
+        XCTAssertFalse(progress.advance())
+        let live = read()
+        for invalid in [read(requested: true), read(importOnly: true), read(pending: false)] {
+            XCTAssertNil(pane.present(invalid))
+        }
+        for choice in [true, false] {
+            let current = read(choice: choice)
+            let bytes = try XCTUnwrap(pane.present(current))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+            XCTAssertEqual(frame["reporting"] as? Bool, choice)
+            XCTAssertEqual(frame["failure"] as? String, "Couldn’t save setup.")
+            XCTAssertEqual(pane.resolve(action(choice ? 0 : 1), current: current), .reporting(!choice))
+            XCTAssertNotNil(pane.present(current))
+            XCTAssertNil(pane.resolve(action(choice ? 1 : 0), current: current))
+        }
+        for stale in [read(requested: true), read(awaiting: false), read(choice: true), read(failure: nil)] {
+            XCTAssertNotNil(pane.present(live))
+            XCTAssertNil(pane.resolve(action(1), current: stale))
+            XCTAssertNil(pane.resolve(action(1), current: live))
+        }
+        progress.back()
+        XCTAssertNil(pane.present(read()))
+        XCTAssertFalse(progress.advance())
+        XCTAssertNotNil(pane.present(read()))
+        XCTAssertFalse(progress.advance())
+        XCTAssertNil(pane.resolve(action(1), current: read()))
+        XCTAssertNil(pane.present(read()))
+    }
+}
