@@ -28,6 +28,21 @@ struct Sample {
     event: String,
 }
 
+fn choices() -> [(&'static str, &'static str, &'static str); 2] {
+    [
+        (WORK, "Space Work", "\u{F04D}"),
+        (HOME, "Space Home", "\u{F10A}"),
+    ]
+}
+
+fn outer_label(mac: bool) -> &'static str {
+    if mac {
+        "View Library"
+    } else {
+        "Downloads"
+    }
+}
+
 fn samples(mac: bool) -> [Sample; 5] {
     let window =
         include_str!("../../../platforms/desktop/desktop-view/tests/fixtures/window-v1.jsonl");
@@ -68,9 +83,8 @@ fn samples(mac: bool) -> [Sample; 5] {
             }
             content["footer"] = json!({
                 "style":if mac {"mac"} else {"windows"}, "width":320, "right":index == 1,
-                "downloadsLabel":if mac {"View Library"} else {"Downloads"},"newTabOnly":false,
-                "spaces":[{"id":WORK,"label":"Space Work","icon":"\u{F04D}"},
-                          {"id":HOME,"label":"Space Home","icon":"\u{F10A}"}]
+                "downloadsLabel":outer_label(mac),"newTabOnly":false,
+                "spaces":choices().map(|(id, label, icon)| json!({"id":id, "label":label, "icon":icon}))
             });
         }
         let action = actions[index];
@@ -111,5 +125,85 @@ pub extern "C" fn aven_footer_probe_sample(platform: u32, step: u32, event: u32)
     Bytes {
         data: data.as_ptr(),
         len: data.len(),
+    }
+}
+
+/// One idle frame per guest host. Transfer or destroy on the creating thread.
+#[no_mangle]
+pub extern "C" fn aven_footer_capture_create(platform: u32, state: u32) -> *mut Ui {
+    use aven_sidebar_view::footer::{Footer, FooterView, Platform, Space};
+    let platform = match platform {
+        1 => Platform::Mac,
+        2 => Platform::Windows,
+        _ => return std::ptr::null_mut(),
+    };
+    if state > 3 {
+        return std::ptr::null_mut();
+    }
+    eidos::create_app(|| {
+        let mut ui = Ui::new("Footer", "space.aven.footercapture", 320., 44.);
+        let intents = ui.host_intents();
+        let view = FooterView::mount(&mut ui, move |_| {
+            intents.send(b"unexpected footer activation");
+        });
+        let spaces = choices().map(|(id, label, icon)| Space {
+            id: id.into(),
+            label: label.into(),
+            icon: icon.into(),
+        });
+        assert!(view.apply(Some(Footer {
+            window: WINDOW.into(),
+            presentation: "AAAAAAAA-BBBB-CCCC-DDDD-000000000041".into(),
+            platform,
+            right: state & 2 != 0,
+            selected: spaces[(state & 1) as usize].id.clone(),
+            downloads_label: outer_label(platform == Platform::Mac).into(),
+            spaces: spaces.into(),
+            new_tab_only: false,
+        })));
+        eidos::on_cleanup(move || drop(view));
+        ui
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn footer_matrix_has_four_buttons_and_one_selected_space() {
+        for (platform, state) in [(0, 0), (3, 0), (1, 4), (2, u32::MAX)] {
+            assert!(aven_footer_capture_create(platform, state).is_null());
+        }
+        for platform in [1, 2] {
+            for state in 0..4 {
+                let ptr = aven_footer_capture_create(platform, state);
+                assert!(!ptr.is_null());
+                // SAFETY: this thread owns each fresh root and releases it once.
+                unsafe {
+                    let nodes = (*ptr).inspect();
+                    let button = |label: &str| {
+                        let mut matches = nodes.iter().filter(|node| node.label == label);
+                        let id = matches.next().unwrap().id;
+                        assert!(matches.next().is_none());
+                        id
+                    };
+                    button(outer_label(platform == 1));
+                    button("Create New");
+                    let spaces = [button("Space Work"), button("Space Home")];
+                    let mut commands = eidos::Commands::default();
+                    assert_eq!(eidos::eidos_ui_updates(ptr, &mut commands), 1);
+                    let mut selected = Vec::new();
+                    for index in 0..commands.len {
+                        let command = &*commands.data.add(index);
+                        if command.op == 35 && command.checked != 0 {
+                            selected.push(command.id);
+                        }
+                    }
+                    assert_eq!(selected, [spaces[(state & 1) as usize]]);
+                    eidos::eidos_ui_destroy(ptr);
+                }
+            }
+        }
     }
 }
