@@ -237,7 +237,10 @@ struct Frame {
                     buttons.count == 1, let button = buttons.first, button.isEnabled,
                     button.accessibilityLabel() == "Filter Downloads", button.toolTip == "Filter Downloads",
                     !button.isHiddenOrHasHiddenAncestor, !button.bounds.isEmpty,
-                    descendants(button, NSTextField.self).map(\.stringValue) == ["Filter"],
+                    button.bounds.width == 36, descendants(button, NSTextField.self).isEmpty,
+                    descendants(button, NSImageView.self).count == 1,
+                    let glyph = descendants(button, NSImageView.self).first,
+                    !glyph.isHiddenOrHasHiddenAncestor, !glyph.bounds.isEmpty, glyph.image?.isTemplate == true,
                     fields.allSatisfy({ !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty }),
                     fields.filter({ !$0.isEditable && !$0.isDescendant(of: button) }).map(\.stringValue)
                         == ["\u{F132}", "No Downloads Yet", "Your downloaded files will appear here."]

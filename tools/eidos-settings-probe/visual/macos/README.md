@@ -249,7 +249,7 @@ no failure, no selection, no previews or pages before and after capture.
 Use the disposable guest procedure above. Stage the verified
 `Aven_AvenKit.bundle` for both programs and `AvenIcons.ttf` and `LICENSE`
 for the candidate. The candidate receives the [empty snapshot](../../src/download_filter.rs)
-with the shared search field, a 14-point Filter template and a bold
+with the shared search field, a compact 16-point Filter template and a bold
 48-point empty icon. It requires the Mac prompt and accessible name
 `Search Downloads…`. No editor or menu interaction is performed.
 

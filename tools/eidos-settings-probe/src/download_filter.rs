@@ -82,7 +82,10 @@ unsafe fn create(window: Bytes, platform: u32, empty: bool) -> *mut Ui {
                         | "line.3.horizontal.decrease.circle"
                 ) || (platform == 2 && key == "xmark")
             },
-            signal(false),
+            // The blank Mac fixture exercises the compact Filter supplied by
+            // the host. The populated fixture still covers the full label.
+            // This is a fixture input, never a query-dependent sizing rule.
+            signal(platform == 1 && empty),
             |ui| {
                 field = LibraryField::mount(
                     ui,

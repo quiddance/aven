@@ -217,7 +217,7 @@ private enum ProfileCapture {
             let registry = EidosNativeRegistry()
             #if EMPTY_DOWNLOADS
                 for (key, size) in [
-                    ("play.fill", 16), ("pause.fill", 16), ("line.3.horizontal.decrease.circle", 14),
+                    ("play.fill", 16), ("pause.fill", 16), ("line.3.horizontal.decrease.circle", 16),
                     ("arrow.down.circle", 48),
                 ] {
                     let image = AvenIcon.image(key, size: CGFloat(size), bold: key == "arrow.down.circle")

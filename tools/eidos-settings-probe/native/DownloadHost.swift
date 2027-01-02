@@ -27,7 +27,8 @@ enum DownloadHost {
         for key in keys {
             precondition(AvenIconCatalog.commands(for: key)?.isEmpty == false, "Missing Aven template")
             let arrow = key == "arrow.down.circle"
-            let size: CGFloat = arrow ? 48 : (key == "line.3.horizontal.decrease.circle" ? 14 : 16)
+            let wideFilter = sample == .rows && key == "line.3.horizontal.decrease.circle"
+            let size: CGFloat = arrow ? 48 : (wideFilter ? 14 : 16)
             registry.registerTemplateImage(key, image: AvenIcon.image(key, size: size, bold: arrow))
             precondition(registry.hasTemplateImage(key))
         }
@@ -131,7 +132,8 @@ enum DownloadHost {
             guard buttons.count == (empty ? 1 : 2),
                 let button = buttons.first(where: { $0.accessibilityLabel() == "Filter Downloads" }),
                 button.toolTip == "Filter Downloads",
-                controls(button, NSTextField.self).map(\.stringValue) == ["Filter"]
+                controls(button, NSTextField.self).map(\.stringValue) == (empty ? [] : ["Filter"]),
+                !empty || button.bounds.width == 36
             else { fatalError("Wrong Library filter") }
             precondition(buttons.allSatisfy { $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty })
             if let editor { precondition(input === editor && button === filter, "Header replaced") }
@@ -141,7 +143,7 @@ enum DownloadHost {
             guard icons.count == (state == "rows" ? 1 : 2),
                 let glyph = icons.first(where: { $0.isDescendant(of: button) })
             else { fatalError("Missing Library filter icon") }
-            template(glyph, "line.3.horizontal.decrease.circle", size: 14)
+            template(glyph, "line.3.horizontal.decrease.circle", size: empty ? 16 : 14)
             if state != "rows" {
                 guard let arrow = icons.first(where: { !$0.isDescendant(of: button) }) else {
                     fatalError("Missing empty icon")
