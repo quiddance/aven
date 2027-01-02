@@ -80,7 +80,28 @@ private final class EssentialsHost {
         pane.layoutSubtreeIfNeeded()
     }
 
-    private func verify(_ count: Int) -> (last: NSButton, heading: CGFloat, width: CGFloat) {
+    private func verifyFace(_ tile: NSButton, text: String, favicon: Bool) async throws {
+        let images = controls(tile, NSImageView.self)
+        precondition(images.count == (favicon ? 1 : 0))
+        if let view = images.first {
+            try await wait {
+                view.image != nil && !self.controls(tile, NSTextField.self).contains { $0.stringValue == "\u{F0F0}" }
+            }
+            guard visible(view), view.bounds.size == CGSize(width: 24, height: 24),
+                let bitmap = view.image?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                bitmap.width == 1, bitmap.height == 1,
+                let pixel = NSBitmapImageRep(cgImage: bitmap).colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB)
+            else { fatalError("Missing decoded Essential favicon") }
+            precondition(
+                [pixel.redComponent, pixel.greenComponent, pixel.blueComponent, pixel.alphaComponent].map {
+                    Int(($0 * 255).rounded())
+                } == [41, 109, 233, 255])
+        }
+        let labels = controls(tile, NSTextField.self).filter { !$0.stringValue.isEmpty }
+        precondition(labels.count == 1 && visible(labels[0]) && labels[0].stringValue == text)
+    }
+
+    private func verify(_ count: Int) async throws -> (tiles: [NSButton], heading: CGFloat, width: CGFloat) {
         requireKey()
         let all = buttons()
         func button(_ name: String) -> NSButton {
@@ -96,6 +117,11 @@ private final class EssentialsHost {
         }
         precondition(all.filter { $0.accessibilityLabel()?.hasPrefix("Essential ") == true }.count == count)
         let tiles = (1...count).map { button("Essential Site \($0)") }
+        for (index, tile) in tiles.enumerated() {
+            let favicon = index == (count == 5 ? 4 : 0)
+            let text = favicon ? (count == 5 ? "10" : "3") : (index == 0 ? "\u{F0F0}" : "Site \(index + 1)")
+            try await verifyFace(tile, text: text, favicon: favicon)
+        }
         let boxes = tiles.map { frame($0) }
         let first = boxes[0]
         for i in 1..<min(count, 4) {
@@ -107,17 +133,18 @@ private final class EssentialsHost {
         let heading = frame(button("Work"))
         precondition(boxes.allSatisfy { $0.maxY <= heading.minY })
         precondition(heading.maxY <= frame(button("Pinned")).minY)
-        return (tiles[count - 1], heading.minY, first.width)
+        return (tiles, heading.minY, first.width)
     }
 
     private func exercise(_ host: EidosHost) async throws {
         send("initial", to: host)
-        let original = verify(5)
-        let stale = queued(original.last)
-        original.last.performClick(nil)
+        let original = try await verify(5)
+        let stale = queued(original.tiles[4])
+        original.tiles[4].performClick(nil)
         try await expect("activate:5")
         send("shrink", to: host)
-        let reduced = verify(2)
+        let reduced = try await verify(2)
+        precondition(original.tiles[0] === reduced.tiles[0] && original.tiles[1] === reduced.tiles[1])
         precondition(reduced.heading < original.heading && reduced.width > original.width)
         stale()
         try await Task.sleep(for: .milliseconds(100))

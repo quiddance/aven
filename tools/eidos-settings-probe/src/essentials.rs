@@ -30,6 +30,48 @@ fn page(count: usize) -> Vec<u8> {
     .expect("fixed sidebar frame")
 }
 
+// The synthetic one-pixel RGBA PNG from eidos-sidebar-check's checkCounts.
+const PIXEL: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 208, 204, 125, 249, 31, 0,
+    4, 193, 2, 127, 218, 177, 143, 168, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+fn decorate(sidebar: &SidebarView, platform: Platform, count: usize) -> bool {
+    let presentation = id(count);
+    let mac = platform == Platform::Mac;
+    let style = if mac { "mac" } else { "windows" };
+    let (site, badge) = if count == 5 { (5, 10) } else { (1, 3) };
+    let artwork = |n: usize, kind: &str, bytes: &[u8]| {
+        let tab = id(10 + n);
+        let frame = json!({
+            "version":1,"window":id(0),"space":id(1),"presentation":presentation,
+            "revision":1,"tab":tab,"style":style,"kind":kind,"icon":"",
+            "label":format!("Essential Site {n}"),
+            "help":if mac { format!("Site {n}") } else { String::new() }
+        });
+        sidebar.apply_essential_icon(
+            platform,
+            &presentation,
+            &tab,
+            1,
+            Some((frame.to_string().as_bytes(), bytes)),
+        )
+    };
+    let counts = json!({
+        "version":1,"window":id(0),"space":id(1),"presentation":presentation,
+        "revision":1,"style":style,"counts":[{"tab":id(10 + site),"count":badge}]
+    });
+    (site == 1 || artwork(1, "globe", &[]))
+        && artwork(site, "favicon", PIXEL)
+        && sidebar.apply_counts(
+            platform,
+            &presentation,
+            1,
+            Some(counts.to_string().as_bytes()),
+        )
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
     Initial,
@@ -91,6 +133,9 @@ pub extern "C" fn aven_essentials_probe_create(platform: u32) -> *mut Ui {
             };
             if !sidebar.apply_with_heading(&heading, &id(0), &id(1), Some((header, &page(count)))) {
                 return Err("Rejected Essentials frame".into());
+            }
+            if !decorate(&sidebar, platform, count) {
+                return Err("Rejected Essentials artwork or counts".into());
             }
             step.set(next);
             Ok(())
