@@ -296,6 +296,36 @@ struct Probe : HiddenHost<Probe> {
                 AX::GetItemStatus(Ready(archive)) == L"Selected" &&
                 Ready(spaces) == rail && Ready(back) == exitButton,
             "wrong archive content or replaced rail");
+    editor = query;
+    Edit(L"Missing", &Probe::EmptyArchive);
+  }
+
+  void EmptyArchive() {
+    phase = "Archived Tabs no matches";
+    if (Await(L"library.clear", &Probe::EmptyArchive))
+      return;
+    Require(pending.empty() &&
+                surface.Control<Field>(L"library.search") == editor &&
+                editor.Text() == L"Missing" &&
+                CountText(surface.root, L"\u6771\u4EAC") == 0 &&
+                CountText(surface.root, L"No Matches") == 1 &&
+                CountText(surface.root, L"Try another search.") == 1 &&
+                CountText(surface.root, L"\uE7B8") == 1,
+            "wrong empty archive or replaced editor");
+    Invoke(L"library.clear", "clear", &Probe::ArchiveRestored);
+  }
+
+  void ArchiveRestored() {
+    phase = "Archived Tabs cleared";
+    Require(pending.empty() &&
+                surface.Control<Field>(L"library.search") == editor &&
+                editor.Text().empty() &&
+                CountText(surface.root, L"\u6771\u4EAC") == 1 &&
+                CountText(surface.root, L"No Matches") == 0 &&
+                CountText(surface.root, L"Try another search.") == 0 &&
+                CountText(surface.root, L"\uE7B8") == 0,
+            "archive results did not replace empty message");
+    editor = nullptr;
     Invoke(spaces, "spaces", &Probe::Back);
   }
 
