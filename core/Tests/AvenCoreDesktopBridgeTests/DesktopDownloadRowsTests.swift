@@ -243,9 +243,9 @@ final class DesktopDownloadRowsTests: XCTestCase {
 }
 
 extension DesktopDownloadRowsTests {
-    private func completed() -> Owner.Item {
+    private func completed(_ host: Owner.Host) -> Owner.Item {
         var value = item("Example.txt", .complete)
-        value.record.path = "/secret/café"
+        value.record.path = host == .windows ? #"C:\secret\café"# : "/secret/café"
         value.record.fileIdentity = "private-identity"
         value.capabilities = .init(filePresent: true, verifiedPreview: true, copyFile: true, windowsMask: 0xE3)
         return value
@@ -253,7 +253,7 @@ extension DesktopDownloadRowsTests {
 
     func testRegularMenusUseOnlyPublicLabelsAndDistinctProposals() throws {
         for host in [Owner.Host.mac, .windows] {
-            let selected = selection([completed()])
+            let selected = selection([completed(host)])
             let legacy = Owner(host: host, window: window) { selected }
             XCTAssertNil(try show(legacy).1.rows.first?.menu)
             let owner = Owner(host: host, window: window, menus: true) { selected }
@@ -289,7 +289,7 @@ extension DesktopDownloadRowsTests {
 
     func testMenuRevalidatesExactEvidenceAndConsumesChangedGrants() throws {
         for host in [Owner.Host.mac, .windows] {
-            var selected = selection([completed()])
+            var selected = selection([completed(host)])
             let owner = Owner(host: host, window: window, menus: true) { selected }
             let changes: [(inout Owner.Selection) -> Void] = [
                 { $0.accessRevision += 1 },
@@ -305,7 +305,7 @@ extension DesktopDownloadRowsTests {
                 { $0.items[0].record.fileIdentity = "replacement" },
                 { $0.items[0].capabilities?.copyFile = false },
                 { $0.items[0].externallyRemoved = true },
-                { $0.items[0] = self.completed() },
+                { $0.items[0] = self.completed(host) },
             ]
             for change in changes {
                 let original = selected
@@ -323,7 +323,7 @@ extension DesktopDownloadRowsTests {
         for host in [Owner.Host.mac, .windows] {
             var selected = selection(
                 (0..<17).map { index in
-                    var row = completed()
+                    var row = completed(host)
                     row.record.id = "private-\(index)"
                     return row
                 })
@@ -336,8 +336,69 @@ extension DesktopDownloadRowsTests {
         }
     }
 
+    func testFileActionsRequireNativeAbsolutePathOnPresentationAndDispatch() throws {
+        for host in [Owner.Host.mac, .windows] {
+            let valid = completed(host)
+            var selected = selection([valid])
+            let owner = Owner(host: host, window: window, menus: true) { selected }
+            let prefix = host == .mac ? "/secret/" : #"C:\secret\"#
+            let paths = [
+                "relative", prefix + "./file", prefix + "../file", prefix + "f\0ile",
+                completed(host == .mac ? .windows : .mac).record.path,
+            ]
+            for path in paths {
+                selected.items = [valid]
+                let (stamp, frame) = try show(owner)
+                selected.items[0].record.path = path
+                XCTAssertNil(owner.resolve(try event(frame, "menu.open"), from: stamp))
+                let (invalidStamp, invalid) = try show(owner)
+                let menu = try XCTUnwrap(invalid.rows.first?.menu)
+                for verb in ["open", "copyFile", "preview", "reveal"] {
+                    XCTAssertFalse(menu.contains { $0.action == verb && $0.enabled })
+                    XCTAssertNil(owner.resolve(try event(invalid, "menu." + verb), from: invalidStamp))
+                }
+            }
+        }
+    }
+
+    func testWindowsDirectPlaybackRequiresCurrentMenuAuthority() throws {
+        var selected = selection([item("Example.txt")])
+        let owner = Owner(host: .windows, window: window, menus: true) { selected }
+        let legacy = Owner(host: .windows, window: window) { selected }
+        XCTAssertEqual(try show(owner).1.rows.first?.actions.count, 0)
+        let grants: [(Owner.Action, UInt32)] = [(.pause, 4), (.cancel, 16), (.resume, 8)]
+        for (action, mask) in grants {
+            selected.items[0].record.paused = action == .resume
+            selected.items[0].record.canResume = action == .resume
+            selected.items[0].capabilities = .init(
+                filePresent: false, verifiedPreview: false, copyFile: false, windowsMask: mask)
+            let (stamp, frame) = try show(owner)
+            XCTAssertEqual(frame.rows.first?.actions.map(\.action), [action.rawValue])
+            let denied = action == .cancel ? "pause" : "cancel"
+            XCTAssertNil(owner.resolve(try event(frame, denied), from: stamp))
+            let click = try event(frame, action.rawValue)
+            let result = owner.resolve(click, from: stamp)
+            XCTAssertEqual(result?.action, action)
+            XCTAssertEqual(result?.menu, false)
+            XCTAssertNil(owner.resolve(click, from: stamp))
+
+            let (next, refreshed) = try show(owner)
+            let pending = try event(refreshed, action.rawValue)
+            selected.items[0].capabilities?.windowsMask = 0
+            XCTAssertNil(owner.resolve(pending, from: next))
+            let (oldStamp, oldFrame) = try show(legacy)
+            XCTAssertEqual(legacy.resolve(try event(oldFrame, action.rawValue), from: oldStamp)?.action, action)
+            selected.items[0].capabilities?.windowsMask = mask
+            XCTAssertNil(owner.resolve(pending, from: next))
+
+            let (last, row) = try show(owner)
+            selected.items[0].capabilities = nil
+            XCTAssertNil(owner.resolve(try event(row, action.rawValue), from: last))
+        }
+    }
+
     func testMenusFollowPlatformAvailabilityAndKeepPlaybackSeparate() throws {
-        var row = completed()
+        var row = completed(.mac)
         row.capabilities?.filePresent = false
         row.record.id = "capture:example"
         var selected = selection([row])

@@ -223,7 +223,9 @@ final class DesktopDownloadRows {
         let record = item.record
         let present =
             capabilities.filePresent && !item.externallyRemoved && record.fileIdentity?.isEmpty == false
-            && record.previewPath(acceptsPath: { host == .mac ? $0.hasPrefix("/") : !$0.isEmpty }) != nil
+            && record.previewPath(acceptsPath: {
+                !$0.utf8.contains(0) && DesktopDownloadPath.isAbsolute($0, windows: host == .windows)
+            }) != nil
         var result: [Choice] = []
         func append(_ action: Action, _ label: String, _ enabled: Bool) {
             if host == .windows && (!enabled || capabilities.windowsMask & action.windowsBit == 0) { return }
@@ -293,9 +295,17 @@ final class DesktopDownloadRows {
                     }
             })
         else { return nil }
+        let menu = choices(item, display: display)
+        var actions = controls(record, display)
+        if menus && host == .windows {
+            // Direct playback and context actions share the same native grant.
+            actions.removeAll { control in
+                menu?.contains { $0.enabled && $0.action == control.action } != true
+            }
+        }
         return Row(
             id: id, title: name, status: status, running: running, progress: progress,
-            actions: controls(record, display), menu: choices(item, display: display))
+            actions: actions, menu: menu)
     }
 
     private var stamp: Stamp { Stamp(revision: revision, lifetime: lifetime) }
@@ -363,9 +373,11 @@ final class DesktopDownloadRows {
             action != .resume || (handle.canResume && item.record.canResume),
             let fresh = row(item, id: shown.id, count: 0), fresh.title == shown.title, fresh.running == shown.running
         else { return nil }
+        if menu != nil || (menus && host == .windows) {
+            guard let evidence = handle.evidence, Evidence(item) == evidence else { return nil }
+        }
         if let menu {
-            guard let evidence = handle.evidence, Evidence(item) == evidence, fresh.menu?.contains(menu) == true
-            else { return nil }
+            guard fresh.menu?.contains(menu) == true else { return nil }
         } else if !fresh.actions.contains(where: { $0.action == action }) {
             return nil
         }
