@@ -625,7 +625,11 @@ fn footer(host: Host, address: &str) {
     let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
     mount_window_with_page(&mut ui, line(), host).unwrap();
     let mut retained = None;
-    for label in ["Downloads", "Space Home", "Create New"] {
+    let outer = match host {
+        Host::Mac => "View Library",
+        Host::Windows => "Downloads",
+    };
+    for label in [outer, "Space Home", "Create New"] {
         frame(&mut ui);
         let page = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
         let controls = [node(&ui, FIELD).id, node(&ui, address).id, page];

@@ -1186,7 +1186,7 @@ extension DesktopWindowTransfer {
             guard
                 let encoded = try? JSONSerialization.data(withJSONObject: [
                     "style": source.host.rawValue, "width": source.width, "right": model.sidebarPosition == .right,
-                    "downloadsLabel": "Downloads", "newTabOnly": false, "spaces": spaces,
+                    "downloadsLabel": mac ? "View Library" : "Downloads", "newTabOnly": false, "spaces": spaces,
                 ]), encoded.count <= 128 * 1024
             else { return nil }
             self.source = source
