@@ -9,6 +9,45 @@ private func send(_ line: Data) throws {
     try FileHandle.standardOutput.write(contentsOf: bytes)
 }
 
+private func checkRowMenus(
+    _ binding: DesktopSidebarBinding, _ state: DesktopSidebarState, _ owner: DesktopWorkspace,
+    _ workspace: Workspace, _ tab: UUID
+) throws -> Bool {
+    typealias Menu = DesktopTabMenu
+    let store = UUID()
+    let space = state.spaceID
+    let expected: [Menu.Effect] = [.duplicate(space: space, tab: tab), .window(space: space, tab: tab)]
+    for windows in [false, true] {
+        for effect in expected {
+            guard let shown = binding.present(state) else { return false }
+            let scope = DesktopSpaceAccess.Scope(window: state.windowID, space: space, generation: shown.token)
+            let menu =
+                windows
+                ? Menu(scope: scope, owner: owner, tab: tab)
+                : Menu(scope: scope, macSource: store, tab: tab)
+            defer { menu.retire() }
+            let source = Menu.Source(
+                workspace: .init(
+                    scope: scope, admitted: binding.isCurrent(state),
+                    availability: windows
+                        ? .windows
+                        : .macOS(
+                            source: store, revision: 1, workspace: workspace, isPrivate: false,
+                            accessible: Set(workspace.profiles.map(\.id)))),
+                host: windows ? .windows(row: 9, duplicate: true, window: 10) : .macOS(showWindow: true))
+            guard let frame = menu.present(source) else { return false }
+            try send(Data(shown.token.uuidString.utf8))
+            try send(shown.bytes)
+            try send(frame)
+            guard let reply = readLine(), binding.isCurrent(state) else { return false }
+            let bytes = Data(reply.utf8)
+            guard menu.resolve(bytes, current: source) == effect, menu.resolve(bytes, current: source) == nil
+            else { return false }
+        }
+    }
+    return true
+}
+
 private func exchange() throws -> Bool {
     let files = FileManager.default
     let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -92,7 +131,10 @@ private func exchange() throws -> Bool {
         }
     }
     try send(Data())
-    guard readLine() == "cleared", readLine() == nil, owner.revision == revision else { return false }
+    guard readLine() == "cleared",
+        try checkRowMenus(binding, state, owner, workspace, regular.id),
+        readLine() == nil, owner.revision == revision
+    else { return false }
     return try Data(contentsOf: path) == before
 }
 
