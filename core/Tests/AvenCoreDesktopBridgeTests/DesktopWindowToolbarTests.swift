@@ -468,12 +468,26 @@ extension DesktopWindowToolbarTests {
 }
 
 extension DesktopWindowToolbarTests {
+    private func drain(
+        _ root: Root, _ batch: Root.FindBatch, state: DesktopSidebarState,
+        current: () -> (Bool, Bool)
+    ) -> [Root.FindOwner.Effect] {
+        var effects: [Root.FindOwner.Effect] = []
+        root.drainFindBatch(batch, state: state, current: current) {
+            effects.append($0); return true
+        }
+        return effects
+    }
+
     private func withBatch(
+        toolbarRead: @escaping () -> Void = {},
         _ check: (Root, Root.FindOwner, DesktopSidebarState, Root.FindBatch, ToolbarFixture) throws -> Void
     ) throws {
         let fixture = try ToolbarFixture()
         let state = try state(fixture)
-        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        let root = Root(owner: fixture.owner, window: fixture.window) {
+            toolbarRead(); return fixture.selection
+        }
         let find = Root.FindOwner(host: .windows)
         let snapshot = Root.Find(
             document: 1, generation: 1, queryRevision: 1, count: "", spokenCount: "",
@@ -486,7 +500,7 @@ extension DesktopWindowToolbarTests {
         try check(root, find, state, batch, fixture)
         XCTAssertFalse(batch.append(Data()))
         XCTAssertTrue(
-            root.drainFindBatch(batch, state: state) {
+            drain(root, batch, state: state) {
                 XCTFail(); return (true, false)
             }.isEmpty)
     }
@@ -513,7 +527,7 @@ extension DesktopWindowToolbarTests {
             ] {
                 XCTAssertTrue(batch.append(try envelope(state, payload)))
             }
-            let effects = root.drainFindBatch(batch, state: state) { (true, false) }
+            let effects = drain(root, batch, state: state) { (true, false) }
             guard effects.count == 2, case .search(1, _, "seed", true, false) = effects[0], case .stop(1) = effects[1]
             else { return XCTFail() }
             XCTAssertFalse(find.canNavigate)
@@ -528,10 +542,10 @@ extension DesktopWindowToolbarTests {
             }
             let sibling = DesktopSidebarState(windowID: UUID(), spaceID: state.spaceID)
             XCTAssertTrue(
-                root.drainFindBatch(batch, state: sibling) {
+                drain(root, batch, state: sibling) {
                     XCTFail(); return (true, false)
                 }.isEmpty)
-            let effects = root.drainFindBatch(batch, state: state) { (true, false) }
+            let effects = drain(root, batch, state: state) { (true, false) }
             guard effects.count == 3, case .search(1, _, "seed", true, false) = effects[0],
                 case .stop(1) = effects[1], case .focusPage(1) = effects[2]
             else { return XCTFail() }
@@ -545,7 +559,7 @@ extension DesktopWindowToolbarTests {
                 XCTAssertTrue(batch.append(try envelope(state, self.editQuery)))
                 XCTAssertTrue(batch.append(try envelope(state, self.advance)))
                 var reads = 0
-                let effects = root.drainFindBatch(batch, state: state) {
+                let effects = drain(root, batch, state: state) {
                     reads += 1
                     XCTAssertFalse(root.clear { _ in true })
                     if reads == 2 && replace {
@@ -555,9 +569,62 @@ extension DesktopWindowToolbarTests {
                     return (true, reads == 2 && !replace)
                 }
                 XCTAssertEqual(reads, 2)
-                XCTAssertEqual(effects.count, replace ? 0 : 1)
+                XCTAssertEqual(effects.count, 1)
                 XCTAssertTrue(find.owns(root.root, generation: replace ? 2 : 1, on: 1))
             }
+        }
+    }
+
+    func testBatchSearchRejectionPrecedesDependentNavigation() throws {
+        for rejected in 0...1 {
+            try withBatch { root, _, state, batch, _ in
+                for payload in [self.editQuery, self.advance, self.advance] {
+                    XCTAssertTrue(batch.append(try envelope(state, payload)))
+                }
+                var continuations: [Bool] = []
+                root.drainFindBatch(batch, state: state, current: { (true, false) }) { effect in
+                    guard case .search(1, _, "seed", true, let next) = effect else { XCTFail(); return false }
+                    continuations.append(next)
+                    return continuations.count != rejected + 1
+                }
+                XCTAssertEqual(continuations, rejected == 0 ? [false, false, true] : [false, true, false])
+            }
+        }
+    }
+
+    func testBatchReplacementDuringSearchOrStopPreventsNavigationOrFocus() throws {
+        for close in [false, true] {
+            try withBatch { root, find, state, batch, _ in
+                let first = close ? #"{"generation":1,"action":"find.close"}"# : self.editQuery
+                XCTAssertTrue(batch.append(try envelope(state, first)))
+                XCTAssertTrue(batch.append(try envelope(state, self.advance)))
+                var count = 0
+                root.drainFindBatch(batch, state: state, current: { (true, false) }) { _ in
+                    count += 1
+                    XCTAssertFalse(root.clear { _ in true })
+                    XCTAssertTrue(
+                        self.drain(root, batch, state: state) {
+                            XCTFail(); return (true, false)
+                        }.isEmpty)
+                    _ = find.retire()
+                    XCTAssertNotNil(find.bind(root.root, generation: 2, revision: 1, on: 1))
+                    return true
+                }
+                XCTAssertEqual(count, 1)
+                XCTAssertTrue(find.owns(root.root, generation: 2, on: 1))
+            }
+        }
+    }
+
+    func testBatchObservesCompositionStartedByToolbarRead() throws {
+        var reads: Int?
+        try withBatch(toolbarRead: { if let count = reads { reads = count + 1 } }) { root, _, state, batch, _ in
+            XCTAssertTrue(batch.append(try envelope(state, self.editQuery)))
+            XCTAssertTrue(batch.append(try envelope(state, self.advance)))
+            reads = 0
+            let effects = drain(root, batch, state: state) { (true, reads == 2) }
+            XCTAssertEqual(reads, 2)
+            XCTAssertEqual(effects.count, 1)
         }
     }
 
@@ -574,7 +641,7 @@ extension DesktopWindowToolbarTests {
                     root.present(state, find: refresh, bar: nil) { _ in
                         XCTFail(); return true
                     })
-                let effects = root.drainFindBatch(batch, state: state) { (true, false) }
+                let effects = drain(root, batch, state: state) { (true, false) }
                 guard effects.count == 1, case .stop(1) = effects.first else { return XCTFail() }
                 XCTAssertNil(find.session.presentation)
                 XCTAssertNil(root.beginFindBatch(find, document: 1))
@@ -586,7 +653,7 @@ extension DesktopWindowToolbarTests {
             _ = find.retire()
             XCTAssertNotNil(find.bind(root.root, generation: 2, revision: 1, on: 1))
             XCTAssertTrue(
-                root.drainFindBatch(batch, state: state) {
+                drain(root, batch, state: state) {
                     XCTFail(); return (true, false)
                 }.isEmpty)
             XCTAssertTrue(find.owns(root.root, generation: 2, on: 1))
