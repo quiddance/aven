@@ -1,6 +1,8 @@
 //! Inactive text editor. The owner holds the target, draft and save tickets.
 use crate::preferences::{choices, Object};
 use crate::profile_picker::valid_profile_labels;
+use crate::space_presets::PRESETS;
+mod preset_grid;
 use aven_desktop_identity::Id;
 use eidos::{
     batch, effect, on_cleanup, signal, style, untrack, ButtonVariant, ChoiceState, Justify, Memo,
@@ -31,7 +33,15 @@ struct Profiles {
     new_name: String,
 }
 
-fn profiles<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Option<Profiles>, D::Error> {
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Icons {
+    selected: i32,
+}
+
+fn object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    data: D,
+) -> Result<Option<T>, D::Error> {
     Object::deserialize(data).map(|Object(value)| Some(value))
 }
 
@@ -45,19 +55,30 @@ struct Frame {
     mode: Mode,
     name: String,
     failed: bool,
-    #[serde(default, deserialize_with = "profiles")]
+    #[serde(default, deserialize_with = "object")]
     profiles: Option<Profiles>,
+    #[serde(default, deserialize_with = "object")]
+    icons: Option<Icons>,
 }
 
 impl Frame {
-    fn valid(&self, target: Target) -> bool {
+    fn valid(&self, owner: &Owner) -> bool {
+        match (&self.icons, &owner.has_template) {
+            (None, None) => {}
+            (Some(icons), Some(check)) if (-1..PRESETS.len() as i32).contains(&icons.selected) => {
+                if self.style == Style::Mac && !PRESETS.iter().all(|(key, _, _)| check(key)) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
         let bounded = |name: &str| {
             name.len() <= 16384
                 && !name.contains(char::is_control)
                 && (self.style != Style::Windows || name.encode_utf16().count() <= 4096)
         };
         bounded(&self.name)
-            && match (target, &self.profiles) {
+            && match (owner.target, &self.profiles) {
                 (Target::Profile, None) => true,
                 (Target::PinnedUrl, None) => {
                     self.mode == Mode::Edit && (!self.failed || self.style == Style::Windows)
@@ -77,7 +98,8 @@ impl Frame {
     }
 }
 
-type Validate = dyn Fn(u64, &str, usize, &str) -> Option<u64>;
+type Validate = dyn Fn(u64, &Draft) -> Option<u64>;
+type HasTemplate = dyn Fn(&str) -> bool;
 type Emit = dyn Fn(&[u8]);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -93,6 +115,7 @@ struct Owner {
     target: Target,
     session: Id,
     active: Signal<Option<u64>>,
+    has_template: Option<Box<HasTemplate>>,
     validate: Box<Validate>,
     emit: Box<Emit>,
 }
@@ -120,6 +143,25 @@ impl ProfileEditor {
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
         Self::mount_name(ui, session, Target::Profile, validate, emit)
+    }
+
+    /// Only opt in with the current host registry. Mac frames require all
+    /// preset images to remain registered for the lifetime of the editor.
+    pub fn mount_with_icons(
+        ui: &mut Ui,
+        session: &str,
+        has_template: impl Fn(&str) -> bool + 'static,
+        validate: impl Fn(u64, &str, i32) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::mount_for(
+            ui,
+            session,
+            Target::Profile,
+            Some(Box::new(has_template)),
+            move |rev, draft| validate(rev, &draft.names[0], draft.preset),
+            emit,
+        )
     }
 
     pub fn mount_new_folder(
@@ -162,7 +204,8 @@ impl ProfileEditor {
             ui,
             session,
             target,
-            move |rev, name, _, _| validate(rev, name),
+            None,
+            move |rev, draft| validate(rev, &draft.names[0]),
             emit,
         )
     }
@@ -174,20 +217,29 @@ impl ProfileEditor {
         validate: impl Fn(u64, &str, usize, &str) -> Option<u64> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_for(ui, session, Target::NewSpace, validate, emit)
+        Self::mount_for(
+            ui,
+            session,
+            Target::NewSpace,
+            None,
+            move |rev, draft| validate(rev, &draft.names[0], draft.selected, &draft.names[1]),
+            emit,
+        )
     }
 
     fn mount_for(
         ui: &mut Ui,
         session: &str,
         target: Target,
-        validate: impl Fn(u64, &str, usize, &str) -> Option<u64> + 'static,
+        has_template: Option<Box<HasTemplate>>,
+        validate: impl Fn(u64, &Draft) -> Option<u64> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
         let owner = Rc::new(Owner {
             target,
             session: Id::try_from(session.to_owned()).ok()?,
             active: signal(None),
+            has_template,
             validate: Box::new(validate),
             emit: Box::new(emit),
         });
@@ -226,7 +278,7 @@ impl ProfileEditor {
                 frame.version == 1
                     && frame.session == self.owner.session
                     && frame.revision == revision
-                    && frame.valid(self.owner.target)
+                    && frame.valid(&self.owner)
             });
         let valid = next.is_some();
         batch(|| {
@@ -252,6 +304,7 @@ const FAILED: &str =
 
 #[derive(Clone, PartialEq)]
 struct Draft {
+    preset: i32,
     names: [String; 2],
     selected: usize,
 }
@@ -282,6 +335,7 @@ struct Form {
 impl Form {
     fn new(page: &Frame, owner: Rc<Owner>) -> Rc<Self> {
         let mut draft = Draft {
+            preset: page.icons.as_ref().map_or(-1, |icons| icons.selected),
             names: [page.name.clone(), String::new()],
             selected: 0,
         };
@@ -329,13 +383,7 @@ impl Form {
         // Revoke synchronously before a queued submit in the same dispatch.
         self.ticket.set(None);
         self.committed.set(draft.clone());
-        let token = (self.owner.validate)(
-            self.revision,
-            &draft.names[0],
-            draft.selected,
-            &draft.names[1],
-        )
-        .filter(|t| *t != 0);
+        let token = (self.owner.validate)(self.revision, &draft).filter(|t| *t != 0);
         if self.active() {
             if self.windows_profile() {
                 self.feedback
@@ -456,6 +504,25 @@ impl Form {
         }
     }
 
+    fn icons(self: &Rc<Self>, ui: &mut Ui) {
+        let draft = self.committed.clone();
+        let live = self.clone();
+        let form = self.clone();
+        preset_grid::render(
+            ui,
+            self.mac,
+            move || draft.with(|d| d.preset),
+            move || live.active(),
+            move |preset| {
+                let mut next = form.committed.get();
+                if next.preset != preset {
+                    next.preset = preset;
+                    form.validate(next);
+                }
+            },
+        );
+    }
+
     fn profiles(self: &Rc<Self>, ui: &mut Ui, mac: bool) {
         let Some(menu) = &self.menu else {
             return;
@@ -553,6 +620,7 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                     }
                     form.field(ui, 0);
                     form.profiles(ui, mac);
+                    if page.icons.is_some() { form.icons(ui); }
                     if !mac && target == Target::AssignedProfile {
                         ui.text(|| "This space’s tabs will reopen in the new profile, with separate cookies and logins.".into())
                             .style(|| style! {secondary_text:true});

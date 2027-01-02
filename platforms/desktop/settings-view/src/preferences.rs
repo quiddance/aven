@@ -315,12 +315,12 @@ impl Menu {
 }
 
 // Regular Aven Interface Icons from desktop/icons/aven_font_icons.h.
-pub(super) fn symbol(ui: &mut Ui, glyph: &'static str, size: f32, secondary: bool) {
+pub(super) fn symbol(ui: &mut Ui, glyph: impl ToString + 'static, size: f32, secondary: bool) {
     #[cfg(target_os = "windows")]
     const FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
     #[cfg(not(target_os = "windows"))]
     const FAMILY: &str = "Aven Interface Icons";
-    ui.decorative_text(move || glyph.into())
+    ui.decorative_text(move || glyph.to_string())
         .style(move || style! {font_family:FAMILY,font_size:size,secondary_text:secondary});
 }
 

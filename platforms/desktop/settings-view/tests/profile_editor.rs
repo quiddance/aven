@@ -975,3 +975,6 @@ fn either_space_field_blocks_the_other_until_composition_ends_or_inline_is_hidde
         );
     }
 }
+
+#[path = "profile_editor/icons.rs"]
+mod icons;
