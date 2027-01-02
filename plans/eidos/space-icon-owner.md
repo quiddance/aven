@@ -12,7 +12,8 @@ The version 1 frame includes both the existing `profiles` object and
 list from zero. Pass the current index as `preset` on every validation
 alongside the Space name, profile choice and raw inline name. An absent
 or out-of-range choice revokes the previous ticket for this revision.
-The `-1` retention option belongs only to the standalone Profile editor.
+Windows **Use Default** submits Circle at index 0. Both `-1` and `-2`
+belong only to the standalone Profile editor.
 
 The [shared editor](../../core/Sources/AvenCoreDesktopBridge/DesktopNameEditor.swift)
 preflights the complete retry frame and handles submission, replay and
@@ -35,4 +36,5 @@ The paired [Swift](../../tools/eidos-settings-check/main.swift) and
 [Rust](../../platforms/desktop/settings-view/examples/search_exchange.rs)
 drivers exercise Choose Space icon and Home for both layouts, first
 with an existing profile and then an inline profile after a failed save.
+On retry, Windows resets to Circle and Mac retains Home.
 Synthetic checks do not verify native artwork, layout or persistence.

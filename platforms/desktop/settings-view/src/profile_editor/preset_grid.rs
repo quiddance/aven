@@ -8,7 +8,13 @@ use eidos::{
 
 const COLUMNS: usize = 6;
 
-fn section(ui: &mut Ui, mac: bool, viewport: impl FnOnce(&mut Ui)) {
+fn section(
+    ui: &mut Ui,
+    mac: bool,
+    reset: Option<impl Fn() + 'static>,
+    enabled: impl Fn() -> bool + 'static,
+    viewport: impl FnOnce(&mut Ui),
+) {
     let height = if mac { 194 } else { 190 };
     let scroll = |ui: &mut Ui| {
         ui.scroll(style! {height:height,shrink:0}, viewport);
@@ -19,6 +25,14 @@ fn section(ui: &mut Ui, mac: bool, viewport: impl FnOnce(&mut Ui)) {
                 .style(|| style! {secondary_text:true,font_size:11,font_weight:500,shrink:0});
             scroll(ui);
         });
+    } else if let Some(reset) = reset {
+        ui.column(style! {gap:10,shrink:0}, |ui| {
+            scroll(ui);
+            ui.row(style! {shrink:0}, |ui| {
+                ui.button("Use Default", reset)
+                    .style(move || style! {enabled:enabled()});
+            });
+        });
     } else {
         scroll(ui);
     }
@@ -27,13 +41,18 @@ fn section(ui: &mut Ui, mac: bool, viewport: impl FnOnce(&mut Ui)) {
 pub(super) fn render(
     ui: &mut Ui,
     mac: bool,
+    reset: Option<i32>,
     selected: impl Fn() -> i32 + Clone + 'static,
     enabled: impl Fn() -> bool + Clone + 'static,
     choose: impl Fn(i32) + Clone + 'static,
 ) {
     let initial = untrack(&selected);
     let scheme = ui.color_scheme();
-    section(ui, mac, |ui| {
+    let reset = reset.map(|value| {
+        let pick = choose.clone();
+        move || pick(value)
+    });
+    section(ui, mac, reset, enabled.clone(), |ui| {
         ui.row(style! {}, |ui| {
             let gap = if mac { 6 } else { 5 };
             let grid = ui.grid(

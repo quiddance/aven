@@ -2055,6 +2055,7 @@ fn preset_capture_accepts_one_fixed_selection_and_reveals_it_without_focus() {
                 let nodes = unsafe { (*root.0).inspect() };
                 assert_eq!(nodes.iter().filter(|n| n.kind == 15).count(), 84);
                 assert_eq!(nodes.iter().any(|n| n.text == "Icon"), platform == 1);
+                assert!(!nodes.iter().any(|n| n.text == "Use Default"));
                 let home = root.node("Home").unwrap();
                 assert!(root.click(home).is_empty());
                 assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(b"0")) }, 0);

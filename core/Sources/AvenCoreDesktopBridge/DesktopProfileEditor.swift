@@ -110,7 +110,10 @@ final class DesktopProfileEditor {
         else { return nil }
         return editor.validate(revision: observed, name: name, preset: preset) { draft, original in
             let icon: String?
-            if let preset, preset != -1 {
+            if preset == -2 {
+                // Explicit Windows reset also clears a custom opening icon.
+                icon = nil
+            } else if let preset, preset != -1 {
                 icon = SpaceSymbols.presets[preset].symbol
             } else {
                 icon = originalIcon(original, style: evidence.style)

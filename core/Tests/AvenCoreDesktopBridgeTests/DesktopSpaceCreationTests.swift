@@ -329,7 +329,7 @@ extension DesktopSpaceCreationTests {
         func validate(_ preset: Int?) -> UInt64? {
             editor.validate(revision: 1, name: "A", selected: 0, newName: "", preset: preset, current: current)
         }
-        for invalid: Int? in [nil, -1, Int.min, SpaceSymbols.presets.count, Int.max] {
+        for invalid: Int? in [nil, -1, -2, Int.min, SpaceSymbols.presets.count, Int.max] {
             let previous = try XCTUnwrap(validate(0))
             XCTAssertNil(validate(invalid))
             XCTAssertNil(editor.resolve(command(editor, "save|\(previous)"), current: current))

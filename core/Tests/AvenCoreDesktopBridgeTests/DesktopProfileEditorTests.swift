@@ -334,6 +334,46 @@ extension DesktopProfileEditorTests {
             plain.validate(revision: 1, name: "A", preset: 0, current: mac, admitted: true, availability: current))
     }
 
+    func testWindowsExplicitResetSurvivesRetryAndDoesNotRestoreTheOpeningIcon() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var sample = workspace
+        sample.profiles[0].icon = "🐛"
+        let owner = try settingsProfileFixture(sample, locked: AvenProfile(name: "Locked"), file: file)
+        let navigation = navigation(windows)
+        let scope = navigation.snapshot.scope
+        let current = Editor.Availability.windows(selection: selected)
+        let before = owner.revision
+        let editor = Editor(navigation: navigation, owner: owner, mode: .edit, icons: true)
+        func validate(_ index: Int) -> UInt64? {
+            editor.validate(
+                revision: editor.revision, name: " Team ", preset: index, current: windows, admitted: true,
+                availability: current)
+        }
+        func resolve(_ event: Data) -> Editor.Effect? {
+            editor.resolve(event, current: windows, admitted: true, availability: current)
+        }
+        let opening = try frame(editor.present(from: scope, current: windows, admitted: true, availability: current))
+        XCTAssertEqual(opening["icons"] as? [String: Int], ["selected": -1])
+        let keep = try XCTUnwrap(validate(-1))
+        let stale = try XCTUnwrap(validate(-2))
+        XCTAssertNil(validate(-3))
+        XCTAssertNil(resolve(command(editor, "save|\(stale)")))
+        let ticket = try XCTUnwrap(validate(-2))
+        XCTAssertNil(resolve(command(editor, "save|\(keep)")))
+        let save = command(editor, "save|\(ticket)")
+        XCTAssertEqual(resolve(save), .edit(selected.profile, name: "Team", icon: nil))
+        XCTAssertNil(resolve(save))
+        let retry = try frame(
+            editor.present(from: scope, current: windows, admitted: true, availability: current, failedSave: save))
+        XCTAssertEqual(retry["icons"] as? [String: Int], ["selected": -2])
+        XCTAssertEqual(retry["name"] as? String, " Team ")
+        XCTAssertNotNil(validate(-2))
+        let restore = try XCTUnwrap(validate(-1))
+        XCTAssertEqual(resolve(command(editor, "save|\(restore)")), .edit(selected.profile, name: "Team", icon: "🐛"))
+        XCTAssertEqual(owner.revision, before)
+    }
+
     func testWindowsPresetCreationAndRevocation() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -342,7 +382,7 @@ extension DesktopProfileEditorTests {
         let scope = navigation.snapshot.scope
         let current = Editor.Availability.windows(selection: selected)
         let before = owner.revision
-        for preset in [-1, 0, 1] {
+        for preset in [-2, -1, 0, 1] {
             let editor = Editor(navigation: navigation, owner: owner, mode: .create, icons: true)
             let initial = try frame(
                 editor.present(from: scope, current: windows, admitted: true, availability: current))
@@ -359,7 +399,7 @@ extension DesktopProfileEditorTests {
             } else {
                 XCTAssertEqual(
                     editor.resolve(save, current: windows, admitted: true, availability: current),
-                    .create(name: "Team", icon: preset == -1 ? nil : "circle.fill"))
+                    .create(name: "Team", icon: preset < 0 ? nil : "circle.fill"))
                 XCTAssertEqual(owner.revision, before)
             }
         }

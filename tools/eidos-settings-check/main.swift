@@ -435,8 +435,8 @@ private func checkProfileEditor(
         ? .create(name: "Atlas", icon: icons ? "house.fill" : fallback)
         : .edit(selected.profile, name: "Atlas", icon: original.icon ?? fallback)
     return try checkNameForm(
-        // Retry the unchanged icon draft. Both tickets must propose Home.
-        saves: icons ? [save, save] : [save], cancel: .cancel,
+        // Windows resets the retried Home draft. Mac keeps its selection.
+        saves: icons ? [save, owner == nil ? save : .create(name: "Atlas", icon: nil)] : [save], cancel: .cancel,
         present: {
             editor.present(from: scope, current: host, admitted: true, availability: availability, failedSave: $0)
         },
@@ -477,7 +477,7 @@ private func checkSpaceCreation(
         saves: [
             Editor.Effect.create(name: "Atlas", symbol: symbol, profile: workspace.profiles[1].id),
             .createWithProfile(
-                name: "Atlas", symbol: symbol, profileName: "Studio",
+                name: "Atlas", symbol: owner == nil ? symbol : "circle.fill", profileName: "Studio",
                 profileIcon: owner == nil ? "person.crop.circle.fill" : nil),
         ], cancel: .cancel,
         present: { editor.present(current, failedSave: $0) },
