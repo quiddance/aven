@@ -27,7 +27,12 @@ MAC_INPUTS = {
 UNSIGNED_INPUTS = {"assemble": ("engine",), "verify": ("engine", "unsigned")}
 # Every profile lists the inputs for its supported stages. An unsupported
 # platform or capability must never fall back to a different runner.
-PROFILES = {"macos-intel": MAC_INPUTS, "macos-arm64": MAC_INPUTS, "windows-x64": UNSIGNED_INPUTS}
+PROFILES = {
+    "macos-intel": MAC_INPUTS,
+    "macos-arm64": MAC_INPUTS,
+    "windows-x64": UNSIGNED_INPUTS,
+    "windows-arm64": UNSIGNED_INPUTS,
+}
 OUTPUTS = {"assemble": "unsigned", "notarize": "signed", "verify": "verified"}
 PHASES = {
     "source",

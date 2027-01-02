@@ -17,8 +17,10 @@ Use [Desktop rehearsal](../.github/workflows/intel-rehearsal.yml) on protected m
 | Target | New run | Verification-only dispatch |
 | --- | --- | --- |
 | macos-intel, macos-arm64 | Assemble, example, sign and notarize, verify, upgrade | Verify and upgrade with the [original hashes](INTEL_CI.md#workflow-review-and-verification-retries) |
-| windows-x64 | Assemble the unsigned offline Nightly installer, verify on a separate native Windows runner | Verify the original unsigned installer |
+| windows-x64, windows-arm64 | Assemble the unsigned offline Nightly installer, verify on a separate native Windows runner | Verify the original unsigned installer |
 | Linux | Use Desktop client checks | No installer rehearsal yet |
+
+For Windows ARM64 use **Desktop rehearsal** and a reviewed ARM64 Nightly engine. The regular Windows profile build and x64 engines are incompatible. Both jobs require a [Windows 11 ARM64 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). Assembly uses the [Swift NoAsserts toolchain](https://github.com/tryswift/setup-swift/tree/8878a700c23da36ceec2cc4951e23013277683eb), a separate runtime inventory and a native ARM64 setup. The x64 and ARM64 transfers have separate keys. Neither target signs or publishes.
 
 On Windows the verifier checks the assembly identity, executable and embedded runtime before opening setup. It exercises offline consent, installation, installed files, WinUI and Swift loading, profile separation and shutdown. The result does not certify Authenticode, updates, rollback or redistribution. Public logs contain only fixed diagnostics and hashes. Packages stay in the temporary private store under the one-day expiration policy.
 
@@ -27,3 +29,5 @@ For a Windows recheck, confirm a successful assembly from the protected workflow
 New targets must declare their supported stages in tools/desktop_rehearsal.py and native host in tools/desktop_client.py. Add a runner with explicit target and operation checks, a reviewed private adapter, and scoped transfer permissions. Test both successful and rejected combinations. Keep signing isolated from build and test jobs. The final job checks the exact required stages and a verified digest.
 
 QUI-495, 1 January 2027. Based on Aven 890f4ff2, the existing protected Mac rehearsal and [Windows client check](https://github.com/quiddance/aven/actions/runs/52743094614). The initial Windows cache corresponds to bb9d2ad4. A later revision needs its own compatibility check.
+
+QUI-756, 1 January 2027. ARM64 rehearsal based on the Windows x64 workflow at dbcc4105 and the ARM64 files of the same pinned Windows App SDK 2.6.5 and WebView2 1.0.3719.77 packages. See tools/windows_installer.py and tools/tests/test_windows_installer.py.

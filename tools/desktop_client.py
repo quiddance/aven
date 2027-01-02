@@ -14,6 +14,7 @@ HOSTS = {
     "macos-intel": ("Darwin", "x86_64", "X64"),
     "macos-arm64": ("Darwin", "arm64", "ARM64"),
     "linux-arm64": ("Linux", "aarch64", "ARM64"),
+    "windows-arm64": ("Windows", "arm64", "ARM64"),
     "windows-x64": ("Windows", "amd64", "X64"),
 }
 WORKFLOW = "quiddance/aven/.github/workflows/desktop-build.yml@refs/heads/main"
@@ -46,7 +47,7 @@ def failure_phase(root, target):
     if marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 32:
         return None
     phase = marker.read_bytes().decode("ascii", errors="replace")
-    if phase in PHASES or (target == "windows-x64" and phase in WINDOWS_SETUP):
+    if phase in PHASES or (target in ("windows-x64", "windows-arm64") and phase in WINDOWS_SETUP):
         return phase
     return None
 
