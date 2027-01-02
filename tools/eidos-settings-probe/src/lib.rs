@@ -353,6 +353,53 @@ pub unsafe extern "C" fn aven_permission_probe_create(window: Bytes, platform: u
 /// destroy a non-null handle exactly once on the creating thread.
 #[no_mangle]
 pub unsafe extern "C" fn aven_download_probe_create(window: Bytes, platform: u32) -> *mut Ui {
+    // SAFETY: covered by the factory contract.
+    unsafe { download_probe(window, platform, false) }
+}
+
+/// Accept exactly the synthetic marker "reveal" then an empty clear.
+/// Drop the root on rejection. No file or native download is connected.
+///
+/// # Safety
+/// The same ownership and icon requirements as [aven_download_probe_create]
+/// apply. Also verify magnifyingglass, and on Windows ellipsis.
+#[no_mangle]
+pub unsafe extern "C" fn aven_download_reveal_probe_create(
+    window: Bytes,
+    platform: u32,
+) -> *mut Ui {
+    // SAFETY: covered by the factory contract.
+    unsafe { download_probe(window, platform, true) }
+}
+
+const REVEAL_ROW: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000050";
+
+// Mirror download-view/tests/controls.rs reveal_frame(11, compact).
+fn reveal_frame(compact: bool) -> Vec<u8> {
+    use serde_json::json;
+
+    let location = if compact { "Finder" } else { "File Explorer" };
+    let mut row = json!({
+        "id": REVEAL_ROW, "title":"Row 0", "status":"Completed", "running":false,
+        "actions":[{"action":"reveal", "label":format!("Show in {location}"),
+            "name":format!("Show Row 0 in {location}")}]
+    });
+    if !compact {
+        row["menu"] = json!([
+            {"action":"open","label":"Open","enabled":false},
+            {"action":"copyFile","label":"Copy","enabled":true},
+            {"action":"reveal","label":"Show in File Explorer","enabled":true},
+            {"action":"remove","label":"Hide from Aven","enabled":true}
+        ]);
+    }
+    serde_json::to_vec(&json!({
+        "version":1, "window":"AAAAAAAA-BBBB-CCCC-DDDD-000000000001",
+        "token":"AAAAAAAA-BBBB-CCCC-DDDD-000000000011", "rows":[row]
+    }))
+    .unwrap()
+}
+
+unsafe fn download_probe(window: Bytes, platform: u32, reveal: bool) -> *mut Ui {
     use aven_download_view::{DownloadView, Host};
 
     let (host, index) = match platform {
@@ -369,32 +416,56 @@ pub unsafe extern "C" fn aven_download_probe_create(window: Bytes, platform: u32
     let Some(id) = (unsafe { identity(window) }) else {
         return std::ptr::null_mut();
     };
-    let frames =
-        include_str!("../../../platforms/desktop/download-view/tests/fixtures/download-v1.jsonl");
-    let Some(frame) = frames.lines().nth(index) else {
-        return std::ptr::null_mut();
+    let compact = reveal && platform == 1;
+    let frame = if reveal {
+        reveal_frame(compact)
+    } else {
+        let frames = include_str!(
+            "../../../platforms/desktop/download-view/tests/fixtures/download-v1.jsonl"
+        );
+        let Some(frame) = frames.lines().nth(index) else {
+            return std::ptr::null_mut();
+        };
+        frame.as_bytes().to_vec()
     };
     eidos::create_app(|| {
         let mut ui = Ui::new("Downloads", "space.aven.downloadprobe", 360., 400.);
         let intents = ui.host_intents();
-        let view = DownloadView::mount(
-            &mut ui,
-            host,
-            id.as_str(),
-            |key| matches!(key, "play.fill" | "pause.fill") || (platform == 2 && key == "xmark"),
-            move |_, _, bytes| {
-                intents.send(bytes);
-            },
-        )
+        let available = |key: &str| {
+            matches!(key, "play.fill" | "pause.fill")
+                || (platform == 2 && key == "xmark")
+                || (reveal && (key == "magnifyingglass" || (platform == 2 && key == "ellipsis")))
+        };
+        let emit = move |_, _, bytes: &[u8]| {
+            intents.send(bytes);
+        };
+        let view = if compact {
+            DownloadView::mount_recent(&mut ui, host, id.as_str(), available, emit)
+        } else {
+            DownloadView::mount(&mut ui, host, id.as_str(), available, emit)
+        }
         .expect("validated download identity and host icon contract");
         let view = RefCell::new(view);
-        let sequence = RefCell::new([(1, frame.as_bytes()), (2, b"".as_slice())].into_iter());
+        let sequence = RefCell::new([1, 2].into_iter());
         ui.on_snapshot(move |bytes| {
             let mut view = view.borrow_mut();
-            if let Some((revision, expected)) = sequence.borrow_mut().next() {
-                if bytes == expected && view.apply(revision, 1, bytes) {
+            if let Some(revision) = sequence.borrow_mut().next() {
+                let payload = if revision == 1 { frame.as_slice() } else { &[] };
+                let expected = if reveal && revision == 1 {
+                    b"reveal".as_slice()
+                } else {
+                    payload
+                };
+                if bytes == expected && view.apply(revision, 1, payload) {
                     if platform == 1 && revision == 1 {
-                        view.hover(1, Some("AAAAAAAA-BBBB-CCCC-DDDD-000000000031"));
+                        view.hover(
+                            1,
+                            Some(if compact {
+                                REVEAL_ROW
+                            } else {
+                                "AAAAAAAA-BBBB-CCCC-DDDD-000000000031"
+                            }),
+                        );
                     }
                     return Ok(());
                 }
