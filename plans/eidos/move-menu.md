@@ -58,8 +58,10 @@ order, retire both menus. Never forward the nested frame separately.
 The 256-record and 64 KiB native limits apply to the whole menu. Including
 the top-level labels, the submenu heading, separator and New Space action
 leaves room for at most 251 Spaces with Show in New Window or 252
-without it. The 128 KiB JSON limit also includes the parent. Without
-the submenu the row menu retains its 4 KiB limit.
+without it when no other actions are present. Deduct each additional
+record, including Split, the Website Profile heading and all its choices.
+The 128 KiB JSON limit includes the parent and all submenus together.
+A flat row menu retains its 4 KiB limit.
 
 At Aven `9362c880` on 2 January 2027 UTC, using main `1e654a7d`,
 Eidos `4091166d` and the first-party sources above, the [sidebar peer](../../platforms/desktop/sidebar-view/examples/sidebar_exchange.rs)

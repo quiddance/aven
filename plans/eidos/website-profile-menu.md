@@ -60,3 +60,15 @@ size limits, redaction and stale callbacks. Native menus own tracking,
 keyboard navigation, focus and accessibility. This preview adds no motion.
 Live integration, native tracking, assistive technology and visual parity
 remain unverified.
+
+## Ordinary tab menu · QUI-804
+
+The [shared profile menu](../../platforms/desktop/menu-view/src/profiles.rs)
+now supplies Set Profile and Website Profile choices, including the
+standalone preview. The [sidebar](sidebar-view.md) uses that same
+projection before Move to. An ineligible website has no submenu here.
+Reject invalid scope or session identities, ambiguous choices and
+oversized combined menus. Choosing the checked entry closes the menu
+without requesting a change. Identical profile names retain distinct
+identities. See the paired checks and Aven main sources recorded on
+2 January 2027 UTC in the sidebar notes.

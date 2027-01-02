@@ -55,3 +55,30 @@ and [Rust](../../platforms/desktop/sidebar-view/examples/sidebar_exchange.rs)
 peers delivered both proposals from a background row on each layout with
 the original workspace unchanged. Real popup placement, keyboard entry,
 accessibility, focus restoration and visual parity remain open.
+
+## Profile and split actions · QUI-804 and QUI-805
+
+On 2 January 2027 UTC we checked Aven main `4c7d4e1c`, TabSidebar.swift,
+AvenStore.openInSplit, SidebarSpaces.h, SpacesManager.h, SplitBoard.h and
+window.cc. Open in Split View comes first on Mac and after Duplicate
+and Show in New Window on Windows. Eligible rows can then include
+[Website Profile](website-profile-menu.md) followed by [Move to](move-menu.md).
+Each submenu uses its own session under one parent. A choice consumes
+the whole menu, including a checked profile that needs no change.
+
+The owner rechecks selected tab, pane order, profile access and the host
+capability. Mac can show the action at four panes. Choosing it consumes
+the opening without proposing a fifth pane. Windows requires nonzero
+host evidence and a successful `splitRegularWindow(commit: false)`
+preview in the correct primary or child window. The native
+`QueryPinnedSplit` returns a Boolean. Only `PreparePinnedSplit`
+issues a commit ticket. The preview does not call it.
+
+At `bb8ed36d` with Eidos `cf2ad929`, the
+[Swift driver](../../tools/eidos-desktop-check/main.swift) and
+[Rust peer](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
+exercised seven proposals on each layout, including two identically
+named profiles. The background row kept its selection state and Find
+kept its query. Unit tests also cover expired evidence, scope aliases
+and invalid menu sizes. Native tracking, execution, keyboard interaction,
+focus, appearance and motion remain unverified.
