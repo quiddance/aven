@@ -124,3 +124,29 @@ and FolderTree. At `409da051` the paired check covers parent and nested
 folders with identical leaf names on each layout and Add to Essentials on
 Windows. It checks the proposal, replay, query and background selection.
 Actual placement, focus and native popup appearance remain open.
+
+## Copy Link · QUI-810
+
+The same row menu offers Copy Clean Link and Copy Exact URL at the
+start on Mac. These share the Core `BrowserCommand.pageLink` formatting
+and confirmations used by the store. Windows offers Copy Link after
+the split command and before Website Profile. It retains the complete
+address including the query and fragment. Neither layout selects the
+background tab or puts an address in the menu payload or event.
+
+Pass host evidence only for the addressed tab and its current document.
+Mac checks the unlocked page and window ownership. Windows requires
+`CanUseManagerPage`. Recheck on dismissal. Advance the generation on
+every navigation or replacement, even at the same URL. The owner also
+compares the tab ID, original address bytes, access and profile. The
+proposal holds the private text for the caller and redacts it from
+diagnostics. It never writes the clipboard.
+
+First-party sources on 2 January 2027 UTC were Aven main `4c7d4e1c`,
+TabSidebar.swift, AvenStore.copyLink, BrowserCommands.swift,
+SpacesManager.h and spaces_manager_native.h. At `f48dc7f0`, unit tests
+include two tabs with the same URL and generation, stale navigation,
+changed access, invalid tags and replay. The paired check uses a
+synthetic address with a tracking parameter, retained query and
+fragment. Clipboard integration, confirmation display, shortcuts and
+native popup interaction remain unverified.
