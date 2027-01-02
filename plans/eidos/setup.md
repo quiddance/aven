@@ -241,3 +241,34 @@ Only the first action in each pair should reach the owner. The preview
 does not persist preferences or request system changes. Artwork, window
 focus, page transitions, native interaction and visual comparisons of
 the composed pages remain unverified.
+
+## Native page actions · QUI-885
+
+On 2 January 2027 UTC, the [Mac](../../tools/eidos-settings-probe/native/WorkspaceHost.swift)
+and [Windows](../../tools/eidos-settings-probe/native/windows/WorkspaceHost.cpp)
+workspace hosts at `fe015a8a` ran twice each in isolated guests on Eidos
+`20a9906b`. Both used the same [synthetic samples](../../tools/eidos-settings-probe/src/setup.rs)
+and Mac-built archives from `cadcd65a`. Only the Swift and C++ assertions
+changed between these revisions. Each host retained the standalone checks
+and then exercised nine independent actions on three 460 × 400 pages.
+
+| Page | First frame | Second frame | Third frame |
+| --- | --- | --- | --- |
+| Blocking | Turn off Block ads | Back | Skip Setup |
+| Default browser | Not Now | Make Aven Default… | Continue |
+| Search | Select Microsoft Bing | Save and Continue | Back |
+
+The fixture supplies the next state explicitly. No real save, launch,
+import or page transition occurs. The tests check the outgoing bytes,
+disabled siblings, radio marks, stale controls and withdrawal. Mac checks
+the button captions and placement below the scroll area. Windows checks
+the vertical order and help text. The first Windows transport attempt
+returned 255 without a test result. An idle check confirmed the guest
+process and staging directory were absent. The verified transfer then
+passed both fresh runs and was retired. No guard changed.
+
+The Mac host SHA-256 was
+`738977b3df3ab9fe249ecbd8f833a6b7b40fddb9c99a02f757b5c089a5ef2a1a`.
+The Windows host SHA-256 was
+`7537ce2a5bfde53c708a3c3b09f81320d36ebcb54ea638a06a1ccbeeb667a653`.
+Native keyboard navigation, speech, transitions and pixel parity remain open.

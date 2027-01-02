@@ -1,6 +1,6 @@
 # Eidos UI coverage · 2 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-884. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-885. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
@@ -39,7 +39,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 | [Recent Downloads](recent-downloads.md) | `recent-downloads` | `recent-downloads` |
 | [Media and Clipboard](media-list.md) | `media-library` | `media-panel`, `clipboard` |
 | [Active Folios list](folios-list.md) | `folio-library` | `folios` |
-| [Getting Started choices and navigation](setup.md#composed-preference-pages--qui-884) | `preferences` | `setup-options` |
+| [Getting Started choices and navigation](setup.md#native-page-actions--qui-885) | `preferences` | `setup-options` |
 | [Settings and About](settings-view.md) | `settings`, `general`, `switch-settings`, `styles`, `updates`, `about` | `settings`, `settings-search`, `general`, `default`, `transparency`, `updates`, `about` |
 | [Privacy switches](settings-panes.md#privacy-controls) | `blocking` | `privacy` |
 | [Diagnostics](settings-panes.md#diagnostics-controls) | `diagnostics` | `diagnostics` |
