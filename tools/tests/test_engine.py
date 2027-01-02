@@ -17,6 +17,21 @@ engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 
 
+class CanvasBrokerTests(unittest.TestCase):
+    def test_synchronous_readback_is_available_during_prerender_activation(self):
+        # A deferred sync binder can deadlock a prerenderingchange handler
+        # against the renderer's own activation acknowledgement.
+        patch_path = engine.ROOT / engine.MAC_CHROMIUM / "patches/native-ui.patch"
+        source = patch_path.read_text()
+        policy = source.split("+++ b/content/browser/mojo_binder_policy_applier.cc\n", 1)[1].split("\n--- a/", 1)[0]
+        self.assertIn("kSyncMethodInterfaces", policy)
+        self.assertIn(
+            '"lorica.mojom.CanvasReadback"', "\n".join(line for line in policy.splitlines() if line.startswith("+"))
+        )
+        self.assertIn("&lorica::fingerprint::BindFrame", source)
+        self.assertIn("&lorica::fingerprint::BindWorker", source)
+
+
 class CanvasDiscoveryTests(unittest.TestCase):
     def test_folio_type_and_handler_follow_editor_availability(self):
         original = {"CFBundleDocumentTypes": [{"LSItemContentTypes": ["public.html"]}]}

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <string>
 #include "aven_embedder/aven_network_browser.h"
+#include "aven_embedder/lorica_canvas_broker.h"
 #include "aven_embedder/lorica_fingerprint.inc"
 #include "aven_embedder/lorica_loader.inc"
 #include "base/command_line.h"
@@ -92,6 +93,8 @@ void BindingObserved(bool off_the_record, bool worker, bool child) {
 
 void AvenObserveProtection(content::WebContents* contents) {
   if (AvenHideWebGLDebugInfo()) {
+    lorica::fingerprint::InstallCanvasResolver(
+        &lorica::fingerprint::Tab::CanvasChoices);
     bool probe = LaunchOption("aven-smoke-headless") &&
                  LaunchOption("aven-smoke-cosmetic-only");
     lorica::fingerprint::Tab::CreateForWebContents(
