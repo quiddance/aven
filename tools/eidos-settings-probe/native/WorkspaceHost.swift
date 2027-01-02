@@ -174,8 +174,12 @@ private final class WorkspaceHost {
         try await expect("edit")
         pane.layoutSubtreeIfNeeded()
         precondition(field.currentEditor() === editor && editor.string == "Missing")
-        label("No Archived Tabs")
-        label("Closed tabs appear here. Click one to restore it.")
+        let title = "No Archived Tabs"
+        let detail = "Closed tabs appear here. Click one to restore it."
+        let labels = descendants(pane).compactMap { $0 as? NSTextField }
+        precondition(!labels.contains { $0.stringValue == "東京" })
+        let message = labels.filter { $0.stringValue == title || $0.stringValue == detail }
+        precondition(message.map(\.stringValue) == [title, detail] && message.allSatisfy(visible))
         guard let template = AvenIcon.image("archivebox", size: 48, bold: true).tiffRepresentation else {
             fatalError("Missing archive template")
         }
@@ -188,6 +192,11 @@ private final class WorkspaceHost {
         try await wait { field.currentEditor() != nil }
         precondition(field.currentEditor() === editor && editor.string.isEmpty && images[0].window == nil)
         label("東京")
+        precondition(message.allSatisfy { $0.window == nil })
+        precondition(
+            !descendants(pane).compactMap { $0 as? NSTextField }.contains {
+                $0.stringValue == title || $0.stringValue == detail
+            })
         try await stale([clear])
     }
 
