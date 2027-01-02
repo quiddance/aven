@@ -90,9 +90,14 @@ is expected. The two modes mount different controls.
 
 ## Icon preset viewport · QUI-792
 
-Reviewed Aven main `1e654a7df75cfda617b6b91ee2bd684488b9af43` on 2 January
-2027 UTC. Verify the reference inputs above against this revision for
-the preset build. Use the candidate's exact [desktop Eidos pin](../../../check_desktop_components.py)
+Reviewed Aven main `4c7d4e1cc79047bea07133dc43fdff39b64df176` on 2 January
+2027 UTC. The WinUI reference and artwork inputs are unchanged since
+`1e654a7df75cfda617b6b91ee2bd684488b9af43`. The Lorica change in
+`platforms/windows/chromium/content_blocking.cc` is outside this collector.
+Verify the clean candidate against the exact new main before building.
+Require no differences in `platforms/windows/WinUI`, `platforms/windows/chromium/*.h`,
+`platforms/desktop/prototype`, `platforms/desktop/icons` and `assets/icons`.
+Record both revisions with the executable and input digests. Use the candidate's exact [desktop Eidos pin](../../../check_desktop_components.py)
 and define `AVEN_PRESET_CAPTURE` when compiling `Capture.cpp`. Keep
 `--main` and `--candidate` as the two executable modes.
 
@@ -114,7 +119,15 @@ glyphs, one selected and fully visible tile, and nonuniform pixels inside
 that tile. This last check rejects blank artwork. It does not prove correct
 rendering. Compare every original pixel, including the margins and scrollbar.
 
-Pass `--presets` to `frames.py` for all four runs and use the preset main
-revision above with `desktop_snapshots.py paired`. The diagnostic covers
+For the four fresh streams add
+`--presets --preset-reference 4c7d4e1cc79047bea07133dc43fdff39b64df176`
+to the `frames.py` command above. Use that same reference with
+`desktop_snapshots.py paired --main-revision` and the actual distinct
+candidate revision. The raw streams carry no source revision. Verify the
+build receipt and stream digests before packaging. For historical
+`1e654a7d` streams retain the original `--presets` invocation. Never assign
+the new reference to historical captures.
+
+The diagnostic covers
 the preset grid only. It does not exercise a real profile, the surrounding
 editor, the disclosure button, the emoji controls or keyboard navigation.

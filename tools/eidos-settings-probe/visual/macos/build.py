@@ -14,7 +14,8 @@ SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[3]
 OUT = ROOT / ".local/visual-profile-mac"
 PRESET_OUT = ROOT / ".local/visual-preset-mac"
-PRESET_MAIN = "1e654a7df75cfda617b6b91ee2bd684488b9af43"
+PRESET_MAIN = "4c7d4e1cc79047bea07133dc43fdff39b64df176"
+LORICA = "6b96591b814217bcd0b93de9e72f4045b421d398"
 PRESET_SDK = "cf2ad929ad016834256471b22ede14ff7eb12e3f"
 PRESET_TREE = "d7e6817d8aa1f0fe409053808d8bb22627aad5ea"
 PICKER = Path("platforms/macos/Sources/AvenUI/SpaceIconPicker.swift")
@@ -74,7 +75,7 @@ def verify_preset_sources(root, backend):
         "platforms/macos/chromium/bridge",
         "platforms/ios/Sources",
     ]
-    if git(root, "diff", "--name-only", MAIN, PRESET_MAIN, "--", *sources):
+    if git(root, "diff", "--name-only", PRESET_MAIN, "--", *sources):
         raise SystemExit("Reference object sources differ from preset main")
     artwork = [
         "platforms/macos/Sources/AvenUI/AvenIcon.swift",
@@ -92,16 +93,49 @@ def verify_preset_sources(root, backend):
         or git(backend, "status", "--porcelain", "--untracked-files=all")
     ):
         raise SystemExit("Expected clean preset Eidos revision or identical merged main")
-    print("preset source", PRESET_MAIN, "object build", MAIN, "Eidos", revision, "tree", PRESET_TREE)
+    print("preset source and object build", PRESET_MAIN, "Eidos", revision, "tree", PRESET_TREE)
+
+
+def lorica_objects(root, ref, debug, commands):
+    pins = json.loads((root / "Package.resolved").read_text())["pins"]
+    if len(pins) != 1 or pins[0]["identity"] != "lorica" or pins[0]["state"]["revision"] != LORICA:
+        raise SystemExit("Unexpected reference Lorica resolution")
+    checkout = ref / "swift/checkouts/lorica"
+    if FIND["reference_sources"](checkout, LORICA) != checkout:
+        raise SystemExit("Aliased Lorica checkout")
+    matches = [c for c in commands.values() if c["moduleName"] == "LoricaPreferences"]
+    if len(matches) != 1:
+        raise SystemExit("Expected one LoricaPreferences build")
+    command = matches[0]
+    tracked = git(checkout, "ls-files", "--", "sdk/swift").splitlines()
+    sources = {checkout / name for name in tracked if name.endswith(".swift")}
+    if not debug.is_relative_to(ref / "swift"):
+        raise SystemExit("Unexpected reference scratch directory")
+    module = debug / "LoricaPreferences.build"
+    objects = {module / (source.name + ".o") for source in sources}
+    if (
+        not sources
+        or len(objects) != len(sources)
+        or sorted(map(Path, command["sources"])) != sorted(sources)
+        or sorted(map(Path, command["objects"])) != sorted(objects)
+        or set(module.glob("*.o")) != objects
+        or any(not path.is_file() or path.resolve(strict=True) != path for path in sources | objects)
+    ):
+        raise SystemExit("Unexpected LoricaPreferences sources or objects")
+    print("LoricaPreferences", LORICA, {path.name: digest(path) for path in sorted(objects)})
+    return sorted(objects)
 
 
 def link(args, out):
-    reference_root = FIND["reference_sources"](args.reference_root, MAIN)
+    baseline = PRESET_MAIN if args.presets else MAIN
+    reference_root = FIND["reference_sources"](args.reference_root, baseline)
     candidate = git(ROOT, "rev-parse", "HEAD")
     if git(ROOT, "status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("Expected a clean candidate checkout")
     backend = ROOT.parent / "eidos"
     if args.presets:
+        if candidate == baseline:
+            raise SystemExit("Expected a distinct preset candidate")
         verify_preset_sources(reference_root, backend)
     elif git(backend, "rev-parse", "HEAD") != FIND["EIDOS"]["58"] or git(backend, "status", "--porcelain"):
         raise SystemExit("Expected clean Eidos #58")
@@ -127,6 +161,8 @@ def link(args, out):
     maps = [x for i, flag in enumerate(flags) if flag == "-Xcc" for x in flags[i : i + 2]]
     modules = ["AvenCore", "AvenWebKit", "AvenBridge", "CustosMac", "AvenKit", "AvenUI"]
     objects = [p for name in modules for p in sorted((debug / (name + ".build")).glob("*.o"))]
+    if args.presets:
+        objects.extend(lorica_objects(reference_root, ref, debug, commands))
     with tempfile.TemporaryDirectory(dir=out) as directory:
         work = Path(directory)
         if args.presets:
@@ -179,7 +215,7 @@ def link(args, out):
                 ]
             )
         targets = [
-            ("ProfileReference", PRESET_MAIN if args.presets else MAIN, reference),
+            ("ProfileReference", baseline, reference),
             ("ProfileMounted", candidate, mounted),
         ]
         if any((out / name).exists() or (out / name).is_symlink() for name, _, _ in targets):

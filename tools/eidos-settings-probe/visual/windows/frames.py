@@ -12,6 +12,7 @@ from pathlib import Path
 
 MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
 PRESET_MAIN = "1e654a7df75cfda617b6b91ee2bd684488b9af43"
+CURRENT_PRESET_MAIN = "4c7d4e1cc79047bea07133dc43fdff39b64df176"
 ROLES = {"ref1": "main", "cand1": "candidate", "ref2": "main", "cand2": "candidate"}
 HEIGHT = 216
 
@@ -96,7 +97,11 @@ def package(args):
     context = None
     widths = (462, 410) if args.presets else (610, 510)
     cases = [(theme, width, index) for theme in ("light", "dark") for width in widths for index in (0, 1)]
-    reference = PRESET_MAIN if args.presets else MAIN
+    if args.preset_reference and not args.presets:
+        raise ValueError("--preset-reference requires --presets")
+    reference = (args.preset_reference or PRESET_MAIN) if args.presets else MAIN
+    if args.presets and args.candidate_revision == reference:
+        raise ValueError("expected a distinct preset candidate")
     for name, role in ROLES.items():
         source, digest = getattr(args, name)
         path = Path(source)
@@ -128,6 +133,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("output", type=Path, metavar="NEW_DIR")
     parser.add_argument("--presets", action="store_true", help="require the AVEN_PRESET_CAPTURE raster set")
+    parser.add_argument(
+        "--preset-reference",
+        choices=(PRESET_MAIN, CURRENT_PRESET_MAIN),
+        help="preset source verified at build time (default: historical 1e654a7d)",
+    )
     parser.add_argument("--build", required=True, metavar="EXE_SHA256")
     parser.add_argument("--candidate-revision", required=True)
     for name in ROLES:
