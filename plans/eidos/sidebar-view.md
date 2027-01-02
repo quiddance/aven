@@ -444,3 +444,55 @@ The [Swift](../../tools/eidos-sidebar-check/main.swift) and
 [Rust](../../platforms/desktop/sidebar-view/examples/sidebar_exchange.rs)
 peers exercise a synthetic mailbox on each layout. Live updates, native hit
 testing, high contrast, Mac monospaced digits and pixel parity remain open.
+
+## Shared tab artwork · QUI-826 and QUI-827
+
+The [tab icon](../../platforms/desktop/sidebar-view/src/tab_icon.rs) sits
+inside the existing Essential button on both layouts. It keeps the title
+accessible while centering a decorative 24-unit image, Folio symbol, preset,
+emoji or globe. The count stays at its platform corner. The globe remains
+visible during image loading and after failure. Only the current image
+can hide it. Withdrawing artwork restores the title and status. There is
+no extra activation, focus stop or animation.
+
+[The owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSidebarIntents.swift)
+checks the live presentation, window, Space, visible membership and the
+tab's own accessible profile. The [projection](../../core/Sources/AvenCoreDesktopBridge/DesktopEssentialIcon.swift)
+sends a label and platform help alongside a separate saved image of at most
+1 MiB. Counts and icons have independent revisions. No live page or service
+request is made.
+
+The [Mac adapter](../../core/Sources/AvenCoreDesktopBridge/DesktopMacFavicon.swift)
+uses ImageIO off the owner thread to convert bounded legacy TIFFs to PNG
+with transparency. It passes supported PNG and JPEG bytes through unchanged.
+It caps input dimensions at 4096 per axis and 16 million pixels, limits
+converted output to 256 per axis and leaves the saved original unchanged.
+The owner checks for cancellation, replacement and access changes after
+conversion. No converted image cache is kept.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`,
+[TabFavicon and EssentialTile](../../platforms/macos/Sources/AvenUI/TabSidebar.swift),
+[Windows icons](../../platforms/windows/WinUI/SidebarIcons.h) and
+[Windows tile labels](../../platforms/windows/WinUI/SidebarSpaces.h).
+[Owner checks](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopEssentialIconTests.swift)
+include a generated transparent TIFF and cancellation during either source
+observation. [Layout checks](../../platforms/desktop/sidebar-view/tests/support/artwork.rs)
+cover independent replacement, stale decoder responses, centered images,
+counts and activation. Native color treatment, live favicon updates,
+assistive technology, drag, hover, movement and pixel parity remain open.
+
+## Native artwork checks · QUI-828
+
+On 2 January 2027 UTC the [shared fixture](../../tools/eidos-settings-probe/src/essentials.rs)
+with Eidos `20a9906b` passed twice in each isolated ARM64 guest.
+[Windows](../../tools/eidos-settings-probe/native/windows/EssentialsHost.cpp)
+ran at `da13d9fd`. [Mac](../../tools/eidos-settings-probe/native/EssentialsHost.swift)
+ran at `705b9a30`, changing only the Mac test's pixel read after its
+initial device color comparison failed. It now checks the decoded bitmap
+directly in 8-bit sRGB. Both require the exact synthetic pixel
+`[41, 109, 233, 255]`, a 24-unit image on the fifth tile, a count of 10
+and a globe on the first tile. Activating the fifth tile and shrinking to
+two preserves the first two buttons, puts the image and count of 3 on the
+first tile and rejects the retired fifth action. Both runs checked label
+ownership and final dismissal. These are programmatic control checks,
+not a screen comparison or physical input test.
