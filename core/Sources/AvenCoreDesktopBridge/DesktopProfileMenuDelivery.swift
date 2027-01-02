@@ -2,10 +2,10 @@ import Foundation
 
 /// Envelope and canonical ordinal shared by the checked sidebar menus.
 enum DesktopCheckedMenu {
-    static func fits(_ labels: [String], fixed: String, separator: Bool) -> Bool {
-        let records = labels.count + (separator ? 2 : 1)
+    static func fits(_ labels: [String], fixed: String?, separator: Bool) -> Bool {
+        let records = labels.count + (fixed == nil ? 0 : 1) + (separator ? 1 : 0)
         guard records <= 256 else { return false }
-        var bytes = 4 + 20 * records + fixed.utf8.count + 8
+        var bytes = 4 + 20 * records + (fixed?.utf8.count ?? 0) + 8
         for label in labels {
             guard label.utf8.count <= 256, DesktopProfilePicker.validLabel(label),
                 !label.unicodeScalars.contains(where: { $0 == "\u{2028}" || $0 == "\u{2029}" })

@@ -127,14 +127,14 @@ final class DesktopGlancePromotion {
         let model: Workspace
         switch snapshot.evidence {
         case .macOS:
-            guard snapshot.workspace.selectedSpaceID == primary.id, primary.protection == nil,
+            guard snapshot.workspace.selectedSpaceID == primary.id,
                 let grants = snapshot.macGrants, grants.contains(source.profile)
             else { return nil }
             let locked = snapshot.workspace.spaces.filter { $0.protection != nil && !grants.contains($0.profileID) }
             model = snapshot.workspace.hidingLockedSpaces(Set(locked.map(\.id)))
         case .windows:
             guard let owner, owner.primaryWindowID == scope.window,
-                let live = owner.glances.openContext(for: glance, page: page), !live.kind.isQuickView,
+                let live = owner.glances.openContext(for: glance, page: page), live.independent, !live.kind.isQuickView,
                 live.window == scope.window, live.profile == source.profile,
                 live.navigationRevision == source.navigation,
                 live.navigation?.url == source.url, owner.profileIsAccessible(source.profile),
@@ -152,10 +152,7 @@ final class DesktopGlancePromotion {
                 profiles.contains($0.profileID) && !profiles.contains($0.id) && seen.insert($0.id).inserted
             }),
             let current = spaces.firstIndex(where: { $0.id == primary.id }),
-            // This menu has no extra command. Count its first label as the fixed row,
-            // separately applying the same untrusted-label checks to that row.
-            DesktopCheckedMenu.fits([spaces[0].name], fixed: "", separator: false),
-            DesktopCheckedMenu.fits(spaces.dropFirst().map(\.name), fixed: spaces[0].name, separator: false)
+            DesktopCheckedMenu.fits(spaces.map(\.name), fixed: nil, separator: false)
         else { return nil }
         let targets = spaces.map { space in
             let destination = model.auxiliaryDestinationProfile(for: source.url, inSpace: space.id, isPrivate: false)

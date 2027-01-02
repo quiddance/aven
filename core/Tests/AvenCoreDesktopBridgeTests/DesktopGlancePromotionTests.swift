@@ -9,6 +9,17 @@ final class DesktopGlancePromotionTests: XCTestCase {
     private let window = UUID(), generation = UUID(), store = UUID(), glance = UUID(), page = UUID()
     private let url = URL(string: "https://glance.invalid/example")!
 
+    func testMenuWithoutFixedCommandStillValidatesEveryLabelAndRecord() {
+        let full = Array(repeating: "Space", count: 256)
+        XCTAssertTrue(DesktopCheckedMenu.fits(full, fixed: nil, separator: false))
+        XCTAssertFalse(DesktopCheckedMenu.fits(full + ["Extra"], fixed: nil, separator: false))
+        XCTAssertFalse(DesktopCheckedMenu.fits(full, fixed: "New Space…", separator: true))
+        XCTAssertFalse(DesktopCheckedMenu.fits(["Bad\nName", "Space"], fixed: nil, separator: false))
+        XCTAssertFalse(
+            DesktopCheckedMenu.fits(
+                Array(repeating: String(repeating: "a", count: 256), count: 256), fixed: nil, separator: false))
+    }
+
     private func fixture() -> Workspace {
         var model = Workspace()
         let profile = AvenProfile(name: "Other")
@@ -100,6 +111,25 @@ final class DesktopGlancePromotionTests: XCTestCase {
         XCTAssertNil(dismissed.resolve(command(dismissed, "primary"), current: source))
     }
 
+    func testProtectedPrimaryUsesCurrentAccessWithoutDisablingOtherSpaces() {
+        var model = fixture()
+        model.spaces[0].protection = .init(method: .password)
+        let source = mac(model)
+        let unlocked = menu(source)
+        XCTAssertNotNil(unlocked.present(source))
+        XCTAssertEqual(
+            unlocked.resolve(command(unlocked, "primary"), current: source),
+            .adopt(glance: glance, page: page, space: model.selectedSpaceID))
+        var locked = mac(model, grants: [model.spaces[1].profileID])
+        locked.profile = model.spaces[1].profileID
+        let alternate = menu(locked)
+        XCTAssertNotNil(alternate.present(locked))
+        XCTAssertNil(alternate.resolve(command(alternate, "primary"), current: locked))
+        XCTAssertEqual(
+            alternate.resolve(command(alternate, "open|1"), current: locked),
+            .adopt(glance: glance, page: page, space: model.spaces[1].id))
+    }
+
     func testDisabledAndMalformedTargets() {
         var model = fixture()
         var source = mac(model, grants: [model.spaces[0].profileID])
@@ -135,6 +165,8 @@ final class DesktopGlancePromotionTests: XCTestCase {
         let model = fixture()
         let owner = try settingsProfileFixture(model, locked: AvenProfile(name: "Locked"), file: file)
         let profile = model.spaces[0].profileID
+        let legacyPage = UUID()
+        let legacy = try XCTUnwrap(owner.beginGlance(from: nil, profile: profile, page: legacyPage))
         let id = try XCTUnwrap(owner.beginGlance(from: nil, profile: profile, page: page, independent: true))
         let navigation = DesktopGlances.Page(url: url, title: "Synthetic")
         XCTAssertTrue(owner.glances.update(id, page: page, navigation: navigation))
@@ -142,6 +174,14 @@ final class DesktopGlancePromotionTests: XCTestCase {
             scope: .init(window: owner.primaryWindowID, space: model.selectedSpaceID, generation: generation),
             admitted: true, availability: .windows, glance: id, page: page, profile: profile, url: url,
             navigation: 1, enabled: true)
+        XCTAssertTrue(owner.glances.update(legacy, page: legacyPage, navigation: navigation))
+        var old = source
+        old.page = legacyPage
+        old.glance = legacy
+        let unsupported = Menu(scope: old.scope, owner: owner, glance: legacy, page: legacyPage)
+        XCTAssertNil(unsupported.present(old))
+        XCTAssertTrue(owner.glances.discard(legacy, page: legacyPage))
+
         let revision = owner.revision
         func open() -> Menu {
             let opening = Menu(scope: source.scope, owner: owner, glance: id, page: page)
