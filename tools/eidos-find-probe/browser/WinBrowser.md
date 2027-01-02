@@ -53,3 +53,23 @@ establish real selection changes, Chromium search, native IME behavior,
 popup attachment, focus restoration, private-window isolation or visual
 parity. The [attached-popup investigation](../../../plans/eidos/windows-find-attached.md)
 remains separate.
+
+## Isolated callback results on 2 January 2027
+
+The macOS host cross-compiled Aven `7e6e2ac0` with merged Eidos #61
+(`ce3c7a2b`) for Windows ARM64. Two hidden runs in the Windows guest
+returned the exact success marker and exited zero. The host verified
+53 WinUI files and 17 Swift files. The transferred copies were retired.
+
+The retained WinStore bridge is older than this checkout. Only
+`aven_core_find_action` is imported from that bridge. Its
+`DesktopFindAction.swift`, `BrowserCommands.swift` and bridge header were
+unchanged between `03c75f16` and the tested revision. These runs cover
+the callback boundary only. A current browser build still needs verification.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Cross-build receipt | `2ed2f1d759bc4d344def27310767ee86eb4c396bb6446fd0b5a8c5fa70a5c0d6` |
+| Executable | `260eb460cb615253a4e3cb63b4f5293871b3b99c4aea607e562a1c7761c6cc5c` |
+| First guest log | `6eb1949f7f00986a927c2ffc4e41c54bcb773485883a89da9d67f1b239ec2c1c` |
+| Second guest log | `3ca5721f4e776f85a6b013058f82185b496c77bb188d02a6d3c17d6651f68d1b` |
