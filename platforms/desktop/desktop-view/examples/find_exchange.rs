@@ -463,6 +463,32 @@ fn edit_then_dismiss(host: Host) {
     frame(&mut ui);
 }
 
+#[path = "../tests/support/decoration_updates.rs"]
+mod decoration_updates;
+
+fn decorated_sidebar(host: Host, address: &str) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    mount_window_with_page(&mut ui, line(), host).unwrap();
+    let mut retained = None;
+    for decorated in [true, false, true] {
+        let data = line();
+        // SAFETY: this owned snapshot stays valid through synchronous application.
+        assert_eq!(unsafe { eidos_ui_snapshot(&mut ui, bytes(&data)) }, 1);
+        let ids = ["New Tab", "Essential Mail", FIELD, address].map(|name| node(&ui, name).id);
+        assert_eq!(*retained.get_or_insert(ids), ids);
+        assert_eq!(node(&ui, FIELD).text, QUERY);
+        decoration_updates::check(&mut ui, host, ids[0], decorated, decorated);
+        println!("ready");
+        io::stdout().flush().unwrap();
+    }
+    event(&mut ui, retained.unwrap()[0], 0, "", 0);
+    frame(&mut ui);
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label.is_empty() && n.text.is_empty()));
+}
+
 fn main() {
     journey();
     journey();
@@ -478,4 +504,6 @@ fn main() {
     dismiss_twice(Host::Windows);
     edit_then_dismiss(Host::Mac);
     edit_then_dismiss(Host::Windows);
+    decorated_sidebar(Host::Mac, "Address bar");
+    decorated_sidebar(Host::Windows, "example.test");
 }

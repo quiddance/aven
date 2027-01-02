@@ -963,3 +963,8 @@ mod rename;
 
 #[path = "support/tab_icon.rs"]
 mod tab_icon;
+
+#[path = "support/decoration_updates.rs"]
+mod decoration_updates;
+#[path = "support/decorations.rs"]
+mod decorations;
