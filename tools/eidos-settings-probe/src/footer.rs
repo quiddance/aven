@@ -1,4 +1,5 @@
 //! Immutable samples shared by the two guest-only native hosts.
+use aven_sidebar_view::footer::{Footer, FooterView, Platform, Space};
 use aven_toolbar_view::Host;
 use eidos::{Bytes, Ui};
 use serde_json::{json, Value};
@@ -131,7 +132,6 @@ pub extern "C" fn aven_footer_probe_sample(platform: u32, step: u32, event: u32)
 /// One idle frame per guest host. Transfer or destroy on the creating thread.
 #[no_mangle]
 pub extern "C" fn aven_footer_capture_create(platform: u32, state: u32) -> *mut Ui {
-    use aven_sidebar_view::footer::{Footer, FooterView, Platform, Space};
     let platform = match platform {
         1 => Platform::Mac,
         2 => Platform::Windows,
@@ -140,30 +140,32 @@ pub extern "C" fn aven_footer_capture_create(platform: u32, state: u32) -> *mut 
     if state > 3 {
         return std::ptr::null_mut();
     }
-    eidos::create_app(|| {
-        let mut ui = Ui::new("Footer", "space.aven.footercapture", 320., 44.);
-        let intents = ui.host_intents();
-        let view = FooterView::mount(&mut ui, move |_| {
-            intents.send(b"unexpected footer activation");
-        });
-        let spaces = choices().map(|(id, label, icon)| Space {
-            id: id.into(),
-            label: label.into(),
-            icon: icon.into(),
-        });
-        assert!(view.apply(Some(Footer {
-            window: WINDOW.into(),
-            presentation: "AAAAAAAA-BBBB-CCCC-DDDD-000000000041".into(),
-            platform,
-            right: state & 2 != 0,
-            selected: spaces[(state & 1) as usize].id.clone(),
-            downloads_label: outer_label(platform == Platform::Mac).into(),
-            spaces: spaces.into(),
-            new_tab_only: false,
-        })));
-        eidos::on_cleanup(move || drop(view));
-        ui
-    })
+    eidos::create_app(|| capture(platform, state))
+}
+
+fn capture(platform: Platform, state: u32) -> Ui {
+    let mut ui = Ui::new("Footer", "space.aven.footercapture", 320., 44.);
+    let intents = ui.host_intents();
+    let view = FooterView::mount(&mut ui, move |_| {
+        intents.send(b"unexpected footer activation");
+    });
+    let spaces = choices().map(|(id, label, icon)| Space {
+        id: id.into(),
+        label: label.into(),
+        icon: icon.into(),
+    });
+    assert!(view.apply(Some(Footer {
+        window: WINDOW.into(),
+        presentation: "AAAAAAAA-BBBB-CCCC-DDDD-000000000041".into(),
+        platform,
+        right: state & 2 != 0,
+        selected: spaces[(state & 1) as usize].id.clone(),
+        downloads_label: outer_label(platform == Platform::Mac).into(),
+        spaces: spaces.into(),
+        new_tab_only: false,
+    })));
+    eidos::on_cleanup(move || drop(view));
+    ui
 }
 
 #[cfg(test)]
@@ -175,13 +177,17 @@ mod tests {
         for (platform, state) in [(0, 0), (3, 0), (1, 4), (2, u32::MAX)] {
             assert!(aven_footer_capture_create(platform, state).is_null());
         }
-        for platform in [1, 2] {
+        for (platform, layout) in [(1, Platform::Mac), (2, Platform::Windows)] {
             for state in 0..4 {
-                let ptr = aven_footer_capture_create(platform, state);
-                assert!(!ptr.is_null());
-                // SAFETY: this thread owns each fresh root and releases it once.
-                unsafe {
-                    let nodes = (*ptr).inspect();
+                let exported = aven_footer_capture_create(platform, state);
+                assert!(!exported.is_null());
+                // SAFETY: the fresh export is still on its creating thread.
+                unsafe { eidos::eidos_ui_destroy(exported) };
+
+                let mut expected = None;
+                let root = eidos::create_app(|| {
+                    let ui = capture(layout, state);
+                    let nodes = ui.inspect();
                     let button = |label: &str| {
                         let mut matches = nodes.iter().filter(|node| node.label == label);
                         let id = matches.next().unwrap().id;
@@ -191,18 +197,28 @@ mod tests {
                     button(outer_label(platform == 1));
                     button("Create New");
                     let spaces = [button("Space Work"), button("Space Home")];
-                    let mut commands = eidos::Commands::default();
-                    assert_eq!(eidos::eidos_ui_updates(ptr, &mut commands), 1);
-                    let mut selected = Vec::new();
-                    for index in 0..commands.len {
-                        let command = &*commands.data.add(index);
-                        if command.op == 35 && command.checked != 0 {
-                            selected.push(command.id);
+                    expected = Some(spaces[(state & 1) as usize]);
+                    ui
+                });
+                assert!(!root.is_null());
+                let mut commands = eidos::Commands::default();
+                let mut selected = Vec::new();
+                // SAFETY: create_app owns the scope. Copy IDs before releasing
+                // the root once on this thread, with no intervening mutation.
+                let updated = unsafe {
+                    let updated = eidos::eidos_ui_updates(root, &mut commands);
+                    if updated == 1 && commands.len != 0 {
+                        for command in std::slice::from_raw_parts(commands.data, commands.len) {
+                            if command.op == 35 && command.checked != 0 {
+                                selected.push(command.id);
+                            }
                         }
                     }
-                    assert_eq!(selected, [spaces[(state & 1) as usize]]);
-                    eidos::eidos_ui_destroy(ptr);
-                }
+                    eidos::eidos_ui_destroy(root);
+                    updated
+                };
+                assert_eq!(updated, 1);
+                assert_eq!(selected, [expected.unwrap()]);
             }
         }
     }
