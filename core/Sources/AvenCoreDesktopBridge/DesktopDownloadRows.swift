@@ -5,7 +5,32 @@ import Foundation
 final class DesktopDownloadRows {
     typealias Scope = DesktopLibraryArchive.Scope
     enum Host { case mac, windows }
-    enum Action: String, Encodable { case pause, resume, cancel }
+    enum Action: String, Encodable {
+        case open, copyFile, preview, reveal, pause, resume, cancel, copyLink, remove
+
+        // DownloadRepositoryBridge / WinUI MediaLibraryAction bit positions.
+        var windowsBit: UInt32 {
+            switch self {
+            case .open: 1
+            case .reveal: 2
+            case .pause: 4
+            case .resume: 8
+            case .cancel: 16
+            case .copyLink: 32
+            case .remove: 64
+            case .copyFile: 128
+            case .preview: 0
+            }
+        }
+    }
+
+    /// Fresh host evidence for a regular Library row, never sent to the view.
+    struct Capabilities: Equatable {
+        var filePresent: Bool
+        var verifiedPreview: Bool
+        var copyFile: Bool
+        var windowsMask: UInt32 = 0
+    }
 
     struct Item {
         var record: DownloadRecord
@@ -14,6 +39,7 @@ final class DesktopDownloadRows {
         var fileType: String
         var windowsPercent: Int?
         var externallyRemoved: Bool
+        var capabilities: Capabilities? = nil
     }
 
     struct Selection {
@@ -29,6 +55,7 @@ final class DesktopDownloadRows {
         let record: String
         let generation: UUID
         let action: Action
+        var menu = false
     }
 
     struct Stamp: Equatable {
@@ -51,12 +78,19 @@ final class DesktopDownloadRows {
         let label, name: String
     }
 
+    private struct Choice: Encodable, Equatable {
+        let action: Action
+        let label: String
+        let enabled: Bool
+    }
+
     private struct Row: Encodable {
         let id: UUID
         let title, status: String
         let running: Bool
         let progress: Double?
         let actions: [Control]
+        let menu: [Choice]?
     }
 
     private struct Frame: Encodable {
@@ -77,11 +111,38 @@ final class DesktopDownloadRows {
         }
     }
 
+    /// Foundation string equality folds Unicode equivalents. File and transfer
+    /// identities must match the exact bytes observed when the menu was issued.
+    private struct Evidence: Equatable {
+        let fields: [Data]
+        let state: DownloadState
+        let blocked, paused, canResume, removed: Bool
+        let capabilities: Capabilities
+
+        init?(_ item: Item) {
+            guard let permissions = item.capabilities else { return nil }
+            let record = item.record
+            var values = [record.id, record.name, record.path, record.source, record.mime, item.fileType].map {
+                Data($0.utf8)
+            }
+            if let identity = record.fileIdentity { values.append(Data(identity.utf8)) }
+            fields = values
+            state = record.state
+            blocked = record.blocked
+            paused = record.paused
+            canResume = record.canResume
+            removed = item.externallyRemoved
+            capabilities = permissions
+        }
+    }
+
     private struct Handle {
         let id: UUID
         let canResume: Bool
+        let evidence: Evidence?
     }
 
+    private let menus: Bool
     private let host: Host
     private let window: UUID
     private let read: () -> Selection?
@@ -93,7 +154,8 @@ final class DesktopDownloadRows {
     private var busy = false
     private var retired = false
 
-    init(host: Host, window: UUID, read: @escaping () -> Selection?) {
+    init(host: Host, window: UUID, menus: Bool = false, read: @escaping () -> Selection?) {
+        self.menus = menus
         self.host = host
         self.window = window
         self.read = read
@@ -112,6 +174,7 @@ final class DesktopDownloadRows {
 
     private func visible() -> (Identity, [Item], Int)? {
         guard let selection = read(), !retired, selection.scope.window == window,
+            (!menus || selection.scope.profiles == .selected),
             let space = selection.scope.selectedSpace(in: selection.workspace)
         else { return nil }
         let identity = Identity(
@@ -121,15 +184,17 @@ final class DesktopDownloadRows {
             Set(items.map(\.generation)).count == items.count,
             items.allSatisfy({ !$0.record.id.isEmpty && $0.record.started.timeIntervalSince1970.isFinite })
         else { return nil }
+        if host == .windows { items.removeAll { $0.record.blocked } }
+        // Each regular row can own two menus. Leave room for both generations during replacement.
+        guard !menus || items.filter({ $0.capabilities != nil }).count <= 16 else { return nil }
         if host == .mac { return (identity, items, 0) }
-        items.removeAll { $0.record.blocked }
         let count = items.filter { $0.record.state == .running }.count
         items.sort {
             let running = $0.record.state == .running
             if running != ($1.record.state == .running) { return running }
             return $0.record.started > $1.record.started
         }
-        return (identity, Array(items.prefix(12)), count)
+        return (identity, menus ? items : Array(items.prefix(12)), count)
     }
 
     private func controls(_ record: DownloadRecord, _ display: DownloadPresentation) -> [Control] {
@@ -143,12 +208,51 @@ final class DesktopDownloadRows {
             return [Control(action: action, label: title, name: title + " Download")]
         }
         return display.contextActions(isScreenshot: record.isScreenshot).compactMap { option in
-            guard let action = Action(rawValue: option.rawValue), action != .resume || record.canResume else {
+            guard let action = Action(rawValue: option.rawValue), [.pause, .resume, .cancel].contains(action),
+                action != .resume || record.canResume
+            else {
                 return nil
             }
             let verb = action == .cancel ? "Cancel" : option.title
             return Control(action: action, label: option.title, name: verb + " " + record.name)
         }
+    }
+
+    private func choices(_ item: Item, display: DownloadPresentation) -> [Choice]? {
+        guard menus, let capabilities = item.capabilities else { return nil }
+        let record = item.record
+        let present =
+            capabilities.filePresent && !item.externallyRemoved && record.fileIdentity?.isEmpty == false
+            && record.previewPath(acceptsPath: { host == .mac ? $0.hasPrefix("/") : !$0.isEmpty }) != nil
+        var result: [Choice] = []
+        func append(_ action: Action, _ label: String, _ enabled: Bool) {
+            if host == .windows && (!enabled || capabilities.windowsMask & action.windowsBit == 0) { return }
+            result.append(Choice(action: action, label: label, enabled: enabled))
+        }
+        for option in display.contextActions(isScreenshot: record.isScreenshot, supportsPreview: host == .mac) {
+            switch option {
+            case .open:
+                append(.open, host == .mac ? "Open " + item.fileType : option.title, present)
+                append(
+                    .copyFile, host == .mac ? "Copy " + item.fileType : "Copy File", present && capabilities.copyFile)
+            case .preview: append(.preview, option.title, present && capabilities.verifiedPreview)
+            case .reveal: append(.reveal, host == .mac ? option.title : "Show in File Explorer", present)
+            case .remove: append(.remove, "Hide from Aven", record.canHide)
+            case .copyLink: append(.copyLink, option.title, URL(string: record.source).map(isDesktopPage) == true)
+            case .pause: append(.pause, option.title, !record.blocked)
+            case .resume: append(.resume, option.title, !record.blocked && record.canResume)
+            case .cancel: append(.cancel, option.title, !record.blocked)
+            }
+        }
+        guard !result.isEmpty,
+            result.allSatisfy({ choice in
+                choice.label.utf8.count <= 256
+                    && !choice.label.unicodeScalars.contains {
+                        $0.properties.generalCategory == .control || $0.value == 0x2028 || $0.value == 0x2029
+                    }
+            })
+        else { return nil }
+        return result
     }
 
     private func row(_ item: Item, id: UUID, count: Int) -> Row? {
@@ -191,7 +295,7 @@ final class DesktopDownloadRows {
         else { return nil }
         return Row(
             id: id, title: name, status: status, running: running, progress: progress,
-            actions: controls(record, display))
+            actions: controls(record, display), menu: choices(item, display: display))
     }
 
     private var stamp: Stamp { Stamp(revision: revision, lifetime: lifetime) }
@@ -223,7 +327,8 @@ final class DesktopDownloadRows {
             let key = Key(item)
             let id = handles[key]?.id ?? UUID()
             guard let row = row(item, id: id, count: rows.isEmpty ? count : 0) else { return withdrawn() }
-            next[key] = Handle(id: id, canResume: item.record.canResume)
+            next[key] = Handle(
+                id: id, canResume: item.record.canResume, evidence: row.menu == nil ? nil : Evidence(item))
             rows.append(row)
         }
         let frame = Frame(window: window, token: UUID(), rows: rows)
@@ -237,20 +342,34 @@ final class DesktopDownloadRows {
     func resolve(_ bytes: Data, from source: Stamp) -> Target? {
         guard !retired, !busy, source == stamp, let frame = active else { return nil }
         let prefix = "1|\(window.uuidString)|\(frame.token.uuidString)|"
-        guard let shown = frame.rows.first(where: { bytes.starts(with: (prefix + $0.id.uuidString + "|").utf8) }),
-            let choice = shown.actions.first(where: {
-                bytes.elementsEqual((prefix + shown.id.uuidString + "|" + $0.action.rawValue).utf8)
-            })
+        guard let shown = frame.rows.first(where: { bytes.starts(with: (prefix + $0.id.uuidString + "|").utf8) })
+        else { return nil }
+        let rowPrefix = prefix + shown.id.uuidString + "|"
+        let menu = shown.menu?.first {
+            $0.enabled && bytes.elementsEqual((rowPrefix + "menu." + $0.action.rawValue).utf8)
+        }
+        guard
+            let action = menu?.action
+                ?? shown.actions.first(where: {
+                    bytes.elementsEqual((rowPrefix + $0.action.rawValue).utf8)
+                })?.action
         else { return nil }
         busy = true
         defer { busy = false }
         active = nil
         guard let (scope, items, _) = visible(), scope == identity,
             let item = items.first(where: { handles[Key($0)]?.id == shown.id }),
-            choice.action != .resume || (handles[Key(item)]?.canResume == true && item.record.canResume),
-            let fresh = row(item, id: shown.id, count: 0), fresh.title == shown.title, fresh.running == shown.running,
-            fresh.actions.contains(where: { $0.action == choice.action })
+            let handle = handles[Key(item)],
+            action != .resume || (handle.canResume && item.record.canResume),
+            let fresh = row(item, id: shown.id, count: 0), fresh.title == shown.title, fresh.running == shown.running
         else { return nil }
-        return Target(scope: scope.scope, record: item.record.id, generation: item.generation, action: choice.action)
+        if let menu {
+            guard let evidence = handle.evidence, Evidence(item) == evidence, fresh.menu?.contains(menu) == true
+            else { return nil }
+        } else if !fresh.actions.contains(where: { $0.action == action }) {
+            return nil
+        }
+        return Target(
+            scope: scope.scope, record: item.record.id, generation: item.generation, action: action, menu: menu != nil)
     }
 }
