@@ -49,6 +49,7 @@ WINDOWS_SETUP = (
     "smoke-exit",
     "smoke-window",
     "smoke-foreground",
+    "smoke-shell-covered",
     "smoke-onboarding",
     "smoke-close",
     "smoke-confirm",
