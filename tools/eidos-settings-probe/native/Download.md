@@ -1,12 +1,12 @@
 # AppKit synthetic download check · QUI-586
 
-[DownloadHost](DownloadHost.swift) reads only the second [synthetic frame](../../../platforms/desktop/download-view/tests/fixtures/download-v1.jsonl) into the [Mac factory](../src/lib.rs). The factory supplies hover for row 31. The check requires six exact text fields in order and a single playback control on the interrupted row. The blocked and completed rows have no actions. It verifies Aven’s decorative play template, the existing **Pause** tooltip and **Pause Download** accessibility label, and the exact **resume** event with the original window, token and row. This preserves the [existing wording discrepancy](../../../plans/eidos/download-view.md).
+[DownloadHost](DownloadHost.swift) starts with the second [synthetic frame](../../../platforms/desktop/download-view/tests/fixtures/download-v1.jsonl) into the [Mac factory](../src/lib.rs). The factory supplies hover for row 31. The check requires six exact text fields in order and a single playback control on the interrupted row. The blocked and completed rows have no actions. It verifies Aven’s decorative play template, the existing **Pause** tooltip and **Pause Download** accessibility label, and the exact **resume** event with the original window, token and row. This preserves the [existing wording discrepancy](../../../plans/eidos/download-view.md).
 
 A click must disable playback immediately. A second click cannot produce a duplicate. The decision must remain queued through a zero-byte clear. After removal the detached control must have no target or action. A further click and main-loop drain must yield only the original decision. Closing rejects further snapshots.
 
 ## Host build
 
-Use Apple Silicon and Xcode. Build the combined [settings probe archive](../README.md) with [Eidos #30](https://github.com/quiddance/eidos/tree/d84dfb3d28c3e7cc82c2e0981520506b98865706), requiring one strong definition of `aven_download_probe_create`. Use the [Mac Find build](../../eidos-find-probe/visual/macos/README.md) reference AvenKit objects, module maps and matching AppKit host library. Verify the reference icon source and catalog against the candidate. Set `debug` to the reference Swift debug directory, `host` to the EidosHost module directory and `lib` to the verified ARM64 archive. In zsh from the Aven root run the following without launching the executable.
+Use Apple Silicon and Xcode. Build the combined [settings probe archive](../README.md) with [Eidos #63](https://github.com/quiddance/eidos/tree/20a9906bec507fdef34b48486c455684b91b7be5), requiring one strong definition each of `aven_download_probe_create` and `aven_download_reveal_probe_create`. Use the [Mac Find build](../../eidos-find-probe/visual/macos/README.md) reference AvenKit objects, module maps and matching AppKit host library. Verify the reference icon source and catalog against the candidate. Set `debug` to the reference Swift debug directory, `host` to the EidosHost module directory and `lib` to the verified ARM64 archive. In zsh from the Aven root run the following without launching the executable.
 
 ```zsh
 set -e
@@ -42,3 +42,20 @@ On 31 December 2026, host source `f5f70b9c` included factory `c1a1cc8f` and used
 | Icon catalog | `da4741824494ed58c8d2bf88a9f406321cc3f2730f040ab234940950157b303a` |
 
 Sources include the [Mac Library row](../../../platforms/macos/Sources/AvenUI/DownloadViews.swift), [shared view](../../../platforms/desktop/download-view/src/lib.rs), [owner contract](../../../plans/eidos/download-owner.md) and [prior guest check](PermissionHost.swift). The probe does not qualify real transfers, physical hover, VoiceOver announcements or browser routing.
+
+## Compact Reveal · QUI-851
+
+On 2 January 2027 UTC, two isolated guest runs of Aven `15f835c5`
+with Eidos `20a9906b` and main `40c5a02f` icon resources passed.
+The second root uses the [Reveal sequence](../README.md#download-protocol).
+Verify one Show in Finder button with the matching accessibility label
+and decorative magnifying glass, then the same clear and duplicate checks
+as playback. Each run printed both lines and exited zero.
+
+```text
+PASS Downloads AppKit compact Reveal, scoped delivery and clear
+PASS Downloads AppKit rows, playback, deferred resume and clear
+```
+
+Signed probe SHA-256 `546f2ad6588478ec51e4af71c543a0576e8bcc365df6a53389b3b6386a270053`.
+Archive SHA-256 `536946dfc17bf05e65a3589c9cd6926674ee9fff313b2330387c4f953c6f8a0f`.

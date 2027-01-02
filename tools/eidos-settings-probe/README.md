@@ -126,6 +126,14 @@ when delivery follows clear. Never perform that action.
   The current label says Pause Download even though the action is
   `resume`. Keep the discrepancy visible in the results.
 
+For QUI-851, mount a separate `aven_download_reveal_probe_create` root
+with the same identity and platform. Verify magnifyingglass and, on
+Windows, ellipsis in addition to the playback icons. Send the six ASCII
+bytes `reveal` in place of the fixture line and then clear as above.
+The [Mac](native/Download.md) compact row uses simulated hover. The
+[Windows](native/windows/download.md) Library row also has Actions.
+Expect only `reveal` for token 11 and row 50 in the fixture UUID series.
+
 Based on Aven `d16efae1`, the [row contract](../../plans/eidos/download-view.md)
 and [Eidos #30](https://github.com/quiddance/eidos/tree/d84dfb3d28c3e7cc82c2e0981520506b98865706)
 on 31 December 2026. These synthetic inputs cannot establish physical hover,
@@ -189,7 +197,7 @@ Check native definitions with Xcode LLVM. Expect one strong text definition of e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 for lib in .local/rust/aarch64-apple-darwin/debug/libaven_settings_probe.a .local/rust/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
   xcrun llvm-nm --no-llvm-bc --defined-only --extern-only "$lib" |
-    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_mac_search_probe_create|aven_mac_search_session_create|aven_about_probe_create|aven_archive_probe_create|aven_command_probe_create|aven_switcher_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
+    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_download_reveal_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_mac_search_probe_create|aven_mac_search_session_create|aven_about_probe_create|aven_archive_probe_create|aven_command_probe_create|aven_switcher_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
 done
 ```
 

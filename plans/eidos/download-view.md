@@ -168,3 +168,13 @@ The [synthetic exchange](../../tools/eidos-download-check/main.swift)
 checks a single direct Reveal proposal on each platform without invoking
 the OS. Native hover, focus, accessibility, menus and visual comparison
 remain open.
+
+## Native Reveal checks · QUI-851
+
+On 2 January 2027 UTC the [AppKit](../../tools/eidos-settings-probe/native/Download.md)
+and [WinUI](../../tools/eidos-settings-probe/native/windows/download.md)
+hosts each passed twice against the shared preview. Both check the name,
+tooltip, icon and a single deferred Reveal proposal after clear.
+The AppKit fixture supplies hover. WinUI checks the sibling Actions
+button without opening its menu. Real pointer input, screen reader
+announcements, file operations and visual parity remain unverified.

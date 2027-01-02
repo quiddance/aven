@@ -1,11 +1,11 @@
 # Hidden WinUI download rows · QUI-586
 
 [DownloadHost.cpp](DownloadHost.cpp) mounts one fresh 360 × 400 DIP root
-per choice in a hidden WinUI window. Each root receives the first line of
+per choice in a hidden WinUI window. Each playback root receives the first line of
 the [shared synthetic fixtures](../../../../platforms/desktop/download-view/tests/fixtures/download-v1.jsonl)
-and then a zero-byte clear. The five runs within each process invoke
+and then a zero-byte clear. The first five roots within each process invoke
 Pause and Cancel on Example.txt, Resume and Cancel on Résumé.pdf and
-Resume on Interrupted.zip. Completed and cancelled rows have no controls.
+Resume on Interrupted.zip. Completed and cancelled playback fixtures have no controls.
 
 Each mount checks row titles and statuses in order, including the active
 count and unknown size. The two progress bars are determinate with a unit
@@ -25,7 +25,7 @@ keyboard interaction or live transfer behavior.
 ## Reproduction
 
 Follow the [Settings cross-build](README.md#cross-build) using the archive
-with the download factory, `.local/download-win`, `DownloadHost.cpp` and
+with both [download factories](../DownloadProbe.h), `.local/download-win`, `DownloadHost.cpp` and
 `DownloadHost.exe`. Immediately before the two compile calls insert
 
 ```python
@@ -40,9 +40,11 @@ Stage the executable with the same 53 verified app-local runtime files
 and the [approved icon font and license](../../../../assets/icons/README.md)
 as AvenIcons.ttf and AvenIcons-LICENSE.txt. In the isolated ARM64 guest
 launch without arguments, activation or console. Expect exit 0, empty
-stdout and this stderr line after dispatcher shutdown.
+stdout, the dispatcher startup line and both results on stderr.
 
 ```text
+WinUI STA ready
+PASS: WinUI Library Reveal, scoped delivery and clear
 PASS: WinUI download rows, progress, scoped controls and clear
 ```
 
@@ -63,3 +65,16 @@ with Eidos `d84dfb3d28c3e7cc82c2e0981520506b98865706`.
 Two separate guest runs verified the executable, runtime, font and license,
 emitted PASS, returned zero and produced no stdout. The runner checked
 process exit and retired both temporary guest copies and the host transfer.
+
+## Library Reveal · QUI-851
+
+On 2 January 2027 UTC, two hidden ARM64 guest runs of Aven `13a93130`
+with Eidos `20a9906b` passed the sequence above. The sixth root
+receives the [Reveal marker](../../README.md#download-protocol)
+instead of the JSONL line. Check Show Row 0 in File Explorer and
+Actions for Row 0 in order with their tooltips and decorative glyphs.
+Invoke Reveal and require both controls to disable before clear.
+Only the scoped Reveal proposal can arrive. No menu is presented.
+
+Probe SHA-256 `abbeddc2777af41810b464c6d90204f5a993f35c210c5b4eba22c2056933edf2`.
+Archive SHA-256 `73acc3dd4c8a9cce1ba6da5c27783f4f928e6263f06764ebd312280419650c66`.
