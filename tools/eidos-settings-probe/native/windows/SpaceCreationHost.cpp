@@ -1,5 +1,6 @@
 #include "WinFixture.h"
 #include "../SpaceCreationProbe.h"
+#include "../../../../platforms/desktop/icons/aven_font_icons.h"
 
 #include <type_traits>
 
@@ -12,6 +13,8 @@ using Picker = controls::ComboBox;
 using Peer = xaml::Automation::Peers::ButtonAutomationPeer;
 
 constexpr auto errorText = L"The change was not applied. Please try again.";
+constexpr auto iconTitle = L"Choose Space icon";
+bool iconsMode = false;
 
 // Match the native names exposed by New Space. Inspect
 // scroll content directly so an unrealized template cannot hide retired rows.
@@ -21,9 +24,13 @@ void Locate(const xaml::DependencyObject& node, const wchar_t* name, T& found) {
     winrt::hstring value;
     if constexpr (std::is_same_v<T, Label>)
       value = target.Text();
-    else if constexpr (std::is_same_v<T, Button>)
-      value = winrt::unbox_value_or<winrt::hstring>(target.Content(), L"");
-    else
+    else if constexpr (std::is_same_v<T, Button>) {
+      // The ordinary actions have string content. Icon buttons use a canvas.
+      value =
+          target.Content().template try_as<controls::Canvas>()
+              ? AX::GetName(target)
+              : winrt::unbox_value_or<winrt::hstring>(target.Content(), L"");
+    } else
       value = AX::GetName(target);
     if (value == name) {
       Require(!found, "duplicate New Space control");
@@ -65,9 +72,13 @@ struct Probe : HiddenHost<Probe> {
   Picker picker{nullptr};
   Button create{nullptr};
   Button cancel{nullptr};
+  Button disclosure{nullptr};
+  Button circle{nullptr};
+  Button home{nullptr};
 
   void Mount() {
-    auto* app = aven_space_creation_probe_create(2);
+    auto* app = iconsMode ? aven_space_creation_icons_probe_create(2)
+                          : aven_space_creation_probe_create(2);
     Require(app != nullptr, "missing New Space factory");
     surface.Attach(panel, app, this, [](void* context, EidosBytes payload) {
       auto& probe = *static_cast<Probe*>(context);
@@ -117,6 +128,76 @@ struct Probe : HiddenHost<Probe> {
     Require(clicks == 1, "expected one native click");
   }
 
+  void CheckTile(const Button& tile,
+                 const wchar_t* name,
+                 const wchar_t* symbol,
+                 bool selected) const {
+    RequireVisible(tile);
+    Require(tile.IsEnabled() && Peer(tile).GetName() == name &&
+                AX::GetItemStatus(tile) == (selected ? L"Selected" : L""),
+            "wrong Space preset name or selection");
+    const auto content = tile.Content().as<controls::Canvas>().Children();
+    Require(content.Size() == 1, "missing Space preset artwork");
+    const auto label = content.GetAt(0).as<Label>();
+    const auto glyph = aven::icons::FontGlyph(symbol);
+    Require(glyph && label.Text() == glyph && label.FontSize() == 17 &&
+                label.FontFamily().Source() ==
+                    L"ms-appx:///AvenIcons.ttf#Aven Interface Icons" &&
+                AX::GetAccessibilityView(label) ==
+                    xaml::Automation::Peers::AccessibilityView::Raw,
+            "wrong Space preset artwork");
+  }
+
+  void Expanded() {
+    Require(pending.empty(), "missing Space preset marker");
+    surface.root.UpdateLayout();
+    const auto first = Named(L"Circle");
+    const auto second = Named(L"Home");
+    if (!first || !second || !first.IsLoaded() || !second.IsLoaded()) {
+      Later(&Probe::Expanded);
+      return;
+    }
+    Require(disclosure == Named(iconTitle) &&
+                AX::GetHelpText(disclosure) == L"Expanded",
+            "Space icon picker did not expand");
+    const bool choose = stage == NamedSpace && !home;
+    CheckTile(first, L"Circle", L"circle.fill", choose);
+    CheckTile(second, L"Home", L"house.fill", !choose);
+    if (home)
+      Require(first == circle && second == home,
+              "Space tiles replaced on pick");
+    circle = first;
+    home = second;
+    if (choose) {
+      pending = "preset";
+      ClickOnce(home);
+      Require(!pending.empty(), "expected deferred Space preset marker");
+      Later(&Probe::Expanded);
+      return;
+    }
+    ClickOnce(disclosure);
+    Later(&Probe::Collapsed);
+  }
+
+  void Collapsed() {
+    surface.root.UpdateLayout();
+    Require(disclosure == Named(iconTitle) &&
+                AX::GetHelpText(disclosure) == L"Collapsed" &&
+                !Named(L"Circle") && !Named(L"Home"),
+            "Space icon picker did not collapse");
+    for (const auto& tile : {circle, home}) {
+      Require(!xaml::Media::VisualTreeHelper::GetParent(tile),
+              "Space preset still attached");
+      if (tile.IsEnabled())
+        ClickOnce(tile);
+    }
+    // A stale Circle click would change Home. Leave the marker unarmed until
+    // both old callbacks have had a dispatcher turn.
+    circle = nullptr;
+    home = nullptr;
+    Later(&Probe::Advance);
+  }
+
   void Verify() {
     surface.root.UpdateLayout();
     const auto title = Named<Label>(L"New Space");
@@ -126,7 +207,13 @@ struct Probe : HiddenHost<Probe> {
     const auto primary = Named(L"Create");
     const auto dismiss = Named(L"Cancel");
     const auto error = Named<Label>(errorText);
+    const auto button = iconsMode ? Named(iconTitle) : Button{nullptr};
     if (stage == Clear) {
+      if (iconsMode) {
+        Require(!button && !Named(L"Circle") && !Named(L"Home"),
+                "Space icon controls survived clear");
+        disclosure = nullptr;
+      }
       Require(!title && !field && !choice && !extra && !primary && !dismiss &&
                   !error && !Named<Label>(L"Profile") &&
                   !Named<Label>(L"Profile name"),
@@ -150,7 +237,8 @@ struct Probe : HiddenHost<Probe> {
     if (!title || !title.IsLoaded() || !field || !field.IsLoaded() || !choice ||
         !choice.IsLoaded() || !primary || !primary.IsLoaded() || !dismiss ||
         !dismiss.IsLoaded() || (adding && (!extra || !extra.IsLoaded())) ||
-        (retry && (!error || !error.IsLoaded()))) {
+        (retry && (!error || !error.IsLoaded())) ||
+        (iconsMode && (!button || !button.IsLoaded()))) {
       if (reported != stage) {
         reported = stage;
         const auto state = [](auto const& item) {
@@ -229,6 +317,29 @@ struct Probe : HiddenHost<Probe> {
     create = primary;
     cancel = dismiss;
 
+    if (iconsMode) {
+      Require(button.IsEnabled() && Peer(button).GetName() == iconTitle &&
+                  AX::GetHelpText(button) == L"Collapsed" &&
+                  !Named(L"Circle") && !Named(L"Home"),
+              "expected collapsed Space icon picker");
+      RequireVisible(button);
+      if (stage == Retry)
+        Require(disclosure != button, "reused retired Space icon picker");
+      else if (stage != Initial)
+        Require(disclosure == button,
+                "Space icon picker replaced during editing");
+      disclosure = button;
+      if (stage == NamedSpace || stage == Checked) {
+        ClickOnce(disclosure);
+        Later(&Probe::Expanded);
+        return;
+      }
+    }
+    Advance();
+  }
+
+  void Advance() {
+    Require(pending.empty(), "unexpected pending New Space marker");
     switch (stage) {
       case Initial:
         pending = "named";
@@ -283,8 +394,14 @@ struct Probe : HiddenHost<Probe> {
 };
 }  // namespace
 
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
+  if (argc == 2 && std::wstring_view(argv[1]) == L"--icons")
+    iconsMode = true;
+  else if (argc != 1)
+    return 2;
   RunHidden<Probe>();
-  std::fputs("PASS: WinUI New Space\n", stderr);
+  std::fputs(
+      iconsMode ? "PASS: WinUI New Space icons\n" : "PASS: WinUI New Space\n",
+      stderr);
   return 0;
 }
