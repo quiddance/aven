@@ -751,6 +751,11 @@ fn pinned_url_only_accepts_edit_and_honors_blank_submission_and_cancel() {
         let save = id(&ui, "Save");
         let cancel = id(&ui, "Cancel");
         event(&mut ui, field, 1, "  ", 0);
+        event(&mut ui, field, 14, "", 1);
+        event(&mut ui, save, 0, "", 0);
+        event(&mut ui, field, 3, "", 0);
+        assert!(!ui.inspect().iter().any(|n| n.text.starts_with("Enter a ")));
+        event(&mut ui, field, 14, "", 0);
         event(&mut ui, save, 0, "", 0);
         assert_eq!(
             ui.inspect().iter().any(|n| n.text.starts_with("Enter a ")),
@@ -758,9 +763,125 @@ fn pinned_url_only_accepts_edit_and_honors_blank_submission_and_cancel() {
         );
         event(&mut ui, field, 3, "", 0);
         assert!(ui.inspect().iter().any(|n| n.text.starts_with("Enter a ")));
+        event(&mut ui, field, 14, "", 1);
         event(&mut ui, cancel, 0, "", 0);
+        event(&mut ui, field, 14, "", 0);
         event(&mut ui, field, 1, "late", 0);
         assert_eq!(events.take(), [format!("1|{SESSION}|3|cancel")]);
         assert_eq!(calls.take(), ["3:https://pin.invalid/", "3:  "]);
+    }
+}
+
+fn primary_enabled(ui: &mut Ui, button: u32) -> bool {
+    let mut commands = Commands::default();
+    // SAFETY: Read the synthetic UI's borrowed updates before the next dispatch.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
+        assert!(commands.len > 0 && !commands.data.is_null());
+        let updates = std::slice::from_raw_parts(commands.data, commands.len);
+        let last = updates
+            .iter()
+            .rev()
+            .find(|c| c.id == button && c.op == 5 && c.appearance.mask & (1 << 7) != 0)
+            .unwrap();
+        last.appearance.enabled != 0
+    }
+}
+
+#[test]
+fn unchanged_preedit_blocks_primary_and_return_without_revalidating() {
+    for style in ["mac", "windows"] {
+        let profile = if style == "mac" {
+            "Name"
+        } else {
+            "Profile name"
+        };
+        let url = if style == "mac" {
+            "Name or URL"
+        } else {
+            "Saved URL"
+        };
+        for (editor, mode, label, button) in [
+            (Editor::Profile, "create", profile, "Create Profile"),
+            (Editor::Profile, "edit", profile, "Save"),
+            (Editor::Assigned, "create", "Name", "Create"),
+            (Editor::Folder, "create", "Name", "Create"),
+            (Editor::PinnedUrl, "edit", url, "Save"),
+        ] {
+            let (mut ui, mut view, calls, events) = mount_editor(editor);
+            let initial = if matches!(editor, Editor::PinnedUrl) {
+                "https://pin.invalid/"
+            } else {
+                "Team"
+            };
+            let page = frame(1, style, mode, initial, false);
+            assert!(view.apply(1, Some(page.to_string().as_bytes())));
+            let field = id(&ui, label);
+            let primary = id(&ui, button);
+            assert_focus(&mut ui, field);
+            eidos::batch(|| {
+                event(&mut ui, field, 14, "", 1);
+                event(&mut ui, primary, 0, "", 0);
+                event(&mut ui, field, 3, "", 0);
+            });
+            assert!(!primary_enabled(&mut ui, primary));
+            event(&mut ui, field, 1, initial, 1);
+            event(&mut ui, field, 3, "", 0);
+            event(&mut ui, primary, 0, "", 0);
+            assert!(events.borrow().is_empty());
+            event(&mut ui, field, 1, initial, 2);
+            assert!(primary_enabled(&mut ui, primary));
+            assert_eq!(id(&ui, label), field);
+            assert_eq!(calls.take(), [format!("1:{initial}")]);
+            assert!(events.borrow().is_empty());
+            event(&mut ui, primary, 0, "", 0);
+            assert_eq!(events.take(), [format!("1|{SESSION}|1|save|1")]);
+        }
+    }
+}
+
+#[test]
+fn either_space_field_blocks_the_other_until_composition_ends_or_inline_is_hidden() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, calls, events) = mount_editor(Editor::Space);
+        let mut page = space_frame(1, style, "Studio", false);
+        page["profiles"]["selected"] = json!(2);
+        page["profiles"]["newName"] = json!("Team");
+        assert!(view.apply(1, Some(page.to_string().as_bytes())));
+        let name = id(&ui, "Name");
+        let profile = id(&ui, "Profile name");
+        let menu = id(&ui, "Profile");
+        let create = id(&ui, "Create");
+        assert_focus(&mut ui, name);
+        for (marked, peer) in [(name, profile), (profile, name)] {
+            eidos::batch(|| {
+                event(&mut ui, marked, 14, "", 1);
+                event(&mut ui, peer, 3, "", 0);
+                event(&mut ui, create, 0, "", 0);
+            });
+            assert!(!primary_enabled(&mut ui, create));
+            assert!(events.borrow().is_empty());
+            event(&mut ui, marked, 14, "", 0);
+            assert!(primary_enabled(&mut ui, create));
+        }
+        event(&mut ui, profile, 14, "", 1);
+        assert!(menus::pick(&mut ui, menu, 0));
+        assert!(primary_enabled(&mut ui, create));
+        assert!(!ui.inspect().iter().any(|n| n.label == "Profile name"));
+        assert!(menus::pick(&mut ui, menu, 2));
+        let fresh = id(&ui, "Profile name");
+        assert_ne!(profile, fresh);
+        event(&mut ui, fresh, 14, "", 1);
+        event(&mut ui, profile, 14, "", 0);
+        event(&mut ui, name, 3, "", 0);
+        assert!(!primary_enabled(&mut ui, create));
+        assert!(events.borrow().is_empty());
+        event(&mut ui, fresh, 14, "", 0);
+        event(&mut ui, name, 3, "", 0);
+        assert_eq!(events.take(), [format!("1|{SESSION}|1|save|3")]);
+        assert_eq!(
+            calls.take(),
+            ["1:Studio:2:Team", "1:Studio:0:Team", "1:Studio:2:Team"]
+        );
     }
 }

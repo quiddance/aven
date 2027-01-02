@@ -3,8 +3,8 @@ use crate::preferences::{choices, Object};
 use crate::profile_picker::valid_profile_labels;
 use aven_desktop_identity::Id;
 use eidos::{
-    batch, effect, signal, style, untrack, ButtonVariant, ChoiceState, Justify, Shortcut,
-    ShortcutEditing, ShortcutKey, ShortcutModifiers, Signal, Ui,
+    batch, effect, on_cleanup, signal, style, untrack, ButtonVariant, ChoiceState, Justify, Memo,
+    Shortcut, ShortcutEditing, ShortcutKey, ShortcutModifiers, Signal, Ui,
 };
 use serde::Deserialize;
 use std::rc::Rc;
@@ -256,12 +256,24 @@ struct Draft {
     selected: usize,
 }
 
+// The inline field is recreated when New Profile is selected again. Track
+// the current native observer, even when both fields have the same text.
+#[derive(Clone)]
+struct Composition(Rc<Memo<bool>>);
+
+impl PartialEq for Composition {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 struct Form {
     owner: Rc<Owner>,
     revision: u64,
     mac: bool,
     menu: Option<Signal<ChoiceState>>,
     text: [Signal<String>; 2],
+    composition: [Signal<Option<Composition>>; 2],
     committed: Signal<Draft>,
     ticket: Signal<Option<u64>>,
     feedback: Signal<&'static str>,
@@ -286,6 +298,7 @@ impl Form {
             revision: page.revision,
             menu,
             text: draft.names.clone().map(signal),
+            composition: [signal(None), signal(None)],
             committed: signal(draft.clone()),
             ticket: signal(None),
             feedback: signal(""),
@@ -369,12 +382,18 @@ impl Form {
     }
 
     fn can_submit(&self) -> bool {
-        // Live signals include preedit. Only committed values acquire tickets.
+        // Read native state directly: preedit can start without changing
+        // the text and Return can come from the other field in the same batch.
         self.committed.with(|draft| {
+            let ready = |index: usize| {
+                !self.composition[index]
+                    .with(|session| session.as_ref().is_some_and(|ime| ime.0.get()))
+                    && self.text[index].with(|value| value == &draft.names[index])
+            };
             self.active()
                 && self.selection() == Some(draft.selected)
-                && self.text[0].with(|value| value == &draft.names[0])
-                && (!self.inline() || self.text[1].with(|value| value == &draft.names[1]))
+                && ready(0)
+                && (!self.inline() || ready(1))
                 && (self.owner.target == Target::PinnedUrl || self.ticket.get().is_some())
         })
     }
@@ -414,6 +433,9 @@ impl Form {
             _ => "Name",
         };
         let field = ui.input(label, self.text[index].clone());
+        let session = self.composition[index].clone();
+        session.set(Some(Composition(Rc::new(field.is_composing()))));
+        on_cleanup(move || session.set(None));
         let live = self.clone();
         field.style(move || style! {enabled:live.active(),min_width:0});
         let edits = self.clone();
