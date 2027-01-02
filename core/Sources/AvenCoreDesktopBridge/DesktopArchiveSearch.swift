@@ -34,6 +34,23 @@ final class DesktopArchiveSearch {
         var marked: Bool
         var restoring: Bool
         var restoreToken: UInt64? = nil
+
+        func current(scope: Scope, editor: UUID, generation: UInt64, query: String) -> Bool {
+            self.scope == scope && self.editor == editor && !marked && self.generation == generation
+                && text.utf8.elementsEqual(query.utf8)
+        }
+
+        func accepts(_ action: Action, scope: Scope, editor: UUID, generation: UInt64, query: String) -> Bool {
+            guard generation < .max, action.generation == generation + 1, action.editor == editor,
+                !action.text.utf8.contains(0)
+            else { return false }
+            if action.clear {
+                // The button callback runs before Eidos applies the empty value.
+                return action.text.isEmpty && !query.isEmpty
+                    && current(scope: scope, editor: editor, generation: generation, query: query)
+            }
+            return focused && current(scope: scope, editor: editor, generation: action.generation, query: action.text)
+        }
     }
 
     struct Frame {
@@ -64,12 +81,8 @@ final class DesktopArchiveSearch {
         self.results = DesktopLibraryResults(owner: owner, scope: scope, query: "")
     }
 
-    private func matches(_ live: Live) -> Bool {
-        owner != nil && live.scope == opening && live.editor == editor && !live.marked
-    }
-
     func current(_ live: Live) -> Bool {
-        matches(live) && live.generation == generation && live.text.utf8.elementsEqual(query.utf8)
+        owner != nil && live.current(scope: opening, editor: editor, generation: generation, query: query)
     }
 
     // Keep matching and archive validation in the subsequent results refresh.
@@ -83,12 +96,7 @@ final class DesktopArchiveSearch {
     }
 
     private func accepts(_ action: Action, live: Live) -> Bool {
-        if action.clear {
-            // The button callback runs before Eidos applies the empty value.
-            return action.text.isEmpty && !query.isEmpty && current(live)
-        }
-        return matches(live) && live.focused && live.generation == action.generation
-            && live.text.utf8.elementsEqual(action.text.utf8)
+        owner != nil && live.accepts(action, scope: opening, editor: editor, generation: generation, query: query)
     }
 
     /// Compare and retire only the exact pending token, then return freshly sampled facts.
@@ -117,9 +125,7 @@ final class DesktopArchiveSearch {
 
     func commit(_ action: Action, live: Live, cancel: (Cancellation) -> Live? = { _ in nil }) -> Bool {
         guard action.generation > generation else { return false }
-        guard !cancelling, let owner, action.editor == editor, !action.text.utf8.contains(0),
-            generation < UInt64.max, action.generation == generation + 1,
-            accepts(action, live: live), eligible(owner),
+        guard !cancelling, let owner, accepts(action, live: live), eligible(owner),
             cancelPending(action, live: live, owner: owner, cancel: cancel)
         else {
             retire()
