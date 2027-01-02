@@ -112,3 +112,24 @@ TabDrag.swift and SidebarSpaces.h, and the QUI-812 shared editor. See
 and [host regressions](../../platforms/desktop/desktop-view/tests/support/rename.rs).
 These checks do not establish native keyboard delivery, focus restoration,
 persistence, accessibility, motion or pixel parity.
+
+### Change Icon while Find stays open
+
+QUI-819 mounts the [existing tab icon form](sidebar-view.md#change-icon--qui-814)
+in the regular window. Only the consumed Change Icon choice can open it.
+The handoff carries its menu and tab IDs alongside the existing form.
+A mismatched source, reused opening or sibling action retires the editor.
+The window cancels pending page focus even when Find is closed. Windows
+requests focus on the Emoji field as it mounts. The controls for the
+page, address and Find stay mounted. Validation runs against the original
+target and returns a ticket, keeping the draft out of the save action.
+
+On 2 January 2027 UTC we checked Aven main `23767030`, the existing
+QUI-814 editor and the QUI-813 window owner. The [paired exchange](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
+with the [Swift owner](../../tools/eidos-desktop-check/main.swift) exercised
+a background tab on both layouts, a Mac emoji, a Windows preset, retry
+and cancellation. [Host tests](../../platforms/desktop/desktop-view/tests/support/tab_icon.rs)
+and [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowTabMenuTests.swift)
+include stale saves and focus requests. This is an opt-in composition.
+Native modality, focus delivery, dimensions, keyboard and screen reader
+behavior, motion, persistence and visual comparisons remain open.
