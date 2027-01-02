@@ -41,7 +41,7 @@ New menus start with the exact supplied selection and send no initial event.
 
 ## Evidence and limits
 
-From `platforms/desktop/settings-view` with a sibling Eidos #43 checkout,
+From `platforms/desktop/settings-view` with the [current component SDK](component-check.md),
 run `cargo test --offline --locked --test switcher`. The [tests](../../platforms/desktop/settings-view/tests/switcher.rs)
 inspect the emitted choice properties, send native extension events for
 all seven options and check replay, malformed input, batched replacement,

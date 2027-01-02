@@ -11,13 +11,13 @@ Each invocation runs independent roots with the first and last row as the winnin
 
 ## Host build
 
-Use Xcode on Apple Silicon with [Eidos #39](https://github.com/quiddance/eidos/tree/8c2ce745cb25b685e86217a3e2dfe5d936819929) at `../eidos`. Set `lib` to the verified ARM64 Mac [combined archive](../README.md) containing `aven_archive_probe_create`. In zsh from the Aven root use a fresh owned slot.
+Use Xcode on Apple Silicon with [Eidos #62](https://github.com/quiddance/eidos/tree/85be105919e6dbd590ebceedea246ba84f9fe7ea) at `../eidos`. Set `lib` to the verified ARM64 Mac [combined archive](../README.md) containing `aven_archive_probe_create`. In zsh from the Aven root use a fresh owned slot.
 
 ```zsh
 set -e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 out="$PWD/.local/archive-host"
-test "$(git -C ../eidos rev-parse HEAD)" = 8c2ce745cb25b685e86217a3e2dfe5d936819929
+test "$(git -C ../eidos rev-parse HEAD)" = 85be105919e6dbd590ebceedea246ba84f9fe7ea
 test -z "$(git -C ../eidos status --porcelain)"
 mkdir -p "$out"
 cp ../eidos/include/eidos_ui.h "$out/"

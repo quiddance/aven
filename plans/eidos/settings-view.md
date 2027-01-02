@@ -13,7 +13,7 @@ The inactive [Swift transfer](../../core/Sources/AvenCoreDesktopBridge/DesktopSe
 
 Source review on 31 December 2026 used the QUI-568 request, Aven `229e8eb6`, [Settings behavior](../../docs/UI_BEHAVIOR.md#settings), [design](../../DESIGN.md), the [Mac sidebar](../../platforms/macos/Sources/AvenUI/SettingsWindow.swift), [Windows map](../../platforms/windows/WinUI/SettingsParity.h), [Windows header](../../platforms/windows/WinUI/SettingsHeader.h) and [Eidos 511fc143](https://github.com/quiddance/eidos/tree/511fc14368bb1be5459189e08f09a102ff529f39/crates/eidos).
 
-[Swift tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSettingsTransferTests.swift) and [headless controls](../../platforms/desktop/settings-view/tests/controls.rs) share [synthetic snapshots and exact action bytes](../../platforms/desktop/settings-view/tests/fixtures/navigation-v1.json). Run the Swift filter `DesktopSettingsTransferTests|DesktopSettingsNavigationTests|SettingsCapabilityTests` with the pinned Custos sibling. In the Rust crate with the reviewed Eidos sibling run
+[Swift tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSettingsTransferTests.swift) and [headless controls](../../platforms/desktop/settings-view/tests/controls.rs) share [synthetic snapshots and exact action bytes](../../platforms/desktop/settings-view/tests/fixtures/navigation-v1.json). Run the Swift filter `DesktopSettingsTransferTests|DesktopSettingsNavigationTests|SettingsCapabilityTests` with the pinned Custos sibling. In the Rust crate with the [current component SDK](component-check.md) run
 
 ```sh
 cargo fmt --all -- --check

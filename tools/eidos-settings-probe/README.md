@@ -5,8 +5,9 @@ This standalone test links [Settings controls](../../plans/eidos/settings-view.m
 Use the same archive for the [regular window](Desktop.md) and
 [toolbar](native/Toolbar.md) hosts. The [WinUI toolbar probe](native/windows/toolbar.md)
 uses the same six synthetic frames as AppKit. Build the Rust archive and
-native backends from Eidos #43 together. Earlier results, including #41, apply
-only to the recorded binaries.
+native backends together with the [current component SDK](../../plans/eidos/component-check.md).
+Older recipes and capture results, including the Profiles header on Eidos #58,
+apply only to the recorded revisions and binaries.
 
 ## Tab switcher preferences · QUI-626
 
@@ -164,7 +165,7 @@ Each delivery is a positive, strictly increasing little-endian UInt64 revision f
 
 ## Build on the Mac host
 
-Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `ce3c7a2b74a62684559bd1bfd017007b98723668`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `8327788f`. Use an isolated candidate slot.
+Run from the Aven worktree root in zsh with the pinned clean Eidos sibling `85be105919e6dbd590ebceedea246ba84f9fe7ea`, matching Custos sibling `b0ffc57d7b1a659e912b1fc13515b89aa83adf62`, Xcode Swift, both ARM64 Rust targets and the locked offline dependencies. The crate applies the existing local Eidos patch at the workspace root. Require one Eidos and one Lorica UI `8327788f`. Use an isolated candidate slot.
 
 ```zsh
 (
