@@ -3,6 +3,7 @@ pub use aven_combined_probe::{
     aven_find_create, aven_lorica_page, aven_lorica_privacy, eidos_app_create,
 };
 mod archive_search;
+mod download_filter;
 mod essentials;
 mod folder;
 mod glance;
@@ -12,6 +13,7 @@ mod new_tab_capture;
 mod profile_capture;
 mod regular_tab_capture;
 mod space_creation;
+pub use download_filter::{aven_download_empty_probe_create, aven_download_filter_probe_create};
 pub use essentials::aven_essentials_probe_create;
 pub use folder::aven_folder_probe_create;
 pub use glance::aven_glance_probe_create;
@@ -399,10 +401,9 @@ fn reveal_frame(compact: bool) -> Vec<u8> {
     .unwrap()
 }
 
-unsafe fn download_probe(window: Bytes, platform: u32, reveal: bool) -> *mut Ui {
-    use aven_download_view::{DownloadView, Host};
-
-    let (host, index) = match platform {
+fn download_host(platform: u32) -> Option<(aven_download_view::Host, usize)> {
+    use aven_download_view::Host;
+    Some(match platform {
         #[cfg(target_vendor = "apple")]
         1 => (Host::Mac, 1),
         2 => (
@@ -411,7 +412,15 @@ unsafe fn download_probe(window: Bytes, platform: u32, reveal: bool) -> *mut Ui 
             },
             0,
         ),
-        _ => return std::ptr::null_mut(),
+        _ => return None,
+    })
+}
+
+unsafe fn download_probe(window: Bytes, platform: u32, reveal: bool) -> *mut Ui {
+    use aven_download_view::DownloadView;
+
+    let Some((host, index)) = download_host(platform) else {
+        return std::ptr::null_mut();
     };
     let Some(id) = (unsafe { identity(window) }) else {
         return std::ptr::null_mut();
