@@ -2,9 +2,10 @@
 
 [DesktopSpaceCreation](../../core/Sources/AvenCoreDesktopBridge/DesktopSpaceCreation.swift)
 is an inactive owner for one regular browser window. It proposes a new
-Space with a fixed symbol and an existing or new regular profile. It never saves,
+Space with an existing or new regular profile. The default uses a fixed symbol.
+The [optional preset contract](space-icon-owner.md) permits changing it. It never saves,
 changes the active Space, creates a profile, configures a VPN or starts
-protection. Private Spaces, icon editing and creation without any eligible existing profile remain native.
+protection. Private Spaces, emoji editing and creation without any eligible existing profile remain native.
 
 ## Authority
 

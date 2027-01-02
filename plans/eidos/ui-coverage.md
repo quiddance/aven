@@ -59,6 +59,6 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 - QUI-775 renders the saved address editor on both platforms. QUI-776 adds the two-action submenu to both and counts part of the Windows tab menu. The enclosing context menu and live replacement remain native.
 - QUI-774 reuses the name form for [New Folder and New Profile](space-items.md) in an addressed Space. Both extend groups already counted.
 - QUI-773 covers the Set Profile choices and checked state. The native parent menu, profile artwork, changes to open pages and before-unload prompts remain outside this preview.
-- QUI-770 and QUI-771 cover the New Space name, regular profile choice and inline Profile name. Editing an existing Space, choosing an icon and protected creation remain separate.
+- QUI-770 and QUI-771 cover the New Space name, regular profile choice and inline Profile name. QUI-790 and QUI-791 reuse and exercise the [icon grid](space-icon-grid.md) in that same group. Editing an existing Space, emoji and protected creation remain separate.
 - QUI-768 maps the preset controls on each platform. Saved designs, the custom editor added in #330 and live application are outside this count.
 - New main revisions can expand scope. Reconcile the denominator when new inventory groups are added. Keep this dated comparison available when reporting changes.

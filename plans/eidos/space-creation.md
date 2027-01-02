@@ -75,8 +75,8 @@ frame limits and edit refusal on both styles.
 
 Leave the Mac zero-profile “Use Space name” path on the native surface.
 The shared choice displays text only, including the ellipsis when the last
-option is selected. This slice omits menu icons and dividers, icon selection,
-private Spaces, VPN controls and moving tabs. Native focus, assistive
+option is selected. The [preset option](space-icon-grid.md) adds Space icon selection.
+Menu icons and dividers, private Spaces, VPN controls and moving tabs remain open. Native focus, assistive
 technology, dialog integration and the composition limitations described
 in the profile editor notes remain unverified. No live Space is created.
 
@@ -98,7 +98,7 @@ of edits and proposals without a browser, account, profile or persistent store.
    platform message and button availability. Retained controls must be inert.
 5. Cancel with the new button. Clear the view and reject extra actions.
 
-Build both ARM64 drivers on the Mac against Eidos
+To reproduce these historical results, build both recorded ARM64 revisions on the Mac against Eidos
 `b27be02597a8a21a4121d8069963acea2cf392b8`. Import
 [SpaceCreationProbe.h](../../tools/eidos-settings-probe/native/SpaceCreationProbe.h)
 and link the matching backend and settings probe archive. Keep Swift
@@ -120,3 +120,34 @@ The corrected probe also checks the automation peer names. Only the
 Windows driver changed between the two revisions. Physical keyboard
 input, popup tracking, composition, screen readers, pixel and motion
 comparisons and live browser effects remain open.
+
+## Native preset checks · QUI-791
+
+On 2 January 2027 the Mac host built both ARM64 drivers with Eidos
+`85be105919e6dbd590ebceedea246ba84f9fe7ea`. In each disposable guest,
+the original form passed twice and the preset variant passed twice.
+The new variant uses the [same script](../../tools/eidos-settings-probe/src/space_creation.rs)
+with one extra validation between naming the Space and choosing a profile.
+
+- On Mac, link the AvenIcon renderer, AvenKit catalog and SpaceSymbols
+  presets. Include the AvenKit resource bundle. Use
+  `--guest-space-creation-icons` in the hidden guest with clipboard and
+  audio sharing disabled. Register all 84 templates and both chevrons.
+- On Windows, stage the verified Aven font and license with the 53 WinUI
+  runtime files. Use `--icons` with the same hidden window and process
+  checks. The existing no-argument invocation exercises the original form.
+- Open Choose Space icon with Circle selected. Verify the artwork,
+  click Home, check selection, collapse and reject retired clicks.
+  After the simulated failure, check the collapsed state, expand to
+  verify Home again, collapse and cancel. The state appears in the
+  AppKit accessibility value and WinUI HelpText. All copies in both
+  guests and the temporary Windows transfer were retired.
+
+| Host | Aven revision | Executable SHA-256 |
+| --- | --- | --- |
+| AppKit | `25e4abd2` | `d7d688940f85b665ccdb49c3b0cdce7bdd9240ce543f26aa10315674c2e4051d` |
+| WinUI | `2892bc83` | `354f819626c5486174d5b6a98dbefa8d0bf66f754349b46731271ac4beb2cfb2` |
+
+These runs exercise synthetic drafts without a browser or live workspace.
+They do not establish input method handling, screen reader speech,
+animation, exact layout or visual parity with main.

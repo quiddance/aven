@@ -318,7 +318,7 @@ fn space_disclosure_keeps_one_draft_and_retires_hidden_tiles() {
 
 #[test]
 fn space_requires_both_objects_a_known_preset_and_all_mac_artwork() {
-    let (mut ui, mut view, calls, events) = space_editor(|key| key != "chevron.up");
+    let (ui, mut view, calls, events) = space_editor(|key| key != "chevron.up");
     let mut draft = space_frame(1, "mac", "Atlas", false);
     draft["icons"] = json!({"selected":0});
     let (_legacy_ui, mut legacy, _, _) = mount_editor(Editor::Space);
