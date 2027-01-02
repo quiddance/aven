@@ -7,7 +7,7 @@ use aven_sidebar_view::{
     heading::{Heading, HeadingView},
     SidebarView,
 };
-use eidos::{eidos_ui_event, Bytes, Ui};
+use eidos::{eidos_ui_event, eidos_ui_focus, Bytes, Ui};
 use std::io::{self, BufRead, Read, Write};
 
 fn line() -> String {
@@ -44,13 +44,43 @@ fn send(data: &[u8]) {
     out.flush().unwrap();
 }
 
+fn rename(ui: &mut Ui, field: u32, retry: bool) {
+    let snapshot = [1u32.to_le_bytes(), field.to_le_bytes(), 0u32.to_le_bytes()].concat();
+    let focus = Bytes {
+        data: snapshot.as_ptr(),
+        len: snapshot.len(),
+    };
+    let draft = "  Reading 東京  ";
+    let edit = Bytes {
+        data: draft.as_ptr(),
+        len: draft.len(),
+    };
+    // SAFETY: The field, focus snapshot and edit bytes remain live for synchronous dispatch.
+    unsafe {
+        assert_eq!(eidos_ui_focus(ui, focus), 1);
+        if !retry {
+            assert_eq!(eidos_ui_event(ui, field, 1, edit, 0), 1);
+        }
+        assert_eq!(eidos_ui_event(ui, field, 3, Bytes::default(), 0), 1);
+    }
+}
+
 fn main() {
     let window = line();
     let menu_window = window.clone();
     let space = line();
     let mut ui = Ui::new("Sidebar", "space.aven.component", 320., 720.);
     let heading = HeadingView::mount(&mut ui, |toggle| send(&toggle.wire()));
-    let view = SidebarView::mount_with_tab_menu(&mut ui, |intent| send(&intent.wire()), send);
+    let view = SidebarView::mount_with_rename(
+        &mut ui,
+        |intent| send(&intent.wire()),
+        send,
+        |session, revision, draft| {
+            send(format!("{session}|{revision}|{draft}").as_bytes());
+            true
+        },
+        send,
+    );
     ui.on_snapshot(|_| Ok(()));
     let apply = || {
         let token = line();
@@ -127,9 +157,8 @@ fn main() {
         .iter()
         .all(|n| n.label.is_empty() && n.text.is_empty()));
     send(b"cleared");
-    // Actions 1 and 2 are the parent items. Skip the current Space (3).
-    // Action 4 addresses the other Space. Action 5 requests New Space.
-    for action in [1, 2, 4, 5, 1, 2, 4, 5] {
+    // Duplicate, New Window, other Space, New Space, then Rename on each host.
+    for (index, action) in [4, 5, 7, 8, 2, 1, 2, 6, 7, 8].into_iter().enumerate() {
         let token = line();
         let rows = line();
         let menu = line();
@@ -141,6 +170,25 @@ fn main() {
         ));
         let row = node(&ui, "Regular");
         let opened = tab_menu::open(&mut ui, row);
+        let neighbor = node(&ui, "New Tab");
         tab_menu::invoke(&mut ui, &opened, action);
+        if index == 4 || index == 9 {
+            let mut retained = None;
+            for retry in [false, true] {
+                if retry && index == 4 {
+                    break;
+                }
+                let frame = line();
+                assert!(view.apply_with_rename(
+                    &menu_window,
+                    &space,
+                    Some((&token, rows.as_bytes(), frame.as_bytes()))
+                ));
+                let field = node(&ui, "Rename Regular");
+                assert_eq!(*retained.get_or_insert(field), field);
+                assert_eq!(node(&ui, "New Tab"), neighbor);
+                rename(&mut ui, field, retry);
+            }
+        }
     }
 }

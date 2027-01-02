@@ -9,6 +9,40 @@ private func send(_ line: Data) throws {
     try FileHandle.standardOutput.write(contentsOf: bytes)
 }
 
+private func checkRename(
+    _ menu: DesktopTabMenu, _ source: DesktopTabMenu.Source,
+    windows: Bool, tab: UUID, space: UUID, admitted: () -> Bool
+) throws -> Bool {
+    var current = source
+    guard admitted(), let editor = menu.takeRename(current), menu.takeRename(current) == nil,
+        let frame = editor.present(current)
+    else { return false }
+    defer { editor.retire() }
+    try send(frame)
+    guard let edit = readLine() else { return false }
+    let parts = edit.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
+    current.workspace.admitted = admitted()
+    guard parts.count == 3, let session = UUID(uuidString: String(parts[0])), let revision = UInt64(parts[1]),
+        editor.edit(session: session, revision: revision, draft: String(parts[2]), current: current),
+        let reply = readLine()
+    else { return false }
+    let event = Data(reply.utf8)
+    let save = DesktopTabRename.Effect.save(space: space, tab: tab, name: "Reading 東京")
+    current.workspace.admitted = admitted()
+    guard editor.resolve(event, current: current) == save, editor.resolve(event, current: current) == nil
+    else { return false }
+    if windows {
+        guard let retry = editor.failedSave(revision: revision, current: current),
+            editor.resolve(event, current: current) == nil
+        else { return false }
+        try send(retry)
+        guard let again = readLine() else { return false }
+        current.workspace.admitted = admitted()
+        guard editor.resolve(Data(again.utf8), current: current) == save else { return false }
+    }
+    return true
+}
+
 private func checkRowMenus(
     _ binding: DesktopSidebarBinding, _ state: DesktopSidebarState, _ owner: DesktopWorkspace,
     _ workspace: Workspace, _ tab: UUID
@@ -20,7 +54,7 @@ private func checkRowMenus(
     let expected: [Menu.Effect] = [
         .duplicate(space: space, tab: tab), .window(space: space, tab: tab),
         .move(.move(space: space, tab: tab, destination: workspace.spaces[1].id)),
-        .move(.newSpace(space: space, tab: tab)),
+        .move(.newSpace(space: space, tab: tab)), .rename(space: space, tab: tab),
     ]
     for windows in [false, true] {
         for effect in expected {
@@ -39,7 +73,9 @@ private func checkRowMenus(
                         : .macOS(
                             source: store, revision: 1, workspace: workspace, isPrivate: false,
                             accessible: Set(workspace.profiles.map(\.id)))),
-                host: windows ? .windows(row: 9, duplicate: true, window: 10) : .macOS(showWindow: true))
+                host: windows
+                    ? .windows(row: 9, duplicate: true, window: 10, editing: .init(actions: 51, rename: 52))
+                    : .macOS(showWindow: true, editing: true))
             guard let frame = menu.present(source, includeMove: true) else { return false }
             try send(Data(shown.token.uuidString.utf8))
             try send(shown.bytes)
@@ -47,8 +83,17 @@ private func checkRowMenus(
             guard let reply = readLine() else { return false }
             source.workspace.admitted = binding.isCurrent(state, presentation: shown.token)
             let bytes = Data(reply.utf8)
-            guard menu.resolve(bytes, current: source) == effect, menu.resolve(bytes, current: source) == nil
-            else { return false }
+            guard menu.resolve(bytes, current: source) == effect else { return false }
+            if case .rename = effect {
+                guard
+                    try checkRename(
+                        menu, source, windows: windows, tab: tab, space: space,
+                        admitted: {
+                            binding.isCurrent(state, presentation: shown.token)
+                        })
+                else { return false }
+            }
+            guard menu.resolve(bytes, current: source) == nil else { return false }
         }
     }
     return true
