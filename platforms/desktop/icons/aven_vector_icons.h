@@ -20394,6 +20394,54 @@ inline constexpr gfx::PathElement kVectorData499[] = {
 };
 inline constexpr gfx::VectorIconRep kVectorRep499[] = {{kVectorData499}};
 inline constexpr gfx::VectorIcon kVector499(kVectorRep499, 1, "aven-ConnectionSecure/fill");
+inline constexpr gfx::PathElement kVectorData500[] = {
+  gfx::CANVAS_DIMENSIONS, 256.0f, gfx::FILL_RULE_NONZERO,
+  gfx::MOVE_TO, 119.500000f, 16.250000f,
+  gfx::QUADRATIC_TO, 128.000000f, 13.750000f, 136.500000f, 16.250000f,
+  gfx::LINE_TO, 212.000000f, 40.250000f,
+  gfx::QUADRATIC_TO, 232.500000f, 46.750000f, 232.500000f, 69.750000f,
+  gfx::LINE_TO, 232.500000f, 98.500000f,
+  gfx::CUBIC_TO, 232.500000f, 167.000000f, 197.500000f, 210.000000f, 138.500000f, 237.750000f,
+  gfx::QUADRATIC_TO, 128.000000f, 242.750000f, 117.500000f, 237.750000f,
+  gfx::CUBIC_TO, 58.500000f, 210.000000f, 23.500000f, 167.000000f, 23.500000f, 98.500000f,
+  gfx::LINE_TO, 23.500000f, 69.750000f,
+  gfx::QUADRATIC_TO, 23.500000f, 46.750000f, 44.000000f, 40.250000f,
+  gfx::LINE_TO, 119.500000f, 16.250000f,
+  gfx::CLOSE,
+  gfx::MOVE_TO, 124.750000f, 40.250000f,
+  gfx::LINE_TO, 55.000000f, 61.500000f,
+  gfx::QUADRATIC_TO, 47.250000f, 64.000000f, 47.250000f, 72.750000f,
+  gfx::LINE_TO, 47.250000f, 98.500000f,
+  gfx::CUBIC_TO, 47.250000f, 121.000000f, 51.500000f, 140.250000f, 58.000000f, 152.500000f,
+  gfx::QUADRATIC_TO, 60.000000f, 156.500000f, 62.000000f, 152.500000f,
+  gfx::LINE_TO, 101.250000f, 76.250000f,
+  gfx::CUBIC_TO, 106.250000f, 66.500000f, 114.500000f, 61.500000f, 124.500000f, 61.500000f,
+  gfx::LINE_TO, 131.500000f, 61.500000f,
+  gfx::CUBIC_TO, 141.500000f, 61.500000f, 149.750000f, 66.500000f, 154.750000f, 76.250000f,
+  gfx::LINE_TO, 194.000000f, 152.500000f,
+  gfx::QUADRATIC_TO, 196.000000f, 156.500000f, 198.000000f, 152.500000f,
+  gfx::CUBIC_TO, 204.500000f, 140.250000f, 208.750000f, 121.000000f, 208.750000f, 98.500000f,
+  gfx::LINE_TO, 208.750000f, 72.750000f,
+  gfx::QUADRATIC_TO, 208.750000f, 64.000000f, 201.000000f, 61.500000f,
+  gfx::LINE_TO, 131.250000f, 40.250000f,
+  gfx::QUADRATIC_TO, 128.000000f, 39.250000f, 124.750000f, 40.250000f,
+  gfx::CLOSE,
+  gfx::MOVE_TO, 128.000000f, 113.250000f,
+  gfx::LINE_TO, 99.500000f, 171.000000f,
+  gfx::CUBIC_TO, 96.250000f, 177.750000f, 91.250000f, 181.000000f, 84.500000f, 181.000000f,
+  gfx::LINE_TO, 81.500000f, 181.000000f,
+  gfx::QUADRATIC_TO, 77.500000f, 181.000000f, 80.250000f, 184.250000f,
+  gfx::CUBIC_TO, 91.500000f, 196.000000f, 105.250000f, 205.000000f, 124.000000f, 213.500000f,
+  gfx::QUADRATIC_TO, 128.000000f, 215.250000f, 132.000000f, 213.500000f,
+  gfx::CUBIC_TO, 150.750000f, 205.000000f, 164.500000f, 196.000000f, 175.750000f, 184.250000f,
+  gfx::QUADRATIC_TO, 178.500000f, 181.000000f, 174.500000f, 181.000000f,
+  gfx::LINE_TO, 171.500000f, 181.000000f,
+  gfx::CUBIC_TO, 164.750000f, 181.000000f, 159.750000f, 177.750000f, 156.500000f, 171.000000f,
+  gfx::LINE_TO, 128.000000f, 113.250000f,
+  gfx::CLOSE,
+};
+inline constexpr gfx::VectorIconRep kVectorRep500[] = {{kVectorData500}};
+inline constexpr gfx::VectorIcon kVector500(kVectorRep500, 1, "aven-ProtectionArmour/fill");
 inline const gfx::VectorIcon& Vector(std::string_view name, bool bold = false) {
   if (name == "airplane") return bold ? kVector1 : kVector0;
   if (name == "app") return bold ? kVector4 : kVector3;
@@ -20412,6 +20460,7 @@ inline const gfx::VectorIcon& Vector(std::string_view name, bool bold = false) {
   if (name == "arrow.up.right.square") return bold ? kVector31 : kVector30;
   if (name == "arrow.uturn.backward") return bold ? kVector34 : kVector33;
   if (name == "atom") return bold ? kVector46 : kVector45;
+  if (name == "aven.armour") return bold ? kVector500 : kVector500;
   if (name == "backward.end.fill") return bold ? kVector407 : kVector407;
   if (name == "barbell") return bold ? kVector49 : kVector48;
   if (name == "bell.fill") return bold ? kVector53 : kVector53;

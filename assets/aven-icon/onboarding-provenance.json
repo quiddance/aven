@@ -7,6 +7,14 @@
     "output": "exec-07f04df7-cee5-4b6b-901a-542ddc1cb1f4.png",
     "packaged_sha256": "52173e9a1dca543cbd4366f192563a3bd3a7569702c4b801cc44ff8e1a678efa"
   },
+  "Armour": {
+    "origin": "Aven Armour B.03, adapted from the Aven Press Kit blue Fold vector (3:58).",
+    "usage": "Protection setup only. Keep the separate Shield illustration for import approval.",
+    "date": "2027-01-02",
+    "reference": "assets/aven-icon/armour.svg",
+    "tool": "Chromium headless, transparent 1024 by 1024 PNG",
+    "packaged_sha256": "066dac3a9e95eecb39cc25b3b101ebd92b3377740661ac24cd911944bcaf15ae"
+  },
   "Shield": {
     "prompt": "Use the provided Aven app icon ONLY as the exact STYLE reference. Create a matching icon-style onboarding illustration of a single protective SHIELD: broad softly rounded cobalt blue shield silhouette, a pale periwinkle folded lower-right edge, one small ivory checkmark centered. The SAME soft simple geometric artwork language as Aven's app icon, smooth restrained blue gradients, softly shaded flat frontal surfaces, extremely simple silhouette. Straight-on front view, no perspective or isometric camera. No hard outlines, no surrounding objects, no real-world materials or scene, no extra A, no outer app-icon rounded square, no floor, no text or watermark. Transparent background, square composition, subject centered occupying about 75 percent of canvas. It should look like an icon by the same designer as the input.",
     "tool": "image_gen.imagegen",

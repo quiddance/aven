@@ -6,7 +6,7 @@ macOS, Windows and Linux. The Phosphor artwork comes from `@phosphor-icons/react
 The package was already used by the Aven website. Artwork and license were
 reviewed on 24 November 2026; no Apple SF Symbols were exported.
 
-`catalog.json` maps 190 Aven symbol identifiers to 165 Phosphor families and two original Aven drawings.
+`catalog.json` maps 191 Aven symbol identifiers to 165 Phosphor families and three original Aven drawings.
 Identifiers are compatibility keys, including the names already saved in Spaces;
 they do not identify Apple artwork. The `windows` table also preserves existing
 WinUI glyph setters. `sidebar.right` mirrors the licensed sidebar paths so its
@@ -16,7 +16,7 @@ and operating-system controls are outside this set.
 ## Sources and generated formats
 
 - `svg/` contains 495 Phosphor source SVGs in regular, bold and fill weights,
-  serialized from the official package's path definitions, and two fill-only
+  serialized from the official package's path definitions, and three fill-only
   Aven SVGs. `sources.json` records SHA-256
   identities. All drawings have a 256-unit square canvas and nonzero fill.
 - `AvenIcons.ttf` is a derived, subsetted TrueType font named **Aven Interface
@@ -49,8 +49,24 @@ on a 24-unit grid and converted to 256-unit filled outlines with nonzero
 winding. No third-party paths were imported for these two icons.
 The catalog’s `originals` table lists their available weights. The generator
 appends them after the upstream families to preserve existing glyph codes.
-Page Actions on macOS uses the two new keys. VPN and Content Blocking keep
-their existing mappings.
+Page Actions on macOS uses the two new keys. VPN keeps its checked shield.
+
+## Aven Armour
+
+On 2 January 2027 the maintainer approved Ribbon B.03 for Aven Armour
+(QUI-900). The [cobalt master](../aven-icon/armour.svg) adapts the
+first-party [blue Fold](https://www.figma.com/design/3z7OVdsJLBXCqqCyCvLYuq?node-id=3-58)
+from the Aven press kit and Aven Web `2517bb2a` (`press-aven-fold-blue-344d2ba33a1e.svg`).
+The shield and legs share one gradient. Only the upper fold casts a shadow.
+The [press sheet](https://www.figma.com/design/3z7OVdsJLBXCqqCyCvLYuq?node-id=103-2)
+contains the cobalt, ink and white versions. Aven's [artwork terms](../../README.md#license-and-source-materials)
+apply to these drawings.
+
+The [interface SVG](svg/ProtectionArmour-fill.svg) uses the first path of
+the master at quarter scale, without the shadow. Use `aven.armour` in both
+weights. Keep `shield.lefthalf.filled`, `lock.shield` and warning symbols
+independent of Armour. The [setup raster](../aven-icon/onboarding-provenance.json)
+uses a transparent 1024 px square export of the cobalt master.
 
 ## Regeneration
 

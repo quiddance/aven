@@ -22,6 +22,7 @@ inline constexpr FontEntry kFontIcons[] = {
   {L"arrow.up.right.square", L"\uF01E", L"\uF01F"},
   {L"arrow.uturn.backward", L"\uF021", L"\uF022"},
   {L"atom", L"\uF02D", L"\uF02E"},
+  {L"aven.armour", L"\uF1F4", L"\uF1F4"},
   {L"backward.end.fill", L"\uF197", L"\uF197"},
   {L"barbell", L"\uF030", L"\uF031"},
   {L"bell.fill", L"\uF035", L"\uF035"},

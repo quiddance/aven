@@ -6,6 +6,17 @@ import XCTest
 @testable import AvenUI
 
 final class AvenIconTests: XCTestCase {
+    func testArmourHasDedicatedArtworkInBothWeightsAndSetup() throws {
+        let mark = try XCTUnwrap(AvenIconCatalog.commands(for: "aven.armour"))
+        XCTAssertEqual(mark, AvenIconCatalog.commands(for: "aven.armour", bold: true))
+        XCTAssertNotEqual(mark, AvenIconCatalog.commands(for: "lock.shield"))
+        let setup = try XCTUnwrap(OnboardingResources.image("Armour"))
+        XCTAssertNotEqual(setup, OnboardingResources.image("Shield"))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: setup)))
+        XCTAssertEqual(bitmap.pixelsWide, 1024)
+        XCTAssertTrue(bitmap.hasAlpha)
+    }
+
     func testLiveFolderFallbackIconsAreBundledAndDrawableWithoutNetwork() throws {
         for service in LiveFolderService.allCases {
             let commands = try XCTUnwrap(AvenIconCatalog.commands(for: service.iconSymbol, bold: false))

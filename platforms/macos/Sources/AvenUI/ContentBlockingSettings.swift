@@ -24,7 +24,7 @@ struct ContentBlockingSettings: View {
                         }
                         exceptions
                     } else {
-                        SettingsGroup("Aven Armour", verticalInset: 4) {
+                        SettingsGroup("Aven Armour", symbol: "aven.armour", verticalInset: 4) {
                             if let browserID, let source = store.browserSettingsSource(browserID) {
                                 ProfileControls(owner: store, source: source) { exceptionsOpen = true }
                                     .id(source.settingsWindowID)
@@ -34,7 +34,7 @@ struct ContentBlockingSettings: View {
                         }
                     }
                 #else
-                    SettingsGroup("Aven Armour") {
+                    SettingsGroup("Aven Armour", symbol: "aven.armour") {
                         SettingsToggle("Block ads", isOn: setting(\.blockAds))
                         Divider()
                         SettingsToggle("Block trackers", isOn: setting(\.blockTrackers))

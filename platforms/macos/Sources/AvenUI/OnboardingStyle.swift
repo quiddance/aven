@@ -16,7 +16,8 @@ enum OnboardingStyle {
 
 struct OnboardingArtwork: View {
     var name = "Folders"
-    private static let images = ["App", "Folders", "Shield"].reduce(into: [String: NSImage]()) { images, name in
+    private static let images = ["App", "Armour", "Folders", "Shield"].reduce(into: [String: NSImage]()) {
+        images, name in
         images[name] = OnboardingResources.image(name).flatMap { NSImage(contentsOf: $0) }
     }
 

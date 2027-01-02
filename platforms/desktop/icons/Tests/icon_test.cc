@@ -11,6 +11,14 @@ int main() {
       painted |= pixels[i] != 0;
     assert(painted);
   }
+  const auto* armour = Find("aven.armour");
+  assert(armour && armour == Find("aven.armour", true));
+  assert(armour != Find("lock.shield"));
+  assert(Find("shield.lefthalf.filled") == Find("lock.shield"));
+  const auto mark = Raster(*armour, 32, 0, 0, 0);
+  assert(mark[(6 * 32 + 16) * 4 + 3] == 0);
+  assert(mark[(11 * 32 + 16) * 4 + 3] == 255);
+  assert(mark[(21 * 32 + 16) * 4 + 3] == 0);
   const auto outline = Raster(*Find("circle"), 32, 0, 0, 0);
   const auto filled = Raster(*Find("circle.fill"), 32, 0, 0, 0);
   assert(outline[(16 * 32 + 16) * 4 + 3] == 0);
