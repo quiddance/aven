@@ -222,3 +222,34 @@ and [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowTabMe
 cover stale replies, limits, denied access, cancellation and replacement.
 No browser or service is connected. Native redraw between successive
 deliveries, motion, hit testing and full-window visual parity remain open.
+
+## Regular window footer · QUI-867
+
+The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowTransfer.swift)
+can now supply the existing [footer](sidebar-footer.md) together with a
+regular toolbar and Space heading. Find can remain open. The owner supplies
+an integer width from 256 to 480, all visible Space IDs in order and the
+catalog glyph for each symbol. The selected glyph must match the heading.
+Decline hidden, private, protected, partial or overflowing lists. Revoke
+on loss of fit, focus or authorization. Refresh the window after a request.
+
+The [slot](../../platforms/desktop/desktop-view/src/host/footer.rs) reserves
+at least 240 layout units beside the footer. A narrower viewport withdraws
+the controls. Right docking exchanges the two ends only. The window still
+draws the sidebar on the left. Only short, vertically fitting sidebars and
+idle download names are qualified here. No menus, command overlay, direct
+New Tab, empty page action or focus request accompanies this grant.
+
+The owner rechecks window, Space, sidebar presentation and current selection
+before returning a single proposal. A new frame or a non-Find interaction
+withdraws the previous grant. The paired [Swift](../../tools/eidos-desktop-check/main.swift)
+and [Rust](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
+exercise checks the two outer actions and switching Spaces while preserving
+Find, the toolbar and the page. [Owner checks](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowToolbarTests.swift)
+and [view checks](../../platforms/desktop/desktop-view/tests/support/footer.rs)
+also cover refusal, replay, resizing and batch retirement.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`, the sidebar and
+Downloads sources in [the footer notes](sidebar-footer.md) and the shared
+window at `c3cbc06b`. Browser actions, active counts, real focus, native
+motion, reduced motion and visual parity remain open.

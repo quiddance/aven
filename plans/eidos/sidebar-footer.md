@@ -25,3 +25,12 @@ and press timing remain upstream gaps. Do not pass overflowing content as if
 it fit. No native parity claim for focus, high contrast, reduced motion,
 private lock overlays, emoji, hover preview, transfer animation, menus or
 platform geometry. Browser routing and E2E remain unchanged.
+
+## Regular window · QUI-867
+
+The [window owner](window-owner.md#regular-window-footer--qui-867) now mounts
+this same component on request. On an idle Mac the outer button reads
+View Library and proposes opening Downloads in Library. On Windows it reads
+Downloads and proposes opening the flyout. Selecting a Space uses its ID
+even when two names match. The other end proposes Create New. These checks
+stop at the proposal. The window has no live browser connection.

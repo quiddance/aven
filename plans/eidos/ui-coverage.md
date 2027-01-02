@@ -1,6 +1,6 @@
 # Eidos UI coverage · 2 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-866. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-867. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
@@ -98,3 +98,5 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 - QUI-770 and QUI-771 cover the New Space name, regular profile choice and inline Profile name. QUI-790 and QUI-791 reuse and exercise the [icon grid](space-icon-grid.md) in that same group. Editing an existing Space, emoji and protected creation remain separate.
 - QUI-768 maps the preset controls on each platform. Saved designs, the custom editor added in #330 and live application are outside this count.
 - New main revisions can expand scope. Reconcile the denominator when new inventory groups are added. Keep this dated comparison available when reporting changes.
+
+- QUI-867 mounts the same [Space strip and footer](window-owner.md#regular-window-footer--qui-867) in the regular shared window. It adds no inventory groups.
