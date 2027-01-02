@@ -2,7 +2,7 @@
 use super::{
     navigation::Navigation,
     setup_switch,
-    stage::{mac_heading, Content, Stage},
+    stage::{failure_text, mac_heading, save_failed, Content, Stage},
     windows_heading,
 };
 use crate::{
@@ -14,7 +14,6 @@ use eidos::{style, Align, Justify, Orientation, Signal, Ui, Wrap};
 use serde::Deserialize;
 
 pub(super) const TITLE: &str = "You’re ready";
-const FAILURE: &str = "Couldn’t save setup.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,23 +53,18 @@ impl SetupReady {
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
         self.0.apply(revision, bytes, |owner, bytes| {
             let frame: Frame = serde_json::from_slice(bytes).ok()?;
-            if !owner.matches(frame.version, frame.window, frame.session, frame.revision)
-                || frame
-                    .failure
-                    .as_deref()
-                    .is_some_and(|message| message != FAILURE)
-            {
+            if !owner.matches(frame.version, frame.window, frame.session, frame.revision) {
                 return None;
             }
             let mac = match frame.style.as_str() {
                 "mac" => true,
-                "windows" if frame.reporting.is_none() && frame.failure.is_none() => false,
+                "windows" if frame.reporting.is_none() => false,
                 _ => return None,
             };
             Some(Ready {
                 mac,
                 reporting: frame.reporting,
-                failed: frame.failure.is_some(),
+                failed: save_failed(mac, frame.failure.as_deref())?,
             })
         })
     }
@@ -104,7 +98,7 @@ impl Ready {
             } else {
                 "Make yourself\nat home."
             };
-            mac_heading(ui, title, "Aven is ready for you.");
+            mac_heading(ui, title, "Aven is ready for you.", false);
             let tour = |ui: &mut Ui| {
                 ui.text(|| "Want a quick look around?".into())
                     .style(|| style! {font_size:14,foreground:0x635e57ff});
@@ -117,8 +111,7 @@ impl Ready {
                 ui.column(style! {gap:18,align:Align::Start}, tour);
             }
             if self.failed {
-                ui.text(|| FAILURE.into())
-                    .style(|| style! {font_size:12,error_text:true});
+                failure_text(ui);
             }
         });
     }

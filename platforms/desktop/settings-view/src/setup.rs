@@ -38,11 +38,12 @@ impl Page {
     }
 }
 
-fn windows_heading(ui: &mut Ui, title: &'static str) {
+fn windows_heading(ui: &mut Ui, title: &'static str) -> eidos::Element {
     let heading = ui.text(move || title.into());
     heading.accessibility_heading(1);
     heading.windows_live_polite();
     heading.style(|| style! {font_family:"Georgia",font_size:32,font_weight:600});
+    heading
 }
 
 #[derive(Deserialize)]
