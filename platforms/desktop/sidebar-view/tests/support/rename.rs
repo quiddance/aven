@@ -229,20 +229,67 @@ fn only_a_fresh_scoped_regular_row_can_open() {
 }
 
 #[test]
-fn failed_blur_needs_a_new_focus_cycle_before_retry() {
-    let (mut ui, view, _) = mount_editor();
-    let mut page = editor("windows");
+fn retry_while_unfocused_needs_a_new_focus_cycle_after_blur_or_return() {
+    for submit in [false, true] {
+        let (mut ui, view, log) = mount_editor();
+        let mut page = editor("windows");
+        assert!(present(&view, &page));
+        let field = node(&ui, "Rename Regular");
+        focus(&mut ui, field);
+        event(&mut ui, field, 1, "Draft", 0);
+        if submit {
+            event(&mut ui, field, 3, "", 0);
+        }
+        focus(&mut ui, 0);
+        if !submit {
+            assert!(view.finish_rename(&id(501), 1, RenameExit::Blur));
+        }
+        page["failed"] = json!(true);
+        page["revision"] = json!(2);
+        page["draft"] = json!("Draft");
+        assert!(present(&view, &page));
+        assert!(!view.finish_rename(&id(501), 2, RenameExit::Blur));
+        assert_eq!(log.borrow().len(), 2);
+        focus(&mut ui, field);
+        assert!(view.finish_rename(&id(501), 2, RenameExit::Cancel));
+    }
+}
+
+#[test]
+fn batched_session_reuse_cannot_restore_retired_drafts_or_handlers() {
+    let (mut ui, view, log) = mount_editor();
+    let page = editor("windows");
     assert!(present(&view, &page));
-    let field = node(&ui, "Rename Regular");
-    focus(&mut ui, field);
-    event(&mut ui, field, 1, "Draft", 0);
-    focus(&mut ui, 0);
-    assert!(view.finish_rename(&id(501), 1, RenameExit::Blur));
-    page["failed"] = json!(true);
-    page["revision"] = json!(2);
-    page["draft"] = json!("Draft");
-    assert!(present(&view, &page));
-    assert!(!view.finish_rename(&id(501), 2, RenameExit::Blur));
-    focus(&mut ui, field);
-    assert!(view.finish_rename(&id(501), 2, RenameExit::Cancel));
+    let old = node(&ui, "Rename Regular");
+    focus(&mut ui, old);
+    event(&mut ui, old, 1, "private draft", 0);
+    assert_eq!(
+        log.take(),
+        [format!("{}:1:private draft", id(501)).into_bytes()]
+    );
+    batch(|| {
+        let mut other = page.clone();
+        other["session"] = json!(id(502));
+        assert!(present(&view, &other));
+        assert!(present(&view, &page));
+        event(&mut ui, old, 1, "stale", 0);
+        event(&mut ui, old, 3, "", 0);
+    });
+    assert!(log.borrow().is_empty());
+    let fresh = node(&ui, "Rename Regular");
+    assert_ne!(old, fresh);
+    assert!(ui
+        .inspect()
+        .iter()
+        .any(|n| n.id == fresh && n.text == "Regular"));
+    focus(&mut ui, fresh);
+    event(&mut ui, fresh, 1, "Fresh", 0);
+    event(&mut ui, fresh, 3, "", 0);
+    assert_eq!(
+        log.take(),
+        [
+            format!("{}:1:Fresh", id(501)).into_bytes(),
+            format!("1|{}|1|submit", id(501)).into_bytes(),
+        ]
+    );
 }
