@@ -1632,7 +1632,31 @@ fn windows() {
     general_pane(&window, true);
 }
 
+fn quick_view(windows: bool) {
+    use aven_settings_view::quick_view::QuickView;
+    let labels = ["Close Quick View", "Maximize Quick View", "Open in Split"];
+    let count = if windows { 2 } else { 3 };
+    for target in &labels[..count] {
+        let mut ui = Ui::new("Quick View", "space.aven.component", 36., 100.);
+        let mut rail = QuickView::mount(&mut ui, &line(), emit).unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let frame = line();
+        assert!(!frame.contains("quick.invalid") && !frame.contains("synthetic"));
+        assert!(rail.apply(1, Some(frame.as_bytes())));
+        let buttons: Vec<_> = ui.inspect().into_iter().filter(|n| n.kind == 15).collect();
+        assert_eq!(
+            buttons.iter().map(|n| n.label.as_str()).collect::<Vec<_>>(),
+            &labels[..count]
+        );
+        let id = buttons.iter().find(|n| n.label == *target).unwrap().id;
+        assert!(click(&mut ui, id));
+        assert!(buttons.iter().all(|n| !click(&mut ui, n.id)));
+    }
+}
+
 fn main() {
     mac();
     windows();
+    quick_view(false);
+    quick_view(true);
 }

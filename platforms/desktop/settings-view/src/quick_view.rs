@@ -83,7 +83,7 @@ impl Frame {
                 };
                 control.style(move || {
                     style! {
-                        width:28,height:28,padding:0,align:Align::Center,justify:Justify::Center,
+                        width:28,height:28,min_width:28,min_height:28,padding:0,align:Align::Center,justify:Justify::Center,
                         enabled:enabled,button_variant:variant
                     }
                 });

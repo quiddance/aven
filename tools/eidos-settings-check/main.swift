@@ -1354,4 +1354,70 @@ private func windows() throws -> Bool {
     }
 }
 
-exit((try? mac() && windows()) == true ? 0 : 1)
+private func checkQuickView(windows: Bool) throws -> Bool {
+    typealias Actions = DesktopQuickViewActions
+    guard let url = URL(string: "https://quick.invalid/synthetic") else { return false }
+    let tab = AvenTab(url: url)
+    var model = Workspace()
+    model.spaces[0].tabs = [tab]
+    model.spaces[0].selectedTabID = tab.id
+    let space = model.spaces[0]
+    let store = UUID(), page = UUID()
+    let sessions = AuxiliarySessions<ObjectIdentifier>()
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    var owner: DesktopWorkspace?
+    var created = false
+    defer {
+        owner = nil
+        if created { try? FileManager.default.removeItem(at: file) }
+    }
+    let preview: UUID
+    if windows {
+        try JSONEncoder().encode(model).write(to: file, options: .withoutOverwriting)
+        created = true
+        owner = try DesktopWorkspace(path: file.path)
+        guard let id = owner?.beginQuickView(source: tab.id, page: page, profile: space.profileID, in: nil)
+        else { return false }
+        preview = id
+    } else {
+        preview = UUID()
+        guard sessions.register(preview, kind: .quickView(source: tab.id)) else { return false }
+    }
+    let scope = Actions.Scope(window: owner?.primaryWindowID ?? UUID(), space: space.id, generation: UUID())
+    let live = Actions.Source(
+        workspace: .init(
+            scope: scope, admitted: true,
+            availability: windows
+                ? .windows
+                : .macOS(
+                    source: store, revision: 1, workspace: model, isPrivate: false,
+                    accessible: Set(model.profiles.map(\.id)))),
+        preview: preview, page: page, source: tab.id, profile: space.profileID, url: url,
+        document: UUID(), interactive: true,
+        host: windows
+            ? .windows(bound: true, ready: true)
+            : .macOS(
+                lifecycle: sessions, networkSpace: space.id, visible: space.visibleTabIDs,
+                shortcut: "Esc", escape: true, highlighted: false))
+    var proposals: [Actions.Effect] = [
+        .close(preview: preview, page: page), .maximize(preview: preview, page: page, space: space.id),
+    ]
+    if !windows { proposals.append(.split(preview: preview, page: page, source: tab.id)) }
+    let revision = owner?.revision
+    for proposal in proposals {
+        let rail =
+            owner.map { Actions(scope: scope, owner: $0, preview: preview, page: page) }
+            ?? Actions(scope: scope, macSource: store, preview: preview, page: page)
+        defer { rail.retire() }
+        try send(Data(rail.session.uuidString.utf8))
+        try send(rail.present(live))
+        guard let line = readLine() else { return false }
+        let input = Data(line.utf8)
+        guard rail.resolve(input, current: live) == proposal, rail.resolve(input, current: live) == nil,
+            owner?.revision == revision
+        else { return false }
+    }
+    return owner?.discardQuickView(id: preview, page: page, in: nil) ?? true
+}
+
+exit((try? mac() && windows() && checkQuickView(windows: false) && checkQuickView(windows: true)) == true ? 0 : 1)
