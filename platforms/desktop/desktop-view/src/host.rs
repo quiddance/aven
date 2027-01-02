@@ -644,18 +644,18 @@ impl Window {
         };
         match (&mut self.toolbar, content.toolbar) {
             (Some(toolbar), Some(raw)) => {
-                let previous = toolbar.last_navigation_page();
+                let previous = toolbar.last_selection();
                 if !toolbar.apply(Some(raw.get().as_bytes())) {
                     return None;
                 }
-                if content.rename.is_some() && previous != toolbar.last_navigation_page() {
+                if content.rename.is_some() && previous != toolbar.last_selection() {
                     return None;
                 }
                 if let Some((scope, _)) = &find {
                     // A same-URL reload can replace the native document without
                     // changing the visible address. Require a fresh editor then.
                     let page = toolbar.last_navigation_page()?;
-                    if self.find_scope.as_ref() == Some(scope) && previous != Some(page) {
+                    if self.find_scope.as_ref() == Some(scope) && previous != Some((page, true)) {
                         return None;
                     }
                 }
