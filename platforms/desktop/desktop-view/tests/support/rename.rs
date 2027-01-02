@@ -38,7 +38,9 @@ fn opening_with_toolbar(host: Host, choose: bool, address_only: bool) -> (Ui, Re
     }
     menu["content"]["tab_menu"]["editing"] =
         json!({"style":style,"icon":true,"rename":true,"muted":false});
+    decorations::decorate(&mut menu, host);
     assert!(send(&mut ui, &menu));
+    assert!(ui.inspect().iter().any(|n| n.kind == 2 && n.text == "2"));
     if choose {
         let row = node(&ui, "Regular").id;
         let pending = tab_menu::open(&mut ui, row);
@@ -75,6 +77,7 @@ fn rename_retains_find_and_neighbors_and_only_sends_scoped_exits() {
         let ids = peers(&ui);
         assert!(send(&mut ui, &frame));
         assert_eq!(peers(&ui), ids);
+        assert!(!ui.inspect().iter().any(|n| n.kind == 2 && n.text == "2"));
         assert_eq!(node(&ui, "Find in page").text, "seed");
         let field = node(&ui, "Rename Regular").id;
         focus(&mut ui, field);
@@ -122,6 +125,7 @@ fn rename_requires_a_current_menu_selection_and_unchanged_scope() {
         "query",
         "closed",
         "mixed",
+        "decorations",
         "null",
         "gap",
     ] {
@@ -143,6 +147,7 @@ fn rename_requires_a_current_menu_selection_and_unchanged_scope() {
                 content["find"]["state"]["query_revision"] = json!(2);
             }
             "closed" => content["find"] = Value::Null,
+            "decorations" => decorations::decorate(&mut frame, Host::Mac),
             "mixed" => content["tab_menu"] = menu_frame(2)["content"]["tab_menu"].take(),
             "null" => content["rename"] = Value::Null,
             "gap" => frame["revision"] = json!(3),

@@ -40,6 +40,10 @@ struct Content<'a> {
     #[serde(borrow, default, deserialize_with = "present")]
     heading: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
+    counts: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    new_tab_help: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
     tab_menu: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     rename: Option<&'a RawValue>,
@@ -564,6 +568,11 @@ impl Window {
         let content: Content = object(frame.content.get().as_bytes())?;
         let space = content.space.as_str();
         let editing = content.rename.is_some() || content.tab_icon.is_some();
+        if (content.counts.is_some() || content.new_tab_help.is_some())
+            && (self.toolbar.is_none() || editing)
+        {
+            return None;
+        }
         let attachment = if let Some(raw) = content.tab_menu.or(content.rename).or(content.tab_icon)
         {
             if self.toolbar.is_none()
@@ -793,6 +802,19 @@ impl Window {
             .apply_frame(window, revision, Some(snapshot), heading, attachment)
         {
             return None;
+        }
+        // Deliver omissions too. A continuation reuses the presentation
+        // token, but never inherits decorations from the menu opening.
+        if let Some((platform, _)) = &self.view.heading {
+            let sidebar = &self.view.sidebar;
+            let token = content.sidebar_token.as_str();
+            let counts = content.counts.map(|raw| raw.get().as_bytes());
+            let help = content.new_tab_help.map(|raw| raw.get().as_bytes());
+            if sidebar.apply_counts(*platform, token, revision, counts) != counts.is_some()
+                || sidebar.apply_new_tab_help(*platform, token, revision, help) != help.is_some()
+            {
+                return None;
+            }
         }
         if let Some(input) = &input {
             let route = self.view.command_route()?;
