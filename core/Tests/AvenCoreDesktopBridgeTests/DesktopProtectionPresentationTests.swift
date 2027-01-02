@@ -138,6 +138,70 @@ final class DesktopProtectionPresentationTests: XCTestCase {
         }
     }
 
+    func testSiteSubmissionIsScopedSingleUseAndNeverReplacesAnExistingAllowance() throws {
+        let navigation = navigation(mac)
+        let pane = Protection(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let live = fallback(scope)
+        let disabled = fallback(scope, enabled: false)
+        func present(_ state: Protection.Availability, include: Bool = true) {
+            XCTAssertNotNil(
+                pane.present(from: scope, current: mac, admitted: true, availability: state, includeExceptions: include)
+            )
+        }
+        func submit(_ text: String, revision: UInt64? = nil, admitted: Bool = true) -> Protection.SiteValidation? {
+            pane.validateSite(
+                text, revision: revision ?? pane.revision, current: mac, admitted: admitted, availability: live)
+        }
+        func resolve(_ suffix: String, _ state: Protection.Availability) -> Protection.Effect? {
+            pane.resolve(
+                event(pane, suffix), current: mac, admitted: true, availability: state, includeExceptions: true)
+        }
+        present(live, include: false)
+        XCTAssertNil(submit("example.test"))
+        present(disabled)
+        XCTAssertNil(
+            pane.validateSite(
+                "example.test", revision: pane.revision, current: mac, admitted: true, availability: disabled))
+        present(live)
+        XCTAssertNil(submit("example.test", admitted: false))
+        for invalid in ["", "a b", "user@example.test", "file:///test", "a\0b", String(repeating: "a", count: 16_385)] {
+            XCTAssertEqual(submit(invalid), .invalid)
+        }
+        XCTAssertEqual(submit("https://PRIVATE.test./ignored"), .ready(1))
+        XCTAssertNil(submit("other.test", revision: pane.revision - 1))
+        XCTAssertEqual(resolve("siteAdd|1", live), .duplicateException)
+        XCTAssertNil(resolve("siteAdd|1", live))
+        present(live)
+        XCTAssertEqual(submit(" https://Sub.Private.TEST./path?q=secret "), .ready(2))
+        XCTAssertEqual(
+            resolve("siteAdd|2", live),
+            .addException(.init(host: "sub.private.test", allowAds: true, allowTrackers: true)))
+        present(live)
+        XCTAssertEqual(submit("one.test"), .ready(3))
+        XCTAssertEqual(submit("a b"), .invalid)
+        XCTAssertNil(resolve("siteAdd|3", live))
+        present(live)
+        XCTAssertEqual(submit("one.test"), .ready(4))
+        XCTAssertEqual(submit("two.test"), .ready(5))
+        XCTAssertNil(resolve("siteAdd|4", live))
+        XCTAssertNil(resolve("siteAdd|5", live))
+        present(live)
+        XCTAssertEqual(submit("new.test"), .ready(6))
+        XCTAssertNil(resolve("siteAdd|6", fallback(scope, revision: 2)))
+        XCTAssertNil(resolve("siteAdd|6", live))
+        present(live)
+        XCTAssertEqual(submit("new.test"), .ready(7))
+        present(live)
+        XCTAssertNil(resolve("siteAdd|7", live))
+        for suffix in ["siteAdd|08", "siteAdd|8|", "siteAdd|new.test"] {
+            present(live)
+            XCTAssertNil(resolve(suffix, live))
+        }
+        pane.retire()
+        XCTAssertNil(submit("new.test"))
+    }
+
     func testSiteRowsRequireOptInAtBothReadsAndResolveAgainstTheSameRule() throws {
         let navigation = navigation(mac)
         let pane = Protection(navigation: navigation, macSource: source)
@@ -204,6 +268,11 @@ final class DesktopProtectionPresentationTests: XCTestCase {
         }
         XCTAssertEqual(prefs.contentBlocking.exceptions[0].host.utf8.count, 176)
         XCTAssertLessThan(try XCTUnwrap(present()).count, 1 << 20)
+        let snapshot = Protection.MacSnapshot(scope: scope, source: source, revision: 1, preferences: prefs)
+        XCTAssertEqual(
+            pane.validateSite(
+                "extra.test", revision: pane.revision, current: mac, admitted: true,
+                availability: .macFallback(snapshot, enabled: true)), .limit)
         prefs.contentBlocking.exceptions[0].host += "a"
         XCTAssertNil(present())
     }

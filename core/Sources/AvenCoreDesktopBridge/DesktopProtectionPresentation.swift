@@ -37,6 +37,15 @@ final class DesktopProtectionPresentation {
         case retryDiagnostics
         /// Apply with ContentBlockingPreferences.replaceException, including removal of the last allowance.
         case exception(SiteBlockingException)
+        /// Add only if the host is still absent. Never overwrite an existing allowance.
+        case addException(SiteBlockingException)
+        case duplicateException
+    }
+
+    enum SiteValidation: Equatable {
+        case invalid
+        case limit
+        case ready(UInt64)
     }
 
     private struct Summary: Encodable, Equatable {
@@ -106,6 +115,8 @@ final class DesktopProtectionPresentation {
     private let navigation: Navigation
     private weak var owner: DesktopWorkspace?
     private let macSource: UUID?
+    private var siteToken: UInt64 = 0
+    private var pendingSite: Effect?
 
     init(navigation: Navigation, owner: DesktopWorkspace) {
         self.navigation = navigation
@@ -118,13 +129,17 @@ final class DesktopProtectionPresentation {
         self.macSource = macSource
     }
 
-    func retire() { delivery.retire() }
+    func retire() {
+        pendingSite = nil
+        delivery.retire()
+    }
 
     func present(
         from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, availability: Availability,
         diagnostics: Diagnostics? = nil, includeExceptions: Bool = false
     ) -> Data? {
-        delivery.present { read(scope, current, admitted, availability, diagnostics, includeExceptions) }
+        pendingSite = nil
+        return delivery.present { read(scope, current, admitted, availability, diagnostics, includeExceptions) }
     }
 
     func isCurrent(
@@ -134,12 +149,55 @@ final class DesktopProtectionPresentation {
         delivery.isCurrent { read($0, current, admitted, availability, diagnostics, includeExceptions) }
     }
 
+    /// Called only on explicit submission. Keep the draft URL out of frames and action envelopes.
+    func validateSite(
+        _ text: String, revision: UInt64, current: Navigation.Host, admitted: Bool, availability: Availability,
+        diagnostics: Diagnostics? = nil
+    ) -> SiteValidation? {
+        guard revision == self.revision else { return nil }
+        pendingSite = nil
+        var observed: Presentation?
+        guard siteToken < .max,
+            delivery.isCurrent({
+                observed = read($0, current, admitted, availability, diagnostics, true)
+                return observed
+            }), let frame = observed?.frame, frame.enabled, let rules = frame.exceptions
+        else { return nil }
+        guard text.utf8.count <= 16_384, !text.utf8.contains(0),
+            let host = SiteBlockingException.normalizedHost(text),
+            SiteBlockingException.normalizedHost(host) == host
+        else { return .invalid }
+        var blocking = ContentBlockingPreferences()
+        blocking.exceptions = rules
+        if let rule = blocking.newException(for: host) {
+            guard Self.fits(rules + [rule]) else { return .limit }
+            pendingSite = .addException(rule)
+        } else {
+            pendingSite = .duplicateException
+        }
+        siteToken += 1
+        return .ready(siteToken)
+    }
+
+    private static func fits(_ rules: [SiteBlockingException]) -> Bool {
+        rules.count <= 4096 && rules.allSatisfy { $0.host.utf8.count <= 4096 }
+            && rules.reduce(0, { $0 + $1.host.utf8.count + 64 }) <= 960 << 10
+    }
+
     func resolve(
         _ data: Data, current: Navigation.Host, admitted: Bool, availability: Availability,
         diagnostics: Diagnostics? = nil, includeExceptions: Bool = false
     ) -> Effect? {
-        delivery.resolve(data, read: { read($0, current, admitted, availability, diagnostics, includeExceptions) }) {
-            $0.frame.effect($1)
+        let site = pendingSite
+        return delivery.resolve(
+            data,
+            read: {
+                pendingSite = nil
+                return read($0, current, admitted, availability, diagnostics, includeExceptions)
+            }
+        ) { presentation, bytes in
+            if bytes.elementsEqual("siteAdd|\(siteToken)".utf8) { return site }
+            return presentation.frame.effect(bytes)
         }
     }
 
@@ -192,10 +250,7 @@ final class DesktopProtectionPresentation {
         if includeExceptions {
             let rules = blocking.exceptions
             // Bound the preview without silently dropping rows or changing their indices.
-            guard rules.count <= 4096, rules.allSatisfy({ $0.host.utf8.count <= 4096 }),
-                rules.reduce(0, { $0 + $1.host.utf8.count + 64 }) <= 960 << 10,
-                blocking.hasValidExceptions
-            else { return nil }
+            guard Self.fits(rules), blocking.hasValidExceptions else { return nil }
             exceptions = rules.sorted { $0.host < $1.host }
         }
         let frame = Frame(

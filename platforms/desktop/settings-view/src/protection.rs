@@ -4,6 +4,7 @@ use crate::preferences::{present, symbol, Binding, Group, Object};
 use aven_desktop_identity::Id;
 use eidos::{signal, style, Align, Justify, Ui, Wrap};
 use serde::Deserialize;
+use std::rc::Rc;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +43,7 @@ struct Diagnostics {
 
 #[derive(Clone, PartialEq)]
 struct Controls {
+    revision: u64,
     mac: bool,
     diagnostics: Option<Diagnostics>,
     exceptions: Option<Vec<Exception>>,
@@ -54,6 +56,14 @@ pub(super) const ARMOUR_TITLE: &str = "Aven Armour";
 // Both weights of aven.armour in desktop/icons/aven_font_icons.h.
 pub(super) const ARMOUR_ICON: &str = "\u{F1F4}";
 
+pub enum SiteValidation {
+    Invalid,
+    Limit,
+    Ready(u64),
+}
+
+pub type ValidateSite = dyn Fn(u64, &str) -> Option<SiteValidation>;
+
 pub struct ProtectionControls(Group<Controls>);
 
 impl ProtectionControls {
@@ -63,13 +73,23 @@ impl ProtectionControls {
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
+        Self::mount_inner(ui, window, session, None, emit)
+    }
+
+    pub(super) fn mount_inner(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        validate: Option<Rc<ValidateSite>>,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
         Group::<Controls>::mount_with_target(
             ui,
             window,
             session,
             signal(None),
             emit,
-            |ui, controls, binding| {
+            move |ui, controls, binding| {
                 let heading = ui.row(style! {align:Align::Center,gap:6}, |ui| {
                     symbol(ui, ARMOUR_ICON, if controls.mac { 15. } else { 16. }, false);
                     let title = ui.text(|| ARMOUR_TITLE.into());
@@ -91,8 +111,8 @@ impl ProtectionControls {
                         .into()
                 })
                 .style(|| style! {secondary_text:true,font_size:13});
-                if let Some(rules) = controls.exceptions {
-                    exceptions(ui, &binding, rules, controls.enabled, controls.mac);
+                if let Some(rules) = &controls.exceptions {
+                    exceptions(ui, &binding, rules, &controls, validate.clone());
                 }
                 if let Some(summary) = controls.diagnostics {
                     diagnostics(ui, binding, controls.mac, summary);
@@ -160,6 +180,7 @@ impl ProtectionControls {
                     }
                 }
                 Some(Controls {
+                    revision,
                     exceptions,
                     mac,
                     diagnostics,
@@ -176,7 +197,84 @@ fn within_exception_budget(rows: &[Exception]) -> bool {
     rows.len() <= 4096 && rows.iter().map(|row| row.host.len() + 64).sum::<usize>() <= 960 << 10
 }
 
-fn exceptions(ui: &mut Ui, binding: &Binding, rules: Vec<Exception>, enabled: bool, mac: bool) {
+fn site_entry(ui: &mut Ui, binding: &Binding, controls: &Controls, validate: Rc<ValidateSite>) {
+    let (enabled, revision, mac) = (controls.enabled, controls.revision, controls.mac);
+    let error = signal("");
+    ui.row(
+        style! {align:Align::Center, gap:if mac {8.} else {12.}},
+        |ui| {
+            let text = signal(String::new());
+            let committed = signal(String::new());
+            let field = ui.input("Site address for Aven Armour exception", text.clone());
+            field.input_placeholder(|| "Site address, e.g. example.com".into());
+            let live = binding.clone();
+            field.style(
+                move || style! {grow:1,shrink:1,min_width:0,enabled:enabled && live.enabled()},
+            );
+            let composing = field.is_composing();
+            let edits = committed.clone();
+            field.on_committed_edit(move |value| edits.set(value));
+
+            let live = binding.clone();
+            let current = move || {
+                enabled
+                    && live.enabled()
+                    && !composing.get()
+                    && text.with(|value| {
+                        !value.trim().is_empty() && committed.with(|edit| edit == value)
+                    })
+            };
+            let ready = current.clone();
+            let action = binding.clone();
+            let feedback = error.clone();
+            let submit = move || {
+                if !ready() {
+                    return;
+                }
+                let value = text.get();
+                let result = if value.len() > 16_384 || value.contains('\0') {
+                    Some(SiteValidation::Invalid)
+                } else {
+                    validate(revision, &value)
+                };
+                match result {
+                    Some(SiteValidation::Ready(token)) if token != 0 => {
+                        action.send("siteAdd", &token.to_string())
+                    }
+                    Some(SiteValidation::Invalid) => feedback.set("Enter a valid website address."),
+                    Some(SiteValidation::Limit) => feedback.set(if mac {
+                        "Could not save this site exception."
+                    } else {
+                        "Could not save Aven Armour settings. Try again."
+                    }),
+                    _ => {}
+                }
+            };
+            field.on_submit(submit.clone());
+            ui.button_content("Add site exception", submit, |ui| {
+                ui.decorative_text(|| "Add Site".into());
+            })
+            .style(move || style! {enabled:current()});
+        },
+    );
+    let message = error.clone();
+    let feedback = ui.text(move || message.get().into());
+    feedback.visible(move || !error.get().is_empty());
+    if mac {
+        feedback.style(|| style! {error_text:true});
+    } else {
+        feedback.windows_live_polite();
+    }
+}
+
+fn exceptions(
+    ui: &mut Ui,
+    binding: &Binding,
+    rules: &[Exception],
+    controls: &Controls,
+    validate: Option<Rc<ValidateSite>>,
+) {
+    let (enabled, mac) = (controls.enabled, controls.mac);
     ui.text(|| "Site exceptions".into())
         .accessibility_heading(2);
     ui.text(move || if mac {
@@ -185,9 +283,12 @@ fn exceptions(ui: &mut Ui, binding: &Binding, rules: Vec<Exception>, enabled: bo
         "Exceptions apply to the exact host across all profiles. Subdomains have their own settings.".into()
     })
         .style(|| style! {secondary_text:true,font_size:13});
-    for (index, rule) in rules.into_iter().enumerate() {
+    if let Some(validate) = validate {
+        site_entry(ui, binding, controls, validate);
+    }
+    for (index, rule) in rules.iter().enumerate() {
         ui.column(style! {gap:10}, |ui| {
-            let host = rule.host;
+            let host = rule.host.clone();
             ui.row(
                 style! {align:Align::Center,justify:Justify::SpaceBetween,gap:8,wrap:Wrap::Wrap},
                 |ui| {

@@ -957,7 +957,19 @@ fn preferences_window(window: &Id, windows: bool) {
         let result: serde_json::Value = serde_json::from_str(&line()).unwrap();
         Some((result["token"].as_u64()?, result["duplicate"].as_bool()?))
     };
-    let mut view = SettingsPanes::mount_with_profile_picker(
+    use aven_settings_view::protection::SiteValidation;
+    let site = |revision: u64, text: &str| {
+        emit(
+            serde_json::json!({"revision":revision, "text":text})
+                .to_string()
+                .as_bytes(),
+        );
+        Some(match line().as_str() {
+            "invalid" => SiteValidation::Invalid,
+            reply => SiteValidation::Ready(reply.parse().unwrap()),
+        })
+    };
+    let mut view = SettingsPanes::mount_with_validators(
         &mut ui,
         window,
         PaneSessions {
@@ -969,8 +981,9 @@ fn preferences_window(window: &Id, windows: bool) {
             shortcuts: id(),
             protection: id(),
         },
-        &id(),
-        validate,
+        Some(&id()),
+        Some(std::rc::Rc::new(validate)),
+        Some(std::rc::Rc::new(site)),
         emit,
     )
     .unwrap();
@@ -1423,7 +1436,7 @@ fn preferences_window(window: &Id, windows: bool) {
     } else {
         "Share diagnostics with Aven"
     };
-    for revision in 1..=9 {
+    for revision in 1..=11 {
         let nav = line();
         let frame = line();
         assert!(view.present(
@@ -1466,8 +1479,32 @@ fn preferences_window(window: &Id, windows: bool) {
                 stale = Some((id, value.is_none()));
                 continue;
             }
+            if revision == 7 || revision == 8 {
+                let field = node(&ui, "Site address for Aven Armour exception");
+                let add = node(&ui, "Add site exception");
+                assert!(!click(&mut ui, add));
+                assert!(!shows(&ui, "Enter a valid website address."));
+                if revision == 7 {
+                    edit(&mut ui, field, "a b");
+                    assert!(click(&mut ui, add));
+                    assert!(shows(&ui, "Enter a valid website address."));
+                    assert_eq!(node(&ui, "Site address for Aven Armour exception"), field);
+                    edit(&mut ui, field, "https://Example.TEST./path");
+                    composition(&mut ui, field, true);
+                    assert!(!click(&mut ui, add));
+                    eidos_ui_event(&mut ui, field, 3, Bytes::default(), 0);
+                    composition(&mut ui, field, false);
+                    assert!(click(&mut ui, add));
+                } else {
+                    assert!(shows(&ui, "example.test"));
+                    edit(&mut ui, field, "example.test");
+                    assert_eq!(eidos_ui_event(&mut ui, field, 3, Bytes::default(), 0), 1);
+                }
+                stale = Some((add, true));
+                continue;
+            }
             assert!(!shows(&ui, "Site exceptions"));
-            if revision >= 7 {
+            if revision >= 9 {
                 for id in [ads, trackers] {
                     eidos_ui_event(&mut ui, id, 2, Bytes::default(), 1);
                 }
@@ -1478,12 +1515,12 @@ fn preferences_window(window: &Id, windows: bool) {
                     assert_eq!(eidos_ui_event(&mut ui, target, 2, Bytes::default(), 0), 1);
                     stale = Some((target, false));
                 }
-                7 => {
+                9 => {
                     let toggle = node(&ui, diagnostics);
                     assert_eq!(eidos_ui_event(&mut ui, toggle, 2, Bytes::default(), 1), 1);
                     stale = Some((toggle, false));
                 }
-                8 => {
+                10 => {
                     let toggle = node(&ui, diagnostics);
                     eidos_ui_event(&mut ui, toggle, 2, Bytes::default(), 0);
                     assert!(ui.inspect().iter().any(|n| n.text == "Try again"));

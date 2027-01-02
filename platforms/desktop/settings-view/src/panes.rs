@@ -6,7 +6,7 @@ use crate::{
     links::LinksSettings,
     profile_picker::ProfilePicker,
     profiles::{ProfileControls, ValidateProvider},
-    protection::ProtectionControls,
+    protection::{ProtectionControls, ValidateSite},
     shortcuts::ShortcutControls,
     SettingsView,
 };
@@ -95,7 +95,7 @@ impl SettingsPanes {
         sessions: PaneSessions,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_inner(ui, window, sessions, None, None, emit)
+        Self::mount_with_validators(ui, window, sessions, None, None, None, emit)
     }
 
     /// Opt in to the draft form on frames that expose custom providers.
@@ -107,7 +107,15 @@ impl SettingsPanes {
         validate: impl Fn(u64, &str, &str) -> Option<(u64, bool)> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_inner(ui, window, sessions, None, Some(Rc::new(validate)), emit)
+        Self::mount_with_validators(
+            ui,
+            window,
+            sessions,
+            None,
+            Some(Rc::new(validate)),
+            None,
+            emit,
+        )
     }
 
     /// Section 4 must now be a paired header and body on every delivery.
@@ -119,22 +127,25 @@ impl SettingsPanes {
         validate: impl Fn(u64, &str, &str) -> Option<(u64, bool)> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_inner(
+        Self::mount_with_validators(
             ui,
             window,
             sessions,
             Some(picker_session),
             Some(Rc::new(validate)),
+            None,
             emit,
         )
     }
 
-    fn mount_inner(
+    /// Each editor requires its own owner callback. Without one the corresponding form is absent.
+    pub fn mount_with_validators(
         ui: &mut Ui,
         window: &Id,
         sessions: PaneSessions,
         picker_session: Option<&Id>,
         validate: Option<Rc<ValidateProvider>>,
+        site: Option<Rc<ValidateSite>>,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
         let PaneSessions {
@@ -202,9 +213,13 @@ impl SettingsPanes {
                 });
                 protection_controls = scroll_section(ui, &visible, 3, |ui| {
                     let emit = emit.clone();
-                    ProtectionControls::mount(ui, window.as_str(), protection.as_str(), move |e| {
-                        emit(e)
-                    })
+                    ProtectionControls::mount_inner(
+                        ui,
+                        window.as_str(),
+                        protection.as_str(),
+                        site,
+                        move |e| emit(e),
+                    )
                 });
                 let active = signal(None);
                 let body_emit = emit.clone();

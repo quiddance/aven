@@ -97,9 +97,7 @@ updated rule to the authorized host. Use Lorica's `replaceException`
 to remove an explicit deletion or a rule with no allowances. No name
 is accepted from a control event. The [tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopProtectionPresentationTests.swift)
 exercise opt-in and retirement. The [paired exchange](../../tools/eidos-settings-check/main.swift)
-uses only synthetic domains and disposable preferences. Adding sites,
-the Lorica detail, save errors and live engine effects remain separate.
-QUI-906 tracks Add Site.
+uses only synthetic domains and disposable preferences. The Lorica detail, save errors and live engine effects remain separate.
 
 Aven `927904da` passed the paired owner exchange and two isolated
 Privacy runs per desktop against a synthetic example.test row. AppKit
@@ -108,6 +106,28 @@ prefixes for that run. Both hosts checked the labels, switch states,
 Remove and retirement on returning to General. The paired exchange
 exercised changes and deletion. Native input changes, actual scrolling,
 keyboard order and assistive announcements remain unverified.
+
+### Add Site · QUI-906
+
+On 2 January 2027 UTC the same Aven and Lorica sources as QUI-905,
+plus the [Windows result mapping](../../platforms/windows/chromium/window.cc)
+and [desktop bridge](../../core/Sources/AvenCoreDesktopBridge/DesktopContentBlocking.swift),
+informed the shared form. The [composition](../../platforms/desktop/settings-view/src/panes.rs)
+requires both the exception frame and an explicit validation callback.
+Only Add or Return submits committed text to the [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopProtectionPresentation.swift).
+Do not log this input. Reject embedded NUL and inputs over 16,384 UTF-8
+bytes. Lorica normalizes the host and proposes a new exception only if
+absent. Decline additions that would exceed the list limits. Invalid
+input and limit errors leave the field available for correction.
+
+The [view](../../platforms/desktop/settings-view/src/protection.rs)
+returns only a revision-bound token. Resolution rechecks current access,
+source and preferences. Hosts must apply additions as add-only operations
+and refresh after success or a duplicate. Never persist a duplicate over
+an existing rule. The [exchange](../../tools/eidos-settings-check/main.swift)
+uses disposable settings. The native probes inspect the initial field and
+button and their retirement. Live saving, recovery from persistence errors,
+native composition, focus, speech and visual parity remain open.
 
 ## Diagnostics controls
 

@@ -327,7 +327,17 @@ fn create(
                 emit,
             )
         } else {
-            SettingsPanes::mount(&mut ui, &id(1), sessions, emit)
+            SettingsPanes::mount_with_validators(
+                &mut ui,
+                &id(1),
+                sessions,
+                None,
+                None,
+                Some(Rc::new(|_, _| {
+                    panic!("Unexpected synthetic site submission")
+                })),
+                emit,
+            )
         }
         .expect("fixed synthetic Settings sessions");
         let view = RefCell::new(view);

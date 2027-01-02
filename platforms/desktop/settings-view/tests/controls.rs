@@ -952,6 +952,94 @@ fn provider_nav(revision: u64, section: u8) -> Vec<u8> {
     serde_json::to_vec(&nav).unwrap()
 }
 
+#[test]
+fn site_editor_submits_only_live_committed_text() {
+    use aven_settings_view::protection::SiteValidation;
+    let mut ui = Ui::new("Settings", "space.aven.component", 880., 720.);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = calls.clone();
+    let site = move |revision, text: &str| {
+        log.borrow_mut().push((revision, text.to_string()));
+        match text {
+            "limit.test" => Some(SiteValidation::Limit),
+            "blocked.test" => None,
+            "zero.test" => Some(SiteValidation::Ready(0)),
+            _ => Some(SiteValidation::Ready(72)),
+        }
+    };
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let output = events.clone();
+    let mut view = SettingsPanes::mount_with_validators(
+        &mut ui,
+        &general::id(1),
+        pane_sessions(),
+        None,
+        None,
+        Some(Rc::new(site)),
+        move |wire| {
+            output
+                .borrow_mut()
+                .push(String::from_utf8(wire.to_vec()).unwrap())
+        },
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let publish = |view: &mut SettingsPanes, revision, enabled| {
+        let mut data = protection(revision, "windows", [true, false], enabled);
+        data["exceptions"] = json!([]);
+        assert!(view.present(
+            revision,
+            &provider_nav(revision, 3),
+            Pane::Protection {
+                revision,
+                frame: data.to_string().as_bytes(),
+            }
+        ));
+    };
+    let field = "Site address for Aven Armour exception";
+    let add = "Add site exception";
+    publish(&mut view, 1, false);
+    let disabled = node(&ui, field);
+    let off = node(&ui, add);
+    input(&mut ui, disabled, "disabled.test", 0);
+    click(&mut ui, off);
+    publish(&mut view, 2, true);
+    let retired = node(&ui, field);
+    let stale = node(&ui, add);
+    input(&mut ui, retired, "retired.test", 0);
+    publish(&mut view, 3, true);
+    click(&mut ui, stale);
+    input(&mut ui, retired, "late.test", 0);
+    let editor = node(&ui, field);
+    let button = node(&ui, add);
+    for text in ["  ", "a\0b", &"x".repeat(16_385)] {
+        input(&mut ui, editor, text, 0);
+        click(&mut ui, button);
+    }
+    assert!(calls.borrow().is_empty());
+    for text in ["blocked.test", "zero.test", "limit.test"] {
+        input(&mut ui, editor, text, 0);
+        click(&mut ui, button);
+    }
+    assert!(ui
+        .inspect()
+        .iter()
+        .any(|n| n.text == "Could not save Aven Armour settings. Try again."));
+    assert!(events.borrow().is_empty());
+    input(&mut ui, editor, "new.test", 0);
+    click(&mut ui, button);
+    click(&mut ui, button);
+    assert_eq!(calls.borrow().len(), 4);
+    assert_eq!(calls.borrow()[3], (3, "new.test".to_string()));
+    assert_eq!(
+        *events.borrow(),
+        [format!(
+            "1|{WINDOW}|{}|3|siteAdd|72",
+            general::id(10).as_str()
+        )]
+    );
+}
+
 fn publish_profiles(view: &mut SettingsPanes, revision: u64, style: &str, patch: Value) -> bool {
     let mut frame = json!({"version":1,"window":WINDOW,"session":general::id(7).as_str(),"revision":revision,"style":style,"ask":true});
     frame

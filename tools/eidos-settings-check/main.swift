@@ -1206,7 +1206,37 @@ private func checkPanes(
         guard case .exception(let effect) = resolve(), effect == expected, resolve() == nil else { return false }
         try install(effect)
     }
-    let unavailable = protectionState(7, enabled: false)
+    struct SiteDraft: Decodable {
+        let revision: UInt64
+        let text: String
+    }
+    let newSite = SiteBlockingException(host: site, allowAds: true, allowTrackers: true)
+    for (index, expected) in [Protection.Effect.addException(newSite), .duplicateException].enumerated() {
+        let current = protectionState(UInt64(7 + index), enabled: true)
+        try rows()
+        try send(
+            protection.present(
+                from: privacy, current: host, admitted: true, availability: current, includeExceptions: true))
+        for invalid in (index == 0 ? [true, false] : [false]) {
+            guard let input = readLine() else { return false }
+            let draft = try JSONDecoder().decode(SiteDraft.self, from: Data(input.utf8))
+            switch protection.validateSite(
+                draft.text, revision: draft.revision, current: host, admitted: true, availability: current)
+            {
+            case .invalid where invalid: try send(Data("invalid".utf8))
+            case .ready(let token) where !invalid: try send(Data(String(token).utf8))
+            default: return false
+            }
+        }
+        guard let reply = readLine(), !reply.contains(site) else { return false }
+        func resolve() -> Protection.Effect? {
+            protection.resolve(
+                Data(reply.utf8), current: host, admitted: true, availability: current, includeExceptions: true)
+        }
+        guard resolve() == expected, resolve() == nil else { return false }
+        if case .addException(let rule) = expected { try install(rule) }
+    }
+    let unavailable = protectionState(9, enabled: false)
     // Diagnostics has its own admission and never changes the synthetic workspace.
     for (index, expected) in [Protection.Effect.diagnostics(true), .retryDiagnostics].enumerated() {
         let retry = index == 1

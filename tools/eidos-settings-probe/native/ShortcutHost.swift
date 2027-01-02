@@ -157,6 +157,11 @@ private final class ShortcutHost {
             let labels = views.compactMap { $0 as? NSTextField }.filter { visible($0) }.map(\.stringValue)
             let switches = views.compactMap { $0 as? NSSwitch }.compactMap { $0.accessibilityLabel() }
             let buttons = views.compactMap { $0 as? NSButton }.compactMap { $0.accessibilityLabel() }
+            let address = views.compactMap { $0 as? NSTextField }.filter {
+                $0.accessibilityLabel() == "Site address for Aven Armour exception"
+            }
+            precondition(address.count == (step == 11 ? 1 : 0))
+            precondition(buttons.contains("Add site exception") == (step == 11))
             let diagnostics = step == 9 || step == 10
             precondition(switches.contains(share) == diagnostics)
             precondition(labels.contains("Diagnostics") == diagnostics)
@@ -180,6 +185,10 @@ private final class ShortcutHost {
             var controls = [ads, trackers]
             if step == 11 {
                 precondition(labels.contains("Site exceptions") && labels.contains("example.test"))
+                let field = address[0]
+                precondition(visible(field) && field.isEditable && field.isEnabled && field.stringValue.isEmpty)
+                precondition(field.placeholderString == "Site address, e.g. example.com")
+                _ = button("Add site exception", enabled: false)
                 controls.append(toggle("Allow ads on example.test", on: true, enabled: true))
                 controls.append(toggle("Allow trackers on example.test", on: false, enabled: true))
                 retired.append(staleAction(button("Remove exception for example.test")))

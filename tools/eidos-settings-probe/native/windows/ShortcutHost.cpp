@@ -17,6 +17,8 @@ constexpr auto reset = L"Reset New Tab\u2026";
 constexpr auto disable = L"Disable New Tab\u2026";
 constexpr auto resetAll = L"Reset all shortcuts";
 
+constexpr auto addressName = L"Site address for Aven Armour exception";
+constexpr auto addSiteName = L"Add site exception";
 constexpr auto adsName = L"Block ads";
 constexpr auto trackersName = L"Block trackers";
 constexpr auto diagnosticsName = L"Keep diagnostics on this PC";
@@ -222,6 +224,7 @@ struct Probe : HiddenHost<Probe> {
                 !Named<Label>(adsName) && !Named<Label>(trackersName) &&
                 !Named<Label>(L"Aven Armour") && !Named<Label>(L"\uF1F4") &&
                 !Named<Label>(L"Site exceptions") &&
+                !Named<controls::TextBox>(addressName) && !Named(addSiteName) &&
                 !Named<Label>(L"example.test") &&
                 !Named<Switch>(L"Allow ads on example.test") &&
                 !Named<Switch>(L"Allow trackers on example.test") &&
@@ -292,6 +295,16 @@ struct Probe : HiddenHost<Probe> {
     } else if (step == 8) {
       Toggle(trackers, "trackers");
     } else if (step == 11) {
+      const auto field = Named<controls::TextBox>(addressName);
+      const auto add = Named(addSiteName);
+      Require(
+          field && field.IsEnabled() && !field.IsReadOnly() &&
+              field.Text().empty() &&
+              field.PlaceholderText() == L"Site address, e.g. example.com" &&
+              add && !add.IsEnabled(),
+          "wrong site entry state");
+      RequireVisible(field);
+      RequireVisible(add);
       const auto siteAds = Named<Switch>(L"Allow ads on example.test");
       const auto siteTrackers =
           Named<Switch>(L"Allow trackers on example.test");
