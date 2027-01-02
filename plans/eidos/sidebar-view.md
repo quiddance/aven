@@ -226,3 +226,31 @@ and [paired exercise](../../tools/eidos-settings-check/main.swift).
 The standalone menu and form stop before persistence. Attaching the
 dialog to the combined window, native emoji chooser, real text input,
 focus, motion and visual verification are separate work.
+
+## Clear on the divider · QUI-815
+
+An opt-in presentation mounts a single Clear button beside the horizontal
+separator before New Tab. Both layouts use the same keyed divider. Its
+tooltip is Archive Tabs, and its accessible name includes the Space.
+The Mac arrow and Windows trash symbol use Aven's existing catalog.
+
+The host supplies explicit media availability and page identity for every
+unpinned row in an ordinary unprotected Space. The Swift owner rechecks
+the presentation, host access, tab membership, profile and close conflicts
+and uses AvenCore's `canClear` for media exclusions. A streaming Mac page
+is excluded. Windows also skips Folios, pending web navigations and
+unavailable media observations. An empty eligible set disables the button.
+A sibling action invalidates Clear. Clear consumes the presentation and
+returns an ordered proposal. No tab is closed or archived here.
+
+Sources checked 2 January 2027 UTC against Aven main `23767030` were
+TabSidebar.swift, SidebarControls.swift, AvenStore.swift, SidebarSpaces.h,
+desktop.cc and BrowserClose.swift. See
+[owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSidebarClearTests.swift),
+[view tests](../../platforms/desktop/sidebar-view/tests/support/clear.rs)
+and the [paired check](../../tools/eidos-sidebar-check/main.swift).
+The fixture includes audible, meeting and picture-in-picture states.
+Only the revealed state is mounted. Eidos was consulted about retaining
+keyboard and assistive access while suppressing hidden pointer input.
+Reveal, reduced motion, actual focus, native rendering, large workspace
+performance and unload approvals remain unverified.
