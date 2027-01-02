@@ -174,3 +174,26 @@ appearance, height 36. Require a fully visible, opaque viewport, separate
 glyph and title contrast, window focus and the pointer outside. Compare
 all pixels with [the paired checker](../../../../plans/eidos/desktop-snapshots.md).
 These checks exclude hover, keyboard activation, tooltips and motion.
+
+## Regular tab rows · QUI-839
+
+Pass `--regular-tab` to [build.py](build.py), with the same paths
+and binary digests as for New Tab. Use a clean checkout at main
+`40c5a02ff465a0097dd6cb204c49282e9c7a5246` with its own Swift
+objects and Lorica `d7d62a53e542f9364216e255d63cfd0d02608d61`.
+The builder checks the full
+[TabSidebar.swift](../../../../platforms/macos/Sources/AvenUI/TabSidebar.swift)
+and the original label and close button source before linking. The
+reference uses a disposable in-memory workspace without an engine.
+Both synthetic tabs start with a visit date so AvenStore need not fill
+missing values during startup. Require exact tab equality and verify
+the active and selection states independently.
+
+Use the binaries in `.local/visual-regular-tab-mac`. Include the matching
+Aven_AvenKit.bundle and licensed icon font. In the hidden guest use the
+same fresh-process sequence as New Tab. Expect twelve 37-point rows,
+light then dark, 300 then 244 points wide per theme, each with Example
+inactive, active and inactive in the tab selection, in that order.
+Require `PASS captured 12 synthetic regular tab frames` four times and
+verify all 53 files including the required matrix, four manifests and
+48 raw frames. Compare the entire row and require stable repeats.

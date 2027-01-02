@@ -1,6 +1,6 @@
 # Eidos UI coverage · 2 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-837. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-839. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
@@ -54,6 +54,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 ## Limits of the count
 
 - [Workspace navigation](workspace-navigation.md) covers fitting Spaces, the Library rail and card actions. Overflow, press timing, gestures, card editing and live profile access remain open.
+- QUI-839 measures [ordinary tab rows](sidebar-view.md#paired-regular-tab-rows--qui-839) in the same groups. Both clients still have visual differences.
 - QUI-835 and QUI-836 verify [decorated tab titles](sidebar-view.md#tab-titles-and-selection--qui-835-and-qui-836) inside the existing tab groups. QUI-837 adds a Close proposal only.
 - QUI-832 through QUI-834 compare the [New Tab row](sidebar-view.md#new-tab-corrections--qui-833-and-qui-834) at rest. Windows matches all four samples. The matching Mac experiment requires an unpublished SDK.
 - QUI-830 adds shortcut help and styling to [New Tab](sidebar-view.md#new-tab-row--qui-830). QUI-831 draws [plain folder disclosure](sidebar-view.md#plain-folder-disclosure--qui-831) at rest. Both extend existing groups.

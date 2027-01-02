@@ -687,3 +687,40 @@ SidebarCloseButton, SidebarSpaces::AddCloseButton and WorkspaceBridge.
 [Binding tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSidebarIntentTests.swift)
 cover denial, replacement and replay. The separate local reveal
 experiment awaits upstream support and native input verification.
+
+## Paired regular tab rows · QUI-839
+
+On 2 January 2027 UTC the [Mac](../../tools/eidos-settings-probe/visual/macos/README.md)
+and [Windows](../../tools/eidos-settings-probe/visual/windows/README.md)
+collectors compared main `40c5a02f` and candidate `9b7b3bc5` with Eidos
+`20a9906b`. The [isolated sample](../../platforms/desktop/sidebar-view/src/tab_icon/sample.rs)
+uses the existing tab button and globe. Both references use their native
+row, including the reserved Close space. The tab displays Example with
+no saved or live icon. The active fill uses 16% of the primary color,
+or 35% in Windows high contrast. The latter remains unmeasured.
+
+The first Windows attempt stopped at the missing active fill. The
+partial inactive frame also showed different title and globe colors.
+The revised Windows row specifies those colors from the same palette
+as Find and New Tab. The Mac fixture now sets visit dates before
+mounting. The store previously initialized them and failed the equality
+check. Neither failed attempt counts as a completed comparison.
+
+All 12 frames on each side of each platform repeated exactly at 100%
+scale. Each full row is 37 units high, 300 or 244 wide, in light or dark
+appearance, inactive, active or inactive in the selection. No pixels were
+masked. Both comparisons returned differences.
+
+| Host | Exact frames | Changed pixels | Remaining differences |
+| --- | --- | --- | --- |
+| Mac | 0 / 12 | 80,462 / 120,768 | Primary fills, template globe and title edges (QUI-840) |
+| Windows | 8 / 12 | 8 / 120,768 | Two top-right corner pixels on each 300-wide active and selection row (QUI-841) |
+
+The original Windows main stream repeated byte for byte. Full report
+SHA-256 values are
+`6ef47244410b0fdb799417ecd7065a1c579ce8dd6f5f454715e5685e4f4e6075`
+on Mac and
+`96c823d6783816787159aa5da918ecbaf1798f5a513e6665bc3658981375e3dc`
+on Windows. Both reports describe isolated settled rows. Hover,
+keyboard input, close actions, animation, connected groups and the
+full browser remain open.

@@ -170,6 +170,6 @@ Close button. The candidate mounts `aven_regular_tab_capture_create(2, width, in
 Require exit zero and `PASS: hidden WinUI regular tab capture` for each
 stream. Keep all twelve 37-high rows in order, light then dark, 300 then
 244 wide within each theme, then inactive (0), active (1) and inactive
-in a multi-selection (2) at each width. Use `frames.py --regular-tab`
+in the tab selection (2) at each width. Use `frames.py --regular-tab`
 with the same four-stream arguments and compare the full rasters.
 These captures exclude hover, keyboard focus, Quick View and interaction.
