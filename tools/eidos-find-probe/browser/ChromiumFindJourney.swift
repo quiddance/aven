@@ -127,10 +127,11 @@ final class ChromiumFindJourney {
         try Data(html.utf8).write(to: file, options: .withoutOverwriting)
         store.navigate(file.absoluteString)
         try await wait("load " + title) {
-            guard let page = store.selectedPage else { return false }
+            guard let page = store.selectedPage, let document = page.profileDocument, !document.isEmpty else {
+                return false
+            }
             return page.committedURL == file && !page.loading && page.failure == nil && page.title == title
-                && page.profileDocument?.isEmpty == false && page.nativeView.window === window
-                && !page.screenshotViewport.isEmpty
+                && page.nativeView.window === window && !page.screenshotViewport.isEmpty
         }
         guard let page = store.selectedPage else { throw Failure.invalid }
         // A real compositor response, kept in memory only.
