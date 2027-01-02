@@ -68,7 +68,7 @@ impl SetupPage {
         let mut body = None;
         let mut navigation = None;
         ui.column(style! {grow:1,shrink:1,min_height:0,min_width:0}, |ui| {
-            panel(ui, mac.clone(), |ui| {
+            panel(ui, mac.clone(), 32., |ui| {
                 body = match page {
                     Page::Blocking => SetupBlocking::mount_active(
                         ui,
@@ -149,7 +149,12 @@ impl Drop for SetupPage {
     }
 }
 
-pub(super) fn panel(ui: &mut Ui, platform: Signal<Option<bool>>, build: impl FnOnce(&mut Ui)) {
+pub(super) fn panel(
+    ui: &mut Ui,
+    platform: Signal<Option<bool>>,
+    mac_padding: f32,
+    build: impl FnOnce(&mut Ui),
+) {
     let top = platform.clone();
     let max = platform.clone();
     ui.scroll(style! {grow:1,shrink:1,min_height:0,min_width:0}, |ui| {
@@ -172,7 +177,7 @@ pub(super) fn panel(ui: &mut Ui, platform: Signal<Option<bool>>, build: impl FnO
             if platform.get() == Some(false) {
                 style! {padding_x:28,padding_y:16,justify:Justify::Center}
             } else {
-                style! {padding:32}
+                style! {padding:mac_padding}
             }
         });
     });
