@@ -224,10 +224,14 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if mode := getattr(self.server, "lorica_mode", ""):
-            if self.path in {"/cosmetic-control", "/lorica-frame", "/lorica-scope"}:
+            if self.path in {"/cosmetic-control", "/lorica-frame", "/lorica-scope", "/lorica-scope-frame"}:
                 page = Path(__file__).resolve().parent / "fixtures" / "lorica-graphics.html"
                 reduced = mode in {"webgl", "both"}
-                return self.repair_page(page.read_bytes().replace(b"window.REDUCED", json.dumps(reduced).encode()))
+                body = page.read_bytes().replace(b"window.REDUCED", json.dumps(reduced).encode())
+                return self.repair_page(body.replace(b"/* SDK_CANVAS_PROBE */", self.server.canvas_probe))
+            if self.path == "/lorica-canvas-passed":
+                self.server.canvas_checks += 1
+                return self.repair_page(b"")
             if self.path == "/lorica-graphics-passed":
                 self.server.graphics_passed = True
                 return self.repair_page(b"")
@@ -897,6 +901,12 @@ def main(
     if mode not in {"", "control", "webgl", "aliases", "both"}:
         raise ValueError("Unknown Lorica experiment")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    server.canvas_checks = 0
+    server.canvas_probe = b""
+    if mode and os.environ.get("AVEN_SMOKE_LORICA_CANVAS") == "1":
+        locator = Path(__file__).resolve().parents[1] / "chromium/adblock/sdk.py"
+        sdk = Path(subprocess.check_output([sys.executable, locator], text=True).strip()).parent
+        server.canvas_probe = (sdk / "tests/canvas.js").read_bytes()
     server.lorica_mode = mode
     server.graphics_passed = False
     server.website_profile_requests = 0
@@ -1059,7 +1069,7 @@ def main(
                 args[resolver] += (
                     ", MAP cosmetic.aven.test 127.0.0.1, MAP shop.destination.test 127.0.0.1, MAP via.bounce.test 127.0.0.1"
                 )
-                args[resolver] += ", MAP probe.graphics.test 127.0.0.1"
+                args[resolver] += ", MAP probe.graphics.test 127.0.0.1, MAP other.graphics.test 127.0.0.1"
                 for host in ("out.reddit.com", "www.example.org", "upgrade.aven.test"):
                     args[resolver] += f", MAP {host} 127.0.0.1:{tls_server.server_port}"
             if full_page_only:
@@ -1477,6 +1487,10 @@ def main(
                         f"Pending popup resources: {server.extension_popup_pending_requests}\n{log.read()[-8000:]}"
                     )
                 if mode:
+                    if server.canvas_probe:
+                        if server.canvas_checks != 2:
+                            raise RuntimeError("Missing regular or private canvas probe")
+                        report["loricaCanvas"] = server.canvas_checks
                     if not server.graphics_passed:
                         raise RuntimeError("Missing WebGL document, frame or worker results")
                     log.seek(0)
