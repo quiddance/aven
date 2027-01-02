@@ -25,7 +25,10 @@ pub use loading_capture::aven_loading_capture_create;
 pub use new_tab_capture::aven_new_tab_capture_create;
 pub use profile_capture::{aven_preset_capture_create, aven_profile_capture_create};
 pub use regular_tab_capture::aven_regular_tab_capture_create;
-pub use setup::{aven_setup_probe_create, aven_setup_probe_sample};
+pub use setup::{
+    aven_setup_page_create, aven_setup_page_sample, aven_setup_probe_create,
+    aven_setup_probe_sample,
+};
 pub use space_creation::{
     aven_space_creation_icons_probe_create, aven_space_creation_probe_create,
 };
