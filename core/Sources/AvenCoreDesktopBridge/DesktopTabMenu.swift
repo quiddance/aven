@@ -620,6 +620,9 @@ final class DesktopTabRename: CustomStringConvertible, CustomReflectable {
         return .save(space: scope.space, tab: tab, name: name)
     }
 
+    var canRetry: Bool { phase == .submitted }
+    var retired: Bool { phase == .retired }
+
     /// Windows alone can keep a failed draft open. Retire on success or dismissal.
     func failedSave(revision: UInt64, current: Source) -> Data? {
         guard phase == .submitted, revision == self.revision else { return nil }

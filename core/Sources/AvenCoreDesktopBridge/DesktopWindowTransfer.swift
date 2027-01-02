@@ -27,7 +27,7 @@ final class DesktopWindowTransfer {
         let previous: Bool
         let next: Bool
         let close: Bool
-        let replacement: String?
+        var replacement: String?
 
         fileprivate func encoded() -> Data? {
             guard document > 0, generation > 0, queryRevision > 0,
@@ -50,7 +50,7 @@ final class DesktopWindowTransfer {
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case sidebar, commands, find, toolbar, dismiss, empty, tabMenu }
+        enum Kind: String, Codable { case sidebar, commands, find, toolbar, dismiss, empty, tabMenu, rename }
         let version: UInt8
         let window: UUID
         let space: UUID
@@ -74,7 +74,15 @@ final class DesktopWindowTransfer {
     private let toolbar: DesktopToolbarBinding?
     private let sidebar: DesktopSidebarBinding
     private var commands: (bar: DesktopCommandBar, transfer: DesktopCommandTransfer, opening: UInt64)?
-    private var rowMenu: (scope: DesktopTabMenu.Scope, tab: UUID, menu: DesktopTabMenu)?
+    private struct RowOpening {
+        let scope: DesktopTabMenu.Scope
+        let tab: UUID
+        let menu: DesktopTabMenu
+        // Exact authorized content through the heading, before the menu and toolbar.
+        let sidebar: Data
+        var editor: DesktopTabRename?
+    }
+    private var rowMenu: RowOpening?
     private var emptyToken: UUID?
     private var currentSpace: UUID?
     private var currentFind: Find?
@@ -97,8 +105,10 @@ final class DesktopWindowTransfer {
 
     /// Call synchronously on dismissal or any loss of row admission, including from
     /// the toolbar reader or send callback during present. Delivery checks this before
-    /// and after send, and revocation also retires the nested Move session.
+    /// and after send. This also retires nested menus and any inline rename.
+    /// Call after a successful Windows save to discard its pending retry.
     func retireTabMenu() {
+        rowMenu?.editor?.retire()
         rowMenu?.menu.retire()
         rowMenu = nil
     }
@@ -192,8 +202,7 @@ final class DesktopWindowTransfer {
         else { return false }
         // Only UUIDs and positive integers are interpolated. Preserve each nested encoder's bytes.
         var bytes = Data(
-            (header
-                + #"{"space":"\#(state.spaceID.uuidString)","sidebar_token":"\#(presentation.token.uuidString)","sidebar":"#)
+            #"{"space":"\#(state.spaceID.uuidString)","sidebar_token":"\#(presentation.token.uuidString)","sidebar":"#
                 .utf8)
         bytes.append(presentation.bytes)
         if let emptySearch {
@@ -223,7 +232,7 @@ final class DesktopWindowTransfer {
                 menu = DesktopTabMenu(scope: scope, owner: owner, tab: tabMenu.tab)
             }
             guard let encoded = menu.present(source, includeMove: true, includeWebsite: true) else { return false }
-            rowMenu = (scope, tabMenu.tab, menu)
+            rowMenu = RowOpening(scope: scope, tab: tabMenu.tab, menu: menu, sidebar: bytes)
             bytes.append(Data(#","tab_menu":"#.utf8))
             bytes.append(encoded)
         }
@@ -268,8 +277,7 @@ final class DesktopWindowTransfer {
                 && (tabMenu == nil || rowMenu != nil)
         }
         func deliver() -> Bool {
-            bytes.append(Data("}}".utf8))
-            return bytes.count <= 1 << 20 && stillCurrent() && send(bytes)
+            stillCurrent() && deliverContent(bytes, send: send)
         }
         if let toolbar {
             guard
@@ -301,6 +309,13 @@ final class DesktopWindowTransfer {
         return true
     }
 
+    private func deliverContent(_ content: Data, send: (Data) -> Bool) -> Bool {
+        var frame = Data(header.utf8)
+        frame.append(content)
+        frame.append(Data("}}".utf8))
+        return frame.count <= 1 << 20 && send(frame)
+    }
+
     private func currentEvent(_ bytes: Data, state: DesktopSidebarState) -> Event? {
         guard !sending else { return nil }
         guard owner?.visiting == false, currentSpace == state.spaceID, sidebar.isCurrent(state) else {
@@ -310,7 +325,7 @@ final class DesktopWindowTransfer {
         guard let event = Event.read(bytes), event.window == window, event.space == state.spaceID,
             event.revision == revision
         else { return nil }
-        if event.kind != .tabMenu { retireTabMenu() }
+        if event.kind != .tabMenu && event.kind != .rename { retireTabMenu() }
         return event
     }
 
@@ -404,7 +419,7 @@ final class DesktopWindowTransfer {
         guard let event = currentEvent(bytes, state: state) else { return nil }
         let payload = Data(event.payload.utf8)
         switch event.kind {
-        case .dismiss, .tabMenu: return nil
+        case .dismiss, .tabMenu, .rename: return nil
         case .empty:
             guard let token = emptyToken, event.payload == token.uuidString, let toolbar, let owner else { return nil }
             sending = true
@@ -480,25 +495,119 @@ extension DesktopWindowTransfer {
         }
     }
 
-    /// Pass the host's live sampling expression here so changes during the toolbar
-    /// read are visible before resolving either the parent menu or its submenu.
+    // Called under the send guard, after the toolbar has sampled its selection.
+    // Either reader can revoke the row while running.
+    private func rowSource(_ opening: RowOpening, state: DesktopSidebarState, current: () -> TabMenu?) -> DesktopTabMenu
+        .Source?
+    {
+        guard let owner, !owner.visiting, rowMenu?.menu === opening.menu,
+            let sample = current(), sample.tab == opening.tab, rowMenu?.menu === opening.menu,
+            !owner.visiting, sidebar.isCurrent(state, presentation: opening.scope.generation),
+            let source = sample.source(opening.scope, owner: owner, selection: state.selection)
+        else { return nil }
+        return source
+    }
+
+    private func withRow<T>(
+        _ opening: RowOpening, state: DesktopSidebarState, current: () -> TabMenu?,
+        perform: (DesktopTabMenu.Source) -> T?
+    ) -> T? {
+        guard !sending, !submitting else { return nil }
+        sending = true
+        defer { sending = false }
+        guard toolbar?.matchesDisplayedSelection() == true,
+            let source = rowSource(opening, state: state, current: current)
+        else { retireTabMenu(); return nil }
+        return perform(source)
+    }
+
+    /// Supply live expressions so revocation from the toolbar reader precedes host admission.
     func resolveTabMenu(_ bytes: Data, state: DesktopSidebarState, current: @autoclosure () -> TabMenu?)
         -> DesktopTabMenu.Effect?
     {
         guard !submitting, let event = currentEvent(bytes, state: state), event.kind == .tabMenu,
-            let opening = rowMenu
+            let opening = rowMenu, opening.editor == nil
         else { return nil }
-        // Do not permit reentrant delivery from the toolbar selection reader.
-        sending = true
+        return withRow(opening, state: state, current: current) { source in
+            let effect = opening.menu.resolve(Data(event.payload.utf8), current: source)
+            if case .rename? = effect {
+                guard let editor = opening.menu.takeRename(source) else { retireTabMenu(); return nil }
+                rowMenu?.editor = editor
+            } else {
+                retireTabMenu()
+            }
+            return effect
+        }
+    }
+
+    /// Continue only the consumed menu's own field. Preserve the sidebar token and Find
+    /// generation while giving the toolbar fresh one-use actions for the same selection.
+    func presentRename(
+        _ state: DesktopSidebarState, rootRevision: UInt64, failed: Bool = false,
+        current: @autoclosure () -> TabMenu?, send: (Data) -> Bool
+    ) -> Bool {
+        guard !submitting, revision == rootRevision, let opening = rowMenu, let editor = opening.editor,
+            failed ? editor.canRetry : editor.revision == 0, let toolbar, start()
+        else { return false }
+        var accepted = false
         defer {
-            retireTabMenu()
+            if !accepted { invalidate() }
             sending = false
         }
-        guard let owner, let toolbar, toolbar.matchesDisplayedSelection(),
-            rowMenu?.menu === opening.menu, let current = current(), current.tab == opening.tab,
-            rowMenu?.menu === opening.menu, sidebar.isCurrent(state, presentation: opening.scope.generation),
-            let source = current.source(opening.scope, owner: owner, selection: state.selection)
+        var find = currentFind
+        find?.replacement = nil
+        guard
+            toolbar.present(
+                retainingSelection: true,
+                send: { frame in
+                    guard let source = rowSource(opening, state: state, current: current),
+                        let rename = failed
+                            ? editor.failedSave(revision: editor.revision, current: source) : editor.present(source)
+                    else { return false }
+                    var bytes = opening.sidebar
+                    bytes.append(Data(#","rename":"#.utf8))
+                    bytes.append(rename)
+                    if let find {
+                        guard let page = toolbar.displayedPage, page == findPage, let encoded = find.encoded() else {
+                            return false
+                        }
+                        bytes.append(Data(#","find":"#.utf8))
+                        bytes.append(encoded)
+                    }
+                    bytes.append(Data(#","toolbar":"#.utf8))
+                    bytes.append(frame)
+                    return deliverContent(bytes, send: send)
+                }), let source = rowSource(opening, state: state, current: current), editor.isCurrent(source)
+        else { return false }
+        currentFind = find
+        accepted = true
+        return true
+    }
+
+    func editRename(
+        rootRevision: UInt64, session: UUID, revision: UInt64, draft: String,
+        state: DesktopSidebarState, current: @autoclosure () -> TabMenu?
+    ) -> Bool {
+        guard rootRevision == self.revision, let opening = rowMenu, let editor = opening.editor,
+            session == editor.session, revision == editor.revision, revision > 0, !editor.canRetry
+        else { return false }
+        return withRow(opening, state: state, current: current) { source in
+            guard editor.edit(session: session, revision: revision, draft: draft, current: source)
+            else { retireTabMenu(); return false }
+            return true
+        } ?? false
+    }
+
+    func resolveRename(_ bytes: Data, state: DesktopSidebarState, current: @autoclosure () -> TabMenu?)
+        -> DesktopTabRename.Effect?
+    {
+        guard let event = currentEvent(bytes, state: state), event.kind == .rename,
+            let opening = rowMenu, let editor = opening.editor, editor.revision > 0, !editor.canRetry
         else { return nil }
-        return opening.menu.resolve(Data(event.payload.utf8), current: source)
+        return withRow(opening, state: state, current: current) { source in
+            let effect = editor.resolve(Data(event.payload.utf8), current: source)
+            if editor.retired { retireTabMenu() }
+            return effect
+        }
     }
 }
