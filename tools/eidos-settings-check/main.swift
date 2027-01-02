@@ -1604,10 +1604,40 @@ private func checkSetupSearchPage(_ style: DesktopSetupBlocking.Style) throws ->
     return true
 }
 
+private func checkSetupReady(_ style: DesktopSetupBlocking.Style) throws -> Bool {
+    typealias Ready = DesktopSetupReady
+    let profile = UUID()
+    let scope = Ready.Scope(window: UUID(), opening: UUID(), style: style, profiles: [profile])
+    let pane = Ready(scope: scope)
+    defer { pane.retire() }
+    var progress = OnboardingProgress()
+    _ = progress.advance()
+    let mac = style == .mac
+    let observation: Ready.Observation =
+        mac
+        ? .mac(
+            progress: progress, tourRequested: false, importOnly: false, pending: true,
+            awaitingChoice: true, reporting: false, failure: nil)
+        : .windows(page: .ready, profile: profile)
+    let source = Ready.Source(scope: scope, revision: 1, admitted: true, observation: observation)
+    try send(Data(scope.window.uuidString.utf8))
+    try send(Data(pane.session.uuidString.utf8))
+    let choices: [(String, Ready.Proposal)] = [("tour", .tour), ("finish", .finish)]
+    for (suffix, proposal) in choices {
+        try send(pane.present(source))
+        guard let action = event(scope.window, pane.session, Int(pane.revision), "setupReady|\(suffix)"),
+            pane.resolve(action, current: source) == proposal, pane.resolve(action, current: source) == nil,
+            readLine() == "applied"
+        else { return false }
+    }
+    return true
+}
+
 exit(
     (try? mac() && windows() && checkTabActions(windows: false) && checkTabActions(windows: true)
         && checkSetup(.mac) && checkSetup(.windows) && checkSetupDefault(.mac) && checkSetupDefault(.windows)
         && checkSetupSearch(.mac) && checkSetupSearch(.windows)
         && checkSetupNavigation(.mac) && checkSetupNavigation(.windows)
-        && checkSetupSearchPage(.mac) && checkSetupSearchPage(.windows)) == true
+        && checkSetupSearchPage(.mac) && checkSetupSearchPage(.windows)
+        && checkSetupReady(.mac) && checkSetupReady(.windows)) == true
         ? 0 : 1)

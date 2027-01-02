@@ -1907,6 +1907,40 @@ fn setup_search_page(windows: bool) {
     );
 }
 
+fn setup_ready(windows: bool) {
+    owned::with_app(
+        || {
+            let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 640., 520.);
+            let ready = aven_settings_view::setup::SetupReady::mount(
+                &mut ui,
+                &line(),
+                &line(),
+                eidos::signal(640.),
+                emit,
+            )
+            .unwrap();
+            ui.on_snapshot(|_| Ok(()));
+            (ui, ready)
+        },
+        |ui, mut ready| {
+            let tour = if windows {
+                "Take a Tour"
+            } else {
+                "Explore Aven"
+            };
+            for (index, title) in [tour, "Start Browsing"].into_iter().enumerate() {
+                assert!(ready.apply(index as u64 + 1, Some(line().as_bytes())));
+                let controls = ui.inspect();
+                assert_eq!(controls.iter().any(|node| node.label == "Back"), !windows);
+                let action = controls.iter().find(|node| node.label == title).unwrap();
+                assert!(click(ui, action.id));
+                let _ = click(ui, action.id);
+                emit(b"applied");
+            }
+        },
+    );
+}
+
 fn main() {
     mac();
     windows();
@@ -1924,4 +1958,6 @@ fn main() {
     setup_navigation();
     setup_search_page(false);
     setup_search_page(true);
+    setup_ready(false);
+    setup_ready(true);
 }
