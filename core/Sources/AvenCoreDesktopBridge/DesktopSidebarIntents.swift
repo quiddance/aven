@@ -189,6 +189,20 @@ final class DesktopSidebarBinding {
         return projection.counts(window: window, presentation: presentation, revision: revision, host: input.host)
     }
 
+    /// Distinguish stale requests from a failed current delivery without retaining image data.
+    func iconRevision(_ tab: UUID, role: DesktopSidebarIcon.Role?) -> UInt64 {
+        if role == nil { return current?.iconRevisions[tab] ?? 0 }
+        return current?.rowIcons.revision(tab) ?? 0
+    }
+
+    func acceptsArtwork(_ state: DesktopSidebarState, presentation: UUID) -> Bool {
+        guard isCurrent(state, presentation: presentation), let owner, !owner.visiting,
+            owner.spaceAuthentication == nil
+        else { return false }
+        let child = window == owner.primaryWindowID ? nil : window
+        return owner.commandRevisions(in: child)?.context == current?.context
+    }
+
     /// The owner supplies the profile of this tile, independent of the Space
     /// profile used for service previews. Counts and images advance separately.
     func essentialIcon(

@@ -86,6 +86,7 @@ final class DesktopWindowTransfer {
         var icon: DesktopTabIcon?
         var iconSubmission: Data?
     }
+    private(set) var artwork: Artwork?
     private var rowMenu: RowOpening?
     private var emptyToken: UUID?
     private var currentSpace: UUID?
@@ -129,6 +130,7 @@ final class DesktopWindowTransfer {
     }
 
     private func invalidate() {
+        if let artwork { retireArtwork(artwork) }
         retireTabMenu()
         emptyToken = nil
         currentSpace = nil
@@ -144,6 +146,7 @@ final class DesktopWindowTransfer {
         guard !sending else { return false }
         guard revision < UInt64.max else { invalidate(); return false }
         sending = true
+        if let artwork { retireArtwork(artwork) }
         revision += 1
         return true
     }
@@ -199,6 +202,9 @@ final class DesktopWindowTransfer {
     struct SidebarDetails {
         let window, space: UUID
         let host: DesktopDynamicPreview.Host
+        // Capture only the weak native artwork handle. No image or host
+        // observation is kept alive by this opt-in.
+        var revokeArtwork: ((UInt64, UUID) -> Void)?
         var counts = true
         var newTabHelp = true
         var macShortcut: ((UUID, UInt64) -> DesktopSidebarBinding.MacNewTabShortcut?)?
@@ -235,7 +241,7 @@ final class DesktopWindowTransfer {
             bytes.append(counts)
             included = true
         }
-        return included
+        return included || details.revokeArtwork != nil
     }
 
     func present(
@@ -344,6 +350,7 @@ final class DesktopWindowTransfer {
         // The selection reader can change the workspace. Validate the root on both sides
         // of the toolbar's synchronous send, including its post-delivery selection read.
         var includedDetails = false
+        var provisional: Artwork?
         func stillCurrent() -> Bool {
             // The header reader can revoke details and the admission reader can
             // retire the header. Compare the retained ticket after both callbacks.
@@ -352,6 +359,10 @@ final class DesktopWindowTransfer {
             else { return false }
             if folderMenu != nil {
                 guard let fresh, sidebar.folderMenuSource(state) == fresh else { return false }
+            }
+            if let provisional {
+                guard artwork === provisional, sidebar.acceptsArtwork(state, presentation: presentation.token)
+                else { return false }
             }
             return sidebar.isCurrent(state, presentation: presentation.token)
                 && commands?.transfer.editorIsCurrent != false
@@ -380,6 +391,17 @@ final class DesktopWindowTransfer {
                     {
                         includedDetails = appendDetails(
                             sidebarDetails, state: state, token: presentation.token, to: &bytes)
+                        if includedDetails, let revoke = sidebarDetails.revokeArtwork,
+                            headingIcon != nil, bar == nil, focusPage == nil, emptySearch == nil
+                        {
+                            // Publish the style with the frame. No side delivery can
+                            // enter until the toolbar and host have both accepted it.
+                            provisional = Artwork(
+                                revision: revision, presentation: presentation.token,
+                                host: sidebarDetails.host, revoke: revoke)
+                            artwork = provisional
+                            bytes.append(Data(#","artwork_style":"\#(sidebarDetails.host.rawValue)""#.utf8))
+                        }
                     }
                     return deliver()
                 })
@@ -406,6 +428,7 @@ final class DesktopWindowTransfer {
     private func currentEvent(_ bytes: Data, state: DesktopSidebarState) -> Event? {
         guard !sending else { return nil }
         guard owner?.visiting == false, currentSpace == state.spaceID, sidebar.isCurrent(state) else {
+            if let artwork { retireArtwork(artwork) }
             retireFolderMenu()
             retireTabMenu()
             return nil
@@ -413,6 +436,7 @@ final class DesktopWindowTransfer {
         guard let event = Event.read(bytes), event.window == window, event.space == state.spaceID,
             event.revision == revision
         else { return nil }
+        if event.kind != .find, let artwork { retireArtwork(artwork) }
         if event.kind != .folderMenu { retireFolderMenu() }
         if event.kind != .tabMenu && event.kind != .rename && event.kind != .tabIcon { retireTabMenu() }
         return event
@@ -795,4 +819,116 @@ extension DesktopWindowTransfer {
             return effect
         }
     }
+}
+
+extension DesktopWindowTransfer {
+    /// Object identity scopes delivery to this exact root and presentation.
+    final class Artwork {
+        let revision: UInt64
+        let presentation: UUID
+        fileprivate let host: DesktopDynamicPreview.Host
+        fileprivate let revoke: (UInt64, UUID) -> Void
+
+        fileprivate init(
+            revision: UInt64, presentation: UUID, host: DesktopDynamicPreview.Host,
+            revoke: @escaping (UInt64, UUID) -> Void
+        ) {
+            self.revision = revision
+            self.presentation = presentation
+            self.host = host
+            self.revoke = revoke
+        }
+    }
+
+    struct ArtworkRequest {
+        let tab, profile: UUID
+        let role: DesktopSidebarIcon.Role?  // nil is an Essential
+        let revision: UInt64
+    }
+
+    /// Call synchronously on loss of host admission, including from a reader.
+    /// An old completion must never withdraw a replacement window's images.
+    func retireArtwork(_ grant: Artwork) {
+        guard artwork === grant else { return }
+        artwork = nil
+        let busy = sending
+        sending = true
+        defer { sending = busy }
+        grant.revoke(grant.revision, grant.presentation)
+    }
+
+    typealias ArtworkReader = () -> DesktopDynamicPreview.Source?
+
+    private func artworkSource(_ grant: Artwork, _ current: ArtworkReader) -> DesktopDynamicPreview.Source? {
+        guard artwork === grant, revision == grant.revision, toolbar?.matchesDisplayedSelection() == true,
+            artwork === grant, let source = current(), source.host == grant.host, source.admitted,
+            toolbar?.matchesDisplayedSelection() == true, artwork === grant,
+            sidebar.acceptsArtwork(source.state, presentation: grant.presentation)
+        else { return nil }
+        return source
+    }
+
+    private func canIssue(_ grant: Artwork, _ request: ArtworkRequest) -> Bool {
+        !sending && !submitting && artwork === grant
+            && request.revision > sidebar.iconRevision(request.tab, role: request.role)
+    }
+
+    /// The weak native handle receives the address from the grant and request,
+    /// then metadata and the immutable image in separate synchronous buffers.
+    func deliverArtwork(
+        _ grant: Artwork, request: ArtworkRequest, current: ArtworkReader, send: (DesktopSidebarIcon) -> Bool
+    ) -> Bool {
+        guard canIssue(grant, request) else { return false }
+        sending = true
+        defer { sending = false }
+        guard let source = artworkSource(grant, current) else { retireArtwork(grant); return false }
+        let icon: DesktopSidebarIcon?
+        if let role = request.role {
+            icon = sidebar.rowIcon(
+                source, presentation: grant.presentation, tab: request.tab, profile: request.profile,
+                revision: request.revision, role: role)
+        } else {
+            icon = sidebar.essentialIcon(
+                source, presentation: grant.presentation, tab: request.tab, profile: request.profile,
+                revision: request.revision)
+        }
+        return finishArtwork(grant, icon: icon, current: current, send: send)
+    }
+
+    private func finishArtwork(
+        _ grant: Artwork, icon: DesktopSidebarIcon?, current: ArtworkReader, send: (DesktopSidebarIcon) -> Bool
+    ) -> Bool {
+        guard artwork === grant, let icon, send(icon), artworkSource(grant, current) != nil
+        else { retireArtwork(grant); return false }
+        return true
+    }
+
+    #if os(macOS)
+        /// The existing storage adapter prepares legacy images off the owner loop.
+        /// Never hold the window send guard across a suspension.
+        @MainActor
+        func deliverMacArtwork(
+            _ grant: Artwork, request: ArtworkRequest, current: ArtworkReader, send: (DesktopSidebarIcon) -> Bool
+        ) async -> Bool {
+            guard grant.host == .mac, canIssue(grant, request) else { return false }
+            let icon = await sidebar.macSidebarIcon(
+                presentation: grant.presentation, tab: request.tab, profile: request.profile,
+                revision: request.revision, role: request.role
+            ) {
+                guard !self.sending, !self.submitting,
+                    self.sidebar.iconRevision(request.tab, role: request.role) <= request.revision
+                else { return nil }
+                self.sending = true
+                defer { self.sending = false }
+                return self.artworkSource(grant, current)
+            }
+            guard artwork === grant, sidebar.iconRevision(request.tab, role: request.role) <= request.revision else {
+                return false
+            }
+            sending = true
+            defer { sending = false }
+            guard !Task.isCancelled, artworkSource(grant, current) != nil else { retireArtwork(grant); return false }
+            return finishArtwork(grant, icon: icon, current: current, send: send)
+        }
+    #endif
 }

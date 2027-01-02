@@ -78,6 +78,8 @@ struct DesktopSidebarIcon: CustomReflectable {
 struct DesktopRowIconBudget {
     private var slots: [UUID: (revision: UInt64, bytes: Int)] = [:]
 
+    func revision(_ tab: UUID) -> UInt64 { slots[tab]?.revision ?? 0 }
+
     mutating func issue(_ tab: UUID, revision: UInt64) -> Bool {
         guard revision > (slots[tab]?.revision ?? 0), slots[tab] != nil || slots.count < 256 else { return false }
         slots[tab] = (revision, 0)
