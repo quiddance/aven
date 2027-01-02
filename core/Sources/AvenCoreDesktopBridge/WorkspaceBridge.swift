@@ -1595,14 +1595,16 @@ final class DesktopWorkspace {
         return id
     }
 
-    /// Only the registered, presented child can supply web Quick View action controls.
+    /// DesktopQuickViewActions checks host admission and the selected source. Windows can
+    /// remount its retained child without changing the lifecycle's last registered quickViewID.
     func matchesQuickView(id: UUID, page: UUID, source: UUID, profile: UUID, window: UUID) -> Bool {
         guard !visiting, let preview = quickViews[id], preview.window == window,
             preview.source == source, preview.profile == profile, preview.page == page,
             preview.closeRequest == nil, tabCloses[source] == nil, profileIsAccessible(profile),
+            !quickViews.contains(where: { $0.key != id && $0.value.window == window && $0.value.source == source }),
             let lifecycle = session.auxiliarySessions(in: window)
         else { return false }
-        return lifecycle.quickViewID == id && lifecycle.owner(of: id) == source && !lifecycle.isClosing(id)
+        return lifecycle.owner(of: id) == source && !lifecycle.isClosing(id)
     }
 
     func retainsQuickView(source: UUID, profile: UUID, in child: UUID?) -> Bool {

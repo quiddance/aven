@@ -136,6 +136,48 @@ final class DesktopQuickViewActionsTests: XCTestCase {
         XCTAssertNil(closed.resolve(event(closed, "close"), current: source))
     }
 
+    func testWindowsReselectsRetainedPreviewWithoutRegisteringItAgain() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var workspace = model()
+        workspace.spaces[0].tabs.append(AvenTab(url: url))
+        try JSONEncoder().encode(workspace).write(to: file)
+        let desktop = try DesktopWorkspace(path: file.path)
+        let space = workspace.spaces[0]
+        let first = space.tabs[0].id, second = space.tabs[1].id
+        func register(_ source: UUID) throws -> Actions.Source {
+            let page = UUID()
+            let preview = try XCTUnwrap(
+                desktop.beginQuickView(source: source, page: page, profile: space.profileID, in: nil))
+            let scope = Actions.Scope(window: desktop.primaryWindowID, space: space.id, generation: UUID())
+            return .init(
+                workspace: .init(scope: scope, admitted: true, availability: .windows),
+                preview: preview, page: page, source: source, profile: space.profileID, url: url, document: UUID(),
+                interactive: true, host: .windows(bound: true, ready: true))
+        }
+        func actions(_ source: Actions.Source) -> Actions {
+            Actions(scope: source.workspace.scope, owner: desktop, preview: source.preview, page: source.page)
+        }
+        var a = try register(first)
+        let original = actions(a)
+        XCTAssertNotNil(original.present(a))
+        try desktop.mutate { $0.spaces[0].selectedTabID = second }
+        let b = try register(second)
+        let other = actions(b)
+        XCTAssertNotNil(other.present(b))
+        XCTAssertNil(actions(a).present(a))
+        try desktop.mutate { $0.spaces[0].selectedTabID = first }
+        XCTAssertNil(other.resolve(event(other, "maximize"), current: b))
+        XCTAssertNil(actions(b).present(b))
+        XCTAssertNil(original.resolve(event(original, "close"), current: a))
+        a.workspace.scope = .init(window: desktop.primaryWindowID, space: space.id, generation: UUID())
+        let restored = actions(a)
+        try check(restored, a, style: "windows", hint: "Close Quick View", split: false)
+        XCTAssertEqual(
+            restored.resolve(event(restored, "maximize"), current: a),
+            .maximize(preview: a.preview, page: a.page, space: space.id))
+    }
+
     func testWindowsUsesRegisteredPageAndFreshPromotionReadiness() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
