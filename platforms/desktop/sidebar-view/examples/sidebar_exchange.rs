@@ -223,8 +223,38 @@ fn main() {
         let token = line();
         assert!(view.apply(&window, &space, Some((&token, line().as_bytes()))));
         let tile = node(&ui, "Essential Mail");
+        let mut image = None;
         for revision in 1..=3 {
             assert!(view.apply_counts(platform, &token, revision, Some(line().as_bytes())));
+            if revision == 1 {
+                let frame = line();
+                let metadata: serde_json::Value = serde_json::from_str(&frame).unwrap();
+                let bytes: Vec<u8> = serde_json::from_str(&line()).unwrap();
+                assert_eq!(metadata["kind"], "favicon");
+                assert_eq!(
+                    metadata["help"],
+                    if platform == Platform::Mac {
+                        "Mail"
+                    } else {
+                        ""
+                    }
+                );
+                assert!(view.apply_essential_icon(
+                    platform,
+                    &token,
+                    metadata["tab"].as_str().unwrap(),
+                    1,
+                    Some((frame.as_bytes(), &bytes))
+                ));
+            }
+            let images: Vec<_> = ui
+                .inspect()
+                .into_iter()
+                .filter(|n| n.kind == 9)
+                .map(|n| n.id)
+                .collect();
+            assert_eq!(images.len(), 1);
+            assert_eq!(*image.get_or_insert(images[0]), images[0]);
             assert_eq!(node(&ui, "Essential Mail"), tile);
             let nodes = ui.inspect();
             let badges: Vec<_> = nodes.iter().filter(|n| n.text == "2").collect();
