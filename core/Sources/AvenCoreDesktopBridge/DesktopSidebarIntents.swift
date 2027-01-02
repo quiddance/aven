@@ -29,7 +29,8 @@ final class DesktopSidebarBinding {
         let rows: UInt64
         let context: UInt64
         var countRevision: UInt64 = 0
-        var countHost: DesktopDynamicPreview.Host?
+        var iconRevisions: [UUID: UInt64] = [:]
+        var essentialHost: DesktopDynamicPreview.Host?
         let headingActive: Bool
         var clearIssued = false
         var clear: DesktopSidebarClear?
@@ -92,14 +93,40 @@ final class DesktopSidebarBinding {
     /// dismissing the current preview. A denied current update clears counts.
     func essentialCounts(_ input: DesktopDynamicPreview.Source, presentation: UUID, revision: UInt64) -> Data? {
         guard let stamp = current, stamp.token == presentation, revision > stamp.countRevision,
-            stamp.countHost == nil || stamp.countHost == input.host
+            stamp.essentialHost == nil || stamp.essentialHost == input.host
         else { return nil }
         current?.countRevision = revision
-        current?.countHost = input.host
+        current?.essentialHost = input.host
         guard input.admitted, isCurrent(input.state), let owner,
             let projection = DesktopEssentialScope(owner, state: input.state), projection.context == stamp.context
         else { return nil }
         return projection.counts(window: window, presentation: presentation, revision: revision, host: input.host)
+    }
+
+    /// The owner supplies the profile of this tile, independent of the Space
+    /// profile used for service previews. Counts and images advance separately.
+    func essentialIcon(
+        _ input: DesktopDynamicPreview.Source, presentation: UUID, tab: UUID,
+        profile: UUID, revision: UInt64
+    ) -> DesktopEssentialIcon? {
+        guard let stamp = current, stamp.token == presentation, revision > (stamp.iconRevisions[tab] ?? 0),
+            stamp.essentialHost == nil || stamp.essentialHost == input.host,
+            isCurrent(input.state), let owner,
+            let projection = DesktopEssentialScope(owner, state: input.state), projection.context == stamp.context,
+            projection.tiles.contains(tab), let page = projection.space.tabs.first(where: { $0.id == tab })
+        else { return nil }
+        current?.iconRevisions[tab] = revision
+        current?.essentialHost = input.host
+        let child = window == owner.primaryWindowID ? nil : window
+        guard input.admitted, let workspace = owner.commandSnapshot(in: child),
+            workspace.profile(forTab: tab) == profile, workspace.canUseProfile(profile, inSpace: projection.space.id),
+            owner.profileIsAccessible(profile)
+        else { return nil }
+        let available =
+            (projection.space.dynamicEssentials ?? .init()).source(for: page, playerMatchesProfile: true) != nil
+        return DesktopEssentialIcon(
+            page: page, source: input, presentation: presentation, revision: revision,
+            previewAvailable: available)
     }
 
     /// Identical rows can be presented again while a native menu is tracking.
