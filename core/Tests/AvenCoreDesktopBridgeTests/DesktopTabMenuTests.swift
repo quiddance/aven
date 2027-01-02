@@ -635,3 +635,176 @@ extension DesktopTabMenuTests {
         XCTAssertFalse(accepts())
     }
 }
+
+extension DesktopTabMenuTests {
+    private func folderModel() -> Workspace {
+        var workspace = model()
+        let first = AvenFolder(name: "Work")
+        var nested = AvenFolder(name: "Links")
+        nested.parentID = first.id
+        workspace.spaces[0].folders = [first, AvenFolder(name: "Work"), nested]
+        return workspace
+    }
+
+    private func placementFrame(
+        _ parent: Menu, _ source: Menu.Source, labels: [String], windows: Bool = false, essential: Bool = false
+    ) throws {
+        let bytes = try XCTUnwrap(parent.present(source, includeMove: true, includeWebsite: true))
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+        let style = windows ? "windows" : "mac"
+        XCTAssertEqual(frame["pin"] as? String, style)
+        if essential {
+            XCTAssertEqual(frame["essentials"] as? Bool, true)
+        } else {
+            XCTAssertNil(frame["essentials"])
+        }
+        if labels.isEmpty {
+            XCTAssertNil(frame["folders"])
+        } else {
+            XCTAssertEqual(frame["folders"] as? NSDictionary, ["style": style, "labels": labels])
+        }
+    }
+
+    func testMacFolderPathsAndEqualLabelsResolveByOriginalIndex() throws {
+        var workspace = folderModel()
+        let id = workspace.spaces[0].folders[1].id
+        var live = AvenFolder(name: "Feed")
+        live.live = LiveFolderSource(service: .github)
+        workspace.spaces[0].folders.insert(live, at: 1)
+        var source = mac(workspace)
+        source.host = .macOS(showWindow: true, pin: true, folders: true)
+        let parent = menu(source)
+        try placementFrame(parent, source, labels: ["Work", "Work", "Work › Links"])
+        for bad in ["folder|01", "folder|3", "folder|-1", "folder|0|1", "essential"] {
+            XCTAssertNil(parent.resolve(action(parent, bad), current: source))
+        }
+        let request = action(parent, "folder|1")
+        XCTAssertEqual(
+            parent.resolve(request, current: source), .folder(space: workspace.selectedSpaceID, tab: tab, folder: id))
+        XCTAssertNil(parent.resolve(request, current: source))
+        XCTAssertNil(parent.resolve(action(parent, "pin"), current: source))
+    }
+
+    func testReparentingWithSameLabelAndReorderingRetireAllActions() throws {
+        let workspace = folderModel()
+        for reorder in [false, true] {
+            var source = mac(workspace)
+            source.host = .macOS(showWindow: true, pin: true, folders: true)
+            let parent = menu(source)
+            try placementFrame(parent, source, labels: ["Work", "Work", "Work › Links"])
+            var replacement = workspace
+            if reorder {
+                replacement.spaces[0].folders.swapAt(0, 1)
+            } else {
+                replacement.spaces[0].folders[2].parentID = workspace.spaces[0].folders[1].id
+            }
+            var current = mac(replacement, presentation: source.workspace.scope.generation)
+            current.host = source.host
+            XCTAssertNil(parent.resolve(action(parent, reorder ? "pin" : "folder|2"), current: current))
+            XCTAssertFalse(parent.isCurrent(source))
+        }
+    }
+
+    func testWindowsPlacementTicketsAndCorePreviewInBothWindows() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let workspace = folderModel()
+        let space = workspace.selectedSpaceID
+        let folder = workspace.spaces[0].folders[2].id
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+        for window in [owner.primaryWindowID, child.id] {
+            if window == child.id {
+                try owner.transferWindowTab(from: nil, to: child, tab: tab, before: nil, commit: true)
+            }
+            let before = owner.commandSnapshot(in: window == child.id ? window : nil)
+            let actions: [(String, Menu.Effect?)] = [
+                ("pin", .pin(space: space, tab: tab)), ("essential", .essential(space: space, tab: tab)),
+                ("folder|0", .folder(space: space, tab: tab, folder: folder)), ("duplicate", nil),
+            ]
+            for (key, expected) in actions {
+                let scope = Menu.Scope(window: window, space: space, generation: UUID())
+                let parent = Menu(scope: scope, owner: owner, tab: tab)
+                func host(_ ticket: UInt64) -> Menu.Host {
+                    .windows(
+                        row: 1, duplicate: true, window: nil,
+                        placement: .init(pin: 2, essential: 3, folders: [folder: ticket]))
+                }
+                var source = Menu.Source(
+                    workspace: .init(scope: scope, admitted: true, availability: .windows), host: host(4))
+                try placementFrame(parent, source, labels: ["Work › Links"], windows: true, essential: true)
+                if key == "duplicate" { source.host = host(5) }
+                XCTAssertEqual(parent.resolve(action(parent, key), current: source), expected)
+                XCTAssertFalse(parent.isCurrent(source))
+                XCTAssertEqual(owner.commandSnapshot(in: window == child.id ? window : nil), before)
+            }
+        }
+    }
+
+    func testWindowsFullEssentialsAndUnavailableFolderTicketsDoNotAuthorizeActions() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var workspace = folderModel()
+        let folder = workspace.spaces[0].folders[0].id
+        for index in 0..<AvenSpace.essentialsLimit {
+            var pin = AvenTab(url: try XCTUnwrap(URL(string: "https://pin.invalid/\(index)")), pinned: true)
+            pin.essential = true
+            workspace.spaces[0].tabs.append(pin)
+        }
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let scope = Menu.Scope(window: owner.primaryWindowID, space: workspace.selectedSpaceID, generation: UUID())
+        let parent = Menu(scope: scope, owner: owner, tab: tab)
+        let source = Menu.Source(
+            workspace: .init(scope: scope, admitted: true, availability: .windows),
+            host: .windows(
+                row: 1, duplicate: true, window: nil, placement: .init(pin: 2, essential: 3, folders: [folder: 0])))
+        try placementFrame(parent, source, labels: [], windows: true)
+        XCTAssertNil(parent.resolve(action(parent, "essential"), current: source))
+        XCTAssertNil(parent.resolve(action(parent, "folder|0"), current: source))
+        XCTAssertEqual(parent.resolve(action(parent, "pin"), current: source), .pin(space: scope.space, tab: tab))
+    }
+
+    func testWindowsRejectsAmbiguousOrStalePlacementBindings() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let workspace = folderModel()
+        let folder = workspace.spaces[0].folders[0].id
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let hosts: [Menu.Host] = [
+            .windows(
+                row: 1, duplicate: true, window: nil, pin: 2, placement: .init(pin: 3, essential: 4, folders: [:])),
+            .windows(
+                row: 1, duplicate: true, window: nil, placement: .init(pin: 3, essential: 4, folders: [folder: 3])),
+            .windows(
+                row: 1, duplicate: true, window: nil, placement: .init(pin: 3, essential: 4, folders: [UUID(): 5])),
+        ]
+        for host in hosts {
+            let scope = Menu.Scope(window: owner.primaryWindowID, space: workspace.selectedSpaceID, generation: UUID())
+            let parent = Menu(scope: scope, owner: owner, tab: tab)
+            let source = Menu.Source(workspace: .init(scope: scope, admitted: true, availability: .windows), host: host)
+            XCTAssertNil(parent.present(source))
+            XCTAssertNil(parent.resolve(action(parent, "pin"), current: source))
+        }
+    }
+
+    func testFolderSubmenuAndPinShareOneNativeBudget() {
+        var workspace = model()
+        workspace.spaces[0].folders = (0..<251).map { _ in AvenFolder(name: String(repeating: "x", count: 241)) }
+        func accepts() -> Bool {
+            var source = mac(workspace)
+            source.host = .macOS(showWindow: true, pin: true, folders: true)
+            return menu(source).present(source) != nil
+        }
+        // 256 records, 12 header bytes and 44 bytes of fixed labels.
+        workspace.spaces[0].folders[0].name = String(repeating: "y", count: 110)
+        XCTAssertTrue(accepts())
+        workspace.spaces[0].folders[0].name += "x"
+        XCTAssertFalse(accepts())
+        workspace.spaces[0].folders[0].name = "X"
+        workspace.spaces[0].folders.append(AvenFolder(name: "Y"))
+        XCTAssertFalse(accepts())
+    }
+}
