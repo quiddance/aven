@@ -13,7 +13,8 @@ EidosBytes aven_setup_probe_sample(uint32_t platform,
                                    uint32_t step,
                                    uint32_t event);
 // Composed setup pages use the same numbering and withdrawal convention.
-// Pass each frame intact, including the newline separating body and navigation.
+// Pages 1–3 separate body and navigation with a newline. Ready (5), tour
+// (6) and Windows Help replay (7) each use a single frame. Pass it intact.
 EidosUi* aven_setup_page_create(uint32_t platform, uint32_t page);
 EidosBytes aven_setup_page_sample(uint32_t platform,
                                   uint32_t page,

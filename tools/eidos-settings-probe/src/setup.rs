@@ -1,7 +1,7 @@
 //! Isolated Getting Started controls, with no browser, settings or OS authority.
 use aven_settings_view::{
     default_browser::SetupDefaultBrowser,
-    setup::{Page, SetupBlocking, SetupPage, SetupSearch},
+    setup::{Page, SetupBlocking, SetupPage, SetupReady, SetupSearch, SetupTour},
 };
 use eidos::{signal, Bytes, Ui};
 use serde_json::json;
@@ -24,7 +24,63 @@ fn fixture(platform: u32, page: u32) -> Option<&'static Fixture> {
     samples(platform, page, false)
 }
 
+// These pages have a single session for the body and footer. The three
+// samples are independent presentations, not a simulation of persistence.
+fn final_pages(platform: u32, page: u32) -> Option<&'static Fixture> {
+    static CASES: [OnceLock<Fixture>; 5] = [const { OnceLock::new() }; 5];
+    let slot = match (platform, page) {
+        (1, 5..=6) => page - 5,
+        (2, 5..=7) => page - 3,
+        _ => return None,
+    };
+    Some(CASES[slot as usize].get_or_init(|| {
+        let mac = platform == 1;
+        let session = format!("AAAAAAAA-BBBB-CCCC-DDDD-00000000011{slot}");
+        let samples = std::array::from_fn(|index| {
+            let revision = index + 1;
+            let mut frame = json!({"version":1,"window":WINDOW,"session":session,
+                "revision":revision,"style":if mac {"mac"} else {"windows"}});
+            let action = if page == 5 {
+                if mac {
+                    if index < 2 {
+                        frame["reporting"] = json!(index == 0);
+                    }
+                    ["setupReporting|0", "setupReady|tour", "setupReady|finish"][index]
+                } else {
+                    ["setupReady|tour", "setupReady|finish", "setupReady|tour"][index]
+                }
+            } else {
+                frame["lesson"] = json!(["spaces", "commandBar", "glance"][index]);
+                frame["replay"] = json!(page == 7);
+                if mac && index == 1 {
+                    frame["shortcut"] = json!("⌘T");
+                }
+                match (page, index) {
+                    (7, 0) => "setupTour|skip",
+                    (_, 0) => "setupTour|next",
+                    (_, 1) => "setupTour|back",
+                    _ if mac => "setupTour|skip",
+                    _ => "setupTour|finish",
+                }
+            };
+            Sample {
+                frame: frame.to_string(),
+                event: format!("1|{WINDOW}|{session}|{revision}|{action}"),
+            }
+        });
+        Fixture {
+            navigation: None,
+            session,
+            page,
+            samples,
+        }
+    }))
+}
+
 fn samples(platform: u32, page: u32, composed: bool) -> Option<&'static Fixture> {
+    if composed && page >= 5 {
+        return final_pages(platform, page);
+    }
     static CASES: [OnceLock<Fixture>; 12] = [const { OnceLock::new() }; 12];
     if !(1..=2).contains(&platform) || !(1..=3).contains(&page) {
         return None;
@@ -190,6 +246,14 @@ fn mount(
                 let mut view = SetupDefaultBrowser::mount(ui, WINDOW, session, emit).unwrap();
                 Box::new(move |revision, bytes| view.apply(revision, bytes))
             }
+            5 => {
+                let mut view = SetupReady::mount(ui, WINDOW, session, signal(WIDTH), emit).unwrap();
+                Box::new(move |revision, bytes| view.apply(revision, bytes))
+            }
+            6 | 7 => {
+                let mut view = SetupTour::mount(ui, WINDOW, session, signal(WIDTH), emit).unwrap();
+                Box::new(move |revision, bytes| view.apply(revision, bytes))
+            }
             _ => {
                 let mut view = SetupSearch::mount(ui, WINDOW, session, emit).unwrap();
                 Box::new(move |revision, bytes| view.apply(revision, bytes))
@@ -273,7 +337,16 @@ mod tests {
             assert_eq!(read(host, page, 1, 0).len, 0);
         }
         for host in 1..=2 {
-            for page in 1..=3 {
+            let last = if !composed {
+                3
+            } else if host == 1 {
+                6
+            } else {
+                7
+            };
+            assert!(factory(host, last + 1).is_null());
+            assert_eq!(read(host, last + 1, 1, 0).len, 0);
+            for page in (1..=last).filter(|&p| p != 4) {
                 let case = samples(host, page, composed).unwrap();
                 for (index, sample) in case.samples.iter().enumerate() {
                     let events = Rc::new(RefCell::new(Vec::new()));
@@ -305,6 +378,19 @@ mod tests {
                                             n.kind == 20 && n.text.starts_with("Microsoft Bing")
                                         }
                                         (3, 1) => n.label == "Save and Continue",
+                                        (5, 0) if host == 1 => {
+                                            n.kind == 11 && n.label == "Share diagnostics with Aven"
+                                        }
+                                        (5, 1) if host == 1 => n.label == "Explore Aven",
+                                        (5, 2) if host == 1 => n.label == "Start Browsing",
+                                        (5, 1) => n.label == "Start Browsing",
+                                        (5, _) => n.label == "Take a Tour",
+                                        (6, 0) => n.label == "Continue",
+                                        (7, 0) => n.label == "Close Tour",
+                                        (6 | 7, 1) => n.label == "Back",
+                                        (6, 2) if host == 1 => n.label == "Skip Setup",
+                                        (6, 2) => n.label == "Start Browsing",
+                                        (7, 2) => n.label == "Done",
                                         _ => unreachable!(),
                                     }
                                 } else {
@@ -336,7 +422,14 @@ mod tests {
                                 .iter()
                                 .find(|n| {
                                     Some(n.id) != target
-                                        && matches!(n.label.as_str(), "Back" | "Skip Setup")
+                                        && matches!(
+                                            n.label.as_str(),
+                                            "Back"
+                                                | "Skip Setup"
+                                                | "Take a Tour"
+                                                | "Start Browsing"
+                                                | "Continue"
+                                        )
                                 })
                                 .map(|n| n.id);
                         }
@@ -346,7 +439,9 @@ mod tests {
                     // SAFETY: this thread owns the fresh root and static samples.
                     // Release the root before asserting on copied results.
                     let (applied, replay) = unsafe {
-                        let kind = if page == 1 && (!composed || index == 0) {
+                        let kind = if (page == 1 && (!composed || index == 0))
+                            || (host == 1 && page == 5 && index == 0)
+                        {
                             2
                         } else {
                             0
