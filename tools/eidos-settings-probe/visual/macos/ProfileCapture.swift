@@ -226,7 +226,8 @@ private enum ProfileCapture {
             let content = MountedProfiles(host: host)
         #endif
         #if LOADING
-            let background = Color(.sRGB, white: Double(frame.paneGray) / 255, opacity: 1)
+            let gray = Double(frame.paneGray) / 255
+            let background = Color(.sRGB, red: gray, green: gray, blue: gray, opacity: 1)
         #else
             let background = Color(nsColor: .windowBackgroundColor)
         #endif

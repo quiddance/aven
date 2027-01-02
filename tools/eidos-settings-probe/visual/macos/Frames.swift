@@ -31,7 +31,7 @@ struct Frame {
         var progress: Double { index == 0 ? 0.20 : 0.85 }
         var state: String { index == 0 ? "progress-20" : "progress-85" }
         var selection: String { "none" }
-        var paneGray: Int { dark ? 70 : 210 }
+        var paneGray: Int { dark ? 112 : 164 }
     #elseif REGULAR_TAB
         static let widths = [300, 244]
         static let journey = "sidebar-regular-tab"
@@ -218,7 +218,11 @@ struct Frame {
             guard stride(from: 3, to: bytes.count, by: 4).allSatisfy({ bytes[$0] == 255 }),
                 (0..<3).allSatisfy({ abs(Int(bytes[$0]) - paneGray) <= 3 }),
                 (0..<3).allSatisfy({ abs(Int(bytes[center + $0]) - paneGray) >= 10 })
-            else { throw Issue.row("\(id) missing badge surface or incorrect pane") }
+            else {
+                let corner = Array(bytes.prefix(4))
+                let badge = Array(bytes[center..<(center + 4)])
+                throw Issue.row("\(id) expected pane \(paneGray), corner \(corner), badge \(badge), scale \(scale)")
+            }
 
             var previous: Data?
             if index == 1 {
