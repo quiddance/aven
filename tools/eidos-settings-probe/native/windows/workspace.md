@@ -55,3 +55,11 @@ Continue the existing Spaces, Back and stale invocation sequence.
 
 No menu is opened. The [AppKit counterpart](../WorkspaceHost.md) uses the
 same synthetic responses with a native field editor.
+
+## Archived Tabs · QUI-862
+
+After Downloads, edit the retained archive field to a missing value.
+Require the prior result to disappear, the archive glyph and **No Matches**
+to appear with **Try another search.**, then Clear and require all three
+to disappear. Verify the original result returns before navigating to
+Spaces. See [results](../../../../plans/eidos/library-results.md#shared-empty-results--qui-862).

@@ -32,3 +32,12 @@ and [shared Downloads results](../../../platforms/desktop/download-view/src/resu
 This verifies native editor and target-action behavior with fixed responses.
 It does not open menus, run a real repository search, launch a browser,
 access downloads or exercise physical pointer timing.
+
+## Archived Tabs · QUI-862
+
+After leaving Downloads, edit the archive field to a missing value.
+Require the previous title to disappear and both **No Archived Tabs**
+and its restoration hint to appear with the bold 48-point archivebox.
+Clear restores the original result and removes both labels and the
+decorative template. Require the same editor across these changes.
+Continue with Spaces and Back. See [results](../../../plans/eidos/library-results.md#shared-empty-results--qui-862).

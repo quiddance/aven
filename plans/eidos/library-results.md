@@ -23,3 +23,37 @@ cargo check --offline --locked --target aarch64-pc-windows-msvc
 ```
 
 The owner excludes private and protected scopes. Full Library integration needs separate qualification for broader profile visibility, search input, status announcements, restore progress and failure, focus, favicons, native accessibility, relative-time updates and motion. English action labels and geometry are provisional. The scroll view currently mounts every projected row. Large archive performance and native platform parity are unverified. Windows evidence covers Rust compilation only.
+
+## Shared empty results · QUI-862
+
+On 2 January 2027 UTC, compared Aven main `40c5a02f` in
+[Mac ArchivedTabs](../../platforms/macos/Sources/AvenUI/LibraryView.swift)
+and [Windows LibraryView](../../platforms/windows/WinUI/LibraryView.h).
+The [composed search](../../platforms/desktop/library-view/src/search.rs)
+and [Downloads](../../platforms/desktop/download-view/src/results.rs)
+now use one [Library message](../../platforms/desktop/library-view/src/message.rs)
+on Eidos `20a9906b`. Mac uses the archivebox and **No Archived Tabs**
+even during a search. Windows uses **No Matches** and **Try another search.**
+for a nonempty query, and **No Archived Tabs** for an empty one.
+The heading requests a polite announcement on Windows. The composed
+presentation records only whether an accepted query was empty. It leaves
+scope, ranking and restore to the owner. Existing standalone callers keep
+the plain status. Unknown statuses, an oversized query, pending restore
+and denied results never become a successful empty message.
+
+[Shared tests](../../platforms/desktop/library-view/tests/support/search.rs)
+cover replacement, denial and editor retention. At `e3d84212` the
+[Mac](../../tools/eidos-settings-probe/native/WorkspaceHost.md) and
+[Windows](../../tools/eidos-settings-probe/native/windows/workspace.md)
+workspace probes each passed twice in isolated guests. Typing a miss hid
+the previous result and showed the platform message. Clear restored the
+result and removed the empty labels and icon. These tests do not establish
+visual parity, screen reader delivery, focus traversal or motion. Archive
+header spacing is tracked under QUI-863. The open Mac system presentation
+differences in QUI-859 also apply to this shared layout.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Mac probe | `5de63aa9b05801b057d78dc7fa15bc8bd491609d1095b03fda8cf1fd02f9f5bf` |
+| Windows probe | `9abab9968fd463e862d95a56fff381edb92e8f8e2441325d428ca1952492c8df` |
+| Windows receipt | `f723952ace53dd941a2231cc3e9527e19fb6d82251444852c94956eeca181395` |
