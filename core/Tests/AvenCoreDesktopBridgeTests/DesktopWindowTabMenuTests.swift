@@ -63,12 +63,16 @@ final class DesktopWindowTabMenuTests: XCTestCase {
             var sample = initial
             sample.host =
                 windows
-                ? .windows(row: 17, duplicate: true, window: 18, split: 19, pin: 20)
-                : .macOS(showWindow: true, split: true, pin: true)
+                ? .windows(
+                    row: 17, duplicate: true, window: 18, split: 19, pin: 20, editing: .init(actions: 21, rename: 22))
+                : .macOS(showWindow: true, split: true, pin: true, editing: true)
             let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
             let before = fixture.owner.rawSnapshot
             let destination = try XCTUnwrap(before?.spaces.last?.id)
             let actions: [(String, DesktopTabMenu.Effect)] = [
+                ("icon", .icon(space: sample.space, tab: sample.tab)),
+                ("rename", .rename(space: sample.space, tab: sample.tab)),
+                ("mute", .mute(space: sample.space, tab: sample.tab, muted: true)),
                 ("pin", .pin(space: sample.space, tab: sample.tab)),
                 ("split", .split(space: sample.space, tab: sample.tab)),
                 ("duplicate", .duplicate(space: sample.space, tab: sample.tab)),

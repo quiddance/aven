@@ -955,3 +955,185 @@ fn copy_accepts_only_the_host_offer_and_fits_the_whole_menu() {
         assert!(apply(&view, 1, &menu));
     }
 }
+
+fn editing(style: &str, muted: bool) -> Value {
+    json!({"style":style,"icon":true,"rename":true,"muted":muted})
+}
+
+#[test]
+fn mac_editing_between_copy_and_split_consumes_the_opening() {
+    for (choice, suffix) in [(3, "icon"), (4, "rename"), (5, "mute")] {
+        let (mut ui, view, events) = mount();
+        let mut menu = frame(1);
+        menu["copyLink"] = json!({"style":"mac","enabled":true});
+        menu["editing"] = editing("mac", false);
+        menu["splitView"] = json!("mac");
+        assert!(apply(&view, 1, &menu));
+        assert_menu(
+            &mut ui,
+            &[
+                (1, 1, "Copy Clean Link"),
+                (2, 1, "Copy Exact URL"),
+                (0, 0, ""),
+                (3, 1, "Change Icon…"),
+                (4, 1, "Rename…"),
+                (5, 1, "Mute"),
+                (0, 0, ""),
+                (6, 1, "Open in Split View"),
+                (7, 1, "Duplicate"),
+                (8, 1, "Show in New Window"),
+            ],
+        );
+        let target = node(&ui, "Regular");
+        let current = open(&mut ui, target);
+        batch(|| {
+            invoke(&mut ui, &current, choice);
+            invoke(&mut ui, &current, 1);
+            click(&mut ui, target);
+        });
+        assert_eq!(
+            events.take(),
+            [format!("1|{}|1|{suffix}", id(101)).into_bytes()]
+        );
+    }
+}
+
+#[test]
+fn windows_rename_follows_space_choices_and_precedes_placement_pin() {
+    let (mut ui, view, events) = mount();
+    let mut menu = placement(1, "windows");
+    menu["copyLink"] = json!({"style":"windows","enabled":true});
+    menu["editing"] = editing("windows", true);
+    menu["editing"]["placement"] = json!(true);
+    assert!(apply(&view, 1, &menu));
+    menu_model::assert_tree(
+        &mut ui,
+        &[
+            (0, 1, 0, 1, "Duplicate"),
+            (0, 2, 0, 1, "Show in New Window"),
+            (0, 3, 0, 1, "Copy Link"),
+            (0, 4, 0, 1, "Change Icon…"),
+            (0, 5, 0, 1, "Unmute"),
+            (2, 0, 0, 1, "Website Profile"),
+            (0, 6, 1, 3, "No Website Rule"),
+            (0, 7, 1, 7, "Personal"),
+            (0, 8, 1, 3, "Personal"),
+            (2, 0, 0, 1, "Move to"),
+            (0, 9, 1, 6, "Work"),
+            (0, 10, 1, 1, "Work"),
+            (1, 0, 1, 0, ""),
+            (0, 11, 1, 1, "New Space…"),
+            (0, 12, 0, 1, "Rename…"),
+            (0, 13, 0, 1, "Pin"),
+            (0, 14, 0, 1, "Add to Essentials"),
+            (2, 0, 0, 1, "Move to Folder"),
+            (0, 15, 1, 1, "Work / Today"),
+            (0, 16, 1, 1, "Work / Today"),
+        ],
+    );
+    let target = node(&ui, "Regular");
+    let current = open(&mut ui, target);
+    invoke(&mut ui, &current, 12);
+    assert_eq!(
+        events.take(),
+        [format!("1|{}|1|rename", id(101)).into_bytes()]
+    );
+}
+
+#[test]
+fn windows_standalone_pin_and_placement_pin_bracket_rename_differently() {
+    for rich in [false, true] {
+        let (mut ui, view, _) = mount();
+        let mut menu = frame(1);
+        menu["pin"] = json!("windows");
+        menu["editing"] = json!({"style":"windows","icon":false,"rename":true});
+        if rich {
+            menu["editing"]["placement"] = json!(true);
+        }
+        assert!(apply(&view, 1, &menu));
+        let labels = if rich {
+            ["Rename…", "Pin"]
+        } else {
+            ["Pin", "Rename…"]
+        };
+        assert_menu(
+            &mut ui,
+            &[
+                (1, 1, "Duplicate"),
+                (2, 1, "Show in New Window"),
+                (3, 1, labels[0]),
+                (4, 1, labels[1]),
+            ],
+        );
+    }
+}
+
+#[test]
+fn stale_mute_never_becomes_unmute_on_the_same_button() {
+    let (mut ui, view, events) = mount();
+    let menu = |n, muted| {
+        let mut menu = frame(n);
+        menu["editing"] = json!({"style":"windows","icon":true,"rename":false,"muted":muted});
+        menu
+    };
+    assert!(apply(&view, 1, &menu(1, false)));
+    let target = node(&ui, "Regular");
+    let old = open(&mut ui, target);
+    batch(|| {
+        assert!(apply(&view, 2, &menu(2, true)));
+        invoke(&mut ui, &old, 4);
+    });
+    assert_eq!(target, node(&ui, "Regular"));
+    let current = open(&mut ui, target);
+    invoke(&mut ui, &old, 4);
+    invoke(&mut ui, &current, 4);
+    assert_eq!(
+        events.take(),
+        [format!("1|{}|1|unmute", id(102)).into_bytes()]
+    );
+}
+
+#[test]
+fn malformed_or_mixed_edit_offers_fail_closed() {
+    let (_ui, view, _events) = mount();
+    let mut menu = frame(1);
+    for offer in [
+        Value::Null,
+        json!(["windows", true, false]),
+        json!({"style":"mac","icon":true,"rename":true}),
+        json!({"style":"mac","icon":true,"rename":false,"muted":true}),
+        json!({"style":"windows","icon":false,"rename":false}),
+        json!({"style":"windows","icon":true,"rename":true}),
+        json!({"style":"windows","icon":false,"rename":true,"muted":false}),
+        json!({"style":"windows","icon":true,"rename":false,"muted":null}),
+        json!({"style":"windows","icon":true,"rename":true,"muted":false,"placement":true}),
+        json!({"style":"windows","icon":true,"rename":true,"muted":false,"placement":false}),
+        json!({"style":"windows","icon":true,"rename":true,"muted":false,"extra":true}),
+        editing("Mac", false),
+    ] {
+        menu["editing"] = offer;
+        assert!(!apply(&view, 1, &menu));
+    }
+    let mut menu = placement(1, "windows");
+    for style in ["mac", "windows"] {
+        menu["editing"] = editing(style, true);
+        assert!(!apply(&view, 1, &menu));
+    }
+}
+
+#[test]
+fn edit_labels_and_divider_count_toward_the_complete_native_budget() {
+    // Unmute, Change Icon… and Rename… take 29 UTF-8 bytes together.
+    for (style, count, width, last) in [("mac", 243, 249, 33), ("windows", 244, 248, 27)] {
+        let (_ui, view, _events) = mount();
+        let mut menu = with_profiles(1);
+        menu["editing"] = editing(style, true);
+        menu["websiteProfile"]["profiles"] = json!(vec!["Work"; count + 1]);
+        assert!(!apply(&view, 1, &menu));
+        menu["websiteProfile"]["profiles"] = json!(vec!["x".repeat(width); count]);
+        menu["websiteProfile"]["profiles"][count - 1] = json!("x".repeat(last + 1));
+        assert!(!apply(&view, 1, &menu));
+        menu["websiteProfile"]["profiles"][count - 1] = json!("x".repeat(last));
+        assert!(apply(&view, 1, &menu));
+    }
+}
