@@ -8,26 +8,29 @@ import SwiftUI
 // Only the isolated browser build substitutes this view at AvenView's Find site.
 struct MacFindPanel: View {
     let store: AvenStore
+    // Guest tests inspect the actual projection. A nil report identifies the native fallback.
+    var onPresentation: (@MainActor (EidosProjectedInput?) -> Void)?
 
     var body: some View {
-        FindPresentation(store: store).id(ObjectIdentifier(store))
+        FindPresentation(store: store, onPresentation: onPresentation).id(ObjectIdentifier(store))
     }
 }
 
 private struct FindPresentation: View {
     @ObservedObject var store: AvenStore
+    let onPresentation: (@MainActor (EidosProjectedInput?) -> Void)?
     @State private var mount: FindMount?
     @State private var unavailable = false
 
     var body: some View {
         Group {
             if unavailable || mount?.failed == true {
-                PageFindBar(store: store)
+                PageFindBar(store: store).onAppear { onPresentation?(nil) }
             } else {
                 GeometryReader { geometry in
                     Color.clear.allowsHitTesting(false).overlay(alignment: .trailing) {
                         if let mount {
-                            mount.panel
+                            mount.panel.onAppear { onPresentation?(mount.field) }
                         }
                     }
                     .onChange(of: geometry.size.width, initial: true) { _, width in
@@ -88,7 +91,7 @@ private struct FindInputs: Equatable {
 private final class FindMount {
     let binding: MacFindBinding
     private let host: EidosHost
-    private let field: EidosProjectedInput
+    let field: EidosProjectedInput
     private let layers: EidosTemplateLayers
     private var proposal: CGFloat
     private var fitted: CGFloat
