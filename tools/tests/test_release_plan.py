@@ -65,14 +65,14 @@ class ReleaseInputs(unittest.TestCase):
         commit = "b" * 40
         with patch.object(chromium_metadata.subprocess, "check_output") as download:
             download.side_effect = [
-                json.dumps({"versions": [{"version": version}]}).encode() + b"\n200",
+                json.dumps({"releases": [{"version": version, "fraction": 1, "serving": {}}]}).encode() + b"\n200",
                 b")]}'\n" + json.dumps({"commit": commit}).encode() + b"\n200",
                 b"\n302",
             ]
             self.assertEqual(chromium_metadata.latest_mac_version(), version)
             self.assertEqual(
                 download.call_args.args[0][-1],
-                "https://versionhistory.googleapis.com/v1/chrome/platforms/mac_arm64/channels/stable/versions?pageSize=1",
+                chromium_metadata.STABLE,
             )
             self.assertEqual(chromium_roll.resolve(version), commit)
             command = download.call_args.args[0]

@@ -7,6 +7,7 @@ PLATFORM ?= macos
 help:
 	@echo "make build-test [SUITE=sync]      Run a disposable test session"
 	@echo "make build-status|build-audit     Inspect sessions or inventory compiler outputs"
+	@echo "make chromium-check              Compare the Chromium pin with Aven and upstream Stable"
 	@echo "make build-clean                  Reconcile the recorded idle test session"
 	@echo 'make build PLATFORM=macos|ios|ios-simulator  Build Aven for an Apple destination (default macos)'
 	@echo 'make linux-build                  Build and relaunch the persistent Linux VM preview'
@@ -63,6 +64,10 @@ windows-run:
 	python3 tools/windows_run.py
 
 run-windows: windows-run
+
+.PHONY: chromium-check
+chromium-check:
+	python3 tools/chromium_host.py
 
 .PHONY: build-status build-test build-clean build-audit
 build-status build-clean build-audit:

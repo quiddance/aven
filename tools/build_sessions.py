@@ -62,8 +62,8 @@ def storage(root):
 
 
 @contextlib.contextmanager
-def lease(store):
-    with os.fdopen(os.open(store / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as lock:
+def lease(store, name="lock"):
+    with os.fdopen(os.open(store / name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as lock:
         info = os.fstat(lock.fileno())
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid(), "Unsafe lock")
         try:
@@ -389,10 +389,14 @@ def status(store):
             print(f"Unregistered: {item}")
 
 
-def audit(root):
-    # Discovery never grants deletion authority. Avoid scanning Chromium sources.
+def checkouts(root):
     worktrees = git(root, "worktree", "list", "--porcelain", "-z").split("\0")
-    roots = {Path(item[9:]) for item in worktrees if item.startswith("worktree ")}
+    return {Path(item[9:]) for item in worktrees if item.startswith("worktree ")}
+
+
+def audit(root):
+    # Discovery never grants deletion authority. Chromium is inventoried separately.
+    roots = checkouts(root)
     skip = {
         ".git",
         "engines",
@@ -483,7 +487,13 @@ def main():
         with lease(store) as lock:
             reconcile(store, lock)
     else:
+        if __package__:
+            from . import chromium_host
+        else:
+            import chromium_host
+
         status(store)
+        chromium_host.report(root, measure=args.action == "audit")
         if args.action == "audit":
             audit(root)
     return 0

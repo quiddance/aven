@@ -43,8 +43,31 @@ def release_commit(version, *, timeout=60):
     return commit
 
 
-def latest_mac_version():
-    raw = _read(
-        "https://versionhistory.googleapis.com/v1/chrome/platforms/mac_arm64/channels/stable/versions?pageSize=1", 60
-    )
-    return json.loads(raw)["versions"][0]["version"]
+STABLE = (
+    "https://versionhistory.googleapis.com/v1/chrome/platforms/mac_arm64/channels/stable/versions/all/releases"
+    "?filter=endtime%3Dnone%2Cfraction%3E0&pageSize=100"
+)
+
+
+def stable_rollouts():
+    """Keep the largest active audience for each version across release groups."""
+    data = json.loads(_read(STABLE, 60))
+    if data.get("nextPageToken"):
+        raise ValueError("Incomplete Stable rollout history")
+    shares = {}
+    for row in data["releases"]:
+        version = row["version"]
+        share = row["fraction"]
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", version) or type(share) not in (float, int) or not 0 < share <= 1:
+            raise ValueError("Invalid Stable rollout")
+        if row["serving"].get("endTime") or any("control" in group["tag"] for group in row.get("rolloutData", [])):
+            continue
+        shares[version] = max(share, shares.get(version, 0))
+    return dict(sorted(shares.items(), key=lambda item: tuple(map(int, item[0].split("."))), reverse=True))
+
+
+def latest_mac_version(rollouts=None):
+    for version, share in (stable_rollouts() if rollouts is None else rollouts).items():
+        if share >= 0.5:
+            return version
+    raise ValueError("No broadly served Mac ARM64 Stable version. Review the release advisory.")
