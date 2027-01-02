@@ -334,3 +334,39 @@ checks placement on both layouts with and without a page. These inspect Eidos
 layout and actions. They do not establish native keyboard traversal, icon or
 color fidelity, drag behavior, animated reflow, reduced motion or screen
 reader behavior. Production routing is unchanged.
+
+## Native Essentials checks · QUI-822
+
+On 2 January 2027 UTC the [synthetic fixture](../../tools/eidos-settings-probe/src/essentials.rs)
+at `db870669` used the same grid and Space disclosure as the shared window.
+The [AppKit host](../../tools/eidos-settings-probe/native/EssentialsHost.swift)
+and [WinUI host](../../tools/eidos-settings-probe/native/windows/EssentialsHost.cpp)
+each passed twice in isolated guests with Eidos `20a9906b`. The first four
+buttons shared a row, the fifth wrapped to the leading edge, and the heading
+preceded Pinned. Activating the fifth button produced the expected scoped
+action. After shrinking to two entries, the tiles widened, the heading moved
+up and the old fifth button could no longer emit an action. Withdrawing the
+snapshot removed the controls. The hosts used programmatic actions. This
+checks labels and relative geometry, without exercising a physical keyboard,
+a screen reader, live tabs or a pixel comparison.
+
+## Empty sidebar sections · QUI-823
+
+The [same passive view](../../platforms/desktop/sidebar-view/src/empty.rs)
+shows “Drag tabs here for Essentials” above the Space heading when there
+are no Essentials. With no pins or folders, “Drag tabs here to pin” appears
+below the heading while the section is expanded. Collapsing pins leaves
+Essentials visible. Neither hint is a button. Populating the section removes
+its hint. Changing Space or withdrawing access retires the controls, even
+if the same empty layout returns immediately.
+
+Source review on 2 January 2027 UTC used Aven main `40c5a02f`,
+[TabSidebar](../../platforms/macos/Sources/AvenUI/TabSidebar.swift)
+and [SidebarSpaces](../../platforms/windows/WinUI/SidebarSpaces.h).
+Both clients use 52 units for empty Essentials. The pin hint uses 37 points
+on Mac and 40 DIPs on Windows. Windows supplies the drop area name for each
+label. The heading or Clear owner specifies the platform. Standalone rows
+without either use the build target. [Shared checks](../../platforms/desktop/sidebar-view/tests/support/essentials.rs)
+cover visibility, order, labels and lifetime. The earlier native fixture
+covers populated tiles only. Drag targets, animation, spoken output and
+native empty-state rendering still need verification.
