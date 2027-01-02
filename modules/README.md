@@ -24,11 +24,13 @@ are available under MIT or Apache-2.0. No asset or branding changes.
 
 ## Try the example
 
+For disposable checks use `make build-test SUITE=modules` and `make build-test SUITE=module-host`. The [build session](../docs/BUILD_SESSIONS.md) releases the native library after testing. Use the explicit builder below when staging it for a subsequent browser check.
+
 Keep the existing Custos checkout beside Aven. For the example, also place an Eidos checkout with the external host, snapshot, grouped code input and native switch APIs beside Aven. The Rust kit resolves that local dependency through `../../../eidos/crates/eidos` from its own directory. Run these commands from the Aven root on macOS.
 
 ```sh
-swift test --scratch-path .local/modules-public --filter 'ModuleSettingsTests|ModuleRegistryTests'
-cargo test --manifest-path modules/Cargo.toml --workspace --locked
+python3 tools/build_sessions.py run swift test --filter 'ModuleSettingsTests|ModuleRegistryTests'
+make build-test SUITE=modules
 python3 tools/build_modules.py --bundle modules/example --test-example
 ```
 

@@ -107,6 +107,8 @@ See [AGENTS.md](../AGENTS.md), [code style](CODE_STYLE.md), [Windows](../platfor
 
 ## Build cleanup
 
+Route supported local tests and helpers through [build sessions](BUILD_SESSIONS.md). Add new disposable runners to the shared supervisor and verify the effective output paths, cancellation and final cleanup. Use `make build-audit` for inventory. Audit results alone never authorize deletion.
+
 Every agent is responsible for the space its task uses, including builds made by helpers. The limit is **zero inactive intermediate builds** on each machine. It applies to development builds, CI reproductions, prototypes, component tests, smoke tests and installers. Verify cleanup before handoff. Report any blocked cleanup as pending until it is resolved.
 
 ### Before allocating space

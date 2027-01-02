@@ -4,6 +4,9 @@ cd "$(dirname "$0")/../.."
 eidos="$(cd "${AVEN_FOLIO_SDK:-..}/eidos" && pwd -P)"
 out="${AVEN_FOLIO_SDK:-$PWD/.local}/folio-eidos"
 export CARGO_TARGET_DIR="$out/target"
+if [ -n "${AVEN_BUILD_SCRATCH:-}" ]; then
+    export CARGO_TARGET_DIR="$AVEN_BUILD_SCRATCH/cargo"
+fi
 mkdir -p "$out"
 work=$(mktemp -d "${AVEN_FOLIO_SDK:-$out}/macos.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT

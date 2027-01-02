@@ -364,6 +364,8 @@ class UpdateVerificationTests(unittest.TestCase):
         calls = [call.args for call in run.call_args_list]
         self.assertEqual(len(calls), 2)
         self.assertIn("test", calls[0])
+        self.assertIn(engine.ROOT / "tools/build_sessions.py", calls[0])
+        self.assertNotIn(engine.ROOT / "tools/build_sessions.py", calls[1])
         self.assertIn("--release", calls[1])
         self.assertIn("aarch64-apple-darwin", calls[1])
         for arguments in calls:

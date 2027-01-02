@@ -73,6 +73,8 @@ def configure(versions):
         "AVEN_FOLIO_TOOLBAR",
         "CARGO_BUILD_TARGET",
         "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR",
     ):
         os.environ.pop(key, None)
     os.environ.update(
@@ -159,6 +161,10 @@ def main():
         return
     if sys.platform != "darwin":
         raise SystemExit("Use a macOS build host for the Folio editor")
+    if args.test and "AVEN_BUILD_SCRATCH" not in os.environ and os.environ.get("GITHUB_ACTIONS") != "true":
+        import build_sessions
+
+        raise SystemExit(build_sessions.run(ROOT, "folio", [sys.executable, __file__, "--test"]))
     import fcntl
 
     SDK.parent.mkdir(exist_ok=True)
@@ -181,6 +187,8 @@ def build(args):
     engine.build_canvas()
     flags = swift_flags(SDK)
     if args.test:
+        if "AVEN_BUILD_SCRATCH" in os.environ:
+            flags[1] = Path(os.environ["AVEN_BUILD_SCRATCH"]) / "swift"
         run_tests(flags)
     else:
         for product in ("AvenUI", "CustosGuardian"):
