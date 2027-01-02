@@ -1,7 +1,7 @@
 //! Display only. The owner chooses the displayed tab, icon source and tooltip.
 //! Images arrive as bounded encoded bytes, never paths or network locations.
 use super::{
-    footer::{catalog_icon, Platform},
+    footer::{catalog_icon, catalog_style, Platform},
     Action, Control, Id, Item, Row, SidebarView,
 };
 use aven_menu_view::{present, valid_text, Object};
@@ -65,7 +65,7 @@ pub(super) enum TabIcon {
 }
 
 impl TabIcon {
-    pub(super) fn render(&self, ui: &mut Ui, size: f32) {
+    pub(super) fn render(&self, ui: &mut Ui, size: f32, windows: Option<Memo<Tints>>) {
         ui.stack(
             style! {width:size,height:size,align:Align::Center,justify_items:Align::Center},
             |ui| {
@@ -85,7 +85,10 @@ impl TabIcon {
                             move |status| ready.set(matches!(status, ImageStatus::Ready { .. })),
                         )
                         .style(move || style! {width:size,height:size});
-                        ui.show_when(move || !loaded.get(), move |ui| Self::globe(ui, size));
+                        ui.show_when(
+                            move || !loaded.get(),
+                            move |ui| Self::globe(ui, size, windows.clone()),
+                        );
                     }
                     Self::Glyph(icon) => {
                         let icon = *icon;
@@ -97,14 +100,18 @@ impl TabIcon {
                             .style(move || style! {font_size:size,inset_free_text:true});
                     }
                     Self::Folio => catalog_icon(ui, || "\u{F0C0}".into(), size - 2.),
-                    Self::Globe => Self::globe(ui, size),
+                    Self::Globe => Self::globe(ui, size, windows.clone()),
                 }
             },
         );
     }
 
-    fn globe(ui: &mut Ui, size: f32) {
-        catalog_icon(ui, || "\u{F0F0}".into(), size - 2.);
+    fn globe(ui: &mut Ui, size: f32, windows: Option<Memo<Tints>>) {
+        ui.decorative_text(|| "\u{F0F0}".into()).style(move || {
+            let mut glyph = catalog_style(size - 2.);
+            glyph.foreground = windows.as_ref().map(|colors| colors.get().secondary);
+            glyph
+        });
     }
 }
 
@@ -213,6 +220,30 @@ pub(super) fn current(control: &Signal<Control>, faces: Faces) -> Option<Current
 pub(super) struct Tints {
     mac: Color,
     windows: Color,
+    secondary: Color,
+    high_contrast: bool,
+}
+
+pub(super) const ROW_RADIUS: f32 = 11.;
+
+impl Tints {
+    pub fn mac_row(self, active: bool) -> Color {
+        self.row(true, active)
+    }
+
+    // TabSidebar, RefreshTabVisual and SidebarStyle use 16% for active,
+    // 35% for Windows high-contrast active, 10% for selection and hover.
+    fn row(self, mac: bool, active: bool) -> Color {
+        let primary = if mac { self.mac } else { self.windows };
+        let alpha = if !active {
+            26
+        } else if !mac && self.high_contrast {
+            89
+        } else {
+            41
+        };
+        Color((primary.0 & 0xffffff00) | alpha)
+    }
 }
 
 pub(super) fn selection_tints(ui: &Ui) -> Memo<Tints> {
@@ -223,25 +254,30 @@ pub(super) fn selection_tints(ui: &Ui) -> Memo<Tints> {
             .get()
             .filter(|p| p.high_contrast)
             .map(|p| p.foreground.0);
-        let (primary, _) = super::windows_ink::ink(scheme.get(), contrast);
-        // TabSelectionStyle and RefreshTabVisual use 10% of the primary foreground.
+        let (primary, secondary) = super::windows_ink::ink(scheme.get(), contrast);
         Tints {
-            mac: Color(if scheme.get() == Some(ColorScheme::Dark) {
-                0xffffff1a
+            mac: Color::rgb(if scheme.get() == Some(ColorScheme::Dark) {
+                0xffffff
             } else {
-                0x0000001a
+                0
             }),
-            windows: Color((primary & 0xffffff00) | 26),
+            windows: Color(primary),
+            secondary: Color(secondary),
+            high_contrast: contrast.is_some(),
         }
     })
 }
 
 impl Face {
-    pub fn row_style(&self, style: &mut eidos::Style, selection: Option<Tints>) {
-        style.radius = Some(11.);
-        if let Some(tints) = selection {
-            style.background = Some(if self.mac { tints.mac } else { tints.windows });
-        }
+    pub fn row_style(&self, style: &mut eidos::Style, tints: Tints, active: bool, selected: bool) {
+        style.radius = Some(ROW_RADIUS);
+        let fill = if self.mac {
+            tints.mac_row(active)
+        } else {
+            tints.row(false, active)
+        };
+        style.background = (active || selected).then_some(fill);
+        style.hover_background = Some(fill);
         style.gap_x = Some(0.);
         style.height = Some(37.);
         style.shrink = 0.;
@@ -253,7 +289,12 @@ impl Face {
     }
 }
 
-pub(super) fn row_content(ui: &mut Ui, control: Signal<Control>, face: Current) {
+pub(super) fn row_content(
+    ui: &mut Ui,
+    control: Signal<Control>,
+    face: Current,
+    tints: Memo<Tints>,
+) {
     let role = control.clone();
     let title = control.clone();
     let weight = control.clone();
@@ -261,29 +302,34 @@ pub(super) fn row_content(ui: &mut Ui, control: Signal<Control>, face: Current) 
     let fallback = face.clone();
     let visible = face.clone();
     let decorated = face.clone();
+    let ink = tints.clone();
     let leading = ui.for_each_keyed(
         move || face.get().into_iter().collect(),
         |art| (art.presentation.as_str().to_owned(), art.revision),
-        |ui, art| {
+        move |ui, art| {
             let art = art.get();
             let slot = if art.mac {
                 style! {width:37,height:37,align:Align::Center,justify_items:Align::Center}
             } else {
                 style! {width:27,height:16,align:Align::Center,justify_items:Align::Start}
             };
-            ui.stack(slot, |ui| art.icon.render(ui, 16.));
+            ui.stack(slot, |ui| {
+                art.icon.render(ui, 16., (!art.mac).then(|| ink.clone()))
+            });
         },
     );
     leading.style(|| style! {shrink:0});
     leading.visible(move || visible.with(Option::is_some));
     ui.text(move || title.with(|item| item.title.clone()))
         .style(move || {
-            if decorated.with(Option::is_some) {
+            if let Some(art) = decorated.get() {
                 let active = weight.with(|item| item.active);
-                style! {
+                let mut label = style! {
                     font_size:13, font_weight:if active {500} else {400},
                     character_ellipsis:true, min_width:0, grow:1, shrink:1, inset_free_text:true
-                }
+                };
+                label.foreground = (!art.mac).then(|| tints.get().windows);
+                label
             } else {
                 style! {}
             }
@@ -442,7 +488,7 @@ pub(super) fn content(ui: &mut Ui, control: Signal<Control>, face: Current) -> e
         },
         move |ui, item| {
             if let Some(face) = item.get() {
-                face.icon.render(ui, 24.);
+                face.icon.render(ui, 24., None);
             } else {
                 let title = control.clone();
                 let status = control.clone();
