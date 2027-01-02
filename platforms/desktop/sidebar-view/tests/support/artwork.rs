@@ -95,6 +95,10 @@ fn image_is_decorative_and_centered_under_the_corner_count() {
         assert_eq!(status(&mut ui, current, [1, 16, 16, 0]), 1);
         assert!(!text(&ui, GLOBE));
         let (image, _) = current;
+        // The host applies the fallback removal before the next layout.
+        let mut updates = Commands::default();
+        // SAFETY: synchronous update on this live UI, without retaining pointers.
+        assert_eq!(unsafe { eidos_ui_updates(&mut ui, &mut updates) }, 1);
         let badge = ui
             .inspect()
             .into_iter()
