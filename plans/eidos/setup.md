@@ -91,3 +91,34 @@ completed observations for each style, including a Windows launch failure
 and retry before completion. No real association check or system
 request runs here. Navigation labels, return-to-app refresh, OS prompts,
 native accessibility and visual parity remain outside this preview.
+
+## Search engine choice · QUI-879
+
+[SetupSearch](../../platforms/desktop/settings-view/src/setup/search.rs)
+mounts the Eidos radio group using the ordered catalog supplied by the
+setup owner. The version 1 object carries window and session UUIDs, a
+positive revision, style (`mac` or `windows`), an `engines` array of
+name and keyword pairs, and the zero-based `selected` index. Apply the same
+4,096-byte group limit as blocking. Empty or ambiguous catalogs, invalid
+indices, malformed values and unsuccessful deliveries remove the controls.
+
+The current option is silent. A changed option proposes
+`1|WINDOW|SESSION|REVISION|setupSearch|INDEX` once and disables the group
+until refresh. The owner resolves the index against that draft and page.
+The view never chooses a provider, constructs URLs or saves preferences.
+Mac reuses the blocking disclosure for **Where this applies** and retains
+its expansion across draft updates. Windows shows **Choose a search engine**
+and the starting-profile and managed-provider explanation.
+
+Reviewed Aven `6a7a4596` on 2 January 2027 UTC using BrowserMigrationSetup.swift
+and Onboarding.h above and [AvenCore SearchEngine](../../core/Sources/AvenCore/Preferences.swift).
+Eidos `20a9906b` forms.rs accepts a single caption per radio. Windows uses
+the native middle-dot separator. Mac combines the two strings with space
+and cannot reproduce separate secondary typography, trailing alignment
+or custom per-row padding in this control. Native keyboard behavior,
+screen reader output, focus and visual parity remain unverified.
+
+The setup tests cover stale grants, invalid frames, disclosure, one-shot
+selection and attribution to a synthetic replacement catalog. Both styles
+in the paired exchange inspect radio state before and after changing the
+draft from DuckDuckGo to Microsoft Bing.

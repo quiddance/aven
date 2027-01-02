@@ -182,3 +182,154 @@ fn invalid_setup_frames_retire_the_switches() {
     }
     assert!(events.borrow().is_empty());
 }
+
+#[path = "setup_search.rs"]
+mod engines;
+
+fn engine_frame(revision: u64, style: &str, selected: usize) -> Value {
+    let choices = engines::ENGINES.map(|(name, keyword)| json!({"name":name,"keyword":keyword}));
+    json!({"version":1,"window":WINDOW,"session":SESSION,"revision":revision,
+        "style":style,"engines":choices,"selected":selected})
+}
+
+#[test]
+fn setup_search_changes_only_the_issued_draft_and_preserves_mac_disclosure() {
+    for style in ["mac", "windows"] {
+        let windows = style == "windows";
+        let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let output = events.clone();
+        let mut view =
+            aven_settings_view::setup::SetupSearch::mount(&mut ui, WINDOW, SESSION, move |wire| {
+                output.borrow_mut().push(wire.to_vec())
+            })
+            .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let detail = concat!(
+            "Applies to your current profile and profiles created during onboarding. ",
+            "Save and Continue saves search and blocking choices. Change them anytime in Settings."
+        );
+        assert!(view.apply(1, Some(engine_frame(1, style, 0).to_string().as_bytes())));
+        let bing = engines::verify(&mut ui, windows, 0);
+        let original = ui
+            .inspect()
+            .iter()
+            .find(|n| n.text.starts_with("DuckDuckGo"))
+            .unwrap()
+            .id;
+        click(&mut ui, original);
+        if !windows {
+            let about = node(&ui, "Where this applies");
+            assert!(!shown(&ui, detail));
+            click(&mut ui, about);
+            assert!(shown(&ui, detail));
+        }
+        assert!(events.borrow().is_empty());
+        click(&mut ui, bing);
+        click(&mut ui, original);
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{SESSION}|1|setupSearch|2").into_bytes()]
+        );
+        batch(|| {
+            assert!(view.apply(2, Some(engine_frame(2, style, 2).to_string().as_bytes())));
+            click(&mut ui, original);
+        });
+        let current = engines::verify(&mut ui, windows, 2);
+        assert_ne!(current, bing);
+        assert_eq!(shown(&ui, detail), !windows);
+        click(&mut ui, current);
+        assert!(events.borrow().is_empty());
+        assert!(!view.apply(2, Some(engine_frame(2, style, 0).to_string().as_bytes())));
+        assert!(ui.inspect().iter().all(|n| n.kind != 20));
+        assert!(view.apply(3, Some(engine_frame(3, style, 0).to_string().as_bytes())));
+        assert!(!shown(&ui, detail));
+        let retired = engines::verify(&mut ui, windows, 0);
+        drop(view);
+        click(&mut ui, retired);
+        assert!(events.borrow().is_empty());
+    }
+}
+
+#[test]
+fn setup_search_rejects_invalid_catalogs_and_foreign_grants() {
+    let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
+    let mut view = aven_settings_view::setup::SetupSearch::mount(&mut ui, WINDOW, SESSION, |_| {
+        panic!("unexpected selection")
+    })
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    for (index, (field, value)) in [
+        ("selected", json!(5)),
+        ("selected", json!(-1)),
+        ("style", json!("other")),
+        ("session", json!(WINDOW)),
+        ("window", json!(SESSION)),
+        ("version", json!(2)),
+        ("revision", json!(0)),
+        ("extra", json!(true)),
+        ("engines", json!([])),
+        ("engines", json!([["One", "one.invalid"]])),
+        (
+            "engines",
+            json!([{"name":"One","keyword":"a"},{"name":"One","keyword":"b"}]),
+        ),
+        (
+            "engines",
+            json!([{"name":"One","keyword":"a"},{"name":"Two","keyword":"a"}]),
+        ),
+        ("engines", json!([{"name":"","keyword":"a"}])),
+        ("engines", json!([{"name":"One","keyword":"a b"}])),
+        ("engines", json!([{"name":"One","keyword":"a","other":1}])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let revision = index as u64 * 2 + 1;
+        assert!(view.apply(
+            revision,
+            Some(engine_frame(revision, "mac", 0).to_string().as_bytes())
+        ));
+        let old = engines::verify(&mut ui, false, 0);
+        let mut data = engine_frame(revision + 1, "mac", 0);
+        data[field] = value;
+        batch(|| {
+            assert!(!view.apply(revision + 1, Some(data.to_string().as_bytes())));
+            click(&mut ui, old);
+        });
+        assert!(ui.inspect().iter().all(|n| n.kind != 20));
+    }
+}
+
+#[test]
+fn setup_search_attributes_the_choice_to_the_supplied_order() {
+    let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let output = events.clone();
+    let mut view =
+        aven_settings_view::setup::SetupSearch::mount(&mut ui, WINDOW, SESSION, move |wire| {
+            output.borrow_mut().push(wire.to_vec())
+        })
+        .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let mut owner = engine_frame(1, "windows", 1);
+    owner["engines"] = json!([
+        {"name":"First","keyword":"one.invalid"},
+        {"name":"Second","keyword":"two.invalid"}
+    ]);
+    assert!(view.apply(1, Some(owner.to_string().as_bytes())));
+    let id = ui
+        .inspect()
+        .iter()
+        .find(|n| n.text == "First  ·  one.invalid")
+        .unwrap()
+        .id;
+    click(&mut ui, id);
+    assert_eq!(
+        events.take(),
+        [format!("1|{WINDOW}|{SESSION}|1|setupSearch|0").into_bytes()]
+    );
+    assert!(!view.apply(2, None));
+    click(&mut ui, id);
+    assert!(events.borrow().is_empty());
+}
