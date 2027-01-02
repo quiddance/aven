@@ -268,3 +268,90 @@ fn windows_folios_require_access() {
 fn mac_folios_require_access() {
     folios(1, "…");
 }
+
+#[path = "../../../platforms/desktop/settings-view/tests/support/native_menu.rs"]
+mod native_menu;
+
+#[test]
+fn download_filters_stay_with_the_editor_and_expire_on_navigation() {
+    for (platform, prompt) in [
+        (2, "Search Downloads"),
+        #[cfg(target_vendor = "apple")]
+        (1, "Search Downloads…"),
+    ] {
+        let root = Root(aven_workspace_probe_create(platform));
+        assert!(!root.0.is_null());
+        root.click(root.id("Downloads"));
+        if platform == 2 {
+            assert_eq!(
+                unsafe { eidos_ui_snapshot(root.0, bytes("open-downloads-library")) },
+                1
+            );
+        }
+        root.markers();
+        let filter = root.id("Filter Downloads");
+        let search = root.id(prompt);
+        let open = |id| unsafe { native_menu::open_button(&mut *root.0, id, 0) };
+        let reset = |menu: &[u8]| unsafe { native_menu::invoke(&mut *root.0, menu, 1) };
+        assert!(root.contains("Today") && root.contains("Yesterday"));
+        let pending = open(filter);
+        eidos::batch(|| {
+            assert_eq!(root.edit(search, "Interrupted"), 1);
+            reset(&pending);
+        });
+        assert_eq!(root.markers(), [b"edit".to_vec()]);
+        assert!(root.contains("Today") && !root.contains("Yesterday"));
+        let current = open(filter);
+        reset(&current);
+        reset(&current);
+        assert_eq!(root.markers(), [b"filter".to_vec()]);
+        assert!(root.contains("Interrupted.zip") && !root.contains("Done.txt"));
+        assert_eq!(root.edit(search, "Interruptedx"), 1);
+        assert_eq!(root.markers(), [b"edit".to_vec()]);
+        assert!(root.contains("No Matches") && !root.contains("Today"));
+        root.click(root.id("Clear Search"));
+        assert_eq!(root.markers(), [b"clear".to_vec()]);
+        assert!(root.contains("Yesterday") && root.contains("Done.txt"));
+        assert_eq!(root.id(prompt), search);
+        assert_eq!(root.id("Filter Downloads"), filter);
+
+        // A rail refresh alone keeps the section. Leaving it withdraws all proposals.
+        root.click(root.id("Downloads"));
+        assert_eq!(root.markers(), [b"downloads".to_vec()]);
+        assert_eq!(root.id(prompt), search);
+        reset(&open(filter));
+        assert_eq!(root.markers(), [b"filter".to_vec()]);
+        let stale = open(filter);
+        let archive = root.id("Archived Tabs");
+        eidos::batch(|| {
+            root.click(archive);
+            reset(&stale);
+        });
+        assert_eq!(root.markers(), [b"archive".to_vec()]);
+        root.click(root.id("Downloads"));
+        assert_eq!(root.markers(), [b"downloads".to_vec()]);
+        assert_ne!(root.id(prompt), search);
+        let fresh = root.id("Filter Downloads");
+        assert_ne!(fresh, filter);
+        reset(&stale);
+        root.click(filter);
+        root.edit(search, "late");
+        assert!(root.markers().is_empty());
+        let old_grant = open(fresh);
+        eidos::batch(|| {
+            for change in ["allow-sample-folios", "revoke-sample-folios"] {
+                assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(change)) }, 1);
+            }
+            reset(&old_grant);
+        });
+        assert!(root.markers().is_empty());
+        let renewed = root.id("Filter Downloads");
+        assert_ne!(renewed, fresh);
+        let choices = open(renewed);
+        // Work is proposal-only. A second invocation cannot replay it.
+        for _ in 0..2 {
+            unsafe { native_menu::invoke(&mut *root.0, &choices, 3) };
+        }
+        assert_eq!(root.markers(), [b"filter".to_vec()]);
+    }
+}
