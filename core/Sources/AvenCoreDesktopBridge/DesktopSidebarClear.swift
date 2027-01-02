@@ -14,12 +14,25 @@ struct DesktopSidebarClear: Equatable {
     /// on target replacement. Windows reports unavailable for failed ClearTabMedia.
     struct Tab: Equatable {
         var profile: UUID
-        var page: UUID? = nil
-        var audible = false
-        var meeting = false
-        var pictureInPicture = false
-        var streaming = false
-        var available = true
+        var page: UUID?
+        var audible: Bool
+        var meeting: Bool
+        var pictureInPicture: Bool
+        var streaming: Bool
+        var available: Bool
+
+        init(
+            profile: UUID, page: UUID?, audible: Bool = false, meeting: Bool = false,
+            pictureInPicture: Bool = false, streaming: Bool = false, available: Bool
+        ) {
+            self.profile = profile
+            self.page = page
+            self.audible = audible
+            self.meeting = meeting
+            self.pictureInPicture = pictureInPicture
+            self.streaming = streaming
+            self.available = available
+        }
     }
 
     /// Resample admission, the exact store or native Clear ticket, and all page

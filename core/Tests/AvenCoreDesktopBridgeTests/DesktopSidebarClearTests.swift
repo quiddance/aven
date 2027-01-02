@@ -23,7 +23,7 @@ final class DesktopSidebarClearTests: XCTestCase {
         let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
         let tabs = Dictionary(
             uniqueKeysWithValues: rows.map {
-                ($0.id, Clear.Tab(profile: workspace.spaces[0].profileID, page: UUID()))
+                ($0.id, Clear.Tab(profile: workspace.spaces[0].profileID, page: UUID(), available: true))
             })
         let source = Clear.Source(
             window: state.windowID, space: state.spaceID, host: .windows(ticket: 42),

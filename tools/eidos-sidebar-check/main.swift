@@ -106,9 +106,9 @@ private func checkClear(
     typealias Clear = DesktopSidebarClear
     for windows in [false, true] {
         for disabled in [true, false] {
-            let media = Clear.Tab(profile: space.profileID, page: UUID(), audible: true)
-            let meeting = Clear.Tab(profile: space.profileID, page: UUID(), meeting: true)
-            let idle = Clear.Tab(profile: space.profileID, page: UUID(), pictureInPicture: disabled)
+            let media = Clear.Tab(profile: space.profileID, page: UUID(), audible: true, available: true)
+            let meeting = Clear.Tab(profile: space.profileID, page: UUID(), meeting: true, available: true)
+            let idle = Clear.Tab(profile: space.profileID, page: UUID(), pictureInPicture: disabled, available: true)
             let current = Clear.Source(
                 window: state.windowID, space: space.id,
                 host: windows ? .windows(ticket: 68) : .macOS(store: UUID(), revision: 1),
