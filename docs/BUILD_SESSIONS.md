@@ -90,11 +90,46 @@ Expect `permissionDecision` to be `deny`. Repeating from outside the clone shoul
 
 #### Update or remove
 
-Wait for builds to finish and check `make build-status`. Disable the Aven hook and remove only its entry and the source lines above. In a fresh shell verify normal tool resolution. After checking `checkout` and `revision`, move only the private `aven-build-guard` directory aside. For updates, repeat the install and activation steps from the new reviewed commit, then retire the old copy after verification. Repeat setup if the primary checkout moves or the installed Python interpreter changes. Never remove build sessions or a worktree to uninstall the guard.
+Wait for builds to finish and check `make build-status`. Unload [automatic refresh](#automatic-main-refresh-on-macos) if enabled. Disable the Aven hook and remove only its entry and the source lines above. In a fresh shell verify normal tool resolution. After checking `checkout` and `revision`, move only the private `aven-build-guard` directory aside. For updates, repeat the install and activation steps from the new reviewed commit, then retire the old copy after verification. Repeat setup if the primary checkout moves or the installed Python interpreter changes. Never remove build sessions or a worktree to uninstall the guard.
 
 #### Chromium in older worktrees
 
 Run `git fetch origin main` once per clone. `make chromium-pin` and `aven-build chromium-pin` print the same reviewed JSON across registered worktrees, even when their tracked files differ. The installed guard gives the reviewed QUI-898 engine scripts a temporary lock for `aven-build engine sync` or `aven-build engine build`. It removes the file after the command exits. An older or incompatible checkout can inspect the pin but must use current build tooling before compiling. Never run its old engine script directly. [Chromium updates](CHROMIUM_UPDATES.md#one-active-chromium-version) covers rollout, frozen preview qualification and explicit candidates.
+
+#### Automatic main refresh on macOS
+
+Optional, once per clone on a Mac with the [host guard](#host-guard). Use a trusted primary clone with the exact HTTPS origin `https://github.com/quiddance/aven.git`, noninteractive Git access and a recent Git. Install or update the guard from a reviewed commit containing [the refresh driver](../tools/refresh_chromium.py). Run the commands below in the same terminal. Check that the printed pin matches the expected version and review the generated plist before loading it.
+
+```sh
+guard="$HOME/.local/share/aven-build-guard"
+label=dance.quid.aven.chromium-refresh
+domain="gui/$(id -u)"
+plist="$HOME/Library/LaunchAgents/$label.plist"
+python3.14 -I -B -S "$guard/tools/refresh_chromium.py"
+make chromium-pin
+mkdir -p "$HOME/Library/LaunchAgents"
+(umask 077 && set -C && python3.14 -I -B -S "$guard/tools/refresh_chromium.py" --plist > "$plist")
+plutil -p "$plist"
+```
+
+Stop on any error, including an existing plist. Confirm the program uses the private installed copy. Then load the job and check its status after the first poll.
+
+```sh
+launchctl bootstrap "$domain" "$plist"
+launchctl print "$domain/$label"
+```
+
+The job starts at login and checks main roughly every minute while awake. It runs independently of the terminal and Codex. A changed main downloads Aven Git objects, including unrelated merged changes. Only the shared `origin/main` ref advances, after a fast-forward check and validation of the Chromium lock. Linked worktrees see it on the next managed invocation. Branches, staged edits, `FETCH_HEAD`, tags, browser installs and Chromium binaries stay untouched. Explicit task-start and release fetches still apply.
+
+A zero exit status means the check succeeded. Offline access, a busy or interrupted Chromium producer, changed history, an invalid lock or a concurrent fetch can defer the update. The job retries on the next interval. To diagnose repeated failures, rerun the driver above and check `make build-status`. Resolve interrupted builds under the normal recovery rules. Investigate unexpected history before updating manually.
+
+Before changing or removing the guard, unload this job and remove its plist. Confirm the label and file match the installation first. These commands use the same shell variables as setup.
+
+```sh
+launchctl bootout "$domain/$label" && unlink "$plist"
+```
+
+The workflow implements the 2 January 2027 request for unattended updates in QUI-902. See [refresh tests](../tools/tests/test_refresh_chromium.py) for the Git behavior and [guard tests](../tools/tests/test_build_guard.py) for launch configuration.
 
 #### What the guard covers
 

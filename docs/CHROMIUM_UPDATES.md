@@ -12,7 +12,7 @@ make chromium-pin
 make build-status
 ```
 
-Use `aven-build chromium-pin` from any directory in a registered worktree with the [installed guard](BUILD_SESSIONS.md#host-guard). It prints the effective lock as JSON even in a checkout without these targets. Update a pre-QUI-901 installation once. Future version changes need only a fetch. A fresh pin does not download engine sources, change a running browser or qualify existing binaries. If main advances mid-build, verify the new pin and repeat qualification before using the result.
+Use `aven-build chromium-pin` from any directory in a registered worktree with the [installed guard](BUILD_SESSIONS.md#host-guard). It prints the effective lock as JSON even in a checkout without these targets. Update a pre-QUI-901 installation once. For hands-free updates on macOS, [enable background refresh](BUILD_SESSIONS.md#automatic-main-refresh-on-macos) once for the clone. Without it, fetch manually after a new pin lands. A fresh pin does not download engine sources, change a running browser or qualify existing binaries. If main advances mid-build, verify the new pin and repeat qualification before using the result.
 
 Keep one working source tree per platform and distinct architecture and configuration outputs. The platform overlays and generated files differ. Never hardlink mutable outputs or copy an engine into a task worktree.
 
