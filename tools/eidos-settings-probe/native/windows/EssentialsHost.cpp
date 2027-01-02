@@ -2,6 +2,8 @@
 #include "../EssentialsProbe.h"
 
 #include <map>
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.Storage.Streams.h>
 
 namespace {
 using AX = xaml::Automation::AutomationProperties;
@@ -10,6 +12,7 @@ using Tree = xaml::Media::VisualTreeHelper;
 
 struct Probe : HiddenHost<Probe> {
   FindRoot surface;
+  Button firstTile{nullptr}, secondTile{nullptr};
   Button stale{nullptr};
   bool pending{};
   float headingTop{};
@@ -68,6 +71,54 @@ struct Probe : HiddenHost<Probe> {
     }
   };
 
+  struct Face {
+    controls::Image image{nullptr};
+    controls::TextBlock label{nullptr};
+
+    void Read(const xaml::DependencyObject& node) {
+      if (auto view = node.try_as<controls::Image>()) {
+        Require(!image, "duplicate Essential image");
+        image = view;
+      }
+      if (auto text = node.try_as<controls::TextBlock>();
+          text && !text.Text().empty()) {
+        Require(!label, "unexpected additional Essential text");
+        label = text;
+      }
+      for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
+        Read(Tree::GetChild(node, i));
+    }
+  };
+
+  bool VerifyFace(const Button& button, unsigned site) const {
+    Face face;
+    face.Read(button);
+    const bool favicon = site == (stale ? 1u : 5u);
+    const std::wstring expected =
+        favicon ? (stale ? L"3" : L"10")
+                : (site == 1 ? L"\uF0F0" : L"Site " + std::to_wstring(site));
+    Require(face.label && face.label.Text() == expected.c_str(),
+            "incorrect Essential badge or fallback");
+    Visible(face.label);
+    Require(bool(face.image) == favicon, "wrong Essential image owner");
+    if (!favicon)
+      return true;
+    if (!face.image.Source())
+      return false;
+    Visible(face.image);
+    auto bitmap =
+        face.image.Source().try_as<xaml::Media::Imaging::WriteableBitmap>();
+    Require(face.image.ActualWidth() == 24 && face.image.ActualHeight() == 24 &&
+                bitmap && bitmap.PixelWidth() == 1 && bitmap.PixelHeight() == 1,
+            "incorrect Essential bitmap");
+    auto buffer = bitmap.PixelBuffer();
+    const auto* bgra = buffer.data();
+    Require(buffer.Capacity() >= 4 && bgra && bgra[0] == 233 &&
+                bgra[1] == 109 && bgra[2] == 41 && bgra[3] == 255,
+            "incorrect Essential pixel");
+    return true;
+  }
+
   void Exercise() {
     phase = "initial";
     surface.Snapshot(phase);
@@ -101,6 +152,10 @@ struct Probe : HiddenHost<Probe> {
                 origin(controls.buttons.at(L"Pinned")).Y,
             "heading overlaps pinned tab");
     for (unsigned i = 1; i <= count; ++i) {
+      if (!VerifyFace(tile(i), i)) {
+        Later(&Probe::Verify);
+        return;
+      }
       const auto point = origin(tile(i));
       Require(point.Y + tile(i).ActualHeight() <= top, "tile below heading");
       if (i == 5) {
@@ -115,6 +170,8 @@ struct Probe : HiddenHost<Probe> {
       }
     }
     if (!stale) {
+      firstTile = tile(1);
+      secondTile = tile(2);
       headingTop = top;
       tileWidth = tile(1).ActualWidth();
       stale = tile(5);
@@ -122,6 +179,8 @@ struct Probe : HiddenHost<Probe> {
       Click(stale);
       Later(&Probe::Shrink);
     } else {
+      Require(firstTile == tile(1) && secondTile == tile(2),
+              "surviving tiles replaced");
       Require(top < headingTop && tile(1).ActualWidth() > tileWidth,
               "tiles did not reflow");
       Click(stale);
@@ -147,6 +206,8 @@ struct Probe : HiddenHost<Probe> {
     Controls controls;
     controls.Read(surface.root);
     Require(controls.buttons.empty(), "sidebar survived close");
+    firstTile = nullptr;
+    secondTile = nullptr;
     stale = nullptr;
     panel.Children().Clear();
     surface.Dispose();
