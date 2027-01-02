@@ -152,6 +152,64 @@ final class DesktopWindowTabMenuTests: XCTestCase {
         XCTAssertNil(root.resolveTabMenu(stale, state: state, current: sample))
     }
 
+    func testSelectedFolioAllowsMenuOnRegularBackgroundTab() throws {
+        let (fixture, state, sample) = try setupMenu(windows: true)
+        var folio = AvenTab(url: try XCTUnwrap(URL(string: "about:blank")))
+        folio.folioID = UUID()
+        try fixture.owner.mutate {
+            $0.spaces[0].tabs.append(folio)
+            $0.spaces[0].selectedTabID = folio.id
+        }
+        fixture.selection.nativePage = nil
+        fixture.selection.navigation = nil
+        fixture.selection.address.page = nil
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        var frame = Data()
+        XCTAssertTrue(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, tabMenu: sample) {
+                frame = $0; return true
+            })
+        let action = try event(frame, "duplicate")
+        XCTAssertEqual(
+            root.resolveTabMenu(action, state: state, current: sample),
+            .duplicate(space: state.spaceID, tab: sample.tab))
+        XCTAssertEqual(fixture.owner.snapshot?.spaces[0].selectedTabID, folio.id)
+    }
+
+    func testHostEvidenceIsSampledAfterToolbarAndRevocationDuringDeliveryAborts() throws {
+        let (fixture, state, sample) = try setupMenu()
+        var onRead: (() -> Void)?
+        let root = Root(owner: fixture.owner, window: fixture.window) {
+            onRead?()
+            return fixture.selection
+        }
+        var frame = Data()
+        XCTAssertTrue(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, tabMenu: sample) {
+                frame = $0; return true
+            })
+        let action = try event(frame, "new")
+        var admitted = true
+        onRead = { admitted = false }
+        XCTAssertNil(root.resolveTabMenu(action, state: state, current: admitted ? sample : nil))
+        XCTAssertFalse(admitted)
+        onRead = nil
+        XCTAssertNil(root.resolveTabMenu(action, state: state, current: sample))
+        XCTAssertFalse(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, tabMenu: sample) {
+                frame = $0
+                root.retireTabMenu()
+                return true
+            })
+        XCTAssertNil(root.resolveTabMenu(try event(frame, "new"), state: state, current: sample))
+        onRead = { [weak root] in root?.retireTabMenu() }
+        XCTAssertFalse(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, tabMenu: sample) { _ in
+                XCTFail("Retired menu reached delivery")
+                return true
+            })
+    }
+
     func testInvalidPresentationAndFailedDelivery() throws {
         let (fixture, state, sample) = try setupMenu()
         let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }

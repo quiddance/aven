@@ -144,13 +144,17 @@ final class DesktopToolbarBinding {
         return true
     }
 
-    /// Empty content has no page key. Recheck the full published selection,
-    /// including the native generation and address eligibility, before activation.
-    func matchesEmptySelection() -> Bool {
-        guard !busy, let displayed, displayed.nativePage == nil, address.presentedTab == nil else { return false }
+    /// A selected Folio has an address binding but no native web page. Validate the
+    /// actual published selection for actions that can accompany either kind of tab.
+    func matchesDisplayedSelection() -> Bool {
+        guard !busy, let displayed else { return false }
         busy = true
         defer { busy = false }
         return check(displayed)
+    }
+
+    func matchesEmptySelection() -> Bool {
+        displayed?.nativePage == nil && address.presentedTab == nil && matchesDisplayedSelection()
     }
 
     func resolve(_ bytes: Data) -> Target? {

@@ -95,7 +95,9 @@ final class DesktopWindowTransfer {
         sidebar = DesktopSidebarBinding(owner: owner, window: window)
     }
 
-    /// Dismissal without a command also retires the nested Move session.
+    /// Call synchronously on dismissal or any loss of row admission, including from
+    /// the toolbar reader or send callback during present. Delivery checks this before
+    /// and after send, and revocation also retires the nested Move session.
     func retireTabMenu() {
         rowMenu?.menu.retire()
         rowMenu = nil
@@ -469,7 +471,11 @@ extension DesktopWindowTransfer {
         }
     }
 
-    func resolveTabMenu(_ bytes: Data, state: DesktopSidebarState, current: TabMenu?) -> DesktopTabMenu.Effect? {
+    /// Pass the host's live sampling expression here so changes during the toolbar
+    /// read are visible before resolving either the parent menu or its submenu.
+    func resolveTabMenu(_ bytes: Data, state: DesktopSidebarState, current: @autoclosure () -> TabMenu?)
+        -> DesktopTabMenu.Effect?
+    {
         guard !submitting, let event = currentEvent(bytes, state: state), event.kind == .tabMenu,
             let opening = rowMenu
         else { return nil }
@@ -479,8 +485,8 @@ extension DesktopWindowTransfer {
             retireTabMenu()
             sending = false
         }
-        guard let owner, let toolbar, let current, current.tab == opening.tab,
-            toolbar.displayedPage == nil ? toolbar.matchesEmptySelection() : toolbar.matchesDisplayedPage(),
+        guard let owner, let toolbar, toolbar.matchesDisplayedSelection(),
+            rowMenu?.menu === opening.menu, let current = current(), current.tab == opening.tab,
             rowMenu?.menu === opening.menu, sidebar.isCurrent(state, presentation: opening.scope.generation),
             let source = current.source(opening.scope, owner: owner)
         else { return nil }
