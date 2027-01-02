@@ -23,6 +23,96 @@ final class DesktopGeneralSettingsTests: XCTestCase {
         Data("1|\(window.uuidString)|\(session.uuidString)|\(revision)|\(suffix)".utf8)
     }
 
+    func testSetupNavigationOnlyProposesTheDisplayedPageActions() throws {
+        typealias Setup = DesktopSetupBlocking
+        typealias Bar = DesktopSetupNavigation
+        for style in [Setup.Style.mac, .windows] {
+            let scope = Setup.Scope(window: window, opening: UUID(), style: style, profiles: [source])
+            let mac = style == .mac
+            let blocking: Setup.Page = mac ? .mac(.blocking) : .windows(.blocking, available: false)
+            let browser: Setup.Page = mac ? .mac(.defaultBrowser) : .windows(.defaultBrowser, available: true)
+            let search: Setup.Page = mac ? .mac(.search) : .windows(.search, available: true)
+            let active: Bar.Observation = mac ? .mac(isDefault: true, available: true) : .windows(.both)
+            let inactive: Bar.Observation = mac ? .mac(isDefault: false, available: false) : .windows(.http)
+            let pages: [(Setup.Page, String, Bar.Observation?, Bool)] = [
+                (blocking, "blocking", nil, false), (browser, "defaultBrowser", active, true),
+                (browser, "defaultBrowser", inactive, false), (search, "search", nil, false),
+            ]
+            for (page, name, observation, isDefault) in pages {
+                let bar = Bar(scope: scope)
+                let live = Setup.Source(scope: scope, revision: 1, admitted: true, page: page, draft: .init())
+                let primary: Bar.Proposal = page == search ? .save : .next
+                for proposal in [Bar.Proposal.back, .skip, primary] {
+                    let bytes = try XCTUnwrap(bar.present(live, observation: observation))
+                    let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+                    XCTAssertEqual(
+                        frame,
+                        [
+                            "version": 1, "window": window.uuidString, "session": bar.session.uuidString,
+                            "revision": bar.revision, "style": style.rawValue, "page": name, "isDefault": isDefault,
+                        ] as NSDictionary)
+                    let action = event(bar.session, bar.revision, "setupNavigation|\(proposal.rawValue)")
+                    XCTAssertEqual(bar.resolve(action, current: live, observation: observation), proposal)
+                    XCTAssertNil(bar.resolve(action, current: live, observation: observation))
+                }
+                for invalid in [
+                    page == search ? "setupNavigation|next" : "setupNavigation|save",
+                    "setupNavigation|back|", "setupDefault|open", "setupSearch|2",
+                ] {
+                    XCTAssertNotNil(bar.present(live, observation: observation))
+                    let bad = event(bar.session, bar.revision, invalid)
+                    XCTAssertNil(bar.resolve(bad, current: live, observation: observation))
+                    let retry = event(bar.session, bar.revision, "setupNavigation|back")
+                    XCTAssertNil(bar.resolve(retry, current: live, observation: observation))
+                }
+                XCTAssertNil(bar.present(live, observation: observation == nil ? active : nil))
+            }
+        }
+    }
+
+    func testSetupNavigationRejectsChangedEvidenceEvenWithTheSameVisibleTitle() {
+        typealias Setup = DesktopSetupBlocking
+        typealias Bar = DesktopSetupNavigation
+        let scope = Setup.Scope(window: window, opening: UUID(), style: .windows, profiles: [source])
+        let bar = Bar(scope: scope)
+        let live = Setup.Source(
+            scope: scope, revision: 1, admitted: true, page: .windows(.defaultBrowser, available: true), draft: .init())
+        let observed = Bar.Observation.windows(.http)
+        func issue() -> Data {
+            XCTAssertNotNil(bar.present(live, observation: observed))
+            return event(bar.session, bar.revision, "setupNavigation|next")
+        }
+        var availability = live
+        availability.page = .windows(.defaultBrowser, available: false)
+        var changed = live
+        changed.draft.searchEngine = .bing
+        var newer = live
+        newer.revision += 1
+        var denied = live
+        denied.admitted = false
+        var replaced = live
+        replaced.scope = .init(window: window, opening: UUID(), style: .windows, profiles: [source])
+        var away = live
+        away.page = .windows(.saving, available: true)
+        for stale in [availability, changed, newer, denied, replaced, away] {
+            let action = issue()
+            XCTAssertNil(bar.resolve(action, current: stale, observation: observed))
+            XCTAssertNil(bar.resolve(action, current: live, observation: observed))
+        }
+        let stale = issue()
+        XCTAssertNil(bar.resolve(stale, current: live, observation: .windows(.https)))
+        XCTAssertNil(bar.resolve(stale, current: live, observation: observed))
+        let previous = issue()
+        let current = issue()
+        XCTAssertNil(bar.resolve(previous, current: live, observation: observed))
+        XCTAssertEqual(bar.resolve(current, current: live, observation: observed), .next)
+        let retired = issue()
+        bar.retire()
+        XCTAssertNil(bar.resolve(retired, current: live, observation: observed))
+        XCTAssertNil(bar.present(live, observation: .mac(isDefault: false, available: true)))
+        XCTAssertNil(bar.present(away))
+    }
+
     func testSetupSearchUsesTheCurrentDraftAndCatalogOnly() throws {
         typealias Setup = DesktopSetupBlocking
         for style in [Setup.Style.mac, .windows] {
