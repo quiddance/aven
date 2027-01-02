@@ -4,7 +4,7 @@ use crate::profile_picker::valid_profile_labels;
 use aven_desktop_identity::Id;
 use eidos::{
     batch, effect, on_cleanup, signal, style, untrack, ButtonVariant, ChoiceState, Justify, Memo,
-    Shortcut, ShortcutEditing, ShortcutKey, ShortcutModifiers, Signal, Ui,
+    Signal, SubmitModifiers, Ui,
 };
 use serde::Deserialize;
 use std::rc::Rc;
@@ -433,6 +433,9 @@ impl Form {
             _ => "Name",
         };
         let field = ui.input(label, self.text[index].clone());
+        if self.windows_profile() {
+            field.windows_max_length(4096);
+        }
         let session = self.composition[index].clone();
         session.set(Some(Composition(Rc::new(field.is_composing()))));
         on_cleanup(move || session.set(None));
@@ -441,8 +444,10 @@ impl Form {
         let edits = self.clone();
         field.on_committed_edit(move |value| edits.sync(Some((index, value))));
         let form = self.clone();
-        field.on_submit(move || {
-            if index == 0 || form.inline() {
+        // Field Return takes precedence over dialog keys. In particular a
+        // blank Mac pin still validates while the Save button is disabled.
+        field.on_submit_once_with_modifiers(move |keys| {
+            if keys == SubmitModifiers::default() && (index == 0 || form.inline()) {
                 form.save();
             }
         });
@@ -503,7 +508,8 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
     };
     let live = owner.active.clone();
     let enabled = move || live.get() == Some(revision);
-    ui.column(
+    let mut actions = None;
+    let panel = ui.column(
         style! {padding:padding,gap:gap,max_width:width,max_height:height,grow:1,shrink:1,min_height:0},
         |ui| {
             ui.column(style! {gap:6}, |ui| {
@@ -561,28 +567,20 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                     }
                 });
             });
-            let cancel = move || owner.send(revision, "cancel");
-            let active = enabled.clone();
-            ui.shortcut(
-                move || Shortcut {
-                    key: ShortcutKey::Escape,
-                    modifiers: ShortcutModifiers::None,
-                    label: "Cancel".into(),
-                    enabled: active(),
-                    editing: ShortcutEditing::AllowInTextInput,
-                },
-                cancel.clone(),
-            );
             ui.row(style! {justify:Justify::End,gap:8}, |ui| {
-                ui.button("Cancel", cancel)
-                    .style(move || style! {enabled:enabled()});
+                let cancel = ui.button("Cancel", move || owner.send(revision, "cancel"));
+                cancel.style(move || style! {enabled:enabled()});
                 let saver = form.clone();
-                ui.button(primary, move || saver.save()).style(move || {
+                let save = ui.button(primary, move || saver.save());
+                save.style(move || {
                     style! {
                         button_variant:ButtonVariant::Prominent,enabled:form.save_enabled()
                     }
                 });
+                actions = Some((save, cancel));
             });
         },
     );
+    let (save, cancel) = actions.expect("Eidos builds the editor synchronously");
+    panel.dialog_keys(&save, &cancel);
 }
