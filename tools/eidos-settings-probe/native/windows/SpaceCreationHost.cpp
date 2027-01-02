@@ -7,6 +7,8 @@
 namespace {
 using AX = xaml::Automation::AutomationProperties;
 using Button = controls::Button;
+using Tile = controls::Primitives::ToggleButton;
+using TilePeer = xaml::Automation::Peers::ToggleButtonAutomationPeer;
 using Field = controls::TextBox;
 using Label = controls::TextBlock;
 using Picker = controls::ComboBox;
@@ -38,7 +40,8 @@ void Locate(const xaml::DependencyObject& node, const wchar_t* name, T& found) {
     }
     return;
   }
-  if (node.try_as<Button>() || node.try_as<Field>() || node.try_as<Picker>())
+  if (node.try_as<Button>() || node.try_as<Tile>() || node.try_as<Field>() ||
+      node.try_as<Picker>())
     return;
   if (auto scroll = node.try_as<controls::ScrollViewer>()) {
     if (auto content = scroll.Content())
@@ -73,8 +76,8 @@ struct Probe : HiddenHost<Probe> {
   Button create{nullptr};
   Button cancel{nullptr};
   Button disclosure{nullptr};
-  Button circle{nullptr};
-  Button home{nullptr};
+  Tile circle{nullptr};
+  Tile home{nullptr};
 
   void Mount() {
     auto* app = iconsMode ? aven_space_creation_icons_probe_create(2)
@@ -96,6 +99,11 @@ struct Probe : HiddenHost<Probe> {
     T result{nullptr};
     Locate(surface.root, name, result);
     return result;
+  }
+
+  bool TilesAbsent() const {
+    return !Named<Tile>(L"Circle") && !Named<Tile>(L"Home") &&
+           !Named(L"Circle") && !Named(L"Home");
   }
 
   void Exercise() {
@@ -120,21 +128,34 @@ struct Probe : HiddenHost<Probe> {
     Require(false, "detached New Space control");
   }
 
-  static void ClickOnce(const Button& button) {
+  template <class T>
+  static void ClickOnce(const T& button) {
     unsigned clicks = 0;
     auto revoke = button.Click(
         winrt::auto_revoke, [&clicks](auto const&, auto const&) { ++clicks; });
-    Peer(button).Invoke();
+    if constexpr (std::is_same_v<T, Tile>)
+      TilePeer(button).Toggle();
+    else
+      Peer(button).Invoke();
     Require(clicks == 1, "expected one native click");
   }
 
-  void CheckTile(const Button& tile,
+  void CheckTile(const Tile& tile,
                  const wchar_t* name,
                  const wchar_t* symbol,
                  bool selected) const {
     RequireVisible(tile);
-    Require(tile.IsEnabled() && Peer(tile).GetName() == name &&
-                AX::GetItemStatus(tile) == (selected ? L"Selected" : L""),
+    using Tree = xaml::Media::VisualTreeHelper;
+    auto parent = Tree::GetParent(tile);
+    while (parent && !parent.try_as<controls::ScrollViewer>())
+      parent = Tree::GetParent(parent);
+    Require(parent && AX::GetName(parent) == L"Icons",
+            "missing Icons viewport");
+    const TilePeer peer(tile);
+    using State = xaml::Automation::ToggleState;
+    Require(tile.IsEnabled() && peer.GetName() == name && tile.IsChecked() &&
+                tile.IsChecked().Value() == selected &&
+                peer.ToggleState() == (selected ? State::On : State::Off),
             "wrong Space preset name or selection");
     const auto content = tile.Content().as<controls::Canvas>().Children();
     Require(content.Size() == 1, "missing Space preset artwork");
@@ -151,8 +172,8 @@ struct Probe : HiddenHost<Probe> {
   void Expanded() {
     Require(pending.empty(), "missing Space preset marker");
     surface.root.UpdateLayout();
-    const auto first = Named(L"Circle");
-    const auto second = Named(L"Home");
+    const auto first = Named<Tile>(L"Circle");
+    const auto second = Named<Tile>(L"Home");
     if (!first || !second || !first.IsLoaded() || !second.IsLoaded()) {
       Later(&Probe::Expanded);
       return;
@@ -182,8 +203,7 @@ struct Probe : HiddenHost<Probe> {
   void Collapsed() {
     surface.root.UpdateLayout();
     Require(disclosure == Named(iconTitle) &&
-                AX::GetHelpText(disclosure) == L"Collapsed" &&
-                !Named(L"Circle") && !Named(L"Home"),
+                AX::GetHelpText(disclosure) == L"Collapsed" && TilesAbsent(),
             "Space icon picker did not collapse");
     for (const auto& tile : {circle, home}) {
       Require(!xaml::Media::VisualTreeHelper::GetParent(tile),
@@ -210,8 +230,7 @@ struct Probe : HiddenHost<Probe> {
     const auto button = iconsMode ? Named(iconTitle) : Button{nullptr};
     if (stage == Clear) {
       if (iconsMode) {
-        Require(!button && !Named(L"Circle") && !Named(L"Home"),
-                "Space icon controls survived clear");
+        Require(!button && TilesAbsent(), "Space icon controls survived clear");
         disclosure = nullptr;
       }
       Require(!title && !field && !choice && !extra && !primary && !dismiss &&
@@ -319,8 +338,7 @@ struct Probe : HiddenHost<Probe> {
 
     if (iconsMode) {
       Require(button.IsEnabled() && Peer(button).GetName() == iconTitle &&
-                  AX::GetHelpText(button) == L"Collapsed" &&
-                  !Named(L"Circle") && !Named(L"Home"),
+                  AX::GetHelpText(button) == L"Collapsed" && TilesAbsent(),
               "expected collapsed Space icon picker");
       RequireVisible(button);
       if (stage == Retry)

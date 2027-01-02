@@ -4,6 +4,7 @@
 #include "../ProfileCapture.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <dwrite.h>
 #include <fcntl.h>
@@ -130,7 +131,9 @@ struct PresetGrid {
         const auto icon = children.GetAt(0).as<controls::TextBlock>();
         Require(icon.Text() == glyph && icon.FontFamily().Source() == family,
                 "wrong Eidos glyph");
-        marked = AX::GetItemStatus(tile) == L"Selected";
+        const auto toggle = tile.as<controls::Primitives::ToggleButton>();
+        Require(toggle.IsChecked() != nullptr, "indeterminate Eidos preset");
+        marked = toggle.IsChecked().Value();
       }
       if (marked) {
         Require(!selected, "multiple selected presets");
@@ -159,6 +162,12 @@ struct PresetGrid {
                 y + h <= contentHeight &&
                 selected.Visibility() == xaml::Visibility::Visible,
             "selected preset not fully visible");
+    if (!reference) {
+      Require(AX::GetName(scroll) == L"Icons", "missing Icons viewport");
+      if (index)
+        Require(std::abs(y + h / 2 - contentHeight / 2.) <= 1,
+                "Eidos Person tile not centered");
+    }
     if (!pixels)
       return;
     // Reject blank artwork within the selected tile, away from its border.

@@ -2042,16 +2042,41 @@ fn preset_capture_accepts_one_fixed_selection_and_reveals_it_without_focus() {
                 assert!(root.node("Circle").is_none());
                 assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(input)) }, 1);
                 let selected = root.node(label).unwrap();
-                let mut actions = Vec::new();
+                let mut tiles = Vec::new();
+                let mut checked = Vec::new();
+                let mut scroll = None;
+                let mut reveal = None;
                 assert!(root
-                    .updates(|c| {
-                        if c.op == 13 || c.op == 64 || (c.op == 35 && c.checked != 0) {
-                            actions.push((c.op, c.id));
+                    .updates(|c| match c.op {
+                        0 if c.kind == 15 => {
+                            assert_eq!(c.index, 9, "expected a content toggle");
+                            tiles.push(c.id);
                         }
+                        13 => panic!("unexpected preset focus request"),
+                        64 => {
+                            assert_eq!((c.id, c.checked), (selected, 1));
+                            assert!(reveal.replace(c.index).is_none());
+                        }
+                        81 => {
+                            assert_eq!(c.checked, u8::from(c.id == selected));
+                            checked.push(c.id);
+                        }
+                        83 => {
+                            assert!(scroll.replace(c.id).is_none());
+                            assert_eq!(c.text.len, 5);
+                            // SAFETY: Eidos retains text for this borrowed batch.
+                            let label =
+                                unsafe { std::slice::from_raw_parts(c.text.data, c.text.len) };
+                            assert_eq!(label, b"Icons");
+                        }
+                        _ => {}
                     })
                     .is_empty());
-                actions.sort_unstable();
-                assert_eq!(actions, [(35, selected), (64, selected)]);
+                tiles.sort_unstable();
+                checked.sort_unstable();
+                assert_eq!(tiles.len(), 84);
+                assert_eq!(checked, tiles);
+                assert_eq!(reveal, Some(scroll.unwrap()));
                 let nodes = unsafe { (*root.0).inspect() };
                 assert_eq!(nodes.iter().filter(|n| n.kind == 15).count(), 84);
                 assert_eq!(nodes.iter().any(|n| n.text == "Icon"), platform == 1);

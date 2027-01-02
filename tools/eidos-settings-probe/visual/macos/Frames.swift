@@ -156,12 +156,16 @@ struct Frame {
                 let matches = buttons.filter { $0.accessibilityLabel() == expected }
                 guard selected.count == 1, let button = selected.first, matches.count == 1, matches.first === button,
                     button.window === window, !button.isHiddenOrHasHiddenAncestor, button.isEnabled,
-                    let viewport = button.enclosingScrollView?.contentView
+                    let scroll = button.enclosingScrollView, scroll.accessibilityLabel() == "Icons"
                 else {
                     try reject("Eidos buttons \(buttons.count), matching \(matches.count), selected \(selected.count)")
                 }
+                let viewport = scroll.contentView
                 tile = button.convert(button.bounds, to: nil)
                 clip = viewport.convert(viewport.visibleRect, to: nil)
+                if preset == 32 && abs(tile.midY - clip.midY) > 1 {
+                    try reject("Eidos Person tile \(tile) not centered in \(clip)")
+                }
                 guard button.visibleRect.contains(button.bounds) else {
                     try reject("Eidos visible \(button.visibleRect), bounds \(button.bounds)")
                 }
