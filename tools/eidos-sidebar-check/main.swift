@@ -99,6 +99,41 @@ private func checkRowMenus(
     return true
 }
 
+private func checkClear(
+    _ binding: DesktopSidebarBinding, _ state: DesktopSidebarState, space: AvenSpace, regular: UUID,
+    left: UUID, right: UUID
+) throws -> Bool {
+    typealias Clear = DesktopSidebarClear
+    for windows in [false, true] {
+        for disabled in [true, false] {
+            let media = Clear.Tab(profile: space.profileID, page: UUID(), audible: true)
+            let meeting = Clear.Tab(profile: space.profileID, page: UUID(), meeting: true)
+            let idle = Clear.Tab(profile: space.profileID, page: UUID(), pictureInPicture: disabled)
+            let current = Clear.Source(
+                window: state.windowID, space: space.id,
+                host: windows ? .windows(ticket: 68) : .macOS(store: UUID(), revision: 1),
+                admitted: true, tabs: [regular: idle, left: meeting, right: media])
+            guard let shown = binding.present(state),
+                let grant = binding.presentClear(state, presentation: shown.token, current: current)
+            else { return false }
+            try send(Data(shown.token.uuidString.utf8))
+            try send(shown.bytes)
+            try send(grant)
+            guard let line = readLine() else { return false }
+            if disabled {
+                guard line == "disabled" else { return false }
+                continue
+            }
+            let event = Data(line.utf8)
+            guard let proposal = binding.resolveClear(event, state: state, current: current),
+                proposal.space == space.id, proposal.tabs == [regular],
+                binding.resolveClear(event, state: state, current: current) == nil
+            else { return false }
+        }
+    }
+    return true
+}
+
 private func exchange() throws -> Bool {
     let files = FileManager.default
     let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -184,6 +219,7 @@ private func exchange() throws -> Bool {
     try send(Data())
     guard readLine() == "cleared",
         try checkRowMenus(binding, state, owner, workspace, regular.id),
+        try checkClear(binding, state, space: space, regular: regular.id, left: left.id, right: right.id),
         readLine() == nil, owner.revision == revision
     else { return false }
     return try Data(contentsOf: path) == before
