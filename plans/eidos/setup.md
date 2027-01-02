@@ -170,3 +170,37 @@ The Windows host SHA-256 was
 The hosts invoke native controls programmatically. Physical input, keyboard
 focus continuity, speech, exact visual comparisons, motion and real system
 integration remain open.
+
+## Preference navigation · QUI-883
+
+The inactive [action row](../../platforms/desktop/settings-view/src/setup/navigation.rs)
+serves the blocking, default browser and search pages on both platforms.
+Use a fresh [navigation owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSetupNavigation.swift)
+for each opening. Supply the current draft, scope and page, with a matching
+observation only on the default browser page. The version 1 frame carries
+window, session, revision, style, page and isDefault. Only the default
+browser page accepts a true value. A partial Windows association leaves
+the primary action at **Not Now**.
+
+The row offers **Back**, **Skip Setup** and one primary button. The primary
+proposes **Continue** or **Not Now** on the first two steps and **Save and
+Continue** on Search. The intent suffix is `setupNavigation|back`,
+`setupNavigation|skip`, `setupNavigation|next` or `setupNavigation|save`.
+All buttons share a single use. Revalidate even when the visible text has
+not changed. Retire the opening before leaving. The existing setup flow
+owns transitions, writes and all system effects.
+
+The Mac row leaves flexible space after Back. The Windows panel changes
+from stacked to horizontal at 480 units of available footer width, before
+its own margins. Resizing does not consume an action or replace the buttons.
+
+On 2 January 2027 UTC the sources were Aven main `40c5a02f`,
+[OnboardingView](../../platforms/macos/Sources/AvenUI/OnboardingView.swift),
+BrowserMigrationSetup, OnboardingStyle and Onboarding.h above. The
+[owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopGeneralSettingsTests.swift)
+check stale drafts, changes in authority and rejected replays. The
+[view tests](../../platforms/desktop/settings-view/tests/setup_navigation.rs)
+and paired [Swift](../../tools/eidos-settings-check/main.swift) and
+[Rust](../../platforms/desktop/settings-view/examples/search_exchange.rs)
+exchange use synthetic openings. Native wizard composition, keyboard focus,
+actual screen-reader output, transition timing and pixel parity remain open.

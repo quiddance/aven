@@ -1543,8 +1543,39 @@ private func checkSetupSearch(_ style: DesktopSetupBlocking.Style) throws -> Boo
     return readLine() == "applied"
 }
 
+private func checkSetupNavigation(_ style: DesktopSetupBlocking.Style) throws -> Bool {
+    typealias Setup = DesktopSetupBlocking
+    typealias Navigation = DesktopSetupNavigation
+    let mac = style == .mac
+    let blocking: Setup.Page = mac ? .mac(.blocking) : .windows(.blocking, available: false)
+    let browser: Setup.Page = mac ? .mac(.defaultBrowser) : .windows(.defaultBrowser, available: true)
+    let search: Setup.Page = mac ? .mac(.search) : .windows(.search, available: true)
+    let incomplete: Navigation.Observation = mac ? .mac(isDefault: false, available: true) : .windows(.https)
+    let complete: Navigation.Observation = mac ? .mac(isDefault: true, available: true) : .windows(.both)
+    let cases: [(Setup.Page, Navigation.Observation?, Navigation.Proposal)] = [
+        (blocking, nil, .next), (browser, incomplete, .next), (browser, complete, .next),
+        (search, nil, .back), (blocking, nil, .skip), (search, nil, .save),
+    ]
+    for (page, observation, expected) in cases {
+        let scope = Setup.Scope(window: UUID(), opening: UUID(), style: style, profiles: [UUID()])
+        let pane = Navigation(scope: scope)
+        defer { pane.retire() }
+        let source = Setup.Source(scope: scope, revision: 1, admitted: true, page: page, draft: .init())
+        try send(Data(scope.window.uuidString.utf8))
+        try send(Data(pane.session.uuidString.utf8))
+        try send(pane.present(source, observation: observation))
+        guard let action = event(scope.window, pane.session, 1, "setupNavigation|\(expected.rawValue)"),
+            pane.resolve(action, current: source, observation: observation) == expected,
+            pane.resolve(action, current: source, observation: observation) == nil,
+            readLine() == "applied"
+        else { return false }
+    }
+    return true
+}
+
 exit(
     (try? mac() && windows() && checkTabActions(windows: false) && checkTabActions(windows: true)
         && checkSetup(.mac) && checkSetup(.windows) && checkSetupDefault(.mac) && checkSetupDefault(.windows)
-        && checkSetupSearch(.mac) && checkSetupSearch(.windows)) == true
+        && checkSetupSearch(.mac) && checkSetupSearch(.windows)
+        && checkSetupNavigation(.mac) && checkSetupNavigation(.windows)) == true
         ? 0 : 1)

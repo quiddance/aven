@@ -1810,6 +1810,50 @@ fn setup_blocking(heading: &str) {
     emit(b"applied");
 }
 
+#[path = "../tests/support/owned.rs"]
+mod owned;
+
+fn setup_navigation() {
+    for label in [
+        "Continue",
+        "Not Now",
+        "Continue",
+        "Back",
+        "Skip Setup",
+        "Save and Continue",
+    ] {
+        owned::with_app(
+            || {
+                let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
+                let setup = aven_settings_view::setup::SetupNavigation::mount(
+                    &mut ui,
+                    &line(),
+                    &line(),
+                    eidos::signal(460.),
+                    emit,
+                )
+                .unwrap();
+                ui.on_snapshot(|_| Ok(()));
+                (ui, setup)
+            },
+            |ui, mut setup| {
+                assert!(setup.apply(1, Some(line().as_bytes())));
+                let id = ui
+                    .inspect()
+                    .into_iter()
+                    .find(|node| node.label == label)
+                    .unwrap()
+                    .id;
+                assert!(click(ui, id));
+                // A disabled control may still acknowledge a native message.
+                // The owner expects a single proposal before this marker.
+                let _ = click(ui, id);
+                emit(b"applied");
+            },
+        );
+    }
+}
+
 fn main() {
     mac();
     windows();
@@ -1823,4 +1867,6 @@ fn main() {
     setup_default(true);
     setup_engine(false);
     setup_engine(true);
+    setup_navigation();
+    setup_navigation();
 }
