@@ -104,6 +104,13 @@ class RefreshTests(unittest.TestCase):
             job.refresh(self.root)
         self.assertEqual(host.active(self.other)[1], NEXT)
 
+    def test_invalid_pin_already_fetched_is_never_reported_current(self):
+        self.lock.write_text("{}")
+        commit(self.remote)
+        git(self.root, "fetch", "-q", "origin", "main")
+        with self.assertRaisesRegex(ValueError, "Invalid Chromium lock"):
+            job.refresh(self.root)
+
     def test_offline_and_changed_origin(self):
         self.remote.rename(self.remote.with_name("offline"))
         with self.assertRaisesRegex(ValueError, "ls-remote"):

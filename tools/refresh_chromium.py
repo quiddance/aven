@@ -62,25 +62,25 @@ def refresh(root):
     remote = git(root, "ls-remote", "--exit-code", "--refs", ORIGIN, BRANCH)
     head, ref = remote.split("\t")
     sessions.require(ref == BRANCH and re.fullmatch("[0-9a-f]{40}", head), "Unexpected remote main")
+    if head != old:
+        # Fetch objects only. Never let a slow poll overwrite a newer foreground fetch.
+        git(
+            root,
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-prune",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--no-write-commit-graph",
+            "--refmap=",
+            ORIGIN,
+            BRANCH,
+        )
+        git(root, "merge-base", "--is-ancestor", old, head)
+    pin = host.engine.validate_lock(json.loads(git(root, "show", f"{head}:{host.PIN}")))
     if head == old:
         return "current"
-
-    # Fetch objects only. Never let a slow poll overwrite a newer foreground fetch.
-    git(
-        root,
-        "fetch",
-        "--no-tags",
-        "--no-write-fetch-head",
-        "--no-prune",
-        "--no-recurse-submodules",
-        "--no-auto-maintenance",
-        "--no-write-commit-graph",
-        "--refmap=",
-        ORIGIN,
-        BRANCH,
-    )
-    git(root, "merge-base", "--is-ancestor", old, head)
-    pin = host.engine.validate_lock(json.loads(git(root, "show", f"{head}:{host.PIN}")))
     store = sessions.storage(root)
     with sessions.lease(store, "chromium.lock"):
         sessions.require(not os.path.lexists(store / host.PENDING), "Interrupted Chromium producer")
