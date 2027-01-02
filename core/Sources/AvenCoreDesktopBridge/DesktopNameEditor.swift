@@ -130,7 +130,9 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
             return nil
         }
         if icons != nil {
-            guard let preset, preset == -1 || SpaceSymbols.presets.indices.contains(preset) else { return nil }
+            // Only the standalone Profile editor can retain an implicit or custom icon.
+            guard let preset, (profiles == nil && preset == -1) || SpaceSymbols.presets.indices.contains(preset)
+            else { return nil }
             icons = Icons(selected: preset)
         } else if preset != nil {
             return nil
