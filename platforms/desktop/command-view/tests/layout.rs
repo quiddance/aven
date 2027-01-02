@@ -498,3 +498,58 @@ fn passive_separator_follows_the_visible_strip_and_results() {
         assert_eq!(node(&ui, INPUT), input);
     }
 }
+
+#[test]
+fn split_hint_fits_beside_the_retained_field() {
+    for platform in [EditorPlatform::Mac, EditorPlatform::Windows] {
+        let mut ui = Ui::new("Commands", "space.aven.component", WIDTH, HEIGHT);
+        let mut editor = CommandEditor::mount_with_keys(
+            &mut ui,
+            SESSION,
+            INPUT,
+            String::new(),
+            platform,
+            |_| panic!(),
+            |_| false,
+        )
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let mut data = json!({"version":1,"session":SESSION,"revision":1,"frequent":[],"list":[row(1,"First")]});
+        let mut layout = HashMap::new();
+        apply(&mut ui, &mut editor, &data, &mut layout);
+        let input = node(&ui, INPUT);
+        for (revision, split, top) in [
+            (1, None, 25.),
+            (2, Some("ready"), 25.),
+            (3, Some("full"), 71.),
+            (4, None, 25.),
+        ] {
+            if let Some(kind) = split {
+                data["status"] = json!({"historyUnavailable":false,"split":kind});
+            } else {
+                data.as_object_mut().unwrap().remove("status");
+            }
+            if revision > 1 {
+                data["revision"] = json!(revision);
+                apply(&mut ui, &mut editor, &data, &mut layout);
+            }
+            assert_eq!(node(&ui, INPUT), input);
+            let field = layout[&input];
+            assert_eq!((field.x, field.y, field.height), (0., 0., 16.));
+            if split == Some("ready") {
+                let hint = ui
+                    .inspect()
+                    .into_iter()
+                    .find(|n| n.text.ends_with("Add to Split"))
+                    .unwrap();
+                let label = layout[&hint.id];
+                assert!(field.width > 0. && field.width <= label.x);
+                assert!(label.width > 0. && label.x + label.width <= WIDTH);
+                assert_eq!((label.y, label.height), (0., 16.));
+            } else {
+                assert_eq!(field.width, WIDTH);
+            }
+            ranked(layout[&node(&ui, "First")], top);
+        }
+    }
+}
