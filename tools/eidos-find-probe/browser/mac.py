@@ -16,7 +16,7 @@ ROOT = HERE.parents[2]
 EIDOS = ROOT.parent / "eidos"
 CUSTOS = ROOT.parent / "custos"
 SLOT = ROOT / ".local/find-browser"
-SDK = "1480c27978bf5123f335c45a55200d7fb4dd0450"
+SDK = "ce3c7a2b74a62684559bd1bfd017007b98723668"
 CUSTOS_REV = "b0ffc57d7b1a659e912b1fc13515b89aa83adf62"
 FEATURES = (
     "aven-find-probe/apple-submit-selection,aven-find-probe/button-feedback,"

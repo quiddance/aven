@@ -153,12 +153,25 @@ final class BrowserFindTests: XCTestCase {
 }
 
 extension BrowserFindTests {
+    @MainActor
+    private final class Projection {
+        var input: EidosProjectedInput?
+
+        func presented(_ field: EidosProjectedInput?) {
+            if field == nil { XCTFail("The guest mounted PageFindBar instead of shared Find") }
+            input = field
+        }
+    }
+
     private struct PanelFixture: View {
         @ObservedObject var store: AvenStore
+        let projection: Projection
 
         var body: some View {
             Color.clear.overlay(alignment: .topTrailing) {
-                if store.findPresented { MacFindPanel(store: store) }
+                if store.findPresented {
+                    MacFindPanel(store: store, onPresentation: projection.presented)
+                }
             }
         }
     }
@@ -195,7 +208,8 @@ extension BrowserFindTests {
 
         let frame = CGRect(x: 0, y: 0, width: 520, height: 160)
         let window = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
-        let root = NSHostingView(rootView: PanelFixture(store: store))
+        let projection = Projection()
+        let root = NSHostingView(rootView: PanelFixture(store: store, projection: projection))
         window.isReleasedWhenClosed = false
         window.contentView = root
         root.frame = frame
@@ -254,14 +268,18 @@ extension BrowserFindTests {
         }
 
         try await settle {
-            app.isActive && window.isKeyWindow && field("find.query", in: root)?.currentEditor() != nil
+            app.isActive && window.isKeyWindow && projection.input?.activeSelection != nil
         }
         XCTAssertTrue(app.isActive, "Guest XCTest application did not activate")
         XCTAssertTrue(window.isKeyWindow, "Guest window did not become key")
+        let input = try XCTUnwrap(projection.input)
+        XCTAssertTrue(input.isAligned)
         let query = try XCTUnwrap(field("find.query", in: root))
+        let count = try XCTUnwrap(field("find.count", in: root))
         let editor = try XCTUnwrap(query.currentEditor() as? NSTextView)
         XCTAssertTrue(window.firstResponder === editor)
         XCTAssertEqual(editor.string, "seed")
+        XCTAssertEqual(input.activeSelection, NSRange(location: 0, length: 4))
         editor.insertText("page", replacementRange: NSRange(location: 0, length: 4))
         try await settle { store.findQuery == "page" }
         XCTAssertEqual(store.findQuery, "page")
@@ -269,6 +287,22 @@ extension BrowserFindTests {
         XCTAssertEqual(page.findRequests.map { $0.0 }, ["seed", "page"])
         let caret = NSRange(location: 2, length: 0)
         editor.setSelectedRange(caret)
+        // Deliver separate page notifications through the same SwiftUI panel, without
+        // calling binding.refresh() or replacing the active field editor.
+        page.findMatchCount = 3
+        store.pageDidChange(page.identifier)
+        try await settle { count.stringValue == "0 of 3" && input.activeSelection == caret }
+        XCTAssertEqual(count.stringValue, "0 of 3")
+        page.findActiveMatch = 2
+        store.pageDidChange(page.identifier)
+        try await settle { count.stringValue == "2 of 3" && input.activeSelection == caret }
+        XCTAssertTrue(field("find.count", in: root) === count)
+        XCTAssertFalse(count.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(count.stringValue, "2 of 3")
+        XCTAssertEqual(count.cell?.accessibilityLabel(), "Match 2 of 3")
+        XCTAssertTrue(query.currentEditor() === editor)
+        XCTAssertEqual(input.activeSelection, caret)
+        XCTAssertEqual(page.findRequests.map { $0.0 }, ["seed", "page"])
         page.profileDocument = "new-document"
         store.pageDidChange(page.identifier)
         try await Task.sleep(for: .milliseconds(100))
@@ -295,5 +329,10 @@ extension BrowserFindTests {
         XCTAssertEqual(page.stoppedFind, stopped + 1)
         XCTAssertTrue(focused)
         XCTAssertNil(field("find.query", in: root))
+        XCTAssertNil(field("find.count", in: root))
+        XCTAssertFalse(input.isAligned)
+        for id in ["find.next", "find.previous", "find.close"] {
+            XCTAssertNil(button(id, in: root))
+        }
     }
 }

@@ -42,11 +42,10 @@ focus, accessibility announcements, Chromium replies or pixel parity.
 ## Isolated build and focused guest checks
 
 Use an Apple silicon Mac with Xcode selected and a clean checkout.
-The build needs sibling checkouts of the local Eidos composition
-`1480c27978bf5123f335c45a55200d7fb4dd0450` and Custos
+The build needs sibling checkouts of merged [Eidos #61](https://github.com/quiddance/eidos/pull/61)
+`ce3c7a2b74a62684559bd1bfd017007b98723668` and Custos
 `b0ffc57d7b1a659e912b1fc13515b89aa83adf62` with its release archive.
-The Eidos revision is an unpublished experiment. Default targets have
-no dependency on it. With dependencies cached, run
+Only this isolated builder selects the new pin. With dependencies cached, run
 `python3 tools/eidos-find-probe/browser/mac.py --build-tests`.
 The script stages a temporary Swift package, substitutes MacFindPanel
 at the AvenView Find call site, and links the combined Rust library.
@@ -67,3 +66,24 @@ Synthetic packets enter the host callback. The second mounts the SwiftUI
 panel, edits the projected field, changes the page document at the same URL,
 and clicks Next, Previous and Close. A QuickViewTestPage records requests in place
 of Chromium. PageFindBar remains the default and the presentation fallback.
+
+## Projected controls · QUI-786
+
+On 2 January 2027 the candidate at Aven `5c9c2aab` was reviewed against
+Eidos #61 `backends/apple/ProjectedInput.swift` and the
+[Mac capture checks](../visual/macos/FindCapture.swift). The earlier
+`1480c279` composition checks do not establish results with the merged SDK.
+
+The isolated [panel](MacFindPanel.swift) reports its mounted projection to the
+guest fixture. A fallback appearance fails the test. The test checks the
+SDK's alignment and active selection against the key window editor, then
+delivers separate total and ordinal notifications through AvenStore.
+It requires the mounted count to update in place from “0 of 3” to “2 of 3”,
+with the spoken label “Match 2 of 3”, preserved caret and no repeat search.
+After Close the projection must detach and all five controls must disappear.
+
+This fixture hosts the panel in a test window. Verification in a running
+browser still needs the [Find journey](../../../plans/eidos/find-journey.md)
+with a disposable Chromium workspace, real page replies and independent
+evidence of the shared projection. Store-only smoke checks cannot prove that
+the field was mounted.
