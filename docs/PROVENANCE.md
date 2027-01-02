@@ -2,6 +2,12 @@
 
 Aven's [project policy](../AGENTS.md) governs research, implementation, and publication. The project retains earlier research sources and exposure details in private provenance records. The current UI reference links to Aven source and tests. The [Chromium lock](../platforms/macos/chromium/lock.json) identifies the upstream source used by the embedder and patch.
 
+## Lorica browser signals — 2 January 2027
+
+Behavior comes from the maintainer’s SDK ownership requirement and [QUI-710](https://linear.app/quiddance/issue/QUI-710), [QUI-711](https://linear.app/quiddance/issue/QUI-711), [QUI-712](https://linear.app/quiddance/issue/QUI-712) and [QUI-713](https://linear.app/quiddance/issue/QUI-713). Reduce passive disclosure while preserving localization, accessibility and user-authorized devices.
+
+Implementation inputs were Aven `bfb48062`, Lorica `575de0d5` and [Chromium 159.0.8154.113](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/). Chromium uses separate prefetch header builders, renderer preferences, font fallback and local font lookups, ordinary and detailed screens, and permission-translated media lists. [The integration](SITE_FEATURES.md#browser-signals) passes these inputs to Lorica. Quiddance authored the synthetic probes and single-square test font under Apache-2.0. The font is a test input only. No new third-party code, runtime dependency, filters or branding were introduced.
+
 ## Lorica media readbacks — 2 January 2027
 
 Behavior comes from the maintainer's SDK ownership requirement and [QUI-708](https://linear.app/quiddance/issue/QUI-708) and [QUI-709](https://linear.app/quiddance/issue/QUI-709). Keep the existing opt-in control, preserve rendering and playback, and limit information exposed to script.

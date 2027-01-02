@@ -45,6 +45,25 @@ class CanvasBrokerTests(unittest.TestCase):
             source.index("lorica::media::Offline("), source.index("resolver->Resolve(rendered_buffer.Get())")
         )
 
+    def test_signal_sdk_hooks_cover_browser_and_renderer_routes(self):
+        source = (engine.ROOT / engine.MAC_CHROMIUM / "patches/native-ui.patch").read_text()
+        hooks = "\n".join(line for line in source.splitlines() if line.startswith("+"))
+        # Profile, renderer, two prefetch paths and signed exchange selection.
+        self.assertEqual(hooks.count("lorica::signals::Languages("), 5)
+        self.assertEqual(hooks.count("lorica_signal_memory("), 4)
+        self.assertIn("lorica_signal_processors(", hooks)
+        for name in (
+            "Depth",
+            "ScreenRect",
+            "ColorBits",
+            "EqualScreens",
+            "Font",
+            "FilterVoices",
+            "FilterDevices",
+            "FilterInventory",
+        ):
+            self.assertIn(f"lorica::signals::{name}(", hooks)
+
 
 class CanvasDiscoveryTests(unittest.TestCase):
     def test_folio_type_and_handler_follow_editor_availability(self):
