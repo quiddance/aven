@@ -3,7 +3,9 @@ import Foundation
 
 /// One ordinary sidebar row menu. Create a new owner and issue a fresh sidebar presentation
 /// (scope.generation) for every opening, including another menu on the same tab.
-final class DesktopTabMenu {
+final class DesktopTabMenu: CustomReflectable {
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+
     typealias Scope = DesktopSpaceAccess.Scope
 
     /// Host-only proof for this addressed row. Supply nil if the store cannot export the link.
@@ -157,6 +159,7 @@ final class DesktopTabMenu {
     private let access: DesktopSpaceAccess
     private weak var owner: DesktopWorkspace?
     private var active: Opening?
+    private var rename: Opening?
     private var website: DesktopWebsiteProfileMenu?
     private var move: DesktopMoveMenu?
     private var retired = false
@@ -175,6 +178,11 @@ final class DesktopTabMenu {
     }
 
     func retire() {
+        rename = nil
+        closeMenu()
+    }
+
+    private func closeMenu() {
         website?.retire()
         website = nil
         move?.retire()
@@ -183,7 +191,7 @@ final class DesktopTabMenu {
         retired = true
     }
 
-    private func read(_ source: Source) -> Opening? {
+    private func addressed(_ source: Source) -> (DesktopSpaceAccess.Snapshot, AvenSpace, AvenTab, UUID, Int)? {
         guard Set([session, scope.window, scope.space, scope.generation, tab]).count == 5,
             let (snapshot, space, row, profile) = access.regularTab(
                 tab, source: source.workspace, scope: scope, session: session),
@@ -192,6 +200,11 @@ final class DesktopTabMenu {
             let index = space.sidebarTabRows.firstIndex(where: { $0.id == tab })
         else { return nil }
 
+        return (snapshot, space, row, profile, index)
+    }
+
+    private func read(_ source: Source) -> Opening? {
+        guard let (snapshot, space, row, profile, index) = addressed(source) else { return nil }
         let duplicate: Bool
         let window: Window
         let copyProfile: UUID
@@ -369,7 +382,9 @@ final class DesktopTabMenu {
 
     // The addressed submenu performs its own authoritative read during resolve.
     private func validate(_ source: Source, resolving child: UUID?) -> Bool {
-        guard let active, read(source) == active,
+        guard !retired else { return false }
+        guard let active, let current = read(source), current == active,
+            current.row.displayTitle.utf8.elementsEqual(active.row.displayTitle.utf8),
             child == website?.session || website?.isCurrent(source.workspace) != false,
             child == move?.session || move?.isCurrent(source.workspace) != false
         else {
@@ -377,6 +392,31 @@ final class DesktopTabMenu {
             return false
         }
         return true
+    }
+
+    /// Consume the same row presentation exactly once. Throughout editing, admission
+    /// requires the original active window, page/document (including same-URL loads),
+    /// mounted row and, on Windows, the still-valid inline token and row ticket.
+    /// Sample binding.isCurrent(state, presentation: scope.generation) each time,
+    /// including before presenting the field. Equal row contents alone never suffice.
+    func takeRename(_ current: Source) -> DesktopTabRename? {
+        guard let original = rename else { return nil }
+        rename = nil
+        let editor = DesktopTabRename(
+            scope: scope, tab: tab, style: original.evidence.style,
+            title: original.row.displayTitle
+        ) { [self] source in
+            // Recheck the addressed row without preparing sibling commands on every edit.
+            guard source.host == original.host,
+                let (snapshot, space, row, profile, index) = addressed(source),
+                snapshot.evidence == original.evidence, snapshot.macGrants == original.grants,
+                index == original.index, space.selectedTabID == original.selected, profile == original.profile,
+                row == original.row, row.displayTitle.utf8.elementsEqual(original.row.displayTitle.utf8),
+                snapshot.workspace.tabNavigation?[tab] == original.navigation
+            else { return nil }
+            return snapshot.workspace
+        }
+        return editor.isCurrent(current) ? editor : nil
     }
 
     /// A proposal never transfers native ticket ownership or executes a command.
@@ -403,7 +443,8 @@ final class DesktopTabMenu {
                 return .icon(space: scope.space, tab: tab)
             }
             if editing.rename && bytes.elementsEqual((prefix + "rename").utf8) {
-                retire()
+                rename = active
+                closeMenu()
                 return .rename(space: scope.space, tab: tab)
             }
             if let next = active.nextMuted, bytes.elementsEqual((prefix + (next ? "mute" : "unmute")).utf8) {
@@ -452,5 +493,142 @@ final class DesktopTabMenu {
             return .window(space: scope.space, tab: tab)
         }
         return nil
+    }
+}
+
+/// One inactive inline field. Only the host sees committed text. Marked input
+/// stays local, and composing focus loss without a final commit must cancel.
+final class DesktopTabRename: CustomStringConvertible, CustomReflectable {
+    typealias Source = DesktopTabMenu.Source
+
+    enum Effect: Equatable, CustomStringConvertible, CustomReflectable {
+        case cancel
+        case save(space: UUID, tab: UUID, name: String)
+
+        var description: String { "DesktopTabRename.Effect(redacted)" }
+        var customMirror: Mirror { Mirror(self, children: [:]) }
+    }
+
+    private struct Frame: Encodable {
+        let version = 1
+        let window, space, presentation, tab, session: UUID
+        let revision: UInt64
+        let style, title, draft: String
+        let failed: Bool
+    }
+
+    private enum Phase { case initial, editing, submitted, retired }
+    private var phase = Phase.initial
+    private var read: ((Source) -> Workspace?)?
+    private let scope: DesktopTabMenu.Scope
+    private let tab: UUID
+    private let style: String
+    private var title, draft: String
+    private var retry: Data?
+    let session = UUID()
+    private(set) var revision: UInt64 = 0
+
+    var description: String { "DesktopTabRename(redacted)" }
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+
+    fileprivate init(
+        scope: DesktopTabMenu.Scope, tab: UUID, style: String, title: String, read: @escaping (Source) -> Workspace?
+    ) {
+        self.scope = scope
+        self.tab = tab
+        self.style = style
+        self.title = title
+        draft = title
+        self.read = read
+    }
+
+    func retire() {
+        phase = .retired
+        read = nil
+        retry = nil
+        title = ""
+        draft = ""
+    }
+
+    private func workspace(_ current: Source) -> Workspace? {
+        guard let model = read?(current) else {
+            retire()
+            return nil
+        }
+        return model
+    }
+
+    func isCurrent(_ current: Source) -> Bool { workspace(current) != nil }
+
+    private func accepts(_ value: String) -> Bool {
+        value.utf8.count <= 16384 && !value.unicodeScalars.contains { $0.properties.generalCategory == .control }
+    }
+
+    func present(_ current: Source) -> Data? {
+        guard phase == .initial else { return nil }
+        guard isCurrent(current), accepts(title), !BrowserEditorInput.name(title).isEmpty,
+            let data = frame(failed: false)
+        else {
+            retire()
+            return nil
+        }
+        revision = 1
+        phase = .editing
+        return data
+    }
+
+    private func frame(failed: Bool) -> Data? {
+        guard revision < UInt64.max else { return nil }
+        let frame = Frame(
+            window: scope.window, space: scope.space, presentation: scope.generation, tab: tab, session: session,
+            revision: revision + 1, style: style, title: title, draft: draft, failed: failed)
+        guard let bytes = try? JSONEncoder().encode(frame), bytes.count <= 65536 else { return nil }
+        return bytes
+    }
+
+    func edit(session: UUID, revision: UInt64, draft: String, current: Source) -> Bool {
+        guard phase == .editing, session == self.session, revision == self.revision else { return false }
+        guard isCurrent(current), accepts(draft) else {
+            retire()
+            return false
+        }
+        self.draft = draft
+        return true
+    }
+
+    func resolve(_ bytes: Data, current: Source) -> Effect? {
+        guard phase == .editing else { return nil }
+        let prefix = "1|\(session.uuidString)|\(revision)|"
+        let cancel = bytes.elementsEqual((prefix + "cancel").utf8)
+        guard cancel || bytes.elementsEqual((prefix + "submit").utf8) || bytes.elementsEqual((prefix + "blur").utf8),
+            var preview = workspace(current)
+        else { return nil }
+        guard !cancel, preview.renameTab(tab, name: draft) else {
+            retire()
+            return .cancel
+        }
+        let name = BrowserEditorInput.name(draft)
+        if style == "windows" {
+            // Check the exact escaped retry payload before proposing a write.
+            guard let bytes = frame(failed: true) else {
+                retire()
+                return nil
+            }
+            retry = bytes
+            phase = .submitted
+        } else {
+            retire()
+        }
+        return .save(space: scope.space, tab: tab, name: name)
+    }
+
+    /// Windows alone can keep a failed draft open. Retire on success or dismissal.
+    func failedSave(revision: UInt64, current: Source) -> Data? {
+        guard phase == .submitted, revision == self.revision else { return nil }
+        guard isCurrent(current), let bytes = retry else { return nil }
+        retry = nil
+        self.revision += 1
+        phase = .editing
+        return bytes
     }
 }

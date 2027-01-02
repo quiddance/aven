@@ -315,6 +315,13 @@ impl Binding {
         }
     }
 
+    pub fn used(&self, session: &Id) -> bool {
+        self.last
+            .borrow()
+            .as_ref()
+            .is_some_and(|last| last.0.used(session))
+    }
+
     pub fn grant(
         &self,
         snapshot: &Snapshot,

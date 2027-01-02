@@ -1,9 +1,11 @@
 //! Retained regular-sidebar controls. The parent owns delivery and command validation.
 pub mod footer;
 pub mod heading;
+mod rename;
 mod tab_menu;
 use aven_sidebar_ui::{Id, Key, Row, Sidebar, Snapshot, Tab};
 use eidos::{signal, style, Signal, Ui};
+pub use rename::RenameExit;
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,6 +45,7 @@ impl Intent {
 struct Control {
     intent: Intent,
     menu: Option<tab_menu::Opening>,
+    editor: Option<rename::Editor>,
     title: String,
     label: String,
     status: String,
@@ -110,6 +113,7 @@ impl Item {
             };
             Control {
                 menu: None,
+                editor: None,
                 intent: intent(action),
                 title: name.into(),
                 label,
@@ -141,6 +145,7 @@ impl Item {
                 let status = if *collapsed { "Collapsed" } else { "Expanded" };
                 vec![Control {
                     menu: None,
+                    editor: None,
                     intent: intent(Action::ToggleFolder(id.as_str().into())),
                     title: title(name, kind).into(),
                     label: format!("{kind} {}, {status}", title(path, kind)),
@@ -150,6 +155,7 @@ impl Item {
             }
             Row::NewTab {} => vec![Control {
                 menu: None,
+                editor: None,
                 intent: intent(Action::NewTab),
                 title: "New Tab".into(),
                 label: "New Tab".into(),
@@ -198,10 +204,16 @@ fn button(
     row.button_accessible_label(move || label.with(|item| item.label.clone()));
 }
 
+enum Attachment<'a> {
+    Menu(&'a [u8]),
+    Rename(&'a [u8]),
+}
+
 pub struct SidebarView {
     items: Signal<Vec<Item>>,
     generation: Cell<u64>,
     menus: Option<Rc<tab_menu::Binding>>,
+    rename: Option<Rc<rename::Binding>>,
 }
 
 impl SidebarView {
@@ -215,6 +227,19 @@ impl SidebarView {
         menu_emit: impl Fn(&[u8]) + 'static,
     ) -> Self {
         Self::mount_inner(ui, emit, Some(Box::new(menu_emit)))
+    }
+
+    /// Opt into both the ordinary tab menu and its owner-addressed inline editor.
+    pub fn mount_with_rename(
+        ui: &mut Ui,
+        emit: impl Fn(Intent) + 'static,
+        menu_emit: impl Fn(&[u8]) + 'static,
+        edit: impl Fn(&str, u64, &str) -> bool + 'static,
+        finish: impl Fn(&[u8]) + 'static,
+    ) -> Self {
+        let mut view = Self::mount_with_tab_menu(ui, emit, menu_emit);
+        view.rename = Some(rename::Binding::new(view.items.clone(), edit, finish));
+        view
     }
 
     fn mount_inner(
@@ -236,7 +261,7 @@ impl SidebarView {
                         && row
                             .controls
                             .iter()
-                            .any(|c| c.intent == intent && c.menu == opening)
+                            .any(|c| c.editor.is_none() && c.intent == intent && c.menu == opening)
                 })
             });
             if present {
@@ -260,11 +285,21 @@ impl SidebarView {
                 let menus = targets.clone();
                 ui.for_each_keyed(
                     move || item.with(|row| row.controls.clone()),
-                    // Eidos attaches secondary activation for the lifetime of a
-                    // button. Only a change of attachment replaces that button.
-                    |control| (control.intent.action.clone(), control.menu.is_some()),
+                    // Keep neighbors and the same retry field mounted. A new
+                    // session must never inherit another native input binding.
+                    |control| {
+                        (
+                            control.intent.action.clone(),
+                            control.menu.is_some(),
+                            control.editor.as_ref().map(rename::Editor::key),
+                        )
+                    },
                     move |ui, control| {
-                        button(ui, control, generation, send.clone(), menus.as_ref())
+                        if let Some(editor) = control.with(|item| item.editor.clone()) {
+                            editor.mount(ui, control.with(|item| item.active));
+                        } else {
+                            button(ui, control, generation, send.clone(), menus.as_ref())
+                        }
                     },
                 )
                 .style(
@@ -275,6 +310,7 @@ impl SidebarView {
         Self {
             items,
             generation: Cell::new(0),
+            rename: None,
             menus,
         }
     }
@@ -301,8 +337,42 @@ impl SidebarView {
             self.items.set(Vec::new());
             return false;
         };
-        self.replace(window, space, Some((presentation, rows)), Some(menu))
+        self.replace(
+            window,
+            space,
+            Some((presentation, rows)),
+            Some(Attachment::Menu(menu)),
+        )
+        .is_some()
+    }
+
+    pub fn apply_with_rename(
+        &self,
+        window: &str,
+        space: &str,
+        delivery: Option<(&str, &[u8], &[u8])>,
+    ) -> bool {
+        let Some((presentation, rows, frame)) = delivery else {
+            self.items.set(Vec::new());
+            return false;
+        };
+        eidos::batch(|| {
+            self.replace(
+                window,
+                space,
+                Some((presentation, rows)),
+                Some(Attachment::Rename(frame)),
+            )
             .is_some()
+        })
+    }
+
+    /// Host ingress only. Eidos #63 has no input-local Escape or settled
+    /// focus-loss callback. Do not emulate either with a global shortcut.
+    pub fn finish_rename(&self, session: &str, revision: u64, reason: RenameExit) -> bool {
+        self.rename
+            .as_ref()
+            .is_some_and(|binding| binding.finish(session, revision, reason))
     }
 
     /// Publish an opted-in disclosure together with the rows it describes.
@@ -330,8 +400,12 @@ impl SidebarView {
             if let Some((header, bytes)) = delivery {
                 if header.window == window
                     && header.space.id == space
-                    && self.replace(window, space, Some((&header.presentation, bytes)), menu)
-                        == Some(header.collapsed)
+                    && self.replace(
+                        window,
+                        space,
+                        Some((&header.presentation, bytes)),
+                        menu.map(Attachment::Menu),
+                    ) == Some(header.collapsed)
                     && view.apply(Some(header))
                 {
                     return true;
@@ -348,7 +422,7 @@ impl SidebarView {
         window: &str,
         space: &str,
         delivery: Option<(&str, &[u8])>,
-        menu: Option<&[u8]>,
+        attachment: Option<Attachment<'_>>,
     ) -> Option<bool> {
         let Some((token, bytes)) =
             delivery.filter(|(id, _)| id.len() == 36 && Id::try_from((*id).to_owned()).is_ok())
@@ -379,7 +453,7 @@ impl SidebarView {
             .iter()
             .map(|row| Item::from_row(snapshot, row, self.generation.get(), token))
             .collect();
-        if let Some(bytes) = menu {
+        if let Some(Attachment::Menu(bytes)) = attachment {
             let Some((index, opening)) = self
                 .menus
                 .as_ref()
@@ -389,6 +463,16 @@ impl SidebarView {
                 return None;
             };
             rows[index].controls[0].menu = Some(opening);
+        } else if let Some(Attachment::Rename(bytes)) = attachment {
+            let Some((index, editor)) = self
+                .rename
+                .as_ref()
+                .and_then(|binding| binding.grant(snapshot, token, bytes, self.menus.as_ref()?))
+            else {
+                self.items.set(Vec::new());
+                return None;
+            };
+            rows[index].controls[0].editor = Some(editor);
         }
         self.items.set(rows);
         Some(snapshot.pins_collapsed)

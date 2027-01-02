@@ -1137,3 +1137,6 @@ fn edit_labels_and_divider_count_toward_the_complete_native_budget() {
         assert!(apply(&view, 1, &menu));
     }
 }
+
+#[path = "support/rename.rs"]
+mod rename;
