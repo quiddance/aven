@@ -20,6 +20,8 @@ final class DesktopSidebarBinding {
         let workspace: UInt64
         let rows: UInt64
         let headingActive: Bool
+        var clearIssued = false
+        var clear: DesktopSidebarClear?
     }
 
     private weak var owner: DesktopWorkspace?
@@ -62,6 +64,34 @@ final class DesktopSidebarBinding {
         return true
     }
 
+    /// Issue at most once, even for an unavailable button. Re-presentation
+    /// always needs a fresh sidebar token and fresh host observations.
+    func presentClear(_ state: DesktopSidebarState, presentation: UUID, current source: DesktopSidebarClear.Source)
+        -> Data?
+    {
+        guard current?.token == presentation, current?.clearIssued == false else { return nil }
+        current?.clearIssued = true
+        guard isCurrent(state, presentation: presentation), let owner,
+            let clear = DesktopSidebarClear(owner, state: state, source: source),
+            let bytes = clear.frame(presentation: presentation)
+        else { return nil }
+        current?.clear = clear
+        return bytes
+    }
+
+    func resolveClear(_ bytes: Data, state: DesktopSidebarState, current source: DesktopSidebarClear.Source)
+        -> DesktopSidebarClear.Proposal?
+    {
+        guard let stamp = current, let clear = stamp.clear,
+            bytes.elementsEqual("1|\(window)|\(stamp.state.spaceID)|\(stamp.token)|clear".utf8)
+        else { return nil }
+        defer { retire() }
+        guard isCurrent(state, presentation: stamp.token), let owner, let proposal = clear.proposal,
+            DesktopSidebarClear(owner, state: state, source: source) == clear
+        else { return nil }
+        return proposal
+    }
+
     /// The result is a command target, never authority for a later workspace mutation.
     func resolve(_ bytes: Data, state: DesktopSidebarState) -> Target? {
         guard isCurrent(state), let owner, let current,
@@ -81,18 +111,23 @@ final class DesktopSidebarBinding {
             retire()
             return .workspace(.togglePins, snapshot.spaceID)
         }
+        func sibling(_ target: Target) -> Target {
+            self.current?.clearIssued = true
+            self.current?.clear = nil
+            return target
+        }
         for row in snapshot.rows {
             switch row.content {
             case .tab(let tab, _) where action == ["tab", tab.id.uuidString]:
-                return .workspace(.selectTab, tab.id)
+                return sibling(.workspace(.selectTab, tab.id))
             case .split(let split, _, let panes):
                 if let pane = panes.first(where: { action == ["pane", split.uuidString, $0.id.uuidString] }) {
-                    return .workspace(.selectTab, pane.id)
+                    return sibling(.workspace(.selectTab, pane.id))
                 }
             case .folder(let folder) where action == ["folder", folder.id.uuidString]:
-                return .workspace(.toggleFolder, folder.id)
+                return sibling(.workspace(.toggleFolder, folder.id))
             case .newTab where action == ["new"]:
-                return .command(.newTab)
+                return sibling(.command(.newTab))
             default: continue
             }
         }

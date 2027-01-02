@@ -1,4 +1,5 @@
 //! Retained regular-sidebar controls. The parent owns delivery and command validation.
+mod clear;
 pub mod footer;
 pub mod heading;
 mod rename;
@@ -13,6 +14,7 @@ pub enum Action {
     Activate(String),
     ActivatePane { split: String, tab: String },
     ToggleFolder(String),
+    Clear,
     NewTab,
 }
 
@@ -35,6 +37,7 @@ impl Intent {
             Action::Activate(id) => format!("tab|{id}"),
             Action::ActivatePane { split, tab } => format!("pane|{split}|{tab}"),
             Action::ToggleFolder(id) => format!("folder|{id}"),
+            Action::Clear => "clear".to_owned(),
             Action::NewTab => "new".to_owned(),
         };
         wire(&self.window, &self.space, &self.presentation, &target)
@@ -66,6 +69,7 @@ struct Item {
     key: (u64, Identity),
     depth: u8,
     controls: Vec<Control>,
+    clear: Option<clear::Grant>,
 }
 
 fn title<'a>(text: &'a str, fallback: &'a str) -> &'a str {
@@ -168,6 +172,7 @@ impl Item {
             key: (generation, identity),
             depth,
             controls,
+            clear: None,
         }
     }
 }
@@ -204,6 +209,11 @@ fn button(
     row.button_accessible_label(move || label.with(|item| item.label.clone()));
 }
 
+enum Companion<'a> {
+    Clear(&'a [u8]),
+    Tab(Attachment<'a>),
+}
+
 pub enum Attachment<'a> {
     Menu(&'a [u8]),
     Rename(&'a [u8]),
@@ -212,6 +222,7 @@ pub enum Attachment<'a> {
 pub struct SidebarView {
     items: Signal<Vec<Item>>,
     generation: Cell<u64>,
+    clear: clear::Binding,
     menus: Option<Rc<tab_menu::Binding>>,
     rename: Option<Rc<rename::Binding>>,
 }
@@ -255,16 +266,16 @@ impl SidebarView {
         // A parent may batch an invalidation with other changes before Eidos retires old nodes.
         let current = items.clone();
         let send: Emit = Rc::new(move |generation, intent, opening| {
-            let present = current.with(|rows| {
-                rows.iter().any(|row| {
-                    row.key.0 == generation
-                        && row
-                            .controls
-                            .iter()
-                            .any(|c| c.editor.is_none() && c.intent == intent && c.menu == opening)
-                })
-            });
-            if present {
+            let present = intent.action == Action::Clear
+                || current.with(|rows| {
+                    rows.iter().any(|row| {
+                        row.key.0 == generation
+                            && row.controls.iter().any(|c| {
+                                c.editor.is_none() && c.intent == intent && c.menu == opening
+                            })
+                    })
+                });
+            if present && clear::admit(&current, generation, &intent) {
                 if let Some(binding) = &dismiss {
                     binding.revoke(None);
                 }
@@ -273,11 +284,11 @@ impl SidebarView {
         });
         ui.for_each_keyed(
             move || rows.get(),
-            |item| item.key.clone(),
+            |item| (item.key.clone(), item.clear.as_ref().map(|c| c.serial)),
             move |ui, item| {
                 let generation = item.with(|row| row.key.0);
                 if item.with(|row| matches!(row.key.1, Identity::Divider)) {
-                    ui.column(style! {height: 8}, |_| {});
+                    clear::render(ui, item, send.clone());
                     return;
                 }
                 let depth = item.clone();
@@ -310,6 +321,7 @@ impl SidebarView {
         Self {
             items,
             generation: Cell::new(0),
+            clear: clear::Binding::default(),
             rename: None,
             menus,
         }
@@ -343,17 +355,19 @@ impl SidebarView {
         space: &str,
         delivery: Option<(&str, &[u8], &[u8])>,
     ) -> bool {
-        let Some((presentation, rows, menu)) = delivery else {
-            self.items.set(Vec::new());
-            return false;
-        };
-        self.replace(
-            window,
-            space,
-            Some((presentation, rows)),
-            Some(Attachment::Menu(menu)),
-        )
-        .is_some()
+        self.apply_companion(window, space, delivery, |bytes| {
+            Companion::Tab(Attachment::Menu(bytes))
+        })
+    }
+
+    /// Present the revealed divider button for one regular sidebar grant.
+    pub fn apply_with_clear(
+        &self,
+        window: &str,
+        space: &str,
+        delivery: Option<(&str, &[u8], &[u8])>,
+    ) -> bool {
+        self.apply_companion(window, space, delivery, Companion::Clear)
     }
 
     pub fn apply_with_rename(
@@ -362,18 +376,25 @@ impl SidebarView {
         space: &str,
         delivery: Option<(&str, &[u8], &[u8])>,
     ) -> bool {
+        self.apply_companion(window, space, delivery, |bytes| {
+            Companion::Tab(Attachment::Rename(bytes))
+        })
+    }
+
+    fn apply_companion<'a>(
+        &self,
+        window: &str,
+        space: &str,
+        delivery: Option<(&str, &[u8], &'a [u8])>,
+        wrap: impl FnOnce(&'a [u8]) -> Companion<'a>,
+    ) -> bool {
         let Some((presentation, rows, frame)) = delivery else {
             self.items.set(Vec::new());
             return false;
         };
         eidos::batch(|| {
-            self.replace(
-                window,
-                space,
-                Some((presentation, rows)),
-                Some(Attachment::Rename(frame)),
-            )
-            .is_some()
+            self.replace(window, space, Some((presentation, rows)), Some(wrap(frame)))
+                .is_some()
         })
     }
 
@@ -433,7 +454,7 @@ impl SidebarView {
                         window,
                         space,
                         Some((&header.presentation, bytes)),
-                        attachment,
+                        attachment.map(Companion::Tab),
                     ) == Some(header.collapsed)
                     && match previous {
                         Some(rows) => {
@@ -481,7 +502,7 @@ impl SidebarView {
         window: &str,
         space: &str,
         delivery: Option<(&str, &[u8])>,
-        attachment: Option<Attachment<'_>>,
+        attachment: Option<Companion<'_>>,
     ) -> Option<bool> {
         let Some((token, bytes)) =
             delivery.filter(|(id, _)| id.len() == 36 && Id::try_from((*id).to_owned()).is_ok())
@@ -512,7 +533,13 @@ impl SidebarView {
             .iter()
             .map(|row| Item::from_row(snapshot, row, self.generation.get(), token))
             .collect();
-        if let Some(Attachment::Menu(bytes)) = attachment {
+        if let Some(Companion::Clear(bytes)) = attachment {
+            let Some((index, grant)) = self.clear.grant(snapshot, token, bytes) else {
+                self.items.set(Vec::new());
+                return None;
+            };
+            rows[index].clear = Some(grant);
+        } else if let Some(Companion::Tab(Attachment::Menu(bytes))) = attachment {
             let Some((index, opening)) = self
                 .menus
                 .as_ref()
@@ -522,7 +549,7 @@ impl SidebarView {
                 return None;
             };
             rows[index].controls[0].menu = Some(opening);
-        } else if let Some(Attachment::Rename(bytes)) = attachment {
+        } else if let Some(Companion::Tab(Attachment::Rename(bytes))) = attachment {
             let Some((index, editor)) = self
                 .rename
                 .as_ref()

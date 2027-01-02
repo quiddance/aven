@@ -191,4 +191,27 @@ fn main() {
             }
         }
     }
+    for _ in 0..2 {
+        let mut neighbor = None;
+        for disabled in [true, false] {
+            let token = line();
+            let rows = line();
+            let grant = line();
+            assert!(!grant.contains("Regular") && !grant.contains("example.test"));
+            assert!(view.apply_with_clear(
+                &menu_window,
+                &space,
+                Some((&token, rows.as_bytes(), grant.as_bytes()))
+            ));
+            let new_tab = node(&ui, "New Tab");
+            assert_eq!(*neighbor.get_or_insert(new_tab), new_tab);
+            let clear = node(&ui, "Clear Tabs in Example");
+            if disabled {
+                assert_eq!(click(&mut ui, clear), 0);
+                send(b"disabled");
+            } else {
+                assert_eq!(click(&mut ui, clear), 1);
+            }
+        }
+    }
 }
