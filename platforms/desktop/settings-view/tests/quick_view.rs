@@ -65,6 +65,21 @@ fn mac_highlight_uses_the_owner_hint_and_does_not_request_focus() {
         assert!(commands.len > 0 && !commands.data.is_null());
         let updates = std::slice::from_raw_parts(commands.data, commands.len);
         assert!(!updates.iter().any(|c| c.op == 13));
+        // The native fill uses 8-bit opacity, rounded from 0.35.
+        let fills = updates
+            .iter()
+            .filter(|c| c.op == 87)
+            .map(|c| (c.id, c.index))
+            .collect::<Vec<_>>();
+        assert_eq!(fills, [(ids[0], 89)]);
+        let close = updates
+            .iter()
+            .rev()
+            .find(|c| c.op == 5 && c.id == ids[0])
+            .unwrap();
+        assert_eq!(close.appearance.corner_radius, 6.);
+        assert_ne!(close.appearance.mask & (1 << 16), 0); // Plain
+        assert_eq!(close.appearance.mask & (1 << 15), 0); // Not prominent
         for (id, op, expected) in [
             (ids[0], 33, hint),
             (ids[0], 53, hint),
@@ -206,4 +221,42 @@ fn only_strict_bounded_host_frames_are_exposed() {
     assert!(!view.apply(rev + 2, Some(&bytes)));
     buttons(&ui, &[]);
     assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn transitions_hide_the_whole_rail_but_not_an_unavailable_windows_promotion() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, events) = mount();
+        for (revision, interactive) in [(1, false), (2, true), (3, false)] {
+            let mut page = frame(revision, style);
+            page["interactive"] = json!(interactive);
+            page["split"] = json!(interactive && style == "mac");
+            if style == "windows" {
+                page["maximize"] = json!("disabled");
+            }
+            assert!(apply(&mut view, page));
+            let labels: &[&str] = if interactive && style == "mac" {
+                &[CLOSE, MAX, SPLIT]
+            } else {
+                &[CLOSE, MAX]
+            };
+            let ids = buttons(&ui, labels);
+            let mut commands = Commands::default();
+            // SAFETY: All updates are read before another operation on this owned UI.
+            unsafe {
+                assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+                assert!(commands.len > 0 && !commands.data.is_null());
+                let updates = std::slice::from_raw_parts(commands.data, commands.len);
+                assert!(!updates.iter().any(|c| c.op == 87));
+                for &id in &ids {
+                    let visibility = updates.iter().find(|c| c.op == 86 && c.id == id).unwrap();
+                    assert_eq!(visibility.checked != 0, !interactive);
+                }
+            }
+            if !interactive || style == "windows" {
+                assert!(!click(&mut ui, ids[1]));
+            }
+        }
+        assert!(events.borrow().is_empty());
+    }
 }
