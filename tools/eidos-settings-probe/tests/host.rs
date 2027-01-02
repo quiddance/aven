@@ -558,6 +558,63 @@ fn download_rejects_wrong_owner_platform_reordered_or_modified_frames() {
     assert!(!download_snapshot(&mut root, win));
 }
 
+fn reveal_root(window: &str, platform: u32) -> Option<Root> {
+    // SAFETY: the UUID is borrowed for the call and no native icons render.
+    let ptr = unsafe {
+        aven_settings_probe::aven_download_reveal_probe_create(bytes(window.as_bytes()), platform)
+    };
+    if ptr.is_null() {
+        return None;
+    }
+    let mut root = Root(ptr);
+    assert!(root.drain().is_empty());
+    Some(root)
+}
+
+#[test]
+fn download_reveal_is_scoped_to_one_synthetic_row_and_clear() {
+    for (platform, label) in [
+        (2, "Show Row 0 in File Explorer"),
+        #[cfg(target_vendor = "apple")]
+        (1, "Show Row 0 in Finder"),
+    ] {
+        let mut root = reveal_root(WINDOW, platform).unwrap();
+        assert!(root.node(label).is_none());
+        assert!(download_snapshot(&mut root, "reveal"));
+        assert!(root.drain().is_empty());
+        assert_eq!(root.node("Actions for Row 0").is_some(), platform == 2);
+        let id = root.node(label).unwrap();
+        let expected = format!("1|{WINDOW}|AAAAAAAA-BBBB-CCCC-DDDD-000000000011|AAAAAAAA-BBBB-CCCC-DDDD-000000000050|reveal");
+        assert_eq!(root.click(id), [expected.into_bytes()]);
+        assert!(root.click(id).is_empty());
+        assert!(download_snapshot(&mut root, ""));
+        assert!(root.drain().is_empty());
+        assert!(root.node(label).is_none());
+        assert!(root.node("Actions for Row 0").is_none());
+        assert!(root.click(id).is_empty());
+        assert!(!download_snapshot(&mut root, "reveal"));
+    }
+}
+
+#[test]
+fn download_reveal_rejects_unknown_owner_platform_payload_and_replay() {
+    for (window, platform) in [(WINDOW, 0), (WINDOW, 3), ("bad", 2)] {
+        assert!(reveal_root(window, platform).is_none());
+    }
+    for (window, line) in [
+        (PEER, "reveal"),
+        (WINDOW, ""),
+        (WINDOW, "Reveal"),
+        (WINDOW, DOWNLOADS.lines().next().unwrap()),
+    ] {
+        let mut root = reveal_root(window, 2).unwrap();
+        assert!(!download_snapshot(&mut root, line));
+    }
+    let mut root = reveal_root(WINDOW, 2).unwrap();
+    assert!(download_snapshot(&mut root, "reveal"));
+    assert!(!download_snapshot(&mut root, "reveal"));
+}
+
 const SEARCH: &str =
     include_str!("../../../platforms/desktop/settings-view/tests/fixtures/search-v1.jsonl");
 
