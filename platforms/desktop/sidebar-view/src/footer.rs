@@ -97,12 +97,35 @@ struct Mount {
 
 #[derive(Clone)]
 struct Controls {
+    #[cfg(target_os = "macos")]
+    templates: Option<(Color, Color)>,
     current: Signal<Option<Mount>>,
     tints: Memo<Tints>,
     emit: Weak<dyn Fn(Intent)>,
 }
 
 impl Controls {
+    fn space_icon(
+        &self,
+        ui: &mut Ui,
+        platform: Platform,
+        glyph: String,
+        secondary: impl Fn() -> bool + 'static,
+    ) {
+        #[cfg(target_os = "macos")]
+        if let (Platform::Mac, Some((primary, muted))) = (platform, self.templates) {
+            if let Some(key) = crate::tab_icon::preset_symbol(&glyph) {
+                let icon = ui.required_template_icon(key, "");
+                icon.style(move || {
+                    let tint = if secondary() { muted } else { primary };
+                    style! {width:16,height:16,shrink:0,foreground:tint}
+                });
+                return;
+            }
+        }
+        self.icon(ui, platform, glyph, 13., secondary);
+    }
+
     fn icon(
         &self,
         ui: &mut Ui,
@@ -200,6 +223,14 @@ impl Controls {
             (action, label.into(), PLUS.into(), 15.)
         };
         let button = ui.button_content(label, self.click(mount.clone(), action), |ui| {
+            #[cfg(target_os = "macos")]
+            if let (Platform::Mac, false, Some((primary, _))) =
+                (platform, downloads, self.templates)
+            {
+                ui.required_template_icon("plus", "")
+                    .style(move || style! {width:size,height:size,shrink:0,foreground:primary});
+                return;
+            }
             #[cfg(target_os = "windows")]
             if downloads && platform == Platform::Windows {
                 // DownloadViews.h centers the 19-DIP glyph in a 24-DIP indicator.
@@ -259,7 +290,7 @@ impl Controls {
                             label,
                             move || checked.get(),
                             click,
-                            |ui| controls.icon(ui, platform, glyph, 13., move || !primary.get()),
+                            |ui| controls.space_icon(ui, platform, glyph, move || !primary.get()),
                         );
                         button.automation_id(automation);
                         button.button_accessible_label(move || space.with(|s| s.label.clone()));
@@ -304,10 +335,32 @@ pub struct FooterView {
 
 impl FooterView {
     pub fn mount(ui: &mut Ui, emit: impl Fn(Intent) + 'static) -> Self {
+        Self::mount_inner(ui, None, emit)
+    }
+
+    /// Preflight regular 16-point Space presets and 15-point plus in the
+    /// registry. Supply the effective native label colors for this appearance.
+    #[cfg(target_os = "macos")]
+    pub fn mount_with_mac_templates(
+        ui: &mut Ui,
+        primary: Color,
+        secondary: Color,
+        emit: impl Fn(Intent) + 'static,
+    ) -> Self {
+        Self::mount_inner(ui, Some((primary, secondary)), emit)
+    }
+
+    fn mount_inner(
+        ui: &mut Ui,
+        _templates: Option<(Color, Color)>,
+        emit: impl Fn(Intent) + 'static,
+    ) -> Self {
         let current = signal(None::<Mount>);
         let source = current.clone();
         let emit: Rc<dyn Fn(Intent)> = Rc::new(emit);
         let controls = Controls {
+            #[cfg(target_os = "macos")]
+            templates: _templates,
             tints: selection_tints(ui),
             current: current.clone(),
             emit: Rc::downgrade(&emit),

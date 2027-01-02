@@ -17,6 +17,18 @@ use std::{collections::HashMap, rc::Rc};
 #[path = "../../settings-view/src/space_presets.rs"]
 mod space_presets;
 
+#[cfg(target_os = "macos")]
+pub(super) fn preset_symbol(glyph: &str) -> Option<&'static str> {
+    let mut chars = glyph.chars();
+    let first = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    space_presets::PRESETS
+        .iter()
+        .find_map(|&(name, _, code)| (code == first).then_some(name))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Role {
     Essential,
