@@ -1719,6 +1719,33 @@ fn tab_icon(windows: bool) {
     }
 }
 
+#[path = "../tests/support/startup.rs"]
+pub mod startup;
+
+fn setup_blocking(heading: &str) {
+    let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
+    let mut setup =
+        aven_settings_view::setup::SetupBlocking::mount(&mut ui, &line(), &line(), emit).unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    for (index, state) in [[true, true], [false, true], [false, false]]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(setup.apply(index as u64 + 1, Some(line().as_bytes())));
+        let controls = startup::named_switches(
+            &mut ui,
+            heading,
+            ["Block ads", "Block trackers"],
+            state,
+            [true, true],
+        );
+        if index < 2 {
+            assert!(startup::toggle(&mut ui, controls[index], false));
+        }
+    }
+    emit(b"applied");
+}
+
 fn main() {
     mac();
     windows();
@@ -1726,4 +1753,6 @@ fn main() {
     tab_icon(false);
     quick_view(true);
     tab_icon(true);
+    setup_blocking("Built-in protection");
+    setup_blocking("Choose what to block");
 }
