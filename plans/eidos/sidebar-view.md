@@ -254,3 +254,31 @@ Only the revealed state is mounted. Eidos was consulted about retaining
 keyboard and assistive access while suppressing hidden pointer input.
 Reveal, reduced motion, actual focus, native rendering, large workspace
 performance and unload approvals remain unverified.
+
+## Folder preview · QUI-816
+
+The [shared folder view](../../platforms/desktop/library-view/src/folder.rs)
+reuses the Library search field and shares row validation with History. The
+[owner](../../core/Sources/AvenCoreDesktopBridge/DesktopFolderPreview.swift)
+uses SidebarRows to project a visible collapsed or partially disclosed
+ordinary folder. It filters titles and addresses in order. Mac also
+searches the folder path. Windows includes the nested path in the title
+and accepts visited labels for display only. The original address is
+not sent as a separate field.
+
+On 2 January 2027 UTC the references were Aven main `23767030`,
+TabSidebar.swift, FolderPreview.h and WorkspaceBridge.visitFolder.
+The [paired check](../../tools/eidos-library-check/main.swift) clicks
+the second of two matching labels, then starts a new opening and filters
+through no matches to one URL match before Return. The owner's file
+and revision stay unchanged. DesktopFolderPreviewTests and the
+[interaction tests](../../platforms/desktop/library-view/tests/folder.rs)
+cover current access, replacement, composition and stale actions.
+
+A new opening withdraws any pending Clear. An accepted sibling action
+retires the folder preview. Denial between a committed edit and refreshed
+results must also retire it. During that interval dismiss by withdrawing
+the view and retiring the owner. The settled cancel action needs a current
+frame. This is content only. Live folders, native host placement, hover
+transfer, favicons, URL tooltips, arrow keys, actual activation, motion
+and comparison against main are still open.

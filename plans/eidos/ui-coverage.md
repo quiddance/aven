@@ -1,11 +1,11 @@
 # Eidos UI coverage · 2 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-815. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-816. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
-| Mac | 63 of 209 (30.1%) | 146 |
-| Windows | 59 of 172 (34.3%) | 113 |
+| Mac | 64 of 209 (30.6%) | 145 |
+| Windows | 60 of 172 (34.9%) | 112 |
 
 At `116404ee` the same inventory had 30 Mac and 23 Windows groups. QUI-680 through QUI-683 brought the totals to 34 and 26 at `7dc7a608`. QUI-685 adds Media on Mac and separate Media and Clipboard rows on Windows. QUI-684 extends the existing Library search group. That brought the totals to 35 and 28 at `43f6682e`. QUI-686 adds the active Folios list on each platform. At `69f97690` there were 36 and 29 groups. QUI-688 through QUI-690 add Links and the separately inventoried Windows archive interval and global shortcut controls. At `476af3a9` the totals were 37 and 32. QUI-691 and QUI-692 add profile download and browsing-data controls. At `04fe9be8` the totals were 38 and 34. QUI-693 extends the same pane with search engine settings. At `e05c8513` the count was 39 and 35. QUI-694 adds the five Autofill switches on both desktops. QUI-699 reuses the Profiles page button for three Autofill managers in the same group. QUI-700, QUI-701 and QUI-704 add compact Recent Downloads rows to each platform. QUI-702, QUI-725 and QUI-726 add the [Space disclosure](space-heading.md) on both desktops. Only Mac has a dedicated heading group. The Windows Space menu remains outside this count. At `2f72986d` there were 42 and 37 groups. QUI-729 adds the empty browser search action on both platforms. QUI-730 adds passive and actionable notifications. QUI-731 mounts keyboard shortcut rows for both hosts. QUI-733 adds two Privacy switches on Windows and the Mac fallback. Mac builds using Lorica do not use this group. QUI-737 extends Links. QUI-738 and QUI-739 add Website Profiles rules and host entry on both platforms. QUI-740 adds Traffic Control ordering and default destinations. QUI-747 adds the Diagnostics switch and retry action on each platform.
 
@@ -25,6 +25,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 | [Sidebar tab context menu](sidebar-view.md) | `tab-menu` | `tab-menu` |
 | [Inline tab title](sidebar-view.md#inline-tab-title--qui-812) | `tab-rename` | `rename` |
 | [Copy Link in the row menu](sidebar-view.md#copy-link--qui-810) | `copy-link` | `copy` |
+| [Folder preview contents](sidebar-view.md#folder-preview--qui-816) | `folder-preview` | `folder-preview` |
 | [Clear on the divider](sidebar-view.md#clear-on-the-divider--qui-815) | — | `clear` |
 | [Workspace rows](sidebar-view.md) and [Move to](move-menu.md) | `tab-row`, `essential`, `folder`, `split` | `rows`, `essentials`, `folders`, `split`, `move` |
 | [Footer and Space selection](sidebar-footer.md) | `sidebar-footer`, `space-select`, `space-header` | `footer` |
@@ -52,6 +53,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 ## Limits of the count
 
 - [Workspace navigation](workspace-navigation.md) covers fitting Spaces, the Library rail and card actions. Overflow, press timing, gestures, card editing and live profile access remain open.
+- QUI-816 renders folder search, empty states and results. Hover transfer, popup geometry and motion are outside the count.
 - QUI-815 renders Clear on both layouts. Only Windows inventories it separately. Hidden focus, reveal motion and actual closure remain open.
 - QUI-813 carries Rename into the combined window. QUI-814 adds Change Icon to the existing ordinary tab menu group. Neither adds a group.
 - QUI-812 opens the inline title field on an ordinary tab and retains failed Windows edits. Saving, native focus, keyboard and visual parity remain open.
