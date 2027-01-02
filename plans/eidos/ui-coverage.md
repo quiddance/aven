@@ -1,11 +1,11 @@
 # Eidos UI coverage · 2 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-847. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-849. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
-| Mac | 66 of 209 (31.6%) | 143 |
-| Windows | 62 of 172 (36.0%) | 110 |
+| Mac | 67 of 209 (32.1%) | 142 |
+| Windows | 63 of 172 (36.6%) | 109 |
 
 At `116404ee` the same inventory had 30 Mac and 23 Windows groups. QUI-680 through QUI-683 brought the totals to 34 and 26 at `7dc7a608`. QUI-685 adds Media on Mac and separate Media and Clipboard rows on Windows. QUI-684 extends the existing Library search group. That brought the totals to 35 and 28 at `43f6682e`. QUI-686 adds the active Folios list on each platform. At `69f97690` there were 36 and 29 groups. QUI-688 through QUI-690 add Links and the separately inventoried Windows archive interval and global shortcut controls. At `476af3a9` the totals were 37 and 32. QUI-691 and QUI-692 add profile download and browsing-data controls. At `04fe9be8` the totals were 38 and 34. QUI-693 extends the same pane with search engine settings. At `e05c8513` the count was 39 and 35. QUI-694 adds the five Autofill switches on both desktops. QUI-699 reuses the Profiles page button for three Autofill managers in the same group. QUI-700, QUI-701 and QUI-704 add compact Recent Downloads rows to each platform. QUI-702, QUI-725 and QUI-726 add the [Space disclosure](space-heading.md) on both desktops. Only Mac has a dedicated heading group. The Windows Space menu remains outside this count. At `2f72986d` there were 42 and 37 groups. QUI-729 adds the empty browser search action on both platforms. QUI-730 adds passive and actionable notifications. QUI-731 mounts keyboard shortcut rows for both hosts. QUI-733 adds two Privacy switches on Windows and the Mac fallback. Mac builds using Lorica do not use this group. QUI-737 extends Links. QUI-738 and QUI-739 add Website Profiles rules and host entry on both platforms. QUI-740 adds Traffic Control ordering and default destinations. QUI-747 adds the Diagnostics switch and retry action on each platform.
 
@@ -34,6 +34,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 | [Library rail](library-rail.md) and [Manage Spaces](spaces-board.md) | `library`, `space-manager` | `library`, `manager` |
 | [Archive and downloads](archive-field.md) | `library-search`, `archive`, `downloads`, `transfer` | `library-search`, `archive`, `downloads`, `transfers` |
 | [Profile History](history-view.md) | `history` | — |
+| [Library download actions](download-view.md#library-actions--qui-848) | `file-actions` | `download-actions` |
 | [Recent Downloads](recent-downloads.md) | `recent-downloads` | `recent-downloads` |
 | [Media and Clipboard](media-list.md) | `media-library` | `media-panel`, `clipboard` |
 | [Active Folios list](folios-list.md) | `folio-library` | `folios` |

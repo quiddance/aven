@@ -2,7 +2,8 @@
 
 [DownloadView](../../platforms/desktop/download-view/src/lib.rs) is an
 inactive presentation of synthetic rows. It has no file, profile, browser,
-engine or network access. It does not implement selection, menus, file
+engine or network access. The optional Library menu below adds proposals for regular rows.
+The preview does not implement selection, file
 activation, preview, search, history, thumbnails or the aggregate indicator.
 
 ## Owner contract
@@ -98,3 +99,45 @@ These checks exercise control properties and synthetic invocation.
 Compare pixels against main and verify compact rows, actual pointer
 tracking, focus through refresh, native motion, assistive announcements
 and live authorization before activation.
+
+## Library actions · QUI-848
+
+On 2 January 2027 UTC the opt-in regular Library preview extends the same
+rows. Compare [Mac DownloadActions](../../platforms/macos/Sources/AvenUI/DownloadViews.swift)
+and [Windows LibraryView](../../platforms/windows/WinUI/LibraryView.h)
+at main `40c5a02f`. Keep Recent Downloads on the existing contract.
+
+The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopDownloadRows.swift)
+uses [DownloadPresentation](../../core/Sources/AvenCore/MediaAndCapture.swift)
+and current host evidence to provide an optional menu per row. Each entry
+has an action, label and enabled state. The [shared view](../../platforms/desktop/download-view/src/menu.rs)
+uses a single Eidos menu for secondary activation and the trailing Actions
+button, named for the file. Both routes use the same list in display order.
+Insert a separator before Hide from Aven when another item precedes it.
+A choice sends `menu.` followed by the action in the existing verb slot.
+Playback and menu choices consume the same frame.
+
+Mac uses the file type in Open and Copy, allows verified Preview and
+names Finder. Windows uses Copy File and Show in File Explorer. Withhold
+unsupported Windows commands, including direct playback when the host
+withdraws permission. Unavailable Mac file choices stay disabled. Suppress
+Copy Download Link on screenshots. Require an eligible web source before
+allowing that action. These checks can restrict actions that main still shows.
+
+Enable menus only for a synthetic, regular, selected-profile Library.
+Keep file paths, source addresses, profile and file identities out of view
+data. Recheck exact identity, native path form, source, grant and access
+before returning a proposal. The host must verify the file again immediately
+before any future operation. No file or clipboard operation is connected.
+
+Reserve 16 menu slots and 16 more for replacement on Eidos #63. Reject
+oversized sets instead of truncating them. Capacity beyond the preview,
+the destructive Mac Move to Trash role, Rename, native input, dismissal,
+accessibility and visual parity remain open.
+
+[Swift tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopDownloadRowsTests.swift)
+and [Rust tests](../../platforms/desktop/download-view/tests/controls.rs)
+exercise revocation, disabled items, replay and replacement. The
+[paired exchange](../../platforms/desktop/download-view/examples/recent_downloads_exchange.rs)
+opens the Actions menu and returns the Copy File proposal for a synthetic
+completed row on each layout.

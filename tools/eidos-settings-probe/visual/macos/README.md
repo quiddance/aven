@@ -197,3 +197,25 @@ inactive, active and inactive in the tab selection, in that order.
 Require `PASS captured 12 synthetic regular tab frames` four times and
 verify all 53 files including the required matrix, four manifests and
 48 raw frames. Compare the entire row and require stable repeats.
+
+## Page loading badge · QUI-849
+
+Pass `--loading` to [build.py](build.py) with the same pinned reference,
+objects, host and archive checks as Regular tab rows. The source checks
+cover [PageLoadingIndicator.swift](../../../../platforms/macos/Sources/AvenUI/PageLoadingIndicator.swift)
+and the [pane placement](../../../../platforms/macos/Sources/AvenUI/SplitBoard.swift)
+on main. The reference instantiates the original PageStatusControls
+with an empty accessory. The [other side](../../src/loading_capture.rs)
+retains a single Eidos loading ring for the duration of the capture.
+Neither side opens a browser or performs navigation.
+
+Use the binaries in `.local/visual-loading-mac` with the same bundled
+resources and hidden guest protocol. Expect a 320 by 180 pane with
+20% and 85% progress in light and dark appearance. Both sides use a
+black pane in light appearance and a white pane in dark appearance.
+Mid-gray reference samples shifted under the guest color profile.
+The checks require a solid pane, visible badge and distinct arc coverage.
+Compare the entire original viewport. Require four
+`PASS captured 4 synthetic loading frames` results, four manifests,
+the required matrix and sixteen raw captures across both repeats.
+Do not accept a static capture as evidence of animation or input.

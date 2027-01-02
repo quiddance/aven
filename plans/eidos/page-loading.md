@@ -35,3 +35,16 @@ outside the native page until pointer pass-through and accessibility are
 verified together. Exact arc motion and stroke, native percentage speech,
 shadow, page opacity, placement beside other controls and layering above
 the Windows page need separate native checks. No browser is attached.
+
+## Paired Mac reference · QUI-849
+
+On 2 January 2027 UTC the [Mac collector](../../tools/eidos-settings-probe/visual/macos/README.md)
+ran main `40c5a02f` and candidate `4e3c3e93` with Eidos #63 twice each in
+the disposable guest. Both repeats matched their own first run exactly.
+All four cross-build pairs differed, with 5,190 changed pixels across
+230,400 compared. At 20% and 85% progress the light frames differed by
+545 and 1,007 pixels. The dark frames differed by 1,721 and 1,917.
+Differences were confined to the badge and shadow region. The report
+SHA-256 is `8460e3c3de4dd1ea577f796be1e8c3006336a0b204255a160a55e4a514d112ac`.
+Keep the native indicator. Windows needs the Chromium Views reference
+in the actual pane. A WinUI reproduction cannot establish that comparison.
