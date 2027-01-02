@@ -5,6 +5,8 @@ mod rail;
 pub use rail::{LibraryRail, RailAction, RailFrame, RailLayout, RailSection};
 pub mod board;
 mod field;
+mod folder;
+pub use folder::FolderPreview;
 pub mod folios;
 mod history;
 pub use field::LibraryField;
@@ -16,6 +18,32 @@ use eidos::{batch, signal, style, Signal, Ui};
 pub use search::{ArchiveSearch, SearchFrame, SearchIssue};
 use serde::Deserialize;
 use std::{collections::HashSet, rc::Rc};
+
+// A derived struct alone also accepts positional arrays.
+#[derive(PartialEq)]
+struct Object<T>(T);
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(data: D) -> Result<Self, D::Error> {
+        struct Named<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
+            type Value = Object<T>;
+            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.write_str("a named row object")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        data.deserialize_map(Named(std::marker::PhantomData))
+    }
+}
+
+fn text(value: &str, max: usize) -> bool {
+    value.len() <= max && !value.trim().is_empty() && !value.contains(char::is_control)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

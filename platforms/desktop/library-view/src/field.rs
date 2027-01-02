@@ -6,11 +6,12 @@ use std::{cell::Cell, rc::Rc};
 
 const CLEAR: &str = "Clear Search";
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Appearance {
     Header,
     ArchiveProbe,
     History,
+    Folder(Rc<dyn Fn(&eidos::Element)>),
 }
 
 struct Admission {
@@ -106,7 +107,7 @@ impl LibraryField {
             move |ui| {
                 if let Some(state) = weak.upgrade() {
                     let query = signal(state.seed.take());
-                    editor(ui, state, label.clone(), query, focus, appearance);
+                    editor(ui, state, label.clone(), query, focus, appearance.clone());
                 }
             },
         );
@@ -142,14 +143,14 @@ impl Drop for LibraryField {
     }
 }
 
-fn glyph(ui: &mut Ui, icon: char) {
+fn glyph(ui: &mut Ui, icon: char, size: f32) {
     let family = if cfg!(target_os = "windows") {
         "ms-appx:///AvenIcons.ttf#Aven Interface Icons"
     } else {
         "Aven Interface Icons"
     };
     ui.decorative_text(move || icon.to_string()).style(move || {
-        style! {font_family:family, font_size:16, inset_free_text:true, secondary_text:true, shrink:0}
+        style! {font_family:family, font_size:size, inset_free_text:true, secondary_text:true, shrink:0}
     });
 }
 
@@ -162,18 +163,27 @@ fn editor(
     appearance: Appearance,
 ) {
     let header = matches!(appearance, Appearance::Header);
+    let folder = matches!(appearance, Appearance::Folder(_));
     let row = ui.row(style! {}, |ui| {
-        if header {
-            glyph(ui, '\u{F132}');
+        if header || folder {
+            glyph(ui, '\u{F132}', if folder {14.} else {16.});
         }
-        let field = ui.input(label, query.clone());
-        field.automation_id("library.search");
+        let field = ui.input(label.clone(), query.clone());
+        if let Appearance::Folder(bind) = &appearance {
+            field.input_placeholder(move || format!("{label}…"));
+            field.plain_input(0, 0);
+            bind(&field);
+        } else {
+            field.automation_id("library.search");
+        }
         if header {
             field.plain_input_content_bounds(0, 0);
         }
         field.style(move || {
             let mut style = style! {grow:1, shrink:1, min_width:0, secondary_placeholder:true};
-            if header {
+            if folder {
+                style.font_size = Some(13.);
+            } else if header {
                 style.font_size = Some(14.);
                 style.font_weight = Some(500);
             }
@@ -186,8 +196,8 @@ fn editor(
         if focus {
             field.request_focus();
         }
-        // The native History sheet clears by editing the field itself.
-        if matches!(appearance, Appearance::History) {
+        // History and folder previews clear by editing the field itself.
+        if folder || matches!(appearance, Appearance::History) {
             return;
         }
         let visible = query.clone();
@@ -204,7 +214,7 @@ fn editor(
                 }
             };
             let button = if header {
-                let button = ui.button_content(CLEAR, click, |ui| glyph(ui, '\u{F1F1}'));
+                let button = ui.button_content(CLEAR, click, |ui| glyph(ui, '\u{F1F1}', 16.));
                 button.style(|| style! {width:28, height:28, padding:0, radius:14,
                     align:Align::Center, justify:Justify::Center, button_variant:ButtonVariant::Plain});
                 button.tooltip(|| CLEAR.into());
@@ -217,6 +227,9 @@ fn editor(
     });
     let scheme = ui.color_scheme();
     row.style(move || {
+        if folder {
+            return style! {height:46,padding_x:12,gap:9,align:Align::Center,shrink:0,min_width:0};
+        }
         if !header {
             return style! {grow:0, shrink:0};
         }
