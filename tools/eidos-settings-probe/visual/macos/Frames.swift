@@ -233,10 +233,22 @@ struct Frame {
             }
         }
         #if NEW_TAB
-            // A blank viewport is never a valid resting row, even if both sides match.
-            guard let background = bytes.first,
-                stride(from: 0, to: bytes.count, by: 4).contains(where: { abs(Int(bytes[$0]) - Int(background)) > 16 })
-            else { throw Issue.image }
+            // Check the 12pt inset glyph and title independently in logical points.
+            // These checks never alter the full viewport saved below.
+            guard stride(from: 3, to: bytes.count, by: 4).allSatisfy({ bytes[$0] == 255 }) else { throw Issue.image }
+            func inkArea(_ xRange: Range<Int>) -> CGFloat {
+                var pixels = 0
+                for y in Int(8 * scale)..<Int(28 * scale) {
+                    for x in Int(CGFloat(xRange.lowerBound) * scale)..<Int(CGFloat(xRange.upperBound) * scale) {
+                        let offset = (y * bitmap.pixelsWide + x) * 4
+                        if (0..<3).allSatisfy({ abs(Int(bytes[offset + $0]) - Int(bytes[$0])) > 16 }) {
+                            pixels += 1
+                        }
+                    }
+                }
+                return CGFloat(pixels) / (scale * scale)
+            }
+            guard inkArea(12..<26) >= 6, inkArea(34..<100) >= 32 else { throw Issue.image }
         #endif
         try bytes.write(to: dest.appendingPathComponent(id + ".raw"), options: .withoutOverwriting)
         var row = try metadata(scale: scale)

@@ -1,4 +1,4 @@
-"""Package four verified WinUI Profiles or icon preset captures for desktop_snapshots.py paired.
+"""Package four verified WinUI Profiles, icon preset or New Tab captures for desktop_snapshots.py paired.
 
 Supply each binary stream and its recorded SHA-256 only after checking the
 collector's exit status and stderr PASS marker. Basenames identify individual runs.
@@ -13,8 +13,8 @@ from pathlib import Path
 MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
 PRESET_MAIN = "1e654a7df75cfda617b6b91ee2bd684488b9af43"
 CURRENT_PRESET_MAIN = "4c7d4e1cc79047bea07133dc43fdff39b64df176"
+NEW_TAB_MAIN = "40c5a02ff465a0097dd6cb204c49282e9c7a5246"
 ROLES = {"ref1": "main", "cand1": "candidate", "ref2": "main", "cand2": "candidate"}
-HEIGHT = 216
 
 
 def environment(fields):
@@ -29,29 +29,29 @@ def environment(fields):
     return dict(os=os_version, locale=language, contrast=contrast, motion=motion, scale_percent=100)
 
 
-def frame(context, theme, width, index, presets):
-    state = ("circle", "person")[index] if presets else ("work", "personal")[index]
+def frame(context, theme, width, index, *, height, journey, states):
+    state, selection = states[index]
     return dict(
         context,
         id=f"{theme}-{width}-{state}",
-        journey="icon-presets" if presets else "settings-profiles",
+        journey=journey,
         input=f"mount-{index}",
         state=state,
         theme=theme,
         width=width,
-        height=HEIGHT,
+        height=height,
         format="bgra",
         renderer="winui",
         capture_api="RenderTargetBitmap",
         color_space="srgb",
         alpha="premultiplied",
         focus="none",
-        selection=("preset-0", "preset-32")[index] if presets else f"profile-{index}",
+        selection=selection,
         clock="layout-2x-commit-100ms",
     )
 
 
-def read_capture(path, expected, role, context, cases):
+def read_capture(path, expected, role, context, cases, height):
     if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
         raise ValueError("expected independent capture files")
     digest = hashlib.sha256()
@@ -60,13 +60,13 @@ def read_capture(path, expected, role, context, cases):
         for theme, width, index in cases:
             header = stream.readline(256)
             fields = header.decode("ascii").split(" ")
-            if fields[5:] != [role, theme, str(index), str(width), f"{HEIGHT}\n"]:
+            if fields[5:] != [role, theme, str(index), str(width), f"{height}\n"]:
                 raise ValueError("unexpected frame header or order")
             current = environment(fields[:5])
             if context is not None and context != current:
                 raise ValueError("capture environment changed")
             context = current
-            size = width * HEIGHT * 4
+            size = width * height * 4
             pixels = stream.read(size)
             if len(pixels) != size or pixels.count(pixels[:4]) == size // 4 or not any(pixels[3::4]):
                 raise ValueError("truncated or blank frame")
@@ -95,13 +95,23 @@ def package(args):
     captures = {}
     runs = set()
     context = None
-    widths = (462, 410) if args.presets else (610, 510)
-    cases = [(theme, width, index) for theme in ("light", "dark") for width in widths for index in (0, 1)]
     if args.preset_reference and not args.presets:
         raise ValueError("--preset-reference requires --presets")
-    reference = (args.preset_reference or PRESET_MAIN) if args.presets else MAIN
-    if args.presets and args.candidate_revision == reference:
-        raise ValueError("expected a distinct preset candidate")
+    if args.new_tab:
+        reference = NEW_TAB_MAIN
+        widths, height = (300, 244), 36
+        journey, states = "sidebar-new-tab", (("resting", "none"),)
+    elif args.presets:
+        reference = args.preset_reference or PRESET_MAIN
+        widths, height = (462, 410), 216
+        journey, states = "icon-presets", (("circle", "preset-0"), ("person", "preset-32"))
+    else:
+        reference = MAIN
+        widths, height = (610, 510), 216
+        journey, states = "settings-profiles", (("work", "profile-0"), ("personal", "profile-1"))
+    if (args.presets or args.new_tab) and args.candidate_revision == reference:
+        raise ValueError("expected a distinct candidate")
+    cases = [(theme, width, index) for theme in ("light", "dark") for width in widths for index in range(len(states))]
     for name, role in ROLES.items():
         source, digest = getattr(args, name)
         path = Path(source)
@@ -109,10 +119,10 @@ def package(args):
         if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9._+-]*", run) or run.lower() in runs | {"unknown"}:
             raise ValueError("invalid or reused run identifier")
         runs.add(run.lower())
-        context, images = read_capture(path, digest, role, context, cases)
+        context, images = read_capture(path, digest, role, context, cases, height)
         captures[name] = (run, images)
 
-    required = [frame(context, *case, args.presets) for case in cases]
+    required = [frame(context, *case, height=height, journey=journey, states=states) for case in cases]
     args.output.mkdir(mode=0o700)
     for name, (run, images) in captures.items():
         directory = args.output / name
@@ -132,7 +142,9 @@ def package(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("output", type=Path, metavar="NEW_DIR")
-    parser.add_argument("--presets", action="store_true", help="require the AVEN_PRESET_CAPTURE raster set")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--new-tab", action="store_true", help="require the AVEN_NEW_TAB_CAPTURE raster set")
+    mode.add_argument("--presets", action="store_true", help="require the AVEN_PRESET_CAPTURE raster set")
     parser.add_argument(
         "--preset-reference",
         choices=(PRESET_MAIN, CURRENT_PRESET_MAIN),
