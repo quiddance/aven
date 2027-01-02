@@ -7,6 +7,9 @@ using Button = controls::Button;
 using Field = controls::TextBox;
 constexpr auto heading = L"space-pins-disclosure";
 constexpr auto downloads = L"sidebar.downloads";
+constexpr auto createButton = L"sidebar.create";
+constexpr auto workId = L"sidebar.space.AAAAAAAA-BBBB-CCCC-DDDD-000000000001";
+constexpr auto homeId = L"sidebar.space.AAAAAAAA-BBBB-CCCC-DDDD-000000000012";
 constexpr auto archive = L"library.archived";
 constexpr auto spaces = L"library.spaces";
 constexpr auto back = L"library.back";
@@ -68,8 +71,12 @@ struct Probe : HiddenHost<Probe> {
   std::string_view pending;
   Button entry{nullptr}, rail{nullptr}, exitButton{nullptr}, tab{nullptr};
 
-  void Mount() {
-    auto* app = aven_workspace_probe_create(2);
+  uint32_t footerStep = 1;
+  Button retiredHome{nullptr};
+
+  void Mount() { Attach(aven_workspace_probe_create(2)); }
+
+  void Attach(EidosUi* app) {
     Require(app != nullptr, "missing workspace factory");
     surface.Attach(panel, app, this, [](void* context, EidosBytes payload) {
       auto& probe = *static_cast<Probe*>(context);
@@ -414,6 +421,99 @@ struct Probe : HiddenHost<Probe> {
     Ready(heading);
     VerifyRows(0);
     tab = rail = exitButton = entry = nullptr;
+    panel.Children().Clear();
+    surface.Dispose();
+
+    phase = "regular window with footer";
+    Attach(aven_footer_probe_create(2));
+    NextFooter();
+  }
+
+  // Both the snapshot and expected intent have process lifetime.
+  std::string_view FooterSample(bool event) const {
+    const auto bytes = aven_footer_probe_sample(2, footerStep, event ? 1 : 0);
+    Require(bytes.data && bytes.len, "missing regular footer sample");
+    return {reinterpret_cast<const char*>(bytes.data), bytes.len};
+  }
+
+  void NextFooter() {
+    Require(pending.empty(), "missing footer event");
+    surface.Snapshot(FooterSample(false));
+    Later(&Probe::VerifyFooter);
+  }
+
+  void VerifyFooter() {
+    phase = "regular footer controls";
+    for (auto id : {downloads, createButton, workId, homeId}) {
+      if (Await(id, &Probe::VerifyFooter))
+        return;
+    }
+    const auto library = Ready(downloads);
+    const auto create = Ready(createButton);
+    const auto work = Ready(workId);
+    const auto home = Ready(homeId);
+    Require(AX::GetName(library) == L"Downloads" &&
+                AX::GetName(create) == L"Create New" &&
+                AX::GetName(work) == L"Space Work" &&
+                AX::GetName(home) == L"Space Home" &&
+                AX::GetItemStatus(work) == L"Selected" &&
+                AX::GetItemStatus(home).empty(),
+            "wrong footer labels or selected Space");
+    const auto origin = [&](const Button& button) {
+      return button.TransformToVisual(surface.root).TransformPoint({0, 0});
+    };
+    const auto y = origin(work).Y;
+    for (const auto& button : {library, create, work, home}) {
+      Require(button.ActualWidth() == 28 && button.ActualHeight() == 28 &&
+                  origin(button).Y == y && y >= 0 && y + 28 <= 670,
+              "wrong footer target geometry");
+    }
+    const bool reversed = footerStep == 2;
+    Require(origin(reversed ? create : library).X == 12 &&
+                origin(reversed ? library : create).X + 28 == 320 - 12 &&
+                origin(work).X + 28 + 8 == origin(home).X &&
+                origin(work).X + origin(home).X + 28 == 320,
+            "wrong footer order, insets or Space spacing");
+    if (footerStep == 4) {
+      retiredHome = home;
+      ++footerStep;
+      surface.Snapshot(FooterSample(false));
+      Later(&Probe::ReplayFooter);
+      return;
+    }
+    const auto target = footerStep == 1 ? downloads
+                        : reversed      ? createButton
+                                        : homeId;
+    Invoke(target, FooterSample(true), &Probe::FooterDelivered);
+  }
+
+  void RequireNoFooter() {
+    Require(pending.empty(), "missing or unexpected footer intent");
+    surface.root.UpdateLayout();
+    for (auto id : {downloads, createButton, workId, homeId}) {
+      xaml::DependencyObject found{nullptr};
+      Find(surface.root, id, found);
+      Require(!found, "retired footer remained visible");
+    }
+  }
+
+  void FooterDelivered() {
+    phase = "consumed footer";
+    RequireNoFooter();
+    ++footerStep;
+    NextFooter();
+  }
+
+  void ReplayFooter() {
+    phase = "retired regular footer";
+    RequireNoFooter();
+    xaml::Automation::Peers::ButtonAutomationPeer(retiredHome).Invoke();
+    Later(&Probe::FinishFooter);
+  }
+
+  void FinishFooter() {
+    RequireNoFooter();
+    retiredHome = nullptr;
     panel.Children().Clear();
     surface.Dispose();
     Shutdown();

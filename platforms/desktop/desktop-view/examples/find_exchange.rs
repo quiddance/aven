@@ -621,6 +621,28 @@ fn find_batches(host: Host, address: &str) {
         .all(|n| ![field, previous, next, close].contains(&n.id)));
 }
 
+fn footer(host: Host, address: &str) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    mount_window_with_page(&mut ui, line(), host).unwrap();
+    let mut retained = None;
+    let outer = match host {
+        Host::Mac => "View Library",
+        Host::Windows => "Downloads",
+    };
+    for label in [outer, "Space Home", "Create New"] {
+        frame(&mut ui);
+        let page = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+        let controls = [node(&ui, FIELD).id, node(&ui, address).id, page];
+        assert_eq!(*retained.get_or_insert(controls), controls);
+        assert_eq!(node(&ui, FIELD).text, QUERY);
+        node(&ui, "Space Work");
+        let button = node(&ui, label).id;
+        event(&mut ui, button, 0, "", 0);
+        assert!(ui.inspect().iter().all(|n| n.label != label));
+    }
+    frame(&mut ui);
+}
+
 fn main() {
     journey();
     journey();
@@ -644,4 +666,6 @@ fn main() {
     sidebar_artwork(Host::Windows, "example.test");
     find_batches(Host::Mac, "Address bar");
     find_batches(Host::Windows, "example.test");
+    footer(Host::Mac, "Address bar");
+    footer(Host::Windows, "example.test");
 }

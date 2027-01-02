@@ -977,3 +977,6 @@ mod artwork;
 
 #[path = "support/page_loading.rs"]
 mod page_loading;
+
+#[path = "support/footer.rs"]
+mod footer;

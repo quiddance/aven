@@ -70,6 +70,7 @@ type RenameEdit = Box<dyn Fn(&str, u64, &str) -> bool>;
 struct SidebarHost {
     platform: Platform,
     menu: HostOutput,
+    footer: HostOutput,
     rename: Option<(RenameEdit, HostOutput)>,
 }
 
@@ -79,6 +80,7 @@ pub struct DesktopView {
     _receiver: Rc<dyn Fn(Intent) -> bool>,
     page: Option<page::Slot>,
     sidebar: SidebarView,
+    footer: Option<host::footer::Slot>,
     heading: Option<(Platform, HeadingView)>,
     commands: CommandSlot,
     editor: Signal<Option<Editor>>,
@@ -100,9 +102,14 @@ impl DesktopView {
         icon: Option<&tab_icon::Slot>,
         emit: impl Fn(Intent) -> bool + 'static,
     ) -> Self {
-        let (platform, menu, rename) = match sidebar_host {
-            Some(host) => (Some(host.platform), Some(host.menu), host.rename),
-            None => (None, None, None),
+        let (platform, menu, rename, footer_emit) = match sidebar_host {
+            Some(host) => (
+                Some(host.platform),
+                Some(host.menu),
+                host.rename,
+                Some(host.footer),
+            ),
+            None => (None, None, None, None),
         };
         let receiver = Rc::new(emit);
         let weak = Rc::downgrade(&receiver);
@@ -115,6 +122,7 @@ impl DesktopView {
         let handle = mounted.clone();
         let mut sidebar = None;
         let mut heading = None;
+        let mut footer = None;
         let pins = emit.clone();
         let empty = emit.clone();
         let commands = CommandSlot::new();
@@ -152,7 +160,7 @@ impl DesktopView {
             );
         };
         ui.row(body, |ui| {
-            ui.column(style! {}, |ui| {
+            let column = ui.column(style! {}, |ui| {
                 let activate = move |intent| {
                     clicks(Intent::Sidebar(intent));
                 };
@@ -172,7 +180,11 @@ impl DesktopView {
                     view = view.with_rename(edit, finish);
                 }
                 sidebar = Some(view);
+                footer = footer_emit.map(|send| host::footer::Slot::mount(ui, send));
             });
+            if let Some(slot) = &footer {
+                slot.constrain(&column);
+            }
             if with_page {
                 let shield = dismiss.map(|send| |ui: &mut Ui| commands.mount_shield(ui, send));
                 page = Some(page::mount(
@@ -196,6 +208,7 @@ impl DesktopView {
             _receiver: receiver,
             commands,
             heading,
+            footer,
             sidebar: sidebar.expect("Eidos builds static containers synchronously"),
             editor,
             mounted,
@@ -347,7 +360,14 @@ impl DesktopView {
         }
     }
 
+    fn clear_footer(&self) {
+        if let Some(slot) = &self.footer {
+            slot.retire();
+        }
+    }
+
     fn clear(&self) {
+        self.clear_footer();
         self.clear_heading();
         self.commands.close();
         self.retire_editor();
