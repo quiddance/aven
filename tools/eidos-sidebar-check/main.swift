@@ -200,6 +200,42 @@ private func checkCounts(_ directory: URL) throws -> Bool {
             try Data(contentsOf: file) == original
         else { return false }
     }
+    return try checkRowIcons(directory, page: page, pixel: pixel)
+}
+
+private func checkRowIcons(_ directory: URL, page: URL, pixel: Data) throws -> Bool {
+    var pin = AvenTab(url: page, title: "Pinned", pinned: true)
+    pin.faviconData = pixel
+    let regular = AvenTab(url: page, title: "Regular")
+    var workspace = Workspace()
+    workspace.spaces[0].tabs = [pin, regular]
+    workspace.spaces[0].selectedTabID = regular.id
+    let original = try JSONEncoder().encode(workspace)
+    for host in [DesktopDynamicPreview.Host.mac, .windows] {
+        let file = directory.appendingPathComponent("row-icons-\(host.rawValue).json")
+        try original.write(to: file, options: .withoutOverwriting)
+        let owner = try DesktopWorkspace(path: file.path)
+        let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
+        let source = DesktopDynamicPreview.Source(state: state, admitted: true, host: host)
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        guard let shown = binding.present(state) else { return false }
+        for id in [state.windowID, state.spaceID, shown.token] { try send(Data(id.uuidString.utf8)) }
+        try send(shown.bytes)
+        for (tab, role) in [(pin, DesktopSidebarIcon.Role.pin), (regular, DesktopSidebarIcon.Role.regular)] {
+            guard
+                let icon = binding.rowIcon(
+                    source, presentation: shown.token, tab: tab.id,
+                    profile: workspace.spaces[0].profileID, revision: 1, role: role),
+                icon.image == (role == .pin ? pixel : Data())
+            else { return false }
+            try send(icon.metadata)
+            try send(JSONEncoder().encode(Array(icon.image)))
+        }
+        guard let reply = readLine(), binding.resolve(Data(reply.utf8), state: state) == .workspace(.selectTab, pin.id),
+            try Data(contentsOf: file) == original
+        else { return false }
+        binding.retire()
+    }
     return true
 }
 

@@ -30,7 +30,8 @@ final class DesktopSidebarBinding {
         let context: UInt64
         var countRevision: UInt64 = 0
         var iconRevisions: [UUID: UInt64] = [:]
-        var essentialHost: DesktopDynamicPreview.Host?
+        var rowIcons = DesktopRowIconBudget()
+        var sidebarHost: DesktopDynamicPreview.Host?
         let headingActive: Bool
         var clearIssued = false
         var clear: DesktopSidebarClear?
@@ -93,10 +94,10 @@ final class DesktopSidebarBinding {
     /// dismissing the current preview. A denied current update clears counts.
     func essentialCounts(_ input: DesktopDynamicPreview.Source, presentation: UUID, revision: UInt64) -> Data? {
         guard let stamp = current, stamp.token == presentation, revision > stamp.countRevision,
-            stamp.essentialHost == nil || stamp.essentialHost == input.host
+            stamp.sidebarHost == nil || stamp.sidebarHost == input.host
         else { return nil }
         current?.countRevision = revision
-        current?.essentialHost = input.host
+        current?.sidebarHost = input.host
         guard input.admitted, isCurrent(input.state), let owner,
             let projection = DesktopEssentialScope(owner, state: input.state), projection.context == stamp.context
         else { return nil }
@@ -108,21 +109,32 @@ final class DesktopSidebarBinding {
     func essentialIcon(
         _ input: DesktopDynamicPreview.Source, presentation: UUID, tab: UUID,
         profile: UUID, revision: UInt64
-    ) -> DesktopEssentialIcon? {
-        iconDelivery(input, presentation: presentation, tab: tab, profile: profile, revision: revision, phase: .issue)
+    ) -> DesktopSidebarIcon? {
+        iconDelivery(
+            input, presentation: presentation, tab: tab, profile: profile, revision: revision, role: nil, phase: .issue)
+    }
+
+    func rowIcon(
+        _ input: DesktopDynamicPreview.Source, presentation: UUID, tab: UUID,
+        profile: UUID, revision: UInt64, role: DesktopSidebarIcon.Role
+    ) -> DesktopSidebarIcon? {
+        iconDelivery(
+            input, presentation: presentation, tab: tab, profile: profile, revision: revision, role: role, phase: .issue
+        )
     }
 
     #if os(macOS)
         /// The caller supplies fresh observations on the same owner loop after
         /// decoding. Never issue a new revision to complete an older request.
         @MainActor
-        func macEssentialIcon(
+        func macSidebarIcon(
             presentation: UUID, tab: UUID, profile: UUID, revision: UInt64,
-            currentSource: () -> DesktopDynamicPreview.Source?
-        ) async -> DesktopEssentialIcon? {
+            role: DesktopSidebarIcon.Role? = nil, currentSource: () -> DesktopDynamicPreview.Source?
+        ) async -> DesktopSidebarIcon? {
             guard !Task.isCancelled, let initial = currentSource(), !Task.isCancelled, initial.host == .mac,
-                let icon = essentialIcon(
-                    initial, presentation: presentation, tab: tab, profile: profile, revision: revision)
+                let icon = iconDelivery(
+                    initial, presentation: presentation, tab: tab, profile: profile, revision: revision, role: role,
+                    phase: .issue)
             else { return nil }
             guard !icon.image.isEmpty else { return icon }
             let converted = await DesktopMacFavicon.prepare(icon.image)
@@ -130,7 +142,7 @@ final class DesktopSidebarBinding {
             else { return nil }
             return iconDelivery(
                 fresh, presentation: presentation, tab: tab, profile: profile, revision: revision,
-                phase: .complete(original: icon.image, converted: converted))
+                role: role, phase: .complete(original: icon.image, converted: converted))
         }
     #endif
 
@@ -141,21 +153,25 @@ final class DesktopSidebarBinding {
 
     private func iconDelivery(
         _ input: DesktopDynamicPreview.Source, presentation: UUID, tab: UUID,
-        profile: UUID, revision: UInt64, phase: IconPhase
-    ) -> DesktopEssentialIcon? {
+        profile: UUID, revision: UInt64, role: DesktopSidebarIcon.Role?, phase: IconPhase
+    ) -> DesktopSidebarIcon? {
         guard let stamp = current, stamp.token == presentation,
-            stamp.essentialHost == nil || stamp.essentialHost == input.host,
+            stamp.sidebarHost == nil || stamp.sidebarHost == input.host,
             isCurrent(input.state), let owner,
             let projection = DesktopEssentialScope(owner, state: input.state), projection.context == stamp.context,
-            projection.tiles.contains(tab), var page = projection.space.tabs.first(where: { $0.id == tab })
+            projection.contains(tab, role: role), var page = projection.space.tabs.first(where: { $0.id == tab })
         else { return nil }
         switch phase {
         case .issue:
-            guard revision > (stamp.iconRevisions[tab] ?? 0) else { return nil }
-            current?.iconRevisions[tab] = revision
-            current?.essentialHost = input.host
+            if role == nil {
+                guard revision > (stamp.iconRevisions[tab] ?? 0) else { return nil }
+                current?.iconRevisions[tab] = revision
+            } else {
+                guard current?.rowIcons.issue(tab, revision: revision) == true else { return nil }
+            }
+            current?.sidebarHost = input.host
         case .complete(let original, let converted):
-            guard stamp.iconRevisions[tab] == revision, page.icon == nil, page.folioID == nil,
+            guard role != nil || stamp.iconRevisions[tab] == revision, page.icon == nil, page.folioID == nil,
                 page.desktopStoredFavicon == original
             else { return nil }
             page.faviconData = converted
@@ -166,10 +182,16 @@ final class DesktopSidebarBinding {
             owner.profileIsAccessible(profile)
         else { return nil }
         let available =
-            (projection.space.dynamicEssentials ?? .init()).source(for: page, playerMatchesProfile: true) != nil
-        return DesktopEssentialIcon(
-            page: page, source: input, presentation: presentation, revision: revision,
-            previewAvailable: available)
+            role == nil
+            && (projection.space.dynamicEssentials ?? .init()).source(for: page, playerMatchesProfile: true) != nil
+        guard
+            let delivery = DesktopSidebarIcon(
+                page: page, source: input, presentation: presentation, revision: revision,
+                previewAvailable: available, role: role)
+        else { return nil }
+        guard role == nil || current?.rowIcons.reserve(tab, revision: revision, bytes: delivery.image.count) == true
+        else { return nil }
+        return delivery
     }
 
     /// Identical rows can be presented again while a native menu is tracking.

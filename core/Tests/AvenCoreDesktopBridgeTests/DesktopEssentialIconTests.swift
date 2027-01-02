@@ -25,7 +25,7 @@ final class DesktopEssentialIconTests: XCTestCase {
         return try DesktopWorkspace(path: file.path, supportsProtection: protected)
     }
 
-    private func metadata(_ icon: DesktopEssentialIcon) throws -> IntegrationData {
+    private func metadata(_ icon: DesktopSidebarIcon) throws -> IntegrationData {
         let text = String(decoding: icon.metadata, as: UTF8.self)
         XCTAssertFalse(text.contains("mail.google.com"))
         XCTAssertFalse(text.contains("secret"))
@@ -43,7 +43,7 @@ final class DesktopEssentialIconTests: XCTestCase {
         let source = Source(state: state, admitted: true, host: .mac)
         func check(_ kind: String, _ key: String = "") throws {
             let icon = try XCTUnwrap(
-                DesktopEssentialIcon(
+                DesktopSidebarIcon(
                     page: page, source: source, presentation: UUID(), revision: 1, previewAvailable: true))
             let frame = try metadata(icon)
             XCTAssertEqual(frame.string("kind"), kind)
@@ -73,7 +73,7 @@ final class DesktopEssentialIconTests: XCTestCase {
         let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
         let token = try XCTUnwrap(binding.present(state)?.token)
         var source = Source(state: state, admitted: true, host: .windows)
-        func icon(_ revision: UInt64) -> DesktopEssentialIcon? {
+        func icon(_ revision: UInt64) -> DesktopSidebarIcon? {
             binding.essentialIcon(source, presentation: token, tab: page.id, profile: profile, revision: revision)
         }
         XCTAssertNil(icon(0))
@@ -107,6 +107,69 @@ final class DesktopEssentialIconTests: XCTestCase {
         XCTAssertNil(binding.essentialIcon(source, presentation: current, tab: page.id, profile: profile, revision: 2))
     }
 
+    func testRowSlotsKeepRevisionsAndBoundCombinedBytes() {
+        var budget = DesktopRowIconBudget()
+        let tabs = (0...256).map { _ in UUID() }
+        for tab in tabs.prefix(256) { XCTAssertTrue(budget.issue(tab, revision: 1)) }
+        XCTAssertFalse(budget.issue(tabs[256], revision: 1))
+        for tab in tabs.prefix(8) { XCTAssertTrue(budget.reserve(tab, revision: 1, bytes: desktopFaviconByteLimit)) }
+        XCTAssertFalse(budget.reserve(tabs[8], revision: 1, bytes: 1))
+        XCTAssertTrue(budget.issue(tabs[0], revision: 2))
+        XCTAssertFalse(budget.reserve(tabs[0], revision: 1, bytes: 1))
+        XCTAssertTrue(budget.reserve(tabs[8], revision: 1, bytes: 1))
+        XCTAssertFalse(budget.issue(tabs[0], revision: 2))
+    }
+
+    func testRowsRequireVisibleRoleAndCurrentProfile() throws {
+        var model = try workspace()
+        let tile = model.spaces[0].tabs[0]
+        let regular = model.spaces[0].tabs[1]
+        var folder = AvenFolder(name: "Folder")
+        folder.collapsed = true
+        var pin = AvenTab(url: tile.url, title: "Private title", pinned: true)
+        pin.folderID = folder.id
+        pin.faviconData = Data([4, 5])
+        model.spaces[0].folders = [folder]
+        model.spaces[0].tabs.insert(pin, at: 1)
+        let owner = try owner(model)
+        let profile = model.spaces[0].profileID
+        var state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: model.selectedSpaceID)
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        var token = try XCTUnwrap(binding.present(state)?.token)
+        var source = Source(state: state, admitted: true, host: .windows)
+        func request(_ page: AvenTab, _ role: DesktopSidebarIcon.Role, _ revision: UInt64 = 1) -> DesktopSidebarIcon? {
+            binding.rowIcon(source, presentation: token, tab: page.id, profile: profile, revision: revision, role: role)
+        }
+        XCTAssertNil(request(pin, .pin))
+        XCTAssertNil(request(tile, .pin))
+        XCTAssertNil(request(regular, .pin))
+        XCTAssertNotNil(request(regular, .regular))
+        XCTAssertNil(request(regular, .regular))
+        state.loadedTabIDs = [pin.id]
+        source = Source(state: state, admitted: true, host: .windows)
+        XCTAssertNil(request(pin, .pin))
+        token = try XCTUnwrap(binding.present(state)?.token)
+        XCTAssertNil(request(pin, .regular))
+        XCTAssertNil(binding.essentialIcon(source, presentation: token, tab: pin.id, profile: profile, revision: 1))
+        let icon = try XCTUnwrap(request(pin, .pin))
+        XCTAssertEqual(icon.image, pin.faviconData)
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: icon.metadata) as? IntegrationData)
+        XCTAssertEqual(
+            Set(frame.keys),
+            ["version", "window", "space", "presentation", "tab", "revision", "style", "role", "kind", "icon"])
+        XCTAssertEqual(frame.string("role"), "pin")
+        XCTAssertNil(
+            binding.rowIcon(source, presentation: token, tab: pin.id, profile: UUID(), revision: 2, role: .pin))
+        XCTAssertNil(request(pin, .pin, 2))
+        source.admitted = false
+        XCTAssertNil(request(pin, .pin, 3))
+        source.admitted = true
+        XCTAssertNil(request(pin, .pin, 3))
+        XCTAssertNotNil(request(pin, .pin, 4))
+        try owner.mutate { $0.spaces[0].tabs[1].icon = "🌐" }
+        XCTAssertNil(request(pin, .pin, 5))
+    }
+
     // The simulated grant uses the same non-Windows backend as DesktopSidebarIntentTests.
     #if !os(Windows)
         func testLockedSpaceCannotDeliverStoredBytes() throws {
@@ -126,6 +189,10 @@ final class DesktopEssentialIconTests: XCTestCase {
                 binding.essentialIcon(
                     input, presentation: token, tab: model.spaces[0].tabs[0].id, profile: model.spaces[0].profileID,
                     revision: 1))
+            XCTAssertNil(
+                binding.rowIcon(
+                    input, presentation: token, tab: model.spaces[0].tabs[1].id, profile: model.spaces[0].profileID,
+                    revision: 1, role: .regular))
         }
     #endif
 }
@@ -177,6 +244,32 @@ final class DesktopEssentialIconTests: XCTestCase {
         }
 
         @MainActor
+        func testRegularMacTIFFRechecksAdmissionAfterPreparing() async throws {
+            var model = try workspace()
+            model.spaces[0].tabs[1].faviconData = try bitmap(.tiff)
+            let owner = try owner(model)
+            let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: model.selectedSpaceID)
+            let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+            let token = try XCTUnwrap(binding.present(state)?.token)
+            for revision in UInt64(1)...2 {
+                var checks = 0
+                let result = await binding.macSidebarIcon(
+                    presentation: token, tab: model.spaces[0].tabs[1].id, profile: model.spaces[0].profileID,
+                    revision: revision, role: .regular
+                ) {
+                    checks += 1
+                    return Source(state: state, admitted: revision == 1 || checks == 1, host: .mac)
+                }
+                XCTAssertEqual(checks, 2)
+                if revision == 1 {
+                    XCTAssertEqual(try decodedPNG(XCTUnwrap(result?.image)).width, 2)
+                } else {
+                    XCTAssertNil(result)
+                }
+            }
+        }
+
+        @MainActor
         func testMacIconCancellationDuringEitherSourceObservation() async throws {
             for cancelAt in [1, 2] {
                 var model = try workspace()
@@ -189,7 +282,7 @@ final class DesktopEssentialIconTests: XCTestCase {
                 let profile = model.spaces[0].profileID
                 let result = await Task { @MainActor in
                     var observations = 0
-                    let icon = await binding.macEssentialIcon(
+                    let icon = await binding.macSidebarIcon(
                         presentation: token, tab: tab, profile: profile, revision: 1
                     ) {
                         observations += 1
@@ -215,7 +308,7 @@ final class DesktopEssentialIconTests: XCTestCase {
             let source = Source(state: state, admitted: true, host: .mac)
             let tab = model.spaces[0].tabs[0].id
             let profile = model.spaces[0].profileID
-            let first = await binding.macEssentialIcon(presentation: token, tab: tab, profile: profile, revision: 1) {
+            let first = await binding.macSidebarIcon(presentation: token, tab: tab, profile: profile, revision: 1) {
                 source
             }
             let icon = try XCTUnwrap(first)
@@ -238,7 +331,7 @@ final class DesktopEssentialIconTests: XCTestCase {
             // Replace authority between decoding and delivery without relying on task timing.
             for replacePresentation in [false, true] {
                 var checks = 0
-                let late = await binding.macEssentialIcon(
+                let late = await binding.macSidebarIcon(
                     presentation: token, tab: tab, profile: profile,
                     revision: replacePresentation ? 4 : 2
                 ) {
