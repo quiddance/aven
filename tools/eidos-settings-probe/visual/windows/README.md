@@ -1,4 +1,4 @@
-# Windows Profiles header capture · QUI-764
+# Windows Profiles header and icon preset captures
 
 [Capture.cpp](Capture.cpp) is a hidden, synthetic raster collector. It reads
 only its own WinUI grid with `RenderTargetBitmap`. Run each side in a fresh
@@ -7,6 +7,8 @@ normal contrast and 100% scaling. Keep stdout binary and stderr separate.
 It never opens the menu or picker, requests focus, activates a window or
 loads a browser profile. [WinFixture.h](../../../eidos-find-probe/native/WinFixture.h)
 supplies the visibility and activation checks, dispatcher and watchdog.
+The default build collects the QUI-764 header. The separate
+[QUI-792 preset build](#icon-preset-viewport--qui-792) uses the same guards.
 
 ## Reference and scope
 
@@ -85,3 +87,34 @@ Then run [desktop_snapshots.py paired](../../../desktop_snapshots.py)
 with the generated required.json, ref1, cand1, ref2 and cand2, the printed
 ref1 manifest hash and both pinned revisions. The shared executable digest
 is expected. The two modes mount different controls.
+
+## Icon preset viewport · QUI-792
+
+Reviewed Aven main `618b8344def7f90cd7be7226a0ccc1ff1b4c07ba` on 2 January
+2027 UTC. Verify the reference inputs above against this revision for
+the preset build. Use the candidate's exact [desktop Eidos pin](../../../check_desktop_components.py)
+and define `AVEN_PRESET_CAPTURE` when compiling `Capture.cpp`. Keep
+`--main` and `--candidate` as the two executable modes.
+
+The reference creates the real [IconPicker](../../../../platforms/windows/WinUI/IconPicker.h)
+with a synthetic catalog key. It removes only the sibling emoji and reset
+footer from the exposed StackPanel before mounting. The preset viewport,
+selection, artwork and loaded handler remain intact. The candidate uses
+`aven_preset_capture_create(2, width, 190)` and one ASCII snapshot byte.
+Both sides mount fresh controls for every selection. Each side reveals
+its own selection without forcing the scroll offsets to match.
+
+Use the same wire format and environment checks as the header build.
+Require exit code zero and `PASS: hidden WinUI preset capture` on stderr.
+Collect eight frames in light then dark, each at 462 then 410 units wide,
+with Circle (byte `0`, preset 0) then Person (byte `1`, preset 32).
+The full 216-unit raster includes 25 units on either side of the 412 or
+360 unit viewport and 13 above and below. The collector checks all catalog
+glyphs, one selected and fully visible tile, and nonuniform pixels inside
+that tile. This last check rejects blank artwork. It does not prove correct
+rendering. Compare every original pixel, including the margins and scrollbar.
+
+Pass `--presets` to `frames.py` for all four runs and use the preset main
+revision above with `desktop_snapshots.py paired`. The diagnostic covers
+the preset grid only. It does not exercise a real profile, the surrounding
+editor, the disclosure button, the emoji controls or keyboard navigation.

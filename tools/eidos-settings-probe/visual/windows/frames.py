@@ -1,4 +1,4 @@
-"""Package four verified WinUI Profiles captures for desktop_snapshots.py paired.
+"""Package four verified WinUI Profiles or icon preset captures for desktop_snapshots.py paired.
 
 Supply each binary stream and its recorded SHA-256 only after checking the
 collector's exit status and stderr PASS marker. Basenames identify individual runs.
@@ -11,9 +11,9 @@ import re
 from pathlib import Path
 
 MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
+PRESET_MAIN = "618b8344def7f90cd7be7226a0ccc1ff1b4c07ba"
 ROLES = {"ref1": "main", "cand1": "candidate", "ref2": "main", "cand2": "candidate"}
 HEIGHT = 216
-CASES = [(theme, width, index) for theme in ("light", "dark") for width in (610, 510) for index in (0, 1)]
 
 
 def environment(fields):
@@ -28,12 +28,12 @@ def environment(fields):
     return dict(os=os_version, locale=language, contrast=contrast, motion=motion, scale_percent=100)
 
 
-def frame(context, theme, width, index):
-    state = ("work", "personal")[index]
+def frame(context, theme, width, index, presets):
+    state = ("circle", "person")[index] if presets else ("work", "personal")[index]
     return dict(
         context,
         id=f"{theme}-{width}-{state}",
-        journey="settings-profiles",
+        journey="icon-presets" if presets else "settings-profiles",
         input=f"mount-{index}",
         state=state,
         theme=theme,
@@ -45,18 +45,18 @@ def frame(context, theme, width, index):
         color_space="srgb",
         alpha="premultiplied",
         focus="none",
-        selection=f"profile-{index}",
+        selection=("preset-0", "preset-32")[index] if presets else f"profile-{index}",
         clock="layout-2x-commit-100ms",
     )
 
 
-def read_capture(path, expected, role, context):
+def read_capture(path, expected, role, context, cases):
     if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
         raise ValueError("expected independent capture files")
     digest = hashlib.sha256()
     frames = []
     with path.open("rb") as stream:
-        for theme, width, index in CASES:
+        for theme, width, index in cases:
             header = stream.readline(256)
             fields = header.decode("ascii").split(" ")
             if fields[5:] != [role, theme, str(index), str(width), f"{HEIGHT}\n"]:
@@ -94,6 +94,9 @@ def package(args):
     captures = {}
     runs = set()
     context = None
+    widths = (462, 410) if args.presets else (610, 510)
+    cases = [(theme, width, index) for theme in ("light", "dark") for width in widths for index in (0, 1)]
+    reference = PRESET_MAIN if args.presets else MAIN
     for name, role in ROLES.items():
         source, digest = getattr(args, name)
         path = Path(source)
@@ -101,10 +104,10 @@ def package(args):
         if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9._+-]*", run) or run.lower() in runs | {"unknown"}:
             raise ValueError("invalid or reused run identifier")
         runs.add(run.lower())
-        context, images = read_capture(path, digest, role, context)
+        context, images = read_capture(path, digest, role, context, cases)
         captures[name] = (run, images)
 
-    required = [frame(context, *case) for case in CASES]
+    required = [frame(context, *case, args.presets) for case in cases]
     args.output.mkdir(mode=0o700)
     for name, (run, images) in captures.items():
         directory = args.output / name
@@ -113,7 +116,7 @@ def package(args):
         for metadata, pixels in zip(required, images, strict=True):
             save(directory / (metadata["id"] + ".raw"), pixels)
             frames.append(dict(metadata, sha256=hashlib.sha256(pixels).hexdigest()))
-        revision = MAIN if ROLES[name] == "main" else args.candidate_revision
+        revision = reference if ROLES[name] == "main" else args.candidate_revision
         manifest(
             directory / "manifest.json",
             dict(platform="windows", frames=frames, run=run, build=args.build, revision=revision),
@@ -124,6 +127,7 @@ def package(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("output", type=Path, metavar="NEW_DIR")
+    parser.add_argument("--presets", action="store_true", help="require the AVEN_PRESET_CAPTURE raster set")
     parser.add_argument("--build", required=True, metavar="EXE_SHA256")
     parser.add_argument("--candidate-revision", required=True)
     for name in ROLES:
