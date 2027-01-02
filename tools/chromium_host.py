@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import json
+import os
 import subprocess
 import sys
 
@@ -19,6 +20,7 @@ MAC = "engines"
 TREES = (MAC, "aven-linux-cross", "aven-windows-cross")
 PIN = release_plan.MAC.lock
 MAIN = "refs/remotes/origin/main"
+PENDING = "chromium-pending.json"
 
 
 def active(root):
@@ -42,13 +44,19 @@ def local_roots(root, *, reporting=False):
             yield local
 
 
-def slots(local, kind):
+def slots(local, kind, *, reporting=False):
     directory = local / kind
     if directory.exists() or directory.is_symlink():
         sessions.identity(directory)
         for entry in sorted(directory.iterdir()):
             if entry.is_symlink() or entry.is_dir():
-                sessions.identity(entry)
+                try:
+                    sessions.identity(entry)
+                except (OSError, ValueError) as error:
+                    if not reporting:
+                        raise
+                    print(f"Skipped {entry}: {error}")
+                    continue
                 yield entry
 
 
@@ -60,7 +68,7 @@ def revision(slot):
     if not (src / ".git").exists() and not (src / ".git").is_symlink():
         return None  # Never let Git fall through to the enclosing Aven repository.
     sessions.identity(src / ".git")
-    return sessions.git(src, "rev-parse", "HEAD")
+    return sessions.git(src, "--git-dir=.git", "rev-parse", "--verify", "HEAD")
 
 
 def protected(local, head, pin):
@@ -76,9 +84,13 @@ def protected(local, head, pin):
 
 
 @contextlib.contextmanager
-def operation(root, lock, *, explicit):
+def operation(root, lock, *, explicit, action="sync"):
     """Serialize local engine CLI producers across the linked worktrees."""
-    with sessions.lease(sessions.storage(root), "chromium.lock"):
+    store = sessions.storage(root)
+    with sessions.lease(store, "chromium.lock"):
+        pending = store / PENDING
+        if pending.exists() or pending.is_symlink():
+            raise ValueError(f"Verify interrupted Chromium producer retirement before reuse: {pending}")
         ref, pin = active(root)
         candidate = lock != pin
         if candidate and (
@@ -105,7 +117,21 @@ def operation(root, lock, *, explicit):
                     continue
                 if candidate or not target.exists():
                     raise ValueError(f"Review the existing Chromium staging slot before allocating another: {slot}")
-        yield
+        # A killed parent drops its flock even if gclient or Ninja survives.
+        # Record intent before any child starts. Leave it on interruption.
+        record = dict(pid=os.getpid(), action=action, target=str(target), lock=lock)
+        sessions.write_record(pending, record)
+        try:
+            yield
+        except (OSError, ValueError):
+            pending.unlink()
+            raise
+        except subprocess.CalledProcessError as error:
+            if 0 < error.returncode < 128:
+                pending.unlink()
+            raise
+        else:
+            pending.unlink()
 
 
 def describe(label, lock, pin):
@@ -118,6 +144,9 @@ def report(root, *, measure=False):
     print(f"Chromium pin ({ref}): {pin['version']} {pin['commit']}")
     describe("Worktree", engine.read_lock(root / PIN), pin)
     print("Engine storage · report only · source HEAD does not verify binaries")
+    pending = sessions.common(root) / ".local/build-sessions" / PENDING
+    if pending.exists() or pending.is_symlink():
+        print(f"Active or interrupted Chromium operation: {pending}")
     seen = set()
     for local in local_roots(root, reporting=True):
         for name in (
@@ -135,7 +164,7 @@ def report(root, *, measure=False):
                     print(f"Unverified receipt (skipped): {path}")
         for kind in TREES:
             try:
-                inventory = list(slots(local, kind))
+                inventory = list(slots(local, kind, reporting=True))
             except (OSError, ValueError) as error:
                 print(f"Incomplete inventory for {local / kind}: {error}")
                 continue
@@ -143,7 +172,7 @@ def report(root, *, measure=False):
                 try:
                     head = revision(slot)
                 except (OSError, ValueError, subprocess.CalledProcessError) as error:
-                    print(f"Unverified source {slot}: {error}")
+                    show_size(slot, f"unverified source ({error})", measure)
                     continue
                 state = "no source HEAD"
                 if head:
@@ -180,6 +209,8 @@ def check(root):
 
     ref, pin = active(root)
     print(f"Chromium pin ({ref}): {pin['version']} {pin['commit']}")
+    caller = engine.read_lock(root / PIN)
+    describe("Worktree", caller, pin)
     upstream = published("main")
     describe("Aven main", upstream, pin)
     tag = release_plan.previous_tag(pages("releases"))
@@ -203,6 +234,8 @@ def check(root):
     print(f"Broad Mac ARM64 Stable: {version} {commit} · {action}")
     if pin != upstream:
         raise ValueError("Local pin differs from Aven main. Fetch origin main and review before building.")
+    if caller != pin:
+        raise ValueError("Worktree lock differs from the reviewed pin. Check the task checkout before building.")
 
 
 if __name__ == "__main__":

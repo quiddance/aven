@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,41 @@ class HostTests(unittest.TestCase):
             sync.assert_not_called()
         self.assertFalse((self.tree / ".local/engines").exists())
 
+    def test_redirected_cli_lock_cannot_truncate_a_receipt(self):
+        self.local.mkdir()
+        receipt = self.local / "accepted.json"
+        receipt.write_text("protected")
+        guard = self.local / "engine-operation.lock"
+        with (
+            patch.object(engine, "ROOT", self.root),
+            patch.object(engine, "LOCAL", self.local),
+            patch.object(engine, "sync") as sync,
+            patch.object(sys, "argv", ["engine.py", "sync"]),
+        ):
+            guard.symlink_to(receipt)
+            with self.assertRaises(OSError):
+                engine.main()
+            guard.unlink()
+            os.link(receipt, guard)
+            with self.assertRaisesRegex(ValueError, "Unsafe engine operation lock"):
+                engine.main()
+            sync.assert_not_called()
+            self.assertEqual(receipt.read_text(), "protected")
+
+    def test_interrupted_controller_blocks_next_producer(self):
+        script = (
+            "import os,sys,pathlib,chromium_host as host,engine\n"
+            "root=pathlib.Path(sys.argv[1])\n"
+            "with host.operation(root,engine.read_lock(root / host.PIN),explicit=False): os._exit(7)"
+        )
+        result = subprocess.run([sys.executable, "-c", script, self.root], cwd=engine.ROOT / "tools", check=False)
+        self.assertEqual(result.returncode, 7)
+        pending = self.local / "build-sessions" / host.PENDING
+        self.assertEqual(json.loads(pending.read_text())["target"], str(self.slot))
+        with self.assertRaisesRegex(ValueError, "producer retirement"), host.operation(self.tree, PIN, explicit=False):
+            self.fail()
+        self.assertTrue(pending.exists())
+
     def test_lease_spans_worktrees_and_releases_after_failure(self):
         with self.assertRaisesRegex(ValueError, "owns the build slot"):
             with host.operation(self.root, PIN, explicit=False), host.operation(self.tree, PIN, explicit=False):
@@ -114,14 +150,21 @@ class HostTests(unittest.TestCase):
         (self.slot / "src").mkdir(parents=True)
         head = commit(self.slot / "src")
         (self.local / "accepted.json").symlink_to(self.root / host.PIN)
+        (self.slot.parent / "redirected").symlink_to(self.tree)
         output = io.StringIO()
         with redirect_stdout(output):
             host.report(self.tree, measure=True)
         self.assertIn("other HEAD " + head, output.getvalue())
         self.assertIn("Unverified receipt", output.getvalue())
+        self.assertIn("Skipped", output.getvalue())
         self.assertIn("GiB", output.getvalue())
         with self.assertRaisesRegex(ValueError, "Unexpected Chromium"), host.operation(self.root, PIN, explicit=False):
             self.fail()
+
+    def test_incomplete_git_database_never_inherits_parent_head(self):
+        (self.slot / "src/.git").mkdir(parents=True)
+        with self.assertRaises(subprocess.CalledProcessError):
+            host.revision(self.slot)
 
     def test_refuses_linked_engine_root(self):
         self.local.mkdir()
@@ -140,7 +183,10 @@ class HostTests(unittest.TestCase):
             redirect_stdout(output),
         ):
             host.check(self.root)
-        self.assertEqual([call.args[0] for call in fetch.call_args_list], ["main", "macos/v1.0.1"])
+            (self.root / host.PIN).write_text(json.dumps(NEXT))
+            with self.assertRaisesRegex(ValueError, "Worktree lock differs"):
+                host.check(self.root)
+        self.assertEqual([call.args[0] for call in fetch.call_args_list[:2]], ["main", "macos/v1.0.1"])
         self.assertIn("review migration", output.getvalue())
 
 

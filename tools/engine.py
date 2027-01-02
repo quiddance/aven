@@ -10,6 +10,7 @@ import os
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1297,7 +1298,14 @@ def main():
     if (args.smoke or args.run) and args.action != "dev":
         parser.error("--smoke and --run apply only to dev")
     LOCAL.mkdir(exist_ok=True)
-    with (LOCAL / "engine-operation.lock").open("w") as guard:
+    local = LOCAL.lstat()
+    if not stat.S_ISDIR(local.st_mode) or local.st_uid != os.getuid():
+        raise ValueError("Unsafe local engine directory")
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(LOCAL / "engine-operation.lock", flags, 0o600), "r+") as guard:
+        info = os.fstat(guard.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+            raise ValueError("Unsafe engine operation lock")
         try:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
@@ -1330,7 +1338,7 @@ def main():
             else:
                 import chromium_host
 
-            with chromium_host.operation(ROOT, lock, explicit=args.lock is not None):
+            with chromium_host.operation(ROOT, lock, explicit=args.lock is not None, action=args.action):
                 {"sync": sync, "build": build, "verify": verify, "accept": accept}[args.action](lock)
 
 
