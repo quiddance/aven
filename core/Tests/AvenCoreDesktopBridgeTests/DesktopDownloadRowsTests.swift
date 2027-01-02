@@ -782,3 +782,76 @@ extension DesktopDownloadRowsTests {
         }
     }
 }
+
+extension DesktopDownloadRowsTests {
+    func testCompactOpenTracksExactFileBytesWithinSameTransfer() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var file = completed(host)
+            file.capabilities?.recentOpen = true
+            file.record.id = "id-é"
+            file.record.fileIdentity = "identity-é"
+            file.record.source = "https://example.test/café"
+            file.record.name = "Café.txt"
+            var sibling = completed(host)
+            sibling.capabilities?.recentOpen = true
+            sibling.record.id = "sibling"
+            sibling.record.started = file.record.started.addingTimeInterval(-1)
+            var selected = selection([file, sibling])
+            let recent = Owner(host: host, window: window, recent: true) { selected }
+            let changes: [(inout Owner.Item) -> Void] = [
+                { $0.record.fileIdentity = "new identity" },
+                { $0.record.fileIdentity = "identity-e\u{301}" },
+                { $0.record.id = "id-e\u{301}" },
+                { $0.record.path = file.record.path.decomposedStringWithCanonicalMapping },
+                { $0.record.source = file.record.source.decomposedStringWithCanonicalMapping },
+                { $0.record.name = file.record.name.decomposedStringWithCanonicalMapping },
+                { $0.record.source += "?changed" },
+                { $0.record.path += ".changed" },
+            ]
+            for change in changes {
+                selected.items[0] = file
+                let (before, old) = try show(recent)
+                change(&selected.items[0])
+                let (after, fresh) = try show(recent)
+                XCTAssertEqual(before.lifetime, after.lifetime)
+                XCTAssertEqual(old.rows[0].openName, fresh.rows[0].openName)
+                XCTAssertNotNil(fresh.rows[0].openName)
+                XCTAssertNotEqual(old.rows[0].id, fresh.rows[0].id)
+                XCTAssertEqual(old.rows[1].id, fresh.rows[1].id)
+                XCTAssertNil(recent.resolve(try event(old, "open"), from: after))
+                XCTAssertEqual(recent.resolve(try event(fresh, "open"), from: after)?.action, .open)
+            }
+        }
+    }
+
+    func testCompactOpenWithdrawalsRetireOnlyTheAffectedIdentity() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var file = completed(host)
+            file.capabilities?.recentOpen = true
+            var selected = selection([file])
+            let recent = Owner(host: host, window: window, recent: true) { selected }
+            let first = try show(recent).1
+            selected.items[0].capabilities?.recentOpen = false
+            let withdrawn = try show(recent).1
+            XCTAssertNil(withdrawn.rows[0].openName)
+            selected.items[0] = file
+            let (stamp, restored) = try show(recent)
+            XCTAssertEqual(Set([first.rows[0].id, withdrawn.rows[0].id, restored.rows[0].id]).count, 3)
+            selected.items[0].externallyRemoved = true
+            XCTAssertNil(recent.resolve(try event(restored, "open"), from: stamp))
+            selected.items[0] = file
+            let current = try show(recent).1
+            XCTAssertNotEqual(restored.rows[0].id, current.rows[0].id)
+            selected.items[0].record.received += 1
+            selected.items[0].recentDetail = .init(now: Date(timeIntervalSince1970: 1059))
+            XCTAssertEqual(try show(recent).1.rows[0].id, current.rows[0].id)
+
+            for menus in [false, true] {
+                let regular = Owner(host: host, window: window, menus: menus) { selected }
+                let previous = try show(regular).1
+                selected.items[0].record.fileIdentity = UUID().uuidString
+                XCTAssertEqual(try show(regular).1.rows[0].id, previous.rows[0].id)
+            }
+        }
+    }
+}

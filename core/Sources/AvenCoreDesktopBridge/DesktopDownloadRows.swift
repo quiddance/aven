@@ -104,7 +104,7 @@ final class DesktopDownloadRows {
     }
 
     private struct Row: Encodable {
-        let id: UUID
+        var id: UUID
         let title, status: String
         let running: Bool
         let progress: Double?
@@ -161,6 +161,8 @@ final class DesktopDownloadRows {
         let id: UUID
         let canResume: Bool
         let evidence: Evidence?
+        let hasOpen: Bool
+        var openFile: [Data]? { hasOpen ? evidence?.fields : nil }
     }
 
     private let menus: Bool
@@ -390,11 +392,17 @@ final class DesktopDownloadRows {
         var rows: [Row] = []
         for item in items {
             let key = Key(item)
-            let id = handles[key]?.id ?? UUID()
-            guard let row = row(item, id: id, count: rows.isEmpty ? count : 0) else { return withdrawn() }
-            let needsEvidence = row.menu != nil || row.openName != nil || row.actions.contains { $0.action == .reveal }
-            next[key] = Handle(
-                id: id, canResume: item.record.canResume, evidence: needsEvidence ? Evidence(item) : nil)
+            let previous = handles[key]
+            guard var row = row(item, id: previous?.id ?? UUID(), count: rows.isEmpty ? count : 0) else {
+                return withdrawn()
+            }
+            let hasOpen = row.openName != nil
+            let needsEvidence = row.menu != nil || hasOpen || row.actions.contains { $0.action == .reveal }
+            let evidence = needsEvidence ? Evidence(item) : nil
+            // A retained primary button may keep keyboard focus. Never carry it across
+            // a different file or loss of Open, even under the same transfer key.
+            if let previous, previous.openFile != (hasOpen ? evidence?.fields : nil) { row.id = UUID() }
+            next[key] = Handle(id: row.id, canResume: item.record.canResume, evidence: evidence, hasOpen: hasOpen)
             rows.append(row)
         }
         let frame = Frame(window: window, token: UUID(), rows: rows)
@@ -418,7 +426,14 @@ final class DesktopDownloadRows {
         let trailing = shown.actions.first { bytes.elementsEqual((rowPrefix + $0.action.rawValue).utf8) }
         guard let action = primary ? Action.open : (menu?.action ?? trailing?.action) else { return nil }
         busy = true
-        defer { busy = false }
+        var accepted = false
+        defer {
+            busy = false
+            // A failed re-read can observe a withdrawal between two refreshes.
+            if !accepted, shown.openName != nil {
+                handles = handles.filter { $0.value.id != shown.id }
+            }
+        }
         active = nil
         guard let (scope, items, _) = visible(), scope == identity,
             let item = items.first(where: { handles[Key($0)]?.id == shown.id }),
@@ -436,6 +451,7 @@ final class DesktopDownloadRows {
         } else if !fresh.actions.contains(where: { $0.action == action }) {
             return nil
         }
+        accepted = true
         return Target(
             scope: scope.scope, record: item.record.id, generation: item.generation, action: action, menu: menu != nil)
     }
