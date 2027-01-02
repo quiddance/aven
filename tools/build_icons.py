@@ -102,7 +102,7 @@ def build() -> dict[Path, bytes]:
             "psName": "AvenInterfaceIcons",
             "version": "Version 1.1",
             "licenseDescription": "Phosphor Icons (MIT) and Aven artwork. See assets/icons/README.md.",
-            "copyright": "Copyright (c) Phosphor Icons. Includes original Aven connection icons.",
+            "copyright": "Copyright (c) Phosphor Icons. Includes original Aven artwork.",
         }
     )
     builder.setupOS2(sTypoAscender=1024, sTypoDescender=0, usWinAscent=1024, usWinDescent=0)

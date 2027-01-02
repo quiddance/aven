@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+  <linearGradient id="ArmourCobalt" gradientUnits="userSpaceOnUse" x1="512" y1="60" x2="512" y2="961">
+    <stop offset="0" stop-color="#1766FF"/>
+    <stop offset="0.23" stop-color="#0958FF"/>
+    <stop offset="0.54" stop-color="#0043F5"/>
+    <stop offset="0.8" stop-color="#0039DE"/>
+    <stop offset="1" stop-color="#0232D1"/>
+  </linearGradient>
+  <linearGradient id="ArmourFold" gradientUnits="userSpaceOnUse" x1="530" y1="417" x2="693.525" y2="499.29">
+    <stop offset="0" stop-color="#000F54" stop-opacity="1"/>
+    <stop offset="0.11" stop-color="#001A8C" stop-opacity="0.98"/>
+    <stop offset="0.44" stop-color="#0028B9" stop-opacity="0.88"/>
+    <stop offset="0.78" stop-color="#002FCF" stop-opacity="0.41"/>
+    <stop offset="1" stop-color="#0039DD" stop-opacity="0"/>
+  </linearGradient>
+  </defs>
+  <path fill="url(#ArmourCobalt)" d="M478 65 Q512 55 546 65 L848 161 Q930 187 930 279 V394 C930 668 790 840 554 951 Q512 971 470 951 C234 840 94 668 94 394 V279 Q94 187 176 161 Z M499 161 L220 246 Q189 256 189 291 V394 C189 484 206 561 232 610 Q240 626 248 610 L405 305 C425 266 458 246 498 246 H526 C566 246 599 266 619 305 L776 610 Q784 626 792 610 C818 561 835 484 835 394 V291 Q835 256 804 246 L525 161 Q512 157 499 161 Z M512 453 L398 684 C385 711 365 724 338 724 H326 Q310 724 321 737 C366 784 421 820 496 854 Q512 861 528 854 C603 820 658 784 703 737 Q714 724 698 724 H686 C659 724 639 711 626 684 Z"/>
+  <path fill="url(#ArmourFold)" d="M512 453 L563 356 C586 312 602 286 619 305 L776 610 L626 684 Z"/>
+</svg>

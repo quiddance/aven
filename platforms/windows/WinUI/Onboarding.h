@@ -306,6 +306,14 @@ class Onboarding : public std::enable_shared_from_this<Onboarding> {
     body_.Children().Append(list);
   }
 
+  void AddIllustration(const wchar_t* symbol) {
+    auto icon = NamedGlyph(symbol, 34);
+    icon.HorizontalAlignment(HorizontalAlignment::Left);
+    Automation::AutomationProperties::SetAccessibilityView(
+        icon, Automation::Peers::AccessibilityView::Raw);
+    body_.Children().Append(icon);
+  }
+
   void Tour() {
     struct Lesson {
       const wchar_t* symbol;
@@ -341,11 +349,7 @@ class Onboarding : public std::enable_shared_from_this<Onboarding> {
     if (index < 0 || static_cast<size_t>(index) >= std::size(lessons))
       throw_hresult(E_INVALIDARG);
     const auto& lesson = lessons[index];
-    auto icon = NamedGlyph(lesson.symbol, 34);
-    icon.HorizontalAlignment(HorizontalAlignment::Left);
-    Automation::AutomationProperties::SetAccessibilityView(
-        icon, Automation::Peers::AccessibilityView::Raw);
-    body_.Children().Append(icon);
+    AddIllustration(lesson.symbol);
     const auto step = L"Tour  ·  " + std::to_wstring(index + 1) + L" of " +
                       std::to_wstring(std::size(lessons));
     body_.Children().Append(SettingsText(step.c_str(), 14, true));
@@ -510,6 +514,7 @@ class Onboarding : public std::enable_shared_from_this<Onboarding> {
         }
         break;
       case Page::kBlocking:
+        AddIllustration(L"aven.armour");
         Heading(L"Aven Armour",
                 L"These settings apply to all profiles. Your site exceptions "
                 L"stay in place.");

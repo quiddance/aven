@@ -39,7 +39,7 @@ struct BrowserMigrationSetup: View {
                     Text("Aven").font(.system(size: 18, weight: .semibold))
                     Spacer(minLength: 0)
                     OnboardingHeading(title: title, detail: subtitle).accessibilityFocused($headingFocused)
-                    OnboardingArtwork(name: step == .blocking ? "Shield" : "App").frame(height: 190)
+                    OnboardingArtwork(name: step == .blocking ? "Armour" : "App").frame(height: 190)
                     Spacer(minLength: 0)
                 }.padding(30).frame(width: 292)
                 Rectangle().fill(OnboardingStyle.line).frame(width: 1)
@@ -50,7 +50,7 @@ struct BrowserMigrationSetup: View {
                             Text("Aven Armour").font(.system(size: 17, weight: .semibold))
                             blockingToggle(
                                 "Block ads", detail: "A quieter page.",
-                                symbol: "shield.lefthalf.filled", value: $options.blockAds)
+                                symbol: "aven.armour", value: $options.blockAds)
                             blockingToggle(
                                 "Block trackers", detail: "Less cross-site tracking.",
                                 symbol: "hand.raised", value: $options.blockTrackers)

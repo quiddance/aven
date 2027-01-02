@@ -25,7 +25,8 @@ class ContentBlockingSettings {
         owner_(std::move(owner)),
         admitted_(std::move(admitted)) {
     root_.Spacing(12);
-    root_.Children().Append(SettingsText(L"Aven Armour", 14, true));
+    root_.Children().Append(
+        SettingsIconHeading(L"Aven Armour", L"aven.armour"));
     StackPanel controls;
     Name(ads_, L"Block ads");
     Name(trackers_, L"Block trackers");

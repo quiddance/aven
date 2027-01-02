@@ -611,10 +611,14 @@ struct SettingsBackdrop: View {
 
 struct SettingsGroup<Content: View>: View {
     let title: String?
+    let symbol: String?
     let verticalInset: CGFloat
     let content: Content
 
-    init(_ title: String? = nil, verticalInset: CGFloat = 12, @ViewBuilder content: () -> Content) {
+    init(
+        _ title: String? = nil, symbol: String? = nil, verticalInset: CGFloat = 12, @ViewBuilder content: () -> Content
+    ) {
+        self.symbol = symbol
         self.title = title
         self.verticalInset = verticalInset
         self.content = content()
@@ -623,8 +627,16 @@ struct SettingsGroup<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
-                Text(title).font(.subheadline.weight(.semibold))
+                let heading = Text(title).font(.subheadline.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
+                if let symbol {
+                    HStack(spacing: 6) {
+                        Image(avenSymbol: symbol, size: 15).accessibilityHidden(true)
+                        heading
+                    }
+                } else {
+                    heading
+                }
             }
             VStack(alignment: .leading, spacing: 10) { content }
                 .toggleStyle(.switch)

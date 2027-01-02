@@ -215,7 +215,7 @@ struct PageActions: View {
                 let _ = store.selectedPageLoad?.blockedAds
                 let _ = store.selectedPageLoad?.blockedTrackers
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Aven Armour").font(.headline)
+                    Label("Aven Armour", avenSymbol: "aven.armour").font(.headline)
                     Text("Ads blocked \(page.blockedAds) · Trackers blocked \(page.blockedTrackers)")
                     Text("Categories can overlap. Change saved settings in a regular window.")
                 }.font(.caption).foregroundStyle(.secondary)
@@ -228,7 +228,7 @@ struct PageActions: View {
 
     private func nativeProtection(for host: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Aven Armour", avenSymbol: "shield.lefthalf.filled")
+            Label("Aven Armour", avenSymbol: "aven.armour")
                 .font(.system(size: 12, weight: .semibold))
             HStack(spacing: 12) {
                 let _ = store.selectedPageLoad?.blockedAds
@@ -282,7 +282,7 @@ struct PageActions: View {
                 disclosure("Transparency and cleanup", symbol: "circle.lefthalf.filled", destination: .transparency)
             }
             if let target = protectionDetail {
-                disclosure("Aven Armour", symbol: "shield.lefthalf.filled", destination: target)
+                disclosure("Aven Armour", symbol: "aven.armour", destination: target)
             }
             row("Site Settings", symbol: "gearshape", action: siteSettings)
                 .disabled(presentation.siteSettingsAddress == nil)

@@ -156,7 +156,8 @@ inline StackPanel SettingsPlaceholders(
   root.Spacing(24);
   const auto group = [&](const wchar_t* title, const wchar_t* status,
                          const wchar_t* detail,
-                         std::initializer_list<const wchar_t*> features) {
+                         std::initializer_list<const wchar_t*> features,
+                         const wchar_t* symbol = nullptr) {
     StackPanel block;
     block.Spacing(8);
     Grid header;
@@ -164,9 +165,13 @@ inline StackPanel SettingsPlaceholders(
     ColumnDefinition status_column;
     status_column.Width({0, GridUnitType::Auto});
     header.ColumnDefinitions().Append(status_column);
-    auto heading = SettingsText(title, 14, true);
-    heading.VerticalAlignment(VerticalAlignment::Center);
-    header.Children().Append(heading);
+    if (symbol) {
+      header.Children().Append(SettingsIconHeading(title, symbol));
+    } else {
+      auto heading = SettingsText(title, 14, true);
+      heading.VerticalAlignment(VerticalAlignment::Center);
+      header.Children().Append(heading);
+    }
     auto state = SettingsText(status, 12, false, true);
     state.Margin({12, 0, 0, 0});
     state.MaxWidth(170);
@@ -234,7 +239,7 @@ inline StackPanel SettingsPlaceholders(
         group(L"Aven Armour", missing,
               L"These protection controls are not connected in this Windows "
               L"build.",
-              {L"Block ads", L"Block trackers"});
+              {L"Block ads", L"Block trackers"}, L"aven.armour");
         group(L"Site exceptions", missing,
               L"Exceptions will apply to the exact host across profiles.",
               {L"Add or remove a site", L"Allow ads", L"Allow trackers"});
