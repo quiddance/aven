@@ -40,7 +40,8 @@ impl Editing {
         if self.style == "mac" {
             return self.icon && self.rename && self.muted.is_some() && self.placement.is_none();
         }
-        if !self.icon && !self.rename && self.muted.is_none() {
+        // One Windows Spaces Manager grant covers both icon and audio.
+        if self.icon != self.muted.is_some() || (!self.icon && !self.rename) {
             return false;
         }
         // WinUI's placement binder supplies Pin after Rename. The legacy

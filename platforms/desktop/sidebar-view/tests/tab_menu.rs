@@ -1073,7 +1073,7 @@ fn stale_mute_never_becomes_unmute_on_the_same_button() {
     let (mut ui, view, events) = mount();
     let menu = |n, muted| {
         let mut menu = frame(n);
-        menu["editing"] = json!({"style":"windows","icon":false,"rename":false,"muted":muted});
+        menu["editing"] = json!({"style":"windows","icon":true,"rename":false,"muted":muted});
         menu
     };
     assert!(apply(&view, 1, &menu(1, false)));
@@ -1081,12 +1081,12 @@ fn stale_mute_never_becomes_unmute_on_the_same_button() {
     let old = open(&mut ui, target);
     batch(|| {
         assert!(apply(&view, 2, &menu(2, true)));
-        invoke(&mut ui, &old, 3);
+        invoke(&mut ui, &old, 4);
     });
     assert_eq!(target, node(&ui, "Regular"));
     let current = open(&mut ui, target);
-    invoke(&mut ui, &old, 3);
-    invoke(&mut ui, &current, 3);
+    invoke(&mut ui, &old, 4);
+    invoke(&mut ui, &current, 4);
     assert_eq!(
         events.take(),
         [format!("1|{}|1|unmute", id(102)).into_bytes()]
@@ -1103,10 +1103,12 @@ fn malformed_or_mixed_edit_offers_fail_closed() {
         json!({"style":"mac","icon":true,"rename":true}),
         json!({"style":"mac","icon":true,"rename":false,"muted":true}),
         json!({"style":"windows","icon":false,"rename":false}),
+        json!({"style":"windows","icon":true,"rename":true}),
+        json!({"style":"windows","icon":false,"rename":true,"muted":false}),
         json!({"style":"windows","icon":true,"rename":false,"muted":null}),
-        json!({"style":"windows","icon":true,"rename":true,"placement":true}),
-        json!({"style":"windows","icon":true,"rename":true,"placement":false}),
-        json!({"style":"windows","icon":true,"rename":true,"extra":true}),
+        json!({"style":"windows","icon":true,"rename":true,"muted":false,"placement":true}),
+        json!({"style":"windows","icon":true,"rename":true,"muted":false,"placement":false}),
+        json!({"style":"windows","icon":true,"rename":true,"muted":false,"extra":true}),
         editing("Mac", false),
     ] {
         menu["editing"] = offer;
