@@ -54,14 +54,32 @@ jobs:
               static extern IntPtr WindowFromPoint(Point point);
               [DllImport("user32.dll")]
               static extern uint SendInput(uint count, Input[] input, int size);
-              public static bool TryInput(IntPtr owned, int x, int y, bool click) {
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+              static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int length);
+              public static string Kind(IntPtr hwnd) {
+                  var name = new System.Text.StringBuilder(256);
+                  GetClassName(hwnd, name, name.Capacity);
+                  switch (name.ToString()) {
+                      case "Windows.UI.Core.CoreWindow": return "shell";
+                      case "ApplicationFrameWindow": return "frame";
+                      case "Shell_TrayWnd": return "taskbar";
+                      case "ConsoleWindowClass": return "console";
+                      case "Progman": return "desktop";
+                      case "#32770": return "dialog";
+                      case "LockScreenBackstopFrame": return "locked";
+                      case "Credential Dialog Xaml Host": return "login";
+                      default: return "other";
+                  }
+              }
+              public static string TryInput(IntPtr owned, int x, int y, bool click) {
                   Point point;
-                  if (owned == IntPtr.Zero || !SetCursorPos(x, y) || !GetCursorPos(out point) ||
-                      point.x != x || point.y != y || WindowFromPoint(point) != owned) return false;
+                  if (owned == IntPtr.Zero || !SetCursorPos(x, y)) return "position";
+                  if (!GetCursorPos(out point) || point.x != x || point.y != y) return "moved";
+                  if (WindowFromPoint(point) != owned) return "covered-" + Kind(WindowFromPoint(point));
                   var inputs = new Input[click ? 2 : 1];
                   inputs[0].mouse.flags = click ? 2u : 1u;
                   if (click) inputs[1].mouse.flags = 4;
-                  return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == inputs.Length;
+                  return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == inputs.Length ? "sent" : "refused";
               }
               public static bool ReceivesInput() {
                   int value, needed;
@@ -72,6 +90,7 @@ jobs:
           }
           '@
           $window = [Windows.Window]::new()
+          $window.WindowStartupLocation = "CenterScreen"
           $window.Width = 320
           $window.Height = 200
           try {
@@ -79,7 +98,7 @@ jobs:
               $owner = [Windows.Interop.WindowInteropHelper]::new($window).Handle
               if (!$window.IsVisible -or $owner -eq [IntPtr]::Zero) { throw 'No WPF window' }
               foreach ($mode in 'activate', 'move', 'click') {
-                  $sent = $false
+                  $sent = 'none'
                   if ($mode -ne 'activate') {
                       $window.Topmost = $true
                       $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
@@ -96,7 +115,7 @@ jobs:
                   }
                   $inputDesktop = [DesktopProbe]::ReceivesInput()
                   $hasForeground = [DesktopProbe]::GetForegroundWindow() -ne [IntPtr]::Zero
-                  Write-Host "Mode=$mode Sent=$sent Input desktop=$inputDesktop Foreground present=$hasForeground Activated=$active Samples=$samples/4"
+                  Write-Host "Mode=$mode Foreground=$([DesktopProbe]::Kind([DesktopProbe]::GetForegroundWindow())) Sent=$sent Input desktop=$inputDesktop Foreground present=$hasForeground Activated=$active Samples=$samples/4"
                   if ($samples -eq 4) { break }
               }
           } finally {
