@@ -319,8 +319,9 @@ fn button(
 }
 
 enum Companion<'a> {
+    Menu(tab_menu::Source<'a>),
     Clear(&'a [u8]),
-    Tab(Attachment<'a>),
+    Rename(&'a [u8]),
 }
 
 pub enum Attachment<'a> {
@@ -497,6 +498,19 @@ impl SidebarView {
         }
     }
 
+    /// Mount on the current ordinary header, using the same host menu channel
+    /// as mount_with_tab_menu. Selecting or toggling a row revokes the menu.
+    pub fn apply_with_folder_menu(
+        &self,
+        window: &str,
+        space: &str,
+        delivery: Option<(&str, &[u8], &[u8])>,
+    ) -> bool {
+        self.apply_companion(window, space, delivery, |bytes| {
+            Companion::Menu(tab_menu::Source::Folder(bytes))
+        })
+    }
+
     pub fn apply_with_tab_menu(
         &self,
         window: &str,
@@ -504,7 +518,7 @@ impl SidebarView {
         delivery: Option<(&str, &[u8], &[u8])>,
     ) -> bool {
         self.apply_companion(window, space, delivery, |bytes| {
-            Companion::Tab(Attachment::Menu(bytes))
+            Companion::Menu(tab_menu::Source::Tab(bytes))
         })
     }
 
@@ -524,9 +538,7 @@ impl SidebarView {
         space: &str,
         delivery: Option<(&str, &[u8], &[u8])>,
     ) -> bool {
-        self.apply_companion(window, space, delivery, |bytes| {
-            Companion::Tab(Attachment::Rename(bytes))
-        })
+        self.apply_companion(window, space, delivery, Companion::Rename)
     }
 
     fn apply_companion<'a>(
@@ -608,7 +620,10 @@ impl SidebarView {
                         window,
                         space,
                         Some((&header.presentation, bytes)),
-                        attachment.map(Companion::Tab),
+                        attachment.map(|a| match a {
+                            Attachment::Menu(b) => Companion::Menu(tab_menu::Source::Tab(b)),
+                            Attachment::Rename(b) => Companion::Rename(b),
+                        }),
                         Some(header.platform),
                     ) == Some(header.collapsed)
                     && match previous {
@@ -700,17 +715,17 @@ impl SidebarView {
                 return None;
             };
             rows[index].clear = Some(grant);
-        } else if let Some(Companion::Tab(Attachment::Menu(bytes))) = attachment {
+        } else if let Some(Companion::Menu(menu)) = attachment {
             let Some((index, opening)) = self
                 .menus
                 .as_ref()
-                .and_then(|binding| binding.grant(snapshot, token, bytes))
+                .and_then(|binding| binding.grant(snapshot, token, menu))
             else {
                 self.withdraw();
                 return None;
             };
             rows[index].controls[0].menu = Some(opening);
-        } else if let Some(Companion::Tab(Attachment::Rename(bytes))) = attachment {
+        } else if let Some(Companion::Rename(bytes)) = attachment {
             let Some((index, editor)) = self
                 .rename
                 .as_ref()

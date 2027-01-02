@@ -1171,3 +1171,6 @@ fn changing_an_icon_does_not_retire_or_renew_an_open_menu() {
         [format!("1|{}|1|window", id(101)).into_bytes()]
     );
 }
+
+#[path = "support/folder_menu.rs"]
+mod folder_menu;

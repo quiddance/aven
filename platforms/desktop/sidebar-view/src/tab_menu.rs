@@ -1,4 +1,5 @@
-//! A single owner-addressed ordinary tab. No display text or tab ID in callbacks.
+//! One owner-addressed sidebar menu. No display text or row identity in callbacks.
+mod folder;
 use super::{Control, Item};
 use aven_menu_view::{
     fits_menu, present, valid_choices, MoveFrame, Object, ProfileFrame, ProfileTarget, MOVE_TITLE,
@@ -92,7 +93,8 @@ struct Frame {
 }
 
 struct Grant {
-    tab: Id,
+    // Only a tab menu can hand off to the inline tab editor.
+    tab: Option<Id>,
     mac: bool,
     session: Id,
     presentation: Id,
@@ -128,6 +130,28 @@ pub(super) struct Opening {
 impl PartialEq for Opening {
     fn eq(&self, other: &Self) -> bool {
         self.token == other.token
+    }
+}
+
+impl Token {
+    fn key(&self, session: &Id, suffix: &str) -> (Self, String) {
+        (self.clone(), format!("1|{}|1|{suffix}", session.as_str()))
+    }
+
+    fn action(&self, suffix: &str, label: &str, enabled: bool) -> MenuItem<Request> {
+        MenuItem::Action {
+            key: Some(self.key(&self.0.session, suffix)),
+            label: label.into(),
+            enabled,
+            checked: None,
+        }
+    }
+
+    fn opening(self, items: Vec<MenuItem<Request>>) -> Option<Opening> {
+        fits_menu(&items).then(|| Opening {
+            token: self,
+            items: Rc::new(items),
+        })
     }
 }
 
@@ -168,21 +192,13 @@ impl Frame {
         }
         let mac = host == Some("mac");
         let token = Token(Rc::new(Grant {
-            tab: self.tab,
+            tab: Some(self.tab),
             mac,
             session,
             presentation,
             children,
         }));
-        let key = |session: &Id, action: &str| {
-            (token.clone(), format!("1|{}|1|{action}", session.as_str()))
-        };
-        let action = |suffix: &str, label: &str, enabled| MenuItem::Action {
-            key: Some(key(&token.0.session, suffix)),
-            label: label.into(),
-            enabled,
-            checked: None,
-        };
+        let action = |suffix: &str, label: &str, enabled| token.action(suffix, label, enabled);
         let mut items = vec![action("duplicate", "Duplicate", duplicate)];
         if !matches!(new_window, Availability::Hidden) {
             items.push(action(
@@ -240,7 +256,7 @@ impl Frame {
         if let Some(Object(website)) = website_profile {
             let target = ProfileTarget::Website;
             let children = website.project(target, |choice| {
-                choice.map(|suffix| key(&website.session, &suffix))
+                choice.map(|suffix| token.key(&website.session, &suffix))
             })?;
             // The native submenu has no disabled representation. Omit it upstream.
             if children.is_empty() {
@@ -253,7 +269,7 @@ impl Frame {
         }
         let before_move = items.len();
         if let Some(Object(moves)) = move_to {
-            let children = moves.project(&[], |suffix| Some(key(&moves.session, &suffix)))?;
+            let children = moves.project(&[], |suffix| Some(token.key(&moves.session, &suffix)))?;
             items.push(MenuItem::Submenu {
                 label: MOVE_TITLE.into(),
                 items: children,
@@ -292,17 +308,16 @@ impl Frame {
                 },
             );
         }
-        if !fits_menu(&items) {
-            return None;
-        }
-        Some(Opening {
-            token,
-            items: Rc::new(items),
-        })
+        token.opening(items)
     }
 }
 
 pub(super) type Emit = Box<dyn Fn(&[u8])>;
+
+pub(super) enum Source<'a> {
+    Tab(&'a [u8]),
+    Folder(&'a [u8]),
+}
 
 pub(super) struct Binding {
     last: RefCell<Option<Token>>,
@@ -322,7 +337,9 @@ impl Binding {
     pub fn matches_target(&self, presentation: &Id, tab: &Id, mac: bool) -> bool {
         self.last.borrow().as_ref().is_some_and(|last| {
             let grant = &last.0;
-            &grant.presentation == presentation && &grant.tab == tab && grant.mac == mac
+            &grant.presentation == presentation
+                && grant.tab.as_ref() == Some(tab)
+                && grant.mac == mac
         })
     }
 
@@ -333,20 +350,53 @@ impl Binding {
             .is_some_and(|last| last.0.used(session))
     }
 
+    fn current(
+        &self,
+        snapshot: &Snapshot,
+        presentation: &str,
+        scope: [&Id; 4],
+        session: &Id,
+    ) -> bool {
+        let [window, space, _, token] = scope;
+        window == &snapshot.window
+            && space == &snapshot.space
+            && token.as_str() == presentation
+            && !scope.contains(&session)
+            && !self
+                .last
+                .borrow()
+                .as_ref()
+                .is_some_and(|old| old.0.used(session) || &old.0.presentation == token)
+    }
+
     pub fn grant(
+        &self,
+        snapshot: &Snapshot,
+        presentation: &str,
+        source: Source<'_>,
+    ) -> Option<(usize, Opening)> {
+        let (Source::Tab(bytes) | Source::Folder(bytes)) = source;
+        if bytes.len() > 128 * 1024 {
+            return None;
+        }
+        let (index, opening) = match source {
+            Source::Tab(bytes) => self.tab(snapshot, presentation, bytes),
+            Source::Folder(bytes) => self.folder(snapshot, presentation, bytes),
+        }?;
+        self.last.replace(Some(opening.token.clone()));
+        Some((index, opening))
+    }
+
+    fn tab(
         &self,
         snapshot: &Snapshot,
         presentation: &str,
         bytes: &[u8],
     ) -> Option<(usize, Opening)> {
-        if bytes.len() > 128 * 1024 {
-            return None;
-        }
         let Object(frame): Object<Frame> = serde_json::from_slice(bytes).ok()?;
         // Only opaque menu sessions may cross back in an action payload.
         let scope = [&frame.window, &frame.space, &frame.tab, &frame.presentation];
         let aliases_scope = |session: &Id| scope.contains(&session);
-        let mut last = self.last.borrow_mut();
         let mut children: Vec<String> = Vec::new();
         for (version, revision, session) in [
             frame
@@ -366,7 +416,7 @@ impl Binding {
                 || session == &frame.session
                 || aliases_scope(session)
                 || children.iter().any(|s| s == session.as_str())
-                || last.as_ref().is_some_and(|old| old.0.used(session))
+                || self.used(session)
             {
                 return None;
             }
@@ -374,14 +424,8 @@ impl Binding {
         }
         if frame.version != 1
             || frame.revision != 1
-            || aliases_scope(&frame.session)
-            || frame.window != snapshot.window
-            || frame.space != snapshot.space
-            || frame.presentation.as_str() != presentation
+            || !self.current(snapshot, presentation, scope, &frame.session)
             || (children.is_empty() && frame.folders.is_none() && bytes.len() > 4096)
-            || last.as_ref().is_some_and(|old| {
-                old.0.used(&frame.session) || old.0.presentation == frame.presentation
-            })
         {
             return None;
         }
@@ -389,9 +433,7 @@ impl Binding {
             .rows
             .iter()
             .position(|row| matches!(row, Row::Regular { tab } if tab.id == frame.tab))?;
-        let opening = frame.project(children)?;
-        *last = Some(opening.token.clone());
-        Some((index, opening))
+        Some((index, frame.project(children)?))
     }
 
     // Read the published rows, not just the keyed button's signal. The latter
