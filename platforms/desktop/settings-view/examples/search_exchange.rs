@@ -29,6 +29,14 @@ fn click(ui: &mut Ui, id: u32) -> bool {
     unsafe { eidos_ui_event(ui, id, 0, Bytes::default(), 0) == 1 }
 }
 
+fn composition(ui: &mut Ui, field: u32, active: bool) {
+    // SAFETY: synchronous input-method state on the live field.
+    assert_eq!(
+        unsafe { eidos_ui_event(ui, field, 14, Bytes::default(), u8::from(active)) },
+        1
+    );
+}
+
 fn edit(ui: &mut Ui, field: u32, text: &str) {
     let bytes = Bytes {
         data: text.as_ptr(),
@@ -355,18 +363,9 @@ fn website_rules(window: &Id) {
                 assert!(menus::pick(&mut ui, profile, 1));
                 // Start composing without changing the already approved text.
                 // The next actual action must still be the original Add.
-                let composing = |ui: &mut Ui, active: bool| {
-                    // SAFETY: synchronous input-method state on the live field.
-                    assert_eq!(
-                        unsafe {
-                            eidos_ui_event(ui, field, 14, Bytes::default(), u8::from(active))
-                        },
-                        1
-                    );
-                };
-                composing(&mut ui, true);
+                composition(&mut ui, field, true);
                 assert!(!click(&mut ui, add));
-                composing(&mut ui, false);
+                composition(&mut ui, field, false);
                 assert_eq!(field, id(&ui, "Website host"));
                 assert!(click(&mut ui, add));
             } else {
@@ -671,6 +670,9 @@ fn name_editor(windows: bool, purpose: NameForm) {
         " Atlas "
     };
     edit(&mut ui, name.id, draft);
+    composition(&mut ui, name.id, true);
+    assert!(!click(&mut ui, original));
+    composition(&mut ui, name.id, false);
     let control = |ui: &Ui, label: &str| {
         ui.inspect()
             .into_iter()
@@ -684,6 +686,9 @@ fn name_editor(windows: bool, purpose: NameForm) {
         assert!(!click(&mut ui, original));
         let inline = control(&ui, "Profile name");
         edit(&mut ui, inline, "  Studio  ");
+        composition(&mut ui, inline, true);
+        assert!(!click(&mut ui, original));
+        composition(&mut ui, inline, false);
         assert!(menus::pick(&mut ui, profile, 1));
     }
     assert!(click(&mut ui, original));
