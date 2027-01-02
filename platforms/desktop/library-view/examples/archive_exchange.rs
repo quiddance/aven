@@ -332,6 +332,84 @@ fn history_search(earlier: bool) {
     }
 }
 
+fn folder_preview() {
+    use aven_library_view::FolderPreview;
+    for submit in [false, true] {
+        let mut ui = Ui::new("Folder", "space.aven.component", 240., 380.);
+        let session = line();
+        let opening = session.clone();
+        let queries = ["unmatched", "/two"];
+        let mut view = FolderPreview::mount(
+            &mut ui,
+            &session,
+            move |id, generation, query| {
+                assert_eq!(id, opening);
+                assert_eq!(query, queries[generation as usize - 1]);
+                println!("edit|{generation}");
+                io::stdout().flush().unwrap();
+                true
+            },
+            |bytes| {
+                let mut out = io::stdout().lock();
+                out.write_all(bytes).unwrap();
+                out.write_all(b"\n").unwrap();
+                out.flush().unwrap();
+            },
+        )
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let apply = |view: &mut FolderPreview, revision| {
+            let frame = line();
+            assert!(!frame.contains("https://folder.invalid"));
+            assert!(view.apply(revision, Some(frame.as_bytes())));
+        };
+        apply(&mut view, 1);
+        let field = |ui: &Ui| {
+            ui.inspect()
+                .into_iter()
+                .find(|n| n.label == "Search Work")
+                .unwrap()
+                .id
+        };
+        let rows = |ui: &Ui| {
+            ui.inspect()
+                .into_iter()
+                .filter(|n| n.kind == 15 && n.label.contains("Report"))
+                .map(|n| n.id)
+                .collect::<Vec<_>>()
+        };
+        let ids = rows(&ui);
+        assert_eq!(ids.len(), 2);
+        if !submit {
+            click(&mut ui, ids[1]);
+            continue;
+        }
+        let input = field(&ui);
+        let focus = [1u32.to_le_bytes(), input.to_le_bytes(), 0u32.to_le_bytes()].concat();
+        let bytes = |data: &[u8]| Bytes {
+            data: data.as_ptr(),
+            len: data.len(),
+        };
+        // SAFETY: the field and each borrowed input stay live through synchronous dispatch.
+        unsafe {
+            assert_eq!(eidos::eidos_ui_focus(&mut ui, bytes(&focus)), 1);
+            for (index, query) in queries.iter().enumerate() {
+                assert_eq!(
+                    eidos_ui_event(&mut ui, input, 1, bytes(query.as_bytes()), 0),
+                    1
+                );
+                apply(&mut view, index as u64 + 2);
+                assert_eq!(field(&ui), input);
+                assert_eq!(rows(&ui).len(), index);
+                if index == 0 {
+                    assert!(ui.inspect().iter().any(|n| n.text == "No matching tabs"));
+                }
+            }
+            assert_eq!(eidos_ui_event(&mut ui, input, 3, Bytes::default(), 0), 1);
+        }
+    }
+}
+
 fn main() {
     let session = line();
     let mut ui = Ui::new("Archive", "space.aven.component", 480., 600.);
@@ -393,4 +471,6 @@ fn main() {
     history(false);
     history_search(true);
     history_search(false);
+    folder_preview();
+    folder_preview();
 }

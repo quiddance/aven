@@ -7,6 +7,59 @@ private func send(_ bytes: Data) throws {
     try FileHandle.standardOutput.write(contentsOf: bytes + Data([10]))
 }
 
+private func folderPreview(_ directory: URL) throws -> Bool {
+    typealias Preview = DesktopFolderPreview
+    var workspace = Workspace()
+    var folder = AvenFolder(name: "Work")
+    folder.collapsed = true
+    guard let firstURL = URL(string: "https://folder.invalid/one"),
+        let secondURL = URL(string: "https://folder.invalid/two")
+    else { return false }
+    var first = AvenTab(url: firstURL, title: "Report", pinned: true)
+    var second = AvenTab(url: secondURL, title: first.title, pinned: true)
+    first.folderID = folder.id
+    second.folderID = folder.id
+    workspace.spaces[0].folders = [folder]
+    workspace.spaces[0].tabs = [first, second]
+    let file = directory.appendingPathComponent("folder.json")
+    let original = try JSONEncoder().encode(workspace)
+    try original.write(to: file, options: .withoutOverwriting)
+    let owner = try DesktopWorkspace(path: file.path)
+    let revision = owner.revision
+    let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
+    let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+    for windows in [false, true] {
+        let source = Preview.Source(
+            state: state, admitted: true,
+            host: windows
+                ? .windows(ticket: 7, enabled: [first.id, second.id], visited: [:])
+                : .macOS(store: UUID(), revision: 1))
+        for submit in [false, true] {
+            guard let shown = binding.present(state) else { return false }
+            let preview = Preview(binding: binding, presentation: shown.token, folder: folder.id)
+            guard let frame = preview.present(source) else { return false }
+            try send(Data(preview.session.uuidString.utf8))
+            try send(frame)
+            if submit {
+                for (index, query) in ["unmatched", "/two"].enumerated() {
+                    let generation = UInt64(index + 1)
+                    guard readLine() == "edit|\(generation)",
+                        preview.edit(session: preview.session, generation: generation, query: query, current: source),
+                        let filtered = preview.present(source)
+                    else { return false }
+                    try send(filtered)
+                }
+            }
+            guard let reply = readLine() else { return false }
+            let action = Data(reply.utf8)
+            guard preview.resolve(action, current: source) == .select(space: state.spaceID, tab: second.id),
+                preview.resolve(action, current: source) == nil, owner.revision == revision
+            else { return false }
+        }
+    }
+    return try Data(contentsOf: file) == original
+}
+
 private func exchange() throws -> Bool {
     var workspace = Workspace()
     let space = workspace.spaces[0]
@@ -86,6 +139,7 @@ private func exchange() throws -> Bool {
     }
     guard try history(workspace, earlier: true), try history(workspace, earlier: false),
         try historySearch(workspace, earlier: true), try historySearch(workspace, earlier: false),
+        try folderPreview(directory),
         owner.revision == startingRevision
     else { return false }
     return try Data(contentsOf: file) == original
