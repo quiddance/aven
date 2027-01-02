@@ -2,6 +2,7 @@
 mod clear;
 mod counts;
 mod empty;
+mod folder;
 pub mod footer;
 pub mod heading;
 mod new_tab;
@@ -52,6 +53,7 @@ impl Intent {
 struct Control {
     essential_generation: Option<u64>,
     icon_role: Option<tab_icon::Role>,
+    plain_expanded: Option<bool>,
     intent: Intent,
     menu: Option<tab_menu::Opening>,
     editor: Option<rename::Editor>,
@@ -130,6 +132,7 @@ impl Item {
             };
             Control {
                 icon_role: tab_icon::Role::for_row(row),
+                plain_expanded: None,
                 essential_generation: matches!(row, Row::Essential { .. }).then_some(generation),
                 menu: None,
                 editor: None,
@@ -158,6 +161,7 @@ impl Item {
                 path,
                 collapsed,
                 live,
+                plain,
                 ..
             } => {
                 let kind = if *live { "Live Folder" } else { "Folder" };
@@ -165,6 +169,7 @@ impl Item {
                 vec![Control {
                     essential_generation: None,
                     icon_role: None,
+                    plain_expanded: plain.then_some(!*collapsed),
                     menu: None,
                     editor: None,
                     intent: intent(Action::ToggleFolder(id.as_str().into())),
@@ -177,6 +182,7 @@ impl Item {
             Row::NewTab {} => vec![Control {
                 essential_generation: None,
                 icon_role: None,
+                plain_expanded: None,
                 menu: None,
                 editor: None,
                 intent: intent(Action::NewTab),
@@ -242,6 +248,11 @@ fn button(
     let face = art.clone();
     let new_tab =
         control.with(|c| (c.intent.action == Action::NewTab).then(|| decorations.new_tab.clone()));
+    let folder = control.with(|c| matches!(c.intent.action, Action::ToggleFolder(_)));
+    let plain = folder.then(|| {
+        let source = control.clone();
+        eidos::memo(move || source.with(|c| c.plain_expanded.is_some()))
+    });
     let row = ui.selectable_row(
         label.with(|item| item.label.clone()),
         move || selected.with(|item| item.active),
@@ -255,6 +266,8 @@ fn button(
                 counts::content(ui, control, tile);
             } else if let Some(help) = &new_tab {
                 new_tab::content(ui, help.clone());
+            } else if let Some(plain) = &plain {
+                folder::content(ui, control, plain.clone());
             } else if let Some(face) = art {
                 tab_icon::row_content(ui, control, face);
             } else {
@@ -277,6 +290,12 @@ fn button(
             style.shrink = 0.;
         } else if let Some(help) = &new_tab {
             help.with(|hint| hint.style(&mut style));
+        } else if plain.as_ref().is_some_and(|visible| visible.get()) {
+            style.height = Some(37.);
+            style.padding_x = Some(6.);
+            style.padding_y = Some(0.);
+            style.gap_x = Some(5.);
+            style.shrink = 0.;
         } else if let Some(art) = layout.as_ref().and_then(|face| face.get()) {
             art.row_style(&mut style);
         }

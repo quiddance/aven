@@ -13,10 +13,12 @@ fn shared_swift_fixture_preserves_order_depth_and_pane_selection() {
     assert!(!view.pins_collapsed);
     let [Row::Essential { .. }, Row::Pin { .. }, Row::Folder {
         id: root,
+        plain: true,
         parent: None,
         ..
     }, Row::Folder {
         id: child,
+        plain: true,
         parent: Some(parent),
         path,
         depth: 1,
@@ -66,6 +68,9 @@ fn unsupported_or_ambiguous_input_does_not_keep_old_rows() {
     let mut sidebar = Sidebar::default();
     for (path, replacement) in [
         ("/version", json!(2)),
+        ("/rows/2/folder/plain", json!(false)),
+        ("/rows/2/folder/plain", json!(null)),
+        ("/rows/2/folder/live", json!(true)),
         ("/rows/2/folder/name", json!("name\0tail")),
         ("/rows/3/folder/path", json!("path\0tail")),
         ("/rows/4/folderPin/tab/title", json!("tab\0tail")),
