@@ -21,7 +21,69 @@ private struct FolderDropProbe: View {
     }
 }
 
+private struct FolderFocusProbe: View {
+    @Environment(\.isFocusEffectEnabled) private var enabled
+    let report: (Bool) -> Void
+
+    var body: some View {
+        Color.clear.onChange(of: enabled, initial: true) { _, value in report(value) }
+    }
+}
+
 final class FolderContentsRevealTests: XCTestCase {
+    @MainActor
+    func testControlsInsideFolderHeaderKeepInheritedFocusEffects() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
+        defer { store.shutdown() }
+        store.addFolder(name: "Projects")
+        let folder = try XCTUnwrap(store.space.folders.first)
+        for inherited in [false, true] {
+            var enabled: Bool?
+            let host = NSHostingView(
+                rootView: FolderFocusProbe { enabled = $0 }
+                    .modifier(
+                        FolderOrganization(
+                            store: store, space: store.space, folder: folder, editing: false, dismiss: {})
+                    )
+                    .environment(\.isFocusEffectEnabled, inherited))
+            let window = mount(host, width: 240, height: 37)
+            defer { window.contentView = nil; window.close() }
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+            XCTAssertEqual(enabled, inherited)
+        }
+    }
+
+    func testDisclosureStartsQuicklyAndSettlesWithoutOvershoot() {
+        let curve = FolderDisclosureMotion.curve
+        let progress = (0...100).map { curve.value(at: Double($0) / 100) }
+        XCTAssertEqual(progress[0], 0, accuracy: 0.001)
+        XCTAssertGreaterThan(progress[25], 0.6)
+        XCTAssertGreaterThan(progress[50], 0.85)
+        XCTAssertEqual(progress[100], 1, accuracy: 0.001)
+        for (start, end) in zip(progress, progress.dropFirst()) {
+            XCTAssertLessThanOrEqual(start, end)
+        }
+    }
+
+    func testDisclosureClosesFasterAndSkipsStructuralEditsAndReducedMotion() {
+        let parent = UUID(), child = UUID()
+        let closed = [parent: true, child: true]
+        let open = [parent: false, child: false]
+        let curve = FolderDisclosureMotion.curve
+        XCTAssertEqual(
+            FolderDisclosureMotion.animation(from: closed, to: open, reduceMotion: false),
+            .timingCurve(curve, duration: 0.22))
+        XCTAssertEqual(
+            FolderDisclosureMotion.animation(from: open, to: closed, reduceMotion: false),
+            .timingCurve(curve, duration: 0.18))
+        XCTAssertNil(FolderDisclosureMotion.animation(from: closed, to: open, reduceMotion: true))
+        XCTAssertNil(FolderDisclosureMotion.animation(from: open, to: closed, reduceMotion: true))
+        XCTAssertNil(FolderDisclosureMotion.animation(from: open, to: [parent: false], reduceMotion: false))
+    }
+
     @MainActor
     func testBottomAlignedPinsAreClippedExactlyBelowTheHeader() async throws {
         for progress: CGFloat in [0, 0.25, 0.5, 0.75, 1] {

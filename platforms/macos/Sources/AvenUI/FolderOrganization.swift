@@ -48,13 +48,20 @@ struct FolderOrganization: ViewModifier {
     let folder: AvenFolder
     let editing: Bool
     let dismiss: () -> Void
+    @FocusState private var focused: Bool
+    @Environment(\.isFocusEffectEnabled) private var inheritedFocusEffect
 
     @ViewBuilder func body(content: Content) -> some View {
         if folder.live != nil || editing || store.isPrivate {
             content
         } else {
             content
+                // Restore the enclosing policy inside the header for controls such as Share Folder.
+                .environment(\.isFocusEffectEnabled, inheritedFocusEffect)
                 .focusable()
+                .focusEffectDisabled()
+                .focused($focused)
+                .background(.tint.opacity(focused ? 0.16 : 0), in: RoundedRectangle(cornerRadius: 11))
                 .onKeyPress(.return) {
                     dismiss()
                     store.toggleFolder(folder.id, inSpace: space.id)

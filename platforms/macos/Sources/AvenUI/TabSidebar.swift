@@ -640,14 +640,16 @@ struct TabList: View {
             let before = Dictionary(uniqueKeysWithValues: old.map { ($0.id, $0.collapsed) })
             let after = Dictionary(uniqueKeysWithValues: new.map { ($0.id, $0.collapsed) })
             guard before != after else { return }
-            let disclosure = Set(before.keys) == Set(after.keys) && before != after
-            let animated = disclosure && !reduceMotion
+            let animation = FolderDisclosureMotion.animation(from: before, to: after, reduceMotion: reduceMotion)
             let token = UUID()
-            if animated { folderAnimationID = token; folderAnimating = true }
-            withAnimation(animated ? .easeOut(duration: 0.22) : nil, completionCriteria: .removed) {
+            if animation != nil {
+                folderAnimationID = token
+                folderAnimating = true
+            }
+            withAnimation(animation, completionCriteria: .removed) {
                 folderDisclosure = after
             } completion: {
-                if animated, folderAnimationID == token { folderAnimating = false }
+                if animation != nil, folderAnimationID == token { folderAnimating = false }
             }
         }
     }
