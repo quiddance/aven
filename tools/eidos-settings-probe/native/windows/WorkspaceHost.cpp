@@ -319,6 +319,10 @@ struct Probe : HiddenHost<Probe> {
                     controls::ToolTipService::GetToolTip(enabled)) ==
                     L"\u6771\u4EAC",
             "wrong archive button state, size, title or unavailable help");
+    Require(CountText(enabled, L"\uF0F0") == 1 &&
+                CountText(blocked, L"\uF0F0") == 1 &&
+                CountText(surface.root, L"\uF0F0") == 3,
+            "missing or duplicate archive globes");
     Require(CountText(surface.root, L"archive.invalid  ·  recent") == 2 &&
                 CountText(surface.root,
                           L"settings  ·  recent  ·  Unavailable") == 1 &&
@@ -339,6 +343,7 @@ struct Probe : HiddenHost<Probe> {
                 CountText(surface.root, L"\uE7B8") == 1,
             "wrong empty archive or replaced editor");
     Require(CountText(surface.root, L"\uE777") == 0, "retired restore glyph");
+    Require(CountText(surface.root, L"\uF0F0") == 0, "retired archive globe");
     Invoke(L"library.clear", "clear", &Probe::ArchiveRestored);
   }
 

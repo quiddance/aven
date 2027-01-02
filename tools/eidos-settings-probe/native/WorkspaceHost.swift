@@ -248,7 +248,13 @@ private final class WorkspaceHost {
         precondition(row.toolTip == "Restore Tab" && row.accessibilityLabel() == "Restore 東京, archive.invalid · recent")
         let contents = descendants(row)
         let labels = contents.compactMap { $0 as? NSTextField }
-        precondition(labels.map(\.stringValue) == ["東京", "archive.invalid", "recent"] && labels.allSatisfy(visible))
+        precondition(
+            labels.map(\.stringValue) == ["\u{F0F0}", "東京", "archive.invalid", "recent"]
+                && labels.allSatisfy(visible))
+        let globe = labels[0]
+        let title = labels[1]
+        precondition(!globe.isAccessibilityElement())
+        precondition(globe.convert(globe.bounds, to: row).maxX <= title.convert(title.bounds, to: row).minX)
         let icons = contents.compactMap { $0 as? NSImageView }
         guard icons.count == 1, let restore = icons.first, visible(restore), !restore.isAccessibilityElement(),
             let glyph = AvenIcon.image("arrow.uturn.backward", size: 16).tiffRepresentation,
@@ -261,6 +267,7 @@ private final class WorkspaceHost {
         precondition(button("library.back") === back && button("library.spaces") === spaces)
         try await click(spaces, expecting: "spaces")
         try await stale(rows)
+        precondition(globe.window == nil)
         label("Work")
         label("Private Space Locked")
         label("Draft")
