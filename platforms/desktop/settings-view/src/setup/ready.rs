@@ -47,6 +47,9 @@ impl SetupReady {
         footer_width: Signal<f32>,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
+        for id in [window, session] {
+            Id::try_from(id.to_owned()).ok()?;
+        }
         let platform = signal(None);
         let visible = platform.clone();
         let mut group = None;
