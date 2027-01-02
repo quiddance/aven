@@ -151,3 +151,20 @@ with one extra validation between naming the Space and choosing a profile.
 These runs exercise synthetic drafts without a browser or live workspace.
 They do not establish input method handling, screen reader speech,
 animation, exact layout or visual parity with main.
+
+### Native toggle rerun
+
+On 2 January 2027 UTC at Aven `de735ebe` with Eidos `cf2ad929`,
+the isolated guests passed both forms twice each. The picker test
+checks the Icons viewport, selection before and after one Home click,
+dismissal, stale controls and restored choice. WinUI checks the native
+toggle state and exactly one click. An interrupted transport during
+the original Windows form was followed by a fresh idle and staging
+check and two completed runs. Temporary guest and transfer copies were
+retired. The [strict viewport comparisons](profile-icon-grid.md) still
+differ from main.
+
+| Host | Executable SHA-256 |
+| --- | --- |
+| AppKit | `a0095e1335f088e7390e4ca4b98aa2565f5a32164e34bc55c14ba021a59b0cfd` |
+| WinUI | `46993bf25738026fbed2a6e62cd9bf47b77fa577f4dbfcac48bf5fe63c8e9660` |
