@@ -19,9 +19,7 @@ struct Provider {
     query_url: String,
 }
 
-pub(super) fn valid_text(value: &str, limit: usize) -> bool {
-    value.len() <= limit && !value.trim().is_empty() && !value.contains(char::is_control)
-}
+pub(super) use aven_menu_view::valid_text;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

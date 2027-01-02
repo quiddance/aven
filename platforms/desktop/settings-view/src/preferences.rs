@@ -4,39 +4,10 @@ use eidos::{
     effect, on_cleanup, signal, style, untrack, Align, ButtonVariant, Choice, ChoiceState, Element,
     Icon, Justify, Memo, Signal, Ui, Wrap,
 };
-use serde::{Deserialize, Deserializer};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-// Missing fields omit controls or content. Reject explicit null.
-pub(super) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    data: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(data).map(Some)
-}
-
-/// A derived struct accepts positional arrays too. Settings requires named
-/// fields even in nested records such as rule rows and permissions.
-pub(super) struct Object<T>(pub T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
-    fn deserialize<D: Deserializer<'de>>(data: D) -> Result<Self, D::Error> {
-        struct Named<T>(std::marker::PhantomData<T>);
-        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
-            type Value = Object<T>;
-            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                out.write_str("a Settings object with named fields")
-            }
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                map: M,
-            ) -> Result<Self::Value, M::Error> {
-                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
-            }
-        }
-        data.deserialize_map(Named(std::marker::PhantomData))
-    }
-}
+pub(super) use aven_menu_view::{present, Object};
 
 type Sink = dyn Fn(&[u8]);
 

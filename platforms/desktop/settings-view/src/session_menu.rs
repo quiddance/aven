@@ -1,72 +1,9 @@
 //! One native menu per authorized delivery. Refresh and drop retire tracking.
-use crate::{preferences::Object, profiles::valid_text};
 use aven_desktop_identity::Id;
+use aven_menu_view::Object;
 use eidos::{signal, style, Align, MenuItem, Orientation, Signal, Ui};
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::de::DeserializeOwned;
 use std::rc::Rc;
-
-// Eidos menus.rs encodes a revision, record count and five u32s per record.
-pub(super) fn valid_choices<'a>(
-    labels: impl ExactSizeIterator<Item = &'a str>,
-    fixed: Option<&str>,
-    separator: bool,
-) -> bool {
-    let records = labels.len() + usize::from(fixed.is_some()) + usize::from(separator);
-    if records > 256 {
-        return false;
-    }
-    let mut bytes = 8 + 4 + 20 * records + fixed.map_or(0, str::len);
-    for label in labels {
-        if !valid_text(label, 256) || label.contains(['\u{2028}', '\u{2029}']) {
-            return false;
-        }
-        bytes += label.len();
-    }
-    bytes <= 64 * 1024
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Space {
-    pub name: String,
-    pub enabled: bool,
-}
-
-pub(super) fn destinations(
-    spaces: Vec<Object<Space>>,
-    action: &str,
-    checked: Option<usize>,
-    new: Option<&str>,
-) -> Option<Vec<MenuItem<Option<String>>>> {
-    let names = spaces.iter().map(|Object(space)| space.name.as_str());
-    if !valid_choices(names, new, new.is_some()) {
-        return None;
-    }
-    let mut items = spaces
-        .into_iter()
-        .enumerate()
-        .map(|(index, Object(space))| MenuItem::Action {
-            key: Some(format!("{action}|{index}")),
-            label: space.name,
-            enabled: space.enabled,
-            checked: (checked == Some(index)).then_some(true),
-        })
-        .collect();
-    if let Some(label) = new {
-        append_new(&mut items, label);
-    }
-    Some(items)
-}
-
-pub(super) fn append_new(items: &mut Vec<MenuItem<Option<String>>>, label: &str) {
-    items.push(MenuItem::Separator);
-    items.push(MenuItem::Action {
-        key: Some("new".into()),
-        label: label.into(),
-        enabled: true,
-        checked: None,
-    });
-}
 
 #[derive(PartialEq)]
 pub(super) struct Primary {
