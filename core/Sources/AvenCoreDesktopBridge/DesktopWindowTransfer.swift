@@ -91,6 +91,7 @@ final class DesktopWindowTransfer {
     private var rowMenu: RowOpening?
     private var emptyToken: UUID?
     private var currentSpace: UUID?
+    private var batch: FindBatch?
     private var currentFind: Find?
     private var findPage: UInt64?
     private var generation: UInt64 = 0
@@ -131,6 +132,8 @@ final class DesktopWindowTransfer {
     }
 
     private func invalidate() {
+        batch?.seal()
+        batch = nil
         if let artwork { retireArtwork(artwork) }
         retireTabMenu()
         emptyToken = nil
@@ -145,6 +148,8 @@ final class DesktopWindowTransfer {
 
     private func start() -> Bool {
         guard !sending else { return false }
+        batch?.seal()
+        batch = nil
         guard revision < UInt64.max else { invalidate(); return false }
         sending = true
         if let artwork { retireArtwork(artwork) }
@@ -252,7 +257,8 @@ final class DesktopWindowTransfer {
         sidebarDetails: SidebarDetails? = nil,
         send: (Data) -> Bool
     ) -> Bool {
-        guard start() else { return false }
+        // A refresh must not carry the old query across undrained input.
+        guard batch == nil || find?.generation != batch?.generation, start() else { return false }
         let editing = rowMenu?.editor != nil || rowMenu?.icon != nil
         retireTabMenu()
         var accepted = false
@@ -435,7 +441,7 @@ final class DesktopWindowTransfer {
             return nil
         }
         guard let event = Event.read(bytes), event.window == window, event.space == state.spaceID,
-            event.revision == revision
+            event.revision == revision, event.kind != .find || batch == nil
         else { return nil }
         if event.kind != .find, let artwork { retireArtwork(artwork) }
         if event.kind != .folderMenu { retireFolderMenu() }
@@ -562,22 +568,26 @@ final class DesktopWindowTransfer {
                     sidebar.isCurrent(state)
                 else { invalidate(); return nil }
             }
-            guard let currentFind, let document, document == currentFind.document, let findOwner,
-                findOwner.revision == currentFind.queryRevision,
-                findOwner.owns(root, generation: currentFind.generation, on: document)
-            else { return nil }
-            let delivery = findOwner.ingest(
-                payload, from: root, on: document,
-                buttons: .init(previous: currentFind.previous, next: currentFind.next, close: currentFind.close))
-            if case .ignored = delivery { return nil }
-            if findOwner.session.presentation == nil {
-                self.currentFind = nil
-                findPage = nil
-            } else {
-                self.currentFind?.queryRevision = findOwner.revision
-            }
-            return .find(delivery)
+            return ingestFind(payload, findOwner: findOwner, document: document)
         }
+    }
+
+    private func ingestFind(_ payload: Data, findOwner: FindOwner?, document: UInt64?) -> Result? {
+        guard let currentFind, let document, document == currentFind.document, let findOwner,
+            findOwner.revision == currentFind.queryRevision,
+            findOwner.owns(root, generation: currentFind.generation, on: document)
+        else { return nil }
+        let delivery = findOwner.ingest(
+            payload, from: root, on: document,
+            buttons: .init(previous: currentFind.previous, next: currentFind.next, close: currentFind.close))
+        if case .ignored = delivery { return nil }
+        if findOwner.session.presentation == nil {
+            self.currentFind = nil
+            findPage = nil
+        } else {
+            self.currentFind?.queryRevision = findOwner.revision
+        }
+        return .find(delivery)
     }
 }
 
@@ -692,7 +702,7 @@ extension DesktopWindowTransfer {
         encode: (DesktopTabMenu.Source) -> Data?, isCurrent: (DesktopTabMenu.Source) -> Bool,
         send: (Data, DesktopTabMenu.Source) -> Bool
     ) -> Bool {
-        guard let toolbar, start()
+        guard batch == nil, let toolbar, start()
         else { return false }
         var accepted = false
         defer {
@@ -947,4 +957,119 @@ extension DesktopWindowTransfer {
             return finishArtwork(grant, delivery: delivery, current: current, cancellable: true, send: send)
         }
     #endif
+}
+
+extension DesktopWindowTransfer {
+    /// One source ticket per native callback turn. Copy borrowed input immediately.
+    /// Finish after the host's deferred callbacks, even if append reported overflow.
+    final class FindBatch {
+        fileprivate let find: FindOwner
+        fileprivate let revision, document, generation, query: UInt64
+        private let window, space: UUID
+        fileprivate var messages: [Data] = []
+        fileprivate var overflow = false
+        private var remaining = 1 << 20
+        private var sealed = false
+
+        fileprivate init(_ owner: FindOwner, revision: UInt64, field: Find, window: UUID, space: UUID) {
+            self.window = window
+            self.space = space
+            find = owner
+            self.revision = revision
+            document = field.document
+            generation = field.generation
+            query = field.queryRevision
+        }
+
+        func append(_ bytes: Data) -> Bool {
+            guard !sealed else { return false }
+            if bytes.count > 1 << 20 {
+                overflow = true
+                seal()
+                return false
+            }
+            guard let event = Event.read(bytes), event.kind == .find, event.window == window,
+                event.space == space, event.revision == revision
+            else { return false }
+            guard messages.count < 64, bytes.count <= remaining else {
+                overflow = true
+                seal()
+                return false
+            }
+            remaining -= bytes.count
+            messages.append(Data(event.payload.utf8))
+            return true
+        }
+
+        fileprivate func seal() {
+            sealed = true
+            messages.removeAll()
+        }
+    }
+
+    func beginFindBatch(_ find: FindOwner, document: UInt64) -> FindBatch? {
+        guard !sending, !submitting, batch == nil, let currentFind, let currentSpace, findPage != nil,
+            currentFind.document == document, currentFind.queryRevision == find.revision,
+            find.owns(root, generation: currentFind.generation, on: document)
+        else { return nil }
+        let ticket = FindBatch(find, revision: revision, field: currentFind, window: window, space: currentSpace)
+        batch = ticket
+        return ticket
+    }
+
+    func drainFindBatch(
+        _ ticket: FindBatch, state: DesktopSidebarState,
+        current: () -> (admitted: Bool, composing: Bool)
+    ) -> [FindOwner.Effect] {
+        guard !sending, !submitting, batch === ticket, state.windowID == window, state.spaceID == currentSpace else {
+            return []
+        }
+        let messages = ticket.messages
+        ticket.seal()
+        defer { batch = nil }
+        let find = ticket.find
+        func ownsField() -> Bool {
+            ticket.revision == revision && currentFind?.queryRevision == find.revision
+                && find.owns(root, generation: ticket.generation, on: ticket.document)
+        }
+        func retire() -> [FindOwner.Effect] {
+            guard ownsField() else { return [] }
+            currentFind = nil
+            findPage = nil
+            return find.retire()
+        }
+        func eligibility() -> (admitted: Bool, composing: Bool) {
+            sending = true
+            defer { sending = false }
+            let result = current()
+            guard let findPage, let toolbar, toolbar.displayedPage == findPage, toolbar.matchesDisplayedPage(),
+                owner?.visiting == false, currentSpace == state.spaceID, sidebar.isCurrent(state), ownsField()
+            else { return (false, false) }
+            return result
+        }
+
+        guard ticket.query == find.revision, ownsField(), ticket.overflow || !messages.isEmpty else { return [] }
+        guard !ticket.overflow, eligibility().admitted else { return retire() }
+        var effects: [FindOwner.Effect] = []
+        var pending: [FindOwner.Pending] = []
+        retireFolderMenu()
+        retireTabMenu()
+        for payload in messages {
+            guard case .find(let delivery) = ingestFind(payload, findOwner: find, document: ticket.document)
+            else { continue }
+            switch delivery {
+            case .ignored: break
+            case .apply(let applied):
+                effects += applied
+                if find.session.presentation == nil { return effects }
+            case .deferred(let action): pending.append(action)
+            }
+        }
+        for action in pending {
+            let live = eligibility()
+            guard live.admitted else { return retire() }
+            effects += find.dispatch(action, on: ticket.document, eligible: !live.composing)
+        }
+        return effects
+    }
 }
