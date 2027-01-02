@@ -150,3 +150,27 @@ in the synthetic guest. A low-chroma accent or missing scroll geometry
 can fail the check. Keep the diagnostic and treat that run as incomplete.
 The candidate still requires a unique enabled, selected AppKit button with
 the expected accessibility label and full bounds visible in its scroll clip.
+
+## Resting New Tab row · QUI-832
+
+Pass `--new-tab` to [build.py](build.py) with the reference and host paths,
+the probe archive and their digests as for presets. The outputs go in
+`.local/visual-new-tab-mac`. The reference uses the original SwiftUI
+[button label](../../../../platforms/macos/Sources/AvenUI/TabSidebar.swift)
+and [row style](../../../../platforms/macos/Sources/AvenUI/SidebarStyle.swift)
+with a trap in place of the action. The collector excludes tooltip and
+geometry reporting. The build verifies the row and style source hashes.
+It labels cached objects with their actual revision `4c7d4e1c` and checks
+the Swift sources and icon assets against main `40c5a02f`. Neither Lorica
+nor Chromium participates. The mounted executable uses the sidebar's
+[New Tab control](../../../../platforms/desktop/sidebar-view/src/new_tab.rs).
+
+Stage the same resource bundle and licensed icon font as for presets.
+In the isolated Mac guest use the existing `--guest-required` and
+`--guest-capture` protocol with four fresh processes, alternating reference,
+candidate, candidate and reference. Require `PASS captured 4 synthetic New Tab frames`
+for each capture. Collect 300 and 244 point widths in light then dark
+appearance, height 36. Require a fully visible, opaque viewport, separate
+glyph and title contrast, window focus and the pointer outside. Compare
+all pixels with [the paired checker](../../../../plans/eidos/desktop-snapshots.md).
+These checks exclude hover, keyboard activation, tooltips and motion.

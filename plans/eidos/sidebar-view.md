@@ -577,3 +577,25 @@ and [row checks](../../platforms/desktop/sidebar-view/tests/support/folder.rs)
 exercise both endpoints, eligibility, replacement and activation. Partial
 disclosure announcements, native keyboard traversal, assistive technology,
 custom badges, line joins and frame timing remain unverified.
+
+## Paired New Tab captures · QUI-832
+
+On 2 January 2027 UTC, both [Mac](../../tools/eidos-settings-probe/visual/macos/README.md)
+and [Windows](../../tools/eidos-settings-probe/visual/windows/README.md)
+captured the resting shared row at 300 × 36 and 244 × 36 in light and
+dark appearance, normal contrast and 100% scale. Both repeats of each
+side matched exactly. The original unmasked comparisons failed in all
+eight states. Neither baseline was updated.
+
+| Host | Source | Candidate | Changed pixels at each width | Total |
+| --- | --- | --- | --- | --- |
+| Mac | `4c7d4e1c`, Swift and icon inputs verified through main `40c5a02f` | `35cef274` | 397 light, 424 dark | 1,642 / 39,168 |
+| Windows | main `40c5a02f` | `41f87d76` | 382 in both themes | 1,528 / 39,168 |
+
+The first Mac run showed differences in the template plus and text edges.
+Windows showed a one-pixel shift on both axes and a different foreground.
+QUI-833 and QUI-834 track the corrections. The paired reports have SHA-256
+`85cb3065da6dfdc191fcb8fc82afba6794dba62f3005a7c72713666cadc174dc`
+for Mac and `de8542a3881cecce9e136c22936ef5ccab9bdac13ac79d84f377cfe8983b191c`
+for Windows. Hover, active input, motion and full-sidebar appearance are
+not measured by these captures.
