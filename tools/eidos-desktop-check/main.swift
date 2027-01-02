@@ -290,9 +290,60 @@ private func emptyBrowser(_ platform: Find.Session.Host) throws -> Bool {
     return root.present(state, find: nil, bar: nil, send: send) && root.clear(send: send)
 }
 
+private func rowMenu(windows: Bool) throws -> Bool {
+    let fixture = try ToolbarFixture()
+    let owner = fixture.owner
+    let store = UUID()
+    guard let url = URL(string: "https://background.invalid/"),
+        let first = owner.snapshot?.spaces.first
+    else { return false }
+    let tab = AvenTab(url: url, title: "Background")
+    let other = AvenSpace(name: first.name, profileID: first.profileID)
+    try owner.mutate {
+        $0.spaces[0].tabs.append(tab)
+        $0.spaces.append(other)
+    }
+    let revision = owner.revision
+    let state = DesktopSidebarState(windowID: fixture.window, spaceID: first.id)
+    let root = DesktopWindowTransfer(owner: owner, window: fixture.window) { fixture.selection }
+    func sample() -> DesktopWindowTransfer.TabMenu? {
+        guard let model = owner.commandSnapshot(in: nil) else { return nil }
+        return .init(
+            window: fixture.window, space: first.id, tab: tab.id, admitted: true,
+            availability: windows
+                ? .windows
+                : .macOS(
+                    source: store, revision: 1, workspace: model, isPrivate: false,
+                    accessible: Set(model.profiles.map(\.id))),
+            host: windows ? .windows(row: 31, duplicate: true, window: 9) : .macOS(showWindow: true))
+    }
+    let effects: [DesktopTabMenu.Effect] = [
+        .duplicate(space: first.id, tab: tab.id), .window(space: first.id, tab: tab.id),
+        .move(.move(space: first.id, tab: tab.id, destination: other.id)),
+        .move(.newSpace(space: first.id, tab: tab.id)),
+    ]
+    try FileHandle.standardOutput.write(contentsOf: Data("\(fixture.window.uuidString)\n\(first.name)\n".utf8))
+    for (index, effect) in effects.enumerated() {
+        let find = DesktopWindowTransfer.Find(
+            document: 1, generation: 1, queryRevision: 1, count: "1 of 2", spokenCount: "1 of 2",
+            previous: true, next: true, close: true, replacement: index == 0 ? query : nil)
+        guard let live = sample(),
+            root.present(state, find: find, bar: nil, headingIcon: "\u{F04D}", tabMenu: live, send: send),
+            let reply = readLine()
+        else { return false }
+        let event = Data(reply.utf8)
+        guard root.resolveTabMenu(event, state: state, current: sample()) == effect,
+            root.resolveTabMenu(event, state: state, current: sample()) == nil, owner.revision == revision,
+            owner.commandSnapshot(in: nil)?.spaces.first?.selectedTabID == first.selectedTabID
+        else { return false }
+    }
+    return root.clear(send: send)
+}
+
 private func checkWindows() throws -> Bool {
     try journey(.macOS) && journey(.windows) && combinedWindow() && combinedWindow()
-        && toggleHeading() && toggleHeading() && emptyBrowser(.macOS) && emptyBrowser(.windows)
+        && toggleHeading() && toggleHeading() && rowMenu(windows: false) && rowMenu(windows: true)
+        && emptyBrowser(.macOS) && emptyBrowser(.windows)
         && dismissTwice() && dismissTwice() && editThenDismiss() && editThenDismiss()
 }
 
