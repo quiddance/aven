@@ -27,7 +27,9 @@ The probe checks the following behavior.
   the editor, text and selection. The arrows request forward and backward steps.
 - A competing surface and composition each suppress a queued step.
 - Replacing the document retires the old count and Close. A new opening keeps
-  the window query. Clearing stops search, disables arrows and rejects an old
+  the window query. Withdrawing admission during a pending edit retires the
+  opening and its counts without searching. Reopening restores the last
+  accepted query. Clearing stops search, disables arrows and rejects an old
   count from that same opening. Close is delivered once and separately.
 
 ## Checks and limits

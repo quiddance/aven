@@ -208,7 +208,8 @@ struct Probe : HiddenHost<Probe> {
     auto editor = find.Editor();
     editor.Select(0, 1);
     Require(find.Count(owner, first, 3, 2) && find.Editor() == editor &&
-                editor.SelectionLength() == 1 && editor.Text() == query &&
+                editor.SelectionStart() == 0 && editor.SelectionLength() == 1 &&
+                editor.Text() == query &&
                 find.Control<controls::TextBlock>(L"find.count").Text() ==
                     L"2 of 3",
             "count replaced editor or selection");
@@ -260,6 +261,26 @@ struct Probe : HiddenHost<Probe> {
                 !find.Drain(owner) && dismissals == 0 &&
                 find.Editor().Text() == L"東京",
             "stale dismissal or lost window query");
+    reopened = find.scope();
+    find.Editor().Text(L"suppressed");
+    Later(&Probe::SuppressEdit);
+  }
+
+  void SuppressEdit() {
+    phase = "admission withdrawn after edit";
+    owner.admitted = false;
+    Require(find.pending() && !find.Drain(owner) && !find.scope().document &&
+                searches == 3 && dismissals == 0,
+            "suppressed edit did not retire opening");
+    owner.admitted = true;
+    Require(!find.Count(owner, reopened, 3, 2) && find.Show(owner, false) &&
+                find.Editor().Text() == L"東京" && searches == 3,
+            "retired count or suppressed query survived");
+    Later(&Probe::Reopened);
+  }
+
+  void Reopened() {
+    Require(!find.pending(), "reopening emitted an edit");
     reopened = find.scope();
     find.Editor().Text(L"");
     Later(&Probe::Clear);
