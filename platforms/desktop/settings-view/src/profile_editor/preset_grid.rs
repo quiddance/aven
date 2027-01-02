@@ -1,7 +1,10 @@
 //! Selection and validation belong to the enclosing form. This grid observes
 //! the committed preset and reports a click without managing a second draft.
 use crate::{preferences::symbol, space_presets::PRESETS};
-use eidos::{style, untrack, Align, ButtonVariant, Color, ColorScheme, GridTrack, Justify, Ui};
+use eidos::{
+    signal, style, untrack, Align, ButtonVariant, Color, ColorScheme, GridTrack, Justify, Signal,
+    Ui,
+};
 
 const COLUMNS: usize = 6;
 
@@ -34,7 +37,7 @@ pub(super) fn render(
                             name,
                             move || current() == index,
                             move || pick(index),
-                            |ui| artwork(ui, mac, key, glyph),
+                            |ui| artwork(ui, mac, key, glyph, if mac {16.} else {17.}),
                         );
                         if index == initial {
                             tile.scroll_into_view();
@@ -70,14 +73,90 @@ pub(super) fn render(
     });
 }
 
-fn artwork(ui: &mut Ui, mac: bool, key: &'static str, glyph: char) {
+fn artwork(ui: &mut Ui, mac: bool, key: &'static str, glyph: char, size: f32) {
     #[cfg(target_vendor = "apple")]
     if mac {
         ui.required_template_icon(key, "")
-            .style(|| style! {width:16,height:16,shrink:0});
+            .style(move || style! {width:size,height:size,shrink:0});
         return;
     }
     #[cfg(not(target_vendor = "apple"))]
     let _ = (mac, key);
-    symbol(ui, glyph, 17., false);
+    symbol(ui, glyph, size, false);
+}
+
+pub(super) const CHEVRONS: [&str; 2] = ["chevron.down", "chevron.up"];
+
+pub(super) fn space_button(
+    ui: &mut Ui,
+    mac: bool,
+    selected: impl Fn() -> usize + 'static,
+    active: impl Fn() -> bool + Clone + 'static,
+) -> Signal<Option<u64>> {
+    const TITLE: &str = "Choose Space icon";
+    let opening = signal(None);
+    let toggle = opening.clone();
+    let live = active.clone();
+    let mut next = 0u64;
+    let indicator = opening.clone();
+    let button = ui.button_content(
+        TITLE,
+        move || {
+            if !live() {
+                return;
+            }
+            if toggle.get().is_some() {
+                toggle.set(None);
+            } else {
+                next += 1;
+                toggle.set(Some(next));
+            }
+        },
+        |ui| {
+            if mac {
+                ui.decorative_text(|| "Icon".into())
+                    .style(|| style! {grow:1,font_size:13,secondary_text:true});
+                ui.for_each_keyed(
+                    move || vec![selected()],
+                    |i| *i,
+                    |ui, item| {
+                        let (key, name, glyph) = PRESETS[item.get()];
+                        ui.row(style! {align:Align::Center,gap:8}, |ui| {
+                            artwork(ui, true, key, glyph, 13.);
+                            ui.decorative_text(move || name.into())
+                                .style(|| style! {font_size:13});
+                        });
+                    },
+                );
+            } else {
+                ui.decorative_text(|| TITLE.into())
+                    .style(|| style! {grow:1});
+            }
+            ui.for_each_keyed(
+                move || vec![usize::from(indicator.get().is_some())],
+                |i| *i,
+                move |ui, item| {
+                    let i = item.get();
+                    // Regular Aven glyphs in desktop/icons/aven_font_icons.h.
+                    artwork(ui, mac, CHEVRONS[i], ['\u{F05D}', '\u{F066}'][i], 10.);
+                },
+            );
+        },
+    );
+    let state = opening.clone();
+    button.accessible_details(move || {
+        let value = if state.get().is_some() {
+            "Expanded"
+        } else {
+            "Collapsed"
+        };
+        (value.into(), String::new())
+    });
+    button.style(move || {
+        style! {
+            align:Align::Center,padding:12,gap:8,enabled:active(),
+            button_variant:if mac{ButtonVariant::Plain}else{ButtonVariant::Automatic}
+        }
+    });
+    opening
 }
