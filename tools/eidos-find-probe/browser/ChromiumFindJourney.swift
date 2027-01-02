@@ -1,6 +1,7 @@
 import AppKit
 import AvenBridge
 import AvenKit
+import Darwin
 import EidosHost
 
 // Compiled only into the dedicated guest library. Chromium starts before AvenUI,
@@ -17,10 +18,17 @@ final class ChromiumFindJourney {
         projection = input
     }
 
-    private static func privateDirectory(_ path: String) -> Bool {
+    // Foundation may present /private/tmp as /tmp. Compare the physical path literally.
+    private static func directoryFailure(_ path: String, mode: mode_t? = nil) -> String? {
         var info = stat()
-        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == geteuid()
-            && URL(fileURLWithPath: path).resolvingSymlinksInPath().path == path
+        guard lstat(path, &info) == 0 else { return "stat" }
+        guard info.st_mode & S_IFMT == S_IFDIR else { return "type" }
+        guard info.st_uid == geteuid() else { return "owner" }
+        if let mode, info.st_mode & 0o777 != mode { return "mode" }
+        guard let physical = Darwin.realpath(path, nil) else { return "resolution" }
+        defer { free(physical) }
+        guard String(cString: physical) == path else { return "canonical path" }
+        return nil
     }
 
     private static func guestHome() -> URL? {
@@ -36,14 +44,16 @@ final class ChromiumFindJourney {
         guard !running, env["AVEN_FIND_GUEST"] == "1",
             sysctlbyname("hw.model", &model, &size, nil, 0) == 0, String(cString: model).hasPrefix("VirtualMac")
         else { return refused("guest") }
-        guard let home = env["HOME"], let uuid = UUID(uuidString: String(home.dropFirst(prefix.count))),
-            home == prefix + uuid.uuidString, env["CFFIXED_USER_HOME"] == home,
-            env["AVEN_WORKSPACE_PATH"] == home + "/fixture/workspace.json",
-            env["AVEN_FIND_RESULT"] == home + "/result.txt",
-            privateDirectory(home), lstat(home, &info) == 0, info.st_mode & 0o777 == 0o700,
-            privateDirectory(home + "/tmp"), env["TMPDIR"] == home + "/tmp/",
-            privateDirectory(home + "/profiles")
-        else { return refused("directories") }
+        guard let home = env["HOME"] else { return refused("home missing") }
+        guard let uuid = UUID(uuidString: String(home.dropFirst(prefix.count))), home == prefix + uuid.uuidString
+        else { return refused("home format") }
+        guard env["CFFIXED_USER_HOME"] == home else { return refused("fixed home") }
+        guard env["AVEN_WORKSPACE_PATH"] == home + "/fixture/workspace.json" else { return refused("workspace") }
+        guard env["AVEN_FIND_RESULT"] == home + "/result.txt" else { return refused("result path") }
+        guard env["TMPDIR"] == home + "/tmp/" else { return refused("temporary path") }
+        if let failure = directoryFailure(home, mode: 0o700) { return refused("home " + failure) }
+        if let failure = directoryFailure(home + "/tmp") { return refused("temporary " + failure) }
+        if let failure = directoryFailure(home + "/profiles") { return refused("profiles " + failure) }
         guard
             lstat(home + "/result.txt", &info) != 0, errno == ENOENT
         else { return refused("result slot") }
