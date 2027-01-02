@@ -50,6 +50,8 @@ class CanvasBrokerTests(unittest.TestCase):
         hooks = "\n".join(line for line in source.splitlines() if line.startswith("+"))
         # Profile, renderer, two prefetch paths and signed exchange selection.
         self.assertEqual(hooks.count("lorica::signals::Languages("), 5)
+        # These two routes receive stored preferences even for private pages.
+        self.assertEqual(hooks.count("IsOffTheRecord(), language::GetIncognitoLanguageList"), 2)
         self.assertEqual(hooks.count("lorica_signal_memory("), 4)
         self.assertIn("lorica_signal_processors(", hooks)
         for name in (

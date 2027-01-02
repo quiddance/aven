@@ -126,7 +126,7 @@
      // Handle the google-chrome:// scheme (and chromium://).
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -3,6 +3,13 @@
+@@ -3,6 +3,14 @@
  // found in the LICENSE file.
  
  #include "chrome/browser/chrome_content_browser_client.h"
@@ -136,11 +136,12 @@
 +#include "aven_embedder/aven_network_browser.h"
 +#include "aven_embedder/aven_content_blocking.h"
 +#include "aven_embedder/lorica_signals.h"
++#include "components/language/core/browser/language_prefs.h"
 +#endif
  
  #include <algorithm>
  #include <iterator>
-@@ -3168,6 +3175,10 @@
+@@ -3168,6 +3176,10 @@
  #endif
 
    if (process_type == switches::kRendererProcess) {
@@ -151,18 +152,19 @@
      content::RenderProcessHost* process =
          content::RenderProcessHost::FromID(child_process_id);
      if (process) {
-@@ -3401,7 +3412,9 @@
+@@ -3401,7 +3413,10 @@
  std::string ChromeContentBrowserClient::GetAcceptLangs(
      content::BrowserContext* context) {
    Profile* profile = Profile::FromBrowserContext(context);
 -  return profile->GetPrefs()->GetString(language::prefs::kAcceptLanguages);
 +  return lorica::signals::Languages(
 +      AvenHideWebGLDebugInfo(),
-+      profile->GetPrefs()->GetString(language::prefs::kAcceptLanguages));
++      profile->GetPrefs()->GetString(language::prefs::kAcceptLanguages),
++      profile->IsOffTheRecord(), language::GetIncognitoLanguageList);
  }
 
  gfx::ImageSkia ChromeContentBrowserClient::GetDefaultFavicon() {
-@@ -5783,6 +5796,9 @@
+@@ -5783,6 +5798,9 @@
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -6055,24 +6057,26 @@ diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome
  #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 --- a/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc
 +++ b/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc
-@@ -3,6 +3,9 @@
+@@ -3,6 +3,10 @@
  // found in the LICENSE file.
 
  #include "chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.h"
 +
 +#include "aven_embedder/aven_content_blocking.h"
 +#include "aven_embedder/lorica_signals.h"
++#include "components/language/core/browser/language_prefs.h"
 
  #include "chrome/browser/battery/battery_saver.h"
  #include "chrome/browser/data_saver/data_saver.h"
-@@ -36,7 +39,9 @@
+@@ -36,7 +40,10 @@
 
  std::string ChromePrefetchServiceDelegate::GetAcceptLanguageHeader() {
    return net::HttpUtil::GenerateAcceptLanguageHeader(
 -      profile_->GetPrefs()->GetString(language::prefs::kAcceptLanguages));
 +      lorica::signals::Languages(
 +          AvenHideWebGLDebugInfo(),
-+          profile_->GetPrefs()->GetString(language::prefs::kAcceptLanguages)));
++          profile_->GetPrefs()->GetString(language::prefs::kAcceptLanguages),
++          profile_->IsOffTheRecord(), language::GetIncognitoLanguageList));
  }
 
  GURL ChromePrefetchServiceDelegate::GetDefaultPrefetchProxyHost() {
@@ -6100,7 +6104,7 @@ diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome
  }  // namespace
 --- a/third_party/blink/renderer/core/css/media_values.cc
 +++ b/third_party/blink/renderer/core/css/media_values.cc
-@@ -3,12 +3,16 @@
+@@ -3,12 +3,14 @@
  // found in the LICENSE file.
 
  #include "third_party/blink/renderer/core/css/media_values.h"
@@ -6112,12 +6116,10 @@ diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome
  #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
  #include "third_party/blink/renderer/core/css/media_feature_overrides.h"
  #include "third_party/blink/renderer/core/css/media_values.h"
-+
-+#include "aven_embedder/aven_signals.h"
  #include "third_party/blink/renderer/core/css/media_values_cached.h"
  #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
  #include "third_party/blink/renderer/core/css/style_engine.h"
-@@ -213,7 +217,8 @@
+@@ -213,7 +215,8 @@
    if (screen_info.is_monochrome) {
      return 0;
    }

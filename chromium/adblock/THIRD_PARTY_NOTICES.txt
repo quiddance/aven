@@ -9522,7 +9522,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 Lorica and additional Rust dependencies (including platform transport and tooling)
-https://github.com/quiddance/lorica/tree/8da85d3f6830f19530a9c6fd4912dd7fd112385a
+https://github.com/quiddance/lorica/tree/e871f31523ae04cc3cfb2aba772419bdf92d5fc3
 Identical license texts below are grouped under the corresponding package names.
 
 
