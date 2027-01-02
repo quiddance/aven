@@ -582,6 +582,7 @@ fn space_profile(windows: bool) {
 #[derive(Clone, Copy, PartialEq)]
 enum NameForm {
     Profile,
+    ProfileIcons,
     EditProfile,
     Space,
     AssignedProfile,
@@ -591,10 +592,11 @@ enum NameForm {
 
 fn name_editor(windows: bool, purpose: NameForm) {
     use aven_settings_view::profile_editor::ProfileEditor;
+    let icons = purpose == NameForm::ProfileIcons;
     let space = purpose == NameForm::Space;
     let pin = purpose == NameForm::PinnedUrl;
     let primary = match purpose {
-        NameForm::Profile => "Create Profile",
+        NameForm::Profile | NameForm::ProfileIcons => "Create Profile",
         NameForm::EditProfile | NameForm::PinnedUrl => "Save",
         _ => "Create",
     };
@@ -607,7 +609,20 @@ fn name_editor(windows: bool, purpose: NameForm) {
         );
         serde_json::from_str(&line()).unwrap()
     };
-    let mut editor = if space {
+    let mut editor = if icons {
+        ProfileEditor::mount_with_icons(
+            &mut ui,
+            &line(),
+            |_| true,
+            |revision, name, preset| {
+                let draft =
+                    serde_json::json!({"revision": revision, "name": name, "preset": preset});
+                emit(draft.to_string().as_bytes());
+                serde_json::from_str(&line()).unwrap()
+            },
+            emit,
+        )
+    } else if space {
         ProfileEditor::mount_new_space(
             &mut ui,
             &line(),
@@ -637,7 +652,12 @@ fn name_editor(windows: bool, purpose: NameForm) {
         } else {
             "Name or URL"
         }
-    } else if windows && matches!(purpose, NameForm::Profile | NameForm::EditProfile) {
+    } else if windows
+        && matches!(
+            purpose,
+            NameForm::Profile | NameForm::EditProfile | NameForm::ProfileIcons
+        )
+    {
         "Profile name"
     } else {
         "Name"
@@ -680,6 +700,10 @@ fn name_editor(windows: bool, purpose: NameForm) {
             .unwrap()
             .id
     };
+    if icons {
+        let home = control(&ui, "Home");
+        assert!(click(&mut ui, home));
+    }
     if space {
         let profile = control(&ui, "Profile");
         assert!(menus::pick(&mut ui, profile, 2));
@@ -719,6 +743,13 @@ fn name_editor(windows: bool, purpose: NameForm) {
             .inspect()
             .iter()
             .any(|n| n.label == "Profile name" && n.text == "  Studio  "));
+    }
+    if icons {
+        // Save again without touching the grid. Swift requires house.fill on both attempts.
+        let retry = button(&ui, primary);
+        assert!(click(&mut ui, retry));
+        assert!(editor.apply(3, Some(line().as_bytes())));
+        assert!(!click(&mut ui, retry));
     }
     let cancel = button(&ui, "Cancel");
     let retry = button(&ui, primary);
@@ -1057,6 +1088,7 @@ fn preferences_window(window: &Id, windows: bool) {
                         },
                     );
                     if revision == 14 {
+                        name_editor(windows, NameForm::ProfileIcons);
                         name_editor(windows, NameForm::Space);
                         space_profile(windows);
                     }
