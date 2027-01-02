@@ -450,3 +450,55 @@ fn edits_and_invalid_current_frames_remove_status_without_stale_revival() {
         .iter()
         .any(|n| n.label == LABEL || n.label == "New Document"));
 }
+
+#[test]
+fn split_guidance_tracks_the_current_editor_without_new_actions() {
+    use aven_command_view::EditorPlatform::{Mac, Windows};
+    use serde_json::json;
+    let shown = |ui: &Ui, text: &str| ui.inspect().iter().any(|n| n.text == text);
+    for (platform, hint) in [
+        (Mac, "⌥↩ Add to Split"),
+        (Windows, "Alt+Enter  Add to Split"),
+    ] {
+        let mut ui = Ui::new("Commands", "space.aven.component", 640., 360.);
+        let mut view = CommandEditor::mount_with_keys(
+            &mut ui,
+            SESSION,
+            LABEL,
+            String::new(),
+            platform,
+            |event| assert!(matches!(event.input, EditorInput::Edit(_))),
+            |_| false,
+        )
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let split = |revision, kind: &str| {
+            let mut data: serde_json::Value = serde_json::from_slice(&frame(revision)).unwrap();
+            data["list"][0]["title"] = json!("Destination");
+            data["list"][0]["hint"] = json!("Destination");
+            data["status"] = json!({"historyUnavailable":true,"split":kind});
+            serde_json::to_vec(&data).unwrap()
+        };
+        assert!(view.apply(0, 1, Some(&split(1, "ready"))));
+        let input = node(&ui, LABEL);
+        let result = node(&ui, "Destination");
+        assert!(shown(&ui, hint));
+        let full = "Split View is full (4 pages). Remove a pane to add another.";
+        let missing = "Open a page before creating a split.";
+        assert!(view.apply(0, 2, Some(&split(2, "full"))));
+        assert!(shown(&ui, full) && !shown(&ui, hint));
+        assert!(view.apply(0, 3, Some(&split(3, "noPage"))));
+        assert!(shown(&ui, missing) && !shown(&ui, full));
+        assert!(shown(&ui, "Browsing history is temporarily unavailable."));
+        assert_eq!(node(&ui, LABEL), input);
+        assert_eq!(node(&ui, "Destination"), result);
+        send(&mut ui, input, 1, "edit", 0);
+        assert!(!view.apply(0, 4, Some(&split(4, "full"))));
+        assert!(!shown(&ui, missing) && !shown(&ui, full));
+        assert!(view.apply(1, 5, Some(&frame(5))));
+        assert_eq!(node(&ui, LABEL), input);
+        assert!(!shown(&ui, hint));
+        assert!(!view.apply(1, 6, Some(&split(6, "other"))));
+        assert!(!ui.inspect().iter().any(|n| n.label == LABEL));
+    }
+}

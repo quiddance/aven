@@ -27,7 +27,15 @@ pub enum Empty {
     Provider(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Split {
+    Ready,
+    NoPage,
+    Full,
+}
+
 pub struct Status {
+    pub split: Option<Split>,
     pub history_unavailable: bool,
     pub empty: Option<Empty>,
 }
@@ -44,6 +52,8 @@ struct StatusFields {
     empty: Option<String>,
     #[serde(default, deserialize_with = "present")]
     provider: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    split: Option<String>,
 }
 
 // Require an object, not null or the positional form accepted by derived structs.
@@ -58,8 +68,15 @@ fn status<'de, D: Deserializer<'de>>(data: D) -> Result<Option<Status>, D::Error
             let fields =
                 StatusFields::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
             let history_unavailable = fields.history_unavailable;
+            let split = match fields.split.as_deref() {
+                None => None,
+                Some("ready") => Some(Split::Ready),
+                Some("noPage") => Some(Split::NoPage),
+                Some("full") => Some(Split::Full),
+                _ => return Err(serde::de::Error::custom("invalid split guidance")),
+            };
             let empty = match (fields.empty.as_deref(), fields.provider) {
-                (None, None) if history_unavailable => None,
+                (None, None) if history_unavailable || split.is_some() => None,
                 (Some("start"), None) => Some(Empty::Start),
                 (Some("query"), None) if !history_unavailable => Some(Empty::Query),
                 (Some("commands"), None) if !history_unavailable => Some(Empty::Commands),
@@ -75,6 +92,7 @@ fn status<'de, D: Deserializer<'de>>(data: D) -> Result<Option<Status>, D::Error
                 _ => return Err(serde::de::Error::custom("invalid command status")),
             };
             Ok(Status {
+                split,
                 history_unavailable,
                 empty,
             })
@@ -101,10 +119,11 @@ impl Frame {
         self.version == 1
             && &self.session == session
             && self.revision == revision
-            && self
-                .status
-                .as_ref()
-                .is_none_or(|s| s.empty.is_some() == self.list.is_empty())
+            && self.status.as_ref().is_none_or(|s| {
+                s.empty.is_some() == self.list.is_empty()
+                    && (s.split.is_none()
+                        || self.list.iter().any(|row| row.enabled && row.selected))
+            })
             && self.list.iter().filter(|row| row.selected).count()
                 == usize::from(!self.list.is_empty())
             && self.frequent.iter().all(|row| !row.selected)

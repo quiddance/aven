@@ -74,7 +74,8 @@ final class DesktopCommandTransfer {
     private var bar: DesktopCommandBar?
     private var current:
         (
-            stamp: DesktopCommandBar.ProjectionStamp, rows: DesktopCommandRows, status: DesktopCommandBar.EditorStatus?
+            stamp: DesktopCommandBar.ProjectionStamp, rows: DesktopCommandRows,
+            status: DesktopCommandBar.EditorStatus?, guidance: SplitGuidance?
         )?
     private let includeFrequent: Bool
     private var handles = DesktopCommandHandles()
@@ -93,7 +94,17 @@ final class DesktopCommandTransfer {
         bar = nil
     }
 
-    func refresh() -> Data? {
+    enum SplitGuidance {
+        case available
+        case refused(session: UUID, revision: UInt64)
+    }
+
+    func refresh(splitGuidance: SplitGuidance? = nil) -> Data? {
+        if splitGuidance != nil && editorID == nil { return nil }
+        // A refusal belongs only to the still-displayed selection, never the next lookup.
+        if case .refused(let source, let shown) = splitGuidance {
+            guard source == session, shown == revision, validatedRows() != nil else { return nil }
+        }
         pendingEdit = false
         current = nil
         guard let bar, editorIsCurrent, revision < UInt64.max else { return nil }
@@ -106,9 +117,9 @@ final class DesktopCommandTransfer {
             session: session, revision: revision,
             list: zip(rows.list, values).map(Payload.Row.init),
             frequent: zip(rows.frequent, values.dropFirst(rows.list.count)).map(Payload.Row.init),
-            status: editorID == nil ? nil : bar.editorStatus)
+            status: editorID == nil ? nil : bar.editorStatus(rows: rows, guidance: splitGuidance))
         guard let bytes = try? JSONEncoder().encode(payload) else { return nil }
-        current = (stamp, rows, payload.status)
+        current = (stamp, rows, payload.status, splitGuidance)
         return bytes
     }
 
@@ -147,12 +158,16 @@ final class DesktopCommandTransfer {
         }
     }
 
+    var splitGuidanceIsCurrent: Bool {
+        current?.guidance != nil && validatedRows() != nil
+    }
+
     private func validatedRows() -> DesktopCommandRows? {
         guard let bar, let current, editorIsCurrent else { return nil }
         guard bar.projectionStamp == current.stamp,
             bar.projectedRows(includeFrequent: includeFrequent) == current.rows,
             bar.projectionStamp == current.stamp,
-            editorID == nil || bar.editorStatus == current.status
+            editorID == nil || bar.editorStatus(rows: current.rows, guidance: current.guidance) == current.status
         else {
             self.current = nil
             return nil

@@ -1,6 +1,6 @@
 //! Command results for one opening. Hosts may opt into the shared editor.
 mod editor;
-use aven_command_ui::{CommandRows, Empty, Handle, Row, Status};
+use aven_command_ui::{CommandRows, Empty, Handle, Row, Split, Status};
 pub use editor::{CommandEditor, EditorEvent, EditorInput, EditorPlatform, TabRequest};
 use eidos::{
     batch, memo, signal, style, Element, GridFlow, GridTrack, Justify, Layout, Memo, Orientation,
@@ -232,6 +232,37 @@ impl Hint {
     }
 }
 
+fn warning(split: Option<Split>) -> Option<&'static str> {
+    match split {
+        Some(Split::Full) => Some("Split View is full (4 pages). Remove a pane to add another."),
+        Some(Split::NoPage) => Some("Open a page before creating a split."),
+        _ => None,
+    }
+}
+
+fn split_warning(ui: &mut Ui, split: Signal<Option<Split>>) {
+    let visible = split.clone();
+    ui.show_when(
+        move || warning(visible.get()).is_some(),
+        move |ui| {
+            let split = split.clone();
+            status_row(ui, 12., 8., move || {
+                warning(split.get()).unwrap_or_default().into()
+            });
+        },
+    );
+}
+
+fn status_row(ui: &mut Ui, size: f32, inset: f32, text: impl Fn() -> String + 'static) {
+    ui.row(
+        style! {height:ROW_HEIGHT,shrink:0,padding_x:inset,align:eidos::Align::Center},
+        |ui| {
+            ui.text(text)
+                .style(move || style! {font_size:size,secondary_text:true,shrink:1,min_width:0});
+        },
+    );
+}
+
 fn status_rows(ui: &mut Ui, hints: Signal<Vec<Hint>>) {
     let visible = hints.clone();
     ui.for_each_keyed_layout(
@@ -244,18 +275,10 @@ fn status_rows(ui: &mut Ui, hints: Signal<Vec<Hint>>) {
                 Hint::Empty(_) => (12., 14.),
                 Hint::History => (11., 8.),
             };
-            ui.row(
-                style! {height:ROW_HEIGHT,shrink:0,padding_x:inset,align:eidos::Align::Center},
-                |ui| {
-                    ui.text(move || match hint.get() {
-                        Hint::Empty(text) => text,
-                        Hint::History => "Browsing history is temporarily unavailable.".into(),
-                    })
-                    .style(
-                        move || style! {font_size:size,secondary_text:true,shrink:1,min_width:0},
-                    );
-                },
-            );
+            status_row(ui, size, inset, move || match hint.get() {
+                Hint::Empty(text) => text,
+                Hint::History => "Browsing history is temporarily unavailable.".into(),
+            });
         },
     )
     .visible(move || visible.with(|items| !items.is_empty()));
@@ -271,6 +294,7 @@ pub struct CommandView {
     list: Signal<Vec<Item>>,
     frequent: Signal<Vec<Item>>,
     hints: Signal<Vec<Hint>>,
+    split: Signal<Option<Split>>,
 }
 
 impl CommandView {
@@ -301,6 +325,7 @@ impl CommandView {
             list,
             frequent,
             hints: signal(Vec::new()),
+            split: signal(None),
         })
     }
 
@@ -311,13 +336,16 @@ impl CommandView {
         let list = self.list.clone();
         let hints = self.hints.clone();
         let frequent = self.frequent.clone();
+        let split = self.split.clone();
         let geometry = self.geometry.get_or_init(|| {
             memo(move || {
                 Geometry::new(
                     platform,
                     viewport.get(),
                     frequent.with(Vec::len),
-                    list.with(Vec::len) + hints.with(Vec::len),
+                    list.with(Vec::len)
+                        + hints.with(Vec::len)
+                        + usize::from(warning(split.get()).is_some()),
                 )
             })
         });
@@ -361,6 +389,7 @@ impl CommandView {
             ui.column(style! {padding:outer}, |ui| {
                 ui.scroll(style! {}, |ui| {
                     ui.column(style! {padding:inner,gap:ROW_GAP}, |ui| {
+                        split_warning(ui, self.split.clone());
                         let rows = self.list.clone();
                         controls(ui, Group::Ranked, self.list.clone(), send)
                             .visible(move || rows.with(|items| !items.is_empty()));
@@ -406,10 +435,12 @@ impl CommandView {
             .map(|row| build(row, Action::Frequent(row.handle)))
             .collect();
         let hints = Hint::from_status(self.platform, rows.status);
+        let split = rows.status.and_then(|s| s.split);
         self.current.set(Some(revision));
         batch(|| {
             self.list.set(list);
             self.hints.set(hints);
+            self.split.set(split);
             self.frequent.set(frequent);
         });
         true
@@ -439,6 +470,7 @@ impl CommandView {
         batch(|| {
             self.list.set(Vec::new());
             self.hints.set(Vec::new());
+            self.split.set(None);
             self.frequent.set(Vec::new());
         });
     }
