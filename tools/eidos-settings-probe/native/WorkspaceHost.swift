@@ -469,10 +469,7 @@ private final class WorkspaceHost {
                     + "Save and Continue saves search and blocking choices. "
                     + "Change them anytime in Settings.",
                 step: step)
-            let titles = [
-                "DuckDuckGo  duckduckgo.com", "Google  google.com", "Microsoft Bing  bing.com",
-                "Brave  search.brave.com", "Ecosia  ecosia.org",
-            ]
+            let titles = Self.setupEngineTitles
             let buttons = descendants(pane).compactMap { $0 as? NSButton }.filter { $0 !== about }
             precondition(buttons.map(\.title) == titles)
             let selected = [0, 2, 1][Int(step) - 1]
@@ -485,16 +482,76 @@ private final class WorkspaceHost {
         }
     }
 
-    private func exerciseSetup(_ page: UInt32) async throws {
+    private static let setupEngineTitles = [
+        "DuckDuckGo  duckduckgo.com", "Google  google.com", "Microsoft Bing  bing.com",
+        "Brave  search.brave.com", "Ecosia  ecosia.org",
+    ]
+
+    private func composedSetupControls(_ page: UInt32, step: UInt32) -> (controls: [NSControl], activate: NSControl?) {
+        let scrolls = descendants(pane).compactMap { $0 as? NSScrollView }.filter(visible)
+        guard scrolls.count == 1, let body = scrolls[0].documentView else {
+            fatalError("Expected one scrollable setup body")
+        }
+        let title = page == 3 ? "Save and Continue" : page == 2 && step < 3 ? "Not Now" : "Continue"
+        let back = setupButton("Back")
+        let skip = setupButton("Skip Setup")
+        let primary = setupButton(title)
+        let buttons = [back, skip, primary]
+        precondition(buttons.allSatisfy { !$0.isDescendant(of: body) })
+        let frames = buttons.map { $0.convert($0.bounds, to: pane) }
+        precondition(frames[0].maxX <= frames[1].minX && frames[1].maxX <= frames[2].minX)
+        precondition(frames.allSatisfy { abs($0.midY - frames[0].midY) < 1 })
+        let content = descendants(body)
+        switch page {
+        case 1:
+            let switches = content.compactMap { $0 as? NSSwitch }
+            guard switches.count == 2,
+                let ads = switches.first(where: { $0.accessibilityLabel() == "Block ads" }),
+                let trackers = switches.first(where: { $0.accessibilityLabel() == "Block trackers" })
+            else { fatalError("Missing composed setup switches") }
+            precondition(switches.allSatisfy { visible($0) && $0.isEnabled })
+            precondition(ads.state == (step == 1 ? .on : .off) && trackers.state == .on)
+            let action: NSControl = step == 1 ? (ads as NSControl) : (step == 2 ? back : skip)
+            return ([ads, trackers, back, skip, primary], action)
+        case 2:
+            let name = "Make Aven Default…"
+            if step == 3 {
+                label("Aven is your default")
+                precondition(!content.contains { ($0 as? NSButton)?.accessibilityLabel() == name })
+                return (buttons, primary)
+            }
+            let request = setupButton(name)
+            precondition(request.isDescendant(of: body))
+            return (buttons + [request], step == 1 ? primary : request)
+        case 3:
+            let options = content.compactMap { $0 as? NSButton }.filter {
+                $0.accessibilityLabel() != "Where this applies"
+            }
+            precondition(options.map(\.title) == Self.setupEngineTitles)
+            let selected = step == 1 ? 0 : 2
+            for (index, option) in options.enumerated() {
+                precondition(option.isEnabled && option.state == (index == selected ? .on : .off))
+            }
+            return (options + buttons, step == 1 ? options[2] : step == 2 ? primary : back)
+        default:
+            fatalError("Unknown setup page")
+        }
+    }
+
+    private func exerciseSetup(_ page: UInt32, composed: Bool = false) async throws {
         requireKey()
-        guard let pointer = aven_setup_probe_create(1, page) else { fatalError("Missing setup factory") }
+        let root = composed ? aven_setup_page_create(1, page) : aven_setup_probe_create(1, page)
+        guard let pointer = root else { fatalError("Missing setup factory") }
         let host = EidosHost(application: pointer, registry: EidosNativeRegistry())
         host.onIntent = { [weak self] event in self?.pending.append(event) }
         host.lifecycle(0)
         pane.addSubview(host.root)
         host.resize(CGSize(width: 460, height: 400))
         func sample(_ step: UInt32, event: Bool = false) -> Data {
-            let bytes = aven_setup_probe_sample(1, page, step, event ? 1 : 0)
+            let bytes =
+                composed
+                ? aven_setup_page_sample(1, page, step, event ? 1 : 0)
+                : aven_setup_probe_sample(1, page, step, event ? 1 : 0)
             guard let data = bytes.data, (1...4096).contains(bytes.len) else {
                 fatalError("Missing setup sample \(page)/\(step)")
             }
@@ -508,10 +565,13 @@ private final class WorkspaceHost {
             retired.forEach { $0() }
             precondition(pending.isEmpty, "Retired setup control emitted an intent")
             if step == 4 {
-                precondition(!descendants(host.root).contains { $0 is NSControl })
+                let controls = descendants(host.root).compactMap { $0 as? NSControl }
+                precondition(controls.allSatisfy { composed && $0 is NSScroller })
                 break
             }
-            let (controls, activate) = setupControls(page, step: step)
+            let (controls, activate) =
+                composed
+                ? composedSetupControls(page, step: step) : setupControls(page, step: step)
             // Retain the real target to simulate a queued event across replacement.
             retired = controls.map { control in
                 guard let target = control.target, let action = control.action else {
@@ -537,8 +597,20 @@ private final class WorkspaceHost {
             precondition(pending == [sample(step, event: true)], "Unexpected setup intent \(page)/\(step)")
             pending.removeAll()
             // Only the local disclosure is independent of the consumed draft grant.
-            let choices = controls.prefix(page == 2 ? controls.count : controls.count - 1)
+            let choices = controls.prefix(composed || page == 2 ? controls.count : controls.count - 1)
             precondition(choices.allSatisfy { !$0.isEnabled }, "Setup choices still enabled on page \(page)")
+            if composed {
+                // A delivery spends both the body and navigation grant.
+                if page == 3 {
+                    let options = controls.prefix(Self.setupEngineTitles.count).compactMap { $0 as? NSButton }
+                    precondition(options.map(\.title) == Self.setupEngineTitles)
+                    options[1].performClick(nil)
+                    precondition(options[1].state == .off && options[2].state == .on)
+                }
+                setupButton("Back", enabled: false).performClick(nil)
+                await Task.yield()
+                precondition(pending.isEmpty)
+            }
         }
         try await Task.sleep(for: .milliseconds(100))
         requireKey()
@@ -580,6 +652,7 @@ private final class WorkspaceHost {
         host.root.removeFromSuperview()
         try await exerciseFooter()
         for page in UInt32(1)...3 { try await exerciseSetup(page) }
+        for page in UInt32(1)...3 { try await exerciseSetup(page, composed: true) }
     }
 
     static func main() {
