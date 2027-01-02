@@ -281,9 +281,13 @@ def atomic_json(path, value):
 
 
 def read_lock(path):
-    lock = json.loads(Path(path).read_text())
+    return validate_lock(json.loads(Path(path).read_text()))
+
+
+def validate_lock(lock):
     if (
-        lock.get("schema") != 1
+        not isinstance(lock, dict)
+        or lock.get("schema") != 1
         or lock.get("upstream") != UPSTREAM
         or lock.get("target") != "arm64-mac"
         or not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", lock.get("version", ""))
@@ -1296,8 +1300,8 @@ def main():
     with (LOCAL / "engine-operation.lock").open("w") as guard:
         try:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError("Another engine operation is in progress")
+        except BlockingIOError as error:
+            raise ValueError("Another engine operation is in progress") from error
         if args.action == "candidate":
             version = args.version
             if args.latest:
@@ -1321,7 +1325,13 @@ def main():
                 run("python3", "tools/run.py", app)
         else:
             lock = read_lock(args.lock or ROOT / MAC_CHROMIUM / "lock.json")
-            {"sync": sync, "build": build, "verify": verify, "accept": accept}[args.action](lock)
+            if __package__:
+                from . import chromium_host
+            else:
+                import chromium_host
+
+            with chromium_host.operation(ROOT, lock, explicit=args.lock is not None):
+                {"sync": sync, "build": build, "verify": verify, "accept": accept}[args.action](lock)
 
 
 if __name__ == "__main__":

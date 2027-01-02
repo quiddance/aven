@@ -2,6 +2,24 @@
 
 [platforms/macos/chromium/lock.json](../platforms/macos/chromium/lock.json) pins the official Chromium and depot_tools revisions for Apple Silicon. [tools/engine.py](../tools/engine.py) keeps source, tools, build products, and verification receipts under `.local/`. Aven's startup integration lives in [the Chromium patch](../platforms/macos/chromium/patches/native-ui.patch) and [embedder](../platforms/macos/chromium/embedder).
 
+## One active Chromium version
+
+Use the exact version, upstream commit and depot_tools pin in the fetched `origin/main` lock across desktop builds. When that ref is absent the common checkout’s committed HEAD is the offline baseline. Fetch before planning a build. Keep one working source tree per platform and distinct architecture and configuration outputs. The platform overlays and generated files differ. Never hardlink mutable outputs or copy an engine into a task worktree.
+
+| Command | What it checks |
+| --- | --- |
+| `make build-status` | Offline pin, caller lock, local acceptance and recovery receipts, and actual Chromium Git HEADs in registered worktrees |
+| `make build-audit` | The same inventory with allocated sizes, including source, output and verification directories. Shared APFS blocks can appear more than once |
+| `make chromium-check` | Read-only comparison with live Aven main, the latest published [Stable release](https://github.com/quiddance/aven/releases), active Mac ARM64 Stable rollouts and the broad release’s Gitiles tag. Requires GitHub CLI access and curl |
+
+The [local engine CLI](../tools/engine.py) holds a clone-wide lease for sync, build, verification and acceptance. It rejects a stale default lock or duplicate macOS checkout before download. If another worktree owns that engine, coordinate a build with the owner using the intended task sources and existing platform staging procedure. Stop if the sources or ownership cannot be established. Never silently build the owner's branch. Old tools, independent clones, release workers, relink kits and standalone cross-builds are outside this CLI lease. Continue to serialize Chromium compilation across all platforms. The [desktop builder](../platforms/desktop/build.py) checks the selected platform checkout against the caller's lock. Compare that lock with the active pin first.
+
+Only stage one newer version at a time with an explicit reviewed `--lock`. Keep it separate from the working version. Record verification and the retention decision before the next roll. Local acceptance and rollback change local receipts and the worktree lock. The shared baseline advances through a reviewed change to main. Preserve the accepted engine, rollback, required caches and active evidence under the [cleanup rules](PLATFORM_DEVELOPMENT.md#build-cleanup). A missing source HEAD can mean an interrupted sync or retained receipts. The inventory grants no deletion authority. `make build-clean` handles disposable test sessions only.
+
+The scheduled Stable watcher remains responsible for advisories and update proposals. The local check and `candidate --latest` use the highest active non-control version serving at least half of a rollout group. They exclude expired releases and report incomplete feeds as errors. Check announced security updates separately even at a smaller fraction. Use a reviewed explicit version when appropriate. A new branch needs migration review. The check never starts a sync, changes a lock or publishes a release.
+
+On 2 January 2027 the [Version History feed](https://versionhistory.googleapis.com/v1/chrome/platforms/mac_arm64/channels/stable/versions/all/releases?filter=endtime%3Dnone%2Cfraction%3E0) served 160.0.8195.44 at 0.5%. The broad release, [Aven Stable 1.0.1](https://github.com/quiddance/aven/blob/macos/v1.0.1/platforms/macos/chromium/lock.json) and Aven main at `7f295c38` agreed on [159.0.8154.113](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2). See the [host checks](../tools/chromium_host.py) and [fixtures](../tools/tests/test_chromium_host.py). Source and receipt checks alone cannot verify installed or guest binaries.
+
 ## Chromium 159 for macOS ARM64
 
 On 19 December 2026, the [Mac ARM64 Stable feed](https://versionhistory.googleapis.com/v1/chrome/platforms/mac_arm64/channels/stable/versions/all/releases?filter=endtime%3Dnone%2Cfraction%3E0) and [17 December desktop advisory](https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop_01147941507.html) identified [159.0.8154.113](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2). The 160 group was at 0.5% without a matching announcement. The launch target uses the broadly released 159 branch. The depot_tools revision is unchanged.
@@ -49,7 +67,7 @@ export AVEN_TEST_SCRATCH="$(mktemp -d "$(pwd -P)/.local/aven-import-tests.XXXXXX
 python3 tools/engine.py verify
 ```
 
-Initial sync needs network access and 100 GiB of free space. The checkout lives at `.local/engines/<commit>/src`. Each revision has its own directory. The tool uses pinned depot_tools for Chromium commands and disables automatic depot_tools updates.
+Initial sync needs network access and 100 GiB of free space. The checkout lives at `.local/engines/<commit>/src`. Keep the commit-addressed checkout in its owning worktree and use the staging rule above. The tool uses pinned depot_tools for Chromium commands and disables automatic depot_tools updates.
 
 The optimized macOS and Windows component build recipes explicitly set `dcheck_always_on = false`. Chromium otherwise enables fatal and expensive development DCHECKs for non-official builds even when `is_debug = false`. This is a build configuration choice, not an upstream fix for an assertion or permission to suppress ordinary CHECKs and Aven's runtime validation. Changing it requires rebuilding the native engine and qualifying the matching signed runtime. The disposable `tools/smoke.py APP VERSION --renderer-stability-only` fixture exercises atomic DOM moves, content visibility, layout, image decoding, resizing and painted-frame capture. It complements the ordinary browser and scoped-network fixtures; it does not establish prolonged website stability.
 
@@ -170,7 +188,7 @@ Implementation and tests: [Smoke runner](../tools/smoke.py), [native smoke](../p
 
 ## Create a candidate
 
-Resolve the official macOS arm64 stable version with `candidate --latest`, or pass an explicit `--version`. The candidate and patch proposal tools use `curl` for HTTPS metadata requests to Chrome Version History and Chromium Gitiles. They honor curl's proxy environment and require a direct 200 response. The default output is `.local/candidate.lock.json`. Review the lock, then use that file consistently:
+Resolve the broadly served macOS arm64 Stable version with `candidate --latest`, or pass an explicit `--version`. The candidate and patch proposal tools use `curl` for HTTPS metadata requests to Chrome Version History and Chromium Gitiles. They honor curl's proxy environment and require a direct 200 response. The default output is `.local/candidate.lock.json`. Review the lock, then use that file consistently:
 
 ```sh
 python3 tools/engine.py candidate --latest

@@ -44,7 +44,7 @@ The runner records the owner, checkout, revision, tracked diff digest, session i
 
 The next session and `make build-clean` reconcile the pending receipt under the same lock. They check the process group, open files, filesystem identities and inventory before removing owned entries. They never adopt old directories discovered by the audit. An unknown directory, changed identity, open handle, foreign mount or incomplete local scan blocks reuse. Keep the blocker in the task notes, wait for the consumer or resolve the ownership discrepancy and rerun the check. Never delete the receipt to bypass a block.
 
-`make build-audit` reports compiler markers and sizes across registered worktrees. It deliberately skips major engine roots. Unmarked outputs, old temporary directories outside worktrees and unrelated clones require separate review. The numbers do not establish reclaimable space.
+`make build-audit` reports compiler markers and sizes across registered worktrees. It measures [Chromium engine roots and snapshots](CHROMIUM_UPDATES.md#one-active-chromium-version) separately. Use `make chromium-check` to compare the fetched pin with live Stable releases. Unmarked outputs, old temporary directories outside worktrees and unrelated clones require separate review. The numbers do not establish reclaimable space.
 
 ### Basis
 
