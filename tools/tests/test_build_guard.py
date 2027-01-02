@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -66,6 +67,18 @@ class BuildGuardTests(unittest.TestCase):
         git(self.root, "update-ref", host.MAIN, self.revision)
         git(self.root, "worktree", "add", "-q", "--detach", self.other)
         self.store = sessions.storage(self.root)
+
+    def test_scheduled_refresh_runs_only_the_installed_guard(self):
+        install.stage(self.root, self.home, self.revision)
+        driver = self.home / "tools/refresh_chromium.py"
+        (self.root / "tools/refresh_chromium.py").unlink()
+        args = [sys.executable, "-I", "-B", "-S", str(driver)]
+        plist = plistlib.loads(subprocess.check_output([*args, "--plist"], cwd=self.other))
+        self.assertTrue(Path(plist["ProgramArguments"][0]).samefile(sys.executable))
+        self.assertEqual(plist["ProgramArguments"][1:], args[1:])
+        result = subprocess.run(plist["ProgramArguments"], cwd=self.other, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("remote failed", result.stderr)
 
     def test_scope_includes_subdirectories_and_explicit_packages(self):
         for args in (["--manifest-path", str(self.other / "Cargo.toml")], [f"--package-path={self.other}"]):

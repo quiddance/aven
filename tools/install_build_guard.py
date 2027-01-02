@@ -18,6 +18,7 @@ FILES = (
     "chromium_host",
     "chromium_metadata",
     "linux_run",
+    "refresh_chromium",
     "engine",
     "release_plan",
     "release_flow",
