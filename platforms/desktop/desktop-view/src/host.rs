@@ -46,6 +46,8 @@ struct Content<'a> {
     #[serde(borrow, default, deserialize_with = "present")]
     tab_menu: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
+    folder_menu: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
     rename: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     tab_icon: Option<&'a RawValue>,
@@ -109,10 +111,17 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValu
     <&RawValue>::deserialize(d).map(Some)
 }
 
+#[derive(Clone, Copy)]
+enum Secondary {
+    Tab,
+    Folder,
+    Rename,
+}
+
 struct Window {
     toolbar: Option<ToolbarView>,
     view: DesktopView,
-    secondary: Cell<bool>,
+    secondary: Cell<Option<Secondary>>,
     icon: Option<crate::tab_icon::Slot>,
     rename_pending: Cell<bool>,
     space: Option<String>,
@@ -361,7 +370,7 @@ fn mount(
         };
         let sidebar_host = platform.map(|platform| crate::SidebarHost {
             platform,
-            menu: forward(ui.host_intents(), "tabMenu"),
+            menu: forward(ui.host_intents(), "menu"),
             rename,
         });
         let icon = match &body {
@@ -392,7 +401,7 @@ fn mount(
             toolbar,
             icon,
             view,
-            secondary: Cell::new(false),
+            secondary: Cell::new(None),
             rename_pending: Cell::new(false),
             space: None,
             find: Delivery::default(),
@@ -449,7 +458,7 @@ impl Window {
         if let Some(icon) = &self.icon {
             icon.retire();
         }
-        self.secondary.set(false);
+        self.secondary.set(None);
         self.rename_pending.set(false);
         self.space = None;
         self.find_scope = None;
@@ -477,10 +486,22 @@ impl Window {
             return false;
         };
 
-        // The first interaction also ends the owner's secondary grant.
-        if !matches!(kind, "tabMenu" | "rename") && self.secondary.replace(false) {
-            self.view.sidebar.retire_tab_menu();
-        }
+        // The retained opening determines the route. Folder actions can
+        // share names with tab actions but must never authorize tab editors.
+        let kind = match kind {
+            "menu" => match self.secondary.get() {
+                Some(Secondary::Folder) => "folderMenu",
+                Some(Secondary::Tab) => "tabMenu",
+                _ => return false,
+            },
+            "rename" => kind,
+            _ => {
+                if self.secondary.take().is_some() {
+                    self.view.sidebar.retire_tab_menu();
+                }
+                kind
+            }
+        };
         let sent = intents.send(
             json!({
                 "version":1, "window": self.view.window, "space":space,
@@ -573,9 +594,16 @@ impl Window {
         {
             return None;
         }
-        let attachment = if let Some(raw) = content.tab_menu.or(content.rename).or(content.tab_icon)
-        {
-            if self.toolbar.is_none()
+        let actions = [
+            content.tab_menu,
+            content.folder_menu,
+            content.rename,
+            content.tab_icon,
+        ];
+        let mut requested = actions.into_iter().flatten();
+        let attachment = if let Some(raw) = requested.next() {
+            if requested.next().is_some()
+                || self.toolbar.is_none()
                 || content.heading.is_none()
                 || content.commands.is_some()
                 || content.empty.is_some()
@@ -586,13 +614,10 @@ impl Window {
             }
             let bytes = raw.get().as_bytes();
             if editing {
-                if content.tab_menu.is_some() || self.view.latest?.checked_add(1)? != revision {
+                if self.view.latest?.checked_add(1)? != revision {
                     return None;
                 }
                 if content.tab_icon.is_some() {
-                    if content.rename.is_some() {
-                        return None;
-                    }
                     None
                 } else {
                     if !self.rename_pending.get() {
@@ -600,11 +625,19 @@ impl Window {
                     }
                     Some(Attachment::Rename(bytes))
                 }
+            } else if content.folder_menu.is_some() {
+                Some(Attachment::FolderMenu(bytes))
             } else {
                 Some(Attachment::Menu(bytes))
             }
         } else {
             None
+        };
+        let secondary = match &attachment {
+            Some(Attachment::FolderMenu(_)) => Some(Secondary::Folder),
+            Some(Attachment::Menu(_)) => Some(Secondary::Tab),
+            Some(Attachment::Rename(_)) => Some(Secondary::Rename),
+            None => None,
         };
         let input: Option<Commands> = match content.commands {
             Some(raw) => Some(object(raw.get().as_bytes())?),
@@ -840,8 +873,7 @@ impl Window {
         if let Some(target) = focus {
             target.request_focus();
         }
-        self.secondary
-            .set(content.tab_menu.is_some() || content.rename.is_some());
+        self.secondary.set(secondary);
         self.rename_pending.set(false);
         self.space = Some(space.into());
         self.command_revision = input.map(|c| c.revision.get());

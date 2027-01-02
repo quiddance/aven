@@ -968,3 +968,6 @@ mod tab_icon;
 mod decoration_updates;
 #[path = "support/decorations.rs"]
 mod decorations;
+
+#[path = "support/folder_menu.rs"]
+mod folder_menu;

@@ -489,6 +489,32 @@ fn decorated_sidebar(host: Host, address: &str) {
         .all(|n| n.label.is_empty() && n.text.is_empty()));
 }
 
+fn folder_menu(host: Host, address: &str) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    mount_window_with_page(&mut ui, line(), host).unwrap();
+    let mut retained = None;
+    for _ in 0..2 {
+        frame(&mut ui);
+        let ids = ["New Tab", "Essential Mail", FIELD, address].map(|name| node(&ui, name).id);
+        let page = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+        assert_eq!(*retained.get_or_insert((ids, page)), (ids, page));
+        assert_eq!(node(&ui, FIELD).text, QUERY);
+        assert!(ui.inspect().iter().any(|n| n.kind == 2 && n.text == "2"));
+    }
+    let target = node(&ui, "Folder Parent › Source, Expanded").id;
+    let pending = tab_menu::open(&mut ui, target);
+    // New Subfolder, Rename and Change Icon in host order, Top Level,
+    // then the two destinations with the same display name.
+    tab_menu::invoke(&mut ui, &pending, 6);
+    tab_menu::invoke(&mut ui, &pending, 7);
+    forward_one(&mut ui);
+    frame(&mut ui);
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| n.label.is_empty() && n.text.is_empty()));
+}
+
 fn main() {
     journey();
     journey();
@@ -506,4 +532,6 @@ fn main() {
     edit_then_dismiss(Host::Windows);
     decorated_sidebar(Host::Mac, "Address bar");
     decorated_sidebar(Host::Windows, "example.test");
+    folder_menu(Host::Mac, "Address bar");
+    folder_menu(Host::Windows, "example.test");
 }
