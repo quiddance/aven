@@ -41,3 +41,10 @@ and its restoration hint to appear with the bold 48-point archivebox.
 Clear restores the original result and removes both labels and the
 decorative template. Require the same editor across these changes.
 Continue with Spaces and Back. See [results](../../../plans/eidos/library-results.md#shared-empty-results--qui-862).
+
+## Restore rows · QUI-864
+
+Register the regular 16-point arrow.uturn.backward and bold 48-point
+archivebox. Check the title, origin and age in the same enabled button,
+its Restore Tab help and its decorative restore template. Verify that
+the unavailable sibling is visible and disabled. See the [shared row](../../../plans/eidos/library-results.md#composed-restore-rows--qui-864).

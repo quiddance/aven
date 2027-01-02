@@ -57,3 +57,39 @@ differences in QUI-859 also apply to this shared layout.
 | Mac probe | `5de63aa9b05801b057d78dc7fa15bc8bd491609d1095b03fda8cf1fd02f9f5bf` |
 | Windows probe | `9abab9968fd463e862d95a56fff381edb92e8f8e2441325d428ca1952492c8df` |
 | Windows receipt | `f723952ace53dd941a2231cc3e9527e19fb6d82251444852c94956eeca181395` |
+
+## Composed restore rows · QUI-864
+
+The 2 January 2027 UTC source review used Aven `40c5a02f`,
+[ArchivedTabs](../../platforms/macos/Sources/AvenUI/LibraryView.swift)
+and [WinUI archive results](../../platforms/windows/WinUI/LibraryView.h).
+The [shared row](../../platforms/desktop/library-view/src/lib.rs)
+keeps the existing restore intent and one button per record. Both layouts
+inset populated content by 12 and separate rows by 4. The title and
+secondary line truncate independently. Mac places relative time beside
+the origin column and uses Restore Tab help. Windows includes age and
+availability in the detail line and uses the title as the tooltip.
+Unavailable records stay disabled. Restoring disables the row without
+turning a temporary state into permanent unavailability. The legacy
+standalone result mount and owner format are unchanged.
+
+[Shared tests](../../platforms/desktop/library-view/tests/archive.rs)
+exercise updates to labels and authority, disabled rows and stale actions.
+At `052cb121` on Eidos `20a9906b`, the [Mac](../../tools/eidos-settings-probe/native/WorkspaceHost.md)
+and [Windows](../../tools/eidos-settings-probe/native/windows/workspace.md)
+probes each passed twice in isolated guests. Both checked a disabled row,
+the current accessible name and restore imagery through search and clear.
+The Windows check also verified unavailable help and minimum height.
+Neither probe restores a real tab.
+
+Leading artwork is separate under QUI-865. The current framework uses
+secondary text for the Mac age. Windows status remains in the accessible
+name because a separate item status is unavailable in this SDK.
+Real screen readers, relative-time refresh, focus restoration, motion,
+pixels and delivery to a live browser remain unverified.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Mac executable | `e5773fe1bd77d0018ea390a246b518807b0fee2d16fc10ea1fb1b216db2a00e3` |
+| Windows executable | `9068a40da5a807f2d2e6974c892bec32837a163df16fccda7765d262d9819d8a` |
+| Windows receipt | `eeee7a2fc21cbf767b4e3b930f2e0a640ec3bd86a867bcd0adca3dafa231c098` |

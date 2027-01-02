@@ -63,3 +63,11 @@ Require the prior result to disappear, the archive glyph and **No Matches**
 to appear with **Try another search.**, then Clear and require all three
 to disappear. Verify the original result returns before navigating to
 Spaces. See [results](../../../../plans/eidos/library-results.md#shared-empty-results--qui-862).
+
+## Restore rows · QUI-864
+
+Check each composed result's restore glyph and detail. The synthetic
+enabled and unavailable rows must be discoverable by name and have a
+minimum height of 52. Require the title tooltip and the separate
+unavailability explanation, then repeat after clearing the search.
+See the [shared row](../../../../plans/eidos/library-results.md#composed-restore-rows--qui-864).

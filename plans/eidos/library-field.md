@@ -36,3 +36,29 @@ and two [WinUI](../../tools/eidos-settings-probe/native/windows/DownloadHost.cpp
 runs confirmed both the revised Downloads placeholder and the accessible
 name, plus retained editor identity, empty states and removal. The checks
 read native properties. Screen reader output and exact rendering are open.
+
+## Shared search header · QUI-863
+
+Aven main `40c5a02f` on 2 January 2027 UTC supplied the [Mac](../../platforms/macos/Sources/AvenUI/LibraryView.swift)
+and [Windows](../../platforms/windows/WinUI/LibraryView.h) Library references.
+Downloads, Media and Archived Tabs now use one shared search row.
+Only Downloads supplies a trailing Filter. The regular row provides 12
+logical units on each side of the controls and an 8-unit accessory gap.
+Media starts Clipboard directly below that row, preserving the horizontal
+12 and bottom 20 insets in MediaPanel.swift and MediaPanel.h. Folios,
+Spaces, standalone searches, folders and History keep their own layouts.
+
+[Workspace checks](../../tools/eidos-settings-probe/tests/library_sections.rs)
+verify geometry, editor retention and clearing on both layouts. At
+`ff700e9d` on Eidos `20a9906b`, both native hosts also exercised Downloads
+and Archive twice. A fresh [empty Downloads comparison](download-view.md#header-spacing-and-compact-filter--qui-860)
+repeated both themes twice per platform. Every main and candidate frame
+matched its own QUI-860 predecessor byte for byte. All four main versus
+candidate comparisons still fail. This rules out a new difference in the
+420 × 400 empty pane only. Other widths, populated rows, Media pixels,
+Archive pixels, gestures and animations remain unqualified.
+
+| Paired report | SHA-256 |
+| --- | --- |
+| Mac | `da089be889cef2387e2b71dc7ba40c36a1462acab871941014026dd6c4cce198` |
+| Windows | `1957bf244fa37294181be2d41c7f892402275a56c842f27d1ee334ea0ab5fdc3` |
