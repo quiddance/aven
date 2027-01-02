@@ -496,3 +496,32 @@ two preserves the first two buttons, puts the image and count of 3 on the
 first tile and rejects the retired fifth action. Both runs checked label
 ownership and final dismissal. These are programmatic control checks,
 not a screen comparison or physical input test.
+
+## Pinned and regular artwork · QUI-829
+
+Visible ordinary pins, including visible folder children, and regular rows
+reuse the [tab icon](../../platforms/desktop/sidebar-view/src/tab_icon.rs).
+The decorative 16-unit image shares the existing row button, menu and
+accessibility name. With artwork, the leading slot is 37 units on Mac and
+27 on Windows. The title truncates before the status. Withdrawal removes
+the slot and restores the undecorated text layout. The current tab role
+and visibility determine admission. Split panes and closed folder children
+without a visible row cannot request this presentation.
+
+The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSidebarIntents.swift)
+checks tab role, Space, profile and presentation for each delivery, and
+rechecks after preparing a saved Mac image. The inactive path bounds
+ordinary artwork to 256 addressed rows and 8 MiB per presentation, separate
+from the Essential allowance. It keeps the latest revision after withdrawal.
+A failed or cancelled Mac preparation releases only its own reservation.
+Rows outside this budget retain text. Large-workspace recycling, live icons,
+audio and loading overlays, motion and native visual comparison remain open.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`,
+[TabSidebar](../../platforms/macos/Sources/AvenUI/TabSidebar.swift) and
+[SidebarSpaces](../../platforms/windows/WinUI/SidebarSpaces.h).
+[Owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopEssentialIconTests.swift)
+exercise hidden pins, profile changes, stale completions and limits.
+[Shared tests](../../platforms/desktop/sidebar-view/tests/support/artwork.rs)
+check narrow layout, movement, activation and byte bounds. The [menu test](../../platforms/desktop/sidebar-view/tests/tab_menu.rs)
+checks the same retained row after replacing its icon.
