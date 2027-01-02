@@ -1,4 +1,6 @@
 import AppKit
+import AvenCore
+import AvenKit
 import EidosHost
 
 /// Guest-only New Space form with synthetic data and marker-only intents.
@@ -15,10 +17,12 @@ private final class SpaceCreationHost {
     private let pane = Pane(frame: NSRect(x: 0, y: 0, width: 460, height: 590))
     private var pending: [Data] = []
 
+    private static var icons: Bool { CommandLine.arguments.dropFirst() == ["--guest-space-creation-icons"] }
+
     private static func requireGuest() {
         var model = [CChar](repeating: 0, count: 128)
         var size = model.count
-        guard CommandLine.arguments.dropFirst() == ["--guest-space-creation"],
+        guard icons || CommandLine.arguments.dropFirst() == ["--guest-space-creation"],
             sysctlbyname("hw.model", &model, &size, nil, 0) == 0, String(cString: model).hasPrefix("VirtualMac")
         else { exit(2) }
     }
@@ -139,12 +143,63 @@ private final class SpaceCreationHost {
         precondition(pending.isEmpty)
     }
 
+    private func artwork(_ button: NSButton, _ keys: [String]) {
+        let images = controls(button, NSImageView.self)
+        precondition(images.count == keys.count)
+        for key in keys {
+            guard let expected = AvenIcon.image(key, size: 16).tiffRepresentation,
+                images.contains(where: { view in
+                    guard visible(view), !view.isAccessibilityElement(), let image = view.image else { return false }
+                    return image.isTemplate && image.tiffRepresentation == expected
+                })
+            else { fatalError("Missing New Space artwork: " + key) }
+        }
+    }
+
+    private func checkCollapsed(_ symbol: String) -> NSButton {
+        pane.layoutSubtreeIfNeeded()
+        let toggle = button("Choose Space icon")
+        artwork(toggle, [symbol, "chevron.down"])
+        precondition(
+            !controls(pane, NSButton.self).contains { ["Circle", "Home"].contains($0.accessibilityLabel() ?? "") })
+        precondition(pending.isEmpty)
+        return toggle
+    }
+
+    private func exerciseIcons(retry: Bool) async throws {
+        let toggle = checkCollapsed(retry ? "house.fill" : "circle.fill")
+        toggle.performClick(nil)
+        try await wait {
+            self.controls(self.pane, NSButton.self).contains { $0.accessibilityLabel() == "Home" && self.visible($0) }
+        }
+        pane.layoutSubtreeIfNeeded()
+        let circle = button("Circle")
+        let home = button("Home")
+        artwork(circle, ["circle.fill"])
+        artwork(home, ["house.fill"])
+        precondition(circle.isAccessibilitySelected() == !retry && home.isAccessibilitySelected() == retry)
+        precondition(pending.isEmpty)
+        if !retry {
+            home.performClick(nil)
+            try await expect("preset")
+        }
+        pane.layoutSubtreeIfNeeded()
+        precondition(home.isAccessibilitySelected() && !circle.isAccessibilitySelected())
+        artwork(toggle, ["house.fill", "chevron.up"])
+        toggle.performClick(nil)
+        try await wait { circle.window == nil && home.window == nil }
+        stale(circle)
+        stale(home)
+        _ = checkCollapsed("house.fill")
+    }
+
     private func exercise(_ host: EidosHost) async throws {
         send("1", to: host)
         _ = check(0, name: "")
         let name = field("Name", "")
         try await wait { name.currentEditor() != nil }
         try await replace(name, with: "Atlas", expecting: "named")
+        if Self.icons { try await exerciseIcons(retry: false) }
         selection(check(0), 1)()
         try await expect("other")
         selection(check(1), 2)()
@@ -173,6 +228,7 @@ private final class SpaceCreationHost {
         stale(create)
         stale(cancel)
         let retry = check(2, profile: "Studio", failed: true)
+        if Self.icons { try await exerciseIcons(retry: true) }
         let retryName = field("Name", "Atlas")
         let retryProfile = field("Profile name", "Studio")
         let dismiss = button("Cancel")
@@ -200,8 +256,17 @@ private final class SpaceCreationHost {
         NSApp.activate(ignoringOtherApps: true)
         try await wait { self.keyWindow }
         precondition(window.makeFirstResponder(pane) && window.firstResponder === pane)
-        guard let pointer = aven_space_creation_probe_create(1) else { fatalError("Missing New Space factory") }
-        let host = EidosHost(application: pointer, registry: EidosNativeRegistry())
+        let registry = EidosNativeRegistry()
+        if Self.icons {
+            for key in SpaceSymbols.presets.map(\.symbol) + ["chevron.up", "chevron.down"] {
+                precondition(AvenIconCatalog.commands(for: key)?.isEmpty == false, "Missing Aven template")
+                registry.registerTemplateImage(key, image: AvenIcon.image(key, size: 16))
+                precondition(registry.hasTemplateImage(key))
+            }
+        }
+        let root = Self.icons ? aven_space_creation_icons_probe_create(1) : aven_space_creation_probe_create(1)
+        guard let pointer = root else { fatalError("Missing New Space factory") }
+        let host = EidosHost(application: pointer, registry: registry)
         host.onIntent = { [weak self] marker in self?.pending.append(marker) }
         host.lifecycle(0)
         pane.addSubview(host.root)
@@ -216,7 +281,7 @@ private final class SpaceCreationHost {
         Task {
             do {
                 try await SpaceCreationHost().run()
-                print("PASS AppKit New Space")
+                print(icons ? "PASS AppKit New Space icons" : "PASS AppKit New Space")
                 exit(0)
             } catch { exit(1) }
         }
