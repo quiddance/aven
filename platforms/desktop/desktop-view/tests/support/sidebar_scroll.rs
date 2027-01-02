@@ -19,7 +19,7 @@ fn snapshot(host: Host, revision: u64, count: usize) -> Value {
     frame
 }
 
-fn scroller(ui: &Ui, id: u32) -> Option<u32> {
+pub(super) fn scroller(ui: &Ui, id: u32) -> Option<u32> {
     let nodes = ui.inspect();
     let mut current = id;
     loop {

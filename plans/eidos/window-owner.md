@@ -256,7 +256,7 @@ motion, reduced motion and visual parity remain open.
 
 ## Archived Tabs beside the page · QUI-870
 
-The [regular page host](../../platforms/desktop/desktop-view/src/host/archive.rs)
+The [regular page host](../../platforms/desktop/desktop-view/src/host/library.rs)
 can replace the sidebar with the existing [Library drawer](library-rail.md),
 Archived Tabs header and search results. Only Archived Tabs and Back are
 available in this opt-in path. Require a live ordinary page, an eligible
@@ -289,3 +289,38 @@ The [paired exchange](../../platforms/desktop/desktop-view/examples/find_exchang
 exercises both layouts with a synthetic query, Clear, restore and Back.
 The tests do not mutate a real archive. Native gestures, opening and closing
 motion, assistive technology and exact visual parity remain unverified.
+
+## Downloads beside the page · QUI-875
+
+The opt-in [Downloads mount](../../platforms/desktop/desktop-view/src/host/library.rs)
+uses the same regular-page opening, width, sidebar exclusion, focus and Back
+rules as Archived Tabs. The host chooses one section at mount. The Mac
+footer requests Library Downloads. Windows still requests the compact
+flyout and can enter this section separately through Library. Neither
+request opens a section until the owner sends an authorized frame.
+
+A Downloads grant carries the opening, style, width, search generation,
+searching flag, revision, selection lifetime and a filtered
+[Downloads frame](../../platforms/desktop/download-view/src/lib.rs).
+Revision and lifetime start at one. Each refresh advances revision with a
+fresh token. Lifetime cannot decrease and must advance after a query change.
+The same editor, header, toolbar, page and Find survive progress refreshes.
+Results scroll beneath the header. An accepted edit withdraws prior rows
+and filters immediately. An empty result requires the owner's empty reason.
+The section accepts one current row, menu, filter, reselect or Back proposal
+per grant. Only the owner can authorize a subsequent refresh.
+
+This inactive host keeps at most 65,536 opening IDs and Downloads tokens
+combined per window. It refuses further grants at capacity instead of evicting
+replay protection. Back requires an ordinary sidebar frame and a fresh
+opening to return. The host must reserve the existing Downloads menu budget
+and supply the current narrow layout signal and validated glyph availability.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f` LibraryView.swift,
+WinUI/LibraryView.h, Aven `2a626767` and Eidos `20a9906b`.
+[Component tests](../../platforms/desktop/desktop-view/tests/support/downloads.rs)
+cover both layouts, queued events, malformed and retired frames, independent
+scrolling and footer routing. The [paired exercise](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
+uses synthetic data to request Filter reset and Pause from the Downloads
+menus. It never touches a file, starts a transfer or changes browser state.
+Native hover delivery, focus, motion and visual parity remain unverified.

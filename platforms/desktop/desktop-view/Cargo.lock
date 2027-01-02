@@ -48,6 +48,7 @@ version = "0.0.0"
 dependencies = [
  "aven-command-ui",
  "aven-command-view",
+ "aven-download-view",
  "aven-find-ui",
  "aven-find-wire",
  "aven-library-view",
@@ -55,6 +56,17 @@ dependencies = [
  "aven-sidebar-ui",
  "aven-sidebar-view",
  "aven-toolbar-view",
+ "eidos",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aven-download-view"
+version = "0.0.0"
+dependencies = [
+ "aven-desktop-identity",
+ "aven-library-view",
  "eidos",
  "serde",
  "serde_json",

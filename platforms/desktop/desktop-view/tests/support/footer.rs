@@ -1,6 +1,6 @@
 use super::*;
 
-fn footer(host: Host, revision: u64) -> Value {
+pub(super) fn footer(host: Host, revision: u64) -> Value {
     let mut frame = decorations::decorated(host, revision);
     frame["content"]["footer"] = json!({
         "style": if matches!(host,Host::Mac) {"mac"} else {"windows"},

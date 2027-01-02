@@ -1,13 +1,16 @@
-//! One Archive-only Library opening beside a retained regular page.
+//! One owner-authorized Library section beside a retained regular page.
 use super::{footer::fits, mount, object, present, Body, Host, Id, Platform, RawValue};
+use aven_download_view::{DownloadDrawer, DownloadView, Host as DownloadsHost};
 use aven_library_view::{
     ArchiveSearch, ArchiveView, LibraryDrawer, LibraryField, RailAction, RailFrame, RailLayout,
-    RailSection::Archived, SearchFrame, SearchIssue,
+    RailSection::{self, Archived, Downloads},
+    SearchFrame, SearchIssue,
 };
 use eidos::{effect, signal, style, untrack, Element, Layout, Signal, Ui};
 use serde::Deserialize;
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     rc::Rc,
 };
 
@@ -16,7 +19,58 @@ type Edit = dyn Fn(u64, &str, u64, &str, bool) -> bool;
 #[derive(Clone)]
 pub(super) struct Callbacks {
     edit: Rc<Edit>,
-    age: Rc<dyn Fn(f64) -> String>,
+    section: Section,
+}
+
+#[derive(Clone)]
+enum Section {
+    Archive(Rc<dyn Fn(f64) -> String>),
+    Downloads(DownloadDrawer),
+}
+
+impl Callbacks {
+    pub(super) fn kind(&self) -> &'static str {
+        match self.section {
+            Section::Archive(_) => "archive",
+            Section::Downloads(_) => "downloads",
+        }
+    }
+
+    fn rail(&self) -> RailSection {
+        match self.section {
+            Section::Archive(_) => Archived,
+            Section::Downloads(_) => Downloads,
+        }
+    }
+}
+
+/// Mount a regular Library Downloads owner. Opening the Windows footer
+/// flyout remains a separate host action and never grants this section.
+pub fn mount_window_with_downloads(
+    ui: &mut Ui,
+    window: String,
+    host: DownloadsHost,
+    edit: impl Fn(u64, &str, u64, &str, bool) -> bool + 'static,
+    narrow: Signal<bool>,
+    available: impl Fn(&str) -> bool + 'static,
+) -> Result<(), String> {
+    let placement = match host {
+        #[cfg(target_vendor = "apple")]
+        DownloadsHost::Mac => Host::Mac,
+        DownloadsHost::Windows { .. } => Host::Windows,
+    };
+    let drawer = DownloadDrawer::new(&window, host, narrow, available)
+        .ok_or("invalid Downloads configuration")?;
+    mount(
+        ui,
+        window,
+        Some(placement),
+        Body::Library(Callbacks {
+            edit: Rc::new(edit),
+            section: Section::Downloads(drawer),
+        }),
+    )
+    .map(drop)
 }
 
 /// Deliver committed queries directly to the current owner. The host must
@@ -32,9 +86,9 @@ pub fn mount_window_with_archive(
         ui,
         window,
         Some(host),
-        Body::Archive(Callbacks {
+        Body::Library(Callbacks {
             edit: Rc::new(edit),
-            age: Rc::new(age),
+            section: Section::Archive(Rc::new(age)),
         }),
     )
     .map(drop)
@@ -50,6 +104,10 @@ struct Data<'a> {
     searching: bool,
     #[serde(borrow, default, deserialize_with = "present")]
     issue: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    revision: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    lifetime: Option<&'a RawValue>,
     #[serde(borrow)]
     body: &'a RawValue,
 }
@@ -64,6 +122,7 @@ pub(super) struct Grant {
     generation: u64,
     session: String,
     revision: u64,
+    lifetime: u64,
     issue: Option<SearchIssue>,
     body: Vec<u8>,
 }
@@ -76,7 +135,7 @@ impl Grant {
     fn render(
         &self,
         search: &mut ArchiveSearch,
-        callbacks: &Callbacks,
+        age: &dyn Fn(f64) -> String,
         mac: bool,
         searching: bool,
     ) -> bool {
@@ -93,7 +152,7 @@ impl Grant {
             } else {
                 "No Archived Tabs"
             },
-            |t| (callbacks.age)(t),
+            age,
             self.issue,
         )
     }
@@ -108,7 +167,8 @@ struct State {
     // The keyed section may attach after several deliveries in a batch.
     // ArchiveSearch always needs revision one before a later revision.
     initial: RefCell<Option<Rc<Grant>>>,
-    last: RefCell<Option<String>>,
+    // Bound the pilot replay ledger to this window, including retired openings.
+    spent: RefCell<HashSet<String>>,
     await_sidebar: Cell<bool>,
     generation: Cell<u64>,
     searching: Cell<bool>,
@@ -137,7 +197,7 @@ impl Slot {
             viewport: ui.viewport(),
             current: signal(None),
             initial: RefCell::default(),
-            last: RefCell::default(),
+            spent: RefCell::default(),
             await_sidebar: Cell::new(false),
             generation: Cell::new(0),
             searching: Cell::new(false),
@@ -174,6 +234,14 @@ impl Slot {
         .visible(move || visible.with(Option::is_some));
     }
 
+    pub(super) fn accepts(&self, archive: bool, downloads: bool) -> bool {
+        (archive, downloads)
+            == match self.state.callbacks.section {
+                Section::Archive(_) => (true, false),
+                Section::Downloads(_) => (false, true),
+            }
+    }
+
     /// None is malformed. Some(None) is an old delivery and must not evict the current section.
     pub(super) fn prepare(&self, raw: &RawValue, space: &str, root: u64) -> Option<Option<Grant>> {
         let state = &self.state;
@@ -182,8 +250,7 @@ impl Slot {
         let old = current.as_ref().filter(|g| g.opening == data.opening);
         // Switching openings requires an intervening ordinary sidebar frame.
         if old.is_none()
-            && (state.await_sidebar.get()
-                || state.last.borrow().as_deref() == Some(data.opening.as_str()))
+            && (state.await_sidebar.get() || state.spent.borrow().contains(data.opening.as_str()))
         {
             return Some(None);
         }
@@ -220,15 +287,56 @@ impl Slot {
             _ => return None,
         };
         let body = data.body.get().as_bytes();
-        let (session, revision) = ArchiveView::validate_frame(body, issue)?;
-        if let Some(previous) = old.filter(|g| g.generation == generation) {
-            if previous.session != session {
-                return None;
+        let (session, revision, lifetime) = match &state.callbacks.section {
+            Section::Archive(_) => {
+                if data.revision.is_some() || data.lifetime.is_some() {
+                    return None;
+                }
+                let (session, revision) = ArchiveView::validate_frame(body, issue)?;
+                if let Some(previous) = old.filter(|g| g.generation == generation) {
+                    if previous.session != session {
+                        return None;
+                    }
+                    if revision <= previous.revision {
+                        return Some(None);
+                    }
+                } else if revision != 1 || current.as_ref().is_some_and(|g| g.session == session) {
+                    return None;
+                }
+                (session, revision, 0)
             }
-            if revision <= previous.revision {
-                return Some(None);
+            Section::Downloads(drawer) => {
+                if issue.is_some() {
+                    return None;
+                }
+                let revision: u64 = serde_json::from_str(data.revision?.get()).ok()?;
+                let lifetime: u64 = serde_json::from_str(data.lifetime?.get()).ok()?;
+                if lifetime == 0 || revision == 0 {
+                    return None;
+                }
+                if let Some(previous) = old {
+                    if revision <= previous.revision
+                        || lifetime < previous.lifetime
+                        || (previous.generation != generation && lifetime == previous.lifetime)
+                    {
+                        return Some(None);
+                    }
+                } else if (revision, lifetime) != (1, 1) {
+                    return None;
+                }
+                let token = drawer.validate_frame(body)?;
+                if state.spent.borrow().contains(&token) {
+                    return Some(None);
+                }
+                if token == data.opening.as_str() {
+                    return None;
+                }
+                (token, revision, lifetime)
             }
-        } else if revision != 1 || current.as_ref().is_some_and(|g| g.session == session) {
+        };
+        if state.spent.borrow().len() + usize::from(old.is_none()) + usize::from(lifetime != 0)
+            > 65536
+        {
             return None;
         }
         Some(Some(Grant {
@@ -240,6 +348,7 @@ impl Slot {
             generation,
             session,
             revision,
+            lifetime,
             issue,
             body: body.into(),
         }))
@@ -250,11 +359,16 @@ impl Slot {
         let grant = Rc::new(grant);
         if !grant.continuation() {
             state.await_sidebar.set(true);
-            state.last.replace(Some(grant.opening.as_str().into()));
+            state
+                .spent
+                .borrow_mut()
+                .insert(grant.opening.as_str().into());
             state.generation.set(0);
             state.searching.set(false);
         }
-        if grant.revision == 1 {
+        if grant.lifetime != 0 {
+            state.spent.borrow_mut().insert(grant.session.clone());
+        } else if grant.revision == 1 {
             state.initial.replace(Some(grant.clone()));
         }
         state.consumed.set(false);
@@ -319,11 +433,12 @@ impl State {
         let width = item.clone();
         ui.style(move || {
             let width = f32::from(width.get().width);
-            style! {width:width,grow:1,min_height:0,align:eidos::Align::Stretch}
+            style! {width:width,grow:1,shrink:1,min_height:0,align:eidos::Align::Stretch}
         });
         let rail = self.clone();
         let body = self.clone();
         let rows = item.clone();
+        let section = self.callbacks.rail();
         let mut drawer = LibraryDrawer::mount(
             ui,
             item.get().opening.as_str(),
@@ -333,8 +448,15 @@ impl State {
                         rail.close();
                     }
                 }
-                RailAction::Select(Archived) => {
-                    rail.send(root, "archived");
+                RailAction::Select(choice) if choice == section => {
+                    rail.send(
+                        root,
+                        if section == Archived {
+                            "archived"
+                        } else {
+                            "downloads"
+                        },
+                    );
                 }
                 _ => {}
             },
@@ -349,8 +471,8 @@ impl State {
                     && !drawer.update(RailFrame {
                         opening: g.opening.as_str(),
                         revision: g.root,
-                        available: &[Archived],
-                        selected: Archived,
+                        available: &[section],
+                        selected: section,
                         back_help: "Back to Browser",
                         layout: state.layout,
                     })
@@ -364,39 +486,112 @@ impl State {
     fn attach_search(self: &Rc<Self>, ui: &mut Ui, item: Signal<Rc<Grant>>) {
         let mac = self.layout == RailLayout::Mac;
         let edits = self.clone();
-        let restore = self.clone();
+        let actions = self.clone();
         let rendered = Rc::new(Cell::new(0));
         let source = rendered.clone();
         let target = rendered.clone();
-        let mut search = ArchiveSearch::mount_header(
-            ui,
-            item.get().opening.as_str(),
-            LibraryField::header_label(Archived, mac).unwrap(),
-            self.layout,
-            false,
-            move |generation, text, clear| edits.edit(source.get(), generation, &text, clear),
-            move |generation, intent| {
-                if restore.generation.get() == generation {
-                    if let Ok(wire) = String::from_utf8(intent.wire()) {
-                        restore.send(target.get(), &format!("restore|{wire}"));
-                    }
-                }
-            },
-        )
-        .expect("validated Archive search");
+        let label = LibraryField::header_label(self.callbacks.rail(), mac).unwrap();
+        match &self.callbacks.section {
+            Section::Downloads(drawer) => {
+                let view = Rc::new(RefCell::new(None::<DownloadView>));
+                let owner = view.clone();
+                let mut field = None;
+                let opening = item.get();
+                let first = opening.first;
+                let downloads = drawer.mount(
+                    ui,
+                    |ui| {
+                        field = LibraryField::mount(
+                            ui,
+                            opening.opening.as_str(),
+                            label,
+                            "",
+                            false,
+                            move |generation, text, clear| {
+                                // The editor belongs to the opening, even while this
+                                // batch replaces progress rows. Never let an earlier
+                                // opening submit text into a replacement editor.
+                                let Some(g) = edits.current.get().filter(|g| g.first == first)
+                                else {
+                                    return false;
+                                };
+                                if let Some(view) = owner.borrow().as_ref() {
+                                    view.withdraw();
+                                }
+                                edits.edit(g.root, generation, &text, clear)
+                            },
+                        );
+                    },
+                    move |revision, lifetime, bytes| {
+                        let root = target.get();
+                        if actions
+                            .active(root)
+                            .is_some_and(|g| (g.revision, g.lifetime) == (revision, lifetime))
+                        {
+                            if let Ok(wire) = std::str::from_utf8(bytes) {
+                                actions.send(root, &format!("action|{wire}"));
+                            }
+                        }
+                    },
+                );
+                let (Some(field), Some(downloads)) = (field, downloads) else {
+                    self.close();
+                    return;
+                };
+                view.replace(Some(downloads));
+                self.watch(item, rendered, move |g| {
+                    let _keep = &field;
+                    view.borrow_mut()
+                        .as_mut()
+                        .is_some_and(|view| view.apply(g.revision, g.lifetime, &g.body))
+                });
+            }
+            Section::Archive(age) => {
+                let mut search = ArchiveSearch::mount_header(
+                    ui,
+                    item.get().opening.as_str(),
+                    label,
+                    self.layout,
+                    false,
+                    move |generation, text, clear| {
+                        edits.edit(source.get(), generation, &text, clear)
+                    },
+                    move |generation, intent| {
+                        if actions.generation.get() == generation {
+                            if let Ok(wire) = String::from_utf8(intent.wire()) {
+                                actions.send(target.get(), &format!("restore|{wire}"));
+                            }
+                        }
+                    },
+                )
+                .expect("validated Archive search");
+                let age = age.clone();
+                let state = self.clone();
+                self.watch(item, rendered, move |grant| {
+                    grant.render(&mut search, age.as_ref(), mac, state.searching.get())
+                });
+            }
+        }
+    }
+
+    fn watch(
+        self: &Rc<Self>,
+        item: Signal<Rc<Grant>>,
+        rendered: Rc<Cell<u64>>,
+        mut apply: impl FnMut(&Grant) -> bool + 'static,
+    ) {
         let state = self.clone();
         effect(move || {
             let g = item.get();
             untrack(|| {
-                if state.active(g.root).is_none() || rendered.get() == g.root {
+                if state.active(g.root).is_none()
+                    || rendered.get() == g.root
+                    || (g.lifetime != 0 && state.generation.get() != g.generation)
+                {
                     return;
                 }
-                let apply = |grant: &Grant, search: &mut ArchiveSearch| {
-                    grant.render(search, &state.callbacks, mac, state.searching.get())
-                };
                 let initial = state.initial.take();
-                if initial.is_some_and(|first| first.root != g.root && !apply(&first, &mut search))
-                    || !apply(&g, &mut search)
+                if initial.is_some_and(|first| first.root != g.root && !apply(&first)) || !apply(&g)
                 {
                     if state.active(g.root).is_some() {
                         state.close();
