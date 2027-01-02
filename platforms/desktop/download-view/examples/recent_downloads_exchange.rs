@@ -192,7 +192,9 @@ fn main() {
     } else {
         "Example.txt, Document"
     };
-    let target = ui.inspect().into_iter().find(|n| n.label == label).unwrap();
+    let nodes = ui.inspect();
+    assert!(nodes.iter().any(|n| n.text == "Just now · example.test"));
+    let target = nodes.iter().find(|n| n.label == label).unwrap();
     assert!(click(&mut ui, target.id));
     let (rev, life, data) = sent.take().unwrap();
     assert_eq!((rev, life), (revision, lifetime));

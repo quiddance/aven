@@ -20,8 +20,12 @@ pub(super) struct Row {
     pub id: Id,
     pub title: String,
     pub status: String,
+    #[serde(default, deserialize_with = "string")]
+    pub age: Option<String>,
+    #[serde(default, deserialize_with = "string")]
+    pub site: Option<String>,
     pub running: bool,
-    #[serde(rename = "openName", default, deserialize_with = "open_name")]
+    #[serde(rename = "openName", default, deserialize_with = "string")]
     pub open_name: Option<String>,
     #[serde(default, deserialize_with = "fraction")]
     pub progress: Option<f64>,
@@ -109,7 +113,7 @@ fn objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T
         .collect()
 }
 
-fn open_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+fn string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
 }
 
@@ -119,6 +123,22 @@ fn fraction<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
 
 fn text(s: &str) -> bool {
     !s.trim().is_empty() && !s.chars().any(char::is_control)
+}
+
+// Only an owner-projected DNS name may accompany the age. Never parse URLs here.
+fn site_valid(site: &str) -> bool {
+    site.len() <= 253
+        && site
+            .rsplit_once('.')
+            .is_some_and(|(_, last)| last.bytes().any(|b| b.is_ascii_alphabetic()))
+        && site.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 impl Frame {
@@ -149,21 +169,33 @@ impl Frame {
                     [] | [Pause | Resume | Cancel] | [Pause | Resume, Cancel]
                 ),
             };
+            let compact_completed = recent
+                && !row.running
+                && row.progress.is_none()
+                && row.menu.is_empty()
+                && (actions.is_empty() || (host.mac() && actions == [Reveal]));
             let open_valid = row.open_name.as_ref().is_none_or(|name| {
-                recent
-                    && !row.running
-                    && row.progress.is_none()
-                    && row.menu.is_empty()
+                compact_completed
                     && name.len() <= 4096
                     && !name.contains(['\u{2028}', '\u{2029}'])
                     && if host.mac() {
-                        matches!(actions.as_slice(), [] | [Reveal])
-                            && *name == format!("{}, {}", row.title, row.status)
+                        *name == format!("{}, {}", row.title, row.status)
                     } else {
-                        actions.is_empty() && *name == format!("Open {}", row.title)
+                        *name == format!("Open {}", row.title)
                     }
             });
+            let age_valid = match &row.age {
+                None => row.site.is_none(),
+                Some(age) => {
+                    compact_completed
+                        && age.len() <= 256
+                        && text(age)
+                        && !age.contains(['\u{2028}', '\u{2029}'])
+                        && row.site.as_deref().is_none_or(site_valid)
+                }
+            };
             ids.insert(&row.id)
+                && age_valid
                 && open_valid
                 && text(&row.title)
                 && text(&row.status)

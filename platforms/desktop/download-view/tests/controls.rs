@@ -805,3 +805,129 @@ fn compact_open_tooltip_follows_the_windows_name_only() {
         }
     }
 }
+
+fn aged_frame(token: u64, mac: bool) -> serde_json::Value {
+    let mut frame = open_frame(token, mac);
+    frame["rows"][0]["age"] = "Just now".into();
+    frame["rows"][0]["site"] = "example.test".into();
+    frame
+}
+
+#[test]
+fn compact_age_replaces_only_visible_status_and_preserves_scoped_actions() {
+    for host in [
+        windows(),
+        #[cfg(target_vendor = "apple")]
+        Host::Mac,
+    ] {
+        let mac = !matches!(host, Host::Windows { .. });
+        let (mut ui, mut view, events) = mount_rows(host, true);
+        let name = if mac {
+            "Row 0, Completed"
+        } else {
+            "Open Row 0"
+        };
+        assert!(view.apply(1, 1, aged_frame(11, mac).to_string().as_bytes()));
+        let old = button(&ui, name);
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == "Just now · example.test"));
+        assert!(!ui.inspect().iter().any(|n| n.text == "Completed"));
+        let mut next = aged_frame(12, mac);
+        next["rows"][0].as_object_mut().unwrap().remove("site");
+        next["rows"][0]["age"] = "1 minute ago".into();
+        assert!(view.apply(2, 1, next.to_string().as_bytes()));
+        assert!(ui.inspect().iter().any(|n| n.text == "1 minute ago"));
+        assert!(!ui.inspect().iter().any(|n| n.text.contains("example.test")));
+        assert_eq!(click(&mut ui, old), 0);
+        let open = button(&ui, name);
+        if mac {
+            view.hover(1, Some(&id(50)));
+            let reveal = button(&ui, "Show Row 0 in Finder");
+            assert_eq!(click(&mut ui, reveal), 1);
+            click(&mut ui, open);
+        } else {
+            assert_eq!(click(&mut ui, open), 1);
+        }
+        let verb = if mac { "reveal" } else { "open" };
+        assert_eq!(
+            events.take(),
+            [(2, 1, format!("1|{WINDOW}|{}|{}|{verb}", id(12), id(50)))]
+        );
+        assert!(view.apply(3, 1, open_frame(13, mac).to_string().as_bytes()));
+        assert!(ui.inspect().iter().any(|n| n.text == "Completed"));
+        assert!(view.apply(4, 1, b""));
+        assert!(!ui.inspect().iter().any(|n| n.text == "Row 0"));
+    }
+}
+
+#[test]
+fn compact_age_never_grants_open_and_clears_sensitive_labels_on_rejection() {
+    use serde_json::json;
+    let mut frame = aged_frame(11, false);
+    frame["rows"][0].as_object_mut().unwrap().remove("openName");
+    let (_, mut regular, _) = mount(windows());
+    assert!(!regular.apply(1, 1, frame.to_string().as_bytes()));
+    let mut bad = vec![
+        ("age", json!(null)),
+        ("age", json!(123)),
+        ("age", json!("  ")),
+        ("age", json!("a\nb")),
+        ("age", json!("a\u{2028}b")),
+        ("age", json!("é".repeat(129))),
+        ("site", json!(null)),
+        ("site", json!(false)),
+        ("site", json!("")),
+        ("site", json!(format!("{}.test", "a".repeat(64)))),
+        ("site", json!(format!("{}test", "abc.".repeat(63)))),
+        ("running", json!(true)),
+        ("progress", json!(0.5)),
+        (
+            "actions",
+            json!([{"action":"resume","label":"Resume","name":"Resume Row 0"}]),
+        ),
+        (
+            "menu",
+            json!([{"action":"open","label":"Open","enabled":true}]),
+        ),
+    ];
+    for site in [
+        "https://example.test",
+        "user@example.test",
+        "example.test:23",
+        "example.test/path",
+        "example.test?key",
+        "example.test#part",
+        "local",
+        "a..test",
+        "-a.test",
+        "a-.test",
+        "a.test.",
+        "a.123",
+        "127.0.0.1",
+        "a_b.test",
+        "é.test",
+        "a.test\n",
+    ] {
+        bad.push(("site", json!(site)));
+    }
+    for (key, value) in bad {
+        let (ui, mut view, events) = mount_rows(windows(), true);
+        assert!(view.apply(1, 1, frame.to_string().as_bytes()));
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == "Just now · example.test"));
+        assert!(!ui.inspect().iter().any(|n| n.kind == 15));
+        let mut next = frame.clone();
+        next["token"] = id(12).into();
+        next["rows"][0][key] = value;
+        assert!(!view.apply(2, 1, next.to_string().as_bytes()));
+        assert!(!ui.inspect().iter().any(|n| n.text.contains("example.test")));
+        assert!(events.borrow().is_empty());
+    }
+    let (_, mut view, _) = mount_rows(windows(), true);
+    frame["rows"][0].as_object_mut().unwrap().remove("age");
+    assert!(!view.apply(1, 1, frame.to_string().as_bytes()));
+}
