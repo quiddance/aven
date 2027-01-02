@@ -14,6 +14,22 @@ pub(super) struct Frame {
     pub rows: Vec<Row>,
     #[serde(default, deserialize_with = "filter")]
     pub filter: Option<Filter>,
+    #[serde(default, deserialize_with = "empty")]
+    pub empty: Option<Empty>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Empty {
+    Downloads,
+    Matches,
+}
+
+fn empty<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Empty>, D::Error> {
+    match String::deserialize(d)?.as_str() {
+        "downloads" => Ok(Some(Empty::Downloads)),
+        "matches" => Ok(Some(Empty::Matches)),
+        _ => Err(serde::de::Error::custom("invalid empty results")),
+    }
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -22,6 +38,8 @@ pub(super) struct Row {
     pub id: Id,
     pub title: String,
     pub status: String,
+    #[serde(default, deserialize_with = "string")]
+    pub day: Option<String>,
     #[serde(default, deserialize_with = "string")]
     pub age: Option<String>,
     #[serde(default, deserialize_with = "string")]
@@ -156,7 +174,11 @@ impl Frame {
             return None;
         }
         let frame: Self = serde_json::from_slice(bytes).ok()?;
-        if frame.filter.as_ref().is_some_and(|f| recent || !f.valid()) {
+        if frame.filter.as_ref().is_some_and(|f| recent || !f.valid())
+            || (frame.empty.is_some() && (frame.filter.is_none() || !frame.rows.is_empty()))
+            || (frame.rows.iter().any(|r| r.day.is_some())
+                && (frame.filter.is_none() || frame.rows.first()?.day.is_none()))
+        {
             return None;
         }
         let mut ids = HashSet::new();
@@ -207,6 +229,7 @@ impl Frame {
                 }
             };
             ids.insert(&row.id)
+                && row.day.as_deref().is_none_or(menu_label)
                 && age_valid
                 && open_valid
                 && text(&row.title)

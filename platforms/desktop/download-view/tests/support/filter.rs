@@ -199,3 +199,119 @@ fn invalid_or_unavailable_filter_retires_pending_menu() {
         assert!(!ui.inspect().iter().any(|n| n.label == NAME));
     }
 }
+
+fn grouped(token: u64) -> Value {
+    let mut frame = frame_with_filter(token);
+    frame["rows"] =
+        serde_json::from_slice::<Value>(&recent_payload(token, 3)).unwrap()["rows"].take();
+    frame["rows"][0]["day"] = json!("Today");
+    frame["rows"][2]["day"] = json!("Yesterday");
+    frame
+}
+
+#[test]
+fn days_move_without_replacing_rows_and_empty_results_keep_filters() {
+    for host in hosts() {
+        let mac = !matches!(host, Host::Windows { .. });
+        let (ui, mut view, field, events) = header(host, signal(false));
+        assert!(view.apply(1, 1, grouped(11).to_string().as_bytes()));
+        let filter = button(&ui, NAME);
+        let text_id = |value: &str| {
+            ui.inspect()
+                .into_iter()
+                .find(|n| n.text == value)
+                .unwrap()
+                .id
+        };
+        assert!(text_id("Today") < text_id("Row 0"));
+        assert!(text_id("Row 1") < text_id("Yesterday") && text_id("Yesterday") < text_id("Row 2"));
+        let second = text_id("Row 1");
+        let mut next = grouped(12);
+        next["rows"][1]["day"] = json!("Last Friday");
+        next["rows"][2].as_object_mut().unwrap().remove("day");
+        assert!(view.apply(2, 1, next.to_string().as_bytes()));
+        assert_eq!(second, text_id("Row 1"));
+        assert!(!ui.inspect().iter().any(|n| n.text == "Yesterday"));
+        assert!(ui.inspect().iter().any(|n| n.text == "Last Friday"));
+        for (revision, reason, title, detail) in [
+            (
+                3,
+                "matches",
+                "No Matches",
+                "Try another name, source, or filter.",
+            ),
+            (
+                4,
+                "downloads",
+                "No Downloads Yet",
+                "Your downloaded files will appear here.",
+            ),
+        ] {
+            let mut frame = frame_with_filter(10 + revision);
+            frame["empty"] = json!(reason);
+            assert!(view.apply(revision, 1, frame.to_string().as_bytes()));
+            assert_eq!(filter, button(&ui, NAME));
+            let nodes = ui.inspect();
+            for text in [
+                title,
+                detail,
+                if mac {
+                    "required:arrow.down.circle"
+                } else {
+                    "\u{F009}"
+                },
+            ] {
+                assert!(nodes.iter().any(|n| n.text == text));
+            }
+            assert!(!nodes
+                .iter()
+                .any(|n| matches!(n.text.as_str(), "Today" | "Last Friday" | "Row 0")));
+        }
+        assert_eq!(field.generation(), Some(0));
+        assert!(view.apply(5, 1, grouped(15).to_string().as_bytes()));
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| matches!(n.text.as_str(), "No Downloads Yet" | "No Matches")));
+        assert!(view.apply(6, 1, b""));
+        assert!(!ui.inspect().iter().any(|n| n.text == "Today"));
+        assert!(events.borrow().is_empty());
+    }
+}
+
+#[test]
+fn results_only_accept_scoped_day_and_empty_labels() {
+    for value in [
+        Value::Null,
+        json!("\n"),
+        json!("x".repeat(257)),
+        json!("a\u{2029}b"),
+        json!(42),
+    ] {
+        let mut frame = grouped(11);
+        frame["rows"][0]["day"] = value;
+        let (_ui, mut view, _field, _) = header(windows(), signal(false));
+        assert!(!view.apply(1, 1, frame.to_string().as_bytes()));
+    }
+    let mut missing = grouped(11);
+    missing["rows"][0].as_object_mut().unwrap().remove("day");
+    let mut legacy = grouped(11);
+    legacy.as_object_mut().unwrap().remove("filter");
+    let mut populated = grouped(11);
+    populated["empty"] = json!("matches");
+    for invalid in [missing, legacy, populated] {
+        let (_ui, mut view, _field, _) = header(windows(), signal(false));
+        assert!(!view.apply(1, 1, invalid.to_string().as_bytes()));
+    }
+    for reason in [
+        Value::Null,
+        json!("media"),
+        json!(["downloads"]),
+        json!({"matches":null}),
+    ] {
+        let mut frame = frame_with_filter(11);
+        frame["empty"] = reason;
+        let (_ui, mut view, _field, _) = header(windows(), signal(false));
+        assert!(!view.apply(1, 1, frame.to_string().as_bytes()));
+    }
+}

@@ -1,5 +1,8 @@
 //! Owner-selected filters for the regular Downloads header.
-use super::{frame::menu_label, Controls};
+use super::{
+    frame::{menu_label, Empty},
+    Controls,
+};
 use eidos::{
     signal, style, Align, ButtonVariant, Color, ColorScheme, Justify, MenuItem, Signal, Ui,
 };
@@ -63,10 +66,18 @@ pub(super) struct Grant {
     lifetime: u64,
     prefix: String,
     items: Vec<Entry>,
+    pub(super) empty: Option<Empty>,
 }
 
 impl Grant {
-    pub fn new(filter: Filter, revision: u64, lifetime: u64, prefix: &str, mac: bool) -> Rc<Self> {
+    pub fn new(
+        filter: Filter,
+        empty: Option<Empty>,
+        revision: u64,
+        lifetime: u64,
+        prefix: &str,
+        mac: bool,
+    ) -> Rc<Self> {
         let group = |title: &str, verb: &str, labels: Vec<String>, selected: usize| {
             MenuItem::Submenu {
                 label: title.into(),
@@ -117,6 +128,7 @@ impl Grant {
             lifetime,
             prefix: format!("{prefix}|filter"),
             items,
+            empty,
         })
     }
 }
