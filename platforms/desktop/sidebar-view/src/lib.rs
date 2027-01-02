@@ -16,6 +16,8 @@ use eidos::{signal, style, GridTrack, Layout, Signal, Ui};
 pub use new_tab::mount_new_tab;
 pub use rename::RenameExit;
 use std::{cell::Cell, rc::Rc};
+#[cfg(feature = "visual-probe")]
+pub use tab_icon::sample::mount_regular_tab_sample;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Action {
