@@ -225,8 +225,10 @@ public func desktopDownloadAge(_ started: Double, _ now: Double) -> UnsafeMutabl
     boundedDownloadAge(started, now).map(copyString)
 }
 
+let downloadTimestampRange: ClosedRange<Double> = 0...253_402_300_799
+
 func boundedDownloadAge(_ started: Double, _ now: Double) -> String? {
-    guard (0...253_402_300_799).contains(started), (0...253_402_300_799).contains(now) else { return nil }
+    guard downloadTimestampRange.contains(started), downloadTimestampRange.contains(now) else { return nil }
     return DownloadPresentation.age(
         started: Date(timeIntervalSince1970: started), now: Date(timeIntervalSince1970: now))
 }

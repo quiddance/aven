@@ -114,6 +114,7 @@ final class DesktopDownloadRows {
         let progress: Double?
         let openName: String?
         let age, site: String?
+        var day: String?
         let actions: [Control]
         let menu: [Choice]?
     }
@@ -123,6 +124,7 @@ final class DesktopDownloadRows {
         let window, token: UUID
         let rows: [Row]
         let filter: FilterGrant.Display?
+        let empty: FilterGrant.Empty?
     }
 
     private struct Key: Hashable {
@@ -219,7 +221,11 @@ final class DesktopDownloadRows {
             Set(items.map(\.generation)).count == items.count,
             items.allSatisfy({ !$0.record.id.isEmpty && $0.record.started.timeIntervalSince1970.isFinite })
         else { return nil }
-        if host == .windows { items.removeAll { $0.record.blocked } }
+        if host == .windows {
+            items.removeAll { $0.record.blocked }
+            // Only an admitted empty result may claim that no downloads matched.
+            if grant != nil, items.isEmpty, !selection.items.isEmpty { return nil }
+        }
         // Reserve one menu per opted-in row and allow outgoing rows to coexist during replacement.
         guard !menus || items.filter({ $0.capabilities != nil }).count <= 16 else { return nil }
         if host == .mac { return (identity, items, 0) }
@@ -311,6 +317,13 @@ final class DesktopDownloadRows {
         return result
     }
 
+    static func validLabel(_ label: String) -> Bool {
+        label.utf8.count <= 256 && !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !label.unicodeScalars.contains {
+                $0.properties.generalCategory == .control || $0.value == 0x2028 || $0.value == 0x2029
+            }
+    }
+
     private func row(_ item: Item, id: UUID, count: Int) -> Row? {
         let record = item.record
         let running = record.state == .running
@@ -361,10 +374,7 @@ final class DesktopDownloadRows {
         var site: String?
         if completed, let detail = item.recentDetail,
             let label = boundedDownloadAge(record.started.timeIntervalSince1970, detail.now.timeIntervalSince1970),
-            label.utf8.count <= 256, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            !label.unicodeScalars.contains(where: {
-                $0.properties.generalCategory == .control || $0.value == 0x2028 || $0.value == 0x2029
-            })
+            Self.validLabel(label)
         {
             age = label
             site = detail.site(for: record)
@@ -373,6 +383,26 @@ final class DesktopDownloadRows {
         return Row(
             id: id, title: name, status: status, running: running, progress: progress,
             openName: openName, age: age, site: site, actions: controls(item, display, menu: menu), menu: menu)
+    }
+
+    /// Group adjacent rows in final display order. As in WinUI, an invalid
+    /// date suppresses the whole set of headings without dropping the rows.
+    private func addDayHeadings(to rows: inout [Row], items: [Item]) {
+        guard items.allSatisfy({ downloadTimestampRange.contains($0.record.started.timeIntervalSince1970) })
+        else { return }
+        let calendar = Calendar.current
+        var previous: Date?
+        for index in items.indices {
+            let date = items[index].record.started
+            if let previous, calendar.isDate(date, inSameDayAs: previous) { continue }
+            let day = DownloadPresentation.day(date, calendar: calendar)
+            guard Self.validLabel(day) else {
+                for prior in rows.indices.prefix(index) { rows[prior].day = nil }
+                return
+            }
+            rows[index].day = day
+            previous = date
+        }
     }
 
     private var stamp: Stamp { Stamp(revision: revision, lifetime: lifetime) }
@@ -415,7 +445,10 @@ final class DesktopDownloadRows {
             next[key] = Handle(id: row.id, canResume: item.record.canResume, evidence: evidence, hasOpen: hasOpen)
             rows.append(row)
         }
-        let frame = Frame(window: window, token: UUID(), rows: rows, filter: scope.filter?.display)
+        if scope.filter != nil, !rows.isEmpty { addDayHeadings(to: &rows, items: items) }
+        let frame = Frame(
+            window: window, token: UUID(), rows: rows, filter: scope.filter?.display,
+            empty: rows.isEmpty ? scope.filter?.empty : nil)
         guard let data = try? JSONEncoder().encode(frame), data.count <= 1_048_576 else { return withdrawn() }
         handles = next
         active = frame

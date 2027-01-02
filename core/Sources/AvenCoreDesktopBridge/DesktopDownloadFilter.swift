@@ -23,6 +23,12 @@ extension DesktopDownloadRows {
             let profile, status, kind: Int
         }
 
+        enum Empty: String, Encodable { case downloads, matches }
+
+        /// Both hosts use search text alone, including whitespace, even when
+        /// a profile, status or type filter is active.
+        var empty: Empty { source.value.query.isEmpty ? .downloads : .matches }
+
         let display: Display
         private let source: Filter
 
@@ -51,10 +57,7 @@ extension DesktopDownloadRows {
             var labels: [String] = []
             for id in filter.profiles {
                 guard let name = available.first(where: { $0.id == id })?.name,
-                    name.utf8.count <= 256, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    !name.unicodeScalars.contains(where: {
-                        $0.properties.generalCategory == .control || $0.value == 0x2028 || $0.value == 0x2029
-                    })
+                    DesktopDownloadRows.validLabel(name)
                 else { return nil }
                 labels.append(name)
             }

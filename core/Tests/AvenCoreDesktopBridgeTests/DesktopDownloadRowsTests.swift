@@ -28,13 +28,14 @@ final class DesktopDownloadRowsTests: XCTestCase {
 
     private struct Frame: Decodable {
         let token: UUID
+        let empty: String?
         let rows: [Row]
         struct Row: Decodable {
             let id: UUID
             let title, status: String
             let progress: Double?
             let openName: String?
-            let age, site: String?
+            let age, site, day: String?
             let actions: [Control]
             let menu: [Choice]?
         }
@@ -976,5 +977,90 @@ extension DesktopDownloadRowsTests {
         let next = try show(owner)
         XCTAssertNil(owner.resolveFilter(filterEvent(frame, "reset"), from: stamp))
         XCTAssertNotNil(owner.resolveFilter(filterEvent(next.1, "reset"), from: next.0))
+    }
+}
+
+extension DesktopDownloadRowsTests {
+    func testFilteredDaysFollowDisplayedOrderAndKeepRowActions() throws {
+        let calendar = Calendar(identifier: .gregorian)
+        func date(_ day: Int, _ hour: Int) throws -> Date {
+            try XCTUnwrap(calendar.date(from: DateComponents(year: 2024, month: 2, day: day, hour: hour)))
+        }
+        var first = item("First.txt")
+        first.record.started = try date(12, 14)
+        var second = item("Second.txt", .running, 1)
+        second.record.started = try date(12, 12)
+        second.capabilities = .init(filePresent: false, verifiedPreview: false, copyFile: false, windowsMask: 4)
+        var last = item("Last.txt", .running, 2)
+        last.record.started = try date(11, 14)
+        let newer = DownloadPresentation.day(first.record.started)
+        let older = DownloadPresentation.day(last.record.started)
+        for host in [Owner.Host.mac, .windows] {
+            var selected = selection(host == .windows ? [last, second, first] : [first, second, last])
+            selected.filter = .init(value: DownloadFilter(), revision: UUID(), profiles: [profile])
+            let owner = Owner(host: host, window: window, menus: true) { selected }
+            let (stamp, frame) = try show(owner)
+            XCTAssertNil(frame.empty)
+            XCTAssertEqual(frame.rows.map(\.day), [newer, nil, older])
+            let pause = try event(frame, "menu.pause", 1)
+            selected.items.removeAll { $0.record.id == first.record.id }
+            let (current, refreshed) = try show(owner)
+            XCTAssertEqual(refreshed.rows.map(\.day), [newer, older])
+            XCTAssertEqual(refreshed.rows.map(\.id), frame.rows.dropFirst().map(\.id))
+            XCTAssertNil(owner.resolve(pause, from: stamp))
+            let next = try event(refreshed, "menu.pause")
+            XCTAssertEqual(owner.resolve(next, from: current)?.generation, second.generation)
+            XCTAssertNil(owner.resolve(next, from: current))
+            selected.filter = nil
+            XCTAssertTrue(try show(owner).1.rows.allSatisfy { $0.day == nil })
+        }
+    }
+
+    func testFilteredDaysRequireBoundedDatesAcrossWholeList() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var selected = selection([item("A"), item("B", .running, 1)])
+            selected.filter = .init(value: DownloadFilter(), revision: UUID(), profiles: [profile])
+            let owner = Owner(host: host, window: window, menus: true) { selected }
+            for seconds in [-1.0, 253_402_300_800] {
+                selected.items[1].record.started = Date(timeIntervalSince1970: seconds)
+                let frame = try show(owner).1
+                XCTAssertNil(frame.empty)
+                XCTAssertEqual(frame.rows.count, 2)
+                XCTAssertTrue(frame.rows.allSatisfy { $0.day == nil })
+            }
+            selected.items[1].record.started = Date(timeIntervalSince1970: .infinity)
+            XCTAssertTrue(try XCTUnwrap(owner.refresh()).bytes.isEmpty)
+        }
+    }
+
+    func testOnlyAdmittedEmptyLibraryResultsGetQuerySpecificMessages() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var selected = selection([])
+            let owner = Owner(host: host, window: window, menus: true) { selected }
+            XCTAssertNil(try show(owner).1.empty)
+            var value = DownloadFilter()
+            value.kind = .image
+            value.state = .complete
+            for query in ["", " ", "Example"] {
+                value.query = query
+                selected.filter = .init(value: value, revision: UUID(), profiles: [profile])
+                let (stamp, frame) = try show(owner)
+                XCTAssertTrue(frame.rows.isEmpty)
+                XCTAssertEqual(frame.empty, query.isEmpty ? "downloads" : "matches")
+                let reset = filterEvent(frame, "reset")
+                XCTAssertEqual(owner.resolveFilter(reset, from: stamp)?.value.query, query)
+            }
+            if host == .windows {
+                var blocked = item("Hidden", .complete)
+                blocked.kind = .image
+                blocked.record.blocked = true
+                selected.items = [blocked]
+                XCTAssertTrue(try XCTUnwrap(owner.refresh()).bytes.isEmpty)
+                selected.items = []
+            }
+            selected.scope.profiles = .allEligible
+            XCTAssertTrue(try XCTUnwrap(owner.refresh()).bytes.isEmpty)
+            XCTAssertTrue(try XCTUnwrap(owner.refresh(presenting: false)).bytes.isEmpty)
+        }
     }
 }
