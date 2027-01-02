@@ -326,7 +326,12 @@ impl Fixture {
             });
             return;
         }
-        let field = LibraryField::mount(ui, &session, prompt, "", false, edit).unwrap();
+        let field = if section == Media {
+            LibraryField::mount_header(ui, &session, prompt, edit)
+        } else {
+            LibraryField::mount(ui, &session, prompt, "", false, edit)
+        }
+        .unwrap();
         on_cleanup(move || drop(field));
         if section == Folios {
             self.folios(ui, opening, session, projection);

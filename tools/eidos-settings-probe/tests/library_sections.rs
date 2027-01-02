@@ -397,3 +397,92 @@ fn revoking_folios_retires_media_and_spaces_actions_before_the_drawer_refreshes(
         }
     }
 }
+
+#[test]
+fn shared_header_frames_one_retained_editor_per_section() {
+    for (platform, suffix) in [
+        (2, ""),
+        #[cfg(target_vendor = "apple")]
+        (1, "…"),
+    ] {
+        for (section, name, query) in [
+            ("Downloads", "Downloads", "Interrupted"),
+            ("Media", "Media & Clipboard", "Studio"),
+            ("Archived Tabs", "Archived Tabs", "東京"),
+        ] {
+            let root = Root(aven_workspace_probe_create(platform));
+            assert!(!root.0.is_null());
+            root.click(root.id("Downloads"));
+            if platform == 2 {
+                assert_eq!(
+                    unsafe { eidos_ui_snapshot(root.0, bytes("open-downloads-library")) },
+                    1
+                );
+            }
+            let downloads = section == "Downloads";
+            if !downloads {
+                root.click(root.id(section));
+            }
+            root.markers();
+            let prompt = format!("Search {name}{suffix}");
+            let field = root.id(&prompt);
+            assert_eq!(root.edit(field, query), 1);
+            assert_eq!(root.markers(), [b"edit".to_vec()]);
+            let nodes = unsafe { (*root.0).inspect() };
+            let node = |id| nodes.iter().find(|n| n.id == id).unwrap();
+            assert_eq!(node(field).text, query);
+            assert_eq!(nodes.iter().filter(|n| n.label == prompt).count(), 1);
+            let filter = nodes.iter().find(|n| n.label == "Filter Downloads");
+            assert_eq!(filter.is_some(), downloads);
+            let mut frames = eidos::Frames::default();
+            // SAFETY: Inspect only the initial layout before the next call on this root.
+            let layout = unsafe {
+                assert_eq!(
+                    eidos::eidos_ui_layout(
+                        root.0,
+                        1080.,
+                        670.,
+                        None,
+                        std::ptr::null_mut(),
+                        &mut frames
+                    ),
+                    1
+                );
+                assert!(frames.len > 0 && !frames.data.is_null());
+                std::slice::from_raw_parts(frames.data, frames.len)
+            };
+            let bounds = |id| layout.iter().find(|f| f.id == id).unwrap();
+            let editor = node(node(field).parent.unwrap());
+            let row = std::iter::successors(Some(editor), |n| n.parent.map(node))
+                .skip(1)
+                .find(|n| n.kind == 1)
+                .unwrap();
+            let row = bounds(row.id);
+            let editor = bounds(editor.id);
+            assert_eq!(
+                (editor.x - row.x, editor.y - row.y, editor.height),
+                (12., 12., 42.)
+            );
+            assert_eq!(row.height, 66.);
+            if section == "Media" {
+                let clipboard = nodes.iter().find(|n| n.text == "Clipboard").unwrap();
+                let heading = bounds(clipboard.parent.unwrap());
+                assert_eq!(heading.y, row.y + row.height);
+                assert_eq!(heading.x, row.x + 12.);
+            }
+            let mut right = editor.x + editor.width;
+            if let Some(button) = filter {
+                let trailing = bounds(button.id);
+                assert_eq!(trailing.x - right, 8.);
+                right = trailing.x + trailing.width;
+            }
+            assert_eq!(row.x + row.width - right, 12.);
+            root.click(root.id("Clear Search"));
+            assert_eq!(root.markers(), [b"clear".to_vec()]);
+            assert_eq!(root.id(&prompt), field);
+            assert!(unsafe { (*root.0).inspect() }
+                .iter()
+                .any(|n| n.id == field && n.text.is_empty()));
+        }
+    }
+}
