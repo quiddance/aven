@@ -1467,3 +1467,6 @@ fn pending_profile_switch_blocks_provider_actions_and_draft_edits_in_the_same_ba
         }
     }
 }
+
+#[path = "support/setup.rs"]
+mod setup;

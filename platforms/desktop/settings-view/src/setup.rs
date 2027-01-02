@@ -1,0 +1,193 @@
+//! Inactive Getting Started choices. Only the setup owner can change its draft.
+use crate::preferences::{Binding, Group, ICON_FONT};
+use aven_desktop_identity::Id;
+use eidos::{signal, style, untrack, Align, ButtonVariant, Justify, Signal, Ui, Wrap};
+use serde::Deserialize;
+use std::{cell::RefCell, rc::Rc};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Frame {
+    version: u8,
+    window: Id,
+    session: Id,
+    revision: u64,
+    style: String,
+    ads: bool,
+    trackers: bool,
+    enabled: bool,
+}
+
+#[derive(Clone, PartialEq)]
+struct Choices {
+    mac: bool,
+    ads: bool,
+    trackers: bool,
+    enabled: bool,
+}
+
+pub struct SetupBlocking {
+    group: Group<Choices>,
+    about: Rc<RefCell<Signal<bool>>>,
+}
+
+impl SetupBlocking {
+    /// Supply a fresh setup session, independent of regular Privacy controls.
+    pub fn mount(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        let about = Rc::new(RefCell::new(signal(false)));
+        let state = about.clone();
+        let group = Group::<Choices>::mount_with_target(
+            ui,
+            window,
+            session,
+            signal(None),
+            emit,
+            move |ui, choices, binding| {
+                let mac = choices.mac;
+                let content = ui.column(style! {gap:if mac {22}else{16},align:Align::Stretch}, |ui| {
+                    if mac {
+                        ui.text(|| "Built-in protection".into())
+                            .style(|| style! {font_size:17,font_weight:600});
+                    } else {
+                        let heading = ui.text(|| "Choose what to block".into());
+                        heading.accessibility_heading(1);
+                        heading.windows_live_polite();
+                        heading.style(|| style! {font_family:"Georgia",font_size:32,font_weight:600});
+                        ui.text(|| {
+                            "These settings apply to all profiles. Your site exceptions stay in place.".into()
+                        })
+                            .style(|| style! {font_size:16});
+                    }
+                    choices.rows(ui, &binding);
+                    if mac {
+                        ui.column(style! {gap:8}, |ui| disclosure(ui, state.borrow().clone()));
+                    } else {
+                        if !choices.enabled {
+                            ui.text(|| "Content blocking is unavailable in this build.".into())
+                                .style(|| style! {font_size:14});
+                        }
+                        ui.text(|| "Setup leaves diagnostic preferences unchanged.".into())
+                            .style(|| style! {font_size:14,secondary_text:true});
+                    }
+                });
+                (content, || true)
+            },
+        )?;
+        Some(Self { group, about })
+    }
+
+    pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
+        // Keep disclosure across draft updates, but detach queued old clicks.
+        let expanded = untrack(|| self.about.borrow().get());
+        let about = &self.about;
+        let accepted = self.group.apply(revision, bytes, |owner, bytes| {
+            let frame: Frame = serde_json::from_slice(bytes).ok()?;
+            if !owner.matches(frame.version, frame.window, frame.session, frame.revision) {
+                return None;
+            }
+            let mac = match frame.style.as_str() {
+                "mac" if frame.enabled => true,
+                "windows" => false,
+                _ => return None,
+            };
+            about.replace(signal(mac && expanded));
+            Some(Choices {
+                mac,
+                ads: frame.ads,
+                trackers: frame.trackers,
+                enabled: frame.enabled,
+            })
+        });
+        if !accepted {
+            about.replace(signal(false));
+        }
+        accepted
+    }
+}
+
+impl Choices {
+    fn rows(&self, ui: &mut Ui, binding: &Binding) {
+        let mac = self.mac;
+        // Aven Interface Icons: shield.lefthalf.filled and hand.raised.
+        for (title, field, checked, icon, detail) in [
+            (
+                "Block ads",
+                "setupAds",
+                self.ads,
+                "\u{F186}",
+                "A quieter page.",
+            ),
+            (
+                "Block trackers",
+                "setupTrackers",
+                self.trackers,
+                "\u{F0FF}",
+                "Less cross-site tracking.",
+            ),
+        ] {
+            ui.row(
+                style! {align:Align::Center,justify:Justify::SpaceBetween,wrap:Wrap::Wrap,
+                padding_y:12,padding_x:if mac{0}else{16},min_height:if mac{0}else{56},
+                gap_x:if mac{12}else{16},gap_y:8},
+                |ui| {
+                    if mac {
+                        ui.decorative_text(move || icon.into()).style(
+                            || style! {font_family:ICON_FONT,font_size:22,foreground:0x1A4AE6FF},
+                        );
+                    }
+                    ui.column(style! {gap:4,grow:1}, |ui| {
+                        ui.decorative_text(move || title.into()).style(move || {
+                            if mac {
+                                style! {font_size:15,font_weight:600}
+                            } else {
+                                style! {font_size:14}
+                            }
+                        });
+                        if mac {
+                            ui.text(move || detail.into())
+                                .style(|| style! {font_size:12,secondary_text:true});
+                        }
+                    });
+                    binding.switch(ui, title, field, checked, self.enabled);
+                },
+            );
+        }
+    }
+}
+
+fn disclosure(ui: &mut Ui, expanded: Signal<bool>) {
+    let chevron = expanded.clone();
+    ui.expander_button("About blocking", expanded.clone(), |ui| {
+        ui.row(style! {align:Align::Center,gap:4}, |ui| {
+            ui.decorative_text(move || {
+                if chevron.get() {
+                    "\u{F05D}".into()
+                } else {
+                    "\u{F063}".into()
+                }
+            })
+            .style(|| style! {font_family:ICON_FONT,font_size:12,secondary_text:true});
+            ui.decorative_text(|| "About blocking".into())
+                .style(|| style! {font_size:12,secondary_text:true});
+        });
+    })
+    .style(|| style! {button_variant:ButtonVariant::Plain,padding:0});
+    ui.show_when(
+        move || expanded.get(),
+        |ui| {
+            ui.text(|| {
+                concat!(
+                    "Uses Aven’s filter lists across profiles. Site exceptions are kept. ",
+                    "Choices save at the end of setup."
+                )
+                .into()
+            })
+            .style(|| style! {font_size:12,secondary_text:true});
+        },
+    );
+}

@@ -286,13 +286,14 @@ impl Menu {
 }
 
 // Regular Aven Interface Icons from desktop/icons/aven_font_icons.h.
+#[cfg(target_os = "windows")]
+pub(super) const ICON_FONT: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
+#[cfg(not(target_os = "windows"))]
+pub(super) const ICON_FONT: &str = "Aven Interface Icons";
+
 pub(super) fn symbol(ui: &mut Ui, glyph: impl ToString + 'static, size: f32, secondary: bool) {
-    #[cfg(target_os = "windows")]
-    const FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
-    #[cfg(not(target_os = "windows"))]
-    const FAMILY: &str = "Aven Interface Icons";
     ui.decorative_text(move || glyph.to_string())
-        .style(move || style! {font_family:FAMILY,font_size:size,secondary_text:secondary});
+        .style(move || style! {font_family:ICON_FONT,font_size:size,secondary_text:secondary});
 }
 
 impl Binding {
@@ -549,19 +550,30 @@ impl Binding {
     ) {
         let title = title.into();
         let label = title.clone();
-        let live = self.clone();
-        let action = self.clone();
         ui.row(
             style! {align: Align::Center, justify: Justify::SpaceBetween},
             |ui| {
                 ui.decorative_text(move || label.clone());
-                ui.switch_with_action(title, signal(checked), move |value| {
-                    if available {
-                        action.send(field, if value { "1" } else { "0" });
-                    }
-                })
-                .style(move || style! {enabled: available && live.enabled()});
+                self.switch(ui, title, field, checked, available);
             },
         );
+    }
+
+    pub fn switch(
+        &self,
+        ui: &mut Ui,
+        title: impl Into<String>,
+        field: &'static str,
+        checked: bool,
+        available: bool,
+    ) {
+        let live = self.clone();
+        let action = self.clone();
+        ui.switch_with_action(title, signal(checked), move |value| {
+            if available {
+                action.send(field, if value { "1" } else { "0" });
+            }
+        })
+        .style(move || style! {enabled: available && live.enabled()});
     }
 }

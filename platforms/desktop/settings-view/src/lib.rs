@@ -18,6 +18,7 @@ pub mod profiles;
 pub mod protection;
 pub mod quick_view;
 mod session_menu;
+pub mod setup;
 pub mod shortcuts;
 pub mod sidebar;
 pub mod site_list;
