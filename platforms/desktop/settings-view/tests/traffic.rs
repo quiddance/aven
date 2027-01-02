@@ -2,7 +2,7 @@
 pub mod menus;
 
 use aven_settings_view::traffic::TrafficControl;
-use eidos::{eidos_ui_event, Bytes, Ui};
+use eidos::{eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
 use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc};
 
@@ -12,6 +12,7 @@ const MENU: &str = "Default destination";
 const UP: &str = "Move Rule Up";
 const DOWN: &str = "Move Rule Down";
 const REMOVE: &str = "Remove Rule";
+const ENABLED: &str = "Enabled";
 type Events = Rc<RefCell<Vec<String>>>;
 
 fn mount() -> (Ui, TrafficControl, Events) {
@@ -104,7 +105,10 @@ fn summaries_and_actions_preserve_owner_order_and_consume_one_revision() {
             ] {
                 assert!(nodes.iter().any(|n| n.text == text));
             }
-            let summary = ["Enabled", "one.example", "Disabled", "two"];
+            let summary = ["one.example", "two"];
+            assert!(nodes
+                .iter()
+                .all(|n| !matches!(n.text.as_str(), "Enabled" | "Disabled")));
             let ids = [
                 id(&ui, "Match", 0),
                 id(&ui, "Space", 0),
@@ -674,6 +678,7 @@ fn pending_patterns_suspend_all_rule_actions_until_correction() {
                 (DOWN, 0, None, "down|0"),
                 (UP, 1, None, "up|1"),
                 (REMOVE, 1, None, "remove|1"),
+                (ENABLED, 1, None, "enabled|1:1"),
                 ("Cancel", 0, None, "cancel|1"),
             ] {
                 let (mut ui, mut view, events) = with_edit(
@@ -687,6 +692,7 @@ fn pending_patterns_suspend_all_rule_actions_until_correction() {
                 let field = id(&ui, "Pattern", 0);
                 let control = id(&ui, title, row);
                 let buttons = [
+                    id(&ui, ENABLED, 1),
                     id(&ui, UP, 1),
                     id(&ui, DOWN, 0),
                     id(&ui, REMOVE, 1),
@@ -751,4 +757,108 @@ fn marked_url_returning_to_committed_text_does_not_repeat_owner_lookup() {
     input(&mut ui, field, "C", 2);
     assert_eq!(calls.take(), ["C"]);
     assert!(events.borrow().is_empty());
+}
+
+fn marks(ui: &mut Ui) -> Vec<(u32, u32)> {
+    let mut commands = Commands::default();
+    // SAFETY: Inspect the borrowed buffer before the next UI operation.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
+        assert!(commands.len > 0 && !commands.data.is_null());
+        std::slice::from_raw_parts(commands.data, commands.len)
+            .iter()
+            .filter(|c| c.kind == 21 && c.op == 42)
+            .map(|c| (c.id, c.index))
+            .collect()
+    }
+}
+
+#[test]
+fn enabled_marks_follow_the_owner_and_consume_one_current_action() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, events) = mount();
+        let mut old = None;
+        for (revision, row, next) in [(1, 0, 0), (2, 1, 1)] {
+            let mut data = frame(revision, style);
+            data["canSave"] = json!(false);
+            assert!(view.apply(revision, Some(data.to_string().as_bytes())));
+            let boxes = [id(&ui, ENABLED, 0), id(&ui, ENABLED, 1)];
+            let nodes = ui.inspect();
+            for (index, check) in boxes.iter().enumerate() {
+                let control = nodes.iter().find(|n| n.id == *check).unwrap();
+                assert_eq!(control.kind, 21);
+                assert!(control.text.is_empty());
+                let picker = id(&ui, "Match", index);
+                assert!(control.id < picker);
+                assert_eq!(
+                    control.parent,
+                    nodes.iter().find(|n| n.id == picker).unwrap().parent
+                );
+            }
+            assert_eq!(marks(&mut ui), [(boxes[0], 1), (boxes[1], 0)]);
+            if let Some(previous) = old {
+                click(&mut ui, previous);
+            }
+            assert!(events.borrow().is_empty());
+            eidos::batch(|| {
+                click(&mut ui, boxes[row]);
+                click(&mut ui, boxes[row]);
+                click(&mut ui, boxes[1 - row]);
+            });
+            assert_eq!(marks(&mut ui), [(boxes[row], next)]);
+            assert_eq!(
+                events.take(),
+                [format!(
+                    "1|{WINDOW}|{SESSION}|{revision}|enabled|{row}:{next}"
+                )]
+            );
+            old = Some(boxes[row]);
+        }
+        assert!(view.apply(3, Some(frame(3, style).to_string().as_bytes())));
+        let current = id(&ui, ENABLED, 0);
+        eidos::batch(|| {
+            assert!(view.apply(4, Some(unavailable(4, style).to_string().as_bytes())));
+            click(&mut ui, current);
+        });
+        assert!(!ui.inspect().iter().any(|n| n.label == ENABLED));
+        click(&mut ui, current);
+        assert!(view.apply(5, Some(frame(5, style).to_string().as_bytes())));
+        let last = id(&ui, ENABLED, 1);
+        eidos::batch(|| {
+            drop(view);
+            click(&mut ui, last);
+        });
+        assert!(events.borrow().is_empty());
+    }
+}
+
+#[test]
+fn unchanged_pattern_composition_blocks_a_peer_checkbox_until_it_ends() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, events) = mount();
+        assert!(view.apply(1, Some(frame(1, style).to_string().as_bytes())));
+        let field = id(&ui, "Pattern", 0);
+        let check = id(&ui, ENABLED, 1);
+        let compose = |ui: &mut Ui, active: bool| {
+            // SAFETY: Native composition state carries no text or borrowed payload.
+            assert_eq!(
+                unsafe { eidos_ui_event(ui, field, 14, Bytes::default(), u8::from(active)) },
+                1
+            );
+        };
+        eidos::batch(|| {
+            compose(&mut ui, true);
+            click(&mut ui, check);
+        });
+        click(&mut ui, check);
+        assert!(!view.reveal(1));
+        compose(&mut ui, false);
+        assert!(view.reveal(1));
+        assert!(events.borrow().is_empty());
+        click(&mut ui, check);
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{SESSION}|1|enabled|1:1")]
+        );
+    }
 }
