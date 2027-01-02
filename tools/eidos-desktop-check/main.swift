@@ -318,9 +318,12 @@ private func rowMenu(windows: Bool) throws -> Bool {
                 : .macOS(
                     source: store, revision: 1, workspace: model, isPrivate: false,
                     accessible: Set(model.profiles.map(\.id))),
-            host: windows ? .windows(row: 31, duplicate: true, window: 9) : .macOS(showWindow: true))
+            host: windows
+                ? .windows(row: 31, duplicate: true, window: 9, split: 23)
+                : .macOS(showWindow: true, split: true))
     }
     let effects: [DesktopTabMenu.Effect] = [
+        .split(space: first.id, tab: tab.id),
         .duplicate(space: first.id, tab: tab.id), .window(space: first.id, tab: tab.id),
         .website(.choose(space: first.id, tab: tab.id, host: "background.invalid", expected: nil, profile: profile.id)),
         .website(.choose(space: first.id, tab: tab.id, host: "background.invalid", expected: nil, profile: second.id)),

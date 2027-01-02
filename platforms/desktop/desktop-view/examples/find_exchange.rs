@@ -197,9 +197,13 @@ fn row_menu(host: Host, address: &str) {
     mount_window_with_page(&mut ui, line(), host).unwrap();
     let name = line();
     let mut retained = None;
-    // No Website Rule (3) and the current Space (6) are already checked.
-    // Both equally named profiles must address the correct owner-side ID.
-    for item in [1, 2, 4, 5, 7, 8] {
+    // Split precedes Duplicate on Mac and follows Show in New Window on Windows.
+    // No Website Rule (4) and the current Space (7) are already checked.
+    let order = match host {
+        Host::Mac => [1, 2, 3, 5, 6, 8, 9],
+        Host::Windows => [3, 1, 2, 5, 6, 8, 9],
+    };
+    for item in order {
         frame(&mut ui);
         let field = node(&ui, FIELD);
         assert_eq!(field.text, QUERY);

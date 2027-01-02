@@ -297,7 +297,7 @@ def check_find(swift, cargo):
         )
     )
     print(
-        "Find: both layouts verified navigation, document replacement, toolbar, Website Profile, Move to and dismissal",
+        "Find: both layouts verified navigation, document replacement, toolbar, split, Website Profile, Move to and dismissal",
         flush=True,
     )
 
