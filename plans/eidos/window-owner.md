@@ -162,3 +162,30 @@ withdraw them and restore them before invoking New Tab. Tests cover
 [Change Icon](../../platforms/desktop/desktop-view/tests/support/tab_icon.rs).
 Native tooltips, badge geometry, assistive technology, keyboard routing and
 animated transitions still require comparison in a full browser.
+
+## Ordinary folder menu in the window · QUI-844
+
+The [regular window](../../platforms/desktop/desktop-view/src/host.rs)
+attaches the [existing folder commands](sidebar-view.md#ordinary-folder-commands--qui-842)
+to one visible header. The heading, toolbar and folder must describe the same
+presentation. A tab menu, tab editor, command bar, empty search or pending
+page focus cannot accompany the opening. The page, Find query and admitted
+Essential badges remain mounted across a menu refresh.
+
+The originating menu selects the route. Rename and Change Icon on a
+folder cannot open an editor for a tab. A competing action, dismissal or
+replacement retires the opening. The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowTransfer.swift)
+checks sidebar admission after reading the header, then confirms the
+header is still current. It checks the toolbar selection before and after
+sampling the header for a command. Hosts must synchronously retire the
+menu when the header loses ownership, including during callbacks.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`, the shared
+sidebar menu and the retained window. [Rust host tests](../../platforms/desktop/desktop-view/tests/support/folder_menu.rs)
+and [Swift owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowTabMenuTests.swift)
+cover overlapping presentations, ticket changes, competing actions,
+identical destination labels and replay. The [paired exchange](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
+uses the [desktop owner](../../tools/eidos-desktop-check/main.swift).
+This inactive path stops at a proposal. Native menu placement and
+dismissal, keyboard and assistive technology behavior, motion, and
+mutation of a real workspace are unverified.
