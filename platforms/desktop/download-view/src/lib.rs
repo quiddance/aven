@@ -88,6 +88,16 @@ struct Controls {
     emit: Emit,
 }
 
+impl Row {
+    fn display_status(&self) -> String {
+        match (&self.age, &self.site) {
+            (Some(age), Some(site)) => format!("{age} · {site}"),
+            (Some(age), None) => age.clone(),
+            (None, _) => self.status.clone(),
+        }
+    }
+}
+
 impl Controls {
     fn visible(&self, item: &Item) -> bool {
         !self.host.mac()
@@ -113,7 +123,7 @@ impl Controls {
                         }
                     });
                 let status = item.clone();
-                ui.text(move || status.with(|i| i.row.status.clone()))
+                ui.text(move || status.with(|i| i.row.display_status()))
                     .style(|| style! {font_size:11,secondary_text:true,character_ellipsis:true});
                 if open {
                     return;
