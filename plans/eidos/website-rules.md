@@ -57,11 +57,12 @@ actions. The [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWe
 and [view tests](../../platforms/desktop/settings-view/tests/website_rules.rs)
 exercise protected destinations, invalid input, budget limits and replay.
 
-For QUI-739 we checked Aven `d2f4d09e` against the same SDK. The peers also reject the Web Store host, normalize a URL, choose between duplicate profile labels, add a host by click and replace its assignment with Return. The pinned Eidos label truncates at
-the end. Mac needs middle truncation for long hosts. The input uses Website host for both the placeholder
-and accessible name until the SDK supports a separate example.com placeholder.
-Different marked text suppresses submission. The same text under active
-composition can still leave Add enabled. Require explicit composition
-state before enabling this sheet in the browser. Native focus restoration,
+For QUI-739 we checked Aven `d2f4d09e` against the same SDK. The peers also reject the Web Store host, normalize a URL, choose between duplicate profile labels, add a host by click and replace its assignment with Return. The initial build used end truncation and one label for the placeholder and accessible name. It could leave Add enabled during composition with unchanged text.
+
+QUI-784 uses [the shared Eidos #60 input](website-input.md) and keeps
+the two platform truncation policies. The paired exchange enters and
+cancels composition on approved text, checks that Add is unavailable
+until cancellation and reuses the same field to submit the rule.
+Native focus restoration,
 keyboard dismissal, accessibility, dividers, profile icons, motion and actual
 navigation require independent checks before enabling this sheet.

@@ -353,6 +353,20 @@ fn website_rules(window: &Id) {
                 assert!(!click(&mut ui, add));
                 edit(&mut ui, field, "https://NEW.example/path");
                 assert!(menus::pick(&mut ui, profile, 1));
+                // Start composing without changing the already approved text.
+                // The next actual action must still be the original Add.
+                let composing = |ui: &mut Ui, active: bool| {
+                    // SAFETY: synchronous input-method state on the live field.
+                    assert_eq!(
+                        unsafe {
+                            eidos_ui_event(ui, field, 14, Bytes::default(), u8::from(active))
+                        },
+                        1
+                    );
+                };
+                composing(&mut ui, true);
+                assert!(!click(&mut ui, add));
+                composing(&mut ui, false);
                 assert_eq!(field, id(&ui, "Website host"));
                 assert!(click(&mut ui, add));
             } else {
