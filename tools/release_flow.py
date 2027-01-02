@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from release_plan import MAC, REPO, URL, changes, digest, freeze, git, outputs, previous_tag, release_plan
@@ -50,14 +51,23 @@ def escape(value):
     return re.sub(r"([^\w .,-])", r"\\\1", value)[:256]
 
 
-def history(plan):
+def associations(commits, *, preview):
+    if not preview:
+        yield from map(merged, commits)
+        return
+    # Bound outstanding reads even on failure. Preserve first-parent order for duplicate credits.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for start in range(0, len(commits), 4):
+            yield from pool.map(merged, commits[start : start + 4])
+
+
+def history(plan, *, preview=False):
     if not plan["previous"]:
         return []
     commits = git("rev-list", "--first-parent", f"{plan['previous_commit']}..{plan['base']}").splitlines()
     lines = []
     seen = set()
-    for sha in commits:
-        prs = merged(sha)
+    for sha, prs in zip(commits, associations(commits, preview=preview), strict=True):
         if not prs:
             lines.append(
                 f"- [{sha[:9]}]({URL}/commit/{sha}) {escape(git('show', '-s', '--format=%s', sha))} (direct commit)"
@@ -167,7 +177,7 @@ def plan_release(base, previous, bump, urgency, write):
     plan, notes = result
     if git("tag", "--list", plan["tag"]):
         raise ValueError("Proposed release tag already exists")
-    files = outputs(plan, notes, history(plan))
+    files = outputs(plan, notes, history(plan, preview=not write))
     write_files(PREVIEW, files)
     summary(f"Proposed {plan['tag']} · {plan['priority']} priority\n\n" + notes)
     if write:

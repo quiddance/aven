@@ -50,12 +50,17 @@ jobs:
   mac:
     name: macOS build and tests
     needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).mac
+    # One queue wait for the selected macOS 26 checks. Keep each outcome for the gate.
+    if: >-
+      fromJSON(needs.plan.outputs.jobs).mac || fromJSON(needs.plan.outputs.jobs).folio ||
+      fromJSON(needs.plan.outputs.jobs).updater || fromJSON(needs.plan.outputs.jobs).tooling
+    outputs:
+      mac: ${{ steps.client.outcome }}
+      updater: ${{ steps.installer.outcome }}
+      tooling: ${{ steps.tools.outcome }}
+      folio: ${{ steps.editor.outcome }}
     runs-on: macos-26
-    timeout-minutes: 45
-    env:
-      AVEN_DISABLE_DIAGNOSTICS: '1'
-      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    timeout-minutes: 115
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -68,12 +73,15 @@ jobs:
           path: custos
           persist-credentials: false
       - name: Check native WebAuthn sheet routing and cancellation
+        if: fromJSON(needs.plan.outputs.jobs).mac
         working-directory: aven
         run: python3 platforms/macos/Tests/webauthn_sheet_test.py
       - name: Identify Swift compiler and SDK
+        if: fromJSON(needs.plan.outputs.jobs).mac
         id: swift
         run: echo "identity=$( (swift --version && xcrun --show-sdk-build-version) | shasum -a 256 | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Cache public Cargo downloads and Swift module files
+        if: fromJSON(needs.plan.outputs.jobs).mac
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
@@ -82,57 +90,66 @@ jobs:
             aven/.build/arm64-apple-macosx/release/ModuleCache
           key: public-mac-${{ steps.swift.outputs.identity }}-${{ runner.arch }}-${{ hashFiles('custos/Cargo.lock', 'aven/Package.swift', 'aven/Package.resolved', 'aven/tools/folio-eidos/pins.json') }}
       - name: Build the locked Custos library
+        if: fromJSON(needs.plan.outputs.jobs).mac
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
         working-directory: custos
         run: cargo build --locked --release
       - name: Build the macOS client, guardian and test bundle, then run the full suite
+        if: fromJSON(needs.plan.outputs.jobs).mac
+        id: client
+        timeout-minutes: 45
+        env:
+          AVEN_DISABLE_DIAGNOSTICS: '1'
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
         working-directory: aven
         run: |
           mkdir -p .local
           export AVEN_TEST_SCRATCH="$(mktemp -d "$(pwd -P)/.local/aven-import-tests.XXXXXX")"
           python3 tools/ci_swift.py
-
-  folio:
-    name: Native Folio editor
-    needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).folio
-    runs-on: macos-26
-    timeout-minutes: 45
-    env:
-      AVEN_DISABLE_DIAGNOSTICS: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        if: fromJSON(needs.plan.outputs.jobs).updater || fromJSON(needs.plan.outputs.jobs).tooling
         with:
-          persist-credentials: false
+          go-version-file: aven/updater/go.mod
+          cache: false
+      - name: Test the macOS installer and compile the updater
+        if: fromJSON(needs.plan.outputs.jobs).updater
+        id: installer
+        timeout-minutes: 12
+        working-directory: aven
+        run: |
+          go test -C updater -race ./...
+          go vet -C updater ./...
+          go build -C updater -o "$RUNNER_TEMP/aven-updater" .
+          python3 -m unittest discover -s tools/tests -p 'test_macos_update_package.py'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: fromJSON(needs.plan.outputs.jobs).tooling
+        with:
+          python-version: '3.12'
+      - name: Test build and release tooling
+        if: fromJSON(needs.plan.outputs.jobs).tooling
+        id: tools
+        timeout-minutes: 10
+        working-directory: aven
+        run: python3 -m unittest discover -s tools/tests
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: fromJSON(needs.plan.outputs.jobs).folio
         with:
           python-version: '3.14'
       - name: Install the pinned Rust toolchain
+        if: fromJSON(needs.plan.outputs.jobs).folio
+        working-directory: aven
         run: |
           version=$(python3 -c 'import json; print(json.load(open("tools/folio-eidos/pins.json"))["rust"])')
           rustup toolchain install "$version" --profile minimal
       - name: Build and exercise the local editor with Eidos
+        if: fromJSON(needs.plan.outputs.jobs).folio
+        id: editor
+        timeout-minutes: 45
+        working-directory: aven
+        env:
+          AVEN_DISABLE_DIAGNOSTICS: '1'
         run: python3 tools/folio_build.py --test
-
-  updater:
-    needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).updater
-    runs-on: macos-26
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: updater/go.mod
-          cache: false
-      - name: Test the macOS installer and compile the updater
-        working-directory: updater
-        run: |
-          go test -race ./...
-          go vet ./...
-          go build -o "$RUNNER_TEMP/aven-updater" .
-      - run: python3 -m unittest discover -s tools/tests -p 'test_macos_update_package.py'
 
   native:
     needs: plan
@@ -184,35 +201,9 @@ jobs:
           cargo test --locked --all-features
           cargo build --release --locked
 
-  tooling:
-    needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).tooling
-    runs-on: macos-26
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          path: aven
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: quiddance/custos
-          ref: ${{ needs.plan.outputs.custos }}
-          path: custos
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: aven/updater/go.mod
-          cache: false
-      - working-directory: aven
-        run: python3 -m unittest discover -s tools/tests
-
   required:
     name: Aven required checks
-    needs: [plan, core, vpn, mac, folio, updater, native, adblock, tooling]
+    needs: [plan, core, vpn, mac, native, adblock]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -228,8 +219,15 @@ jobs:
           if plan['result'] != 'success':
               raise SystemExit('Missing build plan')
           selected = json.loads(plan['outputs']['jobs'])
-          if selected.keys() != jobs.keys() or any(type(flag) is not bool for flag in selected.values()):
+          mac = jobs.pop('mac')
+          components = {'mac', 'updater', 'tooling', 'folio'}
+          if selected.keys() != jobs.keys() | components or any(type(flag) is not bool for flag in selected.values()):
               raise SystemExit('Build plan and required jobs disagree')
+          needed = any(selected[key] for key in components)
+          if mac['result'] != ('success' if needed else 'skipped'):
+              raise SystemExit('Unexpected macOS job result')
+          for key in components:
+              jobs[key] = {'result': mac['outputs'].get(key) if needed else 'skipped'}
           for job, enabled in selected.items():
               result = jobs[job]['result']
               print(job, result)
