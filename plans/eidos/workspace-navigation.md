@@ -68,3 +68,39 @@ against real data, keyboard traversal, visual parity and motion remain open.
 | Mac executable | `fd4be2bf11050cb9305f4fc9e3af585f00efc56ad73194cdb7ab7bb074db7fd5` |
 | Windows executable | `fbaed578bc050b5fe80ea8aec9763088ff4f408db175f444dc5b0d698d11383d` |
 | Windows paired receipt | `f6ba3e229850d6c18a8365abef468373a6dc8898c1bf4d13d9f56e44ad00ca5c` |
+
+## Restore proposals in the workspace · QUI-866
+
+The [workspace](../../tools/eidos-settings-probe/src/workspace.rs)
+now accepts proposals from the same ArchiveSearch used by the isolated
+[archive checks](library-results.md). On 2 January 2027 UTC the implementation
+was checked against the existing archive fixture at Aven `89076d1a` and
+the selected-profile behavior from main `40c5a02f`. Only an enabled row
+from the current opening and query can emit the proposal. The synthetic
+owner checks the session, revision and complete record identifier.
+The first row emits `restore`. The other eligible row emits
+`restore-other` only when present in the full result. These fixed markers
+contain no address, title, query, profile or record identifier.
+
+The drawer stays open in this fixture. One choice disables every result
+until the owner supplies a new search, Clear or opening. The [tests](../../tools/eidos-settings-probe/tests/workspace.rs)
+cover stale and unavailable actions, replays and the other eligible result.
+[Section tests](../../tools/eidos-settings-probe/tests/library_sections.rs)
+check permission changes and selection within a single event batch. AvenCore still owns actual restoration.
+The preview does not open a tab or modify an archive. Focus transfer,
+browser effects, announcements, transitions and native pixel comparison
+of the archive remain outside these checks.
+
+At `46ef3121` on Eidos `20a9906b`, two hidden AppKit runs and two
+hidden WinUI runs each passed in disposable guests. After clearing a
+miss, the enabled 東京 button delivered one matching proposal. Results
+were disabled after selection. Both hosts then continued through Spaces
+and Back. The [Mac probe](../../tools/eidos-settings-probe/native/WorkspaceHost.md)
+also retried disabled and detached controls. The [Windows probe](../../tools/eidos-settings-probe/native/windows/workspace.md)
+checked immediate disablement before deferred marker delivery.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Mac executable | `af42f0f0627fda31ee7ff07e8f93194a1306c206a860ee057ac2c7a7492a2929` |
+| Windows executable | `dac3523a6971bf358efd5d3a804e4f17b62f212406ea3137c5bfe90075c132c5` |
+| Windows receipt | `7b35990f9cbdc6cb9152767c74fb65259799746d42c7e981ac44ef6cdc581ec5` |
