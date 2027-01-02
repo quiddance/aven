@@ -73,6 +73,7 @@ struct Probe : HiddenHost<Probe> {
 
   uint32_t footerStep = 1;
   float footerY = 0;
+  controls::ScrollViewer::ViewChanged_revoker scrolled;
   Button retiredHome{nullptr};
 
   void Mount() { Attach(aven_workspace_probe_create(2)); }
@@ -471,6 +472,39 @@ struct Probe : HiddenHost<Probe> {
       Button last{nullptr};
       FindButton(surface.root, L"Page 64", last);
       Require(last && origin(last).Y > y + 28, "missing overflowing tab");
+      controls::ScrollViewer list{nullptr};
+      using Tree = xaml::Media::VisualTreeHelper;
+      for (auto node = Tree::GetParent(last); node;
+           node = Tree::GetParent(node)) {
+        if ((list = node.try_as<controls::ScrollViewer>()))
+          break;
+      }
+      Require(
+          list && list.ViewportHeight() > 0 && list.ScrollableHeight() > 0 &&
+              list.TransformToVisual(surface.root).TransformPoint({0, 0}).Y +
+                      list.ActualHeight() <=
+                  y,
+          "missing bounded native tab viewport");
+      if (footerStep == 4) {
+        retiredHome = home;
+        scrolled = list.ViewChanged(winrt::auto_revoke, [this](
+                                                            auto const& viewer,
+                                                            auto const& event) {
+          if (!event.IsIntermediate() &&
+              viewer.template as<controls::ScrollViewer>().VerticalOffset() >
+                  0) {
+            scrolled.revoke();
+            Later(&Probe::ScrolledToEnd);
+          }
+        });
+        Require(list.ChangeView(
+                    nullptr,
+                    winrt::box_value(list.ScrollableHeight())
+                        .as<winrt::Windows::Foundation::IReference<double>>(),
+                    nullptr, true),
+                "tab list scroll rejected");
+        return;
+      }
     }
     for (const auto& button : {library, create, work, home}) {
       Require(button.ActualWidth() == 28 && button.ActualHeight() == 28 &&
@@ -483,17 +517,27 @@ struct Probe : HiddenHost<Probe> {
                 origin(work).X + 28 + 8 == origin(home).X &&
                 origin(work).X + origin(home).X + 28 == 320,
             "wrong footer order, insets or Space spacing");
-    if (footerStep == 4) {
-      retiredHome = home;
-      ++footerStep;
-      surface.Snapshot(FooterSample(false));
-      Later(&Probe::ReplayFooter);
-      return;
-    }
     const auto target = footerStep == 1 ? downloads
                         : reversed      ? createButton
                                         : homeId;
     Invoke(target, FooterSample(true), &Probe::FooterDelivered);
+  }
+
+  void ScrolledToEnd() {
+    phase = "last tab and stationary footer";
+    Button last{nullptr};
+    FindButton(surface.root, L"Page 64", last);
+    Require(last && Ready(homeId) == retiredHome && pending.empty() &&
+                retiredHome.TransformToVisual(surface.root)
+                        .TransformPoint({0, 0})
+                        .Y == footerY,
+            "scroll changed footer or triggered action");
+    auto y = last.TransformToVisual(surface.root).TransformPoint({0, 0}).Y;
+    Require(y >= 0 && y + last.ActualHeight() <= footerY,
+            "last tab not revealed");
+    ++footerStep;
+    surface.Snapshot(FooterSample(false));
+    Later(&Probe::ReplayFooter);
   }
 
   void RequireNoFooter() {

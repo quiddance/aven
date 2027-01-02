@@ -369,6 +369,12 @@ private final class WorkspaceHost {
                     !visible(row), visible(scroll)
                 else { fatalError("Expected the last tab below the visible scroll region") }
                 precondition(controls.allSatisfy { $0.enclosingScrollView !== scroll })
+                if step == 4 {
+                    row.scrollToVisible(row.bounds)
+                    try await wait { self.visible(row) }
+                    precondition(controls[0].convert(controls[0].bounds, to: pane).midY == y)
+                    precondition(pending.isEmpty && visible(controls[0]))
+                }
             }
             if step == 4 {
                 retained = controls
