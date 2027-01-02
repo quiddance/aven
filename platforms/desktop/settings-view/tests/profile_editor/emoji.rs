@@ -62,6 +62,18 @@ fn emoji_field_normalizes_commits_and_blocks_submission_during_composition() {
             assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
             assert!(!commands.data.is_null() && commands.len > 0);
             let updates = std::slice::from_raw_parts(commands.data, commands.len);
+            let options = updates
+                .iter()
+                .filter(|c| c.op == 84)
+                .map(|c| (c.id, c.index))
+                .collect::<Vec<_>>();
+            assert_eq!(options, [(field, if mac { 1 } else { 3 })]);
+            let focus = updates
+                .iter()
+                .filter(|c| c.op == 13)
+                .map(|c| c.id)
+                .collect::<Vec<_>>();
+            assert_eq!(focus, [name]);
             if mac {
                 let hint = updates
                     .iter()
@@ -212,13 +224,13 @@ fn selects_field(ui: &mut Ui, field: u32) -> bool {
 }
 
 #[test]
-fn windows_selects_existing_emoji_only_on_new_focus_outside_composition() {
+fn windows_native_focus_selection_has_no_second_request_from_rust() {
     let (mut ui, mut editor, calls, _) = editor(false);
     assert!(editor.apply(1, Some(page(1, "windows", -1, "🌏").to_string().as_bytes())));
     let field = id(&ui, "Emoji");
     assert!(!selects_field(&mut ui, field));
     report_focus(&mut ui, field);
-    assert!(selects_field(&mut ui, field));
+    assert!(!selects_field(&mut ui, field));
     event(&mut ui, field, 1, "🌈", 0);
     report_focus(&mut ui, field);
     assert!(!selects_field(&mut ui, field));
@@ -231,6 +243,6 @@ fn windows_selects_existing_emoji_only_on_new_focus_outside_composition() {
     assert!(!selects_field(&mut ui, field));
     report_focus(&mut ui, 0);
     report_focus(&mut ui, field);
-    assert!(selects_field(&mut ui, field));
+    assert!(!selects_field(&mut ui, field));
     assert_eq!(calls.take(), ["1:Work:-1:🌏", "1:Work:-1:🌈"]);
 }
