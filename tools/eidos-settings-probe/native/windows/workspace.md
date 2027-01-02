@@ -35,3 +35,23 @@ on stderr. Both disposable stages and the transfer copy were retired.
 The probe checks native control state and automation peer actions. Physical
 pointer dwell, keyboard focus, Narrator, visual and motion parity, browser
 effects and real downloads remain unverified.
+
+## Downloads in the Library drawer · QUI-861
+
+The 2 January 2027 extension uses the [shared Downloads header](../../src/download_filter.rs)
+in the [workspace fixture](../../src/workspace.rs). The earlier guest results
+above predate this extension. Use the same hidden invocation and PASS marker.
+
+After the flyout handoff, verify the **Search Downloads** accessible name,
+**Search Downloads…** placeholder, **Filter Downloads** tooltip and decorative
+filter glyph. Check both day groups and the original five rows. Set the
+native TextBox to `Interrupted`, then `Interruptedx`. Require one `edit`
+per change, first showing only Interrupted.zip under Today, then **No Matches**
+with the suggestion and an additional download icon outside the rail.
+Invoke Clear Search, require one `clear` and verify both groups return.
+The editor, filter and rail must survive edits. Archived Tabs must have a
+fresh empty search field with no Downloads filter, day headings or rows.
+Continue the existing Spaces, Back and stale invocation sequence.
+
+No menu is opened. The [AppKit counterpart](../WorkspaceHost.md) uses the
+same synthetic responses with a native field editor.

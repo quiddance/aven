@@ -92,6 +92,86 @@ private final class WorkspaceHost {
         precondition(pending.isEmpty, "Detached workspace control emitted an intent")
     }
 
+    private func downloadsHeader() -> (NSTextField, NSButton) {
+        requireKey()
+        let views = descendants(pane)
+        let fields = views.compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        let filters = views.compactMap { $0 as? NSButton }.filter { $0.accessibilityLabel() == "Filter Downloads" }
+        guard fields.count == 1, let field = fields.first, visible(field), field.isEnabled,
+            field.accessibilityIdentifier() == "library.search", field.accessibilityLabel() == "Search Downloads…",
+            (field.placeholderAttributedString?.string ?? field.placeholderString) == "Search Downloads…",
+            filters.count == 1, let filter = filters.first, visible(filter), filter.isEnabled,
+            filter.toolTip == "Filter Downloads"
+        else { fatalError("Wrong Downloads header") }
+        let content = descendants(filter)
+        let icons = content.compactMap { $0 as? NSImageView }
+        guard content.compactMap({ $0 as? NSTextField }).map(\.stringValue) == ["Filter"],
+            icons.count == 1, let icon = icons.first, visible(icon), !icon.isAccessibilityElement(),
+            let expected = AvenIcon.image("line.3.horizontal.decrease.circle", size: 14).tiffRepresentation,
+            icon.image?.isTemplate == true, icon.image?.tiffRepresentation == expected
+        else { fatalError("Wrong Downloads filter content") }
+        return (field, filter)
+    }
+
+    private func verifyResults(_ expected: [String]) {
+        let labels = [
+            "Today", "Interrupted.zip", "Blocked.zip", "Yesterday", "Done.txt",
+            "No Matches", "Try another name, source, or filter.",
+        ]
+        let results = descendants(pane).compactMap { $0 as? NSTextField }.filter { labels.contains($0.stringValue) }
+        precondition(results.map(\.stringValue) == expected && results.allSatisfy(visible), "Wrong Downloads results")
+    }
+
+    private func searchDownloads() async throws -> (NSTextField, NSButton) {
+        let (field, filter) = downloadsHeader()
+        let all = ["Today", "Interrupted.zip", "Blocked.zip", "Yesterday", "Done.txt"]
+        verifyResults(all)
+        guard field.stringValue.isEmpty, window.makeFirstResponder(field),
+            let editor = field.currentEditor() as? NSTextView
+        else { fatalError("Missing Downloads editor") }
+        func check(_ text: String) {
+            let (current, button) = downloadsHeader()
+            precondition(current === field && button === filter && field.currentEditor() === editor)
+            precondition(window.firstResponder === editor && !editor.hasMarkedText() && editor.string == text)
+        }
+        check("")
+        editor.insertText("Interrupted", replacementRange: NSRange(location: 0, length: 0))
+        try await expect("edit")
+        pane.layoutSubtreeIfNeeded()
+        check("Interrupted")
+        verifyResults(["Today", "Interrupted.zip"])
+        let clear = button("library.clear")
+        precondition(clear.accessibilityLabel() == "Clear Search")
+        editor.insertText("x", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        try await expect("edit")
+        pane.layoutSubtreeIfNeeded()
+        check("Interruptedx")
+        verifyResults(["No Matches", "Try another name, source, or filter."])
+        guard let arrow = AvenIcon.image("arrow.down.circle", size: 48, bold: true).tiffRepresentation else {
+            fatalError("Missing empty Downloads template")
+        }
+        let images = descendants(pane).compactMap { $0 as? NSImageView }.filter {
+            $0.image?.tiffRepresentation == arrow
+        }
+        precondition(images.count == 1 && visible(images[0]) && !images[0].isAccessibilityElement())
+        precondition(button("library.clear") === clear)
+        try await click(clear, expecting: "clear")
+        try await wait { field.currentEditor() != nil }
+        check("")
+        verifyResults(all)
+        precondition(images[0].window == nil)
+        try await stale([clear])
+        return (field, filter)
+    }
+
+    private func retired(_ field: NSTextField, _ filter: NSButton) {
+        precondition(
+            field.window == nil && field.currentEditor() == nil && field.delegate == nil && field.target == nil)
+        precondition(filter.window == nil && filter.target == nil && filter.action == nil)
+        precondition(!descendants(pane).contains { $0.accessibilityLabel() == "Filter Downloads" })
+        verifyResults([])
+    }
+
     private func exercise(_ host: EidosHost) async throws {
         let tabID = "Spaces-AAAAAAAA-BBBB-CCCC-DDDD-000000000001-tab-AAAAAAAA-BBBB-CCCC-DDDD-000000000002"
         try await Task.sleep(for: .milliseconds(100))
@@ -116,10 +196,12 @@ private final class WorkspaceHost {
         label("Blocked.zip")
         label("Done.txt")
         try await stale([downloads, heading])
+        let (field, filter) = try await searchDownloads()
         let back = button("library.back")
         let spaces = button("library.spaces")
         let archive = button("library.archived")
         try await click(archive, expecting: "archive")
+        retired(field, filter)
         label("東京")
         let rows = descendants(pane).compactMap { $0 as? NSButton }.filter {
             $0.accessibilityLabel()?.hasPrefix("Restore 東京,") == true
@@ -137,8 +219,11 @@ private final class WorkspaceHost {
         try await stale([back, spaces, archive, tab])
         try await click(button("sidebar.downloads"), expecting: "downloads")
         label("Interrupted.zip")
+        let (nextField, nextFilter) = downloadsHeader()
+        precondition(nextField !== field && nextFilter !== filter && nextField.stringValue.isEmpty)
         let reopened = button("library.spaces")
         try await click(reopened, expecting: "spaces")
+        retired(nextField, nextFilter)
         let current = button(tabID)
         precondition(current !== tab && reopened !== spaces)
         try await stale([tab, spaces, back])
@@ -164,9 +249,13 @@ private final class WorkspaceHost {
         precondition(window.makeFirstResponder(pane) && window.firstResponder === pane)
         guard let pointer = aven_workspace_probe_create(1) else { fatalError("Missing workspace factory") }
         let registry = EidosNativeRegistry()
-        for key in ["play.fill", "pause.fill"] {
-            precondition(AvenIconCatalog.commands(for: key)?.isEmpty == false)
-            registry.registerTemplateImage(key, image: AvenIcon.image(key, size: 16))
+        for (key, size) in [
+            ("play.fill", 16), ("pause.fill", 16), ("line.3.horizontal.decrease.circle", 14), ("arrow.down.circle", 48),
+        ] {
+            let bold = key == "arrow.down.circle"
+            precondition(AvenIconCatalog.commands(for: key, bold: bold)?.isEmpty == false)
+            registry.registerTemplateImage(key, image: AvenIcon.image(key, size: CGFloat(size), bold: bold))
+            precondition(registry.hasTemplateImage(key))
         }
         let host = EidosHost(application: pointer, registry: registry)
         host.onIntent = { [weak self] marker in self?.pending.append(marker) }

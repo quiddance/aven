@@ -1,0 +1,34 @@
+# AppKit workspace check · QUI-861
+
+[WorkspaceHost.swift](WorkspaceHost.swift) mounts the [shared workspace](../src/workspace.rs)
+with synthetic data. It exercises the regular Downloads header in the same
+drawer as Archived Tabs and Spaces. The [Windows probe](windows/workspace.md)
+uses the same fixture and a flyout handoff.
+
+Use the [Mac download host link steps](Download.md#host-build) with
+`WorkspaceHost.swift`, `WorkspaceProbe.h` and a separate WorkspaceHost output.
+Verify the archive exports `aven_workspace_probe_create`. Stage the signed
+executable, Aven_AvenKit.bundle, AvenIcons.ttf and its license in a disposable
+Mac guest with isolated home and temporary storage, audio and clipboard
+sharing disabled. Only run `./WorkspaceHost --guest-workspace` inside the
+hidden guest. Require exit zero and `PASS AppKit workspace`.
+
+After disclosure and the simulated Recent Downloads dwell, enter Downloads.
+Require the blank **Search Downloads…** field and wide **Filter Downloads**
+button with the 14-point template. The two day groups contain the original
+synthetic rows. Enter `Interrupted`, then append `x`. Each edit sends one
+`edit` marker. The first shows only Interrupted.zip under Today. The second
+shows **No Matches**, the suggestion and the bold 48-point download icon.
+Clear Search sends one `clear` and restores both groups. Verify the same
+editor and filter throughout, then reject the detached Clear Search control.
+
+Navigate to Archived Tabs, then Spaces and Back. Check the Downloads header
+and results retire while the rail survives section changes. Reopening
+Downloads must create fresh controls. Verify their removal on the direct
+switch to Spaces and finish the existing tab and stale-target checks.
+
+The 2 January 2027 fixture uses the existing [Library field](../../../platforms/desktop/library-view/src/field.rs)
+and [shared Downloads results](../../../platforms/desktop/download-view/src/results.rs).
+This verifies native editor and target-action behavior with fixed responses.
+It does not open menus, run a real repository search, launch a browser,
+access downloads or exercise physical pointer timing.
