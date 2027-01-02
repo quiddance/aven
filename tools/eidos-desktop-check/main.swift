@@ -297,9 +297,12 @@ private func rowMenu(windows: Bool) throws -> Bool {
     guard let url = URL(string: "https://background.invalid/"),
         let first = owner.snapshot?.spaces.first
     else { return false }
+    guard let profile = owner.snapshot?.profiles.first, owner.snapshot?.profiles.count == 1 else { return false }
+    let second = AvenProfile(name: profile.name)
     let tab = AvenTab(url: url, title: "Background")
     let other = AvenSpace(name: first.name, profileID: first.profileID)
     try owner.mutate {
+        $0.profiles.append(second)
         $0.spaces[0].tabs.append(tab)
         $0.spaces.append(other)
     }
@@ -319,6 +322,8 @@ private func rowMenu(windows: Bool) throws -> Bool {
     }
     let effects: [DesktopTabMenu.Effect] = [
         .duplicate(space: first.id, tab: tab.id), .window(space: first.id, tab: tab.id),
+        .website(.choose(space: first.id, tab: tab.id, host: "background.invalid", expected: nil, profile: profile.id)),
+        .website(.choose(space: first.id, tab: tab.id, host: "background.invalid", expected: nil, profile: second.id)),
         .move(.move(space: first.id, tab: tab.id, destination: other.id)),
         .move(.newSpace(space: first.id, tab: tab.id)),
     ]
@@ -334,6 +339,7 @@ private func rowMenu(windows: Bool) throws -> Bool {
         let event = Data(reply.utf8)
         guard root.resolveTabMenu(event, state: state, current: sample()) == effect,
             root.resolveTabMenu(event, state: state, current: sample()) == nil, owner.revision == revision,
+            owner.commandSnapshot(in: nil)?.websiteProfiles?["background.invalid"] == nil,
             owner.commandSnapshot(in: nil)?.spaces.first?.selectedTabID == first.selectedTabID
         else { return false }
     }

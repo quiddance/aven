@@ -197,7 +197,9 @@ fn row_menu(host: Host, address: &str) {
     mount_window_with_page(&mut ui, line(), host).unwrap();
     let name = line();
     let mut retained = None;
-    for item in [1, 2, 4, 5] {
+    // No Website Rule (3) and the current Space (6) are already checked.
+    // Both equally named profiles must address the correct owner-side ID.
+    for item in [1, 2, 4, 5, 7, 8] {
         frame(&mut ui);
         let field = node(&ui, FIELD);
         assert_eq!(field.text, QUERY);
