@@ -94,7 +94,7 @@ Wait for builds to finish and check `make build-status`. Disable the Aven hook a
 
 #### Chromium in older worktrees
 
-Run `git fetch origin main` once per clone. `make chromium-pin` and `aven-build chromium-pin` print the same reviewed JSON across registered worktrees, even when their tracked files differ. The installed guard gives older lease-aware engine scripts a temporary lock for `aven-build engine sync` or `aven-build engine build`. It removes the file after the command exits. A checkout predating the shared producer lease can inspect the pin but must use current build tooling before compiling. Never run its old engine script directly. [Chromium updates](CHROMIUM_UPDATES.md#one-active-chromium-version) covers rollout, frozen preview qualification and explicit candidates.
+Run `git fetch origin main` once per clone. `make chromium-pin` and `aven-build chromium-pin` print the same reviewed JSON across registered worktrees, even when their tracked files differ. The installed guard gives the reviewed QUI-898 engine scripts a temporary lock for `aven-build engine sync` or `aven-build engine build`. It removes the file after the command exits. An older or incompatible checkout can inspect the pin but must use current build tooling before compiling. Never run its old engine script directly. [Chromium updates](CHROMIUM_UPDATES.md#one-active-chromium-version) covers rollout, frozen preview qualification and explicit candidates.
 
 #### What the guard covers
 

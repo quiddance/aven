@@ -14,7 +14,7 @@ import chromium_roll
 import release_flow as flow
 import release_plan as rp
 
-LOCK = json.loads((Path(__file__).resolve().parents[2] / rp.MAC.lock).read_bytes())
+from tools.tests.chromium_fixture import PIN as LOCK
 
 
 class ReleaseInputs(unittest.TestCase):

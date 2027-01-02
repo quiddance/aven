@@ -27,7 +27,7 @@ RETIRED_WINDOWS_INPUTS = {
 
 
 def run(*args: str | Path, cwd: Path) -> None:
-    subprocess.run(args, cwd=cwd, check=True)
+    subprocess.run(args, cwd=cwd, env=dict(os.environ, DEPOT_TOOLS_UPDATE="0"), check=True)
 
 
 def copy_if_changed(source: Path, destination: Path) -> None:
@@ -113,7 +113,7 @@ def apply_patch_series(chromium: Path, patches: list[Path], *, include: tuple[st
         subprocess.run(["git", "apply"], input=combined, cwd=chromium, check=True)
 
 
-def build_lease(chromium, platform, arch):
+def build_lease(chromium, platform, arch, *, compile_desktop=False):
     root = PLATFORMS.parent
     # Source-only kits and hosted workers have separate isolated storage.
     if not (root / ".git").exists() or sys.platform == "win32":
@@ -121,7 +121,7 @@ def build_lease(chromium, platform, arch):
     sys.path.insert(0, str(root / "tools"))
     import chromium_host
 
-    return chromium_host.cross(root, platform, arch, chromium)
+    return chromium_host.cross(root, platform, arch, chromium, compile_desktop=compile_desktop)
 
 
 def stage(chromium: Path, platform: str, arch: str, **options) -> Path:
@@ -426,7 +426,7 @@ def main() -> None:
     elif not args.custos_sdk:
         parser.error("Linux staging requires --custos-sdk from custos/linux/build.py")
     chromium = args.chromium.resolve()
-    with build_lease(chromium, args.platform, args.arch) as pin:
+    with build_lease(chromium, args.platform, args.arch, compile_desktop=not args.stage_only) as pin:
         produce(args, chromium, bridge, pin)
 
 

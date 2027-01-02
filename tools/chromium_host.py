@@ -156,6 +156,24 @@ def producer(pending, target, lock, action):
         os.environ["PATH"] = path
 
 
+def desktop_tools(root, pin):
+    """Resolve the common pinned depot_tools even when PATH names another GN."""
+    tools = sessions.common(root) / ".local/depot_tools"
+    sessions.identity(tools)
+    sessions.identity(tools / ".git")
+    sessions.require(
+        sessions.git(tools, "rev-parse", "--verify", "HEAD") == pin["depot_tools_commit"]
+        and not sessions.git(tools, "status", "--porcelain", "--untracked-files=normal"),
+        "Qualify the clean pinned depot_tools checkout before building",
+    )
+    for name in ("gn", "autoninja"):
+        path = tools / name
+        sessions.require(
+            path.resolve() == path and path.is_file() and os.access(path, os.X_OK), f"Invalid {name} launcher"
+        )
+    return tools
+
+
 def preview_source(root, config):
     source = Path(config["source"])
     sessions.require(
@@ -169,7 +187,7 @@ def preview_source(root, config):
 
 
 @contextlib.contextmanager
-def cross(root, platform, arch, src=None, *, qualified=None):
+def cross(root, platform, arch, src=None, *, qualified=None, compile_desktop=False):
     """Hold the Mac producer lease through staging, GN and compilation."""
     sessions.require(platform in ("linux", "windows") and arch in ("arm64", "x64"), "Unknown cross target")
     store = sessions.storage(root)
@@ -195,8 +213,13 @@ def cross(root, platform, arch, src=None, *, qualified=None):
         for path in (target.parent, target, slot / "src/aven_desktop"):
             if os.path.lexists(path):
                 sessions.identity(path)
+        tools = desktop_tools(root, pin) if compile_desktop else None
         with producer(pending, target, pin, f"{platform}-{arch}"):
+            if tools:
+                os.environ["PATH"] = str(tools) + os.pathsep + os.environ["PATH"]
             yield pin
+            if tools:
+                desktop_tools(root, pin)
             require_pin(root, pin)
             sessions.require(revision(slot) == pin["commit"], "Chromium source changed during the build")
 

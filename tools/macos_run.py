@@ -237,8 +237,11 @@ def stage(base):
     if PENDING.is_file():
         pending = json.loads(PENDING.read_text())
         validate(pending)
-        if pending.get("previous_app") != base["app"] or inventory(Path(pending["app"]).parent) != pending.get(
-            "runtime_entries"
+        if (
+            pending.get("previous_app") != base["app"]
+            or pending.get("lock") != lock
+            or pending.get("native_inputs") != base["native_inputs"]
+            or inventory(Path(pending["app"]).parent) != pending.get("runtime_entries")
         ):
             raise ValueError("Pending build baseline/inventory changed; preserve it for review.")
         candidate = Path(pending["app"]).parent.parent
@@ -642,13 +645,13 @@ def main():
 
             chromium_host.require_pin(ROOT, base["lock"])
         candidate = stage(base)
-        if managed:
-            chromium_host.require_pin(ROOT, base["lock"])
         previous = json.loads(ROLLBACK.read_text()) if ROLLBACK.is_file() else None
         if previous and Path(previous["app"]).parent.parent in SLOTS:
             validate(previous)
             if inventory(Path(previous["app"]).parent) != previous.get("runtime_entries"):
                 raise ValueError("Older rollback inventory changed; current browser was left intact.")
+        if managed:
+            chromium_host.require_pin(ROOT, candidate["lock"])
         pid = relaunch(base, candidate)
         candidate["runtime_entries"] = inventory(Path(candidate["app"]).parent)
         base["runtime_entries"] = inventory(Path(base["app"]).parent)

@@ -18,6 +18,8 @@ import check_build_policy as policy
 import chromium_host as host
 import install_build_guard as install
 
+from tools.tests.chromium_fixture import PIN
+
 ROOT = sessions.ROOT
 
 
@@ -49,7 +51,7 @@ class BuildGuardTests(unittest.TestCase):
         head = commit(self.sources["linux"])
         shutil.copytree(self.sources["linux"] / ".git", self.sources["windows"] / ".git")
         (self.root / ".gitignore").write_text(".local/\n")
-        self.pin = dict(host.engine.read_lock(ROOT / host.PIN), version="159.0.1.9", commit=head)
+        self.pin = dict(PIN, commit=head)
         (self.root / host.PIN).parent.mkdir(parents=True)
         (self.root / host.PIN).write_text(json.dumps(self.pin))
         (self.root / "tools").mkdir()
@@ -104,10 +106,31 @@ class BuildGuardTests(unittest.TestCase):
     def test_guard_checks_incremental_mac_runtime_including_accepted_fallback(self):
         path = self.root / ".local/accepted.json"
         sessions.write_record(path, {"lock": self.pin})
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            guard.dispatch(self.root, self.root, "make", ["macos-build"])
+        shutil.copy(ROOT / "tools/macos_run.py", self.root / "tools")
         self.assertIsNone(guard.dispatch(self.root, self.root, "make", ["macos-build"]))
         sessions.write_record(self.root / ".local/macos-arm64-build.json", {"lock": dict(self.pin, version="1.2.3.4")})
         with self.assertRaisesRegex(ValueError, "runtime is stale"):
             guard.dispatch(self.root, self.root, "make", ["macos-build"])
+
+    def test_depot_tools_only_update_requires_new_clean_launchers(self):
+        tools = self.root / ".local/depot_tools"
+        tools.mkdir()
+        for name in ("autoninja", "gn"):
+            path = tools / name
+            path.write_text("#!/bin/sh\nexit 0\n")
+            path.chmod(0o700)
+        pin = dict(self.pin, depot_tools_commit=commit(tools))
+        self.assertEqual(host.desktop_tools(self.other, pin), tools)
+        with (
+            self.assertRaisesRegex(ValueError, "depot_tools"),
+            host.cross(self.other, "windows", "arm64", compile_desktop=True),
+        ):
+            self.fail()
+        (tools / "gn").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "depot_tools"):
+            host.desktop_tools(self.other, pin)
 
     def test_desktop_public_stage_and_full_build_hold_the_lease(self):
         import windows_custos
@@ -135,6 +158,7 @@ class BuildGuardTests(unittest.TestCase):
             patch.object(windows_custos, "validate"),
             patch.object(windows_custos, "stage", side_effect=verify),
             patch.object(build, "_stage", side_effect=verify) as stage,
+            patch.object(host, "desktop_tools", return_value=self.base),
             patch.object(shutil, "which", side_effect=lambda tool: tool),
             patch.object(build, "run", side_effect=verify) as run,
         ):
@@ -150,7 +174,26 @@ class BuildGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no links"):
             build._stage(src, "windows", "arm64", preserve_gn_args=True)
 
+    def test_linux_pin_change_blocks_promotion_after_host_build(self):
+        import linux_run
+
+        def advance():
+            (self.root / host.PIN).write_text(json.dumps(dict(self.pin, version="160.0.1.2")))
+            git(self.root, "update-ref", host.MAIN, commit(self.root))
+            return self.root / ".local/linux-cross/runtime-staging"
+
+        with (
+            patch.object(linux_run, "ROOT", self.root),
+            patch.object(linux_run.platform, "system", return_value="Darwin"),
+            patch.object(linux_run, "build_on_host", side_effect=advance),
+            patch.object(linux_run, "run") as guest,
+            self.assertRaisesRegex(ValueError, "pin changed"),
+        ):
+            linux_run.main(["--build"])
+        guest.assert_not_called()
+
     def test_direct_call_keeps_package_cwd_and_refuses_output_overrides(self):
+        (self.root / "tools/linux_run.py").unlink()
         cwd = self.other / "tools"
         with patch.object(sessions, "run", return_value=8) as run:
             self.assertEqual(guard.dispatch(self.other, cwd, "cargo", ["test", "--offline"]), 8)
@@ -240,8 +283,15 @@ class BuildGuardTests(unittest.TestCase):
             "assert sys.argv[1:3] == ['build','--lock']\n"
             "snapshot=pathlib.Path(sys.argv[3]); print(snapshot);print(snapshot.read_text())\n"
         )
-        output = subprocess.check_output(command, cwd=self.other, text=True)
-        name, data = output.splitlines()
+        result = subprocess.run(command, cwd=self.other, capture_output=True, text=True, check=False)
+        self.assertIn("Unqualified legacy producer", result.stderr)
+        self.assertFalse(result.stdout)
+        with adapter.open("a") as f:
+            f.write("pathlib.Path('evidence').write_text(str(snapshot)+'\\n'+snapshot.read_text());sys.exit(1)\n")
+        hashes = {name: hashlib.sha256((self.other / "tools" / name).read_bytes()).hexdigest() for name in guard.LEGACY}
+        with patch.dict(guard.LEGACY, hashes), self.assertRaises(subprocess.CalledProcessError):
+            guard.managed_engine(self.other, "build")
+        name, data = (self.other / "evidence").read_text().splitlines()
         self.assertEqual(json.loads(data), self.pin)
         self.assertFalse(Path(name).exists())
         self.assertEqual(path.read_text(), "dirty")
@@ -330,15 +380,17 @@ class BuildGuardTests(unittest.TestCase):
             baseline={"tools/linux_run.py": hashlib.sha256(adapter.read_bytes()).hexdigest()},
         )
         (folder / "preview-qualification.json").write_text(json.dumps(receipt))
-        self.assertEqual(guard.dispatch(self.root, self.root, "make", ["linux-build"]), 0)
+        with patch.object(guard, "start_preview_driver") as start:
+            self.assertEqual(guard.dispatch(self.root, self.root, "make", ["linux-build"]), 0)
+            start.assert_called_once_with(self.root)
         adapter.write_text("raise AssertionError")
         with self.assertRaisesRegex(ValueError, "Requalify"):
             guard.dispatch(self.root, self.root, "make", ["linux-build"])
 
         receipt["baseline"]["tools/linux_run.py"] = hashlib.sha256(adapter.read_bytes()).hexdigest()
         (folder / "preview-qualification.json").write_text(json.dumps(receipt))
-        with self.assertRaises(subprocess.CalledProcessError):
-            guard.qualified_preview(self.root)
+        with self.assertRaises(subprocess.CalledProcessError), host.cross(self.other, "linux", "arm64"):
+            raise subprocess.CalledProcessError(1, ["builder"])
         with (
             self.assertRaisesRegex(ValueError, "producer retirement"),
             host.operation(self.root, self.pin, explicit=False),

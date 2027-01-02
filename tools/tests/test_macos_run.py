@@ -319,6 +319,14 @@ class MacRunTests(unittest.TestCase):
                 next(i for i, args in enumerate(calls) if args[0] == "swift"),
                 next(i for i, args in enumerate(calls) if args[0] == "cp"),
             )
+            for field in ("lock", "native_inputs"):
+                original = RUN.PENDING.read_text()
+                stale = json.loads(original)
+                stale[field] = "different"
+                RUN.PENDING.write_text(json.dumps(stale))
+                with self.assertRaisesRegex(ValueError, "Pending build baseline"):
+                    RUN.stage(base)
+                RUN.PENDING.write_text(original)
             base["swift_configuration"] = "debug"
             unoptimized = RUN.stage(base)
             self.assertEqual(ui.read_text(), "fresh UI")

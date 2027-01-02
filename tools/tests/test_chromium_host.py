@@ -15,7 +15,8 @@ import chromium_host as host
 import chromium_metadata as metadata
 import engine
 
-PIN = engine.read_lock(engine.ROOT / host.PIN)
+from tools.tests.chromium_fixture import PIN
+
 NEXT = dict(PIN, commit="b" * 40, version="999.0.1.9")
 
 
