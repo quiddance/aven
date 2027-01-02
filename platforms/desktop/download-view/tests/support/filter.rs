@@ -18,6 +18,11 @@ fn header(host: Host, narrow: eidos::Signal<bool>) -> (Ui, DownloadView, Library
     let events = Events::default();
     let output = events.clone();
     let mut field = None;
+    let label = LibraryField::header_label(
+        aven_library_view::RailSection::Downloads,
+        !matches!(host, Host::Windows { .. }),
+    )
+    .unwrap();
     let view = DownloadView::mount_with_filter(
         &mut ui,
         host,
@@ -25,7 +30,7 @@ fn header(host: Host, narrow: eidos::Signal<bool>) -> (Ui, DownloadView, Library
         |_| true,
         narrow,
         |ui| {
-            field = LibraryField::mount(ui, &id(90), "Search Downloads", "", false, |_, _, _| true);
+            field = LibraryField::mount(ui, &id(90), label, "", false, |_, _, _| true);
         },
         move |revision, life, bytes| {
             output
@@ -76,7 +81,12 @@ fn checked_submenus_and_narrow_header_preserve_the_field() {
         ]);
         menu_model::assert_tree(&mut ui, &expected);
         let filter = button(&ui, NAME);
-        let search = button(&ui, "Search Downloads");
+        let label = if mac {
+            "Search Downloads…"
+        } else {
+            "Search Downloads"
+        };
+        let search = button(&ui, label);
         assert_eq!(ui.inspect().iter().any(|n| n.text == "Filter"), mac);
         narrow.set(true);
         assert!(!ui.inspect().iter().any(|n| n.text == "Filter"));
@@ -92,7 +102,7 @@ fn checked_submenus_and_narrow_header_preserve_the_field() {
         assert!(events.borrow().is_empty());
         narrow.set(false);
         assert_eq!(button(&ui, NAME), filter);
-        assert_eq!(button(&ui, "Search Downloads"), search);
+        assert_eq!(button(&ui, label), search);
         let menu = native_menu::open_button(&mut ui, filter, 0);
         native_menu::invoke(&mut ui, &menu, 3);
         native_menu::invoke(&mut ui, &menu, 4);

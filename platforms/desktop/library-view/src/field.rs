@@ -60,6 +60,20 @@ pub struct LibraryField {
 }
 
 impl LibraryField {
+    /// Mac uses the full prompt as the field label. WinUI names the field
+    /// without the ellipsis and displays the full prompt separately.
+    pub fn header_label(section: super::RailSection, mac: bool) -> Option<&'static str> {
+        use super::RailSection::*;
+        let (name, prompt) = match section {
+            Downloads => ("Search Downloads", "Search Downloads…"),
+            Archived => ("Search Archived Tabs", "Search Archived Tabs…"),
+            Media => ("Search Media & Clipboard", "Search Media & Clipboard…"),
+            Folios => ("Search Folios", "Search Folios…"),
+            Spaces => return None,
+        };
+        Some(if mac { prompt } else { name })
+    }
+
     /// Bind a fresh opening, starting at generation zero without emitting the seed.
     /// The callback receives generation, committed text and explicit-clear flag.
     /// Never queue, serialize or log the text. Refusal permanently retires the field.
@@ -169,8 +183,10 @@ fn editor(
             glyph(ui, '\u{F132}', if folder {14.} else {16.});
         }
         let field = ui.input(label.clone(), query.clone());
-        if let Appearance::Folder(bind) = &appearance {
+        if folder || (header && !label.ends_with('…')) {
             field.input_placeholder(move || format!("{label}…"));
+        }
+        if let Appearance::Folder(bind) = &appearance {
             field.plain_input(0, 0);
             bind(&field);
         } else {

@@ -87,7 +87,11 @@ unsafe fn create(window: Bytes, platform: u32, empty: bool) -> *mut Ui {
                 field = LibraryField::mount(
                     ui,
                     OPENING,
-                    "Search Downloads",
+                    LibraryField::header_label(
+                        aven_library_view::RailSection::Downloads,
+                        platform == 1,
+                    )
+                    .unwrap(),
                     if empty { "" } else { "Example" },
                     false,
                     move |_, _, _| {

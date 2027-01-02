@@ -124,8 +124,8 @@ enum DownloadHost {
             let fields = controls(root, NSTextField.self)
             let inputs = fields.filter(\.isEditable)
             guard inputs.count == 1, let input = inputs.first, input.isEnabled,
-                input.accessibilityLabel() == "Search Downloads", input.stringValue == (empty ? "" : "Example"),
-                (input.placeholderAttributedString?.string ?? input.placeholderString) == "Search Downloads"
+                input.accessibilityLabel() == "Search Downloads…", input.stringValue == (empty ? "" : "Example"),
+                (input.placeholderAttributedString?.string ?? input.placeholderString) == "Search Downloads…"
             else { fatalError("Wrong Library search") }
             let buttons = controls(root, NSButton.self)
             guard buttons.count == (empty ? 1 : 2),

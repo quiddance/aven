@@ -130,7 +130,7 @@ struct Library {
   void Read(const xaml::DependencyObject& node) {
     if (auto input = node.try_as<Field>()) {
       Require(!field && input.IsEnabled() && !input.IsReadOnly() &&
-                  input.PlaceholderText() == L"Search Downloads" &&
+                  input.PlaceholderText() == L"Search Downloads…" &&
                   AX::GetAutomationId(input) == L"library.search" &&
                   AX::GetName(input) == L"Search Downloads",
               "wrong Library search");

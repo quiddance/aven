@@ -218,7 +218,11 @@ fn main() {
             field = aven_library_view::LibraryField::mount(
                 ui,
                 token,
-                "Search Downloads",
+                aven_library_view::LibraryField::header_label(
+                    aven_library_view::RailSection::Downloads,
+                    !windows,
+                )
+                .unwrap(),
                 "Example",
                 false,
                 |generation, text, clear| generation == 1 && clear && text.is_empty(),
@@ -233,7 +237,14 @@ fn main() {
         let input = ui
             .inspect()
             .into_iter()
-            .find(|n| n.label == "Search Downloads")
+            .find(|n| {
+                n.label
+                    == if windows {
+                        "Search Downloads"
+                    } else {
+                        "Search Downloads…"
+                    }
+            })
             .unwrap();
         assert_eq!(input.text, if cleared { "" } else { "Example" });
         assert_eq!(

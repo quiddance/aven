@@ -228,18 +228,8 @@ impl Fixture {
             on_cleanup(move || drop(view));
             return;
         }
-        let label = match section {
-            Media => "Search Media & Clipboard",
-            Downloads => "Search Downloads",
-            Folios => "Search Folios",
-            Archived => "Search Archived Tabs",
-            _ => unreachable!(),
-        };
-        let suffix = if self.platform == Platform::Mac {
-            "…"
-        } else {
-            ""
-        };
+        let prompt = LibraryField::header_label(section, self.platform == Platform::Mac)
+            .expect("searchable Library section");
         let projection = signal((0u64, Sample::All));
         let input = projection.clone();
         let owner = self.clone();
@@ -262,11 +252,10 @@ impl Fixture {
             true
         };
         let opening = self.route.get().revision;
-        let prompt = format!("{label}{suffix}");
         if section == Archived {
             let windows = self.platform == Platform::Windows;
             let mut view =
-                ArchiveSearch::mount_header(ui, &session, &prompt, false, edit, |_, _| {}).unwrap();
+                ArchiveSearch::mount_header(ui, &session, prompt, false, edit, |_, _| {}).unwrap();
             effect(move || {
                 let (generation, sample) = projection.get();
                 let token = sample_id(opening, generation);
@@ -298,7 +287,7 @@ impl Fixture {
             });
             return;
         }
-        let field = LibraryField::mount(ui, &session, &prompt, "", false, edit).unwrap();
+        let field = LibraryField::mount(ui, &session, prompt, "", false, edit).unwrap();
         on_cleanup(move || drop(field));
         if section == Folios {
             self.folios(ui, session, projection);

@@ -2237,18 +2237,23 @@ fn download_filter_probes_accept_only_their_own_sequence_and_retire_search() {
             assert!(root.drain().is_empty());
             assert!(download_snapshot(&mut root, first));
             assert!(root.drain().is_empty());
-            let search = root.node("Search Downloads").unwrap();
+            let label = if platform == 1 {
+                "Search Downloads…"
+            } else {
+                "Search Downloads"
+            };
+            let search = root.node(label).unwrap();
             let filter = root.node("Filter Downloads").unwrap();
             assert_eq!(root.node("Clear Search").is_some(), !empty);
             if !empty {
                 assert!(download_snapshot(&mut root, "matches"));
                 assert!(root.drain().is_empty());
-                assert_eq!(root.node("Search Downloads"), Some(search));
+                assert_eq!(root.node(label), Some(search));
                 assert_eq!(root.node("Filter Downloads"), Some(filter));
             }
             assert!(download_snapshot(&mut root, ""));
             assert!(root.drain().is_empty());
-            assert!(root.node("Search Downloads").is_none());
+            assert!(root.node(label).is_none());
             assert!(root.node("Filter Downloads").is_none());
             assert!(!download_snapshot(&mut root, first));
 
@@ -2259,7 +2264,7 @@ fn download_filter_probes_accept_only_their_own_sequence_and_retire_search() {
                 if empty { "rows" } else { "empty" }
             ));
             assert!(wrong.drain().is_empty());
-            assert!(wrong.node("Search Downloads").is_none());
+            assert!(wrong.node(label).is_none());
             assert!(!download_snapshot(&mut wrong, first));
         }
     }
