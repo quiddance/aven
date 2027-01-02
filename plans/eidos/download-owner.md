@@ -20,6 +20,9 @@ them on callback. A clear has zero bytes and retires that lifetime. An
 accessible empty selection has a JSON frame with no rows. Drop the mount
 on terminal failure. A visible row retains its opaque ID across progress
 and order changes. Removal, replacement or lifetime change breaks reuse.
+For compact rows, a change in Open permission or the exact file evidence
+also breaks reuse, even if the name is unchanged. See the
+[continuity checks](recent-downloads.md#file-identity--qui-854).
 
 Only a display basename, status, running flag, optional progress fraction
 and visible control descriptions accompany the ID in legacy frames.

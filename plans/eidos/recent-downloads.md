@@ -97,3 +97,19 @@ Open name. The deterministic exchange checks Just now followed by a middle
 dot and example.test. It sends no URL or timestamp. Tests cover replacement,
 malformed fields and revoked approval. The preview has no live timer.
 Native truncation and Windows accessibility item status remain unverified.
+
+## File identity · QUI-854
+
+Reviewed the [row owner](../../core/Sources/AvenCoreDesktopBridge/DesktopDownloadRows.swift)
+at Aven `5de59412` on 2 January 2027 UTC. The compact Open target
+must not transfer focus to a different file with the same name.
+Retire its opaque row ID if the file evidence changes byte for byte,
+Open becomes unavailable or a fresh authorization check fails. Regranting
+permission starts a new identity. A change to age or byte progress alone
+preserves the row ID. The host must resample Mac hover on a new identity.
+
+[Owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopDownloadRowsTests.swift)
+cover both hosts, including Unicode-equivalent spellings, replacement
+under the original transfer key, regrant and stable siblings. The draft
+SDK still replaces the Open button on refresh. Native keyboard focus
+continuity remains a separate check.

@@ -6476,7 +6476,7 @@ When the host supplies the current time, the [shared compact row](../plans/eidos
 
 ### Recent Downloads Open preview · 2 January 2027 UTC
 
-In the [inactive Eidos preview](../plans/eidos/recent-downloads.md#open-completed-files--qui-852), activating the name and detail of an eligible completed file proposes Open once. Hover alone never opens a file. The Windows tooltip matches the Open button name. Mac uses the file name and detail for accessibility and keeps Show in Finder separate. Removal, permission changes, dismissal and another accepted action invalidate the request. A refresh replaces the button and may lose keyboard focus. Live file opening and keyboard behavior remain unverified.
+In the [inactive Eidos preview](../plans/eidos/recent-downloads.md#open-completed-files--qui-852), activating the name and detail of an eligible completed file proposes Open once. Hover alone never opens a file. The Windows tooltip matches the Open button name. Mac uses the file name and detail for accessibility and keeps Show in Finder separate. Removal, permission changes, dismissal and another accepted action invalidate the request. A refresh replaces the button and may lose keyboard focus. A [different file with the same name](../plans/eidos/recent-downloads.md#file-identity--qui-854) cannot inherit the old row identity. Live file opening and keyboard behavior remain unverified.
 
 ### Windows Downloads hover file opening — 11 December 2026
 
