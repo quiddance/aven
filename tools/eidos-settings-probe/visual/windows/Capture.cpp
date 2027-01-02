@@ -1,5 +1,9 @@
 // Inactive, synthetic Library, Profiles, icon presets or sidebar rows.
 // Capture only this XAML grid.
+#ifdef AVEN_EMPTY_DOWNLOADS_CAPTURE
+// LibraryView queries classic COM identity. Declare it before C++/WinRT.
+#include <unknwn.h>
+#endif
 #include "WinFixture.h"
 #include "../ProfileCapture.h"
 #ifdef AVEN_NEW_TAB_CAPTURE
