@@ -108,7 +108,67 @@ def dependencies():
     return host, SLOT / "cargo/aarch64-apple-darwin/debug/libaven_combined_probe.a"
 
 
-def stage(package, tests):
+def stage_journey(ui):
+    # Review all startup and shutdown hooks again whenever the shipping controller changes.
+    window = ui / "AvenWindow.swift"
+    check(sha(window) == "531b91cd757e15e9f72e4819f1e12d8a117c158417e124cbe2280c1df135a4a0", "Review AvenWindow")
+    source = window.read_text()
+
+    def replace_once(target, replacement):
+        nonlocal source
+        check(source.count(target) == 1, "Review journey hook: " + target.splitlines()[0])
+        source = source.replace(target, replacement)
+
+    def replace_block(start, end, replacement):
+        check(source.count(start) == source.count(end) == 1, "Review journey block: " + start)
+        replace_once(source[source.index(start) : source.index(end, source.index(start))], replacement)
+
+    replace_block(
+        "public func showAvenPreview() {",
+        '@_cdecl("AvenUIShutdown")',
+        r"""public func showAvenPreview() {}
+
+@_cdecl("AvenUIStart")
+public func avenUIStart(_ pointer: UnsafeMutableRawPointer) {
+    MainActor.assumeIsolated {
+        guard let engine = Unmanaged<AnyObject>.fromOpaque(pointer).takeUnretainedValue() as? AVEngine else {
+            fputs("Invalid Chromium Find engine\n", stderr)
+            NSApp.terminate(nil)
+            return
+        }
+        avenWindow = ChromiumFindJourney.start(engine)
+    }
+}
+
+@_cdecl("AvenUIOpenURL")
+public func avenUIOpenURL(_ url: NSURL, _ modifiers: UInt) {}
+
+""",
+    )
+    replace_block(
+        "            let smoke = ProcessInfo.processInfo.arguments",
+        "        let window = AvenBrowserWindow(",
+        """            store = AvenStore(
+                engine: engine, stateURL: statePath, pasteboard: NSPasteboard.withUniqueName(),
+                privateProfile: privateProfile, mediaLibrary: MediaLibrary(roots: []), monitorDownloadFiles: false)
+        }
+""",
+    )
+    replace_once("BrowserUpdates(distribution: engine != nil)", "BrowserUpdates(distribution: false)")
+    replace_once("        DockIconChoice.restore(store)\n", "")
+    # Do not start either the smoke runner or automatic site style updates.
+    replace_once(
+        "        if let engine {\n            smoke =",
+        "        if let engine, !ChromiumFindJourney.running {\n            smoke =",
+    )
+    replace_once("finishingSmoke: smoke?.isFinishing == true", "finishingSmoke: ChromiumFindJourney.finished")
+    window.write_text(source)
+    driver = ui / "ChromiumFindJourney.swift"
+    check(not driver.exists(), "Duplicate Chromium journey")
+    shutil.copy2(HERE / driver.name, driver)
+
+
+def stage(package, tests, journey):
     # Materialize only the tracked Swift package inputs. Never edit the user's checkouts.
     paths = [
         "Package.swift",
@@ -130,7 +190,11 @@ def stage(package, tests):
     entry = ui / "AvenView.swift"
     original = entry.read_text()
     check(original.count(ENTRY) == 1, "Review the current Find call site")
-    entry.write_text(original.replace(ENTRY, ENTRY.replace("PageFindBar", "MacFindPanel")))
+    panel = "MacFindPanel(store: store)"
+    if journey:
+        stage_journey(ui)
+        panel = "MacFindPanel(store: store, onPresentation: ChromiumFindJourney.presented)"
+    entry.write_text(original.replace(ENTRY, ENTRY.replace("PageFindBar(store: store)", panel)))
     for source in [
         HERE / "MacFindPanel.swift",
         HERE / "MacFindBinding.swift",
@@ -145,7 +209,7 @@ def stage(package, tests):
         shutil.copy2(HERE / dest.name, dest)
 
 
-def build(tests):
+def build(tests, journey):
     revision = git(ROOT, "rev-parse", "HEAD")
     for repo, ref in [(ROOT, revision), (EIDOS, SDK), (CUSTOS, CUSTOS_REV)]:
         pin(repo, ref)
@@ -157,7 +221,7 @@ def build(tests):
     with tempfile.TemporaryDirectory(dir=SLOT) as tmp:
         package = Path(tmp) / "aven"
         (package.parent / "custos").symlink_to(CUSTOS.resolve(), target_is_directory=True)
-        stage(package, tests)
+        stage(package, tests, journey)
         options = [
             "--scratch-path",
             SLOT / "swift",
@@ -194,6 +258,7 @@ def build(tests):
         "combined": sha(combined),
         "image": sha(image),
         "compiled_tests": tests,
+        "chromium_journey": journey,
     }
     if tests:
         receipt["xctest"] = sha(image.parent / "AvenPackageTests.xctest/Contents/MacOS/AvenPackageTests")
@@ -206,7 +271,9 @@ def build(tests):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build-tests", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--build-tests", action="store_true")
+    mode.add_argument("--chromium-journey", action="store_true")
     args = parser.parse_args()
     SLOT.mkdir(parents=True, exist_ok=True)
     check(SLOT.resolve() == SLOT, "Expected isolated build slot")
@@ -215,7 +282,7 @@ def main():
         for folder in sorted({common / ".local", ROOT / ".local"}):
             guard = locks.enter_context((folder / "engine-operation.lock").open("a"))
             fcntl.flock(guard, fcntl.LOCK_EX)
-        build(args.build_tests)
+        build(args.build_tests, args.chromium_journey)
 
 
 if __name__ == "__main__":
