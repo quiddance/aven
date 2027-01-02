@@ -81,7 +81,7 @@ pub extern "C" fn aven_preset_capture_create(platform: u32, width: u32, height: 
         ui.show_when(
             move || visible.get().is_some(),
             move |ui| {
-                ui.style(move || style! {width:width as f32,gap:if mac{10}else{0}});
+                ui.style(move || style! {width:width as f32});
                 aven_settings_view::profile_editor::mount_preset_preview(
                     ui,
                     mac,

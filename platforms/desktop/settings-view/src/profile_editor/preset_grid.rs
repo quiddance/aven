@@ -8,6 +8,22 @@ use eidos::{
 
 const COLUMNS: usize = 6;
 
+fn section(ui: &mut Ui, mac: bool, viewport: impl FnOnce(&mut Ui)) {
+    let height = if mac { 194 } else { 190 };
+    let scroll = |ui: &mut Ui| {
+        ui.scroll(style! {height:height,shrink:0}, viewport);
+    };
+    if mac {
+        ui.column(style! {gap:10,shrink:0}, |ui| {
+            ui.decorative_text(|| "Icon".into())
+                .style(|| style! {secondary_text:true,font_size:11,font_weight:500,shrink:0});
+            scroll(ui);
+        });
+    } else {
+        scroll(ui);
+    }
+}
+
 pub(super) fn render(
     ui: &mut Ui,
     mac: bool,
@@ -17,12 +33,7 @@ pub(super) fn render(
 ) {
     let initial = untrack(&selected);
     let scheme = ui.color_scheme();
-    if mac {
-        ui.decorative_text(|| "Icon".into())
-            .style(|| style! {secondary_text:true,font_size:11,font_weight:500});
-    }
-    let height = if mac { 194 } else { 190 };
-    ui.scroll(style! {height:height,shrink:0}, |ui| {
+    section(ui, mac, |ui| {
         ui.row(style! {}, |ui| {
             let gap = if mac { 6 } else { 5 };
             let grid = ui.grid(
