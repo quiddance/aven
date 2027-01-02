@@ -166,7 +166,9 @@ impl Navigation {
             button.style(move || {
                 let enabled = live.enabled();
                 let input = state.get();
+                // OnboardingStyle dims the whole button once, including its content.
                 style! {enabled:enabled,button_variant:ButtonVariant::Plain,min_height:36,
+                apple_preserve_disabled_content:true,
                 padding_x:16,padding_y:0,radius:10,align:Align::Center,justify:Justify::Center,
                 background:if primary {0x242629ff}else{0x2426290e},
                 border_width:2,border_color:if input.focused {0x1a4ae6ff}else{0},

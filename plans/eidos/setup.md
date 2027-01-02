@@ -190,7 +190,15 @@ All buttons share a single use. Revalidate even when the visible text has
 not changed. Retire the opening before leaving. The existing setup flow
 owns transitions, writes and all system effects.
 
-The Mac row leaves flexible space after Back. The Windows panel changes
+The Mac row leaves flexible space after Back. In this row, Return
+invokes the primary button and Escape requests Back. The row uses
+Eidos dialog keys and leaves composition to the editor. It requests
+hover shading on the secondary buttons, a two-unit focus border and
+pressed opacity of 0.75. A disabled button dims once to 0.36 including
+its contents. The Windows primary button uses the current page heading
+as help text. Global wizard shortcuts still belong to the host.
+
+The Windows panel changes
 from stacked to horizontal at 480 units of available footer width, before
 its own margins. Resizing does not consume an action or replace the buttons.
 

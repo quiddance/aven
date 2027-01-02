@@ -243,5 +243,20 @@ fn mac_keys_focus_and_feedback_stay_with_the_live_footer() {
             }));
         }
         assert!(events.0.borrow().is_empty());
+        assert!(click(ui, next));
+        // SAFETY: inspect the new batch synchronously on the app's owning thread.
+        unsafe {
+            assert_eq!(eidos::eidos_ui_updates(ui, &mut batch), 1);
+            assert!(batch.len > 0);
+            let commands = std::slice::from_raw_parts(batch.data, batch.len);
+            for id in [back, skip, next] {
+                assert!(commands.iter().any(|c| {
+                    c.op == 5
+                        && c.id == id
+                        && c.appearance.mask & (1 << 28) != 0
+                        && c.appearance.opacity == 0.36
+                }));
+            }
+        }
     });
 }
