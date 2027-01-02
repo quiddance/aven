@@ -99,7 +99,7 @@ def package(args):
         raise ValueError("--preset-reference requires --presets")
     if args.footer:
         reference = SIDEBAR_MAIN
-        widths, height = (320,), 44
+        widths, height = (320,), 52
         journey = "sidebar-footer"
         states = (("left-work", "work"), ("left-home", "home"), ("right-work", "work"), ("right-home", "home"))
     elif args.empty_downloads:

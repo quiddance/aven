@@ -213,7 +213,12 @@ browser, popup, scrolling or input in these captures.
 
 Run `--main` and `--candidate` twice each and require exit zero and
 `PASS: hidden WinUI footer capture` on stderr. Keep all eight fresh
-320 × 44 rasters at 100% scale, light then dark. In each theme, states
+320 × 52 rasters at 100% scale, light then dark. Both surfaces include
+the [AvenView](../../../../platforms/windows/WinUI/AvenView.h) footer
+Border with its 52-unit minimum height. Center the original 44-unit
+candidate within that row. The reference keeps its native 36-unit grid
+and 8-unit bottom margin. All four buttons start at y = 8. Keep the full
+reserved area, including any visible overflow within it. In each theme, states
 0 through 3 are left Work, left Home, right Work and right Home. The
 dock side changes the outer actions. The selected Space changes in place
 between the two positions in the middle. Pass `--footer` to the four-stream
