@@ -695,11 +695,14 @@ struct FooterButtons {
 
   static bool Glyph(const xaml::DependencyObject& node,
                     const wchar_t* glyph,
-                    double size) {
+                    double size,
+                    bool books) {
     const auto family = aven::winui::SharedIconFont().Source();
-    if (reference) {
+    if (reference || books) {
       if (auto icon = node.try_as<controls::FontIcon>())
-        return icon.IsLoaded() &&
+        return (reference || (!icon.IsHitTestVisible() && !icon.IsTabStop() &&
+                              !icon.IsTextScaleFactorEnabled())) &&
+               icon.IsLoaded() &&
                icon.Visibility() == xaml::Visibility::Visible &&
                icon.Glyph() == glyph && icon.FontSize() == size &&
                icon.FontFamily().Source() == family;
@@ -710,7 +713,7 @@ struct FooterButtons {
              text.FontFamily().Source() == family;
     }
     for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
-      if (Glyph(Tree::GetChild(node, i), glyph, size))
+      if (Glyph(Tree::GetChild(node, i), glyph, size, books))
         return true;
     return false;
   }
@@ -740,7 +743,8 @@ struct FooterButtons {
       const auto point =
           button.TransformToVisual(surface).TransformPoint({0, 0});
       Require(point.X == left[i] && point.Y == 8, "wrong footer placement");
-      Require(Glyph(button, glyphs[i], sizes[i]), "missing footer artwork");
+      Require(Glyph(button, glyphs[i], sizes[i], i == 0),
+              "missing footer artwork");
       if (!reference && (i == 1 || i == 2))
         Require(
             AX::GetItemStatus(button) == (i == selected ? L"Selected" : L""),
