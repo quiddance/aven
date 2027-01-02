@@ -83,3 +83,47 @@ Inspect both repeat comparisons before attributing any difference to the
 candidate. An incomplete capture, missing input or unstable repeat cannot
 establish parity. This procedure does not verify full Settings layout,
 keyboard interaction, VoiceOver or live profile changes.
+
+## Space preset grid · QUI-792
+
+Use the same host command with `--presets`. This passes `-D PRESETS` to both
+collectors and writes ProfileReference and ProfileMounted in the separate,
+bounded `.local/visual-preset-mac` slot. The original header mode still
+requires Eidos #58. Preset mode requires a clean Eidos
+`85be105919e6dbd590ebceedea246ba84f9fe7ea` or its merged origin/main with
+identical tree `f0cc941b6da8eeffdfeddb92d2bfa00da7039be0`.
+Supply the matching Settings probe archive with `aven_preset_capture_create`
+and the matching Apple host module, archive and header.
+
+The reference source for the manifest and comparator is
+`618b8344def7f90cd7be7226a0ccc1ff1b4c07ba`. The verified object build and
+`--reference-root` remain `430a586276f1b90307ed8b6689ffbeac2e9a637b`.
+Both revisions must be available locally. Retain the link log and build
+receipt separately. The linker checks that the package manifest, dependency
+resolution, core and client Swift sources, resources and Mac bridge match
+between those revisions. It checks the shared preset and artwork inputs
+against the candidate too. Chromium embedder changes are outside this
+standalone view. No browser or store starts in preset mode.
+
+First-party source review on 2 January 2027 used Aven's
+[SpaceIconPicker.swift](../../../../platforms/macos/Sources/AvenUI/SpaceIconPicker.swift)
+at the reference source revision. Its SHA-256 is
+`c0a02e98f0c56dc71115d515f854ad8c37676a14cac4693fc174523193943f2e`.
+Lines 16–51 including the Icon caption, six-column grid, button style,
+selection treatment and initial centered scroll have SHA-256
+`9d18b814517d0f34205db5dde077bcfa59a042111f61ecfe2e0e67b32cf3dfd5`.
+The temporary type gets a distinct name and testable import. Only the
+Divider and EmojiField lines are omitted. The candidate uses the shared
+preset grid with the same 84 Aven templates, registered through the
+[AppKit probe pattern](../../native/SpaceCreationHost.swift).
+
+Follow the guest and paired comparison steps above using fresh evidence
+destinations and the preset source revision. Both executables need the
+verified Aven_AvenKit.bundle. Preset mode uses templates instead of the
+header font. Every run mounts eight independent viewports at 412 × 230
+and 360 × 230 points, in light and dark appearances. Snapshot byte `0`
+selects Circle (preset 0) and `1` selects Person (preset 32). Keep the
+entire viewport including any unused space. No scroll adjustment, scaling
+correction or cropping applies. Inspect repeated results before drawing
+conclusions about selection, spacing or scrolling. No emoji entry, keyboard
+navigation or enclosing sheet is exercised.

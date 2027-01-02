@@ -20,16 +20,28 @@ struct Frame {
     let width: Int
     let index: Int
 
-    var size: CGSize { CGSize(width: CGFloat(width), height: 112) }
+    #if PRESETS
+        static let widths = [412, 360]
+        static let journey = "settings-presets"
+        var size: CGSize { CGSize(width: CGFloat(width), height: 230) }
+        var state: String { index == 0 ? "circle" : "person" }
+        var preset: Int { index == 0 ? 0 : 32 }
+        var selection: String { "preset-\(preset)" }
+    #else
+        static let widths = [560, 460]
+        static let journey = "settings-profiles"
+        var size: CGSize { CGSize(width: CGFloat(width), height: 112) }
+        var state: String { index == 0 ? "work" : "personal" }
+        var selection: String { "profile-\(index)" }
+    #endif
     var theme: String { dark ? "dark" : "light" }
-    var state: String { index == 0 ? "work" : "personal" }
     var id: String { "\(theme)-\(width)-\(state)" }
     var appearance: NSAppearance.Name { dark ? .darkAqua : .aqua }
 
     static var plan: [Frame] {
         var frames: [Frame] = []
         for dark in [false, true] {
-            for width in [560, 460] {
+            for width in widths {
                 for index in 0...1 {
                     frames.append(Frame(dark: dark, width: width, index: index))
                 }
@@ -43,14 +55,14 @@ struct Frame {
         let workspace = NSWorkspace.shared
         guard scale > 0, (100 * scale).rounded() == 100 * scale else { throw Issue.environment }
         return [
-            "id": id, "journey": "settings-profiles", "input": "mount-\(index)", "state": state,
+            "id": id, "journey": Self.journey, "input": "mount-\(index)", "state": state,
             "os": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)", "theme": theme,
             "contrast": workspace.accessibilityDisplayShouldIncreaseContrast ? "high" : "normal",
             "motion": workspace.accessibilityDisplayShouldReduceMotion ? "reduced" : "normal",
             "scale_percent": Int(100 * scale), "locale": Locale.current.identifier(.bcp47),
             "width": Int(size.width * scale), "height": Int(size.height * scale),
             "format": "rgba", "renderer": "native", "capture_api": "cacheDisplay",
-            "color_space": "srgb", "alpha": "straight", "focus": "window", "selection": "profile-\(index)",
+            "color_space": "srgb", "alpha": "straight", "focus": "window", "selection": selection,
             "clock": "mount-plus-250ms",
         ]
     }
