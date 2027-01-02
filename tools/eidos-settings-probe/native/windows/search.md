@@ -45,7 +45,17 @@ host does not synthesize native SuggestionChosen, QuerySubmitted, user text
 or Escape. Native keyed acceptance, stale popup gestures, IME and interactive
 focus remain unverified. No renderer workaround or production route is used.
 
-## Reproduction
+## Current fixture · QUI-903
+
+The first search frame now names Aven Armour. Its five-line input has
+SHA-256 31f1d82abe922c01c7203a3a43d523cc716684b5248c795d98e199ccc20fbbb1 after
+normalizing line endings. The [generator test](../../../tests/test_settings_search_frames.py)
+checks the emitted UTF-8 bytes and rejection of the earlier title.
+Keep the earlier run below tied to its recorded fixture and Eidos version.
+Generate fresh headers inside the supervised build session before
+compiling either host. Only the closed test is eligible for a hidden run.
+
+## Historical reproduction
 
 Follow the [Settings cross-build](README.md#cross-build) on macOS with the
 closed search factory archive, Eidos #33, output directory `.local/closed-win`,

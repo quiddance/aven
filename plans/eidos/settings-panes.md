@@ -51,6 +51,29 @@ with both disabled and return to General. The [synthetic owner](../../tools/eido
 rejects replay. Site exceptions, filter lists, browser effects, native
 navigation and a visual comparison against main remain open.
 
+### Armour checks · QUI-903
+
+On 2 January 2027 UTC, Aven `580f66e0` with Eidos #65 `920cb437`
+and main `28a7d4e6` inputs passed two isolated runs per executable.
+The Mac host compiled both targets. The disposable AppKit and ARM64
+WinUI runs used the current catalog `dbfc98ff` and font `62ce2c8b`
+where applicable. The table records executable SHA-256 prefixes.
+
+| Guest | Privacy and Shortcuts | Setup and workspace |
+| --- | --- | --- |
+| Hidden VirtualMac | `959b00f20f714707` | `34a3681e951b0b06` |
+| Windows ARM64 | `5ba008d6ff4d80a2` | `1ece0702f3569104` |
+
+The [AppKit Privacy](../../tools/eidos-settings-probe/native/ShortcutHost.swift)
+and [WinUI Privacy](../../tools/eidos-settings-probe/native/windows/ShortcutHost.cpp)
+checks covered the title, mark, retired controls and switch actions.
+[AppKit setup](../../tools/eidos-settings-probe/native/WorkspaceHost.swift)
+and [WinUI setup](../../tools/eidos-settings-probe/native/windows/WorkspaceHost.cpp)
+exercised the choices, disclosure or unavailable message and navigation.
+The host sessions and guest transfers retired. These checks do not prove
+pixel equivalence, actual heading scroll distance, assistive speech,
+keyboard traversal, focus transitions, motion or live browser effects.
+
 ## Diagnostics controls
 
 QUI-747 uses the [Mac summary](../../platforms/macos/Sources/AvenUI/DiagnosticsSettings.swift)
