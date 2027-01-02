@@ -72,6 +72,7 @@ struct Probe : HiddenHost<Probe> {
   Button entry{nullptr}, rail{nullptr}, exitButton{nullptr}, tab{nullptr};
 
   uint32_t footerStep = 1;
+  float footerY = 0;
   Button retiredHome{nullptr};
 
   void Mount() { Attach(aven_workspace_probe_create(2)); }
@@ -463,6 +464,14 @@ struct Probe : HiddenHost<Probe> {
       return button.TransformToVisual(surface.root).TransformPoint({0, 0});
     };
     const auto y = origin(work).Y;
+    if (footerStep == 1)
+      footerY = y;
+    Require(y == footerY, "tab overflow moved the footer");
+    if (footerStep >= 3) {
+      Button last{nullptr};
+      FindButton(surface.root, L"Page 64", last);
+      Require(last && origin(last).Y > y + 28, "missing overflowing tab");
+    }
     for (const auto& button : {library, create, work, home}) {
       Require(button.ActualWidth() == 28 && button.ActualHeight() == 28 &&
                   origin(button).Y == y && y >= 0 && y + 28 <= 670,

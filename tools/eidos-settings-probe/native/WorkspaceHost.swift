@@ -344,6 +344,7 @@ private final class WorkspaceHost {
         }
         var retained: [NSButton] = []
         var find: NSTextField?
+        var footerY: CGFloat?
         for step in UInt32(1)...4 {
             requireKey()
             precondition(pending.isEmpty && host.updateSnapshot(sample(step)))
@@ -356,6 +357,19 @@ private final class WorkspaceHost {
             else { fatalError("Unexpected Find editor in footer frame \(step)") }
             find = field
             let controls = footerControls(reversed: step == 2)
+            let y = controls[0].convert(controls[0].bounds, to: pane).midY
+            if let footerY { precondition(y == footerY, "Tab overflow moved the footer") }
+            footerY = y
+            if step >= 3 {
+                let last = descendants(pane).compactMap { $0 as? NSButton }.filter {
+                    $0.accessibilityLabel() == "Page 64"
+                }
+                guard last.count == 1, let row = last.first, let scroll = row.enclosingScrollView,
+                    let document = scroll.documentView, document.bounds.height > scroll.contentSize.height,
+                    !visible(row), visible(scroll)
+                else { fatalError("Expected the last tab below the visible scroll region") }
+                precondition(controls.allSatisfy { $0.enclosingScrollView !== scroll })
+            }
             if step == 4 {
                 retained = controls
                 break
