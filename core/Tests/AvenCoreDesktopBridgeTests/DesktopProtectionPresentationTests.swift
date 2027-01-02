@@ -458,3 +458,137 @@ extension DesktopProtectionPresentationTests {
         XCTAssertNil(pane.present(read()))
     }
 }
+
+extension DesktopProtectionPresentationTests {
+    private typealias Tour = DesktopSetupTour
+
+    func testTourLessonsOnlyProposeVisibleActionsOnce() throws {
+        let pages: [DesktopOnboarding.Page] = [.spaces, .pins, .commandBar, .splits, .glance]
+        let labels = ["spaces", "pins", "commandBar", "splits", "glance"]
+        for (style, replay) in [(Setup.Style.mac, false), (.windows, false), (.windows, true)] {
+            let scope = Setup.Scope(window: window, opening: UUID(), style: style, profiles: replay ? [] : [source])
+            let pane = Tour(scope: scope)
+            var progress = OnboardingProgress()
+            func action(_ verb: String) -> Data {
+                Data("1|\(window)|\(pane.session)|\(pane.revision)|setupTour|\(verb)".utf8)
+            }
+            for (index, page) in pages.enumerated() {
+                XCTAssertFalse(progress.advance())
+                let shortcut = style == .mac && page == .commandBar ? "⌘T" : nil
+                let live = Tour.Source(
+                    scope: scope, revision: 1, admitted: true,
+                    observation: style == .mac
+                        ? .mac(
+                            progress: progress, tourRequested: true, importOnly: false, pending: true,
+                            shortcut: shortcut)
+                        : .windows(page: page, profile: replay ? nil : source, replay: replay))
+                let bytes = try XCTUnwrap(pane.present(live))
+                let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+                var expected: [String: Any] = [
+                    "version": 1, "window": window.uuidString, "session": pane.session.uuidString,
+                    "revision": pane.revision, "style": style.rawValue, "lesson": labels[index], "replay": replay,
+                ]
+                expected["shortcut"] = shortcut
+                XCTAssertEqual(frame, expected as NSDictionary)
+                let previous = action("next")
+                let last = style == .windows && page == .glance
+                let actions: [(String, Tour.Proposal?)] = [
+                    ("back", replay && index == 0 ? nil : .back),
+                    ("next", last ? nil : .next), ("finish", last ? .finish : nil),
+                    ("skip", last ? nil : .skip), ("next|", nil),
+                ]
+                for (verb, result) in actions {
+                    XCTAssertNotNil(pane.present(live))
+                    XCTAssertNil(pane.resolve(previous, current: live))
+                    XCTAssertEqual(pane.resolve(action(verb), current: live), result)
+                    XCTAssertNil(pane.resolve(action(last ? "finish" : "next"), current: live))
+                }
+                XCTAssertNotNil(pane.present(live))
+                pane.retire()
+                XCTAssertNil(pane.resolve(action(last ? "finish" : "next"), current: live))
+            }
+        }
+    }
+
+    func testMacTourRequiresActiveFirstRunLessonAndExactShortcut() {
+        let scope = Setup.Scope(window: window, opening: UUID(), style: .mac, profiles: [source])
+        let pane = Tour(scope: scope)
+        var progress = OnboardingProgress()
+        func read(_ shortcut: String? = nil, requested: Bool = true, pending: Bool = true, importOnly: Bool = false)
+            -> Tour.Source
+        {
+            Tour.Source(
+                scope: scope, revision: 1, admitted: true,
+                observation: .mac(
+                    progress: progress, tourRequested: requested, importOnly: importOnly,
+                    pending: pending, shortcut: shortcut))
+        }
+        XCTAssertNil(pane.present(read()))
+        XCTAssertFalse(progress.advance())
+        XCTAssertNil(pane.present(read("⌘T")))
+        XCTAssertNil(pane.present(read(requested: false)))
+        XCTAssertNil(pane.present(read(pending: false)))
+        XCTAssertNil(pane.present(read(importOnly: true)))
+        XCTAssertFalse(progress.advance())
+        XCTAssertFalse(progress.advance())
+        XCTAssertNotNil(pane.present(read()))
+        XCTAssertNotNil(pane.present(read(String(repeating: "é", count: 128))))
+        for bad in ["", "  ", "a\n", "a\u{2028}", "a\u{2029}", String(repeating: "é", count: 129)] {
+            XCTAssertNil(pane.present(read(bad)))
+        }
+        let live = read("⌘é")
+        let equivalent = read("⌘e\u{301}")
+        XCTAssertFalse(progress.advance())
+        for stale in [equivalent, read()] {
+            XCTAssertNotNil(pane.present(live))
+            let next = Data("1|\(window)|\(pane.session)|\(pane.revision)|setupTour|next".utf8)
+            XCTAssertNil(pane.resolve(next, current: stale))
+            XCTAssertNil(pane.resolve(next, current: live))
+        }
+        XCTAssertFalse(progress.advance())
+        XCTAssertFalse(progress.advance())
+        XCTAssertNil(pane.present(read()))
+    }
+
+    func testWindowsTourRejectsChangedGrantsAndMixedReplay() {
+        let other = UUID()
+        for replay in [true, false] {
+            let scope = Setup.Scope(
+                window: window, opening: UUID(), style: .windows, profiles: replay ? [] : [source, other])
+            let pane = Tour(scope: scope)
+            let live = Tour.Source(
+                scope: scope, revision: 1, admitted: true,
+                observation: .windows(page: .pins, profile: replay ? nil : source, replay: replay))
+            var denied = live, replaced = live, reopened = live
+            denied.admitted = false
+            replaced.revision += 1
+            reopened.scope = Setup.Scope(window: window, opening: UUID(), style: .windows, profiles: scope.profiles)
+            var stale = [denied, replaced, reopened]
+            for observation in [
+                Tour.Observation.windows(page: .spaces, profile: replay ? nil : source, replay: replay),
+                .windows(page: .pins, profile: other, replay: replay),
+                .windows(page: .pins, profile: replay ? source : nil, replay: !replay),
+            ] {
+                var changed = live
+                changed.observation = observation
+                stale.append(changed)
+            }
+            for changed in stale {
+                XCTAssertNotNil(pane.present(live))
+                let next = Data("1|\(window)|\(pane.session)|\(pane.revision)|setupTour|next".utf8)
+                XCTAssertNil(pane.resolve(next, current: changed))
+                XCTAssertNil(pane.resolve(next, current: live))
+            }
+            for observation in [
+                Tour.Observation.windows(page: .ready, profile: replay ? nil : source, replay: replay),
+                .windows(page: .pins, profile: UUID(), replay: replay),
+                .windows(page: .pins, profile: nil, replay: false),
+                .windows(page: .pins, profile: source, replay: true),
+            ] {
+                var invalid = live
+                invalid.observation = observation
+                XCTAssertNil(pane.present(invalid))
+            }
+        }
+    }
+}
