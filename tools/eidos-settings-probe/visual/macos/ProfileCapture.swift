@@ -72,6 +72,10 @@ private enum ProfileCapture {
                 Set(presets.map(\.symbol)).count == presets.count,
                 presets.allSatisfy({ AvenIconCatalog.commands(for: $0.symbol)?.isEmpty == false })
             else { throw Issue.resources }
+        #elseif REFERENCE && FOOTER
+            for key in ["briefcase.fill", "house.fill", "books.vertical", "plus"] {
+                guard AvenIconCatalog.commands(for: key)?.isEmpty == false else { throw Issue.resources }
+            }
         #elseif REFERENCE && REGULAR_TAB
             guard AvenIconCatalog.commands(for: "globe")?.isEmpty == false else { throw Issue.resources }
         #elseif REFERENCE && NEW_TAB
@@ -93,7 +97,10 @@ private enum ProfileCapture {
             if frame.index == 1, let previous = manifest.last {
                 guard previous["sha256"] as? String != row["sha256"] as? String else { throw Issue.image }
             }
-            #if REGULAR_TAB
+            #if FOOTER
+                guard manifest.suffix(frame.index).allSatisfy({ $0["sha256"] as? String != row["sha256"] as? String })
+                else { throw Issue.image }
+            #elseif REGULAR_TAB
                 if frame.index == 2 {
                     guard manifest.suffix(2).allSatisfy({ $0["sha256"] as? String != row["sha256"] as? String })
                     else { throw Issue.image }
@@ -104,7 +111,9 @@ private enum ProfileCapture {
         try record(
             ["platform": "macos", "run": run, "revision": sourceRevision, "build": build, "frames": manifest],
             to: dest.appendingPathComponent("manifest.json"))
-        #if EMPTY_DOWNLOADS
+        #if FOOTER
+            print("PASS captured \(manifest.count) synthetic sidebar footer frames")
+        #elseif EMPTY_DOWNLOADS
             print("PASS captured \(manifest.count) empty Downloads body frames")
         #elseif LOADING
             print("PASS captured \(manifest.count) synthetic loading frames")
@@ -138,7 +147,16 @@ private enum ProfileCapture {
             defer { try? FileManager.default.removeItem(at: dir) }
             let clipboard = NSPasteboard.withUniqueName()
             defer { clipboard.releaseGlobally() }
-            #if EMPTY_DOWNLOADS
+            #if FOOTER
+                var sample = Workspace()
+                let profile = sample.profiles[0].id
+                sample.spaces = [
+                    AvenSpace(name: "Work", symbol: "briefcase.fill", profileID: profile),
+                    AvenSpace(name: "Home", symbol: "house.fill", profileID: profile),
+                ]
+                sample.selectedSpaceID = sample.spaces[frame.index & 1].id
+                sample.sidebarPosition = frame.right ? .right : .left
+            #elseif EMPTY_DOWNLOADS
                 var sample = Workspace()
                 sample.profiles[0].name = "Work"
             #elseif REGULAR_TAB
@@ -166,7 +184,21 @@ private enum ProfileCapture {
                 engine: nil, stateURL: dir.appendingPathComponent("workspace.json"), pasteboard: clipboard,
                 mirror: sample, monitorDownloadFiles: false)
             defer { store.shutdown() }
-            #if EMPTY_DOWNLOADS
+            #if FOOTER
+                func verifyStore() throws {
+                    let spaces = store.presentationWorkspace.spaces
+                    guard store.hasSpaceSidebar, store.pages.isEmpty, store.librarySection == nil,
+                        store.space.id == sample.selectedSpaceID, store.sidebarPosition == sample.sidebarPosition,
+                        spaces.map(\.id) == sample.spaces.map(\.id),
+                        spaces.map(\.name) == ["Work", "Home"],
+                        spaces.map(\.symbol) == ["briefcase.fill", "house.fill"],
+                        spaces.allSatisfy({ $0.protection == nil && $0.tabs.isEmpty }),
+                        store.downloads.active.isEmpty, store.downloads.items.isEmpty, store.downloads.failure == nil
+                    else { throw Issue.row("\(frame.id) unexpected regular footer state") }
+                }
+                try verifyStore()
+                let content = ReferenceFooter(store: store)
+            #elseif EMPTY_DOWNLOADS
                 func verifyStore() throws {
                     let downloads = store.downloads
                     guard store.pages.isEmpty, store.presentationWorkspace.profiles == sample.profiles,
@@ -239,6 +271,8 @@ private enum ProfileCapture {
                 ]
                 .reduce(UInt32(0)) { ($0 << 8) | UInt32((min(1, max(0, $1)) * 255).rounded()) }
                 let pointer = aven_loading_capture_create(frame.dark ? 1 : 0, UInt32(frame.index), rgba)
+            #elseif FOOTER
+                let pointer = aven_footer_capture_create(1, UInt32(frame.index))
             #elseif REGULAR_TAB
                 let pointer = aven_regular_tab_capture_create(1, Float(size.width), UInt32(frame.index))
             #elseif NEW_TAB
@@ -260,7 +294,7 @@ private enum ProfileCapture {
             host.resize(size)
             #if EMPTY_DOWNLOADS
                 guard host.updateSnapshot(Data("empty".utf8)) else { throw Issue.state }
-            #elseif !NEW_TAB && !REGULAR_TAB && !LOADING
+            #elseif !NEW_TAB && !REGULAR_TAB && !LOADING && !FOOTER
                 guard host.updateSnapshot(Data(String(frame.index).utf8)) else { throw Issue.state }
             #endif
             let content = MountedProfiles(host: host)
@@ -298,7 +332,7 @@ private enum ProfileCapture {
                 })
             else { throw Issue.environment }
             window.setFrameOrigin(origin)
-        #elseif NEW_TAB || REGULAR_TAB || LOADING
+        #elseif NEW_TAB || REGULAR_TAB || LOADING || FOOTER
             // Keep both native controls at rest without moving the guest pointer.
             if window.frame.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation) {
                 #if LOADING
@@ -327,11 +361,11 @@ private enum ProfileCapture {
                     "\(frame.id) attached=\(host.root.window === window) bounds=\(host.root.bounds) expected=\(size)")
             }
         #endif
-        #if REFERENCE && EMPTY_DOWNLOADS
+        #if REFERENCE && (EMPTY_DOWNLOADS || FOOTER)
             try verifyStore()
         #endif
         let result = try frame.capture(root, window: window, dest: dest)
-        #if REFERENCE && EMPTY_DOWNLOADS
+        #if REFERENCE && (EMPTY_DOWNLOADS || FOOTER)
             try verifyStore()
         #elseif EMPTY_DOWNLOADS
             guard host.updateSnapshot(Data()) else { throw Issue.state }

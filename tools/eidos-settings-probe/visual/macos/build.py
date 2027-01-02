@@ -13,6 +13,8 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[3]
 OUT = ROOT / ".local/visual-profile-mac"
+FOOTER_OUT = ROOT / ".local/visual-footer-mac"
+FOOTER_SHA = "3f2654f11f52fbd3bdbbfb73c0e9a5ed873620623b8512cbfec45489d9c674f9"
 DOWNLOADS_OUT = ROOT / ".local/visual-empty-downloads-mac"
 LIBRARY_SHA = "c2786c00cc6e76ec569894b5796c1e838dbe5794d9ad3178b0bcccea60da5046"
 DOWNLOAD_VIEWS_SHA = "b73549de6760bd4e72b887c0015c4a68d2f6f8008163c6528f1e4ad5f0bcc516"
@@ -45,6 +47,45 @@ CONTROLS_SHA = "b3af939bc71d05eb25068f3286b450541d2040d46504b4f71686616558fd9f2f
 FIND = runpy.run_path(str(ROOT / "tools/eidos-find-probe/visual/macos/build.py"))
 git = FIND["git"]
 digest = FIND["digest"]
+
+
+def footer_view(root):
+    """Use the original regular sidebar body and menu, without the tab-window branch."""
+    for name, expected in (
+        ("SidebarFooter", "c3b5b45ff9d730d03e96e7e1e67ea9c770eca19540fea9ff2951e6ca2b0ac6de"),
+        ("AvenView", "466321a7317221bcc11c0fc166d533511804cea5d2b3783ec4425105132655b7"),
+        ("DownloadViews", DOWNLOAD_VIEWS_SHA),
+        ("SpaceSettings", "c90fa1888e2b422c8140aea05b5b872886d496051f1cb877a96c5ebd45ecb7e1"),
+        ("SpaceButtonPress", "498505fc9695f49d28f27a8e483341324f8afb4e2605a8e7fbd76dbbd7b1780c"),
+    ):
+        if digest(root / UI / f"{name}.swift") != expected:
+            raise SystemExit(f"Unexpected {name} reference")
+    lines = (root / UI / "AvenView.swift").read_bytes().splitlines(keepends=True)
+    body = b"".join(lines[846:858] + lines[928:975] + lines[978:990] + lines[991:992])
+    if hashlib.sha256(body).hexdigest() != FOOTER_SHA:
+        raise SystemExit("Unexpected regular footer source")
+    return (
+        rb"""import SwiftUI
+import AvenCore
+import AvenKit
+@testable import AvenUI
+
+struct ReferenceFooter: View {
+    @ObservedObject var store: AvenStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var downloadHover = DownloadHover()
+    private let editingSpace: UUID? = nil
+    private let spaceDraft = SpaceEditorDraft()
+    init(store: AvenStore) { self.store = store }
+    private func begin(_ kind: SpaceSheet) { fatalError("Capture only") }
+    private func begin(_ kind: SpaceSheet, inSpace id: UUID) { fatalError("Capture only") }
+    private func confirmSpaceDeletion(_ space: AvenSpace) { fatalError("Capture only") }
+    private func selectSidebarSpace(_ id: UUID) { fatalError("Capture only") }
+    var body: some View { sidebarFooter }
+"""
+        + body
+        + b"}\n"
+    )
 
 
 def downloads_view(root):
@@ -177,7 +218,7 @@ def verify_new_tab_sources():
     print("New Tab cached reference", PRESET_MAIN, "source equivalent through", NEW_TAB_MAIN)
 
 
-def verify_preset_sources(root, backend, baseline=PRESET_MAIN, *, loading=False, downloads=False):
+def verify_preset_sources(root, backend, baseline=PRESET_MAIN, *, loading=False, downloads=False, footer=False):
     sources = [
         "Package.swift",
         "Package.resolved",
@@ -205,6 +246,8 @@ def verify_preset_sources(root, backend, baseline=PRESET_MAIN, *, loading=False,
     ):
         raise SystemExit("Expected clean preset Eidos revision or identical merged main")
     label = "loading" if loading else "regular tab" if baseline == NEW_TAB_MAIN else "preset"
+    if footer:
+        label = "sidebar footer"
     if downloads:
         label = "empty downloads"
     print(label, "source and object build", baseline, "Eidos", revision, "tree", PRESET_TREE)
@@ -242,18 +285,20 @@ def lorica_objects(root, ref, debug, commands, revision=LORICA):
 
 def link(args, out):
     baseline = PRESET_MAIN if args.presets or args.new_tab else MAIN
-    if args.regular_tab or args.loading or args.empty_downloads:
+    if args.regular_tab or args.loading or args.empty_downloads or args.footer:
         baseline = NEW_TAB_MAIN
     reference_root = FIND["reference_sources"](args.reference_root, baseline)
     candidate = git(ROOT, "rev-parse", "HEAD")
     if git(ROOT, "status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("Expected a clean candidate checkout")
     backend = ROOT.parent / "eidos"
-    if args.presets or args.new_tab or args.regular_tab or args.loading or args.empty_downloads:
+    if args.presets or args.new_tab or args.regular_tab or args.loading or args.empty_downloads or args.footer:
         if candidate == baseline:
             raise SystemExit("Expected a distinct preset candidate")
-        verify_preset_sources(reference_root, backend, baseline, loading=args.loading, downloads=args.empty_downloads)
-        if (args.regular_tab or args.loading or args.empty_downloads) and git(
+        verify_preset_sources(
+            reference_root, backend, baseline, loading=args.loading, downloads=args.empty_downloads, footer=args.footer
+        )
+        if (args.regular_tab or args.loading or args.empty_downloads or args.footer) and git(
             ROOT, "diff", "--name-only", baseline, "HEAD", "--", "assets/icons"
         ):
             raise SystemExit("Candidate icon assets changed")
@@ -283,7 +328,7 @@ def link(args, out):
     maps = [x for i, flag in enumerate(flags) if flag == "-Xcc" for x in flags[i : i + 2]]
     modules = ["AvenCore", "AvenWebKit", "AvenBridge", "CustosMac", "AvenKit", "AvenUI"]
     objects = [p for name in modules for p in sorted((debug / (name + ".build")).glob("*.o"))]
-    if args.regular_tab or args.loading or args.empty_downloads:
+    if args.regular_tab or args.loading or args.empty_downloads or args.footer:
         objects.extend(lorica_objects(reference_root, ref, debug, commands, REGULAR_LORICA))
         catalog = debug / "Aven_AvenKit.bundle/Resources/AvenIcons.json"
         if digest(catalog) != digest(reference_root / "platforms/macos/Sources/AvenKit/Resources/AvenIcons.json"):
@@ -292,7 +337,11 @@ def link(args, out):
         objects.extend(lorica_objects(reference_root, ref, debug, commands))
     with tempfile.TemporaryDirectory(dir=out) as directory:
         work = Path(directory)
-        if args.empty_downloads:
+        if args.footer:
+            extracted = work / "ReferenceFooter.swift"
+            extracted.write_bytes(footer_view(reference_root))
+            print("Sidebar footer", FOOTER_SHA, "generated", digest(extracted))
+        elif args.empty_downloads:
             extracted = work / "ReferenceDownloads.swift"
             extracted.write_bytes(downloads_view(reference_root))
             print("Library Downloads body", DOWNLOAD_BODY_SHA, "generated", digest(extracted))
@@ -332,7 +381,9 @@ def link(args, out):
             "-lsqlite3",
         ]
         header = SOURCE.parent / ("NewTabCapture.h" if args.new_tab else "ProfileCapture.h")
-        if args.empty_downloads:
+        if args.footer:
+            header = SOURCE.parent / "FooterCapture.h"
+        elif args.empty_downloads:
             header = SOURCE.parents[1] / "native/DownloadProbe.h"
         elif args.loading:
             header = SOURCE.parent / "LoadingCapture.h"
@@ -392,6 +443,7 @@ def link(args, out):
                     out / "cache",
                     *(["-D", "PRESETS"] if args.presets else []),
                     *(["-D", "NEW_TAB"] if args.new_tab else []),
+                    *(["-D", "FOOTER"] if args.footer else []),
                     *(["-D", "REGULAR_TAB"] if args.regular_tab else []),
                     *(["-D", "EMPTY_DOWNLOADS"] if args.empty_downloads else []),
                     *(["-D", "LOADING"] if args.loading else []),
@@ -421,12 +473,15 @@ def main():
         "--empty-downloads", action="store_true", help="Capture the empty Downloads body without the rail"
     )
     mode.add_argument("--loading", action="store_true", help="Capture static page loading fractions")
+    mode.add_argument("--footer", action="store_true", help="Capture the resting regular sidebar footer")
     mode.add_argument("--regular-tab", action="store_true", help="Capture resting regular sidebar tab states")
     mode.add_argument("--new-tab", action="store_true", help="Capture the resting sidebar New Tab button")
     mode.add_argument("--presets", action="store_true", help="Capture the standalone Space preset grid")
     args = parser.parse_args()
     out = NEW_TAB_OUT if args.new_tab else PRESET_OUT if args.presets else OUT
-    if args.empty_downloads:
+    if args.footer:
+        out = FOOTER_OUT
+    elif args.empty_downloads:
         out = DOWNLOADS_OUT
     elif args.loading:
         out = LOADING_OUT
