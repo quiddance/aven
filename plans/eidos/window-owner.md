@@ -299,6 +299,15 @@ footer requests Library Downloads. Windows still requests the compact
 flyout and can enter this section separately through Library. Neither
 request opens a section until the owner sends an authorized frame.
 
+The [shared opening](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowDrawer.swift)
+validates the active page, window, Space and owner context for either section.
+The [Downloads owner](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowDownloads.swift)
+uses one request ticket per accepted response. A replacement invalidates prior
+row actions even under the same query. This preview scopes all results to the
+selected regular profile, including All Profiles. The
+[owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowToolbarTests.swift)
+exercise repeated queries, request replay, loss of access and reentrant changes.
+
 A Downloads grant carries the opening, style, width, search generation,
 searching flag, revision, selection lifetime and a filtered
 [Downloads frame](../../platforms/desktop/download-view/src/lib.rs).
