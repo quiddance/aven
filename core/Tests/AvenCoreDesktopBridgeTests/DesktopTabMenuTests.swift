@@ -119,6 +119,33 @@ final class DesktopTabMenuTests: XCTestCase {
         XCTAssertNil(dismissed.resolve(action(dismissed, "window"), current: source))
     }
 
+    func testIdenticalSidebarRefreshRevokesPreviousMenuPresentation() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let workspace = model()
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let shown = try XCTUnwrap(binding.present(state))
+        let scope = Menu.Scope(window: state.windowID, space: state.spaceID, generation: shown.token)
+        let opening = Menu(scope: scope, owner: owner, tab: tab)
+        var source = Menu.Source(
+            workspace: .init(
+                scope: scope, admitted: binding.isCurrent(state, presentation: shown.token), availability: .windows),
+            host: .windows(row: 4, duplicate: true, window: 5))
+        try check(opening, source)
+        let refreshed = try XCTUnwrap(binding.present(state))
+        XCTAssertNotEqual(shown.token, refreshed.token)
+        XCTAssertTrue(binding.isCurrent(state))
+        XCTAssertTrue(binding.isCurrent(state, presentation: refreshed.token))
+        source.workspace.admitted = binding.isCurrent(state, presentation: shown.token)
+        XCTAssertFalse(source.workspace.admitted)
+        XCTAssertNil(opening.resolve(action(opening, "duplicate"), current: source))
+        binding.retire()
+        XCTAssertFalse(binding.isCurrent(state, presentation: refreshed.token))
+    }
+
     func testWindowsTicketIdentityAvailabilityAndNoCommit() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

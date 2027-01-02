@@ -26,9 +26,9 @@ private func checkRowMenus(
                 ? Menu(scope: scope, owner: owner, tab: tab)
                 : Menu(scope: scope, macSource: store, tab: tab)
             defer { menu.retire() }
-            let source = Menu.Source(
+            var source = Menu.Source(
                 workspace: .init(
-                    scope: scope, admitted: binding.isCurrent(state),
+                    scope: scope, admitted: binding.isCurrent(state, presentation: shown.token),
                     availability: windows
                         ? .windows
                         : .macOS(
@@ -39,7 +39,8 @@ private func checkRowMenus(
             try send(Data(shown.token.uuidString.utf8))
             try send(shown.bytes)
             try send(frame)
-            guard let reply = readLine(), binding.isCurrent(state) else { return false }
+            guard let reply = readLine() else { return false }
+            source.workspace.admitted = binding.isCurrent(state, presentation: shown.token)
             let bytes = Data(reply.utf8)
             guard menu.resolve(bytes, current: source) == effect, menu.resolve(bytes, current: source) == nil
             else { return false }
