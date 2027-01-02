@@ -88,3 +88,27 @@ other Space and New Space target a background tab while preserving selection,
 address and Find field identities and the query `東京 / café`. Browser
 dispatch, native popup positioning, keyboard tracking, focus and transitions
 remain unverified.
+
+### Rename while Find stays open
+
+QUI-813 continues the consumed Rename action with the existing
+[inline editor](sidebar-view.md#inline-tab-title--qui-812). The next window
+revision keeps the heading and rows, the Find document and its live query.
+It renews the toolbar actions for the same page and navigation mode.
+Address-only toolbars also retain page identity. A new page or a sibling
+action cannot inherit an earlier editing session.
+
+The host supplies current access and selection for presentation, edits,
+completion and Windows retry. Call `retireTabMenu()` on success, dismissal
+or withdrawal. Clear the root after rejected delivery. A failed Windows
+save can resume only on the submitted window revision. The synthetic
+exchange exercises a background row, Return, duplicate rejection and
+Windows retry. It checks the original tab selection, address and Find
+controls, query and workspace revision without writing the new title.
+
+Sources checked 2 January 2027 UTC were Aven main `23767030`, TabSidebar.swift,
+TabDrag.swift and SidebarSpaces.h, and the QUI-812 shared editor. See
+[window tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowTabMenuTests.swift)
+and [host regressions](../../platforms/desktop/desktop-view/tests/support/rename.rs).
+These checks do not establish native keyboard delivery, focus restoration,
+persistence, accessibility, motion or pixel parity.
