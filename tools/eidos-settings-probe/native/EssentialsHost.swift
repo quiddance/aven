@@ -156,7 +156,16 @@ private final class EssentialsHost {
             else { fatalError("Expected just the leading globe and title for \(name)") }
             let expected = NSFont.systemFont(ofSize: 13, weight: active ? .medium : .regular)
             precondition(button.bounds.height == 37 && text.convert(text.bounds, to: button).minX == 37)
-            precondition(text.font?.pointSize == 13 && text.font?.fontName == expected.fontName)
+            // AppKit resolves the system font alias when applying its descriptor.
+            // Compare the resolved face and weight, including the displayed text.
+            guard let expectedFace = NSFont(descriptor: expected.fontDescriptor, size: 13),
+                let applied = text.font,
+                let displayed = text.attributedStringValue.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            else { fatalError("Missing regular tab font") }
+            for font in [applied, displayed] {
+                precondition(font.pointSize == 13 && font.fontName == expectedFace.fontName)
+                precondition(NSFontManager.shared.weight(of: font) == NSFontManager.shared.weight(of: expected))
+            }
             return (button, text)
         }
         return [
