@@ -25,6 +25,36 @@ struct CopyLink {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Editing {
+    style: String,
+    icon: bool,
+    rename: bool,
+    #[serde(default, deserialize_with = "present")]
+    muted: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    placement: Option<bool>,
+}
+
+impl Editing {
+    fn valid(&self, pin: bool, destinations: bool) -> bool {
+        if self.style == "mac" {
+            return self.icon && self.rename && self.muted.is_some() && self.placement.is_none();
+        }
+        if !self.icon && !self.rename && self.muted.is_none() {
+            return false;
+        }
+        // WinUI's placement binder supplies Pin after Rename. The legacy
+        // standalone Pin precedes Rename and cannot offer other destinations.
+        match self.placement {
+            Some(true) => self.rename && pin,
+            Some(false) => false,
+            None => !(self.rename && pin && destinations),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Folders {
     style: String,
     labels: Vec<String>,
@@ -44,6 +74,8 @@ struct Frame {
     new_window: Availability,
     #[serde(default, deserialize_with = "present")]
     copy_link: Option<Object<CopyLink>>,
+    #[serde(default, deserialize_with = "present")]
+    editing: Option<Object<Editing>>,
     #[serde(default, deserialize_with = "present")]
     split_view: Option<String>,
     #[serde(default, deserialize_with = "present")]
@@ -106,6 +138,7 @@ impl Frame {
             duplicate,
             new_window,
             copy_link,
+            editing,
             split_view,
             pin,
             folders,
@@ -115,6 +148,7 @@ impl Frame {
         // These offers may be omitted independently, but belong to one host.
         let mut styles = [
             copy_link.as_ref().map(|Object(link)| link.style.as_str()),
+            editing.as_ref().map(|Object(edit)| edit.style.as_str()),
             split_view.as_deref(),
             pin.as_deref(),
             folders.as_ref().map(|Object(f)| f.style.as_str()),
@@ -156,25 +190,48 @@ impl Frame {
             let index = if mac { 0 } else { items.len() };
             items.insert(index, action("split", "Open in Split View", true));
         }
+        let mut commands = Vec::new();
         if let Some(Object(link)) = &copy_link {
-            let title = if mac { "Copy Clean Link" } else { "Copy Link" };
-            let copy = action("copy", title, link.enabled);
-            if mac {
-                items.splice(
-                    0..0,
-                    [
-                        copy,
-                        action("exact", "Copy Exact URL", link.enabled),
-                        MenuItem::Separator,
-                    ],
-                );
-            } else if link.enabled {
-                items.push(copy);
-            } else {
-                // WinUI collapses unavailable actions at opening.
+            if !mac && !link.enabled {
                 return None;
             }
+            let title = if mac { "Copy Clean Link" } else { "Copy Link" };
+            commands.push(action("copy", title, link.enabled));
+            if mac {
+                commands.push(action("exact", "Copy Exact URL", link.enabled));
+                commands.push(MenuItem::Separator);
+            }
         }
+        let mut windows_rename = None;
+        if let Some(Object(edit)) = &editing {
+            if !edit.valid(pin.is_some(), folders.is_some() || essentials.is_some()) {
+                return None;
+            }
+            if edit.icon {
+                commands.push(action("icon", "Change Icon…", true));
+            }
+            if edit.rename {
+                let rename = action("rename", "Rename…", true);
+                if mac {
+                    commands.push(rename);
+                } else {
+                    windows_rename = Some((rename, edit.placement.is_some()));
+                }
+            }
+            if let Some(muted) = edit.muted {
+                let (suffix, title) = if muted {
+                    ("unmute", "Unmute")
+                } else {
+                    ("mute", "Mute")
+                };
+                commands.push(action(suffix, title, true));
+            }
+            if mac {
+                commands.push(MenuItem::Separator);
+            }
+        }
+        let index = if mac { 0 } else { items.len() };
+        items.splice(index..index, commands);
         if let Some(Object(website)) = website_profile {
             let target = ProfileTarget::Website;
             let children = website.project(target, |choice| {
@@ -197,11 +254,16 @@ impl Frame {
                 items: children,
             });
         }
+        let before_pin = items.len();
         if pin.is_some() {
             if mac {
                 items.push(MenuItem::Separator);
             }
             items.push(action("pin", "Pin", true));
+        }
+        if let Some((rename, placement)) = windows_rename {
+            let index = if placement { before_pin } else { items.len() };
+            items.insert(index, rename);
         }
         if essentials == Some(true) {
             items.push(action("essential", "Add to Essentials", true));
