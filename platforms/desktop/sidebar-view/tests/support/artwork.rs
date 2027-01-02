@@ -251,3 +251,140 @@ fn tile_revisions_are_independent_and_expire_together_on_replacement() {
     ));
     assert!(text(&ui, GLOBE));
 }
+
+fn row(p: Platform, tab: usize, role: &str, revision: u64, kind: &str) -> Value {
+    let mut f = frame(p, revision, kind, "");
+    let fields = f.as_object_mut().unwrap();
+    fields.remove("label");
+    fields.remove("help");
+    f["tab"] = json!(id(tab));
+    f["role"] = json!(role);
+    f
+}
+
+fn deliver(view: &SidebarView, p: Platform, frame: Value, bytes: &[u8]) -> bool {
+    view.apply_row_icon(
+        p,
+        TOKEN,
+        frame["tab"].as_str().unwrap(),
+        frame["revision"].as_u64().unwrap(),
+        Some((frame.to_string().as_bytes(), bytes)),
+    )
+}
+
+#[test]
+fn ordinary_icons_keep_labels_actions_and_native_leading_slots() {
+    for p in [Platform::Mac, Platform::Windows] {
+        let (mut ui, view, events) = mount();
+        let pin = node(&ui, "Pinned");
+        let regular = node(&ui, "Regular");
+        let pane = node(&ui, "Split View, Right, Active");
+        assert!(deliver(&view, p, row(p, 3, "pin", 1, "favicon"), PNG));
+        let image = request(&mut ui);
+        assert_eq!(status(&mut ui, image, [1, 32, 32, 0]), 1);
+        assert!(deliver(&view, p, row(p, 7, "regular", 1, "globe"), &[]));
+        assert!(deliver(&view, p, row(p, 6, "pin", 1, "folio"), &[]));
+        assert!(!deliver(&view, p, row(p, 8, "regular", 1, "globe"), &[]));
+        assert!(!deliver(&view, p, row(p, 2, "pin", 1, "globe"), &[]));
+        assert_eq!(pin, node(&ui, "Pinned"));
+        assert_eq!(regular, node(&ui, "Regular"));
+        assert_eq!(pane, node(&ui, "Split View, Right, Active"));
+        let folder_pin = node(&ui, "📂 \"Notes\", In tab selection");
+        let title = ui
+            .inspect()
+            .into_iter()
+            .find(|n| n.text == "Pinned")
+            .unwrap()
+            .id;
+        let mut frames = std::collections::HashMap::new();
+        super::essentials::layout(&mut ui, 244., &mut frames);
+        let icon = frames[&image.0];
+        let button = frames[&pin];
+        assert_eq!((icon.width, icon.height), (16., 16.));
+        assert_eq!(icon.y + 8., (button.y + button.height / 2.).round());
+        if p == Platform::Mac {
+            assert_eq!(frames[&title].x - button.x, 37.);
+        } else {
+            assert_eq!(frames[&title].x - icon.x, 27.);
+        }
+        assert_eq!(click(&mut ui, image.0), 0);
+        for (button, tab) in [(pin, 3), (regular, 7), (folder_pin, 6)] {
+            assert_eq!(click(&mut ui, button), 1);
+            assert!(events.borrow_mut().pop().unwrap().action == Action::Activate(id(tab)));
+        }
+    }
+}
+
+#[test]
+fn icon_authority_is_limited_to_current_placement_and_cannot_rename_a_row() {
+    let p = Platform::Mac;
+    let (mut ui, view, events) = mount();
+    let pin = node(&ui, "Pinned");
+    let mut injected = row(p, 3, "pin", 1, "globe");
+    injected["label"] = json!("Spoofed");
+    assert!(!deliver(&view, p, injected, &[]));
+    assert!(!deliver(&view, p, row(p, 3, "regular", 2, "globe"), &[]));
+    assert!(deliver(&view, p, row(p, 3, "pin", 3, "favicon"), PNG));
+    let old = request(&mut ui);
+    let mut data: Value = serde_json::from_slice(DATA).unwrap();
+    let rows = data["rows"].as_array_mut().unwrap();
+    let item = rows.remove(1);
+    rows.push(json!({"regular":item["pin"]}));
+    assert!(view.apply(W, S, Some((TOKEN, data.to_string().as_bytes()))));
+    assert!(!text(&ui, GLOBE));
+    assert!(!deliver(&view, p, row(p, 3, "pin", 3, "favicon"), PNG));
+    assert!(deliver(&view, p, row(p, 3, "regular", 4, "folio"), &[]));
+    status(&mut ui, old, [2, 0, 0, 1]);
+    assert!(text(&ui, "\u{F0C0}"));
+    assert_eq!(node(&ui, "Pinned"), pin);
+    batch(|| {
+        assert!(!view.apply(W, S, None));
+        click(&mut ui, pin);
+    });
+    assert!(events.borrow().is_empty());
+    assert!(!deliver(&view, p, row(p, 3, "regular", 5, "folio"), &[]));
+}
+
+#[test]
+fn ordinary_image_budget_releases_superseded_bytes_and_reserves_tile_capacity() {
+    let p = Platform::Windows;
+    let (_ui, view, _events) = mount();
+    let mut data: Value = serde_json::from_slice(DATA).unwrap();
+    let rows = data["rows"].as_array_mut().unwrap();
+    for n in 120..129 {
+        rows.push(
+            json!({"regular":{"tab":{"id":id(n),"title":"Web","active":false,"selected":false}}}),
+        );
+    }
+    assert!(view.apply(W, S, Some((TOKEN, data.to_string().as_bytes()))));
+    let mut encoded = PNG.to_vec();
+    encoded.resize(1 << 20, 0);
+    for n in 120..128 {
+        assert!(deliver(
+            &view,
+            p,
+            row(p, n, "regular", 1, "favicon"),
+            &encoded
+        ));
+    }
+    assert!(!deliver(
+        &view,
+        p,
+        row(p, 128, "regular", 1, "favicon"),
+        PNG
+    ));
+    assert!(apply(&view, p, frame(p, 1, "favicon", ""), PNG));
+    assert!(deliver(&view, p, row(p, 120, "regular", 2, "globe"), &[]));
+    assert!(!deliver(
+        &view,
+        p,
+        row(p, 128, "regular", 1, "favicon"),
+        PNG
+    ));
+    assert!(deliver(
+        &view,
+        p,
+        row(p, 128, "regular", 2, "favicon"),
+        &encoded
+    ));
+}

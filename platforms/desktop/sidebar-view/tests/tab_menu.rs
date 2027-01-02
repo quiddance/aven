@@ -1140,3 +1140,34 @@ fn edit_labels_and_divider_count_toward_the_complete_native_budget() {
 
 #[path = "support/rename.rs"]
 mod rename;
+
+#[test]
+fn changing_an_icon_does_not_retire_or_renew_an_open_menu() {
+    use aven_sidebar_view::footer::Platform;
+
+    let (mut ui, view, events) = mount();
+    assert!(apply(&view, 1, &frame(1)));
+    let target = node(&ui, "Regular");
+    let current = open(&mut ui, target);
+    for (revision, kind) in [(1, "globe"), (2, "folio")] {
+        let art = json!({
+            "version":1, "window":id(0), "space":id(1), "presentation":id(201),
+            "tab":id(7), "style":"mac", "role":"regular", "revision":revision,
+            "kind":kind, "icon":""
+        });
+        assert!(view.apply_row_icon(
+            Platform::Mac,
+            &id(201),
+            &id(7),
+            revision,
+            Some((art.to_string().as_bytes(), &[]))
+        ));
+        assert_eq!(target, node(&ui, "Regular"));
+    }
+    invoke(&mut ui, &current, 2);
+    invoke(&mut ui, &current, 1);
+    assert_eq!(
+        *events.borrow(),
+        [format!("1|{}|1|window", id(101)).into_bytes()]
+    );
+}

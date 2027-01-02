@@ -50,6 +50,7 @@ impl Intent {
 #[derive(Clone, PartialEq)]
 struct Control {
     essential_generation: Option<u64>,
+    icon_role: Option<tab_icon::Role>,
     intent: Intent,
     menu: Option<tab_menu::Opening>,
     editor: Option<rename::Editor>,
@@ -127,6 +128,7 @@ impl Item {
                 _ => Action::Activate(key),
             };
             Control {
+                icon_role: tab_icon::Role::for_row(row),
                 essential_generation: matches!(row, Row::Essential { .. }).then_some(generation),
                 menu: None,
                 editor: None,
@@ -161,6 +163,7 @@ impl Item {
                 let status = if *collapsed { "Collapsed" } else { "Expanded" };
                 vec![Control {
                     essential_generation: None,
+                    icon_role: None,
                     menu: None,
                     editor: None,
                     intent: intent(Action::ToggleFolder(id.as_str().into())),
@@ -172,6 +175,7 @@ impl Item {
             }
             Row::NewTab {} => vec![Control {
                 essential_generation: None,
+                icon_role: None,
                 menu: None,
                 editor: None,
                 intent: intent(Action::NewTab),
@@ -206,8 +210,7 @@ fn essentials(ui: &mut Ui, items: Signal<Vec<Item>>, send: Emit, decorations: Rc
         |tile| (tile.essential_generation, tile.intent.action.clone()),
         move |ui, tile| {
             let generation = tile.with(|c| c.essential_generation.unwrap());
-            let face = counts::Tile::new(&tile, &decorations);
-            button(ui, tile, generation, send.clone(), None, Some(face));
+            button(ui, tile, generation, send.clone(), None, &decorations);
         },
     );
     grid.style(move || {
@@ -226,15 +229,16 @@ fn button(
     generation: u64,
     emit: Emit,
     menus: Option<&Rc<tab_menu::Binding>>,
-    decorations: Option<counts::Tile>,
+    decorations: &counts::Binding,
 ) {
     let menu = control.clone();
     let selected = control.clone();
     let click = control.clone();
     let label = control.clone();
     let status = control.clone();
-    let tile = decorations.is_some();
-    let face = decorations.as_ref().map(|t| t.face.clone());
+    let tile = control.with(|c| c.essential_generation.is_some());
+    let art = tab_icon::current(&control, decorations.faces.clone());
+    let face = art.clone();
     let row = ui.selectable_row(
         label.with(|item| item.label.clone()),
         move || selected.with(|item| item.active),
@@ -243,8 +247,11 @@ fn button(
             emit(generation, intent, opening, tile);
         },
         |ui| {
-            if let Some(tile) = decorations {
+            if tile {
+                let tile = counts::Tile::new(&control, decorations, art.unwrap());
                 counts::content(ui, control, tile);
+            } else if let Some(face) = art {
+                tab_icon::row_content(ui, control, face);
             } else {
                 ui.text(move || control.with(|item| item.title.clone()));
                 ui.text(move || status.with(|item| item.status.clone()));
@@ -252,6 +259,7 @@ fn button(
         },
     );
     let tokens = ui.tokens();
+    let layout = face.clone();
     row.style(move || {
         let mut style = tokens.list_item_style();
         if tile {
@@ -259,13 +267,15 @@ fn button(
             style.padding_y = Some(0.);
             style.height = Some(TILE_HEIGHT);
             style.shrink = 0.;
+        } else if let Some(art) = layout.as_ref().and_then(|face| face.get()) {
+            art.row_style(&mut style);
         }
         style
     });
     if let Some(binding) = menus.filter(|_| menu.with(|c| c.menu.is_some())) {
         binding.attach(ui, &row, menu);
     }
-    if let Some(face) = face {
+    if let Some(face) = face.filter(|_| tile) {
         tab_icon::bind(&row, label, face);
     } else {
         row.button_accessible_label(move || label.with(|item| item.label.clone()));
@@ -364,6 +374,7 @@ impl SidebarView {
         empty::mount(ui, items.clone(), empty::Section::Essentials);
         let heading = heading(ui);
         empty::mount(ui, items.clone(), empty::Section::Pins);
+        let decorations = counts.clone();
         ui.for_each_keyed(
             move || {
                 rows.with(|rows| {
@@ -383,6 +394,7 @@ impl SidebarView {
                 let depth = item.clone();
                 let send = send.clone();
                 let menus = targets.clone();
+                let decorations = decorations.clone();
                 ui.for_each_keyed(
                     move || item.with(|row| row.controls.clone()),
                     // Keep neighbors and the same retry field mounted. A new
@@ -398,7 +410,14 @@ impl SidebarView {
                         if let Some(editor) = control.with(|item| item.editor.clone()) {
                             editor.mount(ui, control.with(|item| item.active));
                         } else {
-                            button(ui, control, generation, send.clone(), menus.as_ref(), None)
+                            button(
+                                ui,
+                                control,
+                                generation,
+                                send.clone(),
+                                menus.as_ref(),
+                                &decorations,
+                            )
                         }
                     },
                 )
