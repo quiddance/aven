@@ -981,3 +981,6 @@ mod icons;
 
 #[path = "profile_editor/emoji.rs"]
 mod emoji;
+
+#[path = "profile_editor/tab_icon.rs"]
+mod tab_icon;

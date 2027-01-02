@@ -8,10 +8,18 @@ use eidos::{
 
 const COLUMNS: usize = 6;
 
+pub(super) fn emoji_row(ui: &mut Ui, field: impl FnOnce(&mut Ui)) {
+    ui.row(style! {gap:8,shrink:0,align:Align::Center}, |ui| {
+        ui.decorative_text(|| "Emoji".into())
+            .style(|| style! {grow:1});
+        field(ui);
+    });
+}
+
 fn section(
     ui: &mut Ui,
     mac: bool,
-    reset: Option<impl Fn() + 'static>,
+    reset: Option<(&'static str, impl Fn() + 'static)>,
     emoji: Option<&dyn Fn(&mut Ui)>,
     enabled: impl Fn() -> bool + 'static,
     viewport: impl FnOnce(&mut Ui),
@@ -28,18 +36,14 @@ fn section(
             scroll(ui);
             if let Some(field) = emoji {
                 ui.separator(eidos::Orientation::Horizontal);
-                ui.row(style! {gap:8,shrink:0,align:Align::Center}, |ui| {
-                    ui.decorative_text(|| "Emoji".into())
-                        .style(|| style! {grow:1});
-                    field(ui);
-                });
+                emoji_row(ui, field);
             }
         });
-    } else if let Some(reset) = reset {
+    } else if let Some((title, reset)) = reset {
         ui.column(style! {gap:10,shrink:0}, |ui| {
             scroll(ui);
             ui.row(style! {shrink:0,gap:6,align:Align::Center}, |ui| {
-                ui.button("Use Default", reset)
+                ui.button(title, reset)
                     .style(move || style! {enabled:enabled()});
                 if let Some(field) = emoji {
                     ui.column(style! {grow:1}, |_| {});
@@ -55,7 +59,7 @@ fn section(
 pub(super) fn render(
     ui: &mut Ui,
     mac: bool,
-    reset: Option<i32>,
+    reset: Option<(&'static str, i32)>,
     emoji: Option<&dyn Fn(&mut Ui)>,
     selected: impl Fn() -> i32 + Clone + 'static,
     enabled: impl Fn() -> bool + Clone + 'static,
@@ -63,9 +67,9 @@ pub(super) fn render(
 ) {
     let initial = untrack(&selected);
     let scheme = ui.color_scheme();
-    let reset = reset.map(|value| {
+    let reset = reset.map(|(title, value)| {
         let pick = choose.clone();
-        move || pick(value)
+        (title, move || pick(value))
     });
     section(ui, mac, reset, emoji, enabled.clone(), |ui| {
         ui.row(style! {}, |ui| {
