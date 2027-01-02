@@ -23,6 +23,11 @@ constexpr Choice choices[] = {
     {L"Resume Interrupted.zip", L"\uE768", "23|resume"},
 };
 
+constexpr Choice revealControls[] = {
+    {L"Show Row 0 in File Explorer", L"\uE838", "50|reveal"},
+    {L"Actions for Row 0", L"\uE712", nullptr},
+};
+
 struct Rows {
   std::vector<winrt::hstring> text;
   std::vector<controls::ProgressBar> bars;
@@ -70,20 +75,32 @@ struct Rows {
     Require(bars[1].Value() == 0.28 &&
                 AX::GetAccessibilityView(bars[1]) == View::Raw,
             "unknown progress must be stationary and decorative");
-    Require(buttons.size() == std::size(choices), "wrong action count");
+    VerifyControls(choices);
+  }
+
+  void VerifyReveal() const {
+    Require(text == std::vector<winrt::hstring>{L"Row 0", L"Completed"} &&
+                bars.empty(),
+            "wrong completed Library row");
+    VerifyControls(revealControls);
+  }
+
+  template <size_t N>
+  void VerifyControls(const Choice (&expected)[N]) const {
+    Require(buttons.size() == N, "wrong action count");
     for (size_t i = 0; i < buttons.size(); ++i) {
       auto button = buttons[i];
       Require(button.IsEnabled() &&
                   button.Visibility() == xaml::Visibility::Visible &&
-                  AX::GetName(button) == choices[i].name &&
+                  AX::GetName(button) == expected[i].name &&
                   winrt::unbox_value<winrt::hstring>(
                       controls::ToolTipService::GetToolTip(button)) ==
-                      choices[i].name,
+                      expected[i].name,
               "wrong download action name, tooltip or order");
       auto children = button.Content().as<controls::Canvas>().Children();
       Require(children.Size() == 1, "wrong action content");
       auto glyph = children.GetAt(0).as<controls::TextBlock>();
-      Require(glyph.Text() == choices[i].glyph &&
+      Require(glyph.Text() == expected[i].glyph &&
                   AX::GetAccessibilityView(glyph) == View::Raw &&
                   glyph.FontFamily().Source() ==
                       L"ms-appx:///AvenIcons.ttf#Aven Interface Icons",
@@ -97,6 +114,8 @@ struct Probe : HiddenHost<Probe> {
   size_t index{};
   bool delivered{}, cleared{};
 
+  bool Reveal() const { return index == std::size(choices); }
+
   void Empty() {
     Rows rows;
     rows.Collect(surface.root);
@@ -105,17 +124,21 @@ struct Probe : HiddenHost<Probe> {
   }
 
   void Mount() {
-    auto* app = aven_download_probe_create(
-        {reinterpret_cast<const uint8_t*>(owner.data()), owner.size()}, 2);
+    const EidosBytes windowId{reinterpret_cast<const uint8_t*>(owner.data()),
+                              owner.size()};
+    auto* app = Reveal() ? aven_download_reveal_probe_create(windowId, 2)
+                         : aven_download_probe_create(windowId, 2);
     Require(app != nullptr, "missing download factory");
     surface.Attach(panel, app, this, [](void* context, EidosBytes payload) {
       auto& probe = *static_cast<Probe*>(context);
       Require(payload.data && !probe.delivered &&
-                  probe.index < std::size(choices) && probe.cleared,
+                  probe.index <= std::size(choices) && probe.cleared,
               "duplicate or premature download delivery");
-      const auto expected =
-          "1|" + std::string(owner) + "|" + std::string(token) +
-          "|AAAAAAAA-BBBB-CCCC-DDDD-0000000000" + choices[probe.index].suffix;
+      const auto expected = "1|" + std::string(owner) + "|" +
+                            std::string(token) +
+                            "|AAAAAAAA-BBBB-CCCC-DDDD-0000000000" +
+                            (probe.Reveal() ? revealControls[0].suffix
+                                            : choices[probe.index].suffix);
       Require(std::string_view(reinterpret_cast<const char*>(payload.data),
                                payload.len) == expected,
               "wrong download scope or decision");
@@ -127,12 +150,20 @@ struct Probe : HiddenHost<Probe> {
 
   void Exercise() {
     phase = "download snapshot";
-    surface.Snapshot(snapshot);
+    if (Reveal()) {
+      phase = "download Reveal snapshot";
+      surface.Snapshot("reveal");
+    } else {
+      surface.Snapshot(snapshot);
+    }
     Rows rows;
     rows.Collect(surface.root);
-    rows.Verify();
+    if (Reveal())
+      rows.VerifyReveal();
+    else
+      rows.Verify();
     phase = "download invocation";
-    auto button = rows.buttons[index];
+    auto button = rows.buttons[Reveal() ? 0 : index];
     unsigned clicks = 0;
     auto revoke = button.Click(
         winrt::auto_revoke, [&clicks](auto const&, auto const&) { ++clicks; });
@@ -151,7 +182,7 @@ struct Probe : HiddenHost<Probe> {
     Empty();
     panel.Children().Clear();
     surface.Dispose();
-    if (++index == std::size(choices)) {
+    if (++index > std::size(choices)) {
       Shutdown();
       return;
     }
@@ -164,6 +195,7 @@ struct Probe : HiddenHost<Probe> {
 
 int wmain() {
   RunHidden<Probe>();
+  std::fputs("PASS: WinUI Library Reveal, scoped delivery and clear\n", stderr);
   std::fputs("PASS: WinUI download rows, progress, scoped controls and clear\n",
              stderr);
   return 0;
