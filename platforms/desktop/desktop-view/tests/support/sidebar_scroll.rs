@@ -108,3 +108,72 @@ fn long_sidebar_scrolls_only_rows_and_keeps_footer_in_bounds() {
         }
     }
 }
+
+#[test]
+fn ungranted_and_consumed_footers_leave_long_lists_bounded() {
+    for host in [Host::Mac, Host::Windows] {
+        for page in [false, true] {
+            let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+            if page {
+                aven_desktop_view::mount_window_with_page(&mut ui, WINDOW.into(), host).unwrap();
+            } else {
+                mount_window_with_toolbar(&mut ui, WINDOW.into(), host).unwrap();
+            }
+            let plain = |revision, count| {
+                let mut data = snapshot(host, revision, count);
+                data["content"].as_object_mut().unwrap().remove("footer");
+                data
+            };
+            assert!(send(&mut ui, &plain(1, 64)));
+            let stable = |ui: &Ui| {
+                (
+                    ["Research", "Find in page", "Page 1", "Page 64"].map(|s| node(ui, s).id),
+                    back_button(ui),
+                    ui.inspect().iter().find(|n| n.kind == 9).map(|n| n.id),
+                )
+            };
+            let controls = stable(&ui);
+            let [title, find, first, last] = controls.0;
+            let list = scroller(&ui, first).unwrap();
+            let mut bounds = Geometry::new();
+            let verify = |ui: &mut Ui, bounds: &mut Geometry| {
+                assert_eq!(stable(ui), controls);
+                assert!(ui.inspect().iter().all(|n| n.label != "Downloads"));
+                assert_eq!(node(ui, "Find in page").text, "seed");
+                layout(ui, (900., 700.), bounds);
+                let view = bounds[&list];
+                assert!(
+                    view.height > 0. && view.y + view.height <= 700.,
+                    "unbounded list {view:?}"
+                );
+                assert!(bounds[&last].y - bounds[&first].y > view.height);
+                assert!(bounds[&title].y + bounds[&title].height <= view.y);
+                (
+                    view,
+                    bounds[&title],
+                    bounds[&find],
+                    bounds[&controls.1],
+                    controls.2.map(|id| bounds[&id]),
+                )
+            };
+            let initial = verify(&mut ui, &mut bounds);
+            assert!(send(&mut ui, &snapshot(host, 2, 64)));
+            layout(&mut ui, (900., 700.), &mut bounds);
+            assert!(bounds[&list].height < initial.0.height);
+            let download = node(&ui, "Downloads").id;
+            assert_eq!(event(&mut ui, download, 0, ""), 1);
+            let events = drain(&mut ui);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0]["kind"], "footer");
+            assert_eq!(initial, verify(&mut ui, &mut bounds));
+            assert!(send(&mut ui, &snapshot(host, 3, 64)));
+            layout(&mut ui, (900., 700.), &mut bounds);
+            assert!(send(&mut ui, &plain(4, 64)));
+            assert_eq!(initial, verify(&mut ui, &mut bounds));
+            assert!(send(&mut ui, &plain(5, 2)));
+            layout(&mut ui, (900., 700.), &mut bounds);
+            assert!(bounds[&list].height < initial.0.height);
+            assert!(bounds[&list].height >= bounds[&first].height * 2.);
+        }
+    }
+}

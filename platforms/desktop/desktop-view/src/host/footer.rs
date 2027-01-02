@@ -157,12 +157,11 @@ impl Slot {
 
     pub(crate) fn fill_available(&self, element: &Element) {
         let scope = self.scope.clone();
+        // Without a footer, short lists keep their intrinsic height. Long lists
+        // still need a bounded parent, even immediately after a footer action.
         element.style(move || {
-            if scope.with(Option::is_some) {
-                style! {grow:1,shrink:1,min_height:0}
-            } else {
-                Default::default()
-            }
+            let grow = if scope.with(Option::is_some) { 1. } else { 0. };
+            style! {grow:grow,shrink:1,min_height:0}
         });
     }
 
