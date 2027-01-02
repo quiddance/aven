@@ -26,7 +26,9 @@ enum DownloadHost {
         if library { keys += ["line.3.horizontal.decrease.circle", "arrow.down.circle"] }
         for key in keys {
             precondition(AvenIconCatalog.commands(for: key)?.isEmpty == false, "Missing Aven template")
-            registry.registerTemplateImage(key, image: AvenIcon.image(key, size: key == "arrow.down.circle" ? 48 : 16))
+            let arrow = key == "arrow.down.circle"
+            let size: CGFloat = arrow ? 48 : (key == "line.3.horizontal.decrease.circle" ? 14 : 16)
+            registry.registerTemplateImage(key, image: AvenIcon.image(key, size: size, bold: arrow))
             precondition(registry.hasTemplateImage(key))
         }
         let app = Data(window.utf8).withUnsafeBytes { buffer in
@@ -102,8 +104,9 @@ enum DownloadHost {
         precondition(host.close() == nil && !host.updateSnapshot(frame))
     }
 
-    static func template(_ view: NSImageView, _ key: String, size: CGFloat) {
-        guard let image = view.image, let expected = AvenIcon.image(key, size: size).tiffRepresentation else {
+    static func template(_ view: NSImageView, _ key: String, size: CGFloat, bold: Bool = false) {
+        guard let image = view.image, let expected = AvenIcon.image(key, size: size, bold: bold).tiffRepresentation
+        else {
             fatalError("Missing Library image")
         }
         precondition(!view.isAccessibilityElement() && !view.isHiddenOrHasHiddenAncestor && !view.bounds.isEmpty)
@@ -138,12 +141,12 @@ enum DownloadHost {
             guard icons.count == (state == "rows" ? 1 : 2),
                 let glyph = icons.first(where: { $0.isDescendant(of: button) })
             else { fatalError("Missing Library filter icon") }
-            template(glyph, "line.3.horizontal.decrease.circle", size: 16)
+            template(glyph, "line.3.horizontal.decrease.circle", size: 14)
             if state != "rows" {
                 guard let arrow = icons.first(where: { !$0.isDescendant(of: button) }) else {
                     fatalError("Missing empty icon")
                 }
-                template(arrow, "arrow.down.circle", size: 48)
+                template(arrow, "arrow.down.circle", size: 48, bold: true)
             }
             if !empty {
                 guard let clear = buttons.first(where: { $0.accessibilityLabel() == "Clear Search" }),
