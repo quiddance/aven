@@ -34,6 +34,7 @@ final class DesktopDownloadRowsTests: XCTestCase {
             let title, status: String
             let progress: Double?
             let openName: String?
+            let age, site: String?
             let actions: [Control]
             let menu: [Choice]?
         }
@@ -678,6 +679,106 @@ extension DesktopDownloadRowsTests {
                 selected = original
                 XCTAssertNil(recent.resolve(click, from: stamp))
             }
+        }
+    }
+}
+
+extension DesktopDownloadRowsTests {
+    func testCompactAgeUsesSharedFormatterWithoutChangingOpenOrLibraryStatus() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var file = completed(host)
+            file.capabilities?.recentOpen = true
+            file.record.source = "https://example.test/private?query=confidential#fragment"
+            file.recentDetail = .init(now: Date(timeIntervalSince1970: 1059), approvedSite: "example.test")
+            var selected = selection([file])
+            let recent = Owner(host: host, window: window, recent: true) { selected }
+            let library = Owner(host: host, window: window, menus: true) { selected }
+            let regular = try XCTUnwrap(show(library).1.rows.first)
+            XCTAssertNil(regular.age)
+            XCTAssertNil(regular.site)
+            let update = try XCTUnwrap(recent.refresh())
+            let data = String(decoding: update.bytes, as: UTF8.self)
+            for secret in ["secret", "private", "https", "query", "confidential", "fragment", "sensitive"] {
+                XCTAssertFalse(data.contains(secret))
+            }
+            let frame = try JSONDecoder().decode(Frame.self, from: update.bytes)
+            let row = try XCTUnwrap(frame.rows.first)
+            XCTAssertEqual(row.age, "Just now")
+            XCTAssertEqual(row.site, "example.test")
+            XCTAssertEqual(row.status, regular.status)
+            XCTAssertEqual(row.openName, host == .mac ? "Example.txt, Document" : "Open Example.txt")
+            let later = Date(timeIntervalSince1970: 1060)
+            selected.items[0].recentDetail = .init(now: later)
+            let (stamp, changed) = try show(recent)
+            let refreshed = try XCTUnwrap(changed.rows.first)
+            XCTAssertEqual(refreshed.age, DownloadPresentation.age(started: file.record.started, now: later))
+            XCTAssertNil(refreshed.site)
+            XCTAssertEqual(refreshed.id, row.id)
+            XCTAssertEqual(refreshed.openName, row.openName)
+            XCTAssertNil(recent.resolve(try event(frame, "open"), from: stamp))
+            XCTAssertEqual(recent.resolve(try event(changed, "open"), from: stamp)?.action, .open)
+        }
+    }
+
+    func testRecentAgeRequiresBoundedSampleAndAvailableCompletedFile() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var file = completed(host)
+            file.recentDetail = .init(now: Date(timeIntervalSince1970: 1059), approvedSite: "secret.test")
+            var selected = selection([file])
+            let recent = Owner(host: host, window: window, recent: true) { selected }
+            let initial = try XCTUnwrap(show(recent).1.rows.first)
+            XCTAssertEqual(initial.age, "Just now")
+            XCTAssertNil(initial.openName)
+            let changes: [(inout Owner.Selection) -> Void] = [
+                { $0.items[0].recentDetail = nil },
+                { $0.items[0].record.started = Date(timeIntervalSince1970: -1) },
+                { $0.items[0].record.started = Date(timeIntervalSince1970: 253_402_300_800) },
+                { $0.items[0].record.fileIdentity = nil },
+                { $0.items[0].record.state = .running },
+                { $0.items[0].record.path = "relative" },
+                { $0.items[0].capabilities?.filePresent = false },
+                { $0.items[0].externallyRemoved = true },
+                { $0.scope.profiles = .allEligible },
+            ]
+            for change in changes {
+                selected = selection([file])
+                change(&selected)
+                let row = try XCTUnwrap(show(recent).1.rows.first)
+                XCTAssertNil(row.age)
+                XCTAssertNil(row.site)
+            }
+            selected = selection([file])
+            for invalid in [Double.nan, .infinity, -.infinity, -1, 253_402_300_800] {
+                selected.items[0].recentDetail = .init(
+                    now: Date(timeIntervalSince1970: invalid), approvedSite: "secret.test")
+                let row = try XCTUnwrap(show(recent).1.rows.first)
+                XCTAssertNil(row.age)
+                XCTAssertNil(row.site)
+            }
+        }
+    }
+
+    func testApprovedSiteIsNeverInferredOrTakenFromUnsafeSource() throws {
+        let long = String(repeating: "x", count: 64)
+        var selected = selection([completed(.mac)])
+        let recent = Owner(host: .mac, window: window, recent: true) { selected }
+        let cases: [(String, String?)] = [
+            ("https://example.test/", nil), ("https://example.test/", "other.test"),
+            ("https://user:password@example.test/", "example.test"),
+            ("https://user@example.test/", "example.test"), ("file://example.test/file", "example.test"),
+            ("https://example.test/", "example.test/path"), ("https://example.test/", "example.test:443"),
+            ("https://example.test/", "example.test?query"), ("https://example.test/", "example.test\n"),
+            ("https://127.0.0.1/", "127.0.0.1"), ("https://localhost/", "localhost"),
+            ("https://test..site/", "test..site"), ("https://-site.test/", "-site.test"),
+            ("https://\(long).test/", "\(long).test"), ("https://café.test/", "café.test"),
+        ]
+        for (source, approved) in cases {
+            selected.items[0].record.source = source
+            selected.items[0].recentDetail = .init(now: Date(timeIntervalSince1970: 1059), approvedSite: approved)
+            let row = try XCTUnwrap(show(recent).1.rows.first)
+            XCTAssertEqual(row.age, "Just now")
+            XCTAssertNil(row.site)
+            XCTAssertEqual(row.status, "Document")
         }
     }
 }

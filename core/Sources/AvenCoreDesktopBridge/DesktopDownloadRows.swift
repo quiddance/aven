@@ -35,6 +35,21 @@ final class DesktopDownloadRows {
         var recentOpen = false
     }
 
+    /// Host-sampled display inputs only. A clock sample never authorizes revealing the site.
+    struct RecentDetail {
+        let now: Date
+        var approvedSite: String? = nil
+
+        fileprivate func site(for record: DownloadRecord) -> String? {
+            guard let approvedSite, ProfileSite.isDNSName(approvedSite),
+                let source = URL(string: record.source, encodingInvalidCharacters: false), isDesktopPage(source),
+                source.host(percentEncoded: true)?.utf8.elementsEqual(approvedSite.utf8) == true,
+                record.host.utf8.elementsEqual(approvedSite.utf8)
+            else { return nil }
+            return approvedSite
+        }
+    }
+
     struct Item {
         var record: DownloadRecord
         /// Rotate if the native transfer is replaced, even if its record ID is reused.
@@ -43,6 +58,7 @@ final class DesktopDownloadRows {
         var windowsPercent: Int?
         var externallyRemoved: Bool
         var capabilities: Capabilities? = nil
+        var recentDetail: RecentDetail? = nil
     }
 
     struct Selection {
@@ -93,6 +109,7 @@ final class DesktopDownloadRows {
         let running: Bool
         let progress: Double?
         let openName: String?
+        let age, site: String?
         let actions: [Control]
         let menu: [Choice]?
     }
@@ -320,19 +337,30 @@ final class DesktopDownloadRows {
                     }
             })
         else { return nil }
+        let completed = recent && identity?.scope.profiles == .selected && display.canOpen && filePresent(item)
         var openName: String?
-        if recent, identity?.scope.profiles == .selected, display.canOpen,
-            item.capabilities?.recentOpen == true, filePresent(item)
-        {
+        if completed, item.capabilities?.recentOpen == true {
             let label = host == .mac ? "\(name), \(status)" : "Open \(name)"
             if label.utf8.count <= 4096, !label.contains("\u{2028}"), !label.contains("\u{2029}") {
                 openName = label
             }
         }
+        var age: String?
+        var site: String?
+        if completed, let detail = item.recentDetail,
+            let label = boundedDownloadAge(record.started.timeIntervalSince1970, detail.now.timeIntervalSince1970),
+            label.utf8.count <= 256, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            !label.unicodeScalars.contains(where: {
+                $0.properties.generalCategory == .control || $0.value == 0x2028 || $0.value == 0x2029
+            })
+        {
+            age = label
+            site = detail.site(for: record)
+        }
         let menu = choices(item, display: display)
         return Row(
             id: id, title: name, status: status, running: running, progress: progress,
-            openName: openName, actions: controls(item, display, menu: menu), menu: menu)
+            openName: openName, age: age, site: site, actions: controls(item, display, menu: menu), menu: menu)
     }
 
     private var stamp: Stamp { Stamp(revision: revision, lifetime: lifetime) }
