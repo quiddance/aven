@@ -12,7 +12,7 @@ panic = "abort"
 
 [dependencies.lorica-sdk]
 git = "https://github.com/quiddance/lorica"
-rev = "71de132b7e341b83863f408aa8bfa204ae17d4da"
+rev = "e871f31523ae04cc3cfb2aba772419bdf92d5fc3"
 default-features = false
 
 [features]

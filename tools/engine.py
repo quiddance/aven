@@ -539,6 +539,7 @@ def prepare(lock):
     shutil.copytree(ROOT / MAC_CHROMIUM / "embedder", overlay)
     for name in (
         "lorica_sdk.h",
+        "lorica_signals.h",
         "lorica_request.h",
         "lorica_loader.inc",
         "lorica_fingerprint.inc",

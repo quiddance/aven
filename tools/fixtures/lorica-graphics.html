@@ -22,10 +22,13 @@ function probe(canvas, version, reduced) {
 
 /* SDK_CANVAS_PROBE */
 /* SDK_MEDIA_PROBE */
+/* SDK_SIGNAL_PROBE */
 const reduced = Boolean(window.REDUCED);
 async function check() {
   const results = [];
   const scoped = location.pathname.startsWith("/lorica-scope");
+  const signals = typeof loricaCheckSignals === "function"
+    ? await loricaCheckSignals(reduced, window.INITIAL_SIGNALS, window.FAKE_CAPTURE) : null;
   const canvas = scoped && typeof loricaCheckCanvas === "function"
     ? await loricaCheckCanvas(reduced) : null;
   const media = typeof loricaCheckMedia === "function"
@@ -75,6 +78,9 @@ async function check() {
       (control && getComputedStyle(document.getElementById("static")).display === "none")) {
     document.title = "Graphics failure " + results.join(",");
     return;
+  }
+  if (signals !== null) {
+    await fetch("/lorica-signals-" + signals, {cache:"no-store"});
   }
   if (media !== null) {
     const outcome = scoped ? "scoped" : media === "available" ? "webgpu" : "unavailable";
