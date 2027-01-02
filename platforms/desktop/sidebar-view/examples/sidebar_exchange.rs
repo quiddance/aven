@@ -216,4 +216,24 @@ fn main() {
             }
         }
     }
+
+    for platform in [Platform::Mac, Platform::Windows] {
+        let window = line();
+        let space = line();
+        let token = line();
+        assert!(view.apply(&window, &space, Some((&token, line().as_bytes()))));
+        let tile = node(&ui, "Essential Mail");
+        for revision in 1..=3 {
+            assert!(view.apply_counts(platform, &token, revision, Some(line().as_bytes())));
+            assert_eq!(node(&ui, "Essential Mail"), tile);
+            let nodes = ui.inspect();
+            let badges: Vec<_> = nodes.iter().filter(|n| n.text == "2").collect();
+            assert_eq!(badges.len(), usize::from(revision < 3));
+            if let Some(label) = badges.first() {
+                assert_eq!(label.kind, 2);
+                assert_eq!(click(&mut ui, label.id), 0);
+            }
+        }
+        assert_eq!(click(&mut ui, tile), 1);
+    }
 }

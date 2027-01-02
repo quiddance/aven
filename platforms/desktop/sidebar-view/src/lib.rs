@@ -1,5 +1,6 @@
 //! Retained regular-sidebar controls. The parent owns delivery and command validation.
 mod clear;
+mod counts;
 mod empty;
 pub mod footer;
 pub mod heading;
@@ -194,7 +195,12 @@ type Emit = Rc<dyn Fn(u64, Intent, Option<tab_menu::Opening>, bool)>;
 
 const TILE_HEIGHT: f32 = 52.;
 
-fn essentials(ui: &mut Ui, items: Signal<Vec<Item>>, send: Emit) {
+fn essentials(
+    ui: &mut Ui,
+    items: Signal<Vec<Item>>,
+    send: Emit,
+    badges: Signal<Vec<counts::Badge>>,
+) {
     // Keep the original projection intact for menu, editor and Clear indices.
     let rows = items.clone();
     let grid = ui.for_each_keyed_layout(
@@ -204,7 +210,14 @@ fn essentials(ui: &mut Ui, items: Signal<Vec<Item>>, send: Emit) {
         |tile| (tile.essential_generation, tile.intent.action.clone()),
         move |ui, tile| {
             let generation = tile.with(|c| c.essential_generation.unwrap());
-            button(ui, tile, generation, send.clone(), None);
+            button(
+                ui,
+                tile,
+                generation,
+                send.clone(),
+                None,
+                Some(badges.clone()),
+            );
         },
     );
     grid.style(move || {
@@ -223,13 +236,14 @@ fn button(
     generation: u64,
     emit: Emit,
     menus: Option<&Rc<tab_menu::Binding>>,
+    badges: Option<Signal<Vec<counts::Badge>>>,
 ) {
     let menu = control.clone();
     let selected = control.clone();
     let click = control.clone();
     let label = control.clone();
     let status = control.clone();
-    let tile = control.with(|c| c.essential_generation.is_some());
+    let tile = badges.is_some();
     let row = ui.selectable_row(
         label.with(|item| item.label.clone()),
         move || selected.with(|item| item.active),
@@ -238,10 +252,11 @@ fn button(
             emit(generation, intent, opening, tile);
         },
         |ui| {
-            let title = move || control.with(|item| item.title.clone());
+            let title = control.clone();
+            let title = move || title.with(|item| item.title.clone());
             let status = move || status.with(|item| item.status.clone());
-            if tile {
-                ui.column(style! {grow:1,shrink:1,min_width:0}, |ui| {
+            if let Some(badges) = badges {
+                counts::content(ui, &control, badges, |ui| {
                     ui.text(title).style(|| style! {character_ellipsis:true});
                     ui.text(status)
                         .style(|| style! {character_ellipsis:true,secondary_text:true});
@@ -256,6 +271,8 @@ fn button(
     row.style(move || {
         let mut style = tokens.list_item_style();
         if tile {
+            style.padding_x = Some(0.);
+            style.padding_y = Some(0.);
             style.height = Some(TILE_HEIGHT);
             style.shrink = 0.;
         }
@@ -281,6 +298,7 @@ pub struct SidebarView {
     items: Signal<Vec<Item>>,
     generation: Cell<u64>,
     clear: clear::Binding,
+    counts: counts::Binding,
     menus: Option<Rc<tab_menu::Binding>>,
     rename: Option<Rc<rename::Binding>>,
 }
@@ -353,7 +371,8 @@ impl SidebarView {
                 emit(intent);
             }
         });
-        essentials(ui, items.clone(), send.clone());
+        let counts = counts::Binding::new();
+        essentials(ui, items.clone(), send.clone(), counts.badges.clone());
         empty::mount(ui, items.clone(), empty::Section::Essentials);
         let heading = heading(ui);
         empty::mount(ui, items.clone(), empty::Section::Pins);
@@ -391,7 +410,7 @@ impl SidebarView {
                         if let Some(editor) = control.with(|item| item.editor.clone()) {
                             editor.mount(ui, control.with(|item| item.active));
                         } else {
-                            button(ui, control, generation, send.clone(), menus.as_ref())
+                            button(ui, control, generation, send.clone(), menus.as_ref(), None)
                         }
                     },
                 )
@@ -405,6 +424,7 @@ impl SidebarView {
                 items,
                 generation: Cell::new(0),
                 clear: clear::Binding::default(),
+                counts,
                 rename: None,
                 menus,
             },
@@ -474,7 +494,7 @@ impl SidebarView {
         wrap: impl FnOnce(&'a [u8]) -> Companion<'a>,
     ) -> bool {
         let Some((presentation, rows, frame)) = delivery else {
-            self.items.set(Vec::new());
+            self.withdraw();
             return false;
         };
         eidos::batch(|| {
@@ -558,7 +578,7 @@ impl SidebarView {
                     return true;
                 }
             }
-            self.items.set(Vec::new());
+            self.withdraw();
             view.apply(None);
             false
         })
@@ -589,6 +609,11 @@ impl SidebarView {
         })
     }
 
+    fn withdraw(&self) {
+        self.items.set(Vec::new());
+        self.counts.badges.set(Vec::new());
+    }
+
     fn replace(
         &self,
         window: &str,
@@ -600,7 +625,7 @@ impl SidebarView {
         let Some((token, bytes)) =
             delivery.filter(|(id, _)| id.len() == 36 && Id::try_from((*id).to_owned()).is_ok())
         else {
-            self.items.set(Vec::new());
+            self.withdraw();
             return None;
         };
         let mut sidebar = Sidebar::default();
@@ -618,7 +643,7 @@ impl SidebarView {
             self.generation.set(self.generation.get().wrapping_add(1));
         }
         let Some(snapshot) = sidebar.snapshot() else {
-            self.items.set(Vec::new());
+            self.withdraw();
             return None;
         };
         let mut rows: Vec<_> = snapshot
@@ -628,7 +653,7 @@ impl SidebarView {
             .collect();
         if let Some(Companion::Clear(bytes)) = attachment {
             let Some((index, grant)) = self.clear.grant(snapshot, token, bytes) else {
-                self.items.set(Vec::new());
+                self.withdraw();
                 return None;
             };
             rows[index].clear = Some(grant);
@@ -638,7 +663,7 @@ impl SidebarView {
                 .as_ref()
                 .and_then(|binding| binding.grant(snapshot, token, bytes))
             else {
-                self.items.set(Vec::new());
+                self.withdraw();
                 return None;
             };
             rows[index].controls[0].menu = Some(opening);
@@ -648,7 +673,7 @@ impl SidebarView {
                 .as_ref()
                 .and_then(|binding| binding.grant(snapshot, token, bytes, self.menus.as_ref()?))
             else {
-                self.items.set(Vec::new());
+                self.withdraw();
                 return None;
             };
             rows[index].controls[0].editor = Some(editor);
@@ -662,6 +687,7 @@ impl SidebarView {
             );
             divider.empty = Some(empty::Sections::new(snapshot, mac));
         }
+        self.counts.present(same_scope, token, platform, &rows);
         self.items.set(rows);
         Some(snapshot.pins_collapsed)
     }
@@ -669,6 +695,6 @@ impl SidebarView {
 
 impl Drop for SidebarView {
     fn drop(&mut self) {
-        self.items.set(Vec::new());
+        self.withdraw();
     }
 }
