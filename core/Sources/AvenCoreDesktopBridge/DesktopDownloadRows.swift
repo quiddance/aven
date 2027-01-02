@@ -59,6 +59,8 @@ final class DesktopDownloadRows {
         var externallyRemoved: Bool
         var capabilities: Capabilities? = nil
         var recentDetail: RecentDetail? = nil
+        /// Repository classification for a type-filtered Library result.
+        var kind: DownloadKind? = nil
     }
 
     struct Selection {
@@ -67,6 +69,7 @@ final class DesktopDownloadRows {
         var accessRevision: UInt64
         /// In native list order on Mac. On Windows supply all admitted transfers before truncation.
         var items: [Item]
+        var filter: Filter? = nil
     }
 
     struct Target: Equatable {
@@ -90,6 +93,7 @@ final class DesktopDownloadRows {
         let scope: Scope
         let tab: UUID?
         let access: UInt64
+        let filter: FilterGrant?
     }
 
     private struct Control: Encodable {
@@ -118,6 +122,7 @@ final class DesktopDownloadRows {
         let version = 1
         let window, token: UUID
         let rows: [Row]
+        let filter: FilterGrant.Display?
     }
 
     private struct Key: Hashable {
@@ -202,8 +207,13 @@ final class DesktopDownloadRows {
             (!menus || selection.scope.profiles == .selected),
             let space = selection.scope.selectedSpace(in: selection.workspace)
         else { return nil }
+        var grant: FilterGrant?
+        if let filter = selection.filter {
+            guard menus, let current = FilterGrant(filter, in: selection) else { return nil }
+            grant = current
+        }
         let identity = Identity(
-            scope: selection.scope, tab: space.selectedTabID, access: selection.accessRevision)
+            scope: selection.scope, tab: space.selectedTabID, access: selection.accessRevision, filter: grant)
         var items = selection.items.filter { $0.record.profile == selection.scope.profile }
         guard Set(items.map { $0.record.id }).count == items.count,
             Set(items.map(\.generation)).count == items.count,
@@ -405,11 +415,27 @@ final class DesktopDownloadRows {
             next[key] = Handle(id: row.id, canResume: item.record.canResume, evidence: evidence, hasOpen: hasOpen)
             rows.append(row)
         }
-        let frame = Frame(window: window, token: UUID(), rows: rows)
+        let frame = Frame(window: window, token: UUID(), rows: rows, filter: scope.filter?.display)
         guard let data = try? JSONEncoder().encode(frame), data.count <= 1_048_576 else { return withdrawn() }
         handles = next
         active = frame
         return Update(stamp: stamp, bytes: data)
+    }
+
+    /// Shares the frame token with row actions. A proposal never authorizes
+    /// another profile's results. Requery and present a fresh admitted snapshot.
+    func resolveFilter(_ bytes: Data, from source: Stamp) -> FilterProposal? {
+        guard !retired, !busy, source == stamp, let frame = active, let identity, let filter = identity.filter
+        else { return nil }
+        let prefix = "1|\(window.uuidString)|\(frame.token.uuidString)|filter|".utf8
+        guard bytes.starts(with: prefix),
+            let proposal = filter.proposal(bytes.dropFirst(prefix.count), host: host, scope: identity.scope)
+        else { return nil }
+        busy = true
+        defer { busy = false }
+        active = nil
+        guard let (current, _, _) = visible(), current == identity else { return nil }
+        return proposal
     }
 
     /// Returns a target for immediate native revalidation only. Never executes an action.

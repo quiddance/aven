@@ -112,8 +112,29 @@ private func exchange(_ host: Rows.Host) throws -> Bool {
     selected.items[0].capabilities?.windowsMask = 0
     selected.items[0].capabilities?.recentOpen = true
     selected.items[0].recentDetail = .init(now: Date(timeIntervalSince1970: 130), approvedSite: "example.test")
-    return try compact(
-        .init(scope: selected.scope, record: completed.record.id, generation: completed.generation, action: .open))
+    guard
+        try compact(
+            .init(scope: selected.scope, record: completed.record.id, generation: completed.generation, action: .open))
+    else { return false }
+
+    var query = DownloadFilter()
+    query.query = "Example"
+    query.state = .complete
+    selected.scope = .init(window: window, space: space.id, profile: profile, isPrivate: false, presentation: UUID())
+    guard let index = selected.workspace.profiles.firstIndex(where: { $0.id == profile }) else { return false }
+    selected.workspace.profiles[index].name = "Work"
+    selected.items = [completed]
+    selected.filter = .init(value: query, revision: UUID(), profiles: [profile])
+    let library = Rows(host: host, window: window, menus: true) { selected }
+    defer { library.retire() }
+    guard let filtered = library.refresh() else { return false }
+    try publish(filtered)
+    guard let reset = readLine(), let result = library.resolveFilter(Data(reset.utf8), from: filtered.stamp),
+        result.scope == selected.scope, result.revision == selected.filter?.revision,
+        result.value == query.resetting(mediaOnly: false), result.value.query == query.query,
+        library.resolveFilter(Data(reset.utf8), from: filtered.stamp) == nil
+    else { return false }
+    return true
 }
 
 exit((try? exchange(CommandLine.arguments.contains("--windows") ? .windows : .mac)) == true ? 0 : 1)
