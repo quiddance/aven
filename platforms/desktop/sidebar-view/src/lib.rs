@@ -5,6 +5,7 @@ mod empty;
 pub mod footer;
 pub mod heading;
 mod rename;
+mod tab_icon;
 mod tab_menu;
 use aven_sidebar_ui::{Id, Key, Row, Sidebar, Snapshot, Tab};
 use eidos::{signal, style, GridTrack, Layout, Signal, Ui};
@@ -195,12 +196,7 @@ type Emit = Rc<dyn Fn(u64, Intent, Option<tab_menu::Opening>, bool)>;
 
 const TILE_HEIGHT: f32 = 52.;
 
-fn essentials(
-    ui: &mut Ui,
-    items: Signal<Vec<Item>>,
-    send: Emit,
-    badges: Signal<Vec<counts::Badge>>,
-) {
+fn essentials(ui: &mut Ui, items: Signal<Vec<Item>>, send: Emit, decorations: Rc<counts::Binding>) {
     // Keep the original projection intact for menu, editor and Clear indices.
     let rows = items.clone();
     let grid = ui.for_each_keyed_layout(
@@ -210,14 +206,8 @@ fn essentials(
         |tile| (tile.essential_generation, tile.intent.action.clone()),
         move |ui, tile| {
             let generation = tile.with(|c| c.essential_generation.unwrap());
-            button(
-                ui,
-                tile,
-                generation,
-                send.clone(),
-                None,
-                Some(badges.clone()),
-            );
+            let face = counts::Tile::new(&tile, &decorations);
+            button(ui, tile, generation, send.clone(), None, Some(face));
         },
     );
     grid.style(move || {
@@ -236,14 +226,15 @@ fn button(
     generation: u64,
     emit: Emit,
     menus: Option<&Rc<tab_menu::Binding>>,
-    badges: Option<Signal<Vec<counts::Badge>>>,
+    decorations: Option<counts::Tile>,
 ) {
     let menu = control.clone();
     let selected = control.clone();
     let click = control.clone();
     let label = control.clone();
     let status = control.clone();
-    let tile = badges.is_some();
+    let tile = decorations.is_some();
+    let face = decorations.as_ref().map(|t| t.face.clone());
     let row = ui.selectable_row(
         label.with(|item| item.label.clone()),
         move || selected.with(|item| item.active),
@@ -252,18 +243,11 @@ fn button(
             emit(generation, intent, opening, tile);
         },
         |ui| {
-            let title = control.clone();
-            let title = move || title.with(|item| item.title.clone());
-            let status = move || status.with(|item| item.status.clone());
-            if let Some(badges) = badges {
-                counts::content(ui, &control, badges, |ui| {
-                    ui.text(title).style(|| style! {character_ellipsis:true});
-                    ui.text(status)
-                        .style(|| style! {character_ellipsis:true,secondary_text:true});
-                });
+            if let Some(tile) = decorations {
+                counts::content(ui, control, tile);
             } else {
-                ui.text(title);
-                ui.text(status);
+                ui.text(move || control.with(|item| item.title.clone()));
+                ui.text(move || status.with(|item| item.status.clone()));
             }
         },
     );
@@ -281,7 +265,11 @@ fn button(
     if let Some(binding) = menus.filter(|_| menu.with(|c| c.menu.is_some())) {
         binding.attach(ui, &row, menu);
     }
-    row.button_accessible_label(move || label.with(|item| item.label.clone()));
+    if let Some(face) = face {
+        tab_icon::bind(&row, label, face);
+    } else {
+        row.button_accessible_label(move || label.with(|item| item.label.clone()));
+    }
 }
 
 enum Companion<'a> {
@@ -298,7 +286,7 @@ pub struct SidebarView {
     items: Signal<Vec<Item>>,
     generation: Cell<u64>,
     clear: clear::Binding,
-    counts: counts::Binding,
+    counts: Rc<counts::Binding>,
     menus: Option<Rc<tab_menu::Binding>>,
     rename: Option<Rc<rename::Binding>>,
 }
@@ -371,8 +359,8 @@ impl SidebarView {
                 emit(intent);
             }
         });
-        let counts = counts::Binding::new();
-        essentials(ui, items.clone(), send.clone(), counts.badges.clone());
+        let counts = Rc::new(counts::Binding::new());
+        essentials(ui, items.clone(), send.clone(), counts.clone());
         empty::mount(ui, items.clone(), empty::Section::Essentials);
         let heading = heading(ui);
         empty::mount(ui, items.clone(), empty::Section::Pins);
@@ -611,7 +599,7 @@ impl SidebarView {
 
     fn withdraw(&self) {
         self.items.set(Vec::new());
-        self.counts.badges.set(Vec::new());
+        self.counts.withdraw();
     }
 
     fn replace(

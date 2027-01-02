@@ -1,6 +1,6 @@
 //! Optional, display-only Dynamic Essential counts. The owner decides which
 //! services may expose cached results, including saved results after a failure.
-use super::{footer::Platform, Action, Control, Id, Item, SidebarView};
+use super::{footer::Platform, tab_icon, Action, Control, Id, Item, SidebarView};
 use aven_menu_view::Object;
 use eidos::{signal, style, Align, ColorScheme, GridPlacement, GridTrack, Signal, TrackSize, Ui};
 use serde::Deserialize;
@@ -37,19 +37,30 @@ pub(super) struct Badge {
 
 pub(super) struct Binding {
     pub badges: Signal<Vec<Badge>>,
+    pub faces: tab_icon::Faces,
     presentation: RefCell<String>,
     revision: Cell<u64>,
-    platform: Cell<Option<Platform>>,
+    pub platform: Cell<Option<Platform>>,
 }
 
 impl Binding {
     pub fn new() -> Self {
         Self {
             badges: signal(Vec::new()),
+            faces: signal(Default::default()),
             presentation: RefCell::default(),
             revision: Cell::new(0),
             platform: Cell::new(None),
         }
+    }
+
+    pub fn withdraw(&self) {
+        self.badges.set(Vec::new());
+        self.faces.update(|map| {
+            for (_, face) in map.values_mut() {
+                *face = None;
+            }
+        });
     }
 
     pub fn present(
@@ -63,15 +74,25 @@ impl Binding {
         if fresh {
             self.presentation.replace(token.to_owned());
             self.revision.set(0);
+            self.faces.set(Default::default());
         }
         let changed = platform.is_some() && platform != self.platform.get();
         if fresh || !same_scope || changed {
             self.platform.set(platform);
-            self.badges.set(Vec::new());
-        } else if self.badges.with(|badges| !badges.is_empty()) {
+            self.withdraw();
+        } else if self.badges.with(|badges| !badges.is_empty())
+            || self.faces.with(|map| !map.is_empty())
+        {
             // A moved or removed Essential cannot regain a previous count by
             // subsequently returning to the same presentation.
             let tabs = essential_ids(rows);
+            self.faces.update(|map| {
+                for (id, (_, face)) in map {
+                    if !tabs.contains(id.as_str()) {
+                        *face = None;
+                    }
+                }
+            });
             self.badges
                 .update(|badges| badges.retain(|b| tabs.contains(b.tab.as_str())));
         }
@@ -164,23 +185,52 @@ impl SidebarView {
     }
 }
 
-pub(super) fn content(
-    ui: &mut Ui,
-    tile: &Signal<Control>,
-    badges: Signal<Vec<Badge>>,
-    copy: impl FnOnce(&mut Ui),
-) {
-    let tab = tile.with(|c| c.intent.action.clone());
-    let Action::Activate(tab) = tab else { return };
-    // Children of the existing content button are decorative and share its input.
-    let count =
-        eidos::memo(move || badges.with(|values| values.iter().find(|b| b.tab == tab).cloned()));
+pub(super) struct Tile {
+    count: eidos::Memo<Option<Badge>>,
+    pub face: tab_icon::Current,
+}
+
+impl Tile {
+    pub fn new(control: &Signal<Control>, binding: &Binding) -> Self {
+        let Action::Activate(tab) = control.with(|c| c.intent.action.clone()) else {
+            unreachable!()
+        };
+        let badges = binding.badges.clone();
+        let icons = binding.faces.clone();
+        let id = tab.clone();
+        Self {
+            count: eidos::memo(move || {
+                badges.with(|values| values.iter().find(|b| b.tab == tab).cloned())
+            }),
+            face: eidos::memo(move || {
+                icons.with(|map| map.get(&id).and_then(|(_, face)| face.clone()))
+            }),
+        }
+    }
+}
+
+pub(super) fn content(ui: &mut Ui, control: Signal<Control>, tile: Tile) {
+    let count = tile.count;
+    let face = tile.face.clone();
+    let art = eidos::memo(move || face.with(Option::is_some));
+    let center = art.clone();
+    let front = art.clone();
     let layout = count.clone();
     let position = count.clone();
     let tokens = ui.tokens();
-    // Give the count its measured width. Only the title and status truncate.
+    // Artwork and badge share one cell. The text fallback reserves a badge column.
     let grid = ui.grid(style! {}, |ui| {
-        ui.column(style! {min_width:0,align_self:Align::Center}, copy);
+        let body = tab_icon::content(ui, control, tile.face);
+        body.style(move || {
+            if center.get() {
+                style! {
+                    grid_column:GridPlacement::at(1,1),grid_row:GridPlacement::at(1,1),
+                    align_self:Align::Center,justify_self:Align::Center
+                }
+            } else {
+                style! {min_width:0,align_self:Align::Center}
+            }
+        });
         let holder = ui.for_each_keyed(
             move || count.get().into_iter().collect(),
             |badge| badge.mac,
@@ -188,10 +238,12 @@ pub(super) fn content(
         );
         holder.style(move || {
             let left = position.get().is_some_and(|b| !b.mac);
+            let corner = if left { Align::Start } else { Align::End };
             style! {
-                grid_column:GridPlacement::at(if left {1} else {2}, 1),
+                justify_self:corner,
+                grid_column:GridPlacement::at(if left || front.get() {1} else {2}, 1),
                 grid_row:GridPlacement::at(1,1),
-                align_self:if left {Align::Start} else {Align::End}
+                align_self:corner
             }
         });
     });
@@ -199,7 +251,15 @@ pub(super) fn content(
         let label = GridTrack::fraction(1.);
         let badge = GridTrack::minmax(TrackSize::MaxContent, TrackSize::MaxContent);
         let mut style = style! {grow:1,shrink:1,min_width:0,align_self:Align::Stretch};
-        if let Some(count) = layout.get() {
+        if art.get() {
+            style.grid_columns = vec![label];
+            style.grid_rows = vec![label];
+            style.padding = if layout.get().is_some_and(|b| !b.mac) {
+                3.
+            } else {
+                5.
+            };
+        } else if let Some(count) = layout.get() {
             style.grid_columns = if count.mac {
                 vec![label, badge]
             } else {

@@ -140,6 +140,13 @@ private func checkCounts(_ directory: URL) throws -> Bool {
     else { return false }
     var mail = AvenTab(url: inbox, title: "Mail", pinned: true)
     mail.essential = true
+    // Synthetic one-pixel RGBA PNG (41, 109, 233, 255), generated for this exchange.
+    guard
+        let pixel = Data(
+            base64Encoded:
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQzH35HwAEwQJ/2rGPqAAAAABJRU5ErkJggg==")
+    else { return false }
+    mail.faviconData = pixel
     let regular = AvenTab(url: page, title: "Reading")
     var workspace = Workspace()
     workspace.spaces[0].tabs = [mail, regular]
@@ -175,6 +182,16 @@ private func checkCounts(_ directory: URL) throws -> Bool {
                 binding.essentialCounts(source, presentation: shown.token, revision: revision) == nil
             else { return false }
             try send(frame)
+            if revision == 1 {
+                guard
+                    let icon = binding.essentialIcon(
+                        source, presentation: shown.token, tab: mail.id,
+                        profile: workspace.spaces[0].profileID, revision: revision),
+                    icon.image == pixel
+                else { return false }
+                try send(icon.metadata)
+                try send(JSONEncoder().encode(Array(icon.image)))
+            }
         }
         guard let reply = readLine(), binding.resolve(Data(reply.utf8), state: state) == .workspace(.selectTab, mail.id)
         else { return false }
