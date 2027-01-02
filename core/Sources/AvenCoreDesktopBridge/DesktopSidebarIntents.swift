@@ -34,6 +34,8 @@ final class DesktopSidebarBinding {
         var rowIcons = DesktopRowIconBudget()
         var sidebarHost: DesktopDynamicPreview.Host?
         let headingActive: Bool
+        // Nil seals the presentation after sibling interaction, even after preview dismissal.
+        var closes: [UUID: DesktopSidebarClose]? = [:]
         var clearIssued = false
         var clear: DesktopSidebarClear?
     }
@@ -60,6 +62,7 @@ final class DesktopSidebarBinding {
         else { return nil }
         if preview !== candidate {
             preview?.retire()
+            current?.closes = nil
             current?.clearIssued = true
             current?.clear = nil
             preview = candidate
@@ -296,6 +299,41 @@ final class DesktopSidebarBinding {
         return true
     }
 
+    /// A row cannot receive a second close grant under the same presentation.
+    func presentClose(_ state: DesktopSidebarState, current source: DesktopSidebarClose.Source) -> Data? {
+        guard let stamp = current, stamp.token == source.presentation, let closes = stamp.closes,
+            stamp.sidebarHost == nil || stamp.sidebarHost == source.host,
+            isCurrent(state), let owner
+        else { return nil }
+        guard closes[source.tab] == nil else {
+            // The action does not carry a ticket. Replacement requires a fresh presentation.
+            current?.closes = nil
+            return nil
+        }
+        guard !closes.values.contains(where: { $0.source.ticket == source.ticket }),
+            let close = DesktopSidebarClose(owner, state: state, context: stamp.context, source: source),
+            let bytes = close.frame()
+        else { return nil }
+        current?.sidebarHost = source.host
+        current?.closes?[source.tab] = close
+        return bytes
+    }
+
+    func resolveClose(_ bytes: Data, state: DesktopSidebarState, current source: DesktopSidebarClose.Source)
+        -> DesktopSidebarClose.Proposal?
+    {
+        guard let stamp = current, bytes.count <= 192,
+            let suffix = String(data: bytes.suffix(36), encoding: .ascii), let tab = UUID(uuidString: suffix),
+            let close = stamp.closes?[tab],
+            bytes.elementsEqual("1|\(window)|\(stamp.state.spaceID)|\(stamp.token)|close|\(tab)".utf8)
+        else { return nil }
+        defer { retire() }
+        guard isCurrent(state), let owner, source == close.source,
+            DesktopSidebarClose(owner, state: state, context: stamp.context, source: source) == close
+        else { return nil }
+        return .init(window: window, space: state.spaceID, tab: tab)
+    }
+
     /// Issue at most once, even for an unavailable button. Re-presentation
     /// always needs a fresh sidebar token and fresh host observations.
     func presentClear(_ state: DesktopSidebarState, presentation: UUID, current source: DesktopSidebarClear.Source)
@@ -346,6 +384,7 @@ final class DesktopSidebarBinding {
         func sibling(_ target: Target) -> Target {
             preview?.retire()
             preview = nil
+            self.current?.closes = nil
             self.current?.clearIssued = true
             self.current?.clear = nil
             return target
