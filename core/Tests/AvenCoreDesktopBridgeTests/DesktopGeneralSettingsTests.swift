@@ -23,6 +23,56 @@ final class DesktopGeneralSettingsTests: XCTestCase {
         Data("1|\(window.uuidString)|\(session.uuidString)|\(revision)|\(suffix)".utf8)
     }
 
+    func testSetupDefaultReportsBelongOnlyToTheAcceptedWindowsAction() throws {
+        typealias Setup = DesktopSetupBlocking
+        let scope = Setup.Scope(window: window, opening: UUID(), style: .windows, profiles: [source])
+        let pane = DesktopSetupDefault(scope: scope)
+        let live = Setup.Source(
+            scope: scope, revision: 1, admitted: true, page: .windows(.defaultBrowser, available: true), draft: .init())
+        let initial = DesktopSetupDefault.Observation.windows(.neither)
+        func open() -> UInt64 {
+            let revision = pane.revision
+            let input = event(pane.session, revision, "setupDefault|open")
+            XCTAssertEqual(pane.resolve(input, current: live, observation: initial), .windowsOpenDefaultApps)
+            return revision
+        }
+        func report(_ revision: UInt64, _ state: Setup.Source) -> Data? {
+            pane.report(.nightly, session: pane.session, revision: revision, current: state, observation: initial)
+        }
+        XCTAssertNotNil(pane.present(live, observation: initial))
+        XCTAssertNil(report(pane.revision, live))
+        for result in DesktopSetupDefault.Report.allCases {
+            let issued = open()
+            XCTAssertNil(pane.report(result, session: UUID(), revision: issued, current: live, observation: initial))
+            XCTAssertNil(report(issued - 1, live))
+            let bytes = try XCTUnwrap(
+                pane.report(result, session: pane.session, revision: issued, current: live, observation: initial))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            XCTAssertEqual(frame["report"] as? String, result.rawValue)
+            XCTAssertEqual(frame["canOpen"] as? Bool, true)
+            XCTAssertEqual(pane.revision, issued + 1)
+            XCTAssertNil(report(issued, live))
+        }
+        let previous = open()
+        XCTAssertNotNil(pane.present(live, observation: initial))
+        let retry = open()
+        XCTAssertNil(report(previous, live))
+        var changed = live
+        changed.revision += 1
+        XCTAssertNil(report(retry, changed))
+        XCTAssertNil(report(retry, live))
+        XCTAssertNotNil(pane.present(live, observation: initial))
+        let request = open()
+        XCTAssertNil(
+            pane.report(
+                .launchFailed, session: pane.session, revision: request, current: live, observation: .windows(.both)))
+        XCTAssertNil(report(request, live))
+        XCTAssertNotNil(pane.present(live, observation: initial))
+        let retired = open()
+        pane.retire()
+        XCTAssertNil(report(retired, live))
+    }
+
     func testSetupDefaultRequiresTheSamePageDraftStatusAndCapability() throws {
         typealias Setup = DesktopSetupBlocking
         typealias Observation = DesktopSetupDefault.Observation

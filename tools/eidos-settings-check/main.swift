@@ -1510,6 +1510,12 @@ private func checkSetupDefault(_ style: DesktopSetupBlocking.Style) throws -> Bo
         pane.resolve(action, current: source, observation: initial) == expected,
         pane.resolve(action, current: source, observation: initial) == nil
     else { return false }
+    if style == .windows {
+        try send(pane.report(.launchFailed, session: pane.session, revision: 1, current: source, observation: initial))
+        guard let retry = event(scope.window, pane.session, 2, "setupDefault|open"),
+            pane.resolve(retry, current: source, observation: initial) == expected
+        else { return false }
+    }
     source.revision += 1
     try send(
         pane.present(source, observation: style == .mac ? .mac(isDefault: true, available: true) : .windows(.both)))

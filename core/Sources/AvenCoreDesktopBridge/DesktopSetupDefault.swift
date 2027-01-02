@@ -12,6 +12,10 @@ final class DesktopSetupDefault {
         case windows(Browser.Status)
     }
 
+    enum Report: String, Encodable, CaseIterable {
+        case nightly, registrationFailed, launchFailed
+    }
+
     private struct Frame: Encodable, Equatable {
         let version = 1
         let window, session: UUID
@@ -19,6 +23,7 @@ final class DesktopSetupDefault {
         let style: Setup.Style
         let status: String
         let canOpen: Bool
+        let report: Report?
     }
 
     private struct Presentation: DesktopSettingsEvidence {
@@ -30,6 +35,8 @@ final class DesktopSetupDefault {
         let browser: Browser
     }
 
+    private var pending: Presentation?
+    private var displayedReport: Report?
     private let scope: Setup.Scope
     private let delivery = DesktopSettingsDelivery<Presentation>()
     var session: UUID { delivery.session }
@@ -57,24 +64,42 @@ final class DesktopSetupDefault {
         }
         let frame = Frame(
             window: scope.window, session: session, revision: revision, style: scope.style,
-            status: status.rawValue, canOpen: available && status != .both)
+            status: status.rawValue, canOpen: available && status != .both, report: displayedReport)
         return Presentation(
             scope: scope, frame: frame, sourceRevision: source.revision, draft: source.draft,
             observation: observation, browser: browser)
     }
 
     func present(_ source: Setup.Source, observation: Observation) -> Data? {
-        delivery.present { read(source, observation) }
+        pending = nil
+        displayedReport = nil
+        return delivery.present { read(source, observation) }
+    }
+
+    /// Use the session and revision captured at the accepted Windows action.
+    /// Never re-stamp an earlier response with the current frame identity.
+    func report(
+        _ result: Report, session: UUID, revision: UInt64, current: Setup.Source, observation: Observation
+    ) -> Data? {
+        guard let pending, session == pending.frame.session, revision == pending.frame.revision else { return nil }
+        self.pending = nil
+        guard read(current, observation) == pending else { return nil }
+        displayedReport = result
+        return delivery.present { read(current, observation) }
     }
 
     func retire() {
+        pending = nil
+        displayedReport = nil
         delivery.retire()
     }
 
     func resolve(_ bytes: Data, current: Setup.Source, observation: Observation) -> DesktopGeneralSettings.Effect? {
         delivery.resolve(bytes, read: { _ in read(current, observation) }) { shown, action in
             guard shown.frame.canOpen, action.elementsEqual("setupDefault|open".utf8) else { return nil }
-            return shown.browser.openEffect
+            let effect = shown.browser.openEffect
+            if effect == .windowsOpenDefaultApps { self.pending = shown }
+            return effect
         }
     }
 }
