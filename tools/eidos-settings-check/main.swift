@@ -455,15 +455,15 @@ private func checkProfileEditor(
 
 private func checkSpaceCreation(
     window: UUID, owner: DesktopWorkspace?, source: UUID, workspace: Workspace,
-    selected: DesktopProfilePresentation.Selection
+    selected: DesktopProfilePresentation.Selection, icons: Bool
 ) throws -> Bool {
     typealias Editor = DesktopSpaceCreation
     let scope = Editor.Scope(
         window: owner?.primaryWindowID ?? window, profile: selected.profile, generation: selected.generation)
-    let symbol = "circle.fill"
+    let symbol = icons ? "house.fill" : "circle.fill"
     let editor =
-        owner.map { Editor(scope: scope, owner: $0, symbol: symbol) }
-        ?? Editor(scope: scope, macSource: source, symbol: symbol)
+        owner.map { Editor(scope: scope, owner: $0, symbol: "circle.fill", icons: icons) }
+        ?? Editor(scope: scope, macSource: source, symbol: "circle.fill", icons: icons)
     defer { editor.retire() }
     let current = Editor.Source(
         scope: scope, admitted: true,
@@ -484,7 +484,8 @@ private func checkSpaceCreation(
         validate: { input in
             guard let selected = input.selected, let newName = input.newName else { return nil }
             return editor.validate(
-                revision: input.revision, name: input.name, selected: selected, newName: newName, current: current)
+                revision: input.revision, name: input.name, selected: selected, newName: newName, preset: input.preset,
+                current: current)
         },
         resolve: { editor.resolve($0, current: current) }, withdraw: { false })
 }
@@ -935,10 +936,14 @@ private func checkPanes(
     guard
         try checkProfileEditor(
             navigation, host, owner: owner, source: source, workspace: model, selected: selected, mode: .create,
-            icons: true),
-        try checkSpaceCreation(
-            window: target.window, owner: owner, source: source, workspace: model, selected: selected)
+            icons: true)
     else { return false }
+    for icons in [false, true] {
+        guard
+            try checkSpaceCreation(
+                window: target.window, owner: owner, source: source, workspace: model, selected: selected, icons: icons)
+        else { return false }
+    }
     guard try checkSpaceProfile(window: target.window, owner: owner, source: source, workspace: model) else {
         return false
     }

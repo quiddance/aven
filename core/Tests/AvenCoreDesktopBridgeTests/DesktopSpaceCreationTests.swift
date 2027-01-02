@@ -312,3 +312,70 @@ final class DesktopSpaceCreationTests: XCTestCase {
         XCTAssertNil(stale.present(source))
     }
 }
+
+extension DesktopSpaceCreationTests {
+    func testSpacePresetRequiresAnExplicitCatalogChoice() throws {
+        let current = mac()
+        let emoji = "👩🏽‍💻"
+        XCTAssertNil(Editor(scope: scope, macSource: store, symbol: emoji, icons: true).present(current))
+        let plain = Editor(scope: scope, macSource: store, symbol: emoji)
+        XCTAssertNotNil(plain.present(current))
+        XCTAssertNil(plain.validate(revision: 1, name: "A", selected: 0, newName: "", preset: 0, current: current))
+        let editor = Editor(scope: scope, macSource: store, symbol: "house.fill", icons: true)
+        let frame = try XCTUnwrap(editor.present(current))
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? NSDictionary)
+        XCTAssertEqual(fields["icons"] as? [String: Int], ["selected": 1])
+        XCTAssertNotNil(fields["profiles"])
+        func validate(_ preset: Int?) -> UInt64? {
+            editor.validate(revision: 1, name: "A", selected: 0, newName: "", preset: preset, current: current)
+        }
+        for invalid: Int? in [nil, -1, Int.min, SpaceSymbols.presets.count, Int.max] {
+            let previous = try XCTUnwrap(validate(0))
+            XCTAssertNil(validate(invalid))
+            XCTAssertNil(editor.resolve(command(editor, "save|\(previous)"), current: current))
+        }
+        let last = SpaceSymbols.presets.count - 1
+        let ticket = try XCTUnwrap(validate(last))
+        XCTAssertEqual(
+            editor.resolve(command(editor, "save|\(ticket)"), current: current),
+            .create(name: "A", symbol: SpaceSymbols.presets[last].symbol, profile: scope.profile))
+    }
+
+    func testSpaceIconAndProfileRetryShareAuthority() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let owner = try settingsProfileFixture(workspace, locked: AvenProfile(name: "Locked"), file: file)
+        let before = owner.rawSnapshot
+        let opening = Editor.Scope(window: owner.primaryWindowID, profile: scope.profile, generation: generation)
+        let current = Editor.Source(scope: opening, admitted: true, availability: .windows)
+        let editor = Editor(scope: opening, owner: owner, symbol: "circle.fill", icons: true)
+        XCTAssertNotNil(editor.present(current))
+        func validate(_ selected: Int, _ preset: Int) -> UInt64? {
+            editor.validate(
+                revision: editor.revision, name: " Atlas ", selected: selected, newName: " Team ", preset: preset,
+                current: current)
+        }
+        let stale = try XCTUnwrap(validate(0, 0))
+        let inline = try XCTUnwrap(validate(1, 1))
+        XCTAssertNil(editor.resolve(command(editor, "save|\(stale)"), current: current))
+        let save = command(editor, "save|\(inline)")
+        XCTAssertEqual(
+            editor.resolve(save, current: current),
+            .createWithProfile(name: "Atlas", symbol: "house.fill", profileName: "Team", profileIcon: nil))
+        XCTAssertNil(editor.resolve(save, current: current))
+        let data = try XCTUnwrap(editor.present(current, failedSave: save))
+        let retry = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        XCTAssertEqual(retry["name"] as? String, " Atlas ")
+        XCTAssertEqual(retry["failed"] as? Bool, true)
+        XCTAssertEqual(retry["icons"] as? [String: Int], ["selected": 1])
+        let choices = try XCTUnwrap(retry["profiles"] as? NSDictionary)
+        XCTAssertEqual(choices["newName"] as? String, " Team ")
+        XCTAssertEqual(choices["selected"] as? Int, 1)
+        let ticket = try XCTUnwrap(validate(0, 1))
+        XCTAssertNil(editor.resolve(save, current: current))
+        XCTAssertEqual(owner.rawSnapshot, before)
+        owner.protectedAccessChanged()
+        XCTAssertNil(editor.resolve(command(editor, "save|\(ticket)"), current: current))
+        XCTAssertFalse(editor.isCurrent(current))
+    }
+}

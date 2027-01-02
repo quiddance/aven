@@ -585,6 +585,7 @@ enum NameForm {
     ProfileIcons,
     EditProfile,
     Space,
+    SpaceIcons,
     AssignedProfile,
     Folder,
     PinnedUrl,
@@ -593,7 +594,8 @@ enum NameForm {
 fn name_editor(windows: bool, purpose: NameForm) {
     use aven_settings_view::profile_editor::ProfileEditor;
     let icons = purpose == NameForm::ProfileIcons;
-    let space = purpose == NameForm::Space;
+    let space_icons = purpose == NameForm::SpaceIcons;
+    let space = purpose == NameForm::Space || space_icons;
     let pin = purpose == NameForm::PinnedUrl;
     let primary = match purpose {
         NameForm::Profile | NameForm::ProfileIcons => "Create Profile",
@@ -609,6 +611,17 @@ fn name_editor(windows: bool, purpose: NameForm) {
         );
         serde_json::from_str(&line()).unwrap()
     };
+    let validate_space =
+        |revision: u64, name: &str, selected: usize, new_name: &str, preset: Option<i32>| {
+            let mut draft = serde_json::json!({
+                "revision": revision, "name": name, "selected": selected, "newName": new_name,
+            });
+            if let Some(index) = preset {
+                draft["preset"] = index.into();
+            }
+            emit(draft.to_string().as_bytes());
+            serde_json::from_str(&line()).unwrap()
+        };
     let mut editor = if icons {
         ProfileEditor::mount_with_icons(
             &mut ui,
@@ -622,16 +635,22 @@ fn name_editor(windows: bool, purpose: NameForm) {
             },
             emit,
         )
+    } else if space_icons {
+        ProfileEditor::mount_new_space_with_icons(
+            &mut ui,
+            &line(),
+            |_| true,
+            move |revision, name, selected, new_name, preset| {
+                validate_space(revision, name, selected, new_name, Some(preset))
+            },
+            emit,
+        )
     } else if space {
         ProfileEditor::mount_new_space(
             &mut ui,
             &line(),
-            |revision, name, selected, new_name| {
-                let draft = serde_json::json!({
-                    "revision": revision, "name": name, "selected": selected, "newName": new_name,
-                });
-                emit(draft.to_string().as_bytes());
-                serde_json::from_str(&line()).unwrap()
+            move |revision, name, selected, new_name| {
+                validate_space(revision, name, selected, new_name, None)
             },
             emit,
         )
@@ -700,7 +719,15 @@ fn name_editor(windows: bool, purpose: NameForm) {
             .unwrap()
             .id
     };
-    if icons {
+    if space_icons {
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == "Home" && n.kind == 15));
+        let toggle = control(&ui, "Choose Space icon");
+        assert!(click(&mut ui, toggle));
+    }
+    if icons || space_icons {
         let home = control(&ui, "Home");
         assert!(click(&mut ui, home));
     }
@@ -728,6 +755,12 @@ fn name_editor(windows: bool, purpose: NameForm) {
         .inspect()
         .iter()
         .any(|n| n.label == field && n.text == draft));
+    if space_icons {
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == "Home" && n.kind == 15));
+    }
     if space {
         let profile = control(&ui, "Profile");
         assert!(menus::pick(&mut ui, profile, 2));
@@ -1090,6 +1123,7 @@ fn preferences_window(window: &Id, windows: bool) {
                     if revision == 14 {
                         name_editor(windows, NameForm::ProfileIcons);
                         name_editor(windows, NameForm::Space);
+                        name_editor(windows, NameForm::SpaceIcons);
                         space_profile(windows);
                     }
                 }
