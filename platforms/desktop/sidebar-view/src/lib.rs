@@ -284,6 +284,13 @@ impl SidebarView {
         self.replace(window, space, delivery, None).is_some()
     }
 
+    /// A sibling control took the interaction while native menu tracking was pending.
+    pub fn retire_tab_menu(&self) {
+        if let Some(binding) = &self.menus {
+            binding.revoke(None);
+        }
+    }
+
     pub fn apply_with_tab_menu(
         &self,
         window: &str,
@@ -307,11 +314,23 @@ impl SidebarView {
         space: &str,
         delivery: Option<(heading::Heading, &[u8])>,
     ) -> bool {
+        self.apply_with_heading_and_menu(view, window, space, delivery, None)
+    }
+
+    /// The optional secondary actions share the same row and disclosure presentation.
+    pub fn apply_with_heading_and_menu(
+        &self,
+        view: &heading::HeadingView,
+        window: &str,
+        space: &str,
+        delivery: Option<(heading::Heading, &[u8])>,
+        menu: Option<&[u8]>,
+    ) -> bool {
         eidos::batch(|| {
             if let Some((header, bytes)) = delivery {
                 if header.window == window
                     && header.space.id == space
-                    && self.replace(window, space, Some((&header.presentation, bytes)), None)
+                    && self.replace(window, space, Some((&header.presentation, bytes)), menu)
                         == Some(header.collapsed)
                     && view.apply(Some(header))
                 {

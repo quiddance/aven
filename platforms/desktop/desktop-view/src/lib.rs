@@ -60,6 +60,8 @@ impl PartialEq for Editor {
     }
 }
 
+type HostOutput = Box<dyn Fn(&[u8])>;
+
 pub struct DesktopView {
     window: String,
     latest: Option<u64>,
@@ -83,9 +85,10 @@ impl DesktopView {
         window: String,
         with_page: bool,
         dismiss: Option<commands::Dismiss>,
-        platform: Option<Platform>,
+        sidebar_host: Option<(Platform, HostOutput)>,
         emit: impl Fn(Intent) -> bool + 'static,
     ) -> Self {
+        let (platform, menu_output) = sidebar_host.unzip();
         let receiver = Rc::new(emit);
         let weak = Rc::downgrade(&receiver);
         let emit = Rc::new(move |intent| weak.upgrade().is_some_and(|send| send(intent)));
@@ -143,9 +146,13 @@ impl DesktopView {
                         }),
                     )
                 });
-                sidebar = Some(SidebarView::mount(ui, move |intent| {
+                let activate = move |intent| {
                     clicks(Intent::Sidebar(intent));
-                }));
+                };
+                sidebar = Some(match menu_output {
+                    Some(output) => SidebarView::mount_with_tab_menu(ui, activate, output),
+                    None => SidebarView::mount(ui, activate),
+                });
             });
             if with_page {
                 let shield = dismiss.map(|send| |ui: &mut Ui| commands.mount_shield(ui, send));
@@ -178,7 +185,7 @@ impl DesktopView {
     /// The owner assigns strictly increasing revisions before delivery, including revocations.
     /// Enter on the UI thread, including inside a snapshot batch. A rejected current frame clears all views.
     pub fn apply(&mut self, window: &str, revision: u64, snapshot: Option<Snapshot<'_>>) -> bool {
-        self.apply_frame(window, revision, snapshot, None)
+        self.apply_frame(window, revision, snapshot, None, None)
     }
 
     fn apply_frame(
@@ -187,6 +194,7 @@ impl DesktopView {
         revision: u64,
         snapshot: Option<Snapshot<'_>>,
         heading: Option<Heading>,
+        tab_menu: Option<&[u8]>,
     ) -> bool {
         if window != self.window || self.latest.is_some_and(|last| revision <= last) {
             return false;
@@ -197,11 +205,12 @@ impl DesktopView {
             return true;
         };
         let accepted = match (&self.heading, heading) {
-            (Some((_, view)), Some(header)) => self.sidebar.apply_with_heading(
+            (Some((_, view)), Some(header)) => self.sidebar.apply_with_heading_and_menu(
                 view,
                 window,
                 snapshot.space,
                 Some((header, snapshot.sidebar)),
+                tab_menu,
             ),
             (None, Some(_)) => false,
             (_, None) => {

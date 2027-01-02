@@ -13,7 +13,7 @@ use eidos::{style, HostIntents, Ui};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     num::NonZeroU64,
     rc::{Rc, Weak},
 };
@@ -38,6 +38,8 @@ struct Content<'a> {
     sidebar: &'a RawValue,
     #[serde(borrow, default, deserialize_with = "present")]
     heading: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    tab_menu: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     empty: Option<&'a RawValue>,
     #[serde(borrow)]
@@ -101,6 +103,7 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValu
 struct Window {
     toolbar: Option<ToolbarView>,
     view: DesktopView,
+    tab_menu: Cell<bool>,
     space: Option<String>,
     find: Delivery,
     find_scope: Option<FindScope>,
@@ -224,34 +227,29 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
     let id = Id::try_from(window)?;
     let intents = ui.host_intents();
     let host = Rc::new_cyclic(|weak: &Weak<RefCell<Window>>| {
-        let toolbar = placement.and_then(|host| {
+        let forward = |output: HostIntents, kind: &'static str| -> crate::HostOutput {
             let owner = weak.clone();
-            let output = ui.host_intents();
-            ToolbarView::mount(
-                ui,
-                host,
-                id.as_str(),
-                move |bytes| {
-                    let Some(root) = owner.upgrade() else { return };
-                    if let (Ok(state), Ok(payload)) =
-                        (root.try_borrow(), std::str::from_utf8(bytes))
-                    {
-                        state.send(&output, "toolbar", payload);
-                    };
-                },
-                |ui, slots| {
-                    match host {
-                        Host::Mac => ui.column(style! {}, |ui| {
-                            ui.row(style! {}, |ui| slots.navigation(ui));
-                            slots.address(ui);
-                        }),
-                        Host::Windows => ui.row(style! {}, |ui| {
-                            slots.navigation(ui);
-                            slots.address(ui);
-                        }),
-                    };
-                },
-            )
+            Box::new(move |bytes| {
+                let Some(root) = owner.upgrade() else { return };
+                if let (Ok(state), Ok(payload)) = (root.try_borrow(), std::str::from_utf8(bytes)) {
+                    state.send(&output, kind, payload);
+                };
+            })
+        };
+        let toolbar = placement.and_then(|host| {
+            let send = forward(ui.host_intents(), "toolbar");
+            ToolbarView::mount(ui, host, id.as_str(), send, |ui, slots| {
+                match host {
+                    Host::Mac => ui.column(style! {}, |ui| {
+                        ui.row(style! {}, |ui| slots.navigation(ui));
+                        slots.address(ui);
+                    }),
+                    Host::Windows => ui.row(style! {}, |ui| {
+                        slots.navigation(ui);
+                        slots.address(ui);
+                    }),
+                };
+            })
         });
         let owner = weak.clone();
         let with_page = !matches!(body, Body::Controls);
@@ -271,12 +269,13 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
             Host::Mac => Platform::Mac,
             Host::Windows => Platform::Windows,
         });
+        let sidebar_host = platform.map(|host| (host, forward(ui.host_intents(), "tabMenu")));
         let mut view = DesktopView::mount_body(
             ui,
             id.as_str().into(),
             with_page,
             dismiss,
-            platform,
+            sidebar_host,
             move |intent| {
                 owner.upgrade().is_some_and(|host| {
                     host.try_borrow()
@@ -290,6 +289,7 @@ fn mount(ui: &mut Ui, window: String, placement: Option<Host>, body: Body) -> Re
         RefCell::new(Window {
             toolbar,
             view,
+            tab_menu: Cell::new(false),
             space: None,
             find: Delivery::default(),
             find_scope: None,
@@ -341,6 +341,7 @@ impl Window {
             toolbar.apply(None);
         }
         self.view.clear();
+        self.tab_menu.set(false);
         self.space = None;
         self.find_scope = None;
         self.command_revision = None;
@@ -367,6 +368,10 @@ impl Window {
             return false;
         };
 
+        // The first interaction also ends the owner's secondary grant.
+        if self.tab_menu.replace(false) && kind != "tabMenu" {
+            self.view.sidebar.retire_tab_menu();
+        }
         intents.send(
             json!({
                 "version":1, "window": self.view.window, "space":space,
@@ -438,6 +443,20 @@ impl Window {
         };
         let content: Content = object(frame.content.get().as_bytes())?;
         let space = content.space.as_str();
+        let tab_menu = if let Some(raw) = content.tab_menu {
+            if self.toolbar.is_none()
+                || content.heading.is_none()
+                || content.commands.is_some()
+                || content.empty.is_some()
+                || content.focus_page.is_some()
+                || raw.get() == "null"
+            {
+                return None;
+            }
+            Some(raw.get().as_bytes())
+        } else {
+            None
+        };
         let input: Option<Commands> = match content.commands {
             Some(raw) => Some(object(raw.get().as_bytes())?),
             None => None,
@@ -610,7 +629,7 @@ impl Window {
         };
         if !self
             .view
-            .apply_frame(window, revision, Some(snapshot), heading)
+            .apply_frame(window, revision, Some(snapshot), heading, tab_menu)
         {
             return None;
         }
@@ -636,6 +655,7 @@ impl Window {
         if let Some(target) = focus {
             target.request_focus();
         }
+        self.tab_menu.set(tab_menu.is_some());
         self.space = Some(space.into());
         self.command_revision = input.map(|c| c.revision.get());
         self.find_scope = scope;

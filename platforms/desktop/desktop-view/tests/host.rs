@@ -770,3 +770,178 @@ fn invalid_heading_retires_the_entire_current_frame() {
         assert!(!send(&mut ui, &combined(2)));
     }
 }
+
+#[path = "../../sidebar-view/tests/support/tab_menu.rs"]
+mod tab_menu;
+
+fn menu_frame(revision: u64) -> Value {
+    let mut frame = page_frame(revision, 7);
+    let content = &mut frame["content"];
+    let presentation = format!("AAAAAAAA-BBBB-CCCC-DDDD-0000000001{revision:02}");
+    let session = format!("AAAAAAAA-BBBB-CCCC-DDDD-0000000002{revision:02}");
+    content["heading"] = heading();
+    content["sidebar_token"] = json!(presentation);
+    content["tab_menu"] = json!({
+        "version":1, "session":session, "revision":1, "window":WINDOW,
+        "space":SPACE, "presentation":presentation, "tab":"AAAAAAAA-BBBB-CCCC-DDDD-000000000007",
+        "duplicate":true, "newWindow":"enabled"
+    });
+    frame
+}
+
+#[test]
+fn tab_actions_use_current_root_scope_and_existing_menu_payloads() {
+    for host in [Host::Mac, Host::Windows] {
+        for page in [true, false] {
+            let mut ui = if page {
+                let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+                aven_desktop_view::mount_window_with_page(&mut ui, WINDOW.into(), host).unwrap();
+                ui
+            } else {
+                integrated(host)
+            };
+            let first = menu_frame(1);
+            assert!(send(&mut ui, &first));
+            let target = node(&ui, "Regular").id;
+            let stale = tab_menu::open(&mut ui, target);
+            let mut second = menu_frame(2);
+            second["content"]["tab_menu"]["moveTo"] = json!({
+                "version":1,"revision":1,"session":OPEN,"current":0,
+                "spaces":[{"name":"Research","enabled":false},{"name":"Work","enabled":true}]
+            });
+            assert!(send(&mut ui, &second));
+            assert_eq!(target, node(&ui, "Regular").id);
+            assert!(!send(&mut ui, &first));
+            let current = tab_menu::open(&mut ui, target);
+            tab_menu::invoke(&mut ui, &stale, 1);
+            tab_menu::invoke(&mut ui, &current, 4);
+            tab_menu::invoke(&mut ui, &current, 2);
+            assert_eq!(
+                drain(&mut ui),
+                [json!({
+                    "version":1,"window":WINDOW,"space":SPACE,"revision":2,
+                    "kind":"tabMenu","payload":format!("1|{OPEN}|1|move|1")
+                })]
+            );
+            let back = back_button(&ui);
+            let disclosure = node(&ui, "Research").id;
+            assert_eq!(event(&mut ui, back, 0, ""), 1);
+            assert_eq!(event(&mut ui, disclosure, 0, ""), 1);
+            let events = drain(&mut ui);
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0]["kind"], "toolbar");
+            assert_eq!(events[1]["kind"], "sidebar");
+            let third = menu_frame(3);
+            assert!(send(&mut ui, &third));
+            let target = node(&ui, "Regular").id;
+            let menu = tab_menu::open(&mut ui, target);
+            tab_menu::invoke(&mut ui, &menu, 1);
+            let session = third["content"]["tab_menu"]["session"].as_str().unwrap();
+            assert_eq!(
+                drain(&mut ui),
+                [json!({
+                    "version":1,"window":WINDOW,"space":SPACE,"revision":3,
+                    "kind":"tabMenu","payload":format!("1|{session}|1|duplicate")
+                })]
+            );
+        }
+    }
+}
+
+#[test]
+fn tab_menu_requires_current_toolbar_heading_and_unobstructed_rows() {
+    let mut legacy = mount(WINDOW);
+    let mut unsupported = menu_frame(1);
+    unsupported["content"]
+        .as_object_mut()
+        .unwrap()
+        .remove("toolbar");
+    assert!(!send(&mut legacy, &unsupported));
+    for field in [
+        "heading",
+        "toolbar",
+        "tab_menu",
+        "presentation",
+        "collapsed",
+        "commands",
+        "empty",
+        "focus_page",
+    ] {
+        let mut ui = integrated(Host::Mac);
+        assert!(send(&mut ui, &menu_frame(1)));
+        let target = node(&ui, "Regular").id;
+        let pending = tab_menu::open(&mut ui, target);
+        let mut next = menu_frame(2);
+        let content = &mut next["content"];
+        match field {
+            "heading" | "toolbar" => {
+                content.as_object_mut().unwrap().remove(field);
+            }
+            "tab_menu" => content[field] = Value::Null,
+            "presentation" => content["tab_menu"][field] = json!(TOKEN),
+            "collapsed" => content["heading"][field] = json!(true),
+            "commands" => {
+                content[field] = combined(2)["content"][field].clone();
+                content[field]["opening"] = json!(2);
+            }
+            "empty" => content[field] = json!({"title":"Search","width":500}),
+            "focus_page" => content[field] = json!(7),
+            _ => unreachable!(),
+        }
+        assert!(!send(&mut ui, &next), "{field}");
+        tab_menu::invoke(&mut ui, &pending, 1);
+        assert!(drain(&mut ui).is_empty());
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| matches!(n.label.as_str(), "Research" | "Regular" | "Address bar")));
+    }
+}
+
+#[test]
+fn menu_omission_and_revocation_leave_no_secondary_route() {
+    let mut ui = integrated(Host::Windows);
+    assert!(send(&mut ui, &menu_frame(1)));
+    let target = node(&ui, "Regular").id;
+    let pending = tab_menu::open(&mut ui, target);
+    let mut next = page_frame(2, 7);
+    next["content"]["heading"] = heading();
+    assert!(send(&mut ui, &next));
+    tab_menu::invoke(&mut ui, &pending, 2);
+    let row = node(&ui, "Regular").id;
+    assert_eq!(event(&mut ui, row, 0, ""), 1);
+    let events = drain(&mut ui);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["kind"], "sidebar");
+    assert_eq!(events[0]["revision"], 2);
+    assert!(send(&mut ui, &menu_frame(3)));
+    let target = node(&ui, "Regular").id;
+    let pending = tab_menu::open(&mut ui, target);
+    assert!(send(&mut ui, &clear(4)));
+    tab_menu::invoke(&mut ui, &pending, 1);
+    assert!(drain(&mut ui).is_empty());
+}
+
+#[test]
+fn sibling_actions_retire_pending_choices_without_changing_their_own_route() {
+    for (label, kind) in [
+        ("Address bar", "toolbar"),
+        ("Research", "sidebar"),
+        ("Find Next", "find"),
+    ] {
+        let mut ui = integrated(Host::Mac);
+        let mut frame = menu_frame(1);
+        frame["content"]["find"] = combined(1)["content"]["find"].clone();
+        assert!(send(&mut ui, &frame));
+        let row = node(&ui, "Regular").id;
+        let pending = tab_menu::open(&mut ui, row);
+        let sibling = node(&ui, label).id;
+        eidos::batch(|| {
+            assert_eq!(event(&mut ui, sibling, 0, ""), 1);
+            tab_menu::invoke(&mut ui, &pending, 1);
+        });
+        let events = drain(&mut ui);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["kind"], kind);
+    }
+}
