@@ -1,4 +1,4 @@
-"""Synthetic WinUI Profiles and icon preset streams. No guest or browser required."""
+"""Synthetic WinUI Profiles, icon preset and New Tab streams. No guest or browser required."""
 
 import hashlib
 import importlib.util
@@ -24,14 +24,16 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def stream(role, widths):
+def stream(role, widths, height, indexes):
     raw = bytearray()
     for theme in ("light", "dark"):
         for width in widths:
-            for index in (0, 1):
-                raw.extend(f"2814751490713611 en-US normal normal 100 {role} {theme} {index} {width} 216\n".encode())
+            for index in indexes:
+                raw.extend(
+                    f"2814751490713611 en-US normal normal 100 {role} {theme} {index} {width} {height}\n".encode()
+                )
                 raw.extend(bytes([index, role == "candidate", theme == "dark", 255]))
-                raw.extend(b"\xff" * (width * 216 * 4 - 4))
+                raw.extend(b"\xff" * (width * height * 4 - 4))
     return bytes(raw)
 
 
@@ -43,11 +45,11 @@ class ProfileFrames(unittest.TestCase):
         self.output = self.root / "new"
         self.prepare((610, 510))
 
-    def prepare(self, widths):
+    def prepare(self, widths, height=216, indexes=(0, 1)):
         self.args = [str(self.output), "--build", BUILD, "--candidate-revision", HEAD]
         for name in ("ref1", "cand1", "ref2", "cand2"):
             path = self.root / f"{name}.bgra"
-            data = stream("main" if name.startswith("ref") else "candidate", widths)
+            data = stream("main" if name.startswith("ref") else "candidate", widths, height, indexes)
             path.write_bytes(data)
             self.args.extend(["--" + name, str(path), digest(data)])
 
@@ -80,6 +82,30 @@ class ProfileFrames(unittest.TestCase):
         self.reject([*self.args[:4], baseline, *self.args[5:]])
         self.check_pair(baseline, [462, 462, 410, 410] * 2)
 
+    def test_new_tab_requires_four_complete_unpadded_resting_rows(self):
+        baseline = "40c5a02ff465a0097dd6cb204c49282e9c7a5246"
+        self.reject([*self.args, "--new-tab"])
+        for widths, height, indexes in [((244, 300), 36, (0,)), ((300, 244), 37, (0,)), ((300, 244), 36, (0, 1))]:
+            self.prepare(widths, height, indexes)
+            self.reject([*self.args, "--new-tab"])
+        self.prepare((300, 244), 36, (0,))
+        self.reject(self.args)
+        self.args.append("--new-tab")
+        self.reject([*self.args, "--presets"])
+        self.reject([*self.args, "--preset-reference", frames.PRESET_MAIN])
+        self.reject([*self.args[:4], baseline, *self.args[5:]])
+        spec = self.check_pair(baseline, [300, 244] * 2)
+        self.assertEqual(
+            [f["id"] for f in spec["frames"]],
+            ["light-300-resting", "light-244-resting", "dark-300-resting", "dark-244-resting"],
+        )
+        for item in spec["frames"]:
+            self.assertEqual(item["height"], 36)
+            self.assertEqual(
+                (item["journey"], item["input"], item["state"], item["selection"]),
+                ("sidebar-new-tab", "mount-0", "resting", "none"),
+            )
+
     def check_pair(self, revision, widths):
         with redirect_stdout(io.StringIO()):
             frames.main(self.args)
@@ -98,7 +124,8 @@ class ProfileFrames(unittest.TestCase):
                 for frame in data["frames"]:
                     source.readline()
                     self.assertEqual(
-                        (capture / (frame["id"] + ".raw")).read_bytes(), source.read(frame["width"] * 216 * 4)
+                        (capture / (frame["id"] + ".raw")).read_bytes(),
+                        source.read(frame["width"] * frame["height"] * 4),
                     )
         command = [
             "paired",
@@ -122,7 +149,7 @@ class ProfileFrames(unittest.TestCase):
         report = json.loads(stdout.getvalue())
         self.assertEqual(report["main_repeat"]["changed"], [])
         self.assertEqual(report["candidate_repeat"]["changed"], [])
-        self.assertEqual(len(report["changed"]), 8)
+        self.assertEqual(len(report["changed"]), len(widths))
         self.assertEqual(report["repeat_cross"]["changed"], report["changed"])
         return spec
 

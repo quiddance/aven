@@ -131,3 +131,26 @@ the new reference to historical captures.
 The diagnostic covers
 the preset grid only. It does not exercise a real profile, the surrounding
 editor, the disclosure button, the emoji controls or keyboard navigation.
+
+## Resting New Tab row · QUI-832
+
+Use main `40c5a02ff465a0097dd6cb204c49282e9c7a5246` and a distinct
+candidate. Verify the same source and font inputs as the preset comparison.
+Compile [Capture.cpp](Capture.cpp) with `AVEN_NEW_TAB_CAPTURE` only as the
+collector mode and the candidate’s pinned Eidos. The reference uses
+[SidebarStyle::NewTabButton](../../../../platforms/windows/WinUI/SidebarStyle.h).
+The candidate uses [the shared row](../../../../platforms/desktop/sidebar-view/src/new_tab.rs)
+via `aven_new_tab_capture_create(2, width)`. Both use the opaque untinted
+surface from [BrowserBackground](../../../../platforms/windows/WinUI/BrowserBackground.h).
+
+Run `--main` and `--candidate` twice each with the same hidden guest guards.
+Require exit zero and `PASS: hidden WinUI New Tab capture` on stderr for
+every run. Each stream contains four complete BGRA rows at index 0,
+300 then 244 wide in light mode, then the same widths in dark mode.
+The height field and raster height are both 36. Keep every pixel.
+
+Add `--new-tab` to the four-stream `frames.py` command above. Use the
+same main revision with `desktop_snapshots.py paired`. Each run contains
+`light-300-resting.raw`, `light-244-resting.raw`, `dark-300-resting.raw`
+and `dark-244-resting.raw` alongside its manifest. This checks the resting
+row only, excluding hover, focus, shortcut help and command execution.
