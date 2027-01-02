@@ -7,16 +7,20 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import build_sessions
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 EIDOS = ROOT.parent / "eidos"
 CUSTOS = ROOT.parent / "custos"
-SLOT = ROOT / ".local/find-browser"
-SDK = "ce3c7a2b74a62684559bd1bfd017007b98723668"
+
+SDK = "920cb43701b89963f67cf692dbbeda907c3195fc"
 CUSTOS_REV = "b0ffc57d7b1a659e912b1fc13515b89aa83adf62"
 FEATURES = (
     "aven-find-probe/apple-submit-selection,aven-find-probe/button-feedback,"
@@ -44,7 +48,17 @@ def sha(path):
 
 
 def isolated_env():
-    allowed = ("PATH", "HOME", "TMPDIR", "DEVELOPER_DIR", "CARGO_HOME", "RUSTUP_HOME")
+    allowed = (
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "DEVELOPER_DIR",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "CLANG_MODULE_CACHE_PATH",
+        "SWIFTPM_MODULECACHE_OVERRIDE",
+        "AVEN_BUILD_SCRATCH",
+    )
     return {
         **{k: os.environ[k] for k in allowed if k in os.environ},
         "CARGO_BUILD_JOBS": "4",
@@ -57,8 +71,8 @@ def run(*args, cwd=ROOT):
     subprocess.run(args, cwd=cwd, env=isolated_env(), check=True)
 
 
-def dependencies():
-    host = SLOT / "host"
+def dependencies(slot):
+    host = slot / "host"
     host.mkdir(exist_ok=True)
     shutil.copyfile(EIDOS / "include/eidos_ui.h", host / "eidos_ui.h")
     (host / "module.modulemap").write_text('module EidosBridge { header "eidos_ui.h" export * }\n')
@@ -103,9 +117,9 @@ def dependencies():
         "--features",
         FEATURES,
         "--target-dir",
-        SLOT / "cargo",
+        slot / "cargo",
     )
-    return host, SLOT / "cargo/aarch64-apple-darwin/debug/libaven_combined_probe.a"
+    return host, slot / "cargo/aarch64-apple-darwin/debug/libaven_combined_probe.a"
 
 
 def stage_journey(ui):
@@ -172,6 +186,7 @@ def stage(package, tests, journey):
     # Materialize only the tracked Swift package inputs. Never edit the user's checkouts.
     paths = [
         "Package.swift",
+        "Package.resolved",
         "core/Sources",
         "core/Tests",
         "platforms/macos/Sources",
@@ -209,22 +224,21 @@ def stage(package, tests, journey):
         shutil.copy2(HERE / dest.name, dest)
 
 
-def build(tests, journey):
+def build(slot, tests, journey):
     revision = git(ROOT, "rev-parse", "HEAD")
     for repo, ref in [(ROOT, revision), (EIDOS, SDK), (CUSTOS, CUSTOS_REV)]:
         pin(repo, ref)
     archive = CUSTOS / "target/release/libcustos.a"
     custos_hash = sha(archive)
-    record = SLOT / "receipt.json"
-    record.unlink(missing_ok=True)
-    host, combined = dependencies()
-    with tempfile.TemporaryDirectory(dir=SLOT) as tmp:
+    record = slot / "receipt.json"
+    host, combined = dependencies(slot)
+    with tempfile.TemporaryDirectory(dir=slot) as tmp:
         package = Path(tmp) / "aven"
         (package.parent / "custos").symlink_to(CUSTOS.resolve(), target_is_directory=True)
         stage(package, tests, journey)
         options = [
             "--scratch-path",
-            SLOT / "swift",
+            slot / "swift",
             "-j",
             "4",
             "--disable-automatic-resolution",
@@ -242,7 +256,7 @@ def build(tests, journey):
         run("xcrun", "swift", "build", "--product", "AvenUI", *options, cwd=package)
         if tests:
             run("xcrun", "swift", "build", "--build-tests", *options, cwd=package)
-    image = SLOT / "swift/arm64-apple-macosx/debug/libAvenUI.dylib"
+    image = slot / "swift/arm64-apple-macosx/debug/libAvenUI.dylib"
     symbols = subprocess.check_output(["xcrun", "nm", "-gU", image], text=True).splitlines()
     for symbol in ["_aven_find_presented_create", "_eidos_app_create", "_eidos_ui_updates"]:
         check(sum(line.endswith(" T " + symbol) for line in symbols) == 1, "Invalid factory count: " + symbol)
@@ -262,11 +276,11 @@ def build(tests, journey):
     }
     if tests:
         receipt["xctest"] = sha(image.parent / "AvenPackageTests.xctest/Contents/MacOS/AvenPackageTests")
-    with tempfile.NamedTemporaryFile(mode="w", dir=SLOT, delete=False) as output:
+    with tempfile.NamedTemporaryFile(mode="w", dir=slot, delete=False) as output:
         json.dump(receipt, output, indent=2)
         output.write("\n")
     Path(output.name).replace(record)
-    print("Linked isolated AvenUI", receipt["image"])
+    print("Linked isolated AvenUI", json.dumps(receipt, sort_keys=True))
 
 
 def main():
@@ -275,14 +289,19 @@ def main():
     mode.add_argument("--build-tests", action="store_true")
     mode.add_argument("--chromium-journey", action="store_true")
     args = parser.parse_args()
-    SLOT.mkdir(parents=True, exist_ok=True)
-    check(SLOT.resolve() == SLOT, "Expected isolated build slot")
+    scratch = build_sessions.current(ROOT)
+    if scratch is None:
+        command = [sys.executable, "-B", str(Path(__file__).resolve()), *sys.argv[1:]]
+        raise SystemExit(build_sessions.run(ROOT, "Mac Find probe", command))
+    slot = scratch / "stage/find-browser"
+    slot.mkdir(mode=0o700)
+    (ROOT / ".local").mkdir(exist_ok=True)
     common = Path(git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     with ExitStack() as locks:
         for folder in sorted({common / ".local", ROOT / ".local"}):
             guard = locks.enter_context((folder / "engine-operation.lock").open("a"))
             fcntl.flock(guard, fcntl.LOCK_EX)
-        build(args.build_tests, args.chromium_journey)
+        build(slot, args.build_tests, args.chromium_journey)
 
 
 if __name__ == "__main__":

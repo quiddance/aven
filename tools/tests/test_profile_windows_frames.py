@@ -16,7 +16,7 @@ SPEC = importlib.util.spec_from_file_location("profile_windows_frames", SOURCE)
 frames = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(frames)
 MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
-SIDEBAR_MAIN = "271a93bcce72dc4c88e16e425e9b67bd0f35a495"
+SIDEBAR_MAIN = "48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22"
 HEAD = "c" * 40
 BUILD = "b" * 64
 
@@ -75,7 +75,7 @@ class ProfileFrames(unittest.TestCase):
         )
 
     def test_current_preset_reference_is_explicit_and_distinct(self):
-        baseline = "4c7d4e1cc79047bea07133dc43fdff39b64df176"
+        baseline = "48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22"
         self.reject([*self.args, "--preset-reference", baseline])
         self.prepare((462, 410))
         self.args.extend(["--presets", "--preset-reference", baseline])

@@ -96,9 +96,9 @@ Supply the matching Settings probe archive with `aven_preset_capture_create`
 and the matching Apple host module, archive and header.
 
 For this mode use a clean `--reference-root` at Aven main
-`4c7d4e1cc79047bea07133dc43fdff39b64df176` for the Swift build, generated
-reference view, manifest and comparator. Build from that checkout with
-`xcrun swift build --scratch-path "$REFERENCE_SCRATCH/swift" --disable-automatic-resolution -j 6 --target AvenUI`.
+`48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22` for the Swift build, generated
+reference view, manifest and comparator. Build the AvenUI target from that checkout in a supervised session with
+automatic dependency resolution disabled. Link and stage the captures before the session exits.
 Use a fresh Swift scratch directory and the verified release Custos archive
 at `$REFERENCE_SCRATCH/cargo/release/libcustos.a`. Preserve the separate link
 and build receipts, including the Swift description, modules and resource
@@ -108,7 +108,7 @@ for this comparison.
 
 The new manifest requires LoricaPreferences. The linker checks
 `Package.resolved`, the clean `swift/checkouts/lorica` checkout at
-`6b96591b814217bcd0b93de9e72f4045b421d398`, and the complete tracked
+`144896ff7fdbbe112af0459f66498be76d86002c`, and the complete tracked
 `sdk/swift` source set against the SwiftPM command and object inventory.
 It records the linked Lorica object digests. Keep the candidate distinct
 and verify the common preset catalog and artwork against the reference.
@@ -160,8 +160,8 @@ the probe archive and their digests as for presets. The outputs go in
 and [row style](../../../../platforms/macos/Sources/AvenUI/SidebarStyle.swift)
 with a trap in place of the action. The collector excludes tooltip and
 geometry reporting. The build verifies the row and style source hashes.
-It labels cached objects with their actual revision `4c7d4e1c` and checks
-the Swift sources and icon assets against main `271a93bc`. Neither Lorica
+Use fresh reference objects from `48abdcf5` and verify the icon bundle
+and artwork against that checkout. Neither Lorica
 nor Chromium participates. The mounted executable uses the sidebar's
 [New Tab control](../../../../platforms/desktop/sidebar-view/src/new_tab.rs).
 
@@ -179,8 +179,8 @@ These checks exclude hover, keyboard activation, tooltips and motion.
 
 Pass `--regular-tab` to [build.py](build.py), with the same paths
 and binary digests as for New Tab. Use a clean checkout at main
-`271a93bcce72dc4c88e16e425e9b67bd0f35a495` with its own Swift
-objects and Lorica `e871f31523ae04cc3cfb2aba772419bdf92d5fc3`.
+`48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22` with its own Swift
+objects and Lorica `144896ff7fdbbe112af0459f66498be76d86002c`.
 The builder checks the full
 [TabSidebar.swift](../../../../platforms/macos/Sources/AvenUI/TabSidebar.swift)
 and the original label and close button source before linking. The
@@ -223,9 +223,9 @@ Do not accept a static capture as evidence of animation or input.
 ## Empty Downloads body · QUI-859
 
 Use the host build command above with `--empty-downloads`. Supply the
-clean main checkout at `271a93bcce72dc4c88e16e425e9b67bd0f35a495`, its
+clean main checkout at `48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22`, its
 verified AvenUI debug objects, release Custos archive and pinned
-LoricaPreferences `e871f31523ae04cc3cfb2aba772419bdf92d5fc3`. Use the
+LoricaPreferences `144896ff7fdbbe112af0459f66498be76d86002c`. Use the
 same clean Eidos #65 tree as the preset check. Verify the candidate
 Settings probe archive exports `aven_download_empty_probe_create`.
 The bounded output slot is `.local/visual-empty-downloads-mac` with
@@ -274,7 +274,7 @@ AvenIcons.ttf plus its LICENSE to the candidate. The candidate preflights
 the 84 Space presets, Books and plus before registering native templates.
 It checks the image, tint and accessibility of each mounted icon.
 
-Reviewed Aven main `271a93bcce72dc4c88e16e425e9b67bd0f35a495` on 2 January 2027.
+The original footer review used `271a93bc` on 2 January 2027. Use `48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22` for new comparisons.
 The reference uses the hash-checked [AvenView](../../../../platforms/macos/Sources/AvenUI/AvenView.swift)
 displayed Space helper, footer, Downloads button and regular Create New menu
 with the original SidebarFooter, DownloadButton and SpaceIcon. It excludes

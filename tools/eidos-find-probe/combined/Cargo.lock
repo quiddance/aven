@@ -220,7 +220,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "lorica-ui"
 version = "0.1.0"
-source = "git+https://github.com/quiddance/lorica?rev=e871f31523ae04cc3cfb2aba772419bdf92d5fc3#e871f31523ae04cc3cfb2aba772419bdf92d5fc3"
+source = "git+https://github.com/quiddance/lorica?rev=144896ff7fdbbe112af0459f66498be76d86002c#144896ff7fdbbe112af0459f66498be76d86002c"
 dependencies = [
  "eidos",
  "serde",

@@ -23,18 +23,16 @@ LOADING_OUT = ROOT / ".local/visual-loading-mac"
 LOADING_SHA = "30bbd3bc7a35b5bcdde76e86f9e1e5b3b8d04daf46407222b53876638cbd6470"
 SPLIT_BOARD_SHA = "a882e4da0ecf25300828d42877034fd6659e06a3fb89af9960c6c95b41e457b2"
 REGULAR_OUT = ROOT / ".local/visual-regular-tab-mac"
-REGULAR_LORICA = "e871f31523ae04cc3cfb2aba772419bdf92d5fc3"
 REGULAR_SHA = "3fbe882a880a03e0d56f7dc0f44c2b59dd5927925aa85938b777ecae996cfa2a"
 NEW_TAB_OUT = ROOT / ".local/visual-new-tab-mac"
-NEW_TAB_MAIN = "271a93bcce72dc4c88e16e425e9b67bd0f35a495"
 UI = Path("platforms/macos/Sources/AvenUI")
 TAB_SHA = "784807111e65cc07e9c1a0417395d90f069f4e3f3abf36386694e396ad5bef2a"
 BUTTON_SHA = "b048c5183a49b748a0db703a2045f04b474e9050acf7d81d974c8a3eee37bb87"
 STYLE_SHA = "76de306c06bdf28f3b67cb4a0072d995fd84bf6d5afdb463abcafb37508632b2"
 ROW_STYLE_SHA = "97999313b3756e81c740a01bd5fa89ae64e744eda5fb8f15caa519d911e62360"
 PRESET_OUT = ROOT / ".local/visual-preset-mac"
-PRESET_MAIN = "4c7d4e1cc79047bea07133dc43fdff39b64df176"
-LORICA = "6b96591b814217bcd0b93de9e72f4045b421d398"
+PRESET_MAIN = "48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22"
+LORICA = "144896ff7fdbbe112af0459f66498be76d86002c"
 PRESET_SDK = "920cb43701b89963f67cf692dbbeda907c3195fc"
 PRESET_TREE = "f05cc8b3b5be54616e9a634f3cfa2a97d941ad2c"
 PICKER = Path("platforms/macos/Sources/AvenUI/SpaceIconPicker.swift")
@@ -207,17 +205,6 @@ func referenceRegularTab(_ tab: AvenTab, store: AvenStore) -> some View {
     )
 
 
-def verify_new_tab_sources():
-    # The cached catalog objects are from PRESET_MAIN. Report that actual revision
-    # even when the relevant source trees match the newer main exactly.
-    sources = ["core/Sources", "platforms/macos/Sources", "platforms/ios/Sources", "assets/icons"]
-    if git(ROOT, "diff", "--name-only", PRESET_MAIN, NEW_TAB_MAIN, "--", *sources):
-        raise SystemExit("New Tab main differs from cached Swift or icon sources")
-    if git(ROOT, "diff", "--name-only", NEW_TAB_MAIN, "HEAD", "--", "assets/icons"):
-        raise SystemExit("Candidate icon assets changed")
-    print("New Tab cached reference", PRESET_MAIN, "source equivalent through", NEW_TAB_MAIN)
-
-
 def verify_preset_sources(root, backend, baseline=PRESET_MAIN, *, loading=False, downloads=False, footer=False):
     sources = [
         "Package.swift",
@@ -230,6 +217,7 @@ def verify_preset_sources(root, backend, baseline=PRESET_MAIN, *, loading=False,
     if git(root, "diff", "--name-only", baseline, "--", *sources):
         raise SystemExit("Reference object sources differ from preset main")
     artwork = [
+        "assets/icons",
         "platforms/macos/Sources/AvenUI/AvenIcon.swift",
         "platforms/macos/Sources/AvenKit/AvenIconCatalog.swift",
         "platforms/macos/Sources/AvenKit/Resources/AvenIcons.json",
@@ -245,7 +233,7 @@ def verify_preset_sources(root, backend, baseline=PRESET_MAIN, *, loading=False,
         or git(backend, "status", "--porcelain", "--untracked-files=all")
     ):
         raise SystemExit("Expected clean preset Eidos revision or identical merged main")
-    label = "loading" if loading else "regular tab" if baseline == NEW_TAB_MAIN else "preset"
+    label = "loading" if loading else "catalog"
     if footer:
         label = "sidebar footer"
     if downloads:
@@ -284,26 +272,21 @@ def lorica_objects(root, ref, debug, commands, revision=LORICA):
 
 
 def link(args, out):
-    baseline = PRESET_MAIN if args.presets or args.new_tab else MAIN
-    if args.regular_tab or args.loading or args.empty_downloads or args.footer:
-        baseline = NEW_TAB_MAIN
+    current_catalog = (
+        args.presets or args.new_tab or args.regular_tab or args.loading or args.empty_downloads or args.footer
+    )
+    baseline = PRESET_MAIN if current_catalog else MAIN
     reference_root = FIND["reference_sources"](args.reference_root, baseline)
     candidate = git(ROOT, "rev-parse", "HEAD")
     if git(ROOT, "status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("Expected a clean candidate checkout")
     backend = ROOT.parent / "eidos"
-    if args.presets or args.new_tab or args.regular_tab or args.loading or args.empty_downloads or args.footer:
+    if current_catalog:
         if candidate == baseline:
             raise SystemExit("Expected a distinct preset candidate")
         verify_preset_sources(
             reference_root, backend, baseline, loading=args.loading, downloads=args.empty_downloads, footer=args.footer
         )
-        if (args.regular_tab or args.loading or args.empty_downloads or args.footer) and git(
-            ROOT, "diff", "--name-only", baseline, "HEAD", "--", "assets/icons"
-        ):
-            raise SystemExit("Candidate icon assets changed")
-        if args.new_tab:
-            verify_new_tab_sources()
     elif git(backend, "rev-parse", "HEAD") != FIND["EIDOS"]["58"] or git(backend, "status", "--porcelain"):
         raise SystemExit("Expected clean Eidos #58")
     host = args.host.resolve(strict=True)
@@ -328,13 +311,12 @@ def link(args, out):
     maps = [x for i, flag in enumerate(flags) if flag == "-Xcc" for x in flags[i : i + 2]]
     modules = ["AvenCore", "AvenWebKit", "AvenBridge", "CustosMac", "AvenKit", "AvenUI"]
     objects = [p for name in modules for p in sorted((debug / (name + ".build")).glob("*.o"))]
-    if args.regular_tab or args.loading or args.empty_downloads or args.footer:
-        objects.extend(lorica_objects(reference_root, ref, debug, commands, REGULAR_LORICA))
+    if current_catalog:
+        if not args.new_tab:
+            objects.extend(lorica_objects(reference_root, ref, debug, commands))
         catalog = debug / "Aven_AvenKit.bundle/Resources/AvenIcons.json"
         if digest(catalog) != digest(reference_root / "platforms/macos/Sources/AvenKit/Resources/AvenIcons.json"):
             raise SystemExit("Unexpected reference icon bundle")
-    elif args.presets:
-        objects.extend(lorica_objects(reference_root, ref, debug, commands))
     with tempfile.TemporaryDirectory(dir=out) as directory:
         work = Path(directory)
         if args.footer:

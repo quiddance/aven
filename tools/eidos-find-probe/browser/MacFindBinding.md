@@ -42,15 +42,18 @@ focus, accessibility announcements, Chromium replies or pixel parity.
 ## Isolated build and focused guest checks
 
 Use an Apple silicon Mac with Xcode selected and a clean checkout.
-The build needs sibling checkouts of merged [Eidos #61](https://github.com/quiddance/eidos/pull/61)
-`ce3c7a2b74a62684559bd1bfd017007b98723668` and Custos
+The build needs sibling checkouts of merged [Eidos #65](https://github.com/quiddance/eidos/pull/65)
+`920cb43701b89963f67cf692dbbeda907c3195fc` and Custos
 `b0ffc57d7b1a659e912b1fc13515b89aa83adf62` with its release archive.
 The shipping build keeps its existing SDK pin. With dependencies cached, run
 `python3 tools/eidos-find-probe/browser/mac.py --build-tests`.
 The script stages a temporary Swift package, substitutes MacFindPanel
 at the AvenView Find call site, and links the combined Rust library.
-It writes output and a hash receipt under `.local/find-browser` without
-installing or launching anything. Omit the flag for the UI library only.
+Check `make build-status` before and after. The session uses
+`stage/find-browser`, prints a JSON hash receipt, and retires its outputs
+without launching or installing anything. For guest verification, run the
+builder and the verified bundle transfer in the same supervised session.
+Complete the transfer before the session exits. Omit the flag for the UI library only.
 
 In the isolated Mac guest with a disposable home and window session,
 stage the verified XCTest bundle and AvenKit resource bundle at their
@@ -89,8 +92,8 @@ the panel test. Store-only smoke checks cannot prove that the field mounted.
 ## Chromium guest mode · QUI-786
 
 Use `python3 tools/eidos-find-probe/browser/mac.py --chromium-journey` on the
-build host instead of `--build-tests`. Preserve the previous receipt before
-reusing the slot. Require `chromium_journey: true` and verify the receipt
+build host instead of `--build-tests`. Save the printed receipt.
+Require `chromium_journey: true` and verify the receipt
 against the candidate library before packaging it in a separate signed
 guest-only Chromium bundle. Never install this library in a normal browser.
 

@@ -12,8 +12,8 @@ from pathlib import Path
 
 MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
 PRESET_MAIN = "1e654a7df75cfda617b6b91ee2bd684488b9af43"
-CURRENT_PRESET_MAIN = "4c7d4e1cc79047bea07133dc43fdff39b64df176"
-SIDEBAR_MAIN = "271a93bcce72dc4c88e16e425e9b67bd0f35a495"
+CURRENT_PRESET_MAIN = "48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22"
+SIDEBAR_MAIN = "48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22"
 ROLES = {"ref1": "main", "cand1": "candidate", "ref2": "main", "cand2": "candidate"}
 
 

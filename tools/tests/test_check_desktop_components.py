@@ -37,7 +37,7 @@ class DesktopComponentTests(unittest.TestCase):
 
     def test_swift_filter_is_always_anchored(self):
         with patch.object(checks, "run", return_value="") as run, self.assertRaises(ValueError):
-            checks.check_swift()
+            checks.check_swift(Path("swift"))
         args = run.call_args.args
         pattern = args[args.index("--filter") + 1]
         for suite in checks.SWIFT:
@@ -62,7 +62,7 @@ class DesktopComponentTests(unittest.TestCase):
 
     def test_locked_default_and_full_checks_include_windows(self):
         with patch.object(checks, "run", return_value="test result: ok. 1 passed; 0 failed;") as run:
-            checks.check_rust("platforms/desktop/desktop-view")
+            checks.check_rust("platforms/desktop/desktop-view", Path("cargo"))
         commands = [call.args for call in run.call_args_list]
         self.assertEqual([cmd[1] for cmd in commands], ["test", "check", "test", "check"])
         for index, cmd in enumerate(commands):
@@ -71,6 +71,16 @@ class DesktopComponentTests(unittest.TestCase):
             self.assertEqual("--all-features" in cmd, index >= 2)
             self.assertEqual(checks.WINDOWS in cmd, cmd[1] == "check")
 
+    def test_component_runner_requires_managed_scratch(self):
+        with (
+            patch.object(checks.build_sessions, "current", return_value=None),
+            patch.object(checks, "run") as run,
+            patch.object(sys, "argv", ["check"]),
+            self.assertRaisesRegex(SystemExit, "make build-test SUITE=desktop"),
+        ):
+            checks.main()
+        run.assert_not_called()
+
     def test_wrong_or_dirty_checkout_cannot_start_suites(self):
         with tempfile.TemporaryDirectory() as temporary:
             parent = Path(temporary)
@@ -78,6 +88,7 @@ class DesktopComponentTests(unittest.TestCase):
                 (parent / name).mkdir()
             with (
                 patch.object(checks, "ROOT", parent / "aven"),
+                patch.object(checks.build_sessions, "current", return_value=parent / "scratch"),
                 patch.dict(checks.os.environ, {}, clear=True),
                 patch.object(checks.folio_build, "verify", side_effect=[None, ValueError("dirty")]) as verify,
                 patch.object(checks, "check_swift") as swift,
@@ -242,7 +253,7 @@ class DesktopComponentTests(unittest.TestCase):
 
     def test_wrong_sdk_and_process_failure_are_fatal(self):
         with patch.dict(checks.os.environ, {"AVEN_FOLIO_SDK": "/other"}), self.assertRaises(ValueError):
-            checks.verify_inputs()
+            checks.verify_inputs(Path("swift"), Path("cargo"))
         result = subprocess.CompletedProcess([], 1, stdout="test result: ok. 1 passed; 0 failed;")
         with patch.object(subprocess, "run", return_value=result), self.assertRaises(subprocess.CalledProcessError):
             checks.run("cargo", "test")

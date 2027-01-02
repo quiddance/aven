@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 REGISTERED = {
     # Disposable sessions and native tests with a dependent link step.
     "tools/build_sessions.py": 3,
+    "tools/check_desktop_components.py": 4,
+    "tools/eidos-find-probe/browser/mac.py": 3,
     "tools/build_modules.py": 3,
     "tools/folio-eidos/build.sh": 1,
     "tools/folio-eidos/check.sh": 5,

@@ -8,11 +8,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import build_sessions
 import ci_swift
 import folio_build
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRATCH = ROOT / ".local/desktop-components"
 EIDOS = "920cb43701b89963f67cf692dbbeda907c3195fc"
 WINDOWS = "aarch64-pc-windows-msvc"
 CRATES = (
@@ -131,7 +131,7 @@ FILTER = "^(" + "|".join(map(re.escape, SWIFT)) + ")/test"
 RUST_RESULT = re.compile(r"^test result: ok\. (\d+) passed; 0 failed;", re.MULTILINE)
 
 
-def verify_inputs(swift=SCRATCH / "swift", cargo=SCRATCH / "cargo"):
+def verify_inputs(swift, cargo):
     if "AVEN_FOLIO_SDK" in os.environ:
         raise ValueError("Unset AVEN_FOLIO_SDK so SwiftPM uses the checked Custos sibling")
     for name, pin in (("eidos", EIDOS), ("custos", folio_build.pins()["custos"])):
@@ -196,7 +196,7 @@ def run(*args):
     return result.stdout
 
 
-def check_swift(scratch=SCRATCH / "swift"):
+def check_swift(scratch):
     output = run(
         "xcrun",
         "swift",
@@ -212,7 +212,7 @@ def check_swift(scratch=SCRATCH / "swift"):
     print(f"Swift: {swift_count(output)} passed across {len(SWIFT)} suites", flush=True)
 
 
-def check_rust(crate, scratch=SCRATCH / "cargo"):
+def check_rust(crate, scratch):
     manifest = ROOT / crate / "Cargo.toml"
     features = "[features]" in manifest.read_text().splitlines()
     for flags in [(), ("--all-features",)] if features else [()]:
@@ -392,12 +392,12 @@ def check_toolbar(swift, cargo):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--integration-scratch", action="store_true", help="Reuse .local/swift-build and .local/rust")
-    if parser.parse_args().integration_scratch:
-        swift, cargo = ROOT / ".local/swift-build", ROOT / ".local/rust"
-    else:
-        swift, cargo = SCRATCH / "swift", SCRATCH / "cargo"
+    parser.parse_args()
     try:
+        scratch = build_sessions.current(ROOT)
+        if scratch is None:
+            raise SystemExit("Run make build-test SUITE=desktop in this worktree")
+        swift, cargo = scratch / "swift", scratch / "cargo"
         verify_inputs(swift, cargo)
         check_swift(swift)
         for crate in CRATES:

@@ -4,6 +4,22 @@ See the [case-by-case Eidos UI coverage](ui-coverage.md) for a count of interact
 
 ## Main reconciliation on 2 January 2027
 
+QUI-533 brought main `48abdcf5` into draft `92cca75c` in `8ab231cb`.
+The first-party [Armour name](https://github.com/quiddance/aven/pull/341)
+and [folded shield](https://github.com/quiddance/aven/pull/345) change
+setup, Privacy, search, page controls and the icon catalog. Both combined
+probe lockfiles now follow main's Lorica `144896ff`. Use fresh reference
+objects, fonts and bundles from this main for new preset and sidebar
+comparisons. Preserve prior capture identities. The shared views still
+need the new labels and artwork. Keep QUI-525 and QUI-529 open for
+browser and engine verification.
+
+The [host guard](https://github.com/quiddance/aven/pull/342) now covers
+the desktop suite and Mac Find builder through owned build sessions.
+Check the [reviewed Chromium pin](https://github.com/quiddance/aven/pull/344)
+before qualifying a new engine. No browser activation, smoke suite
+changes or visual parity claims accompany this sync.
+
 QUI-533 updated the draft from `9c2e8c68` (main `40c5a02f`) through
 main `271a93bc` in `03f9f3cc`. The [graphics and audio](https://github.com/quiddance/aven/pull/337)
 and [fingerprint signals](https://github.com/quiddance/aven/pull/339)

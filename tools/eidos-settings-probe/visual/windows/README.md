@@ -90,10 +90,8 @@ is expected. The two modes mount different controls.
 
 ## Icon preset viewport · QUI-792
 
-Reviewed Aven main `4c7d4e1cc79047bea07133dc43fdff39b64df176` on 2 January
-2027 UTC. The WinUI reference and artwork inputs are unchanged since
-`1e654a7df75cfda617b6b91ee2bd684488b9af43`. The Lorica change in
-`platforms/windows/chromium/content_blocking.cc` is outside this collector.
+Use Aven main `48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22` for new captures.
+The Armour catalog supersedes the artwork reviewed at `4c7d4e1c`.
 Verify the clean candidate against the exact new main before building.
 Require no differences in `platforms/windows/WinUI`, `platforms/windows/chromium/*.h`,
 `platforms/desktop/prototype`, `platforms/desktop/icons` and `assets/icons`.
@@ -120,7 +118,7 @@ that tile. This last check rejects blank artwork. It does not prove correct
 rendering. Compare every original pixel, including the margins and scrollbar.
 
 For the four fresh streams add
-`--presets --preset-reference 4c7d4e1cc79047bea07133dc43fdff39b64df176`
+`--presets --preset-reference 48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22`
 to the `frames.py` command above. Use that same reference with
 `desktop_snapshots.py paired --main-revision` and the actual distinct
 candidate revision. The raw streams carry no source revision. Verify the
@@ -134,7 +132,7 @@ editor, the disclosure button, the emoji controls or keyboard navigation.
 
 ## Resting New Tab row · QUI-832
 
-Use main `271a93bcce72dc4c88e16e425e9b67bd0f35a495` and a distinct
+Use main `48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22` and a distinct
 candidate. Verify the same source and font inputs as the preset comparison.
 Compile [Capture.cpp](Capture.cpp) with `AVEN_NEW_TAB_CAPTURE` only as the
 collector mode and the candidate’s pinned Eidos. The reference uses
@@ -157,7 +155,7 @@ row only, excluding hover, focus, shortcut help and command execution.
 
 ## Settled regular tab · QUI-839
 
-Use the same verified main `271a93bcce72dc4c88e16e425e9b67bd0f35a495`,
+Use the same verified main `48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22`,
 opaque background, guarded guest and four-run procedure as New Tab.
 Compile with only `AVEN_REGULAR_TAB_CAPTURE` as the collector mode.
 The existing friend seam in [SidebarSpaces](../../../../platforms/windows/WinUI/SidebarSpaces.h)
@@ -176,7 +174,7 @@ These captures exclude hover, keyboard focus, Quick View and interaction.
 
 ## Empty Library Downloads panel · QUI-859
 
-Use the verified main `271a93bcce72dc4c88e16e425e9b67bd0f35a495` and
+Use the verified main `48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22` and
 a candidate including the shared empty Downloads probe and the search
 placeholder ellipsis. Follow the same host cross-build, font verification
 and hidden guest procedure as QUI-839. Define only
@@ -201,7 +199,7 @@ only, excluding interaction, populated results and transfers.
 
 ## Regular sidebar footer · QUI-871
 
-Use verified main `271a93bcce72dc4c88e16e425e9b67bd0f35a495` and the
+Use verified main `48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22` and the
 QUI-839 cross-build and hidden guest procedure. Define only
 `AVEN_FOOTER_CAPTURE` as the collector mode. Include
 `../FooterCapture.h` from the candidate and link its matching
