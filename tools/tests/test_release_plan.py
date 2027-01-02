@@ -98,13 +98,32 @@ class ReleaseInputs(unittest.TestCase):
         pr = dict(number=45, user=dict(login="someone"), title="Tab search")
         with (
             patch.object(flow, "git", side_effect=["first\nsecond\nthird", "Documentation"]),
-            patch.object(flow, "merged", side_effect=[[pr], [pr], []]),
+            patch.object(flow, "merged", side_effect={"first": [pr], "second": [pr], "third": []}.__getitem__),
         ):
-            lines = flow.history(dict(previous="macos/v1.0.0", previous_commit="old", base="new"))
+            lines = flow.history(dict(previous="macos/v1.0.0", previous_commit="old", base="new"), preview=True)
         self.assertEqual(len(lines), 2)
         self.assertIn("/pull/45", lines[0])
         self.assertIn("someone", lines[0])
         self.assertIn("direct commit", lines[1])
+
+    def test_preview_and_proposal_read_the_same_associations_in_order(self):
+        commits = [str(i) for i in range(11)]
+        with patch.object(flow, "merged", side_effect=lambda sha: [sha]):
+            for preview in (True, False):
+                self.assertEqual(list(flow.associations(commits, preview=preview)), [[sha] for sha in commits])
+
+    def test_failed_lookup_cannot_produce_partial_release_credits(self):
+        def lookup(sha):
+            if sha == "second":
+                raise ValueError("incomplete history")
+            return []
+
+        with (
+            patch.object(flow, "git", return_value="first\nsecond"),
+            patch.object(flow, "merged", side_effect=lookup),
+            self.assertRaisesRegex(ValueError, "incomplete history"),
+        ):
+            flow.history(dict(previous="macos/v1.0.0", previous_commit="old", base="new"), preview=True)
 
 
 class ReleaseHistory(unittest.TestCase):
