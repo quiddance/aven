@@ -7,7 +7,7 @@ mod history;
 mod profile_capture;
 mod space_creation;
 pub use history::aven_history_probe_create;
-pub use profile_capture::aven_profile_capture_create;
+pub use profile_capture::{aven_preset_capture_create, aven_profile_capture_create};
 pub use space_creation::{
     aven_space_creation_icons_probe_create, aven_space_creation_probe_create,
 };

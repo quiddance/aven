@@ -2021,3 +2021,50 @@ fn archive_search_refuses_unexpected_text_or_steps_without_echo() {
     assert!(!probe_step(&mut root, b"match"));
     assert!(root.node("Search Archived Tabs…").is_none());
 }
+
+#[test]
+fn preset_capture_accepts_one_fixed_selection_and_reveals_it_without_focus() {
+    use aven_settings_probe::aven_preset_capture_create as create;
+    for (platform, width, height) in [
+        (0, 412, 230),
+        (1, 360, 190),
+        (2, 412, 230),
+        (1, 411, 230),
+        (2, 0, 190),
+    ] {
+        assert!(create(platform, width, height).is_null());
+    }
+    for (platform, height) in [(1, 230), (2, 190)] {
+        for width in [360, 412] {
+            for (input, label) in [(b"0", "Circle"), (b"1", "Person")] {
+                let mut root = Root(create(platform, width, height));
+                assert!(!root.0.is_null());
+                assert!(root.node("Circle").is_none());
+                assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(input)) }, 1);
+                let selected = root.node(label).unwrap();
+                let mut actions = Vec::new();
+                assert!(root
+                    .updates(|c| {
+                        if c.op == 13 || c.op == 64 || (c.op == 35 && c.checked != 0) {
+                            actions.push((c.op, c.id));
+                        }
+                    })
+                    .is_empty());
+                actions.sort_unstable();
+                assert_eq!(actions, [(35, selected), (64, selected)]);
+                let nodes = unsafe { (*root.0).inspect() };
+                assert_eq!(nodes.iter().filter(|n| n.kind == 15).count(), 84);
+                assert_eq!(nodes.iter().any(|n| n.text == "Icon"), platform == 1);
+                let home = root.node("Home").unwrap();
+                assert!(root.click(home).is_empty());
+                assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(b"0")) }, 0);
+            }
+        }
+    }
+    for input in [b"".as_slice(), b"2", b"01"] {
+        let root = Root(create(1, 360, 230));
+        assert!(!root.0.is_null());
+        assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(input)) }, 0);
+        assert!(root.node("Circle").is_none());
+    }
+}

@@ -142,6 +142,13 @@ pub struct ProfileEditor {
     frame: Signal<Option<Rc<Frame>>>,
 }
 
+/// Read-only rendering for the isolated preset collector. The Apple host must
+/// preflight and retain every preset template before transferring this root.
+pub fn mount_preset_preview(ui: &mut Ui, mac: bool, selected: usize) {
+    assert!(selected < PRESETS.len());
+    preset_grid::render(ui, mac, move || selected as i32, || true, |_| {});
+}
+
 impl ProfileEditor {
     pub fn mount(
         ui: &mut Ui,
