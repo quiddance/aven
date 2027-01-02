@@ -33,6 +33,7 @@ final class DesktopDownloadRowsTests: XCTestCase {
             let id: UUID
             let title, status: String
             let progress: Double?
+            let openName: String?
             let actions: [Control]
             let menu: [Choice]?
         }
@@ -575,6 +576,108 @@ extension DesktopDownloadRowsTests {
             XCTAssertEqual(result?.action, .pause)
             XCTAssertEqual(result?.menu, true)
             XCTAssertNil(owner.resolve(try event(current, "pause"), from: token))
+        }
+    }
+}
+
+extension DesktopDownloadRowsTests {
+    func testRecentOpenRequiresIndependentPermissionAndSharesRevealConsumption() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var selected = selection([completed(host)])
+            let panel = DesktopRecentDownloads(host: host, window: window) { selected }
+            let token = try XCTUnwrap(panel.send(.button(true))?.hover.pending?.token)
+            let initial = try XCTUnwrap(panel.send(.timer(token))?.update)
+            let original = try JSONDecoder().decode(Frame.self, from: initial.bytes)
+            XCTAssertNil(original.rows.first?.openName)
+            XCTAssertNil(panel.resolve(try event(original, "open"), from: initial.stamp))
+            selected.items[0].capabilities?.windowsMask = 0
+            selected.items[0].capabilities?.recentOpen = true
+            let fresh = try XCTUnwrap(panel.refresh()?.update)
+            let frame = try JSONDecoder().decode(Frame.self, from: fresh.bytes)
+            XCTAssertEqual(frame.rows.first?.openName, host == .mac ? "Example.txt, Document" : "Open Example.txt")
+            XCTAssertNil(frame.rows.first?.menu)
+            XCTAssertEqual(frame.rows.first?.actions.map(\.action), host == .mac ? ["reveal"] : [])
+            let click = try event(frame, "open")
+            XCTAssertNil(panel.resolve(try event(frame, "menu.open"), from: fresh.stamp))
+            XCTAssertNil(panel.resolve(click, from: initial.stamp))
+            XCTAssertEqual(
+                panel.resolve(click, from: fresh.stamp),
+                .init(
+                    scope: selected.scope,
+                    record: selected.items[0].record.id, generation: selected.items[0].generation, action: .open))
+            XCTAssertNil(panel.resolve(click, from: fresh.stamp))
+            XCTAssertNil(panel.resolve(try event(frame, "reveal"), from: fresh.stamp))
+            if host == .mac {
+                let update = try XCTUnwrap(panel.refresh()?.update)
+                let row = try JSONDecoder().decode(Frame.self, from: update.bytes)
+                XCTAssertEqual(panel.resolve(try event(row, "reveal"), from: update.stamp)?.action, .reveal)
+                XCTAssertNil(panel.resolve(try event(row, "open"), from: update.stamp))
+            }
+            let pending = try XCTUnwrap(panel.refresh()?.update)
+            let queued = try event(JSONDecoder().decode(Frame.self, from: pending.bytes), "open")
+            _ = panel.send(.reset)
+            let next = try XCTUnwrap(panel.send(.button(true))?.hover.pending?.token)
+            let reopened = try XCTUnwrap(panel.send(.timer(next))?.update)
+            XCTAssertGreaterThan(reopened.stamp.lifetime, pending.stamp.lifetime)
+            XCTAssertNil(panel.resolve(queued, from: pending.stamp))
+            XCTAssertNil(panel.resolve(queued, from: reopened.stamp))
+        }
+    }
+
+    func testOpenCannotBypassLibraryOrFileEligibility() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var file = completed(host)
+            file.capabilities?.recentOpen = true
+            var selected = selection([file])
+            for menus in [false, true] {
+                let owner = Owner(host: host, window: window, menus: menus) { selected }
+                let (stamp, frame) = try show(owner)
+                XCTAssertNil(frame.rows.first?.openName)
+                XCTAssertNil(owner.resolve(try event(frame, "open"), from: stamp))
+                if menus { XCTAssertEqual(owner.resolve(try event(frame, "menu.open"), from: stamp)?.menu, true) }
+            }
+            let recent = Owner(host: host, window: window, recent: true) { selected }
+            let changes: [(inout Owner.Item) -> Void] = [
+                { $0.capabilities?.recentOpen = false }, { $0.capabilities?.filePresent = false },
+                { $0.record.fileIdentity = nil }, { $0.record.state = .running },
+                { $0.record.blocked = true }, { $0.externallyRemoved = true }, { $0.record.path = "relative" },
+            ]
+            for change in changes {
+                selected.items = [file]
+                let (stamp, frame) = try show(recent)
+                let click = try event(frame, "open")
+                change(&selected.items[0])
+                XCTAssertNil(recent.resolve(click, from: stamp))
+                XCTAssertNil(try show(recent).1.rows.first?.openName)
+            }
+        }
+    }
+
+    func testRecentOpenRejectsChangedSourceFileAccessAndPresentation() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var file = completed(host)
+            file.capabilities?.recentOpen = true
+            let original = selection([file])
+            var selected = original
+            let recent = Owner(host: host, window: window, recent: true) { selected }
+            let changes: [(inout Owner.Selection) -> Void] = [
+                { $0.items[0].record.path = file.record.path.decomposedStringWithCanonicalMapping },
+                { $0.items[0].record.fileIdentity = "replacement" },
+                { $0.items[0].record.source += "changed" },
+                { $0.items[0].record.name = "Renamed.txt" },
+                {
+                    $0.items[0] = self.completed(host); $0.items[0].capabilities?.recentOpen = true
+                },
+                { $0.items.removeAll() }, { $0.accessRevision += 1 }, { $0.scope = self.selection([]).scope },
+            ]
+            for change in changes {
+                let (stamp, frame) = try show(recent)
+                let click = try event(frame, "open")
+                change(&selected)
+                XCTAssertNil(recent.resolve(click, from: stamp))
+                selected = original
+                XCTAssertNil(recent.resolve(click, from: stamp))
+            }
         }
     }
 }
