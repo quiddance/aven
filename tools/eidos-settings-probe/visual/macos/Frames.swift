@@ -31,7 +31,8 @@ struct Frame {
         var progress: Double { index == 0 ? 0.20 : 0.85 }
         var state: String { index == 0 ? "progress-20" : "progress-85" }
         var selection: String { "none" }
-        var paneGray: Int { dark ? 112 : 164 }
+        // Opposite endpoints keep the flat pane stable across display color profiles.
+        var paneGray: Int { dark ? 255 : 0 }
     #elseif REGULAR_TAB
         static let widths = [300, 244]
         static let journey = "sidebar-regular-tab"
