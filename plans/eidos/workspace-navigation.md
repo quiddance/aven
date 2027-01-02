@@ -37,3 +37,34 @@ The [AppKit fixture](../../tools/eidos-settings-probe/native/WorkspaceHost.swift
 On 1 January 2027 an additional guest-only AppKit check used two disposable homes. Entering Studio in Media retained the field editor, removed the nonmatching Clipboard choice and allowed Clear Search to restore it. This check used a local harness. The repeatable section tests above cover the shared controls. Eidos reported local work on scrolling (`01c5c6a1`) and reactive placeholders (`cd37ccfe`). Neither is part of the pin tested here.
 
 Outstanding checks include horizontal overflow and selection reveal with Eidos, native mouse-down timing, real profile changes, menu and edit effects, Windows flyout and WinUI controls, assistive technology, shortcuts, focus, transitions, reduced motion and the visual comparison against current main. The fixture does not open files, restore tabs or authenticate users. Keep existing E2Es unchanged and activation blocked.
+
+## Downloads in the workspace · QUI-861
+
+On 2 January 2027 UTC, the [workspace](../../tools/eidos-settings-probe/src/workspace.rs)
+at `f663e020` used the [same header](../../tools/eidos-settings-probe/src/download_filter.rs)
+and [grouped results](download-view.md) as the regular Downloads preview.
+The native references are Aven `40c5a02f` and its shared DesktopDownloadRows.
+Recent Downloads keeps its compact layout and aggregate count. Opening
+the Library presents one search field alongside Filter. Matching rows
+keep day headings. A miss replaces the list with an explanation.
+Clear Search restores the original groups and retires its button.
+
+The synthetic owner admits an edit, clear or filter proposal only for the
+current opening and result. Reset preserves the query. Other menu choices
+emit a proposal and wait for fresh results. No fixture applies real filter
+policy. Replacing the drawer on a Folios permission change also retires
+pending Media and Spaces actions, even within the same event batch.
+
+Both [AppKit](../../tools/eidos-settings-probe/native/WorkspaceHost.md)
+and [WinUI](../../tools/eidos-settings-probe/native/windows/workspace.md)
+passed twice in isolated guests on Eidos `20a9906b`. Checks included
+editing, no matches, clearing, header retention and removal on navigation.
+The [shared tests](../../tools/eidos-settings-probe/tests/library_sections.rs)
+also exercise menu delivery and revoked controls. Native menus, search
+against real data, keyboard traversal, visual parity and motion remain open.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Mac executable | `fd4be2bf11050cb9305f4fc9e3af585f00efc56ad73194cdb7ab7bb074db7fd5` |
+| Windows executable | `fbaed578bc050b5fe80ea8aec9763088ff4f408db175f444dc5b0d698d11383d` |
+| Windows paired receipt | `f6ba3e229850d6c18a8365abef468373a6dc8898c1bf4d13d9f56e44ad00ca5c` |
