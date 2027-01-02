@@ -59,7 +59,8 @@ The 256-record and 64 KiB native limits apply to the whole menu. Including
 the top-level labels, the submenu heading, separator and New Space action
 leaves room for at most 251 Spaces with Show in New Window or 252
 without it when no other actions are present. Deduct each additional
-record, including Split, the Website Profile heading and all its choices.
+record, including Split, the Website Profile heading and all its choices,
+Pin and its Mac divider.
 The 128 KiB JSON limit includes the parent and all submenus together.
 A flat row menu retains its 4 KiB limit.
 
@@ -70,6 +71,6 @@ Duplicate, Show in New Window, moving to the other Space and requesting
 a new Space on both layouts without changing the workspace.
 [Tab tests](../../platforms/desktop/sidebar-view/tests/tab_menu.rs)
 exercise malformed frames, native limits and stale nested actions.
-Windows placement still needs a direct comparison with
-[SidebarSpaces.h](../../platforms/windows/WinUI/SidebarSpaces.h).
+The [Pin review](sidebar-view.md#pin-an-ordinary-tab--qui-806) confirms
+that Windows appends the Space choices before Pin.
 The native popup and real transfers remain unverified.

@@ -82,3 +82,22 @@ named profiles. The background row kept its selection state and Find
 kept its query. Unit tests also cover expired evidence, scope aliases
 and invalid menu sizes. Native tracking, execution, keyboard interaction,
 focus, appearance and motion remain unverified.
+
+## Pin an ordinary tab · QUI-806
+
+At `a80d2fe3`, the same Eidos menu offers Pin after Move to on both
+layouts. Only Mac inserts a divider. The owner counts that extra record
+and rechecks the clicked row, selection, host availability and placement
+without changing the workspace. On Mac, a row in a multi-selection uses a
+different menu. On Windows the standalone entry requires a current
+prepared ticket for a selected or metadata-backed row. Omit it when
+preparation fails or the richer placement menu owns the action.
+
+First-party references on 2 January 2027 UTC were Aven main `4c7d4e1c`,
+TabSidebar.swift, SidebarSpaces.h and SpacesManager.h. On Windows,
+SpacesManager appends Website Profile and Move to before Pin.
+SidebarSpaces.AddMoveMenu supplies Move Up and Move Down separately.
+The same paired peers now exercise eight proposals on each layout,
+checking one-shot dispatch, background targeting, unchanged workspace
+revision and Find continuity. This preview does not pin a real browser
+tab or exercise native popup presentation.
