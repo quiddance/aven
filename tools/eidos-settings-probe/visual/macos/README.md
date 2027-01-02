@@ -96,7 +96,7 @@ Supply the matching Settings probe archive with `aven_preset_capture_create`
 and the matching Apple host module, archive and header.
 
 The reference source for the manifest and comparator is
-`618b8344def7f90cd7be7226a0ccc1ff1b4c07ba`. The verified object build and
+`1e654a7df75cfda617b6b91ee2bd684488b9af43`. The verified object build and
 `--reference-root` remain `430a586276f1b90307ed8b6689ffbeac2e9a637b`.
 Both revisions must be available locally. Retain the link log and build
 receipt separately. The linker checks that the package manifest, dependency

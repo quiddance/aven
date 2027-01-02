@@ -90,7 +90,7 @@ is expected. The two modes mount different controls.
 
 ## Icon preset viewport · QUI-792
 
-Reviewed Aven main `618b8344def7f90cd7be7226a0ccc1ff1b4c07ba` on 2 January
+Reviewed Aven main `1e654a7df75cfda617b6b91ee2bd684488b9af43` on 2 January
 2027 UTC. Verify the reference inputs above against this revision for
 the preset build. Use the candidate's exact [desktop Eidos pin](../../../check_desktop_components.py)
 and define `AVEN_PRESET_CAPTURE` when compiling `Capture.cpp`. Keep

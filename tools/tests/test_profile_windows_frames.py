@@ -65,7 +65,7 @@ class ProfileFrames(unittest.TestCase):
         self.prepare((462, 410))
         self.reject(self.args)
         self.args.append("--presets")
-        spec = self.check_pair("618b8344def7f90cd7be7226a0ccc1ff1b4c07ba", [462, 462, 410, 410] * 2)
+        spec = self.check_pair("1e654a7df75cfda617b6b91ee2bd684488b9af43", [462, 462, 410, 410] * 2)
         self.assertEqual(
             [(f["journey"], f["input"], f["state"], f["selection"]) for f in spec["frames"]],
             [("icon-presets", "mount-0", "circle", "preset-0"), ("icon-presets", "mount-1", "person", "preset-32")] * 4,

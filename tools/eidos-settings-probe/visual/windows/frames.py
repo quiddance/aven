@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
-PRESET_MAIN = "618b8344def7f90cd7be7226a0ccc1ff1b4c07ba"
+PRESET_MAIN = "1e654a7df75cfda617b6b91ee2bd684488b9af43"
 ROLES = {"ref1": "main", "cand1": "candidate", "ref2": "main", "cand2": "candidate"}
 HEIGHT = 216
 
