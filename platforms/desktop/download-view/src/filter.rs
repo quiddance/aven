@@ -3,6 +3,7 @@ use super::{
     frame::{menu_label, Empty},
     Controls,
 };
+use aven_library_view::LibraryField;
 use eidos::{
     signal, style, Align, ButtonVariant, Color, ColorScheme, Justify, MenuItem, Signal, Ui,
 };
@@ -142,8 +143,7 @@ pub(super) fn mount(
     let header: Header = signal(None);
     let visible = header.clone();
     let current = header.clone();
-    ui.row(style! {align:Align::Center,padding:12,gap:8}, |ui| {
-        ui.column(style! {grow:1,shrink:1,min_width:0}, field);
+    LibraryField::header_row(ui, field, |ui| {
         ui.show_when(
             move || visible.with(Option::is_some),
             move |ui| {

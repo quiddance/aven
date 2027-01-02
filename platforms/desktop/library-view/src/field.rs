@@ -9,6 +9,7 @@ const CLEAR: &str = "Clear Search";
 #[derive(Clone)]
 pub(super) enum Appearance {
     Header,
+    FramedHeader,
     ArchiveProbe,
     History,
     Folder(Rc<dyn Fn(&eidos::Element)>),
@@ -74,6 +75,36 @@ impl LibraryField {
         Some(if mac { prompt } else { name })
     }
 
+    /// Frame the composed Library search field and an optional trailing control.
+    /// The lower inset separates the retained header from changing results.
+    pub fn header_row(ui: &mut Ui, field: impl FnOnce(&mut Ui), trailing: impl FnOnce(&mut Ui)) {
+        ui.row(style! {align:Align::Center,padding:12,gap:8}, |ui| {
+            ui.column(style! {grow:1,shrink:1,min_width:0}, field);
+            trailing(ui);
+        });
+    }
+
+    /// A composed section without a trailing control. Uses the same draft and
+    /// synchronous edit admission contract as [Self::mount].
+    pub fn mount_header(
+        ui: &mut Ui,
+        opening: &str,
+        label: &str,
+        edit: impl Fn(u64, String, bool) -> bool + 'static,
+    ) -> Option<Self> {
+        let field = Self::prepare(
+            ui,
+            opening,
+            label,
+            "",
+            false,
+            Appearance::FramedHeader,
+            edit,
+        )?;
+        field.show();
+        Some(field)
+    }
+
     /// Bind a fresh opening, starting at generation zero without emitting the seed.
     /// The callback receives generation, committed text and explicit-clear flag.
     /// Never queue, serialize or log the text. Refusal permanently retires the field.
@@ -121,7 +152,13 @@ impl LibraryField {
             move |ui| {
                 if let Some(state) = weak.upgrade() {
                     let query = signal(state.seed.take());
-                    editor(ui, state, label.clone(), query, focus, appearance.clone());
+                    let build =
+                        |ui: &mut Ui, mode| editor(ui, state, label.clone(), query, focus, mode);
+                    if matches!(appearance, Appearance::FramedHeader) {
+                        Self::header_row(ui, |ui| build(ui, Appearance::Header), |_| {});
+                    } else {
+                        build(ui, appearance.clone());
+                    }
                 }
             },
         );

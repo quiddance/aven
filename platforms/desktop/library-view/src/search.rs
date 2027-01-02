@@ -114,7 +114,7 @@ impl ArchiveSearch {
             "",
             focus,
             if layout.is_some() {
-                Appearance::Header
+                Appearance::FramedHeader
             } else {
                 Appearance::ArchiveProbe
             },
