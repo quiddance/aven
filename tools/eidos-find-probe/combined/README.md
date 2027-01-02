@@ -13,34 +13,31 @@ Retain the actual handle for routing.
 
 ## Reproduce
 
-Use a clean [Eidos #61](https://github.com/quiddance/eidos/pull/61) checkout named
-`eidos` beside Aven. Cargo's lockfile does not pin a path dependency. The
-[Folio manifest](../../folio-eidos/Cargo.toml) selects Lorica `6b96591b`
-from Aven main `4c7d4e1c`. This workspace's patch redirects Lorica UI to
-the same Eidos checkout as Folio and Find. The standalone Folio patch
-does not propagate to a consuming Cargo workspace.
-With dependencies cached, run from this directory.
+Use the clean [Eidos #65](https://github.com/quiddance/eidos/pull/65)
+and Custos siblings described in the [component check](../../../plans/eidos/component-check.md).
+Cargo's lockfile does not pin a path dependency. The
+[Folio manifest](../../folio-eidos/Cargo.toml) selects Lorica `144896ff`
+from Aven main `48abdcf5`. This workspace redirects Lorica UI to the same
+Eidos checkout as Folio and Find. The standalone Folio patch does not
+propagate to a consuming Cargo workspace.
+
+With dependencies cached, run from the Aven checkout root on the Mac host.
 
 ```sh
-set -e
-test "$(git -C ../../../../eidos rev-parse HEAD)" = ce3c7a2b74a62684559bd1bfd017007b98723668
-test -z "$(git -C ../../../../eidos status --porcelain)"
-export CARGO_TARGET_DIR="$PWD/../../../.local/rust"
-cargo tree --offline --locked -i eidos
-cargo tree --offline --locked -i lorica-ui
-cargo fmt --check
-cargo clippy --offline --locked --all-targets -- -D warnings
-cargo test --offline --locked
-cargo test --offline --locked --manifest-path ../Cargo.toml --all-features
-cargo test --offline --locked --manifest-path ../../folio-eidos/Cargo.toml
-cargo build --offline --locked --target aarch64-apple-darwin
-cargo build --offline --locked --target aarch64-pc-windows-msvc
+command -v cargo swift
+make build-status
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer make build-test SUITE=desktop
+make build-status
 ```
 
-The last two commands require the matching Rust targets on the Mac host.
-Inspect the archive's defined external symbols with `nm` or `llvm-nm`.
-Expect one definition each of `eidos_app_create`, `aven_lorica_privacy`,
-`aven_lorica_page`, `aven_find_create` and `eidos_ui_updates`.
+The suite covers the combined and standalone Find probes and checks the
+Windows ARM64 test targets. To verify the combined Mac link, use the
+[isolated Find builder](../browser/MacFindBinding.md#isolated-build-and-focused-guest-checks).
+It checks the linked symbols and prints a hash receipt before cleanup.
+Complete any additional archive inspection in the same supervised session.
+For a separate Windows archive inspection, require one definition each of
+`eidos_app_create`, `aven_lorica_privacy`, `aven_lorica_page`,
+`aven_find_create` and `eidos_ui_updates` for the default build.
 The [factory test](tests/factories.rs) tries each snapshot against all four
 roots, rejects malformed input, then updates each surviving root as siblings
 are destroyed.

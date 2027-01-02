@@ -16,7 +16,8 @@ SPEC = importlib.util.spec_from_file_location("profile_windows_frames", SOURCE)
 frames = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(frames)
 MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
-SIDEBAR_MAIN = "48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22"
+SIDEBAR_MAIN = "271a93bcce72dc4c88e16e425e9b67bd0f35a495"
+ARMOUR_MAIN = "48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22"
 HEAD = "c" * 40
 BUILD = "b" * 64
 
@@ -75,13 +76,30 @@ class ProfileFrames(unittest.TestCase):
         )
 
     def test_current_preset_reference_is_explicit_and_distinct(self):
-        baseline = "48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22"
+        baseline = ARMOUR_MAIN
         self.reject([*self.args, "--preset-reference", baseline])
         self.prepare((462, 410))
         self.args.extend(["--presets", "--preset-reference", baseline])
         self.reject([*self.args[:-1], "f" * 40])
         self.reject([*self.args[:4], baseline, *self.args[5:]])
         self.check_pair(baseline, [462, 462, 410, 410] * 2)
+
+    def test_pre_armour_preset_reference_remains_available(self):
+        baseline = "4c7d4e1cc79047bea07133dc43fdff39b64df176"
+        self.prepare((462, 410))
+        self.args.extend(["--presets", "--preset-reference", baseline])
+        self.check_pair(baseline, [462, 462, 410, 410] * 2)
+
+    def test_armour_sidebar_reference_is_explicit_and_scoped(self):
+        option = ["--sidebar-reference", ARMOUR_MAIN]
+        self.reject([*self.args, *option])
+        self.prepare((462, 410))
+        self.reject([*self.args, "--presets", *option])
+        self.prepare((320,), 52, (0, 1, 2, 3))
+        self.args.extend(["--footer", *option])
+        self.reject([*self.args[:-1], "f" * 40])
+        self.reject([*self.args[:4], ARMOUR_MAIN, *self.args[5:]])
+        self.check_pair(ARMOUR_MAIN, [320] * 8)
 
     def test_new_tab_requires_four_complete_unpadded_resting_rows(self):
         baseline = SIDEBAR_MAIN

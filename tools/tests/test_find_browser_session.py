@@ -43,14 +43,37 @@ class FindSessionTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(sys, "argv", [str(SCRIPT), "--build-tests"]),
-            patch.object(browser, "ROOT", Path(directory)),
-            patch.object(browser.build_sessions, "current", return_value=Path(directory)),
-            patch.object(browser, "git", return_value=str(Path(directory) / ".git")),
+            patch.object(browser, "ROOT", Path(directory).resolve()),
+            patch.object(browser.build_sessions, "current", return_value=Path(directory).resolve()),
+            patch.object(browser.build_sessions, "common", return_value=Path(directory).resolve()),
             patch.object(browser, "build") as build,
         ):
-            stage = Path(directory) / "stage"
+            stage = Path(directory).resolve() / "stage"
             stage.mkdir()
             browser.main()
             build.assert_called_once_with(stage / "find-browser", True, False)
             with self.assertRaises(FileExistsError):
                 browser.main()
+
+    def test_overrides_configured_cargo_directories(self):
+        slot = Path("/session/stage/find-browser")
+        for name in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"):
+            with self.subTest(name=name), patch.dict(browser.os.environ, {name: "/external"}):
+                self.assertEqual(browser.isolated_env(slot)[name], str(slot / "cargo"))
+
+    def test_redirected_worktree_cannot_create_a_lock(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(sys, "argv", [str(SCRIPT)]),
+            patch.object(browser, "ROOT", Path(directory).resolve() / "worktree"),
+            patch.object(browser.build_sessions, "common", return_value=browser.ROOT),
+            patch.object(browser.build_sessions, "current", return_value=Path(directory).resolve()),
+            patch.object(browser, "build") as build,
+        ):
+            browser.ROOT.mkdir()
+            (Path(directory).resolve() / "stage").mkdir()
+            (browser.ROOT / ".local").symlink_to(directory)
+            with self.assertRaisesRegex(ValueError, "Unsafe directory"):
+                browser.main()
+            self.assertFalse((Path(directory).resolve() / "engine-operation.lock").exists())
+            build.assert_not_called()

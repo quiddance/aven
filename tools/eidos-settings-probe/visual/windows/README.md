@@ -124,7 +124,14 @@ to the `frames.py` command above. Use that same reference with
 candidate revision. The raw streams carry no source revision. Verify the
 build receipt and stream digests before packaging. For historical
 `1e654a7d` streams retain the original `--presets` invocation. Never assign
-the new reference to historical captures.
+the new reference to historical captures. For pre-Armour presets use
+`--preset-reference 4c7d4e1cc79047bea07133dc43fdff39b64df176`.
+
+For **every fresh New Tab, regular tab, Downloads and footer capture** below,
+include `--sidebar-reference 48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22`
+in the `frames.py` invocation after checking the source receipt. Leaving
+it out preserves the original `271a93bc` stream identity. The raw pixels
+cannot establish the revision. Keep the build receipt with each stream.
 
 The diagnostic covers
 the preset grid only. It does not exercise a real profile, the surrounding

@@ -12,8 +12,9 @@ from pathlib import Path
 
 MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
 PRESET_MAIN = "1e654a7df75cfda617b6b91ee2bd684488b9af43"
-CURRENT_PRESET_MAIN = "48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22"
-SIDEBAR_MAIN = "48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22"
+PRE_ARMOUR_PRESET_MAIN = "4c7d4e1cc79047bea07133dc43fdff39b64df176"
+SIDEBAR_MAIN = "271a93bcce72dc4c88e16e425e9b67bd0f35a495"
+ARMOUR_MAIN = "48abdcf50f0ff49f33fb8b2fcd38b3270ad49a22"
 ROLES = {"ref1": "main", "cand1": "candidate", "ref2": "main", "cand2": "candidate"}
 
 
@@ -97,22 +98,21 @@ def package(args):
     context = None
     if args.preset_reference and not args.presets:
         raise ValueError("--preset-reference requires --presets")
+    if args.sidebar_reference and not (args.footer or args.empty_downloads or args.regular_tab or args.new_tab):
+        raise ValueError("--sidebar-reference requires a sidebar or Downloads mode")
+    reference = args.sidebar_reference or SIDEBAR_MAIN
     if args.footer:
-        reference = SIDEBAR_MAIN
         widths, height = (320,), 52
         journey = "sidebar-footer"
         states = (("left-work", "work"), ("left-home", "home"), ("right-work", "work"), ("right-home", "home"))
     elif args.empty_downloads:
-        reference = SIDEBAR_MAIN
         widths, height = (420,), 400
         journey, states = "library-downloads", (("empty", "none"),)
     elif args.regular_tab:
-        reference = SIDEBAR_MAIN
         widths, height = (300, 244), 37
         journey = "sidebar-regular-tab"
         states = (("inactive", "none"), ("active", "none"), ("selected", "selected"))
     elif args.new_tab:
-        reference = SIDEBAR_MAIN
         widths, height = (300, 244), 36
         journey, states = "sidebar-new-tab", (("resting", "none"),)
     elif args.presets:
@@ -168,8 +168,13 @@ def main(argv=None):
     mode.add_argument("--presets", action="store_true", help="require the AVEN_PRESET_CAPTURE raster set")
     parser.add_argument(
         "--preset-reference",
-        choices=(PRESET_MAIN, CURRENT_PRESET_MAIN),
+        choices=(PRESET_MAIN, PRE_ARMOUR_PRESET_MAIN, ARMOUR_MAIN),
         help="preset source verified at build time (default: historical 1e654a7d)",
+    )
+    parser.add_argument(
+        "--sidebar-reference",
+        choices=(SIDEBAR_MAIN, ARMOUR_MAIN),
+        help="sidebar or Downloads source verified at build time (default: historical 271a93bc)",
     )
     parser.add_argument("--build", required=True, metavar="EXE_SHA256")
     parser.add_argument("--candidate-revision", required=True)

@@ -1,7 +1,6 @@
 """Build the opt-in AvenUI Find candidate in isolation. Never install or launch it."""
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -47,7 +46,7 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def isolated_env():
+def isolated_env(slot):
     allowed = (
         "PATH",
         "HOME",
@@ -61,14 +60,17 @@ def isolated_env():
     )
     return {
         **{k: os.environ[k] for k in allowed if k in os.environ},
+        "CARGO_TARGET_DIR": str(slot / "cargo"),
+        "CARGO_BUILD_TARGET_DIR": str(slot / "cargo"),
+        "CARGO_BUILD_BUILD_DIR": str(slot / "cargo"),
         "CARGO_BUILD_JOBS": "4",
         "CARGO_INCREMENTAL": "0",
         "CARGO_PROFILE_DEV_DEBUG": "0",
     }
 
 
-def run(*args, cwd=ROOT):
-    subprocess.run(args, cwd=cwd, env=isolated_env(), check=True)
+def run(slot, *args, cwd=ROOT):
+    subprocess.run(args, cwd=cwd, env=isolated_env(slot), check=True)
 
 
 def dependencies(slot):
@@ -78,6 +80,7 @@ def dependencies(slot):
     (host / "module.modulemap").write_text('module EidosBridge { header "eidos_ui.h" export * }\n')
     sources = sorted(p for p in (EIDOS / "backends/apple").glob("*.swift") if p.name != "main.swift")
     run(
+        slot,
         "xcrun",
         "swiftc",
         "-j",
@@ -105,6 +108,7 @@ def dependencies(slot):
         host / "libEidosHost.a",
     )
     run(
+        slot,
         "cargo",
         "build",
         "--locked",
@@ -253,9 +257,9 @@ def build(slot, tests, journey):
             "-Xlinker",
             combined,
         ]
-        run("xcrun", "swift", "build", "--product", "AvenUI", *options, cwd=package)
+        run(slot, "xcrun", "swift", "build", "--product", "AvenUI", *options, cwd=package)
         if tests:
-            run("xcrun", "swift", "build", "--build-tests", *options, cwd=package)
+            run(slot, "xcrun", "swift", "build", "--build-tests", *options, cwd=package)
     image = slot / "swift/arm64-apple-macosx/debug/libAvenUI.dylib"
     symbols = subprocess.check_output(["xcrun", "nm", "-gU", image], text=True).splitlines()
     for symbol in ["_aven_find_presented_create", "_eidos_app_create", "_eidos_ui_updates"]:
@@ -295,12 +299,12 @@ def main():
         raise SystemExit(build_sessions.run(ROOT, "Mac Find probe", command))
     slot = scratch / "stage/find-browser"
     slot.mkdir(mode=0o700)
-    (ROOT / ".local").mkdir(exist_ok=True)
-    common = Path(git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
+    common = build_sessions.common(ROOT)
     with ExitStack() as locks:
         for folder in sorted({common / ".local", ROOT / ".local"}):
-            guard = locks.enter_context((folder / "engine-operation.lock").open("a"))
-            fcntl.flock(guard, fcntl.LOCK_EX)
+            folder.mkdir(exist_ok=True)
+            build_sessions.identity(folder)
+            locks.enter_context(build_sessions.lease(folder, "engine-operation.lock"))
         build(slot, args.build_tests, args.chromium_journey)
 
 
