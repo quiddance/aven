@@ -20,6 +20,17 @@ name = "aven-download-view"
 version = "0.0.0"
 dependencies = [
  "aven-desktop-identity",
+ "aven-library-view",
+ "eidos",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aven-library-view"
+version = "0.0.0"
+dependencies = [
+ "aven-desktop-identity",
  "eidos",
  "serde",
  "serde_json",

@@ -1,4 +1,4 @@
-use super::Host;
+use super::{filter::Filter, Host};
 use aven_desktop_identity::Id;
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
@@ -12,6 +12,8 @@ pub(super) struct Frame {
     pub token: Id,
     #[serde(deserialize_with = "objects")]
     pub rows: Vec<Row>,
+    #[serde(default, deserialize_with = "filter")]
+    pub filter: Option<Filter>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -61,9 +63,7 @@ fn menu<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<MenuChoice>, D::Error> {
                     | "copyLink"
                     | "remove"
             ) && seen.insert(&choice.action)
-                && text(&choice.label)
-                && choice.label.len() <= 256
-                && !choice.label.contains(['\u{2028}', '\u{2029}'])
+                && menu_label(&choice.label)
         })
     {
         return Err(D::Error::custom("invalid download menu"));
@@ -101,16 +101,21 @@ impl Action {
 
 // Reject positional arrays at every object boundary without losing duplicate keys.
 fn objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
-    use serde::de::Error;
     Vec::<&'de RawValue>::deserialize(d)?
         .into_iter()
-        .map(|raw| {
-            if !raw.get().starts_with('{') {
-                return Err(D::Error::custom("expected object"));
-            }
-            serde_json::from_str(raw.get()).map_err(|_| D::Error::custom("invalid object"))
-        })
+        .map(object)
         .collect()
+}
+
+fn object<'de, T: Deserialize<'de>, E: serde::de::Error>(raw: &'de RawValue) -> Result<T, E> {
+    if !raw.get().starts_with('{') {
+        return Err(E::custom("expected object"));
+    }
+    serde_json::from_str(raw.get()).map_err(|_| E::custom("invalid object"))
+}
+
+fn filter<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Filter>, D::Error> {
+    object(<&RawValue>::deserialize(d)?).map(Some)
 }
 
 fn string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -119,6 +124,10 @@ fn string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
 
 fn fraction<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
     f64::deserialize(d).map(Some)
+}
+
+pub(super) fn menu_label(s: &str) -> bool {
+    text(s) && s.len() <= 256 && !s.contains(['\u{2028}', '\u{2029}'])
 }
 
 fn text(s: &str) -> bool {
@@ -147,6 +156,9 @@ impl Frame {
             return None;
         }
         let frame: Self = serde_json::from_slice(bytes).ok()?;
+        if frame.filter.as_ref().is_some_and(|f| recent || !f.valid()) {
+            return None;
+        }
         let mut ids = HashSet::new();
         let valid = frame.rows.iter().all(|row| {
             use Action::*;

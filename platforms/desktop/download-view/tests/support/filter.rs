@@ -1,0 +1,201 @@
+use super::*;
+use aven_library_view::LibraryField;
+use serde_json::{json, Value};
+
+const NAME: &str = "Filter Downloads";
+
+fn hosts() -> impl Iterator<Item = Host> {
+    [
+        windows(),
+        #[cfg(target_vendor = "apple")]
+        Host::Mac,
+    ]
+    .into_iter()
+}
+
+fn header(host: Host, narrow: eidos::Signal<bool>) -> (Ui, DownloadView, LibraryField, Events) {
+    let mut ui = Ui::new("Downloads", "space.aven.component", 360., 500.);
+    let events = Events::default();
+    let output = events.clone();
+    let mut field = None;
+    let view = DownloadView::mount_with_filter(
+        &mut ui,
+        host,
+        WINDOW,
+        |_| true,
+        narrow,
+        |ui| {
+            field = LibraryField::mount(ui, &id(90), "Search Downloads", "", false, |_, _, _| true);
+        },
+        move |revision, life, bytes| {
+            output
+                .borrow_mut()
+                .push((revision, life, String::from_utf8(bytes.to_vec()).unwrap()))
+        },
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    (ui, view, field.unwrap(), events)
+}
+
+fn frame_with_filter(token: u64) -> Value {
+    json!({"version":1,"window":WINDOW,"token":id(token),"rows":[],
+        "filter":{"profiles":["Same","Same"],"profile":2,"status":2,"kind":4}})
+}
+
+#[test]
+fn checked_submenus_and_narrow_header_preserve_the_field() {
+    for host in hosts() {
+        let mac = !matches!(host, Host::Windows { .. });
+        let narrow = signal(false);
+        let (mut ui, mut view, field, events) = header(host, narrow.clone());
+        assert!(view.apply(1, 1, frame_with_filter(11).to_string().as_bytes()));
+        let mut expected = vec![(0, 1, 0, 1, "All Downloads")];
+        if mac {
+            expected.push((1, 0, 0, 0, ""));
+        }
+        expected.extend([
+            (2, 0, 0, 1, "Profile"),
+            (0, 2, 1, 3, "All Profiles"),
+            (0, 3, 1, 3, "Same"),
+            (0, 4, 1, 7, "Same"),
+            (2, 0, 0, 1, "Status"),
+            (0, 5, 1, 3, "All States"),
+            (0, 6, 1, 3, "In Progress"),
+            (0, 7, 1, 7, "Completed"),
+            (0, 8, 1, 3, "Cancelled"),
+            (0, 9, 1, 3, "Interrupted"),
+            (2, 0, 0, 1, "File Type"),
+            (0, 10, 1, 3, "All Types"),
+            (0, 11, 1, 3, if mac { "Image" } else { "Images" }),
+            (0, 12, 1, 3, "Video"),
+            (0, 13, 1, 3, "Audio"),
+            (0, 14, 1, 7, if mac { "Document" } else { "Documents" }),
+            (0, 15, 1, 3, if mac { "Archive" } else { "Archives" }),
+            (0, 16, 1, 3, "Other"),
+        ]);
+        menu_model::assert_tree(&mut ui, &expected);
+        let filter = button(&ui, NAME);
+        let search = button(&ui, "Search Downloads");
+        assert_eq!(ui.inspect().iter().any(|n| n.text == "Filter"), mac);
+        narrow.set(true);
+        assert!(!ui.inspect().iter().any(|n| n.text == "Filter"));
+        assert!(ui.inspect().iter().any(|n| n.text
+            == if mac {
+                "required:line.3.horizontal.decrease.circle"
+            } else {
+                "\u{F0DB}"
+            }));
+        let old = native_menu::open_button(&mut ui, filter, 0);
+        assert!(view.apply(2, 1, frame_with_filter(12).to_string().as_bytes()));
+        native_menu::invoke(&mut ui, &old, 1);
+        assert!(events.borrow().is_empty());
+        narrow.set(false);
+        assert_eq!(button(&ui, NAME), filter);
+        assert_eq!(button(&ui, "Search Downloads"), search);
+        let menu = native_menu::open_button(&mut ui, filter, 0);
+        native_menu::invoke(&mut ui, &menu, 3);
+        native_menu::invoke(&mut ui, &menu, 4);
+        assert_eq!(
+            *events.borrow(),
+            [(2, 1, format!("1|{WINDOW}|{}|filter|profile.1", id(12)))]
+        );
+        let mut plain = frame_with_filter(13);
+        plain.as_object_mut().unwrap().remove("filter");
+        assert!(view.apply(3, 1, plain.to_string().as_bytes()));
+        assert!(!ui.inspect().iter().any(|n| n.label == NAME));
+        assert_eq!(field.generation(), Some(0));
+    }
+}
+
+#[test]
+fn empty_profile_options_and_selected_toggle_follow_host() {
+    for host in hosts() {
+        let mac = !matches!(host, Host::Windows { .. });
+        let (mut ui, mut view, _field, events) = header(host, signal(true));
+        for (rev, index, verb) in [
+            (1, 1, "reset"),
+            (2, 2, if mac { "" } else { "profile.0" }),
+            (3, 4, "status.1"),
+            (4, 14, "kind.6"),
+        ] {
+            let mut frame = frame_with_filter(10 + rev);
+            frame["filter"]["profiles"] = json!([]);
+            frame["filter"]["profile"] = json!(0);
+            assert!(view.apply(rev, 1, frame.to_string().as_bytes()));
+            let filter = button(&ui, NAME);
+            let menu = native_menu::open_button(&mut ui, filter, 0);
+            native_menu::invoke(&mut ui, &menu, index);
+            if verb.is_empty() {
+                assert!(events.borrow().is_empty());
+            } else {
+                assert_eq!(
+                    events.take(),
+                    [(rev, 1, format!("1|{WINDOW}|{}|filter|{verb}", id(10 + rev)))]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn playback_and_filters_share_the_same_grant() {
+    let (mut ui, mut view, _field, events) = header(windows(), signal(false));
+    for revision in 1..=2 {
+        let mut data: Value = serde_json::from_str(frame()).unwrap();
+        data["token"] = json!(id(10 + revision));
+        data["filter"] = frame_with_filter(11)["filter"].clone();
+        assert!(view.apply(revision, 1, data.to_string().as_bytes()));
+        let filter = button(&ui, NAME);
+        let pause = button(&ui, "Pause Example.txt");
+        let menu = native_menu::open_button(&mut ui, filter, 0);
+        if revision == 1 {
+            click(&mut ui, pause);
+        }
+        native_menu::invoke(&mut ui, &menu, 1);
+        click(&mut ui, pause);
+        let output = events.take();
+        assert_eq!(output.len(), 1);
+        assert!(output[0].2.ends_with(if revision == 1 {
+            "|pause"
+        } else {
+            "|filter|reset"
+        }));
+    }
+}
+
+#[test]
+fn invalid_or_unavailable_filter_retires_pending_menu() {
+    let first = frame_with_filter(11).to_string();
+    for recent in [true, false] {
+        let (_ui, mut view, _) = mount_rows(windows(), recent);
+        assert!(!view.apply(1, 1, first.as_bytes()));
+    }
+    for (key, value) in [
+        ("profile", json!(3)),
+        ("status", json!(5)),
+        ("kind", json!(7)),
+        ("extra", json!(1)),
+        ("profiles", json!(vec!["Same"; 129])),
+        ("profiles", json!(["Same", " "])),
+        ("profiles", json!(["Same", "a\u{2028}b"])),
+        ("profiles", json!(["Same", "x".repeat(257)])),
+        ("", Value::Null),
+        ("", json!([[], 0, 0, 0])),
+    ] {
+        let (mut ui, mut view, _field, events) = header(windows(), signal(false));
+        assert!(view.apply(1, 1, first.as_bytes()));
+        let filter = button(&ui, NAME);
+        let menu = native_menu::open_button(&mut ui, filter, 0);
+        let mut bad = frame_with_filter(12);
+        if key.is_empty() {
+            bad["filter"] = value;
+        } else {
+            bad["filter"][key] = value;
+        }
+        assert!(!view.apply(2, 1, bad.to_string().as_bytes()));
+        native_menu::invoke(&mut ui, &menu, 1);
+        assert!(events.borrow().is_empty());
+        assert!(!ui.inspect().iter().any(|n| n.label == NAME));
+    }
+}

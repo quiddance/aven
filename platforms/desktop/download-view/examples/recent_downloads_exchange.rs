@@ -200,4 +200,45 @@ fn main() {
     assert_eq!((rev, life), (revision, lifetime));
     assert_eq!(data, format!("1|{window}|{token}|{row}|open").as_bytes());
     println!("{}", String::from_utf8(data).unwrap());
+    io::stdout().flush().unwrap();
+
+    let (revision, lifetime, bytes) = read();
+    let regular: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+    let window = regular["window"].as_str().unwrap();
+    let token = regular["token"].as_str().unwrap();
+    let mut library = Ui::new("Downloads", "space.aven.component", 360., 400.);
+    let mut field = None;
+    let mut downloads = DownloadView::mount_with_filter(
+        &mut library,
+        host,
+        window,
+        |_| true,
+        signal(false),
+        |ui| {
+            field = aven_library_view::LibraryField::mount(
+                ui,
+                token,
+                "Search Downloads",
+                "",
+                false,
+                |_, _, _| true,
+            );
+        },
+        record(),
+    )
+    .unwrap();
+    library.on_snapshot(|_| Ok(()));
+    assert!(downloads.apply(revision, lifetime, bytes.as_bytes()));
+    assert_eq!(field.as_ref().unwrap().generation(), Some(0));
+    let button = library
+        .inspect()
+        .into_iter()
+        .find(|n| n.label == "Filter Downloads")
+        .unwrap();
+    let menu = native_menu::open_button(&mut library, button.id, 0);
+    native_menu::invoke(&mut library, &menu, 1);
+    let (rev, life, data) = sent.take().unwrap();
+    assert_eq!((rev, life), (revision, lifetime));
+    assert_eq!(data, format!("1|{window}|{token}|filter|reset").as_bytes());
+    println!("{}", String::from_utf8(data).unwrap());
 }
