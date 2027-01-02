@@ -169,7 +169,11 @@ fn render(
                 let remove = format!("Remove rule for {host}");
                 let text = host.clone();
                 let label = ui.text(move || text.clone());
-                label.style(|| style! {grow:1,shrink:1,min_width:0,character_ellipsis:true});
+                label.style(move || {
+                    style! {
+                        grow:1,shrink:1,min_width:0,middle_ellipsis:mac,character_ellipsis:!mac
+                    }
+                });
                 if !mac {
                     label.tooltip(move || host.clone());
                 }
@@ -210,6 +214,8 @@ fn draft(
     let committed = signal(None);
     let approved = signal(None);
     let field = ui.input("Website host", text.clone());
+    field.input_placeholder(|| "example.com".into());
+    let composing = field.is_composing();
     let live = binding.clone();
     field.style(move || style! {grow:1,shrink:1,min_width:0,enabled:live.enabled()});
     let edits = committed.clone();
@@ -239,14 +245,17 @@ fn draft(
         result.set(next);
     });
 
-    // A marked edit can change the field without committing. A picker event can
-    // also arrive before its validation effect runs in the same dispatch batch.
+    // Composition can start before text changes. A picker event can also
+    // arrive before its validation effect runs in the same dispatch batch.
     let active = binding.clone();
     let current = move || {
         approved.with(|approval| {
             let (host, index, token) = approval.as_ref()?;
-            (active.enabled() && selected() == Some(*index) && text.with(|value| value == host))
-                .then_some(*token)
+            (active.enabled()
+                && !composing.get()
+                && selected() == Some(*index)
+                && text.with(|value| value == host))
+            .then_some(*token)
         })
     };
     let token = current.clone();
