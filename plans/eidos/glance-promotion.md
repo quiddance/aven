@@ -89,6 +89,9 @@ on `ece1abc5` with the menu diagnostic completed the same edit and
 promotion sequence at widths 860 and 620. It verified disabled controls,
 old clicks and clearing, then **failed** the accessible name on all three
 populated frames. At the first step the title was “Choose Space” but
-AppKit reported “go down”. The strict check stays in place pending Eidos.
+AppKit reported “go down”. The strict check stays in place. With the same driver at Aven `e0650720`
+and the unpublished Eidos candidate `a5d94919`, both Mac runs passed all
+three accessible names and the interaction sequence. The merged Eidos
+pin still has the original failure.
 Both drivers operated in isolated guests, without opening a menu, activating
 a browser or using a real profile. This is not a pixel comparison.
