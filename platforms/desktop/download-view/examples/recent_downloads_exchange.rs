@@ -219,7 +219,7 @@ fn main() {
                 ui,
                 token,
                 "Search Downloads",
-                "",
+                "Example",
                 false,
                 |_, _, _| true,
             );
@@ -229,7 +229,17 @@ fn main() {
     .unwrap();
     library.on_snapshot(|_| Ok(()));
     assert!(downloads.apply(revision, lifetime, bytes.as_bytes()));
-    assert_eq!(field.as_ref().unwrap().generation(), Some(0));
+    let search = |ui: &Ui| {
+        let input = ui
+            .inspect()
+            .into_iter()
+            .find(|n| n.label == "Search Downloads")
+            .unwrap();
+        assert_eq!(input.text, "Example");
+        assert_eq!(field.as_ref().unwrap().generation(), Some(0));
+        input.id
+    };
+    let original = search(&library);
     let button = library
         .inspect()
         .into_iter()
@@ -237,6 +247,7 @@ fn main() {
         .unwrap();
     let menu = native_menu::open_button(&mut library, button.id, 0);
     native_menu::invoke(&mut library, &menu, 1);
+    assert_eq!(search(&library), original);
     let (rev, life, data) = sent.take().unwrap();
     assert_eq!((rev, life), (revision, lifetime));
     assert_eq!(data, format!("1|{window}|{token}|filter|reset").as_bytes());

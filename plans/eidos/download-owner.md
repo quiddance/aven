@@ -34,7 +34,7 @@ Pass a localized display type for Mac completed files. Do not supply paths,
 addresses or raw MIME strings in display fields. Profile, access revision,
 native record key, generation, path, MIME and source stay off the wire.
 
-The only accepted bytes are `1|WINDOW|TOKEN|ROW|ACTION`, with canonical
+Row actions use `1|WINDOW|TOKEN|ROW|ACTION`, with canonical
 UUIDs and a named action included in the projection. Legacy playback uses
 pause, resume or cancel. [Opt-in Library menus](download-view.md#library-actions--qui-848)
 use a `menu.` prefix. The [direct Reveal control](download-view.md#direct-download-actions--qui-850)
@@ -82,3 +82,26 @@ compare the [two shared frames](../../platforms/desktop/download-view/tests/fixt
 after substituting deterministic fixture tokens and handles. Windows
 and Mac use separate mounts in that order. The Mac running byte-count
 formatter is localized and exercised separately from these fixed strings.
+
+## Regular Library filter proposals · QUI-855
+
+Only an admitted, selected-profile, non-media Library page may carry a
+[filter](../../core/Sources/AvenCoreDesktopBridge/DesktopDownloadFilter.swift).
+Use its exact [DownloadFilter](../../core/Sources/AvenCore/MediaAndCapture.swift)
+and repository query revision. Supply the type classification for a
+type-filtered result. Never reuse a pending query or infer a type from
+the display name. The owner checks row membership and authorizes the
+ordered destination list against the active workspace. It sends display
+names and checked indices. Neither the query nor profile identifiers
+travel in the filter payload.
+
+Filter and row actions share one frame. The filter form is
+`1|WINDOW|TOKEN|filter|ACTION`. Use `reset`, `profile.N`, `status.N` or
+`kind.N`. Zero is the all choice in each group. Recheck the presentation,
+access, revision, exact query bytes, filter and ordered destinations
+before applying a proposal. Reset uses the existing shared method and
+keeps the query. Selecting another authorized profile requires a new
+scoped result. All Profiles stays inside current admission. A combined
+cross-profile result and live repository dispatch remain outstanding.
+See the [row tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopDownloadRowsTests.swift)
+and [filter menu](download-view.md#library-filters--qui-855).

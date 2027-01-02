@@ -4,7 +4,7 @@
 inactive presentation of synthetic rows. It has no file, profile, browser,
 engine or network access. The optional Library menu below adds proposals for regular rows.
 The preview does not implement selection, file
-activation, preview, search, history, thumbnails or the aggregate indicator.
+activation, preview, a live search provider, history, thumbnails or the aggregate indicator.
 
 ## Owner contract
 
@@ -178,3 +178,39 @@ tooltip, icon and a single deferred Reveal proposal after clear.
 The AppKit fixture supplies hover. WinUI checks the sibling Actions
 button without opening its menu. Real pointer input, screen reader
 announcements, file operations and visual parity remain unverified.
+
+## Library filters · QUI-855
+
+Reviewed Aven main `40c5a02f` on 2 January 2027 UTC. The Mac
+[Library header](../../platforms/macos/Sources/AvenUI/LibraryView.swift)
+and [menu](../../platforms/macos/Sources/AvenUI/DownloadViews.swift)
+and the Windows [header](../../platforms/windows/WinUI/LibraryView.h)
+and [profile catalog](../../platforms/windows/chromium/window.cc)
+supply the written behavior for this inactive component.
+
+Use `DownloadView::mount_with_filter` for the regular Downloads pane.
+Pass the existing [LibraryField](library-field.md) builder, its current
+query and the host’s compact layout signal. Mac shows the template and
+Filter in a 42-point control, dropping the label in the narrow variant.
+Windows uses its 28-unit icon button. Both keep Filter Downloads as the
+accessible name and tooltip. Reserve a menu slot in addition to the
+32 possible outgoing and incoming row menus.
+
+The [shared menu](../../platforms/desktop/download-view/src/filter.rs)
+starts with All Downloads. Profile, Status and File Type follow in order.
+All Profiles is available even with no named profiles. Mac places a
+separator after reset and uses singular type names. Windows uses Images,
+Documents and Archives. The active choice is checked. A Mac toggle of
+the current choice has no effect. Windows can repeat that selection.
+Closing the menu without choosing leaves the field and results unchanged.
+The owner supplies the next selected state. No optimistic check changes
+or custom transitions are required.
+
+The [paired example](../../platforms/desktop/download-view/examples/recent_downloads_exchange.rs)
+mounts the existing field and invokes reset. The
+[control tests](../../platforms/desktop/download-view/tests/support/filter.rs)
+use simulated menu events. The host must retire the field on access loss,
+a rejected frame or close. A row refresh can dismiss the menu on Eidos
+#63. Verify continuity during progress, keyboard focus and dismissal,
+real width negotiation, announcements, motion and paired native rendering
+before activation.

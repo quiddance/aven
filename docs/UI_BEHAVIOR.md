@@ -2238,6 +2238,10 @@ In the [inactive Library preview](../plans/eidos/download-view.md#library-action
 
 **Direct download actions preview, 2 January 2027 UTC.** The [shared row](../plans/eidos/download-view.md#direct-download-actions--qui-850) shows Show in Finder on hover over a verified Mac Recent Download. Mac Library keeps it in the menu. Windows Library offers one direct control beside Actions, preferring Pause, then Resume, then Show in File Explorer. Cancel Download stays in the menu. If the file is renamed externally, reopen the action on the refreshed row. The preview never opens a file manager. [QUI-851](../plans/eidos/download-view.md#native-reveal-checks--qui-851) checks both native controls and deferred delivery with synthetic input.
 
+### Shared Downloads header preview · 2 January 2027
+
+In the inactive regular Library preview, [Filter Downloads](../plans/eidos/download-view.md#library-filters--qui-855) sits beside the existing search field. Mac can hide the Filter label at narrow widths. Windows uses the glyph alone. All Downloads resets the filters and keeps the query. Profile, Status and File Type show checked choices. Dismissing the menu makes no selection. A [filter proposal](../plans/eidos/download-owner.md#regular-library-filter-proposals--qui-855) cannot grant access to another profile. The next result must be authorized separately. The existing platform menu handles focus, dismissal and motion. Progress refresh can close the menu. Native interaction, reduced motion, accessibility and appearance still require verification on both platforms.
+
 ### Shared Recent Downloads preview · 1 January 2027
 
 The [inactive popup](../plans/eidos/recent-downloads.md) reuses transfer controls in compact rows. A 240 ms hover opens it. Leaving both surfaces starts a 180 ms delay. Crossing cancels dismissal. Reduced motion preserves these delays and skips the transition. A valid empty list shows “No recent downloads”. Closing or losing access revokes playback actions. Synthetic checks exercise the selected regular profile and both layouts. The production popups, file actions, focus, artwork and animation remain unchanged.
