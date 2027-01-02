@@ -229,3 +229,123 @@ fn invalid_or_mismatched_delivery_clears_menu_and_rows() {
     invoke(&mut ui, &current, 1);
     assert!(events.borrow().is_empty());
 }
+
+fn with_moves(n: usize) -> Value {
+    let mut menu = frame(n);
+    menu["moveTo"] = json!({"version":1,"revision":1,"session":id(300+n),"current":0,
+        "spaces":[{"name":"Work","enabled":false},{"name":"Work","enabled":true}]});
+    menu
+}
+
+#[test]
+fn destinations_share_the_row_opening_but_emit_their_own_session() {
+    for (action, session, command) in [(1, 101, "duplicate"), (4, 301, "move|1"), (5, 301, "new")] {
+        let (mut ui, view, events) = mount();
+        assert!(apply(&view, 1, &with_moves(1)));
+        let target = node(&ui, "Regular");
+        menu_model::assert_tree(
+            &mut ui,
+            &[
+                (0, 1, 0, 1, "Duplicate"),
+                (0, 2, 0, 1, "Show in New Window"),
+                (2, 0, 0, 1, "Move to"),
+                (0, 3, 1, 6, "Work"),
+                (0, 4, 1, 1, "Work"),
+                (1, 0, 1, 0, ""),
+                (0, 5, 1, 1, "New Space…"),
+            ],
+        );
+        let disabled = open(&mut ui, target);
+        invoke(&mut ui, &disabled, 3);
+        assert!(events.borrow().is_empty());
+        let current = open(&mut ui, target);
+        batch(|| {
+            invoke(&mut ui, &current, action);
+            click(&mut ui, target);
+            invoke(&mut ui, &current, if action == 1 { 4 } else { 1 });
+        });
+        assert_eq!(
+            *events.borrow(),
+            [format!("1|{}|1|{command}", id(session)).into_bytes()]
+        );
+        assert_ne!(node(&ui, "Regular"), target);
+    }
+}
+
+#[test]
+fn replacement_retires_even_batched_destination_choices() {
+    let (mut ui, view, events) = mount();
+    assert!(apply(&view, 1, &with_moves(1)));
+    let target = node(&ui, "Regular");
+    let old = open(&mut ui, target);
+    batch(|| {
+        assert!(apply(&view, 2, &with_moves(2)));
+        invoke(&mut ui, &old, 4);
+    });
+    assert!(events.borrow().is_empty());
+    assert_eq!(node(&ui, "Regular"), target);
+    let next = open(&mut ui, target);
+    assert!(apply(&view, 3, &frame(3)));
+    invoke(&mut ui, &next, 5);
+    assert!(events.borrow().is_empty());
+    let mut reuse = with_moves(4);
+    reuse["moveTo"]["session"] = json!(id(103));
+    assert!(!apply(&view, 4, &reuse));
+}
+
+#[test]
+fn malformed_or_over_budget_submenu_retires_the_entire_menu() {
+    let (mut ui, view, events) = mount();
+    assert!(apply(&view, 1, &with_moves(1)));
+    let target = node(&ui, "Regular");
+    let old = open(&mut ui, target);
+    for (field, value) in [
+        ("session", json!(id(102))),
+        ("session", json!(id(301))),
+        ("revision", json!(2)),
+        ("version", json!(2)),
+        ("extra", json!(0)),
+        ("current", json!(2)),
+        ("spaces", json!([["Work", true]])),
+        ("spaces", json!([{"name":"Work\u{2028}","enabled":true}])),
+        (
+            "spaces",
+            json!(vec![json!({"name":"x","enabled":true}); 252]),
+        ),
+        (
+            "spaces",
+            json!(vec![json!({"name":"x".repeat(256),"enabled":true}); 251]),
+        ),
+    ] {
+        let mut invalid = with_moves(2);
+        invalid["moveTo"][field] = value;
+        assert!(!apply(&view, 2, &invalid));
+    }
+    for invalid in [
+        Value::Null,
+        json!([1,id(302),1,[{"name":"Work","enabled":true}],0]),
+    ] {
+        let mut menu = frame(2);
+        menu["moveTo"] = invalid;
+        assert!(!apply(&view, 2, &menu));
+    }
+    invoke(&mut ui, &old, 2);
+    assert!(events.borrow().is_empty());
+    let mut menu = with_moves(2);
+    menu["newWindow"] = json!("hidden");
+    menu["moveTo"]["spaces"] = json!(vec![json!({"name":"Work","enabled":true}); 252]);
+    let oversized = format!("{:131073}", menu.to_string());
+    assert!(!view.apply_with_tab_menu(
+        &id(0),
+        &id(1),
+        Some((&id(202), DATA, oversized.as_bytes()))
+    ));
+    assert!(apply(&view, 2, &menu));
+    let target = node(&ui, "Regular");
+    let current = open(&mut ui, target);
+    invoke(&mut ui, &current, 254);
+    assert_eq!(
+        *events.borrow(),
+        [format!("1|{}|1|new", id(302)).into_bytes()]
+    );
+}

@@ -1,6 +1,7 @@
 //! The opening determines the profile positions, fixed rows and owner request.
-use crate::session_menu::{append_new, valid_choices, MenuFrame, SessionMenu};
+use crate::session_menu::{MenuFrame, SessionMenu};
 use aven_desktop_identity::Id;
+use aven_menu_view::{append_new, valid_choices};
 use eidos::{MenuItem, Ui};
 use serde::Deserialize;
 
@@ -64,7 +65,7 @@ impl Frame {
             })
             .collect();
         if self.enabled && target == Target::Space {
-            append_new(&mut items, NEW);
+            append_new(&mut items, NEW, Some);
         }
         Some(MenuFrame {
             primary: None,

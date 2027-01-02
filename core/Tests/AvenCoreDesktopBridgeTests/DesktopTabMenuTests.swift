@@ -195,3 +195,128 @@ final class DesktopTabMenuTests: XCTestCase {
         XCTAssertNil(revoked.resolve(action(revoked, "window"), current: old))
     }
 }
+
+extension DesktopTabMenuTests {
+    private func moveEvent(_ menu: Menu, _ source: Menu.Source, _ suffix: String, windows: Bool = false) throws -> Data
+    {
+        let bytes = try XCTUnwrap(menu.present(source, includeMove: true))
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+        let child = try XCTUnwrap(frame["moveTo"] as? NSDictionary)
+        let session = try XCTUnwrap(child["session"] as? String)
+        XCTAssertNotEqual(session, menu.session.uuidString)
+        XCTAssertEqual(session, UUID(uuidString: session)?.uuidString)
+        let rows: [[String: Any]] = [["name": "Same", "enabled": !windows], ["name": "Same", "enabled": true]]
+        XCTAssertEqual(
+            child,
+            [
+                "version": 1, "session": session, "revision": 1, "current": 0,
+                "spaces": rows,
+            ])
+        return Data("1|\(session)|1|\(suffix)".utf8)
+    }
+
+    private func destinations() -> Workspace {
+        var workspace = model()
+        workspace.spaces[0].name = "Same"
+        workspace.spaces.append(AvenSpace(name: "Same", profileID: workspace.profiles[0].id))
+        return workspace
+    }
+
+    func testMoveAndParentShareOneOpeningEvenForDeclinedMacChoice() throws {
+        let workspace = destinations()
+        let space = workspace.selectedSpaceID
+        let cases: [(String, Menu.Effect?)] = [
+            ("move|1", .move(.move(space: space, tab: tab, destination: workspace.spaces[1].id))),
+            ("new", .move(.newSpace(space: space, tab: tab))), ("move|0", nil),
+        ]
+        var previous = Data()
+        for (suffix, expected) in cases {
+            let source = mac(workspace)
+            let parent = menu(source)
+            let choice = try moveEvent(parent, source, suffix)
+            XCTAssertNil(parent.resolve(previous, current: source))
+            XCTAssertNil(parent.resolve(action(parent, suffix), current: source))
+            XCTAssertTrue(parent.isCurrent(source))
+            XCTAssertEqual(parent.resolve(choice, current: source), expected)
+            XCTAssertFalse(parent.isCurrent(source))
+            XCTAssertNil(parent.resolve(action(parent, "duplicate"), current: source))
+            XCTAssertNil(parent.resolve(choice, current: source))
+            previous = choice
+        }
+        let source = mac(workspace)
+        let parent = menu(source)
+        let choice = try moveEvent(parent, source, "new")
+        XCTAssertEqual(parent.resolve(action(parent, "window"), current: source), .window(space: space, tab: tab))
+        XCTAssertNil(parent.resolve(choice, current: source))
+    }
+
+    func testBothOwnersMustStillAuthorizeTheSameRowAndTargets() throws {
+        let workspace = destinations()
+        let source = mac(workspace)
+        let parent = menu(source)
+        let child = try moveEvent(parent, source, "move|1")
+        var replacement = workspace
+        replacement.spaces[1].id = UUID()
+        let changed = mac(replacement, presentation: source.workspace.scope.generation)
+        XCTAssertNil(parent.resolve(action(parent, "duplicate"), current: changed))
+        XCTAssertNil(parent.resolve(child, current: source))
+
+        let fresh = mac(workspace)
+        let next = menu(fresh)
+        let choice = try moveEvent(next, fresh, "new")
+        var revoked = fresh
+        revoked.host = .macOS(showWindow: false)
+        XCTAssertNil(next.resolve(choice, current: revoked))
+        XCTAssertNil(next.resolve(choice, current: fresh))
+    }
+
+    func testWindowsMoveUsesOriginalBackgroundTabAndCurrentTickets() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let workspace = destinations()
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let before = owner.rawSnapshot
+        for stale in [false, true] {
+            let scope = Menu.Scope(window: owner.primaryWindowID, space: workspace.selectedSpaceID, generation: UUID())
+            let parent = Menu(scope: scope, owner: owner, tab: tab)
+            var source = Menu.Source(
+                workspace: .init(scope: scope, admitted: true, availability: .windows),
+                host: .windows(row: 7, duplicate: true, window: 8))
+            let move = try moveEvent(parent, source, "move|1", windows: true)
+            if stale {
+                source.host = .windows(row: 9, duplicate: true, window: 8)
+                XCTAssertNil(parent.resolve(move, current: source))
+            } else {
+                XCTAssertEqual(
+                    parent.resolve(move, current: source),
+                    .move(.move(space: scope.space, tab: tab, destination: workspace.spaces[1].id)))
+            }
+            XCTAssertNil(parent.resolve(action(parent, "window"), current: source))
+        }
+        XCTAssertEqual(owner.rawSnapshot, before)
+    }
+
+    func testCombinedMenuRecordAndByteLimitsIncludeParent() {
+        var workspace = model()
+        let profile = workspace.profiles[0].id
+        for _ in 1..<251 { workspace.spaces.append(AvenSpace(name: "X", profileID: profile)) }
+        func accepts(show: Bool) -> Bool {
+            let source = mac(workspace, show: show)
+            return menu(source).present(source, includeMove: true) != nil
+        }
+        // 256 records, 12 header bytes and 46 bytes of fixed labels.
+        for index in 0..<250 { workspace.spaces[index].name = String(repeating: "x", count: 241) }
+        workspace.spaces[250].name = String(repeating: "y", count: 108)
+        XCTAssertTrue(accepts(show: true))
+        workspace.spaces[250].name += "x"
+        XCTAssertFalse(accepts(show: true))
+        XCTAssertTrue(accepts(show: false))
+        workspace.spaces[250].name = "X"
+        workspace.spaces.append(AvenSpace(name: "X", profileID: profile))
+        XCTAssertFalse(accepts(show: true))
+        XCTAssertTrue(accepts(show: false))
+        workspace.spaces.append(AvenSpace(name: "X", profileID: profile))
+        XCTAssertFalse(accepts(show: false))
+    }
+}

@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
+aven-menu-view = { path = "../menu-view" }
 aven-sidebar-ui = { path = "../sidebar-ui" }
 eidos = { path = "../../../../eidos/crates/eidos" }
 serde = { version = "1", features = ["derive"] }

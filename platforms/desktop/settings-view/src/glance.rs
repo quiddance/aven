@@ -5,9 +5,10 @@ pub use header::GlanceHeader;
 
 use crate::{
     preferences::Object,
-    session_menu::{destinations, MenuFrame, Primary, SessionMenu, Space},
+    session_menu::{MenuFrame, Primary, SessionMenu},
 };
 use aven_desktop_identity::Id;
+use aven_menu_view::{destinations, Space};
 use eidos::Ui;
 use serde::Deserialize;
 
@@ -39,7 +40,7 @@ impl Frame {
             mac: self.style == Style::Mac,
             shortcut: (self.style == Style::Mac).then_some("⌘O"),
         };
-        let mut items = destinations(self.spaces, "open", None, None)?;
+        let mut items = destinations(&self.spaces, "open", None, None, &[], Some)?;
         if !self.enabled {
             items.clear();
         }

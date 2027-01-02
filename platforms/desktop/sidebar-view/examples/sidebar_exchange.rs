@@ -127,7 +127,9 @@ fn main() {
         .iter()
         .all(|n| n.label.is_empty() && n.text.is_empty()));
     send(b"cleared");
-    for action in [1, 2, 1, 2] {
+    // Actions 1 and 2 are the parent items. Skip the current Space (3).
+    // Action 4 addresses the other Space. Action 5 requests New Space.
+    for action in [1, 2, 4, 5, 1, 2, 4, 5] {
         let token = line();
         let rows = line();
         let menu = line();

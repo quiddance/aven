@@ -11,8 +11,8 @@ final class DesktopMoveMenu {
         case newSpace(space: UUID, tab: UUID)
     }
 
-    private struct Frame: Encodable {
-        struct Row: Encodable {
+    struct Frame: Encodable, Equatable {
+        struct Row: Encodable, Equatable {
             let name: String
             let enabled: Bool
         }
@@ -55,7 +55,7 @@ final class DesktopMoveMenu {
     private let access: DesktopSpaceAccess
     private weak var owner: DesktopWorkspace?
     private var active: Opening?
-    private var retired = false
+    private(set) var retired = false
 
     init(scope: Scope, macSource: UUID, tab: UUID) {
         self.scope = scope
@@ -96,7 +96,7 @@ final class DesktopMoveMenu {
         }
     }
 
-    private func read(_ source: Source) -> Opening? {
+    private func read(_ source: Source, enclosing: [String] = []) -> Opening? {
         guard
             let (snapshot, space, row, effective) = access.regularTab(
                 tab, source: source, scope: scope, session: session),
@@ -113,7 +113,7 @@ final class DesktopMoveMenu {
         }
         let spaces = snapshot.workspace.spaces
         guard (1...254).contains(spaces.count),
-            DesktopCheckedMenu.fits(spaces.map(\.name), fixed: "New Space…", separator: true),
+            DesktopCheckedMenu.fits(enclosing + spaces.map(\.name), fixed: "New Space…", separator: true),
             let current = spaces.firstIndex(where: { $0.id == scope.space })
         else { return nil }
         let profiles = Set(snapshot.workspace.profiles.map(\.id))
@@ -132,7 +132,12 @@ final class DesktopMoveMenu {
     }
 
     func present(_ current: Source) -> Data? {
-        guard !retired, active == nil, let opening = read(current) else {
+        presentation(current, enclosing: [])?.bytes
+    }
+
+    /// Count the enclosing menu and this submenu in a single Eidos menu envelope.
+    func presentation(_ current: Source, enclosing: [String]) -> (frame: Frame, bytes: Data)? {
+        guard !retired, active == nil, let opening = read(current, enclosing: enclosing) else {
             retire()
             return nil
         }
@@ -145,7 +150,7 @@ final class DesktopMoveMenu {
             return nil
         }
         active = opening
-        return bytes
+        return (frame, bytes)
     }
 
     func isCurrent(_ current: Source) -> Bool {
