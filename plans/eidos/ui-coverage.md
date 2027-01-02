@@ -1,6 +1,6 @@
 # Eidos UI coverage · 2 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-810. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-811. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
@@ -50,6 +50,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 ## Limits of the count
 
 - [Workspace navigation](workspace-navigation.md) covers fitting Spaces, the Library rail and card actions. Overflow, press timing, gestures, card editing and live profile access remain open.
+- QUI-811 adds Change Icon, Rename and Mute or Unmute to the existing tab menu. Opening an editor or changing playback requires separate evidence.
 - QUI-810 counts the row menu’s link commands only. The clipboard, global shortcuts, Markdown, quote, paste and other entry points remain separate.
 - QUI-806 and QUI-807 add Pin and Move to Folder within the existing row menu on both layouts and Add to Essentials on Windows.
 - QUI-804 and QUI-805 compose Website Profile and Open in Split View into the existing row menu. Neither adds a new inventory group.

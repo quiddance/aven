@@ -150,3 +150,22 @@ changed access, invalid tags and replay. The paired check uses a
 synthetic address with a tracking parameter, retained query and
 fragment. Clipboard integration, confirmation display, shortcuts and
 native popup interaction remain unverified.
+
+## Editing commands · QUI-811
+
+On 2 January 2027 UTC we traced ordinary tab editing through Aven main
+`72b07eaf`, TabSidebar.swift, AvenStore.swift, WorkspaceCommands.swift,
+SidebarSpaces.h, SpacesManager.h and spaces_manager_native.h.
+Mac groups Change Icon, Rename and Mute or Unmute after the link group
+and before a divider and the split actions. Windows offers Change Icon
+and Mute or Unmute together when the Space manager permits them.
+A separately eligible Rename follows standalone Pin but precedes Pin
+in the richer placement route. No action is rendered twice.
+
+The owner checks the same row, host evidence and current mute state.
+AvenCore computes the desired mute value on a copy. No audio changes
+or editor launches occur. At `7c7f8878`, paired fixtures exercise
+fifteen proposals per host on a background tab. Tests include stale
+openings, missing or changed Windows tickets, both mute labels, both
+Pin orders, mixed styles and aggregate size limits. Native execution,
+focus, status feedback and exact visual placement remain unverified.
