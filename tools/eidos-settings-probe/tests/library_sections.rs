@@ -357,7 +357,7 @@ fn download_filters_stay_with_the_editor_and_expire_on_navigation() {
 }
 
 #[test]
-fn revoking_folios_retires_media_and_spaces_actions_before_the_drawer_refreshes() {
+fn revoking_folios_retires_section_actions_before_the_drawer_refreshes() {
     for platform in [
         2,
         #[cfg(target_vendor = "apple")]
@@ -370,6 +370,11 @@ fn revoking_folios_retires_media_and_spaces_actions_before_the_drawer_refreshes(
                 "selection",
             ),
             ("Spaces", "Tab Draft in Work", "tab"),
+            (
+                "Archived Tabs",
+                "Restore 東京, archive.invalid · recent",
+                "restore",
+            ),
         ] {
             let root = Root(aven_workspace_probe_create(platform));
             assert!(!root.0.is_null());
