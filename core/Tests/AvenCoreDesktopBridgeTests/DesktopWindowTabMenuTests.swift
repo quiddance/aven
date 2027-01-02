@@ -63,12 +63,13 @@ final class DesktopWindowTabMenuTests: XCTestCase {
             var sample = initial
             sample.host =
                 windows
-                ? .windows(row: 17, duplicate: true, window: 18, split: 19)
-                : .macOS(showWindow: true, split: true)
+                ? .windows(row: 17, duplicate: true, window: 18, split: 19, pin: 20)
+                : .macOS(showWindow: true, split: true, pin: true)
             let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
             let before = fixture.owner.rawSnapshot
             let destination = try XCTUnwrap(before?.spaces.last?.id)
             let actions: [(String, DesktopTabMenu.Effect)] = [
+                ("pin", .pin(space: sample.space, tab: sample.tab)),
                 ("split", .split(space: sample.space, tab: sample.tab)),
                 ("duplicate", .duplicate(space: sample.space, tab: sample.tab)),
                 ("window", .window(space: sample.space, tab: sample.tab)),
@@ -101,6 +102,28 @@ final class DesktopWindowTabMenuTests: XCTestCase {
                 stale = click
             }
         }
+    }
+
+    func testTemporarySelectionSupersedesMacSingleRowPin() throws {
+        let (fixture, state, initial) = try setupMenu()
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        var sample = initial
+        sample.host = .macOS(showWindow: false, pin: true)
+        var frame = Data()
+        XCTAssertTrue(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, tabMenu: sample) {
+                frame = $0; return true
+            })
+        let pin = try event(frame, "pin")
+        let selected = try XCTUnwrap(fixture.owner.rawSnapshot?.spaces[0].selectedTabID)
+        var batch = state
+        batch.selection = TabSelection(spaceID: state.spaceID, ids: [selected, sample.tab])
+        XCTAssertNil(root.resolveTabMenu(pin, state: batch, current: sample))
+        XCTAssertFalse(
+            root.present(batch, find: nil, bar: nil, headingIcon: icon, tabMenu: sample) { _ in
+                XCTFail("unexpected single-row menu"); return true
+            })
+        XCTAssertNil(root.resolveTabMenu(pin, state: state, current: sample))
     }
 
     func testRevocationAndCompetingClicksRetireBothOwners() throws {

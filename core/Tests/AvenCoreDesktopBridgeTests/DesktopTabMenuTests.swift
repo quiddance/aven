@@ -545,3 +545,93 @@ extension DesktopTabMenuTests {
         }
     }
 }
+
+extension DesktopTabMenuTests {
+    private func pinFrame(_ parent: Menu, _ source: Menu.Source, style: String?) throws {
+        let bytes = try XCTUnwrap(parent.present(source, includeMove: true, includeWebsite: true))
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+        if let style {
+            XCTAssertEqual(frame["pin"] as? String, style)
+        } else {
+            XCTAssertNil(frame["pin"])
+        }
+    }
+
+    func testMacPinConsumesOneOrdinaryRowAndRechecksAdmission() throws {
+        let workspace = model()
+        for target in [selected, tab] {
+            var source = mac(workspace)
+            source.host = .macOS(showWindow: false, pin: true)
+            let parent = Menu(scope: source.workspace.scope, macSource: store, tab: target)
+            try pinFrame(parent, source, style: "mac")
+            XCTAssertNil(parent.resolve(action(parent, "pin|1"), current: source))
+            let pin = action(parent, "pin")
+            XCTAssertEqual(parent.resolve(pin, current: source), .pin(space: workspace.selectedSpaceID, tab: target))
+            XCTAssertNil(parent.resolve(pin, current: source))
+            XCTAssertNil(parent.resolve(action(parent, "duplicate"), current: source))
+        }
+        for revoked in [false, true] {
+            var source = mac(workspace)
+            source.host = .macOS(showWindow: true, pin: true)
+            let parent = menu(source)
+            try pinFrame(parent, source, style: "mac")
+            var changed = source
+            if revoked {
+                changed.host = .macOS(showWindow: true)
+            } else {
+                changed.workspace.admitted = false
+            }
+            XCTAssertNil(parent.resolve(action(parent, "pin"), current: changed))
+            XCTAssertFalse(parent.isCurrent(source))
+        }
+    }
+
+    func testWindowsPinRequiresCurrentPreparationAndLeavesSnapshotUnchanged() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let workspace = model()
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let before = owner.rawSnapshot
+        for target in [selected, tab] {
+            for ticket in [nil, 0, 7, 8] as [UInt64?] {
+                let scope = Menu.Scope(
+                    window: owner.primaryWindowID, space: workspace.selectedSpaceID, generation: UUID())
+                let parent = Menu(scope: scope, owner: owner, tab: target)
+                var source = Menu.Source(
+                    workspace: .init(scope: scope, admitted: true, availability: .windows),
+                    host: .windows(row: 4, duplicate: true, window: nil, pin: ticket))
+                let prepared = (ticket ?? 0) != 0
+                try pinFrame(parent, source, style: prepared ? "windows" : nil)
+                if ticket == 8 { source.host = .windows(row: 4, duplicate: true, window: nil, pin: 9) }
+                let pin = action(parent, "pin")
+                XCTAssertEqual(
+                    parent.resolve(pin, current: source), ticket == 7 ? .pin(space: scope.space, tab: target) : nil)
+                XCTAssertNil(parent.resolve(pin, current: source))
+                XCTAssertEqual(parent.isCurrent(source), !prepared)
+                XCTAssertEqual(owner.rawSnapshot, before)
+            }
+        }
+    }
+
+    func testCombinedBudgetIncludesMacPinAndItsDivider() {
+        var workspace = model()
+        let profile = workspace.profiles[0].id
+        for _ in 1..<249 {
+            workspace.spaces.append(AvenSpace(name: String(repeating: "x", count: 243), profileID: profile))
+        }
+        func accepts() -> Bool {
+            var source = mac(workspace)
+            source.host = .macOS(showWindow: true, pin: true)
+            return menu(source).present(source, includeMove: true) != nil
+        }
+        // 256 records including the two dividers, 12 header bytes and 49 fixed label bytes.
+        workspace.spaces[0].name = String(repeating: "y", count: 91)
+        XCTAssertTrue(accepts())
+        workspace.spaces[0].name += "x"
+        XCTAssertFalse(accepts())
+        workspace.spaces[0].name = "X"
+        workspace.spaces.append(AvenSpace(name: "X", profileID: profile))
+        XCTAssertFalse(accepts())
+    }
+}

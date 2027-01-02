@@ -7,21 +7,24 @@ final class DesktopTabMenu {
     typealias Scope = DesktopSpaceAccess.Scope
 
     enum Host: Equatable {
-        case macOS(showWindow: Bool, split: Bool = false)
+        case macOS(showWindow: Bool, split: Bool = false, pin: Bool = false)
         // A nonzero row ticket implies the Duplicate binding exists. The detach callback
         // may be absent (nil), present but unavailable (zero), or issue a live ticket.
         // Split needs a current, nonzero host query ticket as well as Core eligibility.
-        case windows(row: UInt64, duplicate: Bool, window: UInt64?, split: UInt64? = nil)
+        // Pin is a prepared metadata ticket for the selected or metadata-backed row.
+        // Supply nil when the host binds the richer placement menu instead.
+        case windows(row: UInt64, duplicate: Bool, window: UInt64?, split: UInt64? = nil, pin: UInt64? = nil)
     }
 
     /// Admission covers the mounted, visible button and current presentation, including
-    /// window ownership and competing UI. Resample native availability after dismissal.
+    /// window ownership, single-row menu eligibility and competing UI. Resample native availability after dismissal.
     struct Source {
         var workspace: DesktopSpaceAccess.Source
         var host: Host
     }
 
     enum Effect: Equatable {
+        case pin(space: UUID, tab: UUID)
         case split(space: UUID, tab: UUID)
         case duplicate(space: UUID, tab: UUID)
         case window(space: UUID, tab: UUID)
@@ -37,6 +40,7 @@ final class DesktopTabMenu {
         let revision: UInt64
         let window, space, presentation, tab: UUID
         let splitView: String?
+        let pin: String?
         let duplicate: Bool
         let newWindow: Window
         var websiteProfile: DesktopCheckedMenu.ProfileFrame?
@@ -123,8 +127,9 @@ final class DesktopTabMenu {
         let window: Window
         let copyProfile: UUID
         var split: Split?
+        var pin: String?
         switch (snapshot.evidence, source.host) {
-        case (.macOS, .macOS(let showWindow, let offered)):
+        case (.macOS, .macOS(let showWindow, let offered, let canPin)):
             // Run the store's duplicate policy on a value copy only. No selection change.
             var scratch = snapshot.workspace
             let website = scratch.websiteProfile(for: row.url, isPrivate: false)
@@ -136,10 +141,19 @@ final class DesktopTabMenu {
                 guard let panes = Split(space, snapshot: snapshot, owner: nil) else { return nil }
                 split = panes
             }
+            if canPin {
+                let request = TabTransfer(
+                    tabID: tab, destinationID: space.id, placement: .pins, before: nil, activate: false)
+                guard
+                    case .ready(let plan) = request.decide(in: snapshot.workspace, isPrivate: false, hasLivePage: true),
+                    !plan.replacesIdentity, !plan.movesBetweenSpaces
+                else { return nil }
+                pin = snapshot.evidence.style
+            }
             copyProfile = effective
             duplicate = true
             window = showWindow ? .enabled : .hidden
-        case (.windows, .windows(let ticket, let available, let detach, let splitTicket)):
+        case (.windows, .windows(let ticket, let available, let detach, let splitTicket, let pinTicket)):
             guard ticket != 0, let owner else { return nil }
             let child = scope.window == owner.primaryWindowID ? nil : scope.window
             guard
@@ -162,6 +176,13 @@ final class DesktopTabMenu {
                     split = nil
                 }
             }
+            if let pinTicket, pinTicket != 0,
+                (try? owner.placeRegularTab(
+                    in: child, expectedSpace: space.id, tab: tab, sourceProfile: profile,
+                    action: Action.pinTab.rawValue, folder: "", commit: false)) != nil
+            {
+                pin = snapshot.evidence.style
+            }
             copyProfile = prepared.profile
             duplicate = available
             window = detach.map { $0 == 0 ? .disabled : .enabled } ?? .hidden
@@ -170,7 +191,7 @@ final class DesktopTabMenu {
         let frame = Frame(
             session: session, revision: 1, window: scope.window, space: space.id,
             presentation: scope.generation, tab: tab, splitView: split == nil ? nil : snapshot.evidence.style,
-            duplicate: duplicate, newWindow: window)
+            pin: pin, duplicate: duplicate, newWindow: window)
         return Opening(
             evidence: snapshot.evidence, grants: snapshot.macGrants, host: source.host,
             row: row, index: index, selected: space.selectedTabID, profile: profile, copyProfile: copyProfile,
@@ -186,6 +207,8 @@ final class DesktopTabMenu {
         var labels = ["Duplicate"]
         if frame.newWindow != .hidden { labels.append("Show in New Window") }
         if frame.splitView != nil { labels.append("Open in Split View") }
+        if frame.pin != nil { labels.append("Pin") }
+        let pinDivider = frame.pin == "mac"
         if includeWebsite, DesktopWebsiteProfileMenu.offered(for: opening.row, on: opening.evidence) {
             let child = DesktopWebsiteProfileMenu(scope: scope, access: access, tab: tab)
             website = child
@@ -211,14 +234,15 @@ final class DesktopTabMenu {
                 child = DesktopMoveMenu(scope: scope, owner: owner, tab: tab)
             }
             guard child.session != session, child.session != scope.generation, child.session != website?.session,
-                let nested = child.presentation(source.workspace, enclosing: labels + ["Move to"])
+                let nested = child.presentation(
+                    source.workspace, enclosing: labels + ["Move to"], enclosingSeparator: pinDivider)
             else {
                 retire()
                 return nil
             }
             move = child
             frame.moveTo = nested.frame
-        } else if !DesktopCheckedMenu.fits(labels, fixed: nil, separator: false) {
+        } else if !DesktopCheckedMenu.fits(labels, fixed: nil, separator: pinDivider) {
             retire()
             return nil
         }
@@ -267,6 +291,10 @@ final class DesktopTabMenu {
             return effect.map(Effect.move)
         }
         guard isCurrent(current), let active else { return nil }
+        if active.frame.pin != nil && bytes.elementsEqual((prefix + "pin").utf8) {
+            retire()
+            return .pin(space: scope.space, tab: tab)
+        }
         if let split = active.split, bytes.elementsEqual((prefix + "split").utf8) {
             retire()
             // Mac keeps the command visible even when a fifth pane would be declined.
