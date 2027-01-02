@@ -272,3 +272,33 @@ The Mac host SHA-256 was
 The Windows host SHA-256 was
 `7537ce2a5bfde53c708a3c3b09f81320d36ebcb54ea638a06a1ccbeeb667a653`.
 Native keyboard navigation, speech, transitions and pixel parity remain open.
+
+## Ready choices · QUI-886
+
+On 2 January 2027 UTC the source was Aven main `40c5a02f`, in
+[OnboardingStyle](../../platforms/macos/Sources/AvenUI/OnboardingStyle.swift),
+[OnboardingView](../../platforms/macos/Sources/AvenUI/OnboardingView.swift)
+and [the Windows wizard](../../platforms/windows/WinUI/Onboarding.h).
+The [shared view](../../platforms/desktop/settings-view/src/setup/ready.rs)
+at `089bef4c` uses one presentation for the scrolling body and fixed
+footer. The first action disables both until refresh. A rejected switch
+edit restores the presented value. Reopening requires a fresh session.
+The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSetupReady.swift)
+checks access, opening, page, revision, profile and draft before accepting
+any proposal. No diagnostics, persistence, tour or completion effect runs.
+
+Mac offers Explore Aven above Back and Start Browsing. An outstanding
+diagnostics choice adds the existing reporting switch and summary. A
+synthetic save failure uses a fixed sentence and excludes the live
+error description. Windows offers Take a Tour and Start Browsing and
+stacks them below 480 units of footer width. Mac registers default
+and cancel keys within its footer.
+
+The [view tests](../../platforms/desktop/settings-view/tests/setup_ready.rs)
+cover invalid mounts, withdrawal, resize and competing edits. The
+[owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopProtectionPresentationTests.swift)
+check replay and changed evidence. The paired exchange sends tour and
+finish in both styles. It does not exercise native keyboard focus or
+speech. The Mac preview uses Georgia, lacks the finished background
+and artwork, and reuses Settings colors. Native layout, motion and
+pixel comparisons are still open.
