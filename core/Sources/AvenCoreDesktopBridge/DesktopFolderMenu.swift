@@ -41,7 +41,7 @@ struct DesktopFolderMenu: CustomReflectable {
             let header = DesktopFolderPreview.visible(owner, state: state, folder: source.folder, preview: false),
             header.context == context, owner.profileIsAccessible(header.space.profileID),
             let options = DesktopFolderOptions(header.space, folder: source.folder),
-            options.top || !options.destinations.isEmpty
+            source.host == .windows || options.top || !options.destinations.isEmpty
         else { return nil }
         self.source = source
         choices = options
@@ -50,7 +50,8 @@ struct DesktopFolderMenu: CustomReflectable {
     func frame() -> Data? {
         let mac = source.host == .mac
         let paths = choices.destinations.map(\.path)
-        var labels = ["Rename…", "Change Icon…", "Move Folder to", "Remove Folder, Move Contents Up"]
+        var labels = ["Rename…", "Change Icon…", "Remove Folder, Move Contents Up"]
+        if choices.top || !paths.isEmpty { labels.append("Move Folder to") }
         if mac || choices.create { labels.append("New Subfolder") }
         if choices.top { labels.append("Top Level") }
         guard

@@ -82,6 +82,25 @@ final class DesktopFolderMenuTests: XCTestCase {
         }
     }
 
+    func testWindowsOmitsEmptyMoveSubmenuButKeepsOtherCommands() throws {
+        let folder = AvenFolder(name: "Only")
+        let mac = try fixture([folder], folder.id)
+        XCTAssertNil(mac.binding.presentFolderMenu(mac.state, current: mac.source))
+        for command in ["rename", "move|0", "top"] {
+            let windows = try fixture([folder], folder.id, host: .windows)
+            let (frame, prefix) = try windows.open()
+            XCTAssertEqual(frame["top"] as? Bool, false)
+            XCTAssertEqual(frame["destinations"] as? [String], [])
+            let proposal = windows.resolve(prefix + command)
+            if command == "rename" {
+                XCTAssertEqual(proposal?.action, .rename)
+            } else {
+                XCTAssertNil(proposal)
+            }
+            XCTAssertNil(windows.resolve(prefix + "rename"))
+        }
+    }
+
     func testDepthCycleAndUnavailableHeaders() throws {
         var chain = [AvenFolder(name: "a")]
         for _ in 1..<FolderTree.maximumLevels {
