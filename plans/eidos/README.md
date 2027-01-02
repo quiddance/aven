@@ -4,6 +4,17 @@ See the [case-by-case Eidos UI coverage](ui-coverage.md) for a count of interact
 
 ## Main reconciliation on 2 January 2027
 
+[Lorica sessions #332](https://github.com/quiddance/aven/pull/332) brought
+main `4c7d4e1c` into the draft under QUI-533. Use Lorica `6b96591b`
+for the Swift preferences module and both combined probe lockfiles.
+Keep the new main versions of `EngineSmokeCosmetic.swift` and
+`tools/smoke.py` intact. The shared Glance interval check coexists
+with the new preference effects. Recheck privacy controls and Page
+Actions under QUI-525 and QUI-529. Dev needs a matching engine and
+UI build. The [picker results](profile-icon-grid.md) still describe
+main `1e654a7d`. Requalify changed package, core and native inputs
+before counting fresh comparisons against this revision.
+
 [Windows ARM64 installer rehearsal #331](https://github.com/quiddance/aven/pull/331) entered the integration branch at main `1e654a7d`. Its changes leave the standalone [preset comparison](profile-icon-grid.md) inputs unchanged. [Glance destinations](glance-promotion.md) add one partially rendered group on each desktop.
 
 ## Main reconciliation on 1 January 2027

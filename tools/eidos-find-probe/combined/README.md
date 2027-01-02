@@ -15,8 +15,8 @@ Retain the actual handle for routing.
 
 Use a clean [Eidos #61](https://github.com/quiddance/eidos/pull/61) checkout named
 `eidos` beside Aven. Cargo's lockfile does not pin a path dependency. The
-[Folio manifest](../../folio-eidos/Cargo.toml) selects Lorica `8327788f`
-from Aven main `618b8344`. This workspace's patch redirects Lorica UI to
+[Folio manifest](../../folio-eidos/Cargo.toml) selects Lorica `6b96591b`
+from Aven main `4c7d4e1c`. This workspace's patch redirects Lorica UI to
 the same Eidos checkout as Folio and Find. The standalone Folio patch
 does not propagate to a consuming Cargo workspace.
 With dependencies cached, run from this directory.
