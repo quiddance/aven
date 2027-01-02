@@ -465,7 +465,9 @@ private final class WorkspaceHost {
             label("Default search engine")
             let about = disclosure(
                 "Where this applies",
-                detail: "Save and Continue saves search and blocking choices. Change them anytime in Settings.",
+                detail: "Applies to your current profile and profiles created during onboarding. "
+                    + "Save and Continue saves search and blocking choices. "
+                    + "Change them anytime in Settings.",
                 step: step)
             let titles = [
                 "DuckDuckGo  duckduckgo.com", "Google  google.com", "Microsoft Bing  bing.com",
