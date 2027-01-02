@@ -282,3 +282,26 @@ the view and retiring the owner. The settled cancel action needs a current
 frame. This is content only. Live folders, native host placement, hover
 transfer, favicons, URL tooltips, arrow keys, actual activation, motion
 and comparison against main are still open.
+
+### Native folder checks for QUI-817
+
+On 2 January 2027 UTC the [shared fixture](../../tools/eidos-settings-probe/src/folder.rs)
+ran twice per guest using Eidos `20a9906b`. Both hosts showed two Notes
+rows in order with different details, kept the search field through an
+empty result and reset, rejected the detached row, accepted the current
+second row once and dismissed the controls. The synthetic choice did
+not navigate a browser.
+
+- [AppKit](../../tools/eidos-settings-probe/native/FolderHost.swift)
+  at `2c91aa47` kept the field editor as first responder during insertion
+  and deletion. The initial check at `685e0ebe` only read a plain string.
+  The corrected check reads the styled placeholder first and still requires
+  the exact text “Search Work…”.
+- [WinUI](../../tools/eidos-settings-probe/native/windows/FolderHost.cpp)
+  at `685e0ebe` checked loaded labels, row positions, editability and
+  retained control identity. The hidden ARM64 host changed Text directly
+  and invoked buttons through automation. Keyboard focus and physical
+  input remain unverified.
+
+These are control checks against the QUI-816 behavior above. They do not
+measure native appearance, timing, screen reader output or browser effects.
