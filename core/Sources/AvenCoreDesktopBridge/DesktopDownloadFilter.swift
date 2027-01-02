@@ -75,7 +75,6 @@ extension DesktopDownloadRows {
                     (0..<count).first { action.elementsEqual("\(name).\($0)".utf8) }
                 }
                 if let choice = index("profile", source.profiles.count + 1) {
-                    guard host == .mac || !source.profiles.isEmpty else { return nil }
                     value.profile = choice == 0 ? nil : source.profiles[choice - 1]
                 } else if let choice = index("status", DownloadState.allCases.count + 1) {
                     value.state = choice == 0 ? nil : DownloadState.allCases[choice - 1]

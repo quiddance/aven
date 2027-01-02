@@ -970,9 +970,13 @@ extension DesktopDownloadRowsTests {
         selected = original
         selected.filter?.profiles = []
         let (stamp, frame) = try show(owner)
-        for unsupported in ["profile.0", "profile.1", "kind.7", "status.5", "status.01", "reset|"] {
+        for unsupported in ["profile.1", "kind.7", "status.5", "status.01", "reset|"] {
             XCTAssertNil(owner.resolveFilter(filterEvent(frame, unsupported), from: stamp))
         }
+        // Windows supplies All Profiles even when the named catalog is empty.
+        let all = try XCTUnwrap(owner.resolveFilter(filterEvent(frame, "profile.0"), from: stamp))
+        XCTAssertEqual(all.value, query)
+        XCTAssertNil(owner.resolveFilter(filterEvent(frame, "profile.0"), from: stamp))
         let next = try show(owner)
         XCTAssertNil(owner.resolveFilter(filterEvent(frame, "reset"), from: stamp))
         XCTAssertNotNil(owner.resolveFilter(filterEvent(next.1, "reset"), from: next.0))
