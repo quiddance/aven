@@ -1,4 +1,8 @@
 //! Two synthetic owner configurations drive one compact list. No native transfer or file access.
+#[path = "../../settings-view/tests/support/menu_model.rs"]
+mod menu_model;
+#[path = "../../settings-view/tests/support/native_menu.rs"]
+mod native_menu;
 use aven_download_view::{DownloadView, Host};
 use eidos::{eidos_ui_event, signal, Bytes, Ui};
 use std::{
@@ -48,7 +52,7 @@ fn main() {
     let result = sent.clone();
     let mut panel = DownloadView::mount_recent(
         &mut ui,
-        host,
+        host.clone(),
         window,
         |_| true,
         move |revision, lifetime, bytes| {
@@ -99,4 +103,60 @@ fn main() {
     }
     assert!(sent.take().is_none());
     println!("dismissed");
+    io::stdout().flush().unwrap();
+
+    let (revision, lifetime, bytes) = read();
+    let regular: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+    let window = regular["window"].as_str().unwrap();
+    let mut library = Ui::new("Downloads", "space.aven.component", 360., 400.);
+    let output = sent.clone();
+    let mut downloads = DownloadView::mount(
+        &mut library,
+        host,
+        window,
+        |_| true,
+        move |rev, life, bytes| {
+            assert!(output.replace(Some((rev, life, bytes.to_vec()))).is_none());
+        },
+    )
+    .unwrap();
+    library.on_snapshot(|_| Ok(()));
+    assert!(downloads.apply(revision, lifetime, bytes.as_bytes()));
+    let expected: &[(u32, u32, &str)] = if windows {
+        &[
+            (1, 1, "Open"),
+            (2, 1, "Copy File"),
+            (3, 1, "Show in File Explorer"),
+            (4, 1, "Copy Download Link"),
+            (0, 0, ""),
+            (5, 1, "Hide from Aven"),
+        ]
+    } else {
+        &[
+            (1, 1, "Open Document"),
+            (2, 1, "Copy Document"),
+            (3, 1, "Preview"),
+            (4, 1, "Show in Finder"),
+            (5, 1, "Copy Download Link"),
+            (0, 0, ""),
+            (6, 1, "Hide from Aven"),
+        ]
+    };
+    menu_model::assert_menu(&mut library, expected);
+    let actions = library
+        .inspect()
+        .into_iter()
+        .find(|n| n.label == "Actions for Example.txt")
+        .unwrap();
+    let menu = native_menu::open_button(&mut library, actions.id, 0);
+    native_menu::invoke(&mut library, &menu, 2);
+    let (rev, life, data) = sent.take().unwrap();
+    assert_eq!((rev, life), (revision, lifetime));
+    let token = regular["token"].as_str().unwrap();
+    let target = regular["rows"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        data,
+        format!("1|{window}|{token}|{target}|menu.copyFile").as_bytes()
+    );
+    println!("{}", String::from_utf8(data).unwrap());
 }

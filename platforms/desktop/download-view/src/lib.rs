@@ -1,5 +1,6 @@
 //! Inactive download rows. Only the Swift owner can revalidate a transfer intent.
 mod frame;
+mod menu;
 use aven_desktop_identity::Id;
 use eidos::{
     signal, style, Align, ButtonVariant, Justify, Layout, Progress, ProgressOptions, Signal, Ui,
@@ -96,6 +97,8 @@ impl Controls {
         let mac = self.host.mac();
         let recent = self.recent;
         let size = item.clone();
+        let mut menu = None;
+        let playback = item.clone();
         let row = ui.row(style! {align:Align::Center,gap:if mac {11}else{8}}, |ui| {
             ui.column(style! {grow:1,min_width:0,shrink:1,gap:3}, |ui| {
                 let title = item.clone();
@@ -132,7 +135,7 @@ impl Controls {
                 Layout::Row,
                 style! {shrink:0},
                 move || {
-                    item.with(|i| {
+                    playback.with(|i| {
                         if controls.visible(i) {
                             (0..i.row.actions.len())
                                 .map(|index| (i.clone(), index))
@@ -148,7 +151,13 @@ impl Controls {
                     gate.button(ui, i, index);
                 },
             );
+            if item.with(|i| !i.row.menu.is_empty()) {
+                menu = Some(self.actions_button(ui, item.clone()));
+            }
         });
+        if let Some(actions) = menu {
+            actions.attach(ui, &row, item, self.clone());
+        }
         if recent {
             row.style(move || {
                 if mac {
@@ -158,6 +167,14 @@ impl Controls {
                     style! {align:Align::Center,gap:8,padding_x:9,padding_y:6,min_height:55}
                 }
             });
+        }
+    }
+
+    fn send(&self, item: &Item, verb: &str) {
+        if self.active.get() == Some(item.revision) {
+            self.active.set(None);
+            let event = format!("{}|{verb}", item.prefix);
+            (self.emit)(item.revision, item.lifetime, event.as_bytes());
         }
     }
 
@@ -177,13 +194,12 @@ impl Controls {
         let enabled = self.active.clone();
         let gate = self.clone();
         let revision = item.revision;
-        let event = format!("{}|{verb}", item.prefix);
+
         let button = ui.button_content(
             choice.name.clone(),
             move || {
-                if gate.active.get() == Some(revision) && gate.visible(&item) {
-                    gate.active.set(None);
-                    (gate.emit)(revision, item.lifetime, event.as_bytes());
+                if gate.visible(&item) {
+                    gate.send(&item, verb);
                 }
             },
             |ui| self.host.icon(ui, action),
@@ -206,12 +222,15 @@ pub struct DownloadView {
     // an entire history for a progress stream that can update every 100 ms.
     latest: Option<Id>,
     controls: Controls,
+    menu_available: bool,
     // None revokes the surface. Only a validated empty list has an empty state.
     rows: Signal<Option<Vec<Item>>>,
 }
 
 impl DownloadView {
     /// Verify registered Mac templates or packaged Windows glyphs before mounting.
+    /// Hosts using Library menus must reserve 16 Eidos menu slots and allow
+    /// another 16 during full row replacement. Legacy rows use no menu slots.
     pub fn mount(
         ui: &mut Ui,
         host: Host,
@@ -279,6 +298,7 @@ impl DownloadView {
                     i.lifetime,
                     i.row.id.as_str().to_owned(),
                     i.row.title.clone(),
+                    !i.row.menu.is_empty(),
                 )
             },
             move |ui, item| build.build(ui, item),
@@ -290,6 +310,7 @@ impl DownloadView {
             retired: 0,
             latest: None,
             controls,
+            menu_available: !recent && available("ellipsis"),
             rows,
         })
     }
@@ -325,6 +346,10 @@ impl DownloadView {
             .flatten()
             // AvenKit DownloadIndex.recent and pinned_downloads.h kRecentCount.
             .filter(|f| !self.controls.recent || f.rows.len() <= if host.mac() { 5 } else { 12 })
+            .filter(|f| {
+                let count = f.rows.iter().filter(|r| !r.menu.is_empty()).count();
+                count == 0 || (self.menu_available && count <= 16)
+            })
             .filter(|f| f.window == self.window && self.latest.as_ref() != Some(&f.token));
         let Some(frame) = frame else {
             self.rows.set(None);
