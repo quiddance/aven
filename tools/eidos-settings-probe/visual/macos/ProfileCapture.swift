@@ -1,7 +1,7 @@
 import AppKit
 import CoreText
 import SwiftUI
-#if REFERENCE || PRESETS
+#if REFERENCE || PRESETS || EMPTY_DOWNLOADS
     import AvenCore
     import AvenKit
 #endif
@@ -57,6 +57,14 @@ private enum ProfileCapture {
     private static func collect(_ dest: URL, run: String) async throws {
         guard let exe = Bundle.main.executableURL else { throw Issue.resources }
         let build = sha256(try Data(contentsOf: exe, options: .mappedIfSafe))
+        #if EMPTY_DOWNLOADS
+            for key in [
+                "play.fill", "pause.fill", "magnifyingglass", "line.3.horizontal.decrease.circle", "arrow.down.circle",
+            ] {
+                guard AvenIconCatalog.commands(for: key, bold: key == "arrow.down.circle")?.isEmpty == false
+                else { throw Issue.resources }
+            }
+        #endif
         #if PRESETS
             let presets = SpaceSymbols.presets
             guard presets.count == 84, presets[0].symbol == "circle.fill",
@@ -68,9 +76,9 @@ private enum ProfileCapture {
             guard AvenIconCatalog.commands(for: "globe")?.isEmpty == false else { throw Issue.resources }
         #elseif REFERENCE && NEW_TAB
             guard AvenIconCatalog.commands(for: "plus")?.isEmpty == false else { throw Issue.resources }
-        #elseif REFERENCE
+        #elseif REFERENCE && !EMPTY_DOWNLOADS
             guard AvenIconCatalog.commands(for: "person.crop.circle.fill") != nil else { throw Issue.resources }
-        #else
+        #elseif !REFERENCE
             let folder = exe.deletingLastPathComponent()
             let font = folder.appendingPathComponent("AvenIcons.ttf") as CFURL
             guard FileManager.default.isReadableFile(atPath: folder.appendingPathComponent("LICENSE").path),
@@ -96,7 +104,9 @@ private enum ProfileCapture {
         try record(
             ["platform": "macos", "run": run, "revision": sourceRevision, "build": build, "frames": manifest],
             to: dest.appendingPathComponent("manifest.json"))
-        #if LOADING
+        #if EMPTY_DOWNLOADS
+            print("PASS captured \(manifest.count) empty Downloads body frames")
+        #elseif LOADING
             print("PASS captured \(manifest.count) synthetic loading frames")
         #elseif REGULAR_TAB
             print("PASS captured \(manifest.count) synthetic regular tab frames")
@@ -128,7 +138,10 @@ private enum ProfileCapture {
             defer { try? FileManager.default.removeItem(at: dir) }
             let clipboard = NSPasteboard.withUniqueName()
             defer { clipboard.releaseGlobally() }
-            #if REGULAR_TAB
+            #if EMPTY_DOWNLOADS
+                var sample = Workspace()
+                sample.profiles[0].name = "Work"
+            #elseif REGULAR_TAB
                 guard let url = URL(string: "https://example.test/") else { throw Issue.row("fixture URL") }
                 var tab = AvenTab(url: url, title: "Example")
                 var other = AvenTab(url: url, title: "Other")
@@ -153,7 +166,19 @@ private enum ProfileCapture {
                 engine: nil, stateURL: dir.appendingPathComponent("workspace.json"), pasteboard: clipboard,
                 mirror: sample, monitorDownloadFiles: false)
             defer { store.shutdown() }
-            #if REGULAR_TAB
+            #if EMPTY_DOWNLOADS
+                func verifyStore() throws {
+                    let downloads = store.downloads
+                    guard store.pages.isEmpty, store.presentationWorkspace.profiles == sample.profiles,
+                        downloads.filter == AvenCore.DownloadFilter(), downloads.failure == nil,
+                        downloads.items.isEmpty,
+                        !downloads.hasMore, downloads.active.isEmpty, downloads.selection == nil,
+                        store.mediaLibrary.preview == nil
+                    else { throw Issue.row("Unexpected synthetic Downloads state") }
+                }
+                try verifyStore()
+                let content = ReferenceDownloads(store: store)
+            #elseif REGULAR_TAB
                 if frame.index == 2 { store.selectSidebarTab(tab.id, individual: true) }
                 let space = store.space
                 let picked = store.tabSelection.ids.contains(tab.id)
@@ -190,7 +215,20 @@ private enum ProfileCapture {
             #endif
         #else
             let registry = EidosNativeRegistry()
-            #if LOADING
+            #if EMPTY_DOWNLOADS
+                for (key, size) in [
+                    ("play.fill", 16), ("pause.fill", 16), ("line.3.horizontal.decrease.circle", 14),
+                    ("arrow.down.circle", 48),
+                ] {
+                    let image = AvenIcon.image(key, size: CGFloat(size), bold: key == "arrow.down.circle")
+                    registry.registerTemplateImage(key, image: image)
+                    guard registry.hasTemplateImage(key) else { throw Issue.resources }
+                }
+                let pointer = Data("AAAAAAAA-BBBB-CCCC-DDDD-000000000001".utf8).withUnsafeBytes { buffer in
+                    aven_download_empty_probe_create(
+                        EidosBytes(data: buffer.bindMemory(to: UInt8.self).baseAddress, len: buffer.count), 1)
+                }
+            #elseif LOADING
                 var surface: NSColor?
                 appearance.performAsCurrentDrawingAppearance {
                     surface = NSColor.windowBackgroundColor.usingColorSpace(.sRGB)
@@ -220,7 +258,9 @@ private enum ProfileCapture {
             host.onIntent = { _ in preconditionFailure("Unexpected Profiles action") }
             host.lifecycle(0)
             host.resize(size)
-            #if !NEW_TAB && !REGULAR_TAB && !LOADING
+            #if EMPTY_DOWNLOADS
+                guard host.updateSnapshot(Data("empty".utf8)) else { throw Issue.state }
+            #elseif !NEW_TAB && !REGULAR_TAB && !LOADING
                 guard host.updateSnapshot(Data(String(frame.index).utf8)) else { throw Issue.state }
             #endif
             let content = MountedProfiles(host: host)
@@ -241,7 +281,24 @@ private enum ProfileCapture {
         window.contentView = root
         defer { window.close() }
         window.center()
-        #if NEW_TAB || REGULAR_TAB || LOADING
+        #if EMPTY_DOWNLOADS
+            // Place the entire panel away from the pointer without moving it.
+            guard let screen = window.screen else { throw Issue.environment }
+            let area = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+            let frameSize = window.frame.size
+            let origins = [
+                window.frame.origin,
+                NSPoint(x: area.minX, y: area.minY),
+                NSPoint(x: area.maxX - frameSize.width, y: area.maxY - frameSize.height),
+            ]
+            guard
+                let origin = origins.first(where: {
+                    let rect = NSRect(origin: $0, size: frameSize)
+                    return area.contains(rect) && !rect.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation)
+                })
+            else { throw Issue.environment }
+            window.setFrameOrigin(origin)
+        #elseif NEW_TAB || REGULAR_TAB || LOADING
             // Keep both native controls at rest without moving the guest pointer.
             if window.frame.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation) {
                 #if LOADING
@@ -270,6 +327,15 @@ private enum ProfileCapture {
                     "\(frame.id) attached=\(host.root.window === window) bounds=\(host.root.bounds) expected=\(size)")
             }
         #endif
-        return try frame.capture(root, window: window, dest: dest)
+        #if REFERENCE && EMPTY_DOWNLOADS
+            try verifyStore()
+        #endif
+        let result = try frame.capture(root, window: window, dest: dest)
+        #if REFERENCE && EMPTY_DOWNLOADS
+            try verifyStore()
+        #elseif EMPTY_DOWNLOADS
+            guard host.updateSnapshot(Data()) else { throw Issue.state }
+        #endif
+        return result
     }
 }
