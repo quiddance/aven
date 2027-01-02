@@ -974,3 +974,6 @@ mod folder_menu;
 
 #[path = "support/artwork.rs"]
 mod artwork;
+
+#[path = "support/page_loading.rs"]
+mod page_loading;

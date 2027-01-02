@@ -2,6 +2,7 @@
 mod commands;
 mod host;
 mod page;
+pub mod page_loading;
 pub mod switcher;
 mod tab_icon;
 pub mod toast;
