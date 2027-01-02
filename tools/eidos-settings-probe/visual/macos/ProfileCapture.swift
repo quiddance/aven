@@ -285,7 +285,10 @@ private enum ProfileCapture {
                 let pointer = aven_loading_capture_create(frame.dark ? 1 : 0, UInt32(frame.index), rgba)
             #elseif FOOTER
                 registry.registerTemplateImage("plus", image: AvenIcon.image("plus", size: 15))
-                guard registry.hasTemplateImage("plus") else { throw Issue.resources }
+                registry.registerTemplateImage("footer.books.vertical", image: AvenIcon.image("books.vertical", size: 20))
+                guard registry.hasTemplateImage("plus"), registry.hasTemplateImage("footer.books.vertical") else {
+                    throw Issue.resources
+                }
                 let primary = try rgba(.labelColor, appearance)
                 let secondary = try rgba(.secondaryLabelColor, appearance)
                 let pointer = aven_footer_capture_create_with_tints(UInt32(frame.index), primary, secondary)
@@ -413,6 +416,7 @@ private enum ProfileCapture {
                 ("Space Work", "briefcase.fill", 16, work ? primary : secondary),
                 ("Space Home", "house.fill", 16, work ? secondary : primary),
                 ("Create New", "plus", 15, primary),
+                ("View Library", "books.vertical", 20, secondary),
             ]
             for (label, symbol, size, tint) in expected {
                 guard let button = buttons.first(where: { $0.accessibilityLabel() == label }),

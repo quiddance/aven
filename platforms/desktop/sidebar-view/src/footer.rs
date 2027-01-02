@@ -224,11 +224,14 @@ impl Controls {
         };
         let button = ui.button_content(label, self.click(mount.clone(), action), |ui| {
             #[cfg(target_os = "macos")]
-            if let (Platform::Mac, false, Some((primary, _))) =
-                (platform, downloads, self.templates)
-            {
-                ui.required_template_icon("plus", "")
-                    .style(move || style! {width:size,height:size,shrink:0,foreground:primary});
+            if let (Platform::Mac, Some((primary, secondary))) = (platform, self.templates) {
+                let (key, tint) = if downloads {
+                    ("footer.books.vertical", secondary)
+                } else {
+                    ("plus", primary)
+                };
+                ui.required_template_icon(key, "")
+                    .style(move || style! {width:size,height:size,shrink:0,foreground:tint});
                 return;
             }
             #[cfg(target_os = "windows")]
@@ -338,8 +341,8 @@ impl FooterView {
         Self::mount_inner(ui, None, emit)
     }
 
-    /// Preflight regular 16-point Space presets and 15-point plus in the
-    /// registry. Supply the effective native label colors for this appearance.
+    /// Register regular 16-point Space presets, 15-point `plus` and 20-point
+    /// Books under `footer.books.vertical`. Supply native label colors for this appearance.
     #[cfg(target_os = "macos")]
     pub fn mount_with_mac_templates(
         ui: &mut Ui,

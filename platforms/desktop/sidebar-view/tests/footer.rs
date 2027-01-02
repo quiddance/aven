@@ -477,9 +477,9 @@ fn registered_mac_templates_keep_native_sizes_and_follow_selection() {
         assert!(icon.label.is_empty());
         (parent, icon.id, icon.text.clone())
     };
-    let icons = |ui: &Root| ["Space A", "Space B", "Create New"].map(|name| child(ui, name));
+    let icons =
+        |ui: &Root| ["Space A", "Space B", "Create New", "Downloads"].map(|name| child(ui, name));
     let before = icons(&ui);
-    assert_eq!(child(&ui, "Downloads").2, "\u{F042}");
     assert_eq!(child(&ui, "Space C").2, "\u{E000}");
     let commands = ui.updates();
     assert_eq!(
@@ -487,12 +487,13 @@ fn registered_mac_templates_keep_native_sizes_and_follow_selection() {
             .iter()
             .filter(|c| c.op == 0 && c.kind == 16)
             .count(),
-        3
+        4
     );
     for ((_, id, key), (expected, color)) in before.iter().zip([
         ("required:briefcase.fill", primary),
         ("required:house.fill", secondary),
         ("required:plus", primary),
+        ("required:footer.books.vertical", secondary),
     ]) {
         assert_eq!(key, expected);
         let create = commands.iter().find(|c| c.op == 0 && c.id == *id).unwrap();
@@ -527,7 +528,7 @@ fn registered_mac_templates_keep_native_sizes_and_follow_selection() {
         );
         assert!(frames.len > 0);
         let layout = std::slice::from_raw_parts(frames.data, frames.len);
-        for ((parent, id, _), size) in before.iter().zip([16., 16., 15.]) {
+        for ((parent, id, _), size) in before.iter().zip([16., 16., 15., 20.]) {
             let frame = layout.iter().find(|f| f.id == *id).unwrap();
             let control = layout.iter().find(|f| f.id == *parent).unwrap();
             assert_eq!((control.width, control.height), (28., 28.));
