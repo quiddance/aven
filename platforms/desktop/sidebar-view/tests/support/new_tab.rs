@@ -161,3 +161,83 @@ fn malformed_mac_hint_restores_plain_help_and_consumes_revision() {
         assert!(!apply(&view, p, 2, "⌘T"));
     }
 }
+
+fn appearance(ui: &mut Ui) -> HashMap<u32, (u32, u32, f32)> {
+    let mut result = HashMap::new();
+    let mut batch = Commands::default();
+    // SAFETY: copy only scalar properties before the next interaction.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut batch), 1);
+        for i in 0..batch.len {
+            let cmd = &*batch.data.add(i);
+            if cmd.op == 5 {
+                let a = cmd.appearance;
+                result.insert(cmd.id, (a.mask, a.foreground_rgba, a.border_width));
+            }
+        }
+    }
+    result
+}
+
+#[test]
+fn windows_new_tab_removes_native_border_and_tracks_secondary_ink() {
+    const BORDER_WIDTH: u32 = 1 << 4;
+    const FOREGROUND: u32 = 1 << 1;
+    const SECONDARY: u32 = 1 << 22;
+    for platform in [Platform::Mac, Platform::Windows] {
+        let mut ui = Ui::new("Sidebar", "space.aven.newtab", 300., 36.);
+        aven_sidebar_view::mount_new_tab(&mut ui, platform, || {});
+        let row = node(&ui, "New Tab");
+        let children: Vec<_> = ui
+            .inspect()
+            .into_iter()
+            .filter(|n| n.parent == Some(row))
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(children.len(), 2);
+        let initial = appearance(&mut ui);
+        let (mask, _, width) = initial[&row];
+        if platform == Platform::Mac {
+            assert_eq!(mask & BORDER_WIDTH, 0);
+            for id in children {
+                assert_eq!(initial[&id].0 & (SECONDARY | FOREGROUND), SECONDARY);
+            }
+            continue;
+        }
+        assert_eq!(mask & BORDER_WIDTH, BORDER_WIDTH);
+        assert_eq!(width, 0.);
+        for id in &children {
+            assert_eq!(initial[id].0 & (SECONDARY | FOREGROUND), FOREGROUND);
+            assert_eq!(initial[id].1, 0x1a202bb8);
+        }
+        for (contrast, foreground, expected) in [
+            (0, 0x001122ff, 0xf5f7fab8),
+            (1, 0xfada22ff, 0xfada22ff),
+            (1, 0x362371ff, 0x362371ff),
+            (0, 0x362371ff, 0xf5f7fab8),
+        ] {
+            let bytes: Vec<_> = [2, 2, 1, contrast, foreground, 0x102030ff]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            // SAFETY: the synthetic environment is borrowed synchronously by the live UI.
+            unsafe {
+                assert_eq!(
+                    eidos::eidos_ui_environment(
+                        &mut ui,
+                        Bytes {
+                            data: bytes.as_ptr(),
+                            len: bytes.len()
+                        }
+                    ),
+                    1
+                );
+            }
+            let changed = appearance(&mut ui);
+            assert_eq!(node(&ui, "New Tab"), row);
+            for id in &children {
+                assert_eq!(changed[id].1, expected);
+            }
+        }
+    }
+}

@@ -7,6 +7,9 @@ use aven_menu_view::{valid_text, Object};
 use eidos::{style, Element, Signal, Style, Ui};
 use serde::Deserialize;
 
+#[path = "../../find-ui/src/windows_ink.rs"]
+mod windows_ink;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Frame {
@@ -44,6 +47,10 @@ impl Hint {
         style.height = Some(36.);
         style.gap_x = Some(if self.mac { 8. } else { 0. });
         style.shrink = 0.;
+        if !self.mac {
+            // SidebarStyle::MakeButton removes the native WinUI border.
+            style.border_width = Some(0.);
+        }
     }
 }
 
@@ -69,20 +76,39 @@ pub(super) fn mount(ui: &mut Ui, hint: Signal<Hint>, activate: impl FnMut() + 's
 }
 
 fn content(ui: &mut Ui, hint: Signal<Hint>) {
+    let scheme = ui.color_scheme();
+    let palette = ui.windows_palette();
+    let ink = eidos::memo(move || {
+        if hint.with(|h| h.mac) {
+            return None;
+        }
+        let contrast = palette
+            .get()
+            .filter(|p| p.high_contrast)
+            .map(|p| p.foreground.0);
+        let (_, secondary) = windows_ink::ink(scheme.get(), contrast);
+        Some(eidos::Color(secondary))
+    });
+    let plus = ink.clone();
     ui.decorative_text(|| footer::PLUS.into()).style(move || {
-        let mac = hint.with(|h| h.mac);
+        let foreground = plus.get();
+        let mac = foreground.is_none();
         let mut glyph = footer::catalog_style(if mac { 13. } else { 15. });
-        glyph.secondary_text = true;
+        glyph.secondary_text = mac;
+        glyph.foreground = foreground;
         glyph.inset_free_text = true;
         glyph.width = Some(if mac { 13. } else { 27. });
         glyph.shrink = 0.;
         glyph
     });
-    ui.decorative_text(|| "New Tab".into()).style(|| {
-        style! {
-            font_size:13, secondary_text:true, character_ellipsis:true,
+    ui.decorative_text(|| "New Tab".into()).style(move || {
+        let mut label = style! {
+            font_size:13, character_ellipsis:true,
             inset_free_text:true, min_width:0, shrink:1
-        }
+        };
+        label.foreground = ink.get();
+        label.secondary_text = label.foreground.is_none();
+        label
     });
 }
 
