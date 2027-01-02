@@ -515,6 +515,65 @@ fn folder_menu(host: Host, address: &str) {
         .all(|n| n.label.is_empty() && n.text.is_empty()));
 }
 
+fn sidebar_artwork(host: Host, address: &str) {
+    use aven_desktop_view::{mount_window_with_artwork, ArtworkTarget};
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    let artwork = mount_window_with_artwork(&mut ui, line(), host).unwrap();
+    frame(&mut ui);
+    let controls = |ui: &Ui| {
+        assert_eq!(node(ui, FIELD).text, QUERY);
+        assert!(ui.inspect().iter().any(|n| n.kind == 2 && n.text == "2"));
+        [
+            "Essential Mail",
+            "Pinned",
+            "Regular, Active",
+            FIELD,
+            address,
+        ]
+        .map(|s| node(ui, s).id)
+    };
+    let original = controls(&ui);
+    let page = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+    let mut retired = None;
+    for tile in [true, false, false] {
+        let raw = line();
+        let metadata: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let image: Vec<u8> = serde_json::from_str(&line()).unwrap();
+        let tab = metadata["tab"].as_str().unwrap();
+        let token = metadata["presentation"].as_str().unwrap();
+        let target = if tile {
+            ArtworkTarget::Essential(tab)
+        } else {
+            ArtworkTarget::Row(tab)
+        };
+        assert!(artwork.apply(1, token, target, 1, Some((raw.as_bytes(), &image))));
+        retired = Some((metadata, raw));
+    }
+    assert_eq!(controls(&ui), original);
+    assert_eq!(
+        ui.inspect()
+            .iter()
+            .filter(|n| n.kind == 9 && n.id != page)
+            .count(),
+        1
+    );
+    assert!(ui.inspect().iter().filter(|n| n.text == "\u{F0F0}").count() >= 2);
+    assert!(drain(&mut ui).is_empty());
+    frame(&mut ui);
+    let (metadata, raw) = retired.unwrap();
+    assert!(!artwork.apply(
+        1,
+        metadata["presentation"].as_str().unwrap(),
+        ArtworkTarget::Row(metadata["tab"].as_str().unwrap()),
+        1,
+        Some((raw.as_bytes(), &[]))
+    ));
+    assert_eq!(controls(&ui), original);
+    assert!(ui.inspect().iter().all(|n| n.kind != 9 || n.id == page));
+    event(&mut ui, original[2], 0, "", 0);
+    frame(&mut ui);
+}
+
 fn main() {
     journey();
     journey();
@@ -534,4 +593,6 @@ fn main() {
     decorated_sidebar(Host::Windows, "example.test");
     folder_menu(Host::Mac, "Address bar");
     folder_menu(Host::Windows, "example.test");
+    sidebar_artwork(Host::Mac, "Address bar");
+    sidebar_artwork(Host::Windows, "example.test");
 }

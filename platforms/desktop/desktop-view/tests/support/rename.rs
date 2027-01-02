@@ -39,12 +39,15 @@ fn opening_with_toolbar(host: Host, choose: bool, address_only: bool) -> (Ui, Re
     menu["content"]["tab_menu"]["editing"] =
         json!({"style":style,"icon":true,"rename":true,"muted":false});
     decorations::decorate(&mut menu, host);
+    menu["content"]["artwork_style"] = json!(style);
     assert!(send(&mut ui, &menu));
+    artwork::check_menu(&handle.artwork(), host, &menu, true);
     assert!(ui.inspect().iter().any(|n| n.kind == 2 && n.text == "2"));
     if choose {
         let row = node(&ui, "Regular").id;
         let pending = tab_menu::open(&mut ui, row);
         tab_menu::invoke(&mut ui, &pending, if mac { 2 } else { 5 });
+        artwork::check_menu(&handle.artwork(), host, &menu, false);
         let session = menu["content"]["tab_menu"]["session"].as_str().unwrap();
         assert_eq!(
             drain(&mut ui)[0]["payload"],
@@ -126,6 +129,7 @@ fn rename_requires_a_current_menu_selection_and_unchanged_scope() {
         "closed",
         "mixed",
         "decorations",
+        "artwork",
         "null",
         "gap",
     ] {
@@ -147,6 +151,7 @@ fn rename_requires_a_current_menu_selection_and_unchanged_scope() {
                 content["find"]["state"]["query_revision"] = json!(2);
             }
             "closed" => content["find"] = Value::Null,
+            "artwork" => content["artwork_style"] = json!("mac"),
             "decorations" => decorations::decorate(&mut frame, Host::Mac),
             "mixed" => content["tab_menu"] = menu_frame(2)["content"]["tab_menu"].take(),
             "null" => content["rename"] = Value::Null,
