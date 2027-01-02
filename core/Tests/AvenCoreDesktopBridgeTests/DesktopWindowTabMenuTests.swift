@@ -756,4 +756,65 @@ extension DesktopWindowTabMenuTests {
         admitted = true
         XCTAssertNil(root.resolveFolderMenu(click, state: state, current: read))
     }
+
+    func testFolderReaderCanRevokeOnlySidebarDetailsBeforeSendOrAcceptance() throws {
+        let (fixture, state, _) = try setupMenu(windows: true)
+        let folder = AvenFolder(name: "Source")
+        try fixture.owner.mutate { $0.spaces[0].folders = [folder] }
+        for revoke in [2, 3] {
+            let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            var admitted = true
+            var reads = 0
+            var sent = false
+            let details = Root.SidebarDetails(
+                window: fixture.window, space: state.spaceID, host: .windows, admitted: { admitted })
+            let read: Root.FolderMenuReader = { token in
+                reads += 1
+                if reads == revoke { admitted = false }
+                return .init(
+                    window: state.windowID, space: state.spaceID, presentation: token, folder: folder.id,
+                    host: .windows, ticket: 1, admitted: true, isPrivate: false, editing: false, sharing: false)
+            }
+            XCTAssertFalse(
+                root.present(
+                    state, find: nil, bar: nil, headingIcon: icon, folderMenu: read, sidebarDetails: details
+                ) { frame in
+                    sent = true
+                    XCTAssertTrue(admitted)
+                    XCTAssertNotNil((try? self.content(frame))?["counts"])
+                    return true
+                })
+            XCTAssertEqual(reads, revoke)
+            XCTAssertEqual(sent, revoke == 3)
+            XCTAssertNil(root.pageFocusTarget(state))
+        }
+    }
+
+    func testFolderReaderReplacingToolbarGenerationConsumesMenu() throws {
+        let (fixture, state, _) = try setupMenu(windows: true)
+        let folder = AvenFolder(name: "Source")
+        try fixture.owner.mutate { $0.spaces[0].folders = [folder] }
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        let read: Root.FolderMenuReader = { token in
+            .init(
+                window: state.windowID, space: state.spaceID, presentation: token, folder: folder.id,
+                host: .windows, ticket: 1, admitted: true, isPrivate: false, editing: false, sharing: false)
+        }
+        var frame = Data()
+        XCTAssertTrue(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, folderMenu: read) {
+                frame = $0
+                return true
+            })
+        let click = try event(frame, "remove", kind: "folderMenu")
+        let original = fixture.selection.generation
+        XCTAssertNil(
+            root.resolveFolderMenu(click, state: state) { token in
+                fixture.selection.generation = UUID()
+                return read(token)
+            })
+        XCTAssertNotEqual(original, fixture.selection.generation)
+        fixture.selection.generation = original
+        XCTAssertNil(root.resolveFolderMenu(click, state: state, current: read))
+    }
 }
