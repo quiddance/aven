@@ -808,3 +808,136 @@ extension DesktopTabMenuTests {
         XCTAssertFalse(accepts())
     }
 }
+
+extension DesktopTabMenuTests {
+    private func linkFrame(_ parent: Menu, _ source: Menu.Source, style: String) throws {
+        let data = try XCTUnwrap(parent.present(source, includeMove: true, includeWebsite: true))
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        XCTAssertEqual(frame["copyLink"] as? NSDictionary, ["style": style, "enabled": true])
+        let wire = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(wire.contains("example.invalid"))
+        XCTAssertFalse(wire.contains("secret"))
+        XCTAssertFalse(String(reflecting: source.host).contains("secret"))
+    }
+
+    func testMacCopyUsesAddressedRowAndCoreFeedback() throws {
+        var workspace = model()
+        let base = "https://example.invalid/secret?q=kept"
+        for tracked in [false, true] {
+            let address = try XCTUnwrap(URL(string: base + (tracked ? "&utm_source=x" : "") + "#position"))
+            workspace.spaces[0].tabs[1].url = address
+            for exact in [false, true] {
+                var source = mac(workspace)
+                source.host = .macOS(showWindow: true, copyLink: .init(address: address, generation: 1))
+                let parent = menu(source)
+                try linkFrame(parent, source, style: "mac")
+                XCTAssertNil(parent.resolve(action(parent, "copy|1"), current: source))
+                let request = action(parent, exact ? "exact" : "copy")
+                let result = try XCTUnwrap(parent.resolve(request, current: source))
+                XCTAssertEqual(
+                    result,
+                    .copy(
+                        space: workspace.selectedSpaceID, tab: tab,
+                        text: exact ? address.absoluteString : base + "#position",
+                        confirmation: exact ? "Exact URL copied" : (tracked ? "Clean link copied" : "Link copied")))
+                XCTAssertFalse(String(describing: result).contains("secret"))
+                XCTAssertFalse(String(reflecting: result).contains("secret"))
+                var logged = ""
+                dump(result, to: &logged)
+                XCTAssertFalse(logged.contains("secret"))
+                XCTAssertNil(parent.resolve(request, current: source))
+                XCTAssertNil(parent.resolve(action(parent, "window"), current: source))
+            }
+        }
+    }
+
+    func testWindowsCopyKeepsTrackingAndRequiresCurrentDocument() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var workspace = model()
+        let address = try XCTUnwrap(URL(string: "https://example.invalid/secret?utm_source=test#here"))
+        workspace.spaces[0].tabs[1].url = address
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let before = owner.rawSnapshot
+        for generation in [nil, 1, 2] as [UInt64?] {
+            let scope = Menu.Scope(window: owner.primaryWindowID, space: workspace.selectedSpaceID, generation: UUID())
+            let parent = Menu(scope: scope, owner: owner, tab: tab)
+            func host(_ epoch: UInt64?) -> Menu.Host {
+                .windows(
+                    row: 1, duplicate: true, window: nil,
+                    copyLink: epoch.map { .init(address: address, generation: $0) })
+            }
+            var source = Menu.Source(
+                workspace: .init(scope: scope, admitted: true, availability: .windows), host: host(1))
+            try linkFrame(parent, source, style: "windows")
+            XCTAssertNil(parent.resolve(action(parent, "exact"), current: source))
+            source.host = host(generation)
+            let expected = Menu.Effect.copy(
+                space: scope.space, tab: tab, text: address.absoluteString, confirmation: nil)
+            XCTAssertEqual(parent.resolve(action(parent, "copy"), current: source), generation == 1 ? expected : nil)
+            XCTAssertFalse(parent.isCurrent(source))
+            XCTAssertEqual(owner.rawSnapshot, before)
+        }
+    }
+
+    func testCopyRejectsChangedAddressNavigationProfileOrAccess() throws {
+        var workspace = model()
+        let profile = AvenProfile(name: "Second")
+        workspace.profiles.append(profile)
+        let original = workspace.spaces[0].tabs[1].url
+        let next = try XCTUnwrap(URL(string: original.absoluteString + "#next"))
+        for change in ["address", "navigation", "pending", "profile", "access", "host"] {
+            var source = mac(workspace)
+            source.host = .macOS(showWindow: true, copyLink: .init(address: original, generation: 3))
+            let parent = menu(source)
+            try linkFrame(parent, source, style: "mac")
+            var model = workspace
+            switch change {
+            case "address": model.spaces[0].tabs[1].url = next
+            case "navigation":
+                model.tabNavigation = [
+                    tab: try XCTUnwrap(
+                        TabNavigation(snapshot: [
+                            "urls": [next.absoluteString, original.absoluteString], "selectedIndex": 1,
+                        ]))
+                ]
+            case "pending": model.spaces[0].tabs[1].pendingWebNavigation = true
+            case "profile": model.spaces[0].tabs[1].profileID = profile.id
+            default: break
+            }
+            var current = mac(model, presentation: source.workspace.scope.generation)
+            current.workspace.admitted = change != "access"
+            current.host = .macOS(
+                showWindow: true,
+                copyLink: .init(address: change == "host" ? next : model.spaces[0].tabs[1].url, generation: 3))
+            XCTAssertNil(parent.resolve(action(parent, "copy"), current: current))
+            XCTAssertNil(parent.resolve(action(parent, "exact"), current: source))
+        }
+        var denied = mac(workspace)
+        denied.host = .macOS(showWindow: true, copyLink: .init(address: original, generation: 0))
+        XCTAssertNil(menu(denied).present(denied))
+    }
+
+    func testMacCopyLabelsAndDividerShareBudgetWithMoveAndPin() {
+        var workspace = model()
+        let address = workspace.spaces[0].tabs[1].url
+        let profile = workspace.profiles[0].id
+        for _ in 1..<246 {
+            workspace.spaces.append(AvenSpace(name: String(repeating: "x", count: 246), profileID: profile))
+        }
+        func accepts() -> Bool {
+            var source = mac(workspace)
+            source.host = .macOS(showWindow: true, pin: true, copyLink: .init(address: address, generation: 1))
+            return menu(source).present(source, includeMove: true) != nil
+        }
+        // 256 records including three dividers, 12 header bytes and 78 fixed label bytes.
+        workspace.spaces[0].name = String(repeating: "y", count: 56)
+        XCTAssertTrue(accepts())
+        workspace.spaces[0].name += "x"
+        XCTAssertFalse(accepts())
+        workspace.spaces[0].name = "X"
+        workspace.spaces.append(AvenSpace(name: "X", profileID: profile))
+        XCTAssertFalse(accepts())
+    }
+}

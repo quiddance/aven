@@ -13,8 +13,9 @@ enum DesktopCheckedMenu {
         let selected: Int
     }
 
-    static func fits(_ labels: [String], fixed: String?, separator: Bool, enclosingSeparator: Bool = false) -> Bool {
-        let records = labels.count + (fixed == nil ? 0 : 1) + (separator ? 1 : 0) + (enclosingSeparator ? 1 : 0)
+    static func fits(_ labels: [String], fixed: String?, separator: Bool, enclosingSeparators: Int = 0) -> Bool {
+        guard (0...256).contains(enclosingSeparators) else { return false }
+        let records = labels.count + (fixed == nil ? 0 : 1) + (separator ? 1 : 0) + enclosingSeparators
         guard records <= 256 else { return false }
         var bytes = 4 + 20 * records + (fixed?.utf8.count ?? 0) + 8
         for label in labels {

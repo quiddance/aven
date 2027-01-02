@@ -831,3 +831,127 @@ fn folders_share_native_menu_limits_with_every_parent_and_sibling() {
     menu["folders"]["labels"][252] = json!("x".repeat(135));
     assert!(apply(&view, 1, &menu));
 }
+
+#[test]
+fn copy_uses_the_parent_session_and_native_formats_before_submenus() {
+    for (style, choice, suffix) in [
+        ("mac", 1, "copy"),
+        ("mac", 2, "exact"),
+        ("windows", 4, "copy"),
+    ] {
+        let (mut ui, view, events) = mount();
+        let mut menu = with_profiles(1);
+        menu.as_object_mut().unwrap().remove("moveTo");
+        menu["splitView"] = json!(style);
+        menu["copyLink"] = json!({"style":style,"enabled":true});
+        assert!(apply(&view, 1, &menu));
+        let mut rows = if style == "mac" {
+            vec![
+                (0, 1, 0, 1, "Copy Clean Link"),
+                (0, 2, 0, 1, "Copy Exact URL"),
+                (1, 0, 0, 0, ""),
+                (0, 3, 0, 1, "Open in Split View"),
+                (0, 4, 0, 1, "Duplicate"),
+                (0, 5, 0, 1, "Show in New Window"),
+            ]
+        } else {
+            vec![
+                (0, 1, 0, 1, "Duplicate"),
+                (0, 2, 0, 1, "Show in New Window"),
+                (0, 3, 0, 1, "Open in Split View"),
+                (0, 4, 0, 1, "Copy Link"),
+            ]
+        };
+        let first = if style == "mac" { 6 } else { 5 };
+        rows.extend([
+            (2, 0, 0, 1, "Website Profile"),
+            (0, first, 1, 3, "No Website Rule"),
+            (0, first + 1, 1, 7, "Personal"),
+            (0, first + 2, 1, 3, "Personal"),
+        ]);
+        menu_model::assert_tree(&mut ui, &rows);
+        let target = node(&ui, "Regular");
+        let opening = open(&mut ui, target);
+        batch(|| {
+            invoke(&mut ui, &opening, choice);
+            invoke(&mut ui, &opening, first);
+            click(&mut ui, target);
+        });
+        assert_eq!(
+            events.take(),
+            [format!("1|{}|1|{suffix}", id(101)).into_bytes()]
+        );
+    }
+}
+
+#[test]
+fn disabled_mac_formats_and_stale_copy_actions_are_inert() {
+    let (mut ui, view, events) = mount();
+    let mut menu = frame(1);
+    menu["copyLink"] = json!({"style":"mac","enabled":false});
+    assert!(apply(&view, 1, &menu));
+    assert_menu(
+        &mut ui,
+        &[
+            (1, 0, "Copy Clean Link"),
+            (2, 0, "Copy Exact URL"),
+            (0, 0, ""),
+            (3, 1, "Duplicate"),
+            (4, 1, "Show in New Window"),
+        ],
+    );
+    let target = node(&ui, "Regular");
+    for choice in [1, 2] {
+        let disabled = open(&mut ui, target);
+        invoke(&mut ui, &disabled, choice);
+    }
+    let mut next = frame(2);
+    next["copyLink"] = json!({"style":"mac","enabled":true});
+    assert!(apply(&view, 2, &next));
+    let old = open(&mut ui, target);
+    batch(|| {
+        assert!(apply(&view, 3, &frame(3)));
+        invoke(&mut ui, &old, 2);
+    });
+    let fresh = open(&mut ui, target);
+    invoke(&mut ui, &old, 1);
+    invoke(&mut ui, &fresh, 1);
+    assert_eq!(
+        events.take(),
+        [format!("1|{}|1|duplicate", id(103)).into_bytes()]
+    );
+}
+
+#[test]
+fn copy_accepts_only_the_host_offer_and_fits_the_whole_menu() {
+    for (style, other, count, width, last) in [
+        ("mac", "windows", 244, 248, 27),
+        ("windows", "mac", 246, 246, 41),
+    ] {
+        let (_ui, view, _events) = mount();
+        let mut menu = frame(1);
+        for offer in [
+            Value::Null,
+            json!(["mac", true]),
+            json!({"style":"Mac","enabled":true}),
+            json!({"style":"windows","enabled":false}),
+            json!({"style":style,"enabled":true,"url":"forbidden"}),
+        ] {
+            menu["copyLink"] = offer;
+            assert!(!apply(&view, 1, &menu));
+        }
+        let mut menu = with_profiles(1);
+        menu["copyLink"] = json!({"style":style,"enabled":true});
+        menu["pin"] = json!(other);
+        assert!(!apply(&view, 1, &menu));
+        menu.as_object_mut().unwrap().remove("pin");
+        menu["websiteProfile"]["profiles"] = json!(vec!["Work"; count + 1]);
+        assert!(!apply(&view, 1, &menu));
+        // At 256 records only 60,320 bytes minus the format labels remain.
+        menu["websiteProfile"]["profiles"] = json!(vec!["x".repeat(width); count]);
+        menu["websiteProfile"]["profiles"][count - 1] = json!("x".repeat(last + 1));
+        assert!(!apply(&view, 1, &menu));
+        menu["websiteProfile"]["profiles"][count - 1] = json!("x".repeat(last));
+        assert!(apply(&view, 1, &menu));
+    }
+}

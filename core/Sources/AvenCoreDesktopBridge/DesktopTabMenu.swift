@@ -6,8 +6,26 @@ import Foundation
 final class DesktopTabMenu {
     typealias Scope = DesktopSpaceAccess.Scope
 
+    /// Host-only proof for this addressed row. Supply nil if the store cannot export the link.
+    /// Resample after dismissal. Change generation on page replacement or navigation, including
+    /// same-address loads. Windows must pass CanUseManagerPage, Mac must own an unlocked page.
+    struct CopyLink: Equatable, CustomStringConvertible, CustomReflectable {
+        let address: URL
+        let generation: UInt64
+
+        // Bind exact address bytes even when a URL comparison could normalize them.
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.generation == rhs.generation
+                && lhs.address.absoluteString.utf8.elementsEqual(rhs.address.absoluteString.utf8)
+        }
+
+        var description: String { "CopyLink(redacted)" }
+        var customMirror: Mirror { Mirror(self, children: [:]) }
+    }
+
     enum Host: Equatable {
-        case macOS(showWindow: Bool, split: Bool = false, pin: Bool = false, folders: Bool = false)
+        case macOS(
+            showWindow: Bool, split: Bool = false, pin: Bool = false, folders: Bool = false, copyLink: CopyLink? = nil)
         // A nonzero row ticket implies the Duplicate binding exists. The detach callback
         // may be absent (nil), present but unavailable (zero), or issue a live ticket.
         // Split needs a current, nonzero host query ticket as well as Core eligibility.
@@ -15,7 +33,7 @@ final class DesktopTabMenu {
         // Supply nil when the host binds the richer placement menu instead.
         case windows(
             row: UInt64, duplicate: Bool, window: UInt64?, split: UInt64? = nil, pin: UInt64? = nil,
-            placement: Placement? = nil)
+            placement: Placement? = nil, copyLink: CopyLink? = nil)
     }
 
     /// Admission covers the mounted, visible button and current presentation, including
@@ -25,7 +43,8 @@ final class DesktopTabMenu {
         var host: Host
     }
 
-    enum Effect: Equatable {
+    enum Effect: Equatable, CustomStringConvertible, CustomReflectable {
+        case copy(space: UUID, tab: UUID, text: String, confirmation: String?)
         case folder(space: UUID, tab: UUID, folder: UUID)
         case essential(space: UUID, tab: UUID)
         case pin(space: UUID, tab: UUID)
@@ -34,6 +53,19 @@ final class DesktopTabMenu {
         case window(space: UUID, tab: UUID)
         case website(DesktopWebsiteProfileMenu.Effect)
         case move(DesktopMoveMenu.Effect)
+
+        var description: String { "DesktopTabMenu.Effect(redacted)" }
+        var customMirror: Mirror { Mirror(self, children: [:]) }
+    }
+
+    private struct CopyOffer: Equatable, Encodable {
+        let style: String
+        let enabled: Bool
+
+        var labels: [String] {
+            style == "mac"
+                ? [BrowserCommand.copyURL.title(on: .macOS), BrowserCommand.copyExactURL.title] : ["Copy Link"]
+        }
     }
 
     private enum Window: String, Encodable { case hidden, disabled, enabled }
@@ -43,6 +75,7 @@ final class DesktopTabMenu {
         let session: UUID
         let revision: UInt64
         let window, space, presentation, tab: UUID
+        let copyLink: CopyOffer?
         let splitView: String?
         let pin: String?
         let essentials: Bool?
@@ -80,6 +113,7 @@ final class DesktopTabMenu {
         let grants: Set<UUID>?
         let host: Host
         let row: AvenTab
+        let navigation: TabNavigation?
         let index: Int
         let selected: UUID?
         let profile, copyProfile: UUID
@@ -134,9 +168,11 @@ final class DesktopTabMenu {
         let window: Window
         let copyProfile: UUID
         var split: Split?
+        let link: CopyLink?
         let destinations: Destinations
         switch (snapshot.evidence, source.host) {
-        case (.macOS, .macOS(let showWindow, let offered, let canPin, let folders)):
+        case (.macOS, .macOS(let showWindow, let offered, let canPin, let folders, let copyLink)):
+            link = copyLink
             // Run the store's duplicate policy on a value copy only. No selection change.
             var scratch = snapshot.workspace
             let website = scratch.websiteProfile(for: row.url, isPrivate: false)
@@ -156,7 +192,11 @@ final class DesktopTabMenu {
             copyProfile = effective
             duplicate = true
             window = showWindow ? .enabled : .hidden
-        case (.windows, .windows(let ticket, let available, let detach, let splitTicket, let pinTicket, let placement)):
+        case (
+            .windows,
+            .windows(let ticket, let available, let detach, let splitTicket, let pinTicket, let placement, let copyLink)
+        ):
+            link = copyLink
             guard ticket != 0, let owner else { return nil }
             let child = scope.window == owner.primaryWindowID ? nil : scope.window
             guard
@@ -190,9 +230,15 @@ final class DesktopTabMenu {
             window = detach.map { $0 == 0 ? .disabled : .enabled } ?? .hidden
         default: return nil
         }
+        if let link {
+            guard link.generation != 0, link.address.absoluteString.utf8.elementsEqual(row.url.absoluteString.utf8)
+            else { return nil }
+        }
         let frame = Frame(
             session: session, revision: 1, window: scope.window, space: space.id,
-            presentation: scope.generation, tab: tab, splitView: split == nil ? nil : snapshot.evidence.style,
+            presentation: scope.generation, tab: tab,
+            copyLink: link.map { _ in CopyOffer(style: snapshot.evidence.style, enabled: row.canCopyPageLink) },
+            splitView: split == nil ? nil : snapshot.evidence.style,
             pin: destinations.pin ? snapshot.evidence.style : nil, essentials: destinations.essential ? true : nil,
             folders: destinations.folders.isEmpty
                 ? nil
@@ -201,7 +247,8 @@ final class DesktopTabMenu {
             duplicate: duplicate, newWindow: window)
         return Opening(
             evidence: snapshot.evidence, grants: snapshot.macGrants, host: source.host,
-            row: row, index: index, selected: space.selectedTabID, profile: profile, copyProfile: copyProfile,
+            row: row, navigation: link == nil ? nil : snapshot.workspace.tabNavigation?[tab], index: index,
+            selected: space.selectedTabID, profile: profile, copyProfile: copyProfile,
             split: split, folders: destinations.folders, frame: frame)
     }
 
@@ -217,7 +264,8 @@ final class DesktopTabMenu {
         if frame.pin != nil { labels.append("Pin") }
         if frame.essentials == true { labels.append("Add to Essentials") }
         if let folders = frame.folders { labels += ["Move to Folder"] + folders.labels }
-        let pinDivider = frame.pin == "mac"
+        if let copy = frame.copyLink { labels += copy.labels }
+        let dividers = (frame.pin == "mac" ? 1 : 0) + (frame.copyLink?.style == "mac" ? 1 : 0)
         if includeWebsite, DesktopWebsiteProfileMenu.offered(for: opening.row, on: opening.evidence) {
             let child = DesktopWebsiteProfileMenu(scope: scope, access: access, tab: tab)
             website = child
@@ -244,14 +292,14 @@ final class DesktopTabMenu {
             }
             guard child.session != session, child.session != scope.generation, child.session != website?.session,
                 let nested = child.presentation(
-                    source.workspace, enclosing: labels + ["Move to"], enclosingSeparator: pinDivider)
+                    source.workspace, enclosing: labels + ["Move to"], enclosingSeparators: dividers)
             else {
                 retire()
                 return nil
             }
             move = child
             frame.moveTo = nested.frame
-        } else if !DesktopCheckedMenu.fits(labels, fixed: nil, separator: pinDivider) {
+        } else if !DesktopCheckedMenu.fits(labels, fixed: nil, separator: false, enclosingSeparators: dividers) {
             retire()
             return nil
         }
@@ -300,6 +348,19 @@ final class DesktopTabMenu {
             return effect.map(Effect.move)
         }
         guard isCurrent(current), let active else { return nil }
+        if let offer = active.frame.copyLink, offer.enabled {
+            let exact = offer.style == "mac" && bytes.elementsEqual((prefix + "exact").utf8)
+            if exact || bytes.elementsEqual((prefix + "copy").utf8) {
+                retire()
+                let row = active.row
+                if offer.style == "windows" {
+                    return .copy(space: scope.space, tab: tab, text: row.url.absoluteString, confirmation: nil)
+                }
+                let command: BrowserCommand = exact ? .copyExactURL : .copyURL
+                guard let link = command.pageLink(row.url, title: row.displayTitle) else { return nil }
+                return .copy(space: scope.space, tab: tab, text: link.text, confirmation: link.confirmation)
+            }
+        }
         if let index = DesktopCheckedMenu.index(bytes, prefix: prefix + "folder|"),
             active.folders.indices.contains(index)
         {
