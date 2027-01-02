@@ -635,6 +635,21 @@ impl Form {
         let field = ui.input(label, self.text[index].clone());
         if emoji && self.mac {
             field.input_placeholder(|| "☺".into());
+        } else if emoji {
+            // Match WinUI's GotFocus. Editing and composition updates must
+            // never select the contents again while focus stays put.
+            let focused = field.focused();
+            let input = field.clone();
+            let form = self.clone();
+            effect(move || {
+                if focused.get() {
+                    if untrack(|| form.active() && generation == form.emoji_generation.get()) {
+                        input.focus_and_select_all();
+                    }
+                } else {
+                    input.cancel_pending_focus();
+                }
+            });
         }
         if self.windows_profile() {
             field.windows_max_length(if emoji { 64 } else { 4096 });

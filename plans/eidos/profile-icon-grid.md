@@ -142,7 +142,9 @@ and [owner](../../tools/eidos-settings-check/main.swift) checked a joined
 emoji followed by another character, failed save, preset replacement and
 cancellation on both layouts.
 
-The system chooser, text alignment and Windows focus selection are still
-open. Eidos was asked to check native display correction when appending
+The Windows layout requests selection of the existing text on new focus.
+The 27th editor case checks the emitted selection request, replacement,
+repeated focus and composition. Native focus delivery, the system chooser
+and text alignment remain open. Eidos was asked to check native display correction when appending
 a character normalizes back to the existing value. Keep native routing
 until composition, editing, focus and visual comparisons pass in guests.

@@ -183,3 +183,54 @@ fn emoji_contract_is_explicit_consistent_and_bounded() {
         }
     }
 }
+
+fn report_focus(ui: &mut Ui, field: u32) {
+    let bytes = [1_u32, field, 0].map(u32::to_le_bytes).concat();
+    // SAFETY: The focus snapshot stays live through synchronous delivery.
+    let ok = unsafe {
+        eidos::eidos_ui_focus(
+            ui,
+            Bytes {
+                data: bytes.as_ptr(),
+                len: bytes.len(),
+            },
+        )
+    };
+    assert_eq!(ok, 1);
+}
+
+fn selects_field(ui: &mut Ui, field: u32) -> bool {
+    let mut commands = Commands::default();
+    // SAFETY: Read the batch before the next operation on the owned UI.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
+        commands.len > 0
+            && std::slice::from_raw_parts(commands.data, commands.len)
+                .iter()
+                .any(|c| c.id == field && c.op == 13 && c.index == 1)
+    }
+}
+
+#[test]
+fn windows_selects_existing_emoji_only_on_new_focus_outside_composition() {
+    let (mut ui, mut editor, calls, _) = editor(false);
+    assert!(editor.apply(1, Some(page(1, "windows", -1, "🌏").to_string().as_bytes())));
+    let field = id(&ui, "Emoji");
+    assert!(!selects_field(&mut ui, field));
+    report_focus(&mut ui, field);
+    assert!(selects_field(&mut ui, field));
+    event(&mut ui, field, 1, "🌈", 0);
+    report_focus(&mut ui, field);
+    assert!(!selects_field(&mut ui, field));
+    assert_eq!(value(&ui), "🌈");
+    report_focus(&mut ui, 0);
+    event(&mut ui, field, 14, "", 1);
+    report_focus(&mut ui, field);
+    assert!(!selects_field(&mut ui, field));
+    event(&mut ui, field, 14, "", 0);
+    assert!(!selects_field(&mut ui, field));
+    report_focus(&mut ui, 0);
+    report_focus(&mut ui, field);
+    assert!(selects_field(&mut ui, field));
+    assert_eq!(calls.take(), ["1:Work:-1:🌏", "1:Work:-1:🌈"]);
+}
