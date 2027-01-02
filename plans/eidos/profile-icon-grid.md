@@ -63,17 +63,12 @@ Reviewed 2 January 2027 UTC at Aven `9cfd3942`, catalog generation
 check the grid command and direct children, initial selection, template
 preflight, stale nodes, retry, composition and same-batch validation.
 
-On opening and retry, the selected tile requests a single reveal in the
-inner grid viewport. Eidos #62 `Element::scroll_into_view` scrolls just
-enough to show the tile without moving focus. The native pickers aim to
-center it. No reveal is requested for −1, −2 or for subsequent tile clicks.
-The native scroll region name Icons remains unavailable here. The Windows
-grid stops horizontal navigation at row boundaries, while WinUI’s native
-picker can cross to the adjacent row. Eidos selection uses selectable
-buttons and Windows item status. Native toggle semantics, screen reader
-announcements, scrolling, artwork, selection borders and keyboard behavior
-need host verification. Emoji entry and the Mac identity
-preview remain outside this preset-only opening.
+In the current preview, opening and retry request a centered reveal
+without moving focus. There is no request for −1, −2 or subsequent
+tile clicks. Both editors use the same named Icons scroll viewport and
+controlled toggle buttons. Windows horizontal navigation still stops at
+the row boundary where the native picker can move to an adjacent row.
+Keyboard behavior and screen reader announcements need guest verification.
 
 ## Paired viewport comparison · QUI-792
 
@@ -110,6 +105,31 @@ The captures exclude the footer, dialog, live workspace and motion.
 QUI-793 tests the Windows reset through the shared owner and view.
 Native reset interaction and rendering still need separate verification.
 
+### Controls-only rerun
+
+On 2 January 2027 UTC both guests repeated the same comparison against
+main `1e654a7d` with Aven `5acf6965` and [Eidos #63](https://github.com/quiddance/eidos/pull/63)
+`cf2ad929`. The separate picker artwork changes were absent. Each
+candidate verified the named viewport, the selected tile and centered
+Person. Circle stays at the top. One Windows transport preflight retried
+before the final capture. The guests retired their copies.
+
+| Platform | Identical repeats per build | Exact matches to main | Changed pixels across eight states | Previous count |
+| --- | --- | --- | --- | --- |
+| Mac | 8/8 | 0/8 | 450,449 of 710,240 | 455,637 |
+| Windows | 8/8 | 0/8 | 46,928 of 753,408 | 467,980 |
+
+The new Windows capture shows the checked accent and tile frames.
+Icon placement still differs. Mac has a heavier outline and a tinted
+selected glyph. Keep the comparison strict on both platforms. No mask,
+reference update or shipping switch was applied.
+
+| Collector | SHA-256 |
+| --- | --- |
+| Mac reference | `34bc8cb13243c59dd6a203ac56d60afb3487e1c5cb9631ff6de65f8755270367` |
+| Mac candidate | `7646d7f0cf4dc9b6ce63cf2c536ee89340778278a9ad5110e00ac0c9cb256249` |
+| Windows paired executable | `984d0154ebf270660cd156753de5fd33fc8e98105e48db19b8f7dff0f698986c` |
+
 ## Custom profile icons · QUI-794
 
 The inactive Profile editor can opt into `mount_with_emoji`. Use
@@ -142,9 +162,13 @@ and [owner](../../tools/eidos-settings-check/main.swift) checked a joined
 emoji followed by another character, failed save, preset replacement and
 cancellation on both layouts.
 
-The Windows layout requests selection of the existing text on new focus.
-The 27th editor case checks the emitted selection request, replacement,
-repeated focus and composition. Native focus delivery, the system chooser
-and text alignment remain open. Eidos was asked to check native display correction when appending
-a character normalizes back to the existing value. Keep native routing
-until composition, editing, focus and visual comparisons pass in guests.
+QUI-803 uses Eidos `cf2ad929` input options for centering on both
+hosts and native selection on Windows focus. The [editor test](../../platforms/desktop/settings-view/tests/profile_editor/emoji.rs)
+checks the options and absence of a second focus request during edits,
+refocus or composition. See Aven `583d74b7`, [EmojiField.swift](../../platforms/macos/Sources/AvenUI/EmojiField.swift)
+and [IconPicker.h](../../platforms/windows/WinUI/IconPicker.h), reviewed
+2 January 2027 UTC. The Mac palette needs a focused editor with its text
+selected. The available picker call requires an already focused editor.
+Eidos was asked for one guarded operation. Never leave a request pending
+until an unrelated focus change. Native composition, focus, selection,
+alignment and normalized text still need verification.

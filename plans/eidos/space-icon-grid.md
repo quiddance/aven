@@ -44,7 +44,7 @@ cover both layouts, missing artwork, profile changes, collapse and reopen
 in a single batch, stale events, submission and retry.
 
 The preview does not implement WinUI Expander semantics or its animation.
-The grid’s existing reveal and accessibility limits remain. Native keyboard
+The [shared grid](profile-icon-grid.md) now uses native toggles and a named Icons viewport with centered reveal. The paired captures cover the viewport alone. Native keyboard
 and screen reader behavior, focus traversal and visual parity remain
 unverified. Emoji controls, separate inline profile artwork,
 private creation and VPN options remain native.

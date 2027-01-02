@@ -28,11 +28,14 @@ ambiguous registrations. The caller also checks selection and admission.
 
 ## Limits and verification
 
-The rail covers the vertical variant. Compact Windows placement, Mac
-materials and translucent confirmation tint, glyph rendering and focus
-need native comparison. The preview disables controls during transitions.
-Hiding inactive controls from assistive technology remains open with
-Eidos. The host retains presentation, dismissal shortcuts, page transfer,
+QUI-802 uses [Eidos #63](https://github.com/quiddance/eidos/pull/63) at
+`cf2ad929` to hide inactive actions from assistive technology during
+transitions. The preview also disables them. An active Windows rail keeps
+disabled Maximize exposed. On Mac the confirmation uses the accent at
+35% opacity with a six-point radius. Reviewed Aven `a0e4d3a8` against
+the native sources below on 2 January 2027 UTC. Tests inspect the shared
+commands. Compact Windows placement, Mac materials, actual tint, glyphs,
+focus and screen reader behavior still need native comparison. The host retains presentation, dismissal shortcuts, page transfer,
 motion and reduced motion. No private, media or download preview is activated.
 
 First-party sources on 2 January 2027 UTC were Aven main `1e654a7d`,
