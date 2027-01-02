@@ -26,7 +26,7 @@ final class DesktopDynamicPreview: DesktopSidebarPreview, CustomReflectable {
     }
 
     private struct Entry: Encodable {
-        let title, detail: String
+        let title, detail, start: String
         let join: Bool
     }
 
@@ -92,12 +92,19 @@ final class DesktopDynamicPreview: DesktopSidebarPreview, CustomReflectable {
         return result
     }
 
-    func present(_ input: Source, age: String = "") -> Data? {
+    /// Preformatted by the owner for this delivery. No host callbacks during publication.
+    func present(_ input: Source, age: String = "", starts: [Date: String] = [:]) -> Data? {
         guard revision < .max, let preview = read(input), let scope else { retire(); return nil }
         let service = scope.source.service
+        func startLabel(_ item: EssentialPreviewItem) -> String {
+            guard scope.host == .mac, let start = item.startsAt, start.isFinite,
+                [.meet, .calendar, .teams, .outlookCalendar, .konturTalk].contains(service)
+            else { return "" }
+            return starts[Date(timeIntervalSince1970: start / 1000)] ?? ""
+        }
         let entries = preview.items.map { item in
             Entry(
-                title: item.title, detail: item.detail,
+                title: item.title, detail: item.detail, start: startLabel(item),
                 join: scope.host == .mac
                     && ([.meet, .teams, .konturTalk].contains(service) || EssentialService.detect(item.url) == .meet))
         }
@@ -107,7 +114,9 @@ final class DesktopDynamicPreview: DesktopSidebarPreview, CustomReflectable {
             state = "ready"
         } else if preview.refreshing {
             state = "loading"
-            message = scope.host == .mac ? "Reading your signed-in page…" : "Checking for updates…"
+            if message.isEmpty {
+                message = scope.host == .mac ? "Reading your signed-in page…" : "Checking for updates…"
+            }
         } else if preview.checked == nil && preview.message != nil {
             state = "error"
         } else {
@@ -121,7 +130,7 @@ final class DesktopDynamicPreview: DesktopSidebarPreview, CustomReflectable {
             service: service.name, heading: scope.source.previewHeading, state: state, message: message,
             age: preview.checked == nil ? "" : age, refreshing: preview.refreshing, stale: preview.stale,
             entries: entries)
-        let strings = [frame.age, message] + entries.flatMap { [$0.title, $0.detail] }
+        let strings = [frame.age, message] + entries.flatMap { [$0.title, $0.detail, $0.start] }
         guard !preview.stale || !entries.isEmpty,
             strings.allSatisfy({ text in
                 (text.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -137,9 +146,20 @@ final class DesktopDynamicPreview: DesktopSidebarPreview, CustomReflectable {
         return data
     }
 
-    func resolve(_ bytes: Data, current input: Source) -> Effect? {
-        guard revision > 0, let preview = read(input), let scope, let displayed else { return nil }
+    private func currentPreview(_ input: Source) -> EssentialPreviewState? {
+        guard revision > 0, let preview = read(input), let displayed else { return nil }
         guard preview == displayed else { self.displayed = nil; return nil }
+        return preview
+    }
+
+    /// A Windows timer can refresh only the age label of this exact delivery.
+    func ageTick(session: UUID, revision: UInt64, current input: Source) -> Date? {
+        guard self.session == session, self.revision == revision, input.host == .windows else { return nil }
+        return currentPreview(input)?.checked
+    }
+
+    func resolve(_ bytes: Data, current input: Source) -> Effect? {
+        guard let preview = currentPreview(input), let scope else { return nil }
         let prefix = "1|\(session)|\(revision)|"
         func matches(_ action: String) -> Bool { bytes.elementsEqual((prefix + action).utf8) }
         if matches("refresh"), !preview.refreshing {
