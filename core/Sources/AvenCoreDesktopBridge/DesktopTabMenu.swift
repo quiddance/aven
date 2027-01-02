@@ -23,6 +23,7 @@ final class DesktopTabMenu {
     enum Effect: Equatable {
         case duplicate(space: UUID, tab: UUID)
         case window(space: UUID, tab: UUID)
+        case move(DesktopMoveMenu.Effect)
     }
 
     private enum Window: String, Encodable { case hidden, disabled, enabled }
@@ -34,6 +35,7 @@ final class DesktopTabMenu {
         let window, space, presentation, tab: UUID
         let duplicate: Bool
         let newWindow: Window
+        var moveTo: DesktopMoveMenu.Frame?
     }
 
     private struct Opening: Equatable {
@@ -54,6 +56,7 @@ final class DesktopTabMenu {
     private let access: DesktopSpaceAccess
     private weak var owner: DesktopWorkspace?
     private var active: Opening?
+    private var move: DesktopMoveMenu?
     private var retired = false
 
     init(scope: Scope, macSource: UUID, tab: UUID) {
@@ -70,6 +73,8 @@ final class DesktopTabMenu {
     }
 
     func retire() {
+        move?.retire()
+        move = nil
         active = nil
         retired = true
     }
@@ -121,9 +126,37 @@ final class DesktopTabMenu {
             frame: frame)
     }
 
-    func present(_ source: Source) -> Data? {
-        guard !retired, active == nil, let opening = read(source),
-            let bytes = try? JSONEncoder().encode(opening.frame), bytes.count <= 4096
+    func present(_ source: Source, includeMove: Bool = false) -> Data? {
+        guard !retired, active == nil, let opening = read(source) else {
+            retire()
+            return nil
+        }
+        var frame = opening.frame
+        if includeMove {
+            let child: DesktopMoveMenu
+            switch source.workspace.availability {
+            case .macOS(let store, _, _, _, _):
+                child = DesktopMoveMenu(scope: scope, macSource: store, tab: tab)
+            case .windows:
+                guard let owner else {
+                    retire()
+                    return nil
+                }
+                child = DesktopMoveMenu(scope: scope, owner: owner, tab: tab)
+            }
+            let labels =
+                frame.newWindow == .hidden
+                ? ["Duplicate", "Move to"] : ["Duplicate", "Show in New Window", "Move to"]
+            guard child.session != session, child.session != scope.generation,
+                let nested = child.presentation(source.workspace, enclosing: labels)
+            else {
+                retire()
+                return nil
+            }
+            move = child
+            frame.moveTo = nested.frame
+        }
+        guard let bytes = try? JSONEncoder().encode(frame), bytes.count <= (includeMove ? 128 * 1024 : 4096)
         else {
             retire()
             return nil
@@ -133,8 +166,16 @@ final class DesktopTabMenu {
         return bytes
     }
 
-    func isCurrent(_ source: Source) -> Bool {
+    private func rowIsCurrent(_ source: Source) -> Bool {
         guard let active, read(source) == active else {
+            retire()
+            return false
+        }
+        return true
+    }
+
+    func isCurrent(_ source: Source) -> Bool {
+        guard rowIsCurrent(source), move?.isCurrent(source.workspace) != false else {
             retire()
             return false
         }
@@ -143,8 +184,16 @@ final class DesktopTabMenu {
 
     /// A proposal never transfers native ticket ownership or executes a command.
     func resolve(_ bytes: Data, current: Source) -> Effect? {
-        guard isCurrent(current), let active else { return nil }
         let prefix = "1|\(session.uuidString)|\(revision)|"
+        if let move, !bytes.starts(with: prefix.utf8) {
+            guard rowIsCurrent(current) else { return nil }
+            // Resolve rechecks the destinations. Even a Mac choice declined by the
+            // store (including the current Space) consumes the whole opening.
+            let effect = move.resolve(bytes, current: current.workspace)
+            if move.retired { retire() }
+            return effect.map(Effect.move)
+        }
+        guard isCurrent(current), let active else { return nil }
         if active.frame.duplicate && bytes.elementsEqual((prefix + "duplicate").utf8) {
             retire()
             return .duplicate(space: scope.space, tab: tab)
