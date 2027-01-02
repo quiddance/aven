@@ -1,7 +1,8 @@
 # Profile name editor · QUI-758
 
 This inactive Settings preview handles the name in New Profile and Edit Profile.
-It proposes a change without saving it. Icon selection, native presentation,
+It proposes a change without saving it. An [optional mode](profile-icon-owner.md)
+also validates a preset choice. Native presentation,
 persistence, profile selection after a save and focus return remain with the
 existing clients.
 

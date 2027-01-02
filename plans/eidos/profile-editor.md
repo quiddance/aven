@@ -3,13 +3,15 @@
 [ProfileEditor](../../platforms/desktop/settings-view/src/profile_editor.rs) is
 one inactive Settings preview for macOS and Windows. Mount once per authorized
 opening with a fresh session. The [owner](profile-editor-owner.md) retains the profile identity, existing
-or default icon, validation, persistence and dismissal. This preview has no
-icon picker or production Settings connection.
+or default icon, validation, persistence and dismissal. The default form edits the name. A separate
+[opt-in binding](profile-icon-grid.md) adds preset selection to this form.
+Neither is connected to production Settings.
 
 ## Presentation and actions
 
 Apply a positive, increasing revision with a JSON object of at most 64 KiB.
-All fields are required. Extra fields, nulls and positional arrays are invalid.
+These are the required fields for the name-only contract. The preset binding
+also requires `icons`. Reject unexpected fields, nulls and positional arrays.
 
 | Field | Value |
 | --- | --- |
@@ -56,12 +58,9 @@ Reviewed Aven at `bdc34b08` on 2 January 2027, including macOS
 cover both styles, tickets, changed preedit, retry, cancellation and retirement.
 
 The pinned Eidos input shares its accessible name and placeholder. It uses
-Name on Mac and Profile name on Windows. The owner enforces draft bounds
-during editing. Native Windows length enforcement, composition reporting,
-dialog-wide default action, scrim, parent blocking, focus restoration and
-screen-reader behavior remain unverified or outside this preview. Eidos
-suppresses field submission during reported composition. Its public API
-cannot distinguish an identical marked string from the previous committed
-value for a separate button. A host that sends preedit as ordinary changes
-also prevents the view from distinguishing those changes. No native parity
-or shipping claim follows from the synthetic events.
+Name on Mac and Profile name on Windows. The owner enforces draft bounds.
+[Composition observers](editor-composition.md) suppress submission even
+when marked text matches the committed value. The shared card uses
+[scoped dialog keys and a native Windows length limit](editor-keys.md).
+Physical input, native paste and undo, scrim, parent blocking, focus
+restoration and screen-reader behavior remain unverified.
