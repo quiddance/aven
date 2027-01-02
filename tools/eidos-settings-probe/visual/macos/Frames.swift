@@ -1,5 +1,8 @@
 import AppKit
 import CryptoKit
+#if PRESETS
+    import AvenCore
+#endif
 
 enum Issue: Error {
     case resources, environment, activation, state, image
@@ -72,6 +75,77 @@ struct Frame {
         try record(["platform": "macos", "frames": try plan.map { try $0.metadata(scale: scale) }], to: file)
     }
 
+    #if PRESETS
+        private func verifyPreset(_ root: NSView, window: NSWindow) throws {
+            let expected = SpaceSymbols.presets[preset].name
+            func reject(_ reason: String) throws -> Never {
+                FileHandle.standardError.write(Data("Preset \(id) expected \(expected): \(reason)\n".utf8))
+                throw Issue.state
+            }
+            func descendants<T: NSView>(_ parent: NSView, _ type: T.Type) -> [T] {
+                parent.subviews.flatMap { child -> [T] in
+                    if let match = child as? T { return [match] }
+                    return descendants(child, type)
+                }
+            }
+            let tile: CGRect
+            let clip: CGRect
+            #if REFERENCE
+                var visited = Set<ObjectIdentifier>()
+                var buttons: [NSAccessibilityProtocol] = []
+                var scrolls: [CGRect] = []
+                func inspect(_ node: AnyObject) {
+                    guard visited.insert(ObjectIdentifier(node)).inserted, let ax = node as? NSAccessibilityProtocol
+                    else { return }
+                    if ax.accessibilityRole() == .button { buttons.append(ax) }
+                    if ax.accessibilityRole() == .scrollArea { scrolls.append(ax.accessibilityFrame()) }
+                    for child in NSAccessibility.unignoredChildren(from: ax.accessibilityChildren() ?? []) {
+                        inspect(child as AnyObject)
+                    }
+                }
+                inspect(root)
+                let selected = buttons.filter { $0.isAccessibilitySelected() }
+                let matches = buttons.filter {
+                    $0.accessibilityLabel() == expected || $0.accessibilityTitle() == expected
+                }
+                guard selected.count == 1, let button = selected.first, matches.count == 1,
+                    matches.first === button, button.isAccessibilityEnabled()
+                else {
+                    try reject(
+                        "SwiftUI buttons \(buttons.count), matching \(matches.count), selected \(selected.count)")
+                }
+                tile = window.convertFromScreen(button.accessibilityFrame())
+                let native = descendants(root, NSScrollView.self)
+                if native.count == 1, let viewport = native.first?.contentView {
+                    clip = viewport.convert(viewport.visibleRect, to: nil)
+                } else if scrolls.count == 1, let viewport = scrolls.first {
+                    clip = window.convertFromScreen(viewport)
+                } else {
+                    try reject("SwiftUI scroll areas \(scrolls.count), AppKit scroll views \(native.count)")
+                }
+            #else
+                let buttons = descendants(root, NSButton.self)
+                let selected = buttons.filter { $0.isAccessibilitySelected() }
+                let matches = buttons.filter { $0.accessibilityLabel() == expected }
+                guard selected.count == 1, let button = selected.first, matches.count == 1, matches.first === button,
+                    button.window === window, !button.isHiddenOrHasHiddenAncestor, button.isEnabled,
+                    let viewport = button.enclosingScrollView?.contentView
+                else {
+                    try reject("Eidos buttons \(buttons.count), matching \(matches.count), selected \(selected.count)")
+                }
+                tile = button.convert(button.bounds, to: nil)
+                clip = viewport.convert(viewport.visibleRect, to: nil)
+                guard button.visibleRect.contains(button.bounds) else {
+                    try reject("Eidos visible \(button.visibleRect), bounds \(button.bounds)")
+                }
+            #endif
+            let visible = root.convert(root.visibleRect, to: nil).intersection(clip)
+            guard tile.width > 0, tile.height >= 34, visible.contains(tile) else {
+                try reject("tile \(tile), visible scroll area \(visible)")
+            }
+        }
+    #endif
+
     func capture(_ root: NSView, window: NSWindow, dest: URL) throws -> [String: Any] {
         func verify() throws {
             guard NSApp.isActive, window.isKeyWindow, NSApp.keyWindow === window, window.isVisible,
@@ -79,6 +153,9 @@ struct Frame {
                 root.visibleRect.contains(root.bounds),
                 root.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance
             else { throw Issue.environment }
+            #if PRESETS
+                try verifyPreset(root, window: window)
+            #endif
         }
         try verify()
         let scale = window.backingScaleFactor

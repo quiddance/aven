@@ -1,5 +1,6 @@
 """Mac Settings capture source and SDK guards. No compilation or window session."""
 
+import hashlib
 import importlib.util
 import unittest
 from pathlib import Path
@@ -13,15 +14,26 @@ SPEC.loader.exec_module(build)
 
 class PresetReference(unittest.TestCase):
     def test_picker_is_the_original_grid_with_only_emoji_footer_removed(self):
-        path = build.ROOT / build.PICKER
-        original = path.read_bytes()
-        expected = original.replace(b"struct SpaceIconPicker:", b"struct ReferencePresets:")
-        expected = expected.replace(b"            Divider()\n            EmojiField(value: emoji)\n", b"")
-        self.assertEqual(build.preset_view(path), b"@testable import AvenUI\n" + expected)
-        changed = Mock()
-        changed.read_bytes.return_value = original.replace(b".center", b".top")
-        with self.assertRaises(SystemExit):
-            build.preset_view(changed)
+        prefix = b"struct SpaceIconPicker: View {\n" + b"// prefix\n" * 14
+        grid = (
+            b'    Text("Icon")\n' + b"// grid\n" * 34 + b"    .onAppear { proxy.scrollTo(symbol, anchor: .center) }\n"
+        )
+        footer = b"    Divider()\n    EmojiField(value: emoji)\n"
+        source = prefix + grid + footer + b"}\n"
+        path = Mock()
+        path.read_bytes.return_value = source
+        with (
+            patch.object(build, "PICKER_SHA", hashlib.sha256(source).hexdigest()),
+            patch.object(build, "GRID_SHA", hashlib.sha256(grid).hexdigest()),
+        ):
+            expected = prefix.replace(b"SpaceIconPicker", b"ReferencePresets") + grid + b"}\n"
+            self.assertEqual(build.preset_view(path), b"@testable import AvenUI\n" + expected)
+            path.read_bytes.return_value = source.replace(b".center", b".top")
+            with self.assertRaises(SystemExit):
+                build.preset_view(path)
+            with patch.object(build, "PICKER_SHA", hashlib.sha256(path.read_bytes()).hexdigest()):
+                with self.assertRaises(SystemExit):
+                    build.preset_view(path)
 
     def test_build_sources_and_merged_tree_must_match(self):
         merged = "a" * 40
