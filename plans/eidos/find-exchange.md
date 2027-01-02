@@ -51,7 +51,9 @@ and applying effects in order. The synchronous effect callback must report
 whether the renderer accepted each search before the next command. A rejected
 search forces the next step to start fresh. A stop must succeed and the closed
 presentation must remain current before a page focus request can follow.
-Recheck the live focus target at delivery. Never refresh the same field while collecting.
+Sample current admission without pumping events. Deny admission or retire the
+field if the document changes during sampling. Recheck the live focus target
+at delivery. Never refresh the same field while collecting.
 The limit is 64 matching events and 1 MiB of envelope bytes per batch.
 On overflow drain the ticket to retire the matching field. A replacement
 opening keeps its own authority. The [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowToolbarTests.swift)

@@ -1019,6 +1019,8 @@ extension DesktopWindowTransfer {
 
     /// Apply each effect synchronously. The renderer must accept or reject a search
     /// before the next command can decide whether to continue that request.
+    /// Sample current admission on the owning loop without pumping events. A change of
+    /// document during sampling must deny admission or retire the originating field.
     func drainFindBatch(
         _ ticket: FindBatch, state: DesktopSidebarState,
         current: () -> (admitted: Bool, composing: Bool), apply: (FindOwner.Effect) -> Bool

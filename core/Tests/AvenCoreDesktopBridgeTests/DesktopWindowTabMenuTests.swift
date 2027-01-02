@@ -64,7 +64,8 @@ final class DesktopWindowTabMenuTests: XCTestCase {
     }
 
     func testDeniedOrOverflowingFindBatchRetiresMenu() throws {
-        for overflow in [true, false] {
+        enum Scenario { case fresh, denied, overflow }
+        for scenario in [Scenario.fresh, .denied, .overflow] {
             let (fixture, state, menu) = try setupMenu()
             let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
             let field = Root.Find(
@@ -75,7 +76,14 @@ final class DesktopWindowTabMenuTests: XCTestCase {
                 root.present(state, find: field, bar: nil, headingIcon: icon, tabMenu: menu) {
                     frame = $0; return true
                 })
-            let click = try event(frame, "mute")
+            let click = try event(frame, "duplicate")
+            if scenario == .fresh {
+                XCTAssertEqual(
+                    root.resolveTabMenu(click, state: state, current: menu),
+                    .duplicate(space: menu.space, tab: menu.tab))
+                continue
+            }
+            let overflow = scenario == .overflow
             let find = Root.FindOwner(host: .macOS)
             XCTAssertNotNil(find.bind(root.root, generation: 1, revision: 1, on: 1))
             let batch = try XCTUnwrap(root.beginFindBatch(find, document: 1))
