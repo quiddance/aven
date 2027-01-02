@@ -1,9 +1,10 @@
-// Inactive, synthetic Profiles header. Only the fixture's own XAML grid is
-// read.
+// Inactive, synthetic Profiles header or icon presets. Read only this XAML
+// grid.
 #include "WinFixture.h"
 #include "../ProfileCapture.h"
 
 #include <chrono>
+#include <cstring>
 #include <dwrite.h>
 #include <fcntl.h>
 #include <io.h>
@@ -21,10 +22,21 @@
 namespace {
 using Tree = xaml::Media::VisualTreeHelper;
 using AX = xaml::Automation::AutomationProperties;
-// Include the complete native header, including the wrapped row and live
-// labels.
-constexpr int contentHeight = 176;
-constexpr int height = contentHeight + 40;
+#ifdef AVEN_PRESET_CAPTURE
+constexpr bool presets = true;
+constexpr auto createRoot = aven_preset_capture_create;
+constexpr int widths[] = {412, 360};
+#else
+constexpr bool presets = false;
+constexpr auto createRoot = aven_profile_capture_create;
+constexpr int widths[] = {560, 460};
+#endif
+constexpr int contentHeight = presets ? 190 : 176;
+constexpr int height = 216;
+constexpr int inset = (height - contentHeight) / 2;
+constexpr auto& catalog = aven::winui::kSpaceIcons;
+static_assert(std::wstring_view(catalog[0].name) == L"Circle" &&
+              std::wstring_view(catalog[32].name) == L"Person");
 bool reference = false;
 constexpr aven::SettingsProfileDisplay rows[] = {
     {"work", L"Work", L"", 2, true},
@@ -68,13 +80,100 @@ void CheckFontFile() {
   winrt::check_hresult(
       factory->CreateFontFace(DWRITE_FONT_FACE_TYPE_TRUETYPE, 1, files, 0,
                               DWRITE_FONT_SIMULATIONS_NONE, face.put()));
-  const auto glyph = aven::icons::FontGlyph(L"person.crop.circle.fill");
-  Require(glyph && glyph[0] && !glyph[1], "missing profile icon");
-  const UINT32 code = glyph[0];
-  UINT16 index{};
-  winrt::check_hresult(face->GetGlyphIndices(&code, 1, &index));
-  Require(index != 0, "profile glyph unavailable");
+  auto check = [&](const wchar_t* symbol) {
+    const auto glyph = aven::icons::FontGlyph(symbol);
+    Require(glyph && glyph[0] && !glyph[1], "missing profile icon");
+    const UINT32 code = glyph[0];
+    UINT16 index{};
+    winrt::check_hresult(face->GetGlyphIndices(&code, 1, &index));
+    Require(index != 0, "profile glyph unavailable");
+  };
+  if (presets) {
+    for (const auto& icon : catalog)
+      check(icon.symbol);
+  } else {
+    check(L"person.crop.circle.fill");
+  }
 }
+
+struct PresetGrid {
+  const winrt::hstring family = aven::winui::SharedIconFont().Source();
+  controls::ScrollViewer scroll{nullptr};
+  controls::Control selected{nullptr};
+  size_t count = 0;
+
+  void Inspect(const xaml::DependencyObject& node) {
+    if (auto viewer = node.try_as<controls::ScrollViewer>()) {
+      Require(!scroll, "multiple preset viewports");
+      scroll = viewer;
+      Inspect(scroll.Content().as<xaml::DependencyObject>());
+      return;
+    }
+    if (auto tile = node.try_as<controls::Primitives::ButtonBase>()) {
+      Require(scroll && count < catalog.size() && tile.IsLoaded() &&
+                  tile.IsEnabled() &&
+                  tile.FocusState() == xaml::FocusState::Unfocused &&
+                  AX::GetName(tile) == catalog[count].name,
+              "unexpected preset tile");
+      const auto glyph = aven::icons::FontGlyph(catalog[count++].symbol);
+      bool marked;
+      if (reference) {
+        const auto toggle = tile.as<controls::Primitives::ToggleButton>();
+        const auto icon = toggle.Content().as<controls::FontIcon>();
+        Require(toggle.IsChecked() && icon.Glyph() == glyph &&
+                    icon.FontFamily().Source() == family,
+                "wrong native glyph");
+        marked = toggle.IsChecked().Value();
+      } else {
+        const auto children = tile.Content().as<controls::Canvas>().Children();
+        Require(children.Size() == 1, "missing preset artwork");
+        const auto icon = children.GetAt(0).as<controls::TextBlock>();
+        Require(icon.Text() == glyph && icon.FontFamily().Source() == family,
+                "wrong Eidos glyph");
+        marked = AX::GetItemStatus(tile) == L"Selected";
+      }
+      if (marked) {
+        Require(!selected, "multiple selected presets");
+        selected = tile;
+      }
+      return;
+    }
+    for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
+      Inspect(Tree::GetChild(node, i));
+  }
+
+  void Verify(int width, int index, const uint8_t* pixels) const {
+    Require(scroll && scroll.IsLoaded() && scroll.ActualWidth() == width &&
+                scroll.ViewportHeight() == contentHeight &&
+                scroll.ScrollableHeight() > 0 && count == catalog.size() &&
+                selected &&
+                AX::GetName(selected) == catalog[index ? 32 : 0].name,
+            "wrong preset viewport or selection");
+    const auto content = scroll.Content().as<xaml::UIElement>();
+    const auto point =
+        selected.TransformToVisual(content).TransformPoint({0, 0});
+    const double x = point.X - scroll.HorizontalOffset();
+    const double y = point.Y - scroll.VerticalOffset();
+    const double w = selected.ActualWidth(), h = selected.ActualHeight();
+    Require(x >= 0 && y >= 0 && w >= 24 && h >= 24 && x + w <= width &&
+                y + h <= contentHeight &&
+                selected.Visibility() == xaml::Visibility::Visible,
+            "selected preset not fully visible");
+    if (!pixels)
+      return;
+    // Reject blank artwork within the selected tile, away from its border.
+    // Never modify or crop any pixel sent to the comparator.
+    const int left = 25 + static_cast<int>(x + w / 2) - 10;
+    const int top = inset + static_cast<int>(y + h / 2) - 10;
+    const int stride = 4 * (width + 50);
+    const auto start = pixels + top * stride + left * 4;
+    for (int row = 0; row < 20; ++row)
+      for (int col = 0; col < 20; ++col)
+        if (std::memcmp(start, start + row * stride + col * 4, 4))
+          return;
+    Finish(1, "blank selected preset artwork");
+  }
+};
 
 struct Header {
   controls::ComboBox picker{nullptr};
@@ -109,6 +208,7 @@ struct Probe : HiddenHost<Probe> {
   controls::Grid surface{nullptr};
   std::shared_ptr<int> life = std::make_shared<int>(0);
   std::unique_ptr<aven::winui::ProfileSettings> native;
+  std::shared_ptr<aven::winui::IconPicker> icons;
   controls::ComboBox picker{nullptr};
   FindRoot candidate;
 
@@ -118,19 +218,31 @@ struct Probe : HiddenHost<Probe> {
     CheckFontFile();
   }
 
-  void Create(int width, xaml::ElementTheme theme) {
-    phase = "mount header";
+  void Create(int width, xaml::ElementTheme theme, int index) {
+    phase = presets ? "mount presets" : "mount header";
     panel.RequestedTheme(theme);
     surface = aven::winui::SettingsBackground();
     surface.RequestedTheme(theme);
     surface.HorizontalAlignment(xaml::HorizontalAlignment::Left);
     surface.Width(width + 50);
     surface.Height(height);
-    surface.Padding({24, 20, 26, 20});
+    surface.Padding({presets ? 25. : 24., inset, presets ? 25. : 26., inset});
     controls::StackPanel header;
     header.Spacing(12);
     surface.Children().Append(header);
-    if (reference) {
+    if (reference && presets) {
+      icons = aven::winui::IconPicker::Create(catalog[index ? 32 : 0].symbol,
+                                              L"Use Default");
+      // Keep the original scroll, loaded handler, tiles and selected state.
+      // Only the sibling emoji/reset footer is outside this comparison.
+      const auto children = icons->view.Children();
+      Require(children.Size() == 2 &&
+                  children.GetAt(0).try_as<controls::ScrollViewer>() &&
+                  children.GetAt(1).try_as<controls::Grid>(),
+              "unexpected IconPicker structure");
+      children.RemoveAt(1);
+      header.Children().Append(icons->view);
+    } else if (reference) {
       // SettingsWindow::MakeProfilePicker and Build configure the input
       // to the production ProfileSettings constructor. No mock header.
       picker = controls::ComboBox();
@@ -148,11 +260,11 @@ struct Probe : HiddenHost<Probe> {
           });
       header.Children().Append(native->header());
     } else {
-      auto* app = aven_profile_capture_create(2, width, contentHeight);
-      Require(app != nullptr, "missing ProfilePicker factory");
+      auto* app = createRoot(2, width, contentHeight);
+      Require(app != nullptr, "missing capture factory");
       controls::StackPanel slot;
       candidate.Attach(slot, app, this, [](void*, EidosBytes) {
-        Finish(1, "unexpected ProfilePicker intent");
+        Finish(1, "unexpected capture intent");
       });
       candidate.root.RequestedTheme(theme);
       Check(eidos_windows_host_resize(candidate.host, static_cast<float>(width),
@@ -163,17 +275,20 @@ struct Probe : HiddenHost<Probe> {
   }
 
   void Select(int index) {
-    phase = "select profile";
+    phase = presets ? "select preset" : "select profile";
     if (native) {
       Require(native->Refresh(rows[index].id), "profile read failed");
       aven::winui::UpdateSettingsProfileOptions(picker, native->profiles());
       picker.SelectedIndex(index);
-    } else {
+    } else if (!reference) {
       candidate.Snapshot(index ? "1" : "0");
     }
   }
 
-  void Verify(int width, xaml::ElementTheme theme, int index) const {
+  void Verify(int width,
+              xaml::ElementTheme theme,
+              int index,
+              const uint8_t* pixels = nullptr) const {
     const auto root = panel.XamlRoot();
     Require(!window.Visible() && root && root.RasterizationScale() == 1 &&
                 Tree::GetOpenPopupsForXamlRoot(root).Size() == 0,
@@ -183,13 +298,24 @@ struct Probe : HiddenHost<Probe> {
                 origin.X == 0 && origin.Y == 0 &&
                 surface.ActualWidth() == width + 50 &&
                 surface.ActualHeight() == height,
-            "header bounds or theme");
+            "capture bounds or theme");
     Require(surface.Children().Size() == 1 &&
                 surface.Children()
                         .GetAt(0)
                         .as<xaml::FrameworkElement>()
                         .ActualHeight() <= contentHeight,
-            "header exceeds viewport");
+            "content exceeds viewport");
+    if (presets) {
+      PresetGrid grid;
+      grid.Inspect(surface);
+      grid.Verify(width, index, pixels);
+      const auto offset =
+          grid.scroll.TransformToVisual(surface).TransformPoint({0, 0});
+      Require(offset.X == 25 && offset.Y == inset &&
+                  grid.scroll.ActualTheme() == theme,
+              "unexpected preset margins or theme");
+      return;
+    }
     Header found;
     found.Inspect(surface);
     const auto& choice = found.picker;
@@ -231,11 +357,13 @@ struct Probe : HiddenHost<Probe> {
       for (bool dark : {false, true}) {
         const auto theme =
             dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
-        for (int width : {560, 460}) {
+        for (int width : widths) {
           panel.Width(width + 50);
-          Create(width, theme);
           const int rasterWidth = width + 50;
           for (int index : {0, 1}) {
+            // Preset reveal is a mount action. Profiles exercise an update.
+            if (presets || index == 0)
+              Create(width, theme, index);
             Select(index);
             for (int turn = 0; turn < 2; ++turn) {
               surface.UpdateLayout();
@@ -244,12 +372,11 @@ struct Probe : HiddenHost<Probe> {
               co_await ui;
               Require(!window.Visible(), "capture window became visible");
             }
-            phase = "render header";
+            phase = presets ? "render presets" : "render header";
             Verify(width, theme, index);
             xaml::Media::Imaging::RenderTargetBitmap bitmap;
             co_await bitmap.RenderAsync(surface);
             const auto pixels = co_await bitmap.GetPixelsAsync();
-            Verify(width, theme, index);
             std::fprintf(stderr, "step=raster %dx%d bytes=%u expected=%dx%d\n",
                          bitmap.PixelWidth(), bitmap.PixelHeight(),
                          pixels.Length(), rasterWidth, height);
@@ -257,15 +384,19 @@ struct Probe : HiddenHost<Probe> {
                         bitmap.PixelHeight() == height &&
                         pixels.Length() == rasterWidth * height * 4u,
                     "unexpected raster dimensions");
+            Verify(width, theme, index, pixels.data());
             Write(pixels, rasterWidth, dark, index);
+            if (presets || index == 1) {
+              panel.Children().Clear();
+              surface.Children().Clear();
+              native.reset();
+              icons.reset();
+              picker = nullptr;
+              if (candidate.host)
+                candidate.Dispose();
+              surface = nullptr;
+            }
           }
-          panel.Children().Clear();
-          surface.Children().Clear();
-          native.reset();
-          picker = nullptr;
-          if (candidate.host)
-            candidate.Dispose();
-          surface = nullptr;
         }
       }
       Later(&Probe::Complete);
@@ -311,6 +442,8 @@ int wmain(int argc, wchar_t** argv) {
   Require(mode == L"--main" || mode == L"--candidate", "invalid capture mode");
   reference = mode == L"--main";
   RunHidden<Probe>();
-  std::fputs("PASS: hidden WinUI Profiles capture\n", stderr);
+  std::fputs(presets ? "PASS: hidden WinUI preset capture\n"
+                     : "PASS: hidden WinUI Profiles capture\n",
+             stderr);
   return 0;
 }

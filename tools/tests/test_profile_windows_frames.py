@@ -1,4 +1,4 @@
-"""Synthetic WinUI Profiles streams only. No guest or browser required."""
+"""Synthetic WinUI Profiles and icon preset streams. No guest or browser required."""
 
 import hashlib
 import importlib.util
@@ -24,10 +24,10 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def stream(role):
+def stream(role, widths):
     raw = bytearray()
     for theme in ("light", "dark"):
-        for width in (610, 510):
+        for width in widths:
             for index in (0, 1):
                 raw.extend(f"2814751490713611 en-US normal normal 100 {role} {theme} {index} {width} 216\n".encode())
                 raw.extend(bytes([index, role == "candidate", theme == "dark", 255]))
@@ -41,10 +41,13 @@ class ProfileFrames(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.output = self.root / "new"
+        self.prepare((610, 510))
+
+    def prepare(self, widths):
         self.args = [str(self.output), "--build", BUILD, "--candidate-revision", HEAD]
         for name in ("ref1", "cand1", "ref2", "cand2"):
             path = self.root / f"{name}.bgra"
-            data = stream("main" if name.startswith("ref") else "candidate")
+            data = stream("main" if name.startswith("ref") else "candidate", widths)
             path.write_bytes(data)
             self.args.extend(["--" + name, str(path), digest(data)])
 
@@ -55,12 +58,26 @@ class ProfileFrames(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_paired_preserves_bytes_and_independent_repeat_identity(self):
+        self.check_pair(MAIN, [610, 610, 510, 510] * 2)
+
+    def test_presets_require_opt_in_and_match_full_main_rasters(self):
+        self.reject([*self.args, "--presets"])
+        self.prepare((462, 410))
+        self.reject(self.args)
+        self.args.append("--presets")
+        spec = self.check_pair("618b8344def7f90cd7be7226a0ccc1ff1b4c07ba", [462, 462, 410, 410] * 2)
+        self.assertEqual(
+            [(f["journey"], f["input"], f["state"], f["selection"]) for f in spec["frames"]],
+            [("icon-presets", "mount-0", "circle", "preset-0"), ("icon-presets", "mount-1", "person", "preset-32")] * 4,
+        )
+
+    def check_pair(self, revision, widths):
         with redirect_stdout(io.StringIO()):
             frames.main(self.args)
         baseline = self.output / "ref1"
         required = self.output / "required.json"
         spec = json.loads(required.read_bytes())
-        self.assertEqual([f["width"] for f in spec["frames"]], [610, 610, 510, 510] * 2)
+        self.assertEqual([f["width"] for f in spec["frames"]], widths)
         self.assertEqual(spec["frames"][0]["os"], "10.0.26300.10251")
         for path in self.root.glob("*.bgra"):
             self.assertEqual(digest(path.read_bytes()), self.args[self.args.index(str(path)) + 1])
@@ -82,7 +99,7 @@ class ProfileFrames(unittest.TestCase):
             "--baseline-sha256",
             digest((baseline / "manifest.json").read_bytes()),
             "--main-revision",
-            MAIN,
+            revision,
             "--candidate-revision",
             HEAD,
             "--main-repeat",
@@ -98,6 +115,7 @@ class ProfileFrames(unittest.TestCase):
         self.assertEqual(report["candidate_repeat"]["changed"], [])
         self.assertEqual(len(report["changed"]), 8)
         self.assertEqual(report["repeat_cross"]["changed"], report["changed"])
+        return spec
 
     def test_rejects_malformed_last_capture_before_writing(self):
         path = self.root / "cand2.bgra"
