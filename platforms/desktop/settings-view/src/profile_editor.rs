@@ -66,7 +66,14 @@ impl Frame {
         match (&self.icons, &owner.has_template) {
             (None, None) => {}
             (Some(icons), Some(check)) if (-1..PRESETS.len() as i32).contains(&icons.selected) => {
-                if self.style == Style::Mac && !PRESETS.iter().all(|(key, _, _)| check(key)) {
+                let space = owner.target == Target::NewSpace;
+                if space && icons.selected < 0 {
+                    return false;
+                }
+                if self.style == Style::Mac
+                    && (!PRESETS.iter().all(|(key, _, _)| check(key))
+                        || (space && !preset_grid::CHEVRONS.iter().all(|key| check(key))))
+                {
                     return false;
                 }
             }
@@ -227,6 +234,32 @@ impl ProfileEditor {
         )
     }
 
+    /// Regular New Space with the existing profile picker and a Space preset.
+    pub fn mount_new_space_with_icons(
+        ui: &mut Ui,
+        session: &str,
+        has_template: impl Fn(&str) -> bool + 'static,
+        validate: impl Fn(u64, &str, usize, &str, i32) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::mount_for(
+            ui,
+            session,
+            Target::NewSpace,
+            Some(Box::new(has_template)),
+            move |rev, draft| {
+                validate(
+                    rev,
+                    &draft.names[0],
+                    draft.selected,
+                    &draft.names[1],
+                    draft.preset,
+                )
+            },
+            emit,
+        )
+    }
+
     fn mount_for(
         ui: &mut Ui,
         session: &str,
@@ -320,6 +353,12 @@ impl PartialEq for Composition {
     }
 }
 
+enum Change {
+    Selection,
+    Field(usize, String),
+    Preset(i32),
+}
+
 struct Form {
     owner: Rc<Owner>,
     revision: u64,
@@ -401,7 +440,7 @@ impl Form {
 
     // Choice effects can run after edits and Return in the same batch. Sample
     // the live selection on each path and validate the resulting tuple once.
-    fn sync(&self, change: Option<(usize, String)>) {
+    fn sync(&self, change: Change) {
         let Some(selected) = self.selection() else {
             return;
         };
@@ -414,15 +453,17 @@ impl Form {
             // A queued inline edit can update its live signal after switching
             // away. Keep the hidden draft at the last committed value.
             match change {
-                Some((1, _)) if !self.inline() => {
+                Change::Field(1, _) if !self.inline() => {
                     self.text[1].set(draft.names[1].clone());
                     if !switched {
                         return;
                     }
                 }
-                Some((field, value)) => draft.names[field] = value,
-                None if !switched => return,
-                None => {}
+                Change::Field(field, value) => draft.names[field] = value,
+                Change::Preset(preset) if !switched && draft.preset == preset => return,
+                Change::Preset(preset) => draft.preset = preset,
+                Change::Selection if !switched => return,
+                Change::Selection => {}
             }
             draft.selected = selected;
             self.validate(draft);
@@ -455,7 +496,7 @@ impl Form {
     }
 
     fn save(&self) {
-        self.sync(None);
+        self.sync(Change::Selection);
         if !self.can_submit() {
             return;
         }
@@ -490,7 +531,7 @@ impl Form {
         let live = self.clone();
         field.style(move || style! {enabled:live.active(),min_width:0});
         let edits = self.clone();
-        field.on_committed_edit(move |value| edits.sync(Some((index, value))));
+        field.on_committed_edit(move |value| edits.sync(Change::Field(index, value)));
         let form = self.clone();
         // Field Return takes precedence over dialog keys. In particular a
         // blank Mac pin still validates while the Save button is disabled.
@@ -505,6 +546,34 @@ impl Form {
     }
 
     fn icons(self: &Rc<Self>, ui: &mut Ui) {
+        if self.owner.target != Target::NewSpace {
+            self.grid(ui, || true);
+            return;
+        }
+        let draft = self.committed.clone();
+        let live = self.clone();
+        let opening = preset_grid::space_button(
+            ui,
+            self.mac,
+            move || draft.with(|d| d.preset as usize),
+            move || live.active(),
+        );
+        // A collapse invalidates queued tile clicks immediately, including
+        // a collapse and reopen before Eidos flushes this batch.
+        let visible = opening.clone();
+        let form = self.clone();
+        ui.for_each_keyed(
+            move || visible.get().into_iter().collect(),
+            |id| *id,
+            move |ui, item| {
+                let current = opening.clone();
+                let id = item.get();
+                form.grid(ui, move || current.get() == Some(id));
+            },
+        );
+    }
+
+    fn grid(self: &Rc<Self>, ui: &mut Ui, visible: impl Fn() -> bool + Clone + 'static) {
         let draft = self.committed.clone();
         let live = self.clone();
         let form = self.clone();
@@ -514,10 +583,8 @@ impl Form {
             move || draft.with(|d| d.preset),
             move || live.active(),
             move |preset| {
-                let mut next = form.committed.get();
-                if next.preset != preset {
-                    next.preset = preset;
-                    form.validate(next);
+                if visible() {
+                    form.sync(Change::Preset(preset));
                 }
             },
         );
@@ -533,7 +600,7 @@ impl Form {
         ui.choice("Profile", menu.clone())
             .style(move || style! {min_width:0,enabled:live.active()});
         let edits = self.clone();
-        effect(move || edits.sync(None));
+        effect(move || edits.sync(Change::Selection));
         let selected = self.clone();
         let form = self.clone();
         ui.show_when(
@@ -619,8 +686,8 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                             .style(move || style! {secondary_text:mac});
                     }
                     form.field(ui, 0);
-                    form.profiles(ui, mac);
                     if page.icons.is_some() { form.icons(ui); }
+                    form.profiles(ui, mac);
                     if !mac && target == Target::AssignedProfile {
                         ui.text(|| "This space’s tabs will reopen in the new profile, with separate cookies and logins.".into())
                             .style(|| style! {secondary_text:true});

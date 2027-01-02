@@ -221,3 +221,125 @@ fn icon_frames_require_opt_in_valid_indices_and_mac_template_preflight() {
     assert!(calls.borrow().is_empty());
     assert!(events.borrow().is_empty());
 }
+
+fn space_editor(available: impl Fn(&str) -> bool + 'static) -> (Ui, ProfileEditor, Log, Log) {
+    let mut ui = Ui::new("New Space", "space.aven.component", 460., 620.);
+    let calls = Log::default();
+    let events = Log::default();
+    let check = calls.clone();
+    let output = events.clone();
+    let view = ProfileEditor::mount_new_space_with_icons(
+        &mut ui,
+        SESSION,
+        available,
+        move |revision, name, profile, inline, icon| {
+            let mut log = check.borrow_mut();
+            log.push(format!("{revision}:{name}:{profile}:{inline}:{icon}"));
+            (profile != 2 || !inline.is_empty()).then_some(log.len() as u64)
+        },
+        move |bytes| {
+            output
+                .borrow_mut()
+                .push(String::from_utf8(bytes.to_vec()).unwrap())
+        },
+    )
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    (ui, view, calls, events)
+}
+
+#[test]
+fn space_disclosure_keeps_one_draft_and_retires_hidden_tiles() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, calls, events) = space_editor(|_| true);
+        let mut draft = space_frame(1, style, "Atlas", false);
+        draft["icons"] = json!({"selected":0});
+        assert!(view.apply(1, Some(draft.to_string().as_bytes())));
+        let toggle = id(&ui, "Choose Space icon");
+        let profile = id(&ui, "Profile");
+        let name = id(&ui, "Name");
+        assert!(!ui.inspect().iter().any(|n| n.label == "Home"));
+        assert_eq!(
+            ui.inspect().iter().any(|n| n.text == "Circle"),
+            style == "mac"
+        );
+        event(&mut ui, toggle, 0, "", 0);
+        let circle = id(&ui, "Circle");
+        let home = id(&ui, "Home");
+        assert_grid(&mut ui, style, Some(circle));
+        eidos::batch(|| {
+            assert!(menus::pick(&mut ui, profile, 2));
+            event(&mut ui, home, 0, "", 0);
+        });
+        let inline = id(&ui, "Profile name");
+        event(&mut ui, inline, 1, "Studio", 0);
+        assert_eq!(
+            calls.take(),
+            ["1:Atlas:0::0", "1:Atlas:2::1", "1:Atlas:2:Studio:1"]
+        );
+        assert_eq!(id(&ui, "Home"), home);
+        eidos::batch(|| {
+            event(&mut ui, toggle, 0, "", 0);
+            event(&mut ui, circle, 0, "", 0);
+            event(&mut ui, toggle, 0, "", 0);
+            event(&mut ui, circle, 0, "", 0);
+        });
+        assert_ne!(id(&ui, "Circle"), circle);
+        event(&mut ui, toggle, 0, "", 0);
+        assert!(!ui.inspect().iter().any(|n| n.label == "Home"));
+        assert_eq!(
+            ui.inspect().iter().any(|n| n.text == "Home"),
+            style == "mac"
+        );
+        assert_eq!(id(&ui, "Profile name"), inline);
+        assert_eq!(id(&ui, "Name"), name);
+        assert!(calls.borrow().is_empty());
+        event(&mut ui, inline, 3, "", 0);
+        assert_eq!(events.take(), [format!("1|{SESSION}|1|save|3")]);
+
+        let mut retry = space_frame(2, style, "Atlas", true);
+        retry["profiles"]["selected"] = json!(2);
+        retry["profiles"]["newName"] = json!("Studio");
+        retry["icons"] = json!({"selected":1});
+        assert!(view.apply(2, Some(retry.to_string().as_bytes())));
+        event(&mut ui, toggle, 0, "", 0);
+        assert!(!ui.inspect().iter().any(|n| n.label == "Home"));
+        let fresh = id(&ui, "Choose Space icon");
+        event(&mut ui, fresh, 0, "", 0);
+        let new_home = id(&ui, "Home");
+        assert_ne!(new_home, home);
+        event(&mut ui, circle, 0, "", 0);
+        assert_eq!(calls.take(), ["2:Atlas:2:Studio:1"]);
+        let save = id(&ui, "Create");
+        event(&mut ui, save, 0, "", 0);
+        assert_eq!(events.take(), [format!("1|{SESSION}|2|save|1")]);
+    }
+}
+
+#[test]
+fn space_requires_both_objects_a_known_preset_and_all_mac_artwork() {
+    let (mut ui, mut view, calls, events) = space_editor(|key| key != "chevron.up");
+    let mut draft = space_frame(1, "mac", "Atlas", false);
+    draft["icons"] = json!({"selected":0});
+    let (_legacy_ui, mut legacy, _, _) = mount_editor(Editor::Space);
+    assert!(!legacy.apply(1, Some(draft.to_string().as_bytes())));
+    assert!(!view.apply(1, Some(draft.to_string().as_bytes())));
+    assert!(!view.apply(
+        2,
+        Some(
+            space_frame(2, "windows", "Atlas", false)
+                .to_string()
+                .as_bytes()
+        )
+    ));
+    draft["style"] = json!("windows");
+    draft["revision"] = json!(3);
+    draft["icons"]["selected"] = json!(-1);
+    assert!(!view.apply(3, Some(draft.to_string().as_bytes())));
+    draft["revision"] = json!(4);
+    draft["icons"]["selected"] = json!(0);
+    draft.as_object_mut().unwrap().remove("profiles");
+    assert!(!view.apply(4, Some(draft.to_string().as_bytes())));
+    assert!(calls.borrow().is_empty() && events.borrow().is_empty());
+    assert!(!ui.inspect().iter().any(|n| n.label == "Choose Space icon"));
+}
