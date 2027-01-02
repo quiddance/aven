@@ -1,5 +1,5 @@
 //! Only the full Getting Started owner can advance, skip or save setup.
-use super::Page;
+use super::{tour::Lesson, Page};
 use crate::preferences::{Binding, Group};
 use aven_desktop_identity::Id;
 use eidos::{
@@ -23,7 +23,14 @@ struct Frame {
 #[derive(Clone, PartialEq)]
 pub(super) struct Navigation {
     mac: bool,
-    step: Option<(Page, bool)>,
+    step: Step,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Choice(Page, bool),
+    Ready,
+    Tour(Lesson, bool),
 }
 
 pub struct SetupNavigation(Group<Navigation>);
@@ -77,7 +84,7 @@ impl SetupNavigation {
     }
 
     pub(super) fn matches(&self, page: Page, mac: bool, is_default: bool) -> bool {
-        self.0.presented(|nav| (nav.mac, nav.step)) == Some((mac, Some((page, is_default))))
+        self.0.presented(|nav| (nav.mac, nav.step)) == Some((mac, Step::Choice(page, is_default)))
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
@@ -99,7 +106,7 @@ impl SetupNavigation {
             };
             Some(Navigation {
                 mac,
-                step: Some((page, frame.is_default)),
+                step: Step::Choice(page, frame.is_default),
             })
         })
     }
@@ -107,39 +114,67 @@ impl SetupNavigation {
 
 impl Navigation {
     pub(super) fn ready(mac: bool) -> Self {
-        Self { mac, step: None }
+        Self {
+            mac,
+            step: Step::Ready,
+        }
+    }
+
+    pub(super) fn tour(mac: bool, lesson: Lesson, replay: bool) -> Self {
+        Self {
+            mac,
+            step: Step::Tour(lesson, replay),
+        }
     }
 
     pub(super) fn footer(&self, ui: &mut Ui, binding: &Binding, width: Signal<f32>) -> Element {
         let mac = self.mac;
-        let (primary, verb) = match self.step {
-            None => ("Start Browsing", "finish"),
-            Some((Page::Search, _)) => ("Save and Continue", "save"),
-            Some((Page::DefaultBrowser, false)) => ("Not Now", "next"),
-            _ => ("Continue", "next"),
+        let back = ("Back", "back");
+        let skip = ("Skip Setup", "skip");
+        let advance = ("Continue", "next");
+        let finish = ("Start Browsing", "finish");
+        let (first, second, primary, hint) = match self.step {
+            Step::Choice(page, is_default) => {
+                let next = match page {
+                    Page::Search => ("Save and Continue", "save"),
+                    Page::DefaultBrowser if !is_default => ("Not Now", "next"),
+                    _ => advance,
+                };
+                (Some(back), Some(skip), next, page.windows_title())
+            }
+            Step::Ready => {
+                let action = if mac { back } else { ("Take a Tour", "tour") };
+                (Some(action), None, finish, super::ready::TITLE)
+            }
+            // Mac has a separate finish page after Glance. Escape skips setup.
+            Step::Tour(lesson, _) if mac => (Some(skip), Some(back), advance, lesson.title()),
+            Step::Tour(Lesson::Glance, replay) => {
+                let next = if replay { ("Done", "finish") } else { finish };
+                (Some(back), None, next, Lesson::Glance.title())
+            }
+            Step::Tour(lesson, replay) => {
+                let back = (!replay || lesson != Lesson::Spaces).then_some(back);
+                let skip = (if replay { "Close Tour" } else { "Skip Tour" }, "skip");
+                (back, Some(skip), advance, lesson.title())
+            }
         };
         if mac {
             ui.separator(Orientation::Horizontal);
         }
-        let choice = self.step.is_some();
+        let count = 1 + usize::from(first.is_some()) + usize::from(second.is_some());
         let mut keys = None;
         let grid = ui.grid(style! {}, |ui| {
-            let back = (mac || choice).then(|| self.button(ui, binding, "Back", "back", false));
+            let leading = first.map(|(label, verb)| self.button(ui, binding, label, verb, false));
             if mac {
                 ui.column(style! {}, |_| {});
             }
-            if choice {
-                self.button(ui, binding, "Skip Setup", "skip", false);
-            } else if !mac {
-                self.button(ui, binding, "Take a Tour", "tour", false);
+            if let Some((label, verb)) = second {
+                self.button(ui, binding, label, verb, false);
             }
-            let next = self.button(ui, binding, primary, verb, true);
+            let next = self.button(ui, binding, primary.0, primary.1, true);
             if mac {
-                keys = back.map(|back| (next, back));
+                keys = leading.map(|cancel| (next, cancel));
             } else {
-                let hint = self
-                    .step
-                    .map_or(super::ready::TITLE, |(page, _)| page.windows_title());
                 next.button_accessible_hint(move || hint.into());
             }
         });
@@ -148,7 +183,7 @@ impl Navigation {
             grid.style(move || {
                 let auto = GridTrack::default();
                 let mut columns = vec![auto, GridTrack::fraction(1.), auto];
-                if choice {
+                if second.is_some() {
                     columns.push(auto);
                 }
                 style! {padding_x:26,padding_y:16,gap:12,align:Align::Center,
@@ -157,13 +192,7 @@ impl Navigation {
         } else {
             grid.style(move || {
                 // Onboarding.h measures the outer Grid, not the window or its body.
-                let count = if width.get() < 480. {
-                    1
-                } else if choice {
-                    3
-                } else {
-                    2
-                };
+                let count = if width.get() < 480. { 1 } else { count };
                 style! {padding_x:16,padding_y:12,gap:10,justify:Justify::Center,
                 grid_columns:vec![GridTrack::default();count]}
             });
@@ -184,10 +213,10 @@ impl Navigation {
         let action = binding.clone();
         let live = binding.clone();
         let mac = self.mac;
-        let field = if self.step.is_some() {
-            "setupNavigation"
-        } else {
-            "setupReady"
+        let field = match self.step {
+            Step::Choice(..) => "setupNavigation",
+            Step::Ready => "setupReady",
+            Step::Tour(..) => "setupTour",
         };
         let button = ui.button_content(
             title,

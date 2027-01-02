@@ -1,15 +1,19 @@
 //! Final setup proposals. No diagnostics, completion or tour effects.
-use super::{composition::panel, navigation::Navigation, setup_switch, windows_heading};
+use super::{
+    navigation::Navigation,
+    setup_switch,
+    stage::{failure_text, mac_heading, save_failed, Content, Stage},
+    windows_heading,
+};
 use crate::{
-    preferences::{present, Binding, Group},
+    preferences::{present, Binding},
     protection::{mac_summary, MAC_REPORTING},
 };
 use aven_desktop_identity::Id;
-use eidos::{batch, signal, style, Align, Justify, Orientation, Signal, Ui, Wrap};
+use eidos::{style, Align, Justify, Orientation, Signal, Ui, Wrap};
 use serde::Deserialize;
 
 pub(super) const TITLE: &str = "You’re ready";
-const FAILURE: &str = "Couldn’t save setup.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,11 +36,7 @@ struct Ready {
     failed: bool,
 }
 
-pub struct SetupReady {
-    group: Group<Ready>,
-    mac: Option<bool>,
-    platform: Signal<Option<bool>>,
-}
+pub struct SetupReady(Stage<Ready>);
 
 impl SetupReady {
     /// The host supplies the full footer width, including its margins.
@@ -47,80 +47,46 @@ impl SetupReady {
         footer_width: Signal<f32>,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        for id in [window, session] {
-            Id::try_from(id.to_owned()).ok()?;
-        }
-        let platform = signal(None);
-        let visible = platform.clone();
-        let mut group = None;
-        ui.column(style! {grow:1,shrink:1,min_height:0,min_width:0}, |ui| {
-            panel(ui, platform.clone(), |ui| {
-                group = Group::<Ready>::mount_with_target(
-                    ui, window, session, signal(None), emit,
-                    |ui, ready, binding| {
-                        let body = ui.column(style! {gap:16}, |ui| {
-                            if ready.mac {
-                                ready.mac_body(ui, &Navigation::ready(true), &binding);
-                            } else {
-                                windows_heading(ui, TITLE);
-                                ui.text(|| "Take a short tour now or find it later under Help in the Aven menu.".into())
-                                    .style(|| style! {font_size:16});
-                            }
-                        });
-                        (body, || true)
-                    },
-                );
-            });
-            if let Some(view) = &group {
-                view.region(ui, move |ui, ready, binding| {
-                    Navigation::ready(ready.mac).footer(ui, &binding, footer_width.clone());
-                });
-            }
-        }).visible(move ||visible.get().is_some());
-        Some(Self {
-            group: group?,
-            mac: None,
-            platform,
-        })
+        Stage::mount(ui, window, session, footer_width, emit).map(Self)
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
-        let style = &mut self.mac;
-        batch(|| {
-            let accepted = self.group.apply(revision, bytes, |owner, bytes| {
-                let frame: Frame = serde_json::from_slice(bytes).ok()?;
-                if !owner.matches(frame.version, frame.window, frame.session, frame.revision)
-                    || frame
-                        .failure
-                        .as_deref()
-                        .is_some_and(|message| message != FAILURE)
-                {
-                    return None;
-                }
-                let mac = match frame.style.as_str() {
-                    "mac" => true,
-                    "windows" if frame.reporting.is_none() && frame.failure.is_none() => false,
-                    _ => return None,
-                };
-                if style.is_some_and(|was| was != mac) {
-                    return None;
-                }
-                *style = Some(mac);
-                Some(Ready {
-                    mac,
-                    reporting: frame.reporting,
-                    failed: frame.failure.is_some(),
-                })
-            });
-            self.platform.set(self.group.presented(|ready| ready.mac));
-            accepted
+        self.0.apply(revision, bytes, |owner, bytes| {
+            let frame: Frame = serde_json::from_slice(bytes).ok()?;
+            if !owner.matches(frame.version, frame.window, frame.session, frame.revision) {
+                return None;
+            }
+            let mac = match frame.style.as_str() {
+                "mac" => true,
+                "windows" if frame.reporting.is_none() => false,
+                _ => return None,
+            };
+            Some(Ready {
+                mac,
+                reporting: frame.reporting,
+                failed: save_failed(mac, frame.failure.as_deref())?,
+            })
         })
     }
 }
 
-impl Drop for SetupReady {
-    fn drop(&mut self) {
-        self.platform.set(None);
+impl Content for Ready {
+    fn mac(&self) -> bool {
+        self.mac
+    }
+    fn navigation(&self) -> Navigation {
+        Navigation::ready(self.mac)
+    }
+    fn body(&self, ui: &mut Ui, binding: &Binding) {
+        if self.mac {
+            self.mac_body(ui, &self.navigation(), binding);
+        } else {
+            windows_heading(ui, TITLE);
+            ui.text(|| {
+                "Take a short tour now or find it later under Help in the Aven menu.".into()
+            })
+            .style(|| style! {font_size:16});
+        }
     }
 }
 
@@ -132,13 +98,7 @@ impl Ready {
             } else {
                 "Make yourself\nat home."
             };
-            ui.column(style! {gap:8}, |ui| {
-                let heading = ui.text(move || title.into());
-                heading.accessibility_heading(1);
-                heading.style(|| style! {font_family:"Georgia",font_size:32,foreground:0x242629ff});
-                ui.text(|| "Aven is ready for you.".into())
-                    .style(|| style! {font_size:13,foreground:0x635e57ff});
-            });
+            mac_heading(ui, title, "Aven is ready for you.", false);
             let tour = |ui: &mut Ui| {
                 ui.text(|| "Want a quick look around?".into())
                     .style(|| style! {font_size:14,foreground:0x635e57ff});
@@ -151,8 +111,7 @@ impl Ready {
                 ui.column(style! {gap:18,align:Align::Start}, tour);
             }
             if self.failed {
-                ui.text(|| FAILURE.into())
-                    .style(|| style! {font_size:12,error_text:true});
+                failure_text(ui);
             }
         });
     }

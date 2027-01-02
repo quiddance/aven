@@ -1633,11 +1633,42 @@ private func checkSetupReady(_ style: DesktopSetupBlocking.Style) throws -> Bool
     return true
 }
 
+private func checkSetupTour(_ style: DesktopSetupBlocking.Style, replay: Bool = false) throws -> Bool {
+    typealias Tour = DesktopSetupTour
+    let profile = UUID()
+    let scope = Tour.Scope(window: UUID(), opening: UUID(), style: style, profiles: replay ? [] : [profile])
+    let pane = Tour(scope: scope)
+    defer { pane.retire() }
+    var progress = OnboardingProgress()
+    try send(Data(scope.window.uuidString.utf8))
+    try send(Data(pane.session.uuidString.utf8))
+    let pages: [DesktopOnboarding.Page] = [.spaces, .pins, .commandBar, .splits, .glance]
+    for (index, page) in pages.enumerated() {
+        _ = progress.advance()
+        let observation: Tour.Observation =
+            style == .mac
+            ? .mac(
+                progress: progress, tourRequested: true, importOnly: false, pending: true,
+                shortcut: page == .commandBar ? "⌘T" : nil)
+            : .windows(page: page, profile: replay ? nil : profile, replay: replay)
+        let source = Tour.Source(scope: scope, revision: UInt64(index + 1), admitted: true, observation: observation)
+        try send(pane.present(source))
+        let last = style == .windows && page == .glance
+        let suffix = last ? "finish" : "next"
+        guard let action = event(scope.window, pane.session, Int(pane.revision), "setupTour|\(suffix)"),
+            pane.resolve(action, current: source) == (last ? .finish : .next),
+            pane.resolve(action, current: source) == nil, readLine() == "applied"
+        else { return false }
+    }
+    return true
+}
+
 exit(
     (try? mac() && windows() && checkTabActions(windows: false) && checkTabActions(windows: true)
         && checkSetup(.mac) && checkSetup(.windows) && checkSetupDefault(.mac) && checkSetupDefault(.windows)
         && checkSetupSearch(.mac) && checkSetupSearch(.windows)
         && checkSetupNavigation(.mac) && checkSetupNavigation(.windows)
         && checkSetupSearchPage(.mac) && checkSetupSearchPage(.windows)
-        && checkSetupReady(.mac) && checkSetupReady(.windows)) == true
+        && checkSetupReady(.mac) && checkSetupReady(.windows)
+        && checkSetupTour(.mac) && checkSetupTour(.windows) && checkSetupTour(.windows, replay: true)) == true
         ? 0 : 1)
