@@ -26,8 +26,8 @@ fn frame(style: &str, revision: u64) -> Value {
     json!({"version":1,"session":SESSION,"revision":revision,"style":style,
     "service":"Calendar","heading":"Upcoming","refreshing":false,"age":"2 min","state":"ready",
     "stale":false,"message":"","entries":[
-        {"title":"Report","detail":"First","join":style=="mac"},
-        {"title":"Report","detail":"","join":false}]})
+        {"title":"Report","detail":"First","start":"","join":style=="mac"},
+        {"title":"Report","detail":"","start":"","join":false}]})
 }
 
 fn apply(view: &mut DynamicEssentialPreview, data: &Value) -> bool {
@@ -173,16 +173,19 @@ fn malformed_or_withdrawn_pages_revoke_existing_actions() {
         ("age", json!("x\n")),
         ("message", json!("x".repeat(4097))),
         ("url", json!("hidden")),
-        ("entries", json!([["Report", "", false]])),
+        ("entries", json!([["Report", "", "", false]])),
         ("entries", json!(vec![page["entries"][1].clone(); 11])),
-        ("entries", json!([{"title":" ","detail":"","join":false}])),
         (
             "entries",
-            json!([{"title":"Report","detail":"","join":true}]),
+            json!([{"title":" ","detail":"","start":"","join":false}]),
         ),
         (
             "entries",
-            json!([{"title":"Report","detail":"","join":false,"url":"hidden"}]),
+            json!([{"title":"Report","detail":"","start":"","join":true}]),
+        ),
+        (
+            "entries",
+            json!([{"title":"Report","detail":"","start":"","join":false,"url":"hidden"}]),
         ),
     ] {
         let mut invalid = page.clone();
@@ -259,4 +262,93 @@ fn long_previews_keep_header_and_footer_outside_bounded_scroll() {
         assert_eq!(rows.len(), 10);
         assert!(rect(rows[9]).y - rect(rows[0]).y > list.height);
     }
+}
+
+#[test]
+fn only_valid_mac_start_text_appears_after_the_detail() {
+    let (ui, mut view, _) = mount();
+    let mut first = frame("mac", 1);
+    first["entries"][0]["start"] = json!("in 10 minutes");
+    first["entries"][1]["start"] = json!("in 1 hour");
+    assert!(apply(&mut view, &first));
+    assert!(!view.update_age(1, "3 min"));
+    let nodes = ui.inspect();
+    let row = nodes.iter().find(|n| n.text == "First").unwrap().parent;
+    let lines: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.parent == row)
+        .map(|n| n.text.as_str())
+        .collect();
+    assert_eq!(lines, ["Report", "First", "in 10 minutes"]);
+    assert!(visible(&ui, "in 1 hour"));
+    assert!(apply(&mut view, &frame("mac", 2)));
+    assert!(!visible(&ui, "in 10 minutes"));
+    assert!(!visible(&ui, "in 1 hour"));
+
+    for (style, invalid) in [
+        ("windows", json!("in 1 hour")),
+        ("mac", json!(null)),
+        ("mac", json!("   ")),
+        ("mac", json!("x\ny")),
+        ("mac", json!("x".repeat(4097))),
+    ] {
+        let (_, mut view, _) = mount();
+        let mut data = frame(style, 1);
+        data["entries"][0]["start"] = invalid;
+        assert!(!apply(&mut view, &data));
+    }
+}
+
+#[test]
+fn age_ticks_keep_windows_nodes_and_grant_but_replacement_retires_them() {
+    let (mut ui, mut view, events) = mount();
+    assert!(!view.update_age(1, "3 min"));
+    let mut first = frame("windows", 1);
+    first["stale"] = json!(true);
+    assert!(apply(&mut view, &first));
+    let ids = |ui: &Ui| ui.inspect().into_iter().map(|n| n.id).collect::<Vec<_>>();
+    let before = ids(&ui);
+    let old = buttons(&ui, ITEM);
+    let age = ui
+        .inspect()
+        .into_iter()
+        .find(|n| n.text == "2 min")
+        .unwrap()
+        .id;
+    let mut commands = eidos::Commands::default();
+    // SAFETY: read only this owned UI's current command buffer before the next update.
+    unsafe {
+        assert_eq!(eidos::eidos_ui_updates(&mut ui, &mut commands), 1);
+        assert!(view.update_age(1, "3 min"));
+        assert_eq!(eidos::eidos_ui_updates(&mut ui, &mut commands), 1);
+        let spoken = (0..commands.len)
+            .map(|i| &*commands.data.add(i))
+            .find(|c| c.id == age && c.op == 47)
+            .unwrap();
+        assert_eq!(
+            std::slice::from_raw_parts(spoken.text.data, spoken.text.len),
+            b"Saved preview updated 3 min ago"
+        );
+    }
+    for invalid in ["", " ", "x\n", &"x".repeat(4097)] {
+        assert!(!view.update_age(1, invalid));
+    }
+    assert!(!view.update_age(2, "4 min"));
+    assert_eq!(ids(&ui), before);
+    assert!(visible(&ui, "3 min"));
+    let mut replacement = first;
+    replacement["revision"] = json!(2);
+    batch(|| {
+        assert!(apply(&mut view, &replacement));
+        assert!(!view.update_age(1, "4 min"));
+        click(&mut ui, old[1]);
+    });
+    assert!(events.borrow().is_empty());
+    assert!(visible(&ui, "2 min"));
+    let fresh = buttons(&ui, ITEM);
+    assert!(fresh.iter().all(|id| !old.contains(id)));
+    assert!(view.update_age(2, "5 min"));
+    click(&mut ui, fresh[1]);
+    assert_eq!(*events.borrow(), [format!("1|{SESSION}|2|open|1")]);
+    assert!(!view.update_age(2, "6 min"));
 }

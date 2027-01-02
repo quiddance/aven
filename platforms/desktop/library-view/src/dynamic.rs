@@ -10,13 +10,13 @@ use std::{cell::Cell, rc::Rc};
 struct Entry {
     title: String,
     detail: String,
+    start: String,
     join: bool,
 }
 
 impl Entry {
     fn render(&self, ui: &mut Ui, owner: &Rc<Owner>, revision: u64, index: usize, mac: bool) {
         let title = self.title.clone();
-        let detail = self.detail.clone();
         let action = format!("open|{index}");
         let link = ui.button_content(
             format!("Open {title}"),
@@ -28,8 +28,9 @@ impl Entry {
                     ui.decorative_text(move || title.clone()).style(move || {
                         style! {font_size:13,font_weight:if mac{500}else{600},character_ellipsis:true}
                     });
-                    if !detail.is_empty() {
-                        ui.decorative_text(move || detail.clone()).style(|| {
+                    for line in [&self.detail, &self.start].into_iter().filter(|s| !s.is_empty()) {
+                        let line = line.clone();
+                        ui.decorative_text(move || line.clone()).style(|| {
                             style! {font_size:12,secondary_text:true,character_ellipsis:true}
                         });
                     }
@@ -86,6 +87,7 @@ impl Page {
             && self.entries.iter().all(|Object(row)| {
                 text(&row.title, 4096)
                     && (row.detail.is_empty() || text(&row.detail, 4096))
+                    && (row.start.is_empty() || self.style == "mac" && text(&row.start, 4096))
                     && (!row.join || self.style == "mac")
             })
     }
@@ -184,9 +186,9 @@ impl Page {
             };
             owner.bind(open, self.revision, true, style);
             ui.column(style! {grow:1}, |_| {});
-            if !self.age.is_empty() {
-                let value = self.age.clone();
-                let age = ui.text(move || value.clone());
+            if !mac || !self.age.is_empty() {
+                let value = owner.age.clone();
+                let age = ui.text(move || value.get());
                 age.style(move || style! {
                     font_size:if mac{10}else{11},secondary_text:true,
                     min_width:0,shrink:1,character_ellipsis:true
@@ -201,8 +203,14 @@ impl Page {
                     age.tooltip(move || help.into());
                 } else {
                     let prefix = if stale { "Saved preview updated" } else { "Updated" };
-                    let spoken = format!("{prefix} {} ago", self.age);
-                    age.text_accessible_label(move || spoken.clone());
+                    let value = owner.age.clone();
+                    age.text_accessible_label(move || value.with(|age| {
+                        if age.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{prefix} {age} ago")
+                        }
+                    }));
                 }
             }
         });
@@ -216,6 +224,7 @@ struct Owner {
     emit: Box<Emit>,
     page: Signal<Option<Rc<Page>>>,
     active: Signal<Option<u64>>,
+    age: Signal<String>,
     retired: Cell<bool>,
 }
 
@@ -254,6 +263,7 @@ impl Owner {
         self.retired.set(true);
         self.active.set(None);
         self.page.set(None);
+        self.age.set(String::new());
     }
 }
 
@@ -269,6 +279,7 @@ impl DynamicEssentialPreview {
             emit: Box::new(emit),
             page: signal(None),
             active: signal(None),
+            age: signal(String::new()),
             retired: Cell::new(false),
         });
         let pages = owner.page.clone();
@@ -283,6 +294,22 @@ impl DynamicEssentialPreview {
             },
         );
         Some(Self { owner, latest: 0 })
+    }
+
+    /// The host supplies a formatted tick for the current checked Windows preview.
+    /// A tick can neither renew the grant nor change the displayed item identities.
+    pub fn update_age(&self, revision: u64, age: &str) -> bool {
+        let owner = &self.owner;
+        if owner.active.get() != Some(revision)
+            || !text(age, 4096)
+            || !owner
+                .page
+                .with(|p| p.as_ref().is_some_and(|p| p.style == "windows"))
+        {
+            return false;
+        }
+        owner.age.set(age.to_owned());
+        true
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
@@ -321,6 +348,7 @@ impl DynamicEssentialPreview {
         self.latest = revision;
         batch(|| {
             owner.active.set(Some(revision));
+            owner.age.set(page.age.clone());
             owner.page.set(Some(Rc::new(page)));
         });
         true
