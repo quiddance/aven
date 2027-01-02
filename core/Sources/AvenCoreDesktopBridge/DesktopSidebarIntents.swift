@@ -109,14 +109,56 @@ final class DesktopSidebarBinding {
         _ input: DesktopDynamicPreview.Source, presentation: UUID, tab: UUID,
         profile: UUID, revision: UInt64
     ) -> DesktopEssentialIcon? {
-        guard let stamp = current, stamp.token == presentation, revision > (stamp.iconRevisions[tab] ?? 0),
+        iconDelivery(input, presentation: presentation, tab: tab, profile: profile, revision: revision, phase: .issue)
+    }
+
+    #if os(macOS)
+        /// The caller supplies fresh observations on the same owner loop after
+        /// decoding. Never issue a new revision to complete an older request.
+        @MainActor
+        func macEssentialIcon(
+            presentation: UUID, tab: UUID, profile: UUID, revision: UInt64,
+            currentSource: () -> DesktopDynamicPreview.Source?
+        ) async -> DesktopEssentialIcon? {
+            guard !Task.isCancelled, let initial = currentSource(), initial.host == .mac,
+                let icon = essentialIcon(
+                    initial, presentation: presentation, tab: tab, profile: profile, revision: revision)
+            else { return nil }
+            guard !icon.image.isEmpty else { return icon }
+            let converted = await DesktopMacFavicon.prepare(icon.image)
+            guard !Task.isCancelled, let fresh = currentSource(), fresh.host == .mac else { return nil }
+            return iconDelivery(
+                fresh, presentation: presentation, tab: tab, profile: profile, revision: revision,
+                phase: .complete(original: icon.image, converted: converted))
+        }
+    #endif
+
+    private enum IconPhase {
+        case issue
+        case complete(original: Data, converted: Data?)
+    }
+
+    private func iconDelivery(
+        _ input: DesktopDynamicPreview.Source, presentation: UUID, tab: UUID,
+        profile: UUID, revision: UInt64, phase: IconPhase
+    ) -> DesktopEssentialIcon? {
+        guard let stamp = current, stamp.token == presentation,
             stamp.essentialHost == nil || stamp.essentialHost == input.host,
             isCurrent(input.state), let owner,
             let projection = DesktopEssentialScope(owner, state: input.state), projection.context == stamp.context,
-            projection.tiles.contains(tab), let page = projection.space.tabs.first(where: { $0.id == tab })
+            projection.tiles.contains(tab), var page = projection.space.tabs.first(where: { $0.id == tab })
         else { return nil }
-        current?.iconRevisions[tab] = revision
-        current?.essentialHost = input.host
+        switch phase {
+        case .issue:
+            guard revision > (stamp.iconRevisions[tab] ?? 0) else { return nil }
+            current?.iconRevisions[tab] = revision
+            current?.essentialHost = input.host
+        case .complete(let original, let converted):
+            guard stamp.iconRevisions[tab] == revision, page.icon == nil, page.folioID == nil,
+                page.desktopStoredFavicon == original
+            else { return nil }
+            page.faviconData = converted
+        }
         let child = window == owner.primaryWindowID ? nil : window
         guard input.admitted, let workspace = owner.commandSnapshot(in: child),
             workspace.profile(forTab: tab) == profile, workspace.canUseProfile(profile, inSpace: projection.space.id),
