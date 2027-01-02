@@ -37,7 +37,7 @@ final class DesktopDownloadRowsTests: XCTestCase {
             let menu: [Choice]?
         }
         struct Choice: Decodable { let action, label: String; let enabled: Bool }
-        struct Control: Decodable { let action: String }
+        struct Control: Decodable { let action, label, name: String }
     }
 
     private func show(_ owner: Owner) throws -> (Owner.Stamp, Frame) {
@@ -366,7 +366,7 @@ extension DesktopDownloadRowsTests {
         let owner = Owner(host: .windows, window: window, menus: true) { selected }
         let legacy = Owner(host: .windows, window: window) { selected }
         XCTAssertEqual(try show(owner).1.rows.first?.actions.count, 0)
-        let grants: [(Owner.Action, UInt32)] = [(.pause, 4), (.cancel, 16), (.resume, 8)]
+        let grants: [(Owner.Action, UInt32)] = [(.pause, 4 | 16), (.resume, 8 | 16)]
         for (action, mask) in grants {
             selected.items[0].record.paused = action == .resume
             selected.items[0].record.canResume = action == .resume
@@ -374,8 +374,7 @@ extension DesktopDownloadRowsTests {
                 filePresent: false, verifiedPreview: false, copyFile: false, windowsMask: mask)
             let (stamp, frame) = try show(owner)
             XCTAssertEqual(frame.rows.first?.actions.map(\.action), [action.rawValue])
-            let denied = action == .cancel ? "pause" : "cancel"
-            XCTAssertNil(owner.resolve(try event(frame, denied), from: stamp))
+            XCTAssertNil(owner.resolve(try event(frame, "cancel"), from: stamp))
             let click = try event(frame, action.rawValue)
             let result = owner.resolve(click, from: stamp)
             XCTAssertEqual(result?.action, action)
@@ -395,6 +394,158 @@ extension DesktopDownloadRowsTests {
             selected.items[0].capabilities = nil
             XCTAssertNil(owner.resolve(try event(row, action.rawValue), from: last))
         }
+    }
+
+    func testWindowsLibraryCancelIsMenuOnlyAndCompactKeepsPlayback() throws {
+        var running = item("Example.txt")
+        running.capabilities = .init(filePresent: false, verifiedPreview: false, copyFile: false, windowsMask: 16)
+        let selected = selection([running])
+        let owner = Owner(host: .windows, window: window, menus: true) { selected }
+        let (stamp, frame) = try show(owner)
+        XCTAssertTrue(try XCTUnwrap(frame.rows.first).actions.isEmpty)
+        XCTAssertNil(owner.resolve(try event(frame, "cancel"), from: stamp))
+        XCTAssertEqual(owner.resolve(try event(frame, "menu.cancel"), from: stamp)?.action, .cancel)
+        let recent = DesktopRecentDownloads(host: .windows, window: window) { selected }
+        let token = try XCTUnwrap(recent.send(.button(true))?.hover.pending?.token)
+        let update = try XCTUnwrap(recent.send(.timer(token))?.update)
+        let compact = try JSONDecoder().decode(Frame.self, from: update.bytes)
+        XCTAssertNil(compact.rows.first?.menu)
+        XCTAssertEqual(compact.rows.first?.actions.map(\.action), ["pause", "cancel"])
+        XCTAssertEqual(recent.resolve(try event(compact, "cancel"), from: update.stamp)?.action, .cancel)
+    }
+
+    func testDirectRevealIsExclusiveToWindowsLibraryAndVerifiedMacRecent() throws {
+        for host in [Owner.Host.mac, .windows] {
+            let selected = selection([completed(host)])
+            let legacy = Owner(host: host, window: window) { selected }
+            XCTAssertEqual(try show(legacy).1.rows.first?.actions.count, 0)
+            let library = Owner(host: host, window: window, menus: true) { selected }
+            let (stamp, frame) = try show(library)
+            let bare = try event(frame, "reveal")
+            let menu = try event(frame, "menu.reveal")
+            if host == .windows {
+                let control = try XCTUnwrap(frame.rows.first?.actions.first)
+                XCTAssertEqual(control.name, "Show Example.txt in File Explorer")
+                XCTAssertEqual(control.label, "Show in File Explorer")
+                XCTAssertEqual(library.resolve(bare, from: stamp)?.action, .reveal)
+                XCTAssertNil(library.resolve(menu, from: stamp))
+            } else {
+                XCTAssertNil(library.resolve(bare, from: stamp))
+            }
+            let (next, shown) = try show(library)
+            XCTAssertEqual(library.resolve(try event(shown, "menu.reveal"), from: next)?.action, .reveal)
+            XCTAssertNil(library.resolve(try event(shown, "reveal"), from: next))
+            let recent = DesktopRecentDownloads(host: host, window: window) { selected }
+            let token = try XCTUnwrap(recent.send(.button(true))?.hover.pending?.token)
+            let update = try XCTUnwrap(recent.send(.timer(token))?.update)
+            let row = try JSONDecoder().decode(Frame.self, from: update.bytes)
+            XCTAssertNil(row.rows.first?.menu)
+            if host == .mac {
+                let control = try XCTUnwrap(row.rows.first?.actions.first)
+                XCTAssertEqual(control.label, "Show in Finder")
+                XCTAssertEqual(control.name, "Show Example.txt in Finder")
+                XCTAssertNil(recent.resolve(try event(row, "menu.reveal"), from: update.stamp))
+                let click = try event(row, "reveal")
+                XCTAssertEqual(recent.resolve(click, from: update.stamp)?.action, .reveal)
+                XCTAssertNil(recent.resolve(click, from: update.stamp))
+            } else {
+                XCTAssertEqual(row.rows.first?.actions.count, 0)
+                XCTAssertNil(recent.resolve(try event(row, "reveal"), from: update.stamp))
+            }
+        }
+    }
+
+    func testDirectRevealRequiresOriginalFileGrantAndPresentation() throws {
+        for host in [Owner.Host.mac, .windows] {
+            let original = selection([completed(host)])
+            var selected = original
+            let library = Owner(host: host, window: window, menus: true) { selected }
+            let recent = DesktopRecentDownloads(host: host, window: window) { selected }
+            func present() throws -> Owner.Update {
+                if host == .windows { return try XCTUnwrap(library.refresh()) }
+                let token = try XCTUnwrap(recent.send(.button(true))?.hover.pending?.token)
+                return try XCTUnwrap(recent.send(.timer(token))?.update)
+            }
+            func resolve(_ bytes: Data, stamp: Owner.Stamp) -> Owner.Target? {
+                host == .mac ? recent.resolve(bytes, from: stamp) : library.resolve(bytes, from: stamp)
+            }
+            let changes: [(inout Owner.Selection) -> Void] = [
+                { $0.items[0].record.fileIdentity = "different" },
+                { $0.items[0].record.path += "-changed" },
+                { $0.items[0].capabilities = nil },
+                { $0.items[0].externallyRemoved = true },
+                { $0.items[0] = self.completed(host) },
+                { $0.accessRevision += 1 },
+                { $0.items[0].capabilities?.windowsMask = 0 },
+                { $0.items[0].capabilities?.verifiedPreview = false },
+            ]
+            for change in changes {
+                let update = try present()
+                let frame = try JSONDecoder().decode(Frame.self, from: update.bytes)
+                XCTAssertEqual(frame.rows.first?.actions.map(\.action), ["reveal"])
+                let click = try event(frame, "reveal")
+                change(&selected)
+                XCTAssertNil(resolve(click, stamp: update.stamp))
+                selected = original
+                XCTAssertNil(resolve(click, stamp: update.stamp))
+                let fresh = try XCTUnwrap(host == .mac ? recent.refresh()?.update : library.refresh())
+                let queued = try event(JSONDecoder().decode(Frame.self, from: fresh.bytes), "reveal")
+                if host == .mac { _ = recent.send(.reset) } else { _ = library.refresh(presenting: false) }
+                XCTAssertNil(resolve(queued, stamp: fresh.stamp))
+            }
+        }
+    }
+
+    func testExternalRenameRequiresFreshRevealTokenEvenForSameFile() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var selected = selection([completed(host)])
+            let library = Owner(host: host, window: window, menus: true) { selected }
+            let recent = DesktopRecentDownloads(host: host, window: window) { selected }
+            func resolve(_ click: Data, _ stamp: Owner.Stamp) -> Owner.Target? {
+                host == .mac ? recent.resolve(click, from: stamp) : library.resolve(click, from: stamp)
+            }
+            let first: Owner.Update
+            if host == .mac {
+                let token = try XCTUnwrap(recent.send(.button(true))?.hover.pending?.token)
+                first = try XCTUnwrap(recent.send(.timer(token))?.update)
+            } else {
+                first = try XCTUnwrap(library.refresh())
+            }
+            let frame = try JSONDecoder().decode(Frame.self, from: first.bytes)
+            let stale = try event(frame, "reveal")
+            selected.items[0].record.name = "Renamed.txt"
+            selected.items[0].record.path = host == .mac ? "/secret/Renamed.txt" : #"C:\secret\Renamed.txt"#
+            XCTAssertNil(resolve(stale, first.stamp))
+            let next = try XCTUnwrap(host == .mac ? recent.refresh()?.update : library.refresh())
+            let refreshed = try JSONDecoder().decode(Frame.self, from: next.bytes)
+            XCTAssertEqual(next.stamp.lifetime, first.stamp.lifetime)
+            XCTAssertEqual(refreshed.rows.first?.id, frame.rows.first?.id)
+            XCTAssertNotEqual(refreshed.token, frame.token)
+            XCTAssertEqual(refreshed.rows.first?.title, "Renamed.txt")
+            XCTAssertEqual(
+                refreshed.rows.first?.actions.first?.name,
+                host == .mac ? "Show Renamed.txt in Finder" : "Show Renamed.txt in File Explorer")
+            XCTAssertNil(resolve(stale, next.stamp))
+            let current = try event(refreshed, "reveal")
+            XCTAssertNil(resolve(current, first.stamp))
+            XCTAssertEqual(resolve(current, next.stamp)?.action, .reveal)
+            XCTAssertNil(resolve(current, next.stamp))
+        }
+    }
+
+    func testUnverifiedCompactFileHasNoReveal() throws {
+        var selected = selection([completed(.mac)])
+        selected.items[0].capabilities?.verifiedPreview = false
+        let recent = DesktopRecentDownloads(host: .mac, window: window) { selected }
+        let token = try XCTUnwrap(recent.send(.button(true))?.hover.pending?.token)
+        let first = try XCTUnwrap(recent.send(.timer(token))?.update)
+        let row = try JSONDecoder().decode(Frame.self, from: first.bytes)
+        XCTAssertTrue(try XCTUnwrap(row.rows.first).actions.isEmpty)
+        selected.items[0].capabilities = nil
+        let update = try XCTUnwrap(recent.refresh()?.update)
+        let refreshed = try JSONDecoder().decode(Frame.self, from: update.bytes)
+        XCTAssertTrue(try XCTUnwrap(refreshed.rows.first).actions.isEmpty)
+        XCTAssertNil(recent.resolve(try event(refreshed, "reveal"), from: update.stamp))
     }
 
     func testMenusFollowPlatformAvailabilityAndKeepPlaybackSeparate() throws {

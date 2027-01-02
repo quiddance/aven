@@ -24,7 +24,7 @@ final class DesktopDownloadRows {
         }
     }
 
-    /// Fresh host evidence for a regular Library row, never sent to the view.
+    /// Fresh host evidence for a Library or compact Mac row, never sent to the view.
     struct Capabilities: Equatable {
         var filePresent: Bool
         var verifiedPreview: Bool
@@ -143,6 +143,7 @@ final class DesktopDownloadRows {
     }
 
     private let menus: Bool
+    private let recentReveal: Bool
     private let host: Host
     private let window: UUID
     private let read: () -> Selection?
@@ -154,8 +155,9 @@ final class DesktopDownloadRows {
     private var busy = false
     private var retired = false
 
-    init(host: Host, window: UUID, menus: Bool = false, read: @escaping () -> Selection?) {
-        self.menus = menus
+    init(host: Host, window: UUID, menus: Bool = false, recent: Bool = false, read: @escaping () -> Selection?) {
+        self.menus = menus && !recent
+        recentReveal = recent && host == .mac
         self.host = host
         self.window = window
         self.read = read
@@ -197,15 +199,29 @@ final class DesktopDownloadRows {
         return (identity, menus ? items : Array(items.prefix(12)), count)
     }
 
-    private func controls(_ record: DownloadRecord, _ display: DownloadPresentation) -> [Control] {
+    private func controls(_ item: Item, _ display: DownloadPresentation, menu: [Choice]?) -> [Control] {
+        let record = item.record
         guard !record.blocked else { return [] }
         if host == .mac {
+            if recentReveal, identity?.scope.profiles == .selected, case .reveal = display.rowControl,
+                item.capabilities?.verifiedPreview == true, filePresent(item)
+            {
+                return [Control(action: .reveal, label: "Show in Finder", name: "Show \(record.name) in Finder")]
+            }
             guard case .playback(let verb, _) = display.rowControl, let action = Action(rawValue: verb) else {
                 return []
             }
             // Match DownloadViews.swift, including its paused-only label test for interrupted records.
             let title = record.paused ? "Resume" : "Pause"
             return [Control(action: action, label: title, name: title + " Download")]
+        }
+        if menus {
+            for action in [Action.pause, .resume, .reveal] {
+                guard let choice = menu?.first(where: { $0.enabled && $0.action == action }) else { continue }
+                let name = action == .reveal ? "Show \(record.name) in File Explorer" : "\(choice.label) \(record.name)"
+                return [Control(action: action, label: choice.label, name: name)]
+            }
+            return []
         }
         return display.contextActions(isScreenshot: record.isScreenshot).compactMap { option in
             guard let action = Action(rawValue: option.rawValue), [.pause, .resume, .cancel].contains(action),
@@ -218,14 +234,19 @@ final class DesktopDownloadRows {
         }
     }
 
-    private func choices(_ item: Item, display: DownloadPresentation) -> [Choice]? {
-        guard menus, let capabilities = item.capabilities else { return nil }
+    private func filePresent(_ item: Item) -> Bool {
         let record = item.record
-        let present =
-            capabilities.filePresent && !item.externallyRemoved && record.fileIdentity?.isEmpty == false
+        return item.capabilities?.filePresent == true && !item.externallyRemoved
+            && record.fileIdentity?.isEmpty == false
             && record.previewPath(acceptsPath: {
                 !$0.utf8.contains(0) && DesktopDownloadPath.isAbsolute($0, windows: host == .windows)
             }) != nil
+    }
+
+    private func choices(_ item: Item, display: DownloadPresentation) -> [Choice]? {
+        guard menus, let capabilities = item.capabilities else { return nil }
+        let record = item.record
+        let present = filePresent(item)
         var result: [Choice] = []
         func append(_ action: Action, _ label: String, _ enabled: Bool) {
             if host == .windows && (!enabled || capabilities.windowsMask & action.windowsBit == 0) { return }
@@ -296,16 +317,9 @@ final class DesktopDownloadRows {
             })
         else { return nil }
         let menu = choices(item, display: display)
-        var actions = controls(record, display)
-        if menus && host == .windows {
-            // Direct playback and context actions share the same native grant.
-            actions.removeAll { control in
-                menu?.contains { $0.enabled && $0.action == control.action } != true
-            }
-        }
         return Row(
             id: id, title: name, status: status, running: running, progress: progress,
-            actions: actions, menu: menu)
+            actions: controls(item, display, menu: menu), menu: menu)
     }
 
     private var stamp: Stamp { Stamp(revision: revision, lifetime: lifetime) }
@@ -337,8 +351,9 @@ final class DesktopDownloadRows {
             let key = Key(item)
             let id = handles[key]?.id ?? UUID()
             guard let row = row(item, id: id, count: rows.isEmpty ? count : 0) else { return withdrawn() }
+            let needsEvidence = row.menu != nil || row.actions.contains { $0.action == .reveal }
             next[key] = Handle(
-                id: id, canResume: item.record.canResume, evidence: row.menu == nil ? nil : Evidence(item))
+                id: id, canResume: item.record.canResume, evidence: needsEvidence ? Evidence(item) : nil)
             rows.append(row)
         }
         let frame = Frame(window: window, token: UUID(), rows: rows)
@@ -373,7 +388,7 @@ final class DesktopDownloadRows {
             action != .resume || (handle.canResume && item.record.canResume),
             let fresh = row(item, id: shown.id, count: 0), fresh.title == shown.title, fresh.running == shown.running
         else { return nil }
-        if menu != nil || (menus && host == .windows) {
+        if menu != nil || action == .reveal || (menus && host == .windows) {
             guard let evidence = handle.evidence, Evidence(item) == evidence else { return nil }
         }
         if let menu {
