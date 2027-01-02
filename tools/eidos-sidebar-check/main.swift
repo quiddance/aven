@@ -254,10 +254,10 @@ private func checkNewTabHelp(_ directory: URL, workspace: Workspace) throws -> B
         for revision in UInt64(1)...2 {
             var mac: DesktopSidebarBinding.MacNewTabShortcut?
             if host == .mac {
-                let controller = ShortcutController(
-                    platform: .macOS, overrides: workspace.shortcutOverrides(for: .macOS))
-                mac = .init(presentation: shown.token, revision: revision, workspace: workspace, controller: controller)
-                {
+                mac = .init(
+                    presentation: shown.token, revision: revision, workspace: workspace, legacyPosition: { _ in nil },
+                    available: { _ in true }
+                ) {
                     $0 == ShortcutBinding("t", modifiers: ShortcutBinding.command) ? "⌘T" : ""
                 }
             }
