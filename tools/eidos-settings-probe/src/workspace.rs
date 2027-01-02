@@ -303,16 +303,24 @@ impl Fixture {
                 false,
                 edit,
                 move |generation, intent| {
-                    // ArchiveSearch owns row eligibility and one-shot dispatch. Only
-                    // acknowledge the current synthetic opening, never forward its data.
-                    if owner.route.get().admits_body(Archived, opening)
-                        && current.get().0 == generation
-                        && intent.wire().starts_with(
-                            format!("1|{}|{revision}|", sample_id(opening, generation)).as_bytes(),
-                        )
-                    {
-                        owner.sink.send("restore");
+                    let (live, sample) = current.get();
+                    if !owner.route.get().admits_body(Archived, opening) || live != generation {
+                        return;
                     }
+                    // Verify the exact synthetic target without forwarding any row data.
+                    let prefix = format!("1|{}|{revision}|", sample_id(opening, live));
+                    let wire = intent.wire();
+                    let marker = match (sample, wire.strip_prefix(prefix.as_bytes())) {
+                        (
+                            Sample::All | Sample::Match,
+                            Some(b"AAAAAAAA-BBBB-CCCC-DDDD-000000000004"),
+                        ) => "restore",
+                        (Sample::All, Some(b"AAAAAAAA-BBBB-CCCC-DDDD-000000000002")) => {
+                            "restore-other"
+                        }
+                        _ => return,
+                    };
+                    owner.sink.send(marker);
                 },
             )
             .unwrap();

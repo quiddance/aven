@@ -249,6 +249,10 @@ fn archive_restore_acknowledges_only_the_current_workspace_grant() {
         root.click(reopened, &[]);
         root.click(root.id("Archived Tabs"), &["archive"]);
         root.click(reopened, &[]);
-        root.click(root.id(FIRST), &["restore"]);
+        root.click(
+            root.id("Restore Archived Tab, archive.invalid · recent"),
+            &["restore-other"],
+        );
+        root.click(root.id(FIRST), &[]);
     }
 }
