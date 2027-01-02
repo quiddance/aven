@@ -319,8 +319,8 @@ private func rowMenu(windows: Bool) throws -> Bool {
                     source: store, revision: 1, workspace: model, isPrivate: false,
                     accessible: Set(model.profiles.map(\.id))),
             host: windows
-                ? .windows(row: 31, duplicate: true, window: 9, split: 23)
-                : .macOS(showWindow: true, split: true))
+                ? .windows(row: 31, duplicate: true, window: 9, split: 23, pin: 24)
+                : .macOS(showWindow: true, split: true, pin: true))
     }
     let effects: [DesktopTabMenu.Effect] = [
         .split(space: first.id, tab: tab.id),
@@ -329,6 +329,7 @@ private func rowMenu(windows: Bool) throws -> Bool {
         .website(.choose(space: first.id, tab: tab.id, host: "background.invalid", expected: nil, profile: second.id)),
         .move(.move(space: first.id, tab: tab.id, destination: other.id)),
         .move(.newSpace(space: first.id, tab: tab.id)),
+        .pin(space: first.id, tab: tab.id),
     ]
     try FileHandle.standardOutput.write(contentsOf: Data("\(fixture.window.uuidString)\n\(first.name)\n".utf8))
     for (index, effect) in effects.enumerated() {

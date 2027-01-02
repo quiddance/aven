@@ -198,10 +198,11 @@ fn row_menu(host: Host, address: &str) {
     let name = line();
     let mut retained = None;
     // Split precedes Duplicate on Mac and follows Show in New Window on Windows.
-    // No Website Rule (4) and the current Space (7) are already checked.
+    // Pin follows Move to on both hosts. Only Mac inserts a divider.
+    // Skip the checked No Website Rule and current Space.
     let order = match host {
-        Host::Mac => [1, 2, 3, 5, 6, 8, 9],
-        Host::Windows => [3, 1, 2, 5, 6, 8, 9],
+        Host::Mac => [1, 2, 3, 5, 6, 8, 9, 10],
+        Host::Windows => [3, 1, 2, 5, 6, 8, 9, 10],
     };
     for item in order {
         frame(&mut ui);

@@ -136,7 +136,6 @@ impl Frame {
                 items: children,
             });
         }
-        let before_move = items.len();
         if let Some(Object(moves)) = move_to {
             let children = moves.project(&[], |suffix| Some(key(&moves.session, &suffix)))?;
             items.push(MenuItem::Submenu {
@@ -145,15 +144,12 @@ impl Frame {
             });
         }
         if let Some(style) = pin {
-            let index = match style.as_str() {
-                "mac" => {
-                    items.push(MenuItem::Separator);
-                    items.len()
-                }
-                "windows" => before_move,
+            match style.as_str() {
+                "mac" => items.push(MenuItem::Separator),
+                "windows" => {}
                 _ => return None,
-            };
-            items.insert(index, action("pin", "Pin", true));
+            }
+            items.push(action("pin", "Pin", true));
         }
         if !fits_menu(&items) {
             return None;

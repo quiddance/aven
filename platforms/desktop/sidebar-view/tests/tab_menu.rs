@@ -594,7 +594,8 @@ fn split_requires_an_exact_style_and_space_in_the_complete_menu() {
 
 #[test]
 fn pin_follows_host_placement_and_consumes_the_whole_opening() {
-    for (style, pin, first) in [("mac", 9, 6), ("windows", 6, 7)] {
+    for style in ["mac", "windows"] {
+        let (pin, first) = (9, 6);
         let (mut ui, view, events) = mount();
         let mut menu = with_profiles(1);
         menu["pin"] = json!(style);
@@ -606,20 +607,16 @@ fn pin_follows_host_placement_and_consumes_the_whole_opening() {
             (0, 3, 1, 3, "No Website Rule"),
             (0, 4, 1, 7, "Personal"),
             (0, 5, 1, 3, "Personal"),
-        ];
-        if style == "windows" {
-            rows.push((0, 6, 0, 1, "Pin"));
-        }
-        rows.extend([
             (2, 0, 0, 1, "Move to"),
             (0, first, 1, 6, "Work"),
             (0, first + 1, 1, 1, "Work"),
             (1, 0, 1, 0, ""),
             (0, first + 2, 1, 1, "New Space…"),
-        ]);
+        ];
         if style == "mac" {
-            rows.extend([(1, 0, 0, 0, ""), (0, 9, 0, 1, "Pin")]);
+            rows.push((1, 0, 0, 0, ""));
         }
+        rows.push((0, pin, 0, 1, "Pin"));
         menu_model::assert_tree(&mut ui, &rows);
         let target = node(&ui, "Regular");
         let current = open(&mut ui, target);
