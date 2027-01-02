@@ -32,12 +32,14 @@ fn menu_with_find(host: Host, choose: bool, find: bool) -> (Ui, Value) {
     )
     .unwrap();
     let mut menu = menu_frame(1);
+    decorations::decorate(&mut menu, host);
     if find {
         menu["content"]["find"] = combined(1)["content"]["find"].take();
     }
     menu["content"]["tab_menu"]["editing"] =
         json!({"style":style,"icon":true,"rename":true,"muted":false});
     assert!(send(&mut ui, &menu));
+    assert!(ui.inspect().iter().any(|n| n.kind == 2 && n.text == "2"));
     if choose {
         let row = node(&ui, "Regular").id;
         let pending = tab_menu::open(&mut ui, row);
@@ -82,6 +84,7 @@ fn icon_editor_shares_the_window_and_only_emits_current_tickets() {
         let ids = peers(&ui);
         assert!(send(&mut ui, &frame));
         assert_eq!(peers(&ui), ids);
+        assert!(!ui.inspect().iter().any(|n| n.kind == 2 && n.text == "2"));
         assert_eq!(node(&ui, "Find in page").text, "seed");
         let tile = node(&ui, if mac { "🏠" } else { "Home" }).id;
         event(&mut ui, tile, 0, "");
@@ -133,6 +136,7 @@ fn change_icon_requires_the_consumed_menu_and_exact_source() {
         "find",
         "page",
         "mixed",
+        "decorations",
         "null",
         "gap",
     ] {
@@ -152,6 +156,7 @@ fn change_icon_requires_the_consumed_menu_and_exact_source() {
             "find" => content["find"] = Value::Null,
             "page" => content["toolbar"]["page"] = json!(8),
             "mixed" => content["rename"] = json!({}),
+            "decorations" => decorations::decorate(&mut frame, Host::Mac),
             "null" => content["tab_icon"] = Value::Null,
             "gap" => frame["revision"] = json!(3),
             _ => unreachable!(),

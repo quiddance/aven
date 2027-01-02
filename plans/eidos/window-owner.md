@@ -133,3 +133,32 @@ and [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowTabMe
 include stale saves and focus requests. This is an opt-in composition.
 Native modality, focus delivery, dimensions, keyboard and screen reader
 behavior, motion, persistence and visual comparisons remain open.
+
+## Essential badges and New Tab help · QUI-843
+
+The inactive regular window reuses the [Essential badge](sidebar-view.md#essential-counts--qui-825)
+and [New Tab control](sidebar-view.md#new-tab-row--qui-830). The
+[window owner](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowTransfer.swift)
+can send cached counts, current shortcut help, both or neither. It samples
+admission after the toolbar read. A Mac host supplies the display of its
+current binding. The Windows owner supplies the shortcut and accelerator.
+This delivery never reads a service or creates a new keyboard command.
+
+The [shared host](../../platforms/desktop/desktop-view/src/host.rs)
+checks the current window revision, platform and sidebar presentation.
+Omissions clear previous decorations, including during the handoff to
+Rename or Change Icon. Stale frames leave newer state alone. A malformed
+current frame revokes the display. The tab, page and Find controls retain
+their identities through ordinary updates.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f` and the existing
+QUI-825 and QUI-830 bindings. The [Swift](../../tools/eidos-desktop-check/main.swift)
+and [Rust](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
+peers exercise a synthetic cached inbox and New Tab help on both layouts,
+withdraw them and restore them before invoking New Tab. Tests cover
+[window admission](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowTabMenuTests.swift),
+[scope and replacement](../../platforms/desktop/desktop-view/tests/support/decorations.rs),
+[Rename](../../platforms/desktop/desktop-view/tests/support/rename.rs) and
+[Change Icon](../../platforms/desktop/desktop-view/tests/support/tab_icon.rs).
+Native tooltips, badge geometry, assistive technology, keyboard routing and
+animated transitions still require comparison in a full browser.
