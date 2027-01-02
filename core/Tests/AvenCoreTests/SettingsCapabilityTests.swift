@@ -4,7 +4,10 @@ import XCTest
 final class SettingsCapabilityTests: XCTestCase {
     func testArmourSearchFindsPrivacy() {
         let actions = CommandAction.settings()
-        for query in ["Aven Armour", "armor", "site protection", "content blocking", "ad blocker"] {
+        for query in [
+            "Aven Armour", "armor", "site protection", "content blocking", "ad blocker", "manage exceptions",
+            "exceptions for individual sites",
+        ] {
             XCTAssertEqual(CommandAction.matches(actions, query: query).first?.target, .settings(.privacy), query)
         }
     }
