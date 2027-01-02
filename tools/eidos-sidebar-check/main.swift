@@ -270,6 +270,42 @@ private func checkNewTabHelp(_ directory: URL, workspace: Workspace) throws -> B
         else { return false }
         binding.retire()
     }
+    return try checkFolderMenu(directory)
+}
+
+private func checkFolderMenu(_ directory: URL) throws -> Bool {
+    let parent = AvenFolder(name: "Parent")
+    var folder = AvenFolder(name: "Source")
+    folder.parentID = parent.id
+    let target = AvenFolder(name: "Same")
+    var workspace = Workspace()
+    workspace.spaces[0].folders = [parent, folder, AvenFolder(name: "Same"), target]
+    workspace.spaces[0].nestedOrder = [.folder(folder.id)]
+    let file = directory.appendingPathComponent("folders.json")
+    let original = try JSONEncoder().encode(workspace)
+    try original.write(to: file, options: .withoutOverwriting)
+    let owner = try DesktopWorkspace(path: file.path)
+    let revision = owner.revision
+    let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
+    let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+    for host in [DesktopDynamicPreview.Host.mac, .windows] {
+        guard let shown = binding.present(state) else { return false }
+        let source = DesktopFolderMenu.Source(
+            window: state.windowID, space: state.spaceID, presentation: shown.token, folder: folder.id,
+            host: host, ticket: 1, admitted: true, isPrivate: false, editing: false, sharing: false)
+        guard let frame = binding.presentFolderMenu(state, current: source) else { return false }
+        for id in [state.windowID, state.spaceID, shown.token] { try send(Data(id.uuidString.utf8)) }
+        try send(shown.bytes)
+        try send(frame)
+        guard let reply = readLine() else { return false }
+        let expected = DesktopFolderMenu.Proposal(
+            window: state.windowID, space: state.spaceID, folder: folder.id, action: .move(under: target.id))
+        let event = Data(reply.utf8)
+        guard binding.resolveFolderMenu(event, state: state, current: source) == expected,
+            binding.resolveFolderMenu(event, state: state, current: source) == nil,
+            owner.revision == revision, try Data(contentsOf: file) == original
+        else { return false }
+    }
     return true
 }
 

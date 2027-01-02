@@ -70,11 +70,27 @@ final class DesktopFolderPreview: CustomReflectable {
     }
 
     func content(owner: DesktopWorkspace, source: Source) -> Content? {
-        let state = source.state
+        guard source.admitted, host == nil || host == source.host,
+            let content = Self.visible(owner, state: source.state, folder: folder, preview: true),
+            context == nil || context == content.context
+        else { return nil }
+        let members = content.members
+        switch source.host {
+        case .macOS(_, let revision):
+            guard revision > 0 else { return nil }
+        case .windows(let ticket, let enabled, let visited):
+            guard ticket > 0, enabled.isSubset(of: Set(members.map(\.id))),
+                Set(visited.keys) == Set(members.filter { $0.lastVisitedAt != nil }.map(\.id))
+            else { return nil }
+        }
+        return content
+    }
+
+    static func visible(_ owner: DesktopWorkspace, state: DesktopSidebarState, folder: UUID, preview: Bool) -> Content?
+    {
         let child = state.windowID == owner.primaryWindowID ? nil : state.windowID
-        guard source.admitted, !owner.visiting, host == nil || host == source.host,
+        guard !owner.visiting,
             let revisions = owner.commandRevisions(in: child), child == nil || revisions.window?.owner === owner,
-            context == nil || context == revisions.context,
             let workspace = owner.commandSnapshot(in: child), workspace.selectedSpaceID == state.spaceID,
             let index = workspace.spaceIndex(state.spaceID), owner.spaceIsAccessible(state.spaceID)
         else { return nil }
@@ -83,7 +99,8 @@ final class DesktopFolderPreview: CustomReflectable {
             let header = space.folders.first(where: { $0.id == folder }), header.live == nil
         else { return nil }
         let projection = SidebarRows(space: space, manager: false, openTabIDs: state.loadedTabIDs)
-        guard projection.items.contains(.folder(folder)), header.collapsed || projection.partialFolders.contains(folder)
+        guard projection.items.contains(.folder(folder)),
+            !preview || header.collapsed || projection.partialFolders.contains(folder)
         else { return nil }
         let members = projection.folderTabs[folder] ?? []
         guard members.count <= 4096, members.allSatisfy({ $0.pinned && $0.liveItem == nil }) else { return nil }
@@ -91,14 +108,6 @@ final class DesktopFolderPreview: CustomReflectable {
             guard workspace.canUseProfile(profile, inSpace: space.id), owner.profileIsAccessible(profile) else {
                 return nil
             }
-        }
-        switch source.host {
-        case .macOS(_, let revision):
-            guard revision > 0 else { return nil }
-        case .windows(let ticket, let enabled, let visited):
-            guard ticket > 0, enabled.isSubset(of: Set(members.map(\.id))),
-                Set(visited.keys) == Set(members.filter { $0.lastVisitedAt != nil }.map(\.id))
-            else { return nil }
         }
         return Content(space: space, name: header.name, members: members, context: revisions.context)
     }
