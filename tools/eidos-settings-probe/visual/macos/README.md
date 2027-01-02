@@ -127,3 +127,12 @@ entire viewport including any unused space. No scroll adjustment, scaling
 correction or cropping applies. Inspect repeated results before drawing
 conclusions about selection, spacing or scrolling. No emoji entry, keyboard
 navigation or enclosing sheet is exercised.
+
+Preset captures check selection immediately before and after caching the
+window. Exactly one enabled button must report the expected selection.
+The reference uses SwiftUI accessibility labels, selection and screen
+frames. The candidate checks AppKit buttons and their visible bounds.
+Both require the complete tile inside the visible scroll area. If the
+guest cannot expose the selection or scroll geometry, keep the diagnostic
+and treat the capture as incomplete. Different frame hashes alone cannot
+verify an offscreen selection.
