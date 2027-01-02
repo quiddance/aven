@@ -82,3 +82,14 @@ withdrawal. No keyboard or menu interaction was attempted.
 
 Signed probe SHA-256 `265967de75a6075c3a78da0de032933ce9c3a4c21e4a67d5b45abebff02247ae`.
 Archive SHA-256 `85b8322e5d0b64b1bb98e22c916bd2b10f3b5a88a5d000cc851c64b2efc5a9e2`.
+
+## Compact and titled Filter · QUI-860
+
+On 2 January 2027 UTC the hidden Mac guest passed two isolated runs at
+`ec61cbf7` with Eidos `20a9906b`. The second empty mount checks the
+icon-only 16-point template and the titled cases still check 14 points.
+Both runs checked removal, Reveal and playback. Each mount receives its
+width mode explicitly. Live resizing remains unverified.
+
+Signed probe SHA-256 `2f0982ed7c89c0978b81b8e3b783bd3a1eef4d26ba8708303aa7abdde95de3db`.
+Archive SHA-256 `e037ca08d17b71ad3f209c9dd9ad7ca53bdfc12c555fcad6263c925162d8425d`.

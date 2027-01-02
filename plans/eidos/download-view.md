@@ -273,3 +273,28 @@ search and results. Both platform sources specify these insets. The Mac
 reference chooses its compact filter and system empty presentation.
 Keep the native route active while these differences are open. These
 fixtures exclude populated downloads, scrolling, live focus and motion.
+
+## Header spacing and compact Filter · QUI-860
+
+On 2 January 2027 UTC, checked the search and results insets against
+Aven main `40c5a02f`, Mac LibraryView.swift lines 82 and 106 and Windows
+LibraryView.h lines 1826 and 2496. The regular shared header keeps 12
+logical units above and below the controls. A narrow Mac fixture uses the
+existing compact signal and a 16-point template in a 36-point button.
+The wide fixture still uses the 14-point template and Filter title.
+Automatic width selection and live template replacement remain open.
+
+Repeated the QUI-859 comparison at `ec61cbf7` on Eidos `20a9906b`.
+The reference images were byte-identical to the earlier captures. Both
+builds repeated exactly in each theme. Each frame contains 168,000 pixels.
+
+| Host | Light changed | Dark changed | Report SHA-256 |
+| --- | ---: | ---: | --- |
+| Mac | 23,326 | 23,768 | `aea1fbef889d4dc9b2f1aa842a33a84aa05b2c5daab02b27a634ed263582fd59` |
+| Windows | 16,953 | 16,934 | `a132950e1bb6f08a09c17c52680c1fcc007e7045e639f83b19efd996e19c1e47` |
+
+All four pairs still fail exact comparison. The Mac empty state differs in
+vertical placement, text size and contrast. Windows has differences in
+field bounds and colors. Both search controls still differ in appearance.
+The empty pane excludes the navigation rail, filled searches, progress,
+keyboard interaction and animation. Production routes remain unchanged.
