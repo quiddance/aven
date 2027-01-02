@@ -45,7 +45,7 @@ Use an Apple silicon Mac with Xcode selected and a clean checkout.
 The build needs sibling checkouts of merged [Eidos #61](https://github.com/quiddance/eidos/pull/61)
 `ce3c7a2b74a62684559bd1bfd017007b98723668` and Custos
 `b0ffc57d7b1a659e912b1fc13515b89aa83adf62` with its release archive.
-Only this isolated builder selects the new pin. With dependencies cached, run
+The shipping build keeps its existing SDK pin. With dependencies cached, run
 `python3 tools/eidos-find-probe/browser/mac.py --build-tests`.
 The script stages a temporary Swift package, substitutes MacFindPanel
 at the AvenView Find call site, and links the combined Rust library.
