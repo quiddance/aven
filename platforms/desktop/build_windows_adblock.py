@@ -32,7 +32,10 @@ def main():
     if not all(path.is_dir() for path in libraries):
         parser.error("The explicit Windows SDK lacks the selected architecture's libraries")
     target = "aarch64-pc-windows-msvc" if args.arch == "arm64" else "x86_64-pc-windows-msvc"
-    env = dict(os.environ)
+    sys.path.insert(0, str(ROOT / "tools"))
+    import build_sessions
+
+    env = dict(os.environ, PATH=build_sessions.managed_path())
     env.update(
         CARGO_HOME=str(ROOT / ".local/cargo-home"),
         CARGO_TARGET_DIR=str(ROOT / ".local/adblock-target"),

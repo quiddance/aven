@@ -161,10 +161,11 @@ def main():
         return
     if sys.platform != "darwin":
         raise SystemExit("Use a macOS build host for the Folio editor")
-    if args.test and "AVEN_BUILD_SCRATCH" not in os.environ and os.environ.get("GITHUB_ACTIONS") != "true":
+    if args.test and os.environ.get("GITHUB_ACTIONS") != "true":
         import build_sessions
 
-        raise SystemExit(build_sessions.run(ROOT, "folio", [sys.executable, __file__, "--test"]))
+        if build_sessions.current(ROOT) is None:
+            raise SystemExit(build_sessions.run(ROOT, "folio", [sys.executable, __file__, "--test"]))
     import fcntl
 
     SDK.parent.mkdir(exist_ok=True)

@@ -34,7 +34,7 @@ make build-test SUITE=modules
 python3 tools/build_modules.py --bundle modules/example --test-example
 ```
 
-The last command builds the opt-in AvenUI library in `.local/modules-enabled` and runs focused AvenCore and windowless UI tests. It leaves the installed browser alone. In a module-enabled app the two examples appear in Settings → General, above Updates. Expand **Show details** and use **Open Keyboard Shortcuts**. Leaving General resets local state. Neither example needs an account. A third example appears in Settings → Account with a configured provider.
+The last command builds the opt-in AvenUI library and runs focused AvenCore and windowless UI tests in a disposable session. The library expires at exit. For an active isolated browser test, append `--retain` to stage it in `.local/modules-enabled` and record its cleanup trigger. It leaves the installed browser alone. In a module-enabled app the two examples appear in Settings → General, above Updates. Expand **Show details** and use **Open Keyboard Shortcuts**. Leaving General resets local state. Neither example needs an account. A third example appears in Settings → Account with a configured provider.
 
 For the browser test, stage the example library as `Contents/Frameworks/AvenUI.dylib` in a separate, signed development candidate with matching Chromium and bridge versions. Keep the personal browser untouched. Run the [hidden Settings test](../platforms/macos/Sources/AvenUI/EngineSmokeModules.swift) against that candidate using its engine version.
 

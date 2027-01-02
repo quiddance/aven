@@ -16,6 +16,11 @@ import tempfile
 import time
 from pathlib import Path
 
+if __package__:
+    from .engine import managed_path
+else:
+    from engine import managed_path
+
 ROOT = Path(__file__).resolve().parents[1]
 GIB = 1024**3
 LIMIT = 8 * GIB
@@ -242,7 +247,9 @@ def finish(store, path, record):
 
 def environment(directory):
     env = os.environ.copy()
+    env.pop("SWIFTPM_BUILD_DIR", None)
     env.update(
+        PATH=managed_path(),
         CARGO_TARGET_DIR=str(directory / "cargo"),
         CARGO_BUILD_TARGET_DIR=str(directory / "cargo"),
         CARGO_BUILD_BUILD_DIR=str(directory / "cargo"),
@@ -253,6 +260,8 @@ def environment(directory):
         PYTHONDONTWRITEBYTECODE="1",
         GIT_OPTIONAL_LOCKS="0",
         TMPDIR=str(directory / "tmp"),
+        CLANG_MODULE_CACHE_PATH=str(directory / "tmp/clang"),
+        SWIFTPM_MODULECACHE_OVERRIDE=str(directory / "tmp/swiftpm"),
     )
     return env
 
@@ -319,7 +328,7 @@ def execute(root, command, directory, record, received, timeout):
                     job.wait()
 
 
-def run(root, label, command, timeout=3600):
+def run(root, label, command, timeout=3600, *, cwd=None):
     store = storage(root)
     with lease(store) as lock, cancellation() as received:
         reconcile(store, lock)
@@ -352,7 +361,7 @@ def run(root, label, command, timeout=3600):
         print(f"Build session {directory} · {label} · {branch} · {revision}", flush=True)
         try:
             require(not received, "Session cancelled before launch")
-            code = execute(root, command, directory, record, received, timeout)
+            code = execute(cwd or root, command, directory, record, received, timeout)
             measure(directory, record)
             require(
                 git(root, "rev-parse", "HEAD") == revision
@@ -421,36 +430,82 @@ def audit(root):
         print(f"{size / GIB:7.2f} GiB  {folder}")
 
 
+def current(root):
+    """Only the group released by execute() owns this scratch directory."""
+    if "AVEN_BUILD_SCRATCH" not in os.environ:
+        return None
+    store = storage(root)
+    record = read_record(store / "pending.json")
+    directory = verify(store, record)
+    require(
+        record["source"] == str(root)
+        and record["group"] == os.getpgrp()
+        and not record.get("retiring")
+        and os.environ["AVEN_BUILD_SCRATCH"] == str(directory),
+        "Unowned build session",
+    )
+    return directory
+
+
+def direct(root, command, *, cwd=None):
+    require(command and command[0] in ("cargo", "swift"), "Use run cargo or run swift")
+    require(not any(arg.startswith("@") for arg in command), "Use explicit build arguments")
+    if command[0] == "cargo":
+        require(command[1:2] in (["test"], ["check"], ["build"]), "Expected cargo test, check or build")
+        require(
+            not any(
+                arg.startswith(
+                    ("--target-dir", "--build-dir", "--config", "--artifact-dir", "--out-dir", "--release", "--profile")
+                )
+                or re.match(r"^-[qv]*r", arg)
+                for arg in command
+            ),
+            "Use session defaults for disposable Cargo checks",
+        )
+    else:
+        require(command[1:2] in (["test"], ["build"]), "Expected swift test or build")
+        require(
+            not any(
+                arg.startswith(
+                    (
+                        "--scratch-path",
+                        "--build-path",
+                        "--swift-sdks-path",
+                        "--show-bin-path",
+                        "--triple",
+                        "--destination",
+                        "--cache-path",
+                        "--config-path",
+                        "--security-path",
+                        "--toolset",
+                        "--package-cache-path",
+                        "--skip-build",
+                        "--configuration",
+                        "-c",
+                        "--disable-sandbox",
+                    )
+                )
+                for arg in command
+            ),
+            "Use session scratch",
+        )
+        if sys.platform == "darwin" and command[1] == "test":
+            require(
+                "--filter" in command[: command.index("--") if "--" in command else None],
+                "Select reviewed non-window tests with --filter",
+            )
+    return run(root, " ".join(command[:2]), command, cwd=cwd)
+
+
 def main():
     if sys.argv[1:2] == ["run"]:
-        command = sys.argv[2:]
-        require(command and command[0] in ("cargo", "swift"), "Use run cargo or run swift")
-        if command[0] == "cargo":
-            require(command[1:2] in (["test"], ["check"], ["build"]), "Expected cargo test, check or build")
-            require(
-                not any(
-                    arg.startswith(
-                        ("--target-dir", "--config", "--artifact-dir", "--out-dir", "--release", "--profile")
-                    )
-                    or re.match(r"^-[qv]*r", arg)
-                    for arg in command
-                ),
-                "Use session defaults for disposable Cargo checks",
-            )
-        else:
-            require(command[1:2] in (["test"], ["build"]), "Expected swift test or build")
-            require(
-                not any(arg.startswith(("--scratch-path", "--build-path")) for arg in command), "Use session scratch"
-            )
-            if sys.platform == "darwin" and command[1] == "test":
-                require("--filter" in command, "Select reviewed non-window tests with --filter")
-        return run(ROOT, " ".join(command[:2]), command)
+        return direct(ROOT, sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("test", "status", "audit", "clean"))
     parser.add_argument("--source", type=Path, default=ROOT)
     parser.add_argument(
         "--suite",
-        choices=("sync", "modules", "desktop", "adblock", "folio", "folio-sibling", "module-host"),
+        choices=("sync", "modules", "desktop", "adblock", "folio", "folio-sibling", "folio-host", "module-host"),
         default="sync",
     )
     parser.add_argument("--timeout", type=int, default=3600)
@@ -474,6 +529,8 @@ def main():
             ]
         elif args.suite == "module-host":
             command = [sys.executable, "tools/build_modules.py", "--bundle", "modules/example", "--test-example"]
+        elif args.suite == "folio-host":
+            command = ["sh", "tools/folio-eidos/build.sh"]
         elif args.suite == "folio-sibling":
             command = ["sh", "tools/folio-eidos/check.sh"]
         elif args.suite == "folio":

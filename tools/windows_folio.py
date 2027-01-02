@@ -10,6 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import build_sessions
 from folio_build import ROOT, SDK, pins, verify
 from package_update import check_windows_image
 from windows_custos import TARGETS, digest
@@ -121,7 +122,7 @@ def canvas(args, work):
             "native-static-libs",
         ],
         cwd=work,
-        env={**os.environ, "CARGO_INCREMENTAL": "0"},
+        env={**os.environ, "PATH": build_sessions.managed_path(), "CARGO_INCREMENTAL": "0"},
         text=True,
         stderr=subprocess.STDOUT,
         stdout=subprocess.PIPE,

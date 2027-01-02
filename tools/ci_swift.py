@@ -117,4 +117,6 @@ def run():
 
 
 if __name__ == "__main__":
+    if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("Use a disposable GitHub runner for the unfiltered macOS suite")
     run()

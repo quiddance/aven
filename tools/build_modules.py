@@ -81,7 +81,13 @@ def main():
     parser.add_argument("--bundle", type=Path, required=True, help="Directory of the Rust bundle package")
     parser.add_argument("--eidos", type=Path, default=ROOT.parent / "eidos")
     parser.add_argument("--test-example", action="store_true")
+    parser.add_argument("--retain", action="store_true", help="Keep the example library for an active browser test")
     args = parser.parse_args()
+    import build_sessions
+
+    if build_sessions.current(ROOT) is None and args.test_example and not args.retain:
+        raise SystemExit(build_sessions.run(ROOT, "module-host", [sys.executable, __file__, *sys.argv[1:]]))
+    os.environ["PATH"] = build_sessions.managed_path()
     try:
         build(args.bundle.resolve(), args.eidos.resolve(), args.test_example)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

@@ -70,6 +70,8 @@ Use `make fix FILES="path ..."` only on your own files. Review its edits, resolv
 
 ## Build output retention
 
+**All Aven worktrees use the [host build guard](docs/BUILD_SESSIONS.md#host-guard).** Check `command -v cargo swift` and `make build-status` before local work. In a shell without the guard, run the current session manager explicitly. Never invoke a raw compiler driver through absolute paths, PATH changes, aliases or a stale helper to evade a lease. If an old checkout lacks the current supervisor, use the installed `aven-build` or a fresh task worktree. Keep the exact task sources. Never alter another checkout to install rules.
+
 Use [disposable build sessions](docs/BUILD_SESSIONS.md) for local Cargo checks, focused Swift tests and supported integration suites. Run `make build-status` before and after. Use `make build-clean` for a pending session. Never share a mutable target across worktrees or start a second cache to bypass a blocked session. Keep installations, preserved SDK inputs and guest promotion under their existing managers.
 
 **Leave zero inactive intermediate builds.** The agent that builds, transfers or tests Aven owns cleanup on the Mac and in every guest it uses. This includes the common and task worktrees' `.local` directories, temporary paths, Windows and Linux. Remove disposable outputs as soon as their last test finishes, including on failure, cancellation and supersession. Do this before handoff or another build. Keep small receipts and the evidence needed to reproduce the result.
@@ -81,6 +83,8 @@ Follow the [mandatory cleanup procedure](docs/PLATFORM_DEVELOPMENT.md#build-clea
 ## Build hosts for VM testing
 
 Build test artifacts on the macOS host for every platform tested in a VM, cross-compiling for the guest OS and architecture. Use VMs for installation, execution, debugging and verification, not compilation. A macOS-hosted build still produces the target platform's binaries; do not substitute a macOS application for a Linux or Windows artifact. Keep native host tools and pinned target SDKs/sysroots explicit. If a target cannot yet build on macOS, report the missing capability and qualify the cross-build path rather than silently falling back to an on-VM build.
+
+Use `tools/engine.py`, `platforms/desktop/build.py` or the qualified `make linux-build` path. Staging, GN and Ninja must run under the same shared Chromium lease. Direct compiler launches, private build-host scripts and independent lock files cannot replace that lease. Check the pin with `make chromium-check` before a new engine build. Stop on a mismatch or pending producer. Reconcile it under the documented procedure.
 
 Serialize Chromium compilation across all platform chats, including host cross-builds. Checkpoint the exact owned producer and verify compiler retirement before handing over the slot. Preserve the guest preview, profile, current build, rollback and reusable caches during build-host migration. This policy records the user's cross-platform VM-testing decision of 3 December 2026; it does not imply every platform's host build is already qualified.
 

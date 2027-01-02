@@ -1,6 +1,7 @@
 """Stage the Aven desktop sources in a pinned Chromium checkout and build Chrome."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -112,7 +113,23 @@ def apply_patch_series(chromium: Path, patches: list[Path], *, include: tuple[st
         subprocess.run(["git", "apply"], input=combined, cwd=chromium, check=True)
 
 
-def stage(
+def build_lease(chromium, platform, arch):
+    root = PLATFORMS.parent
+    # Source-only kits and hosted workers have separate isolated storage.
+    if not (root / ".git").exists() or sys.platform == "win32":
+        return contextlib.nullcontext()
+    sys.path.insert(0, str(root / "tools"))
+    import chromium_host
+
+    return chromium_host.cross(root, platform, arch, chromium)
+
+
+def stage(chromium: Path, platform: str, arch: str, **options) -> Path:
+    with build_lease(chromium, platform, arch):
+        return _stage(chromium, platform, arch, **options)
+
+
+def _stage(
     chromium: Path,
     platform: str,
     arch: str,
@@ -400,7 +417,12 @@ def main() -> None:
     elif not args.custos_sdk:
         parser.error("Linux staging requires --custos-sdk from custos/linux/build.py")
     chromium = args.chromium.resolve()
-    output = stage(
+    with build_lease(chromium, args.platform, args.arch):
+        produce(args, chromium, bridge)
+
+
+def produce(args, chromium, bridge):
+    output = _stage(
         chromium,
         args.platform,
         args.arch,
@@ -409,6 +431,8 @@ def main() -> None:
         windows_nightly=args.windows_nightly,
     )
     if args.platform == "windows":
+        import windows_custos
+
         windows_custos.stage(args.custos_sdk, args.arch, chromium / "aven_desktop", chromium / output)
     if bridge:
         destination = chromium / output / bridge.name
@@ -424,7 +448,7 @@ def main() -> None:
     gn = shutil.which("gn")
     autoninja = shutil.which("autoninja")
     if not gn or not autoninja:
-        parser.error("Put the pinned depot_tools on your PATH before building")
+        raise ValueError("Put the pinned depot_tools on your PATH before building")
     run(gn, "gen", output, cwd=chromium)
     run(autoninja, "-C", output, "chrome", cwd=chromium)
     if args.platform == "linux":
