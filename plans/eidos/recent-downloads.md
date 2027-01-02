@@ -47,3 +47,28 @@ cover oversized Mac input and stale actions. [Row tests](../../platforms/desktop
 cover both configurations. These checks use simulated events. Live focus,
 Escape, hit testing, native motion, artwork, file verification, completed-row
 age and host text, opening Finder, drag, menus and paired visuals remain open.
+
+## Open completed files · QUI-852
+
+Reviewed Aven main `40c5a02f` on 2 January 2027 UTC. The Mac compact
+[activation path](../../platforms/macos/Sources/AvenUI/DownloadViews.swift)
+opens an eligible file on one click. The Windows
+[popup](../../platforms/windows/WinUI/DownloadViews.h) exposes an Open
+button named for that file, with a matching tooltip. Library selection
+and double-click behavior are separate.
+
+In the inactive shared preview, the existing title and status form one
+plain Eidos button only when the [owner](download-owner.md) supplies
+`openName`. Mac uses the file name and redacted detail. Windows uses
+Open followed by the file name. Pointer entry alone does nothing.
+Playback and Reveal retain their own targets. The first valid activation
+consumes the whole frame. A later click cannot act on a new file.
+
+The owner requires a completed, unblocked file, present at a validated
+absolute path with a file identity, and an explicit current Open grant
+for the selected profile. The Windows Library action mask cannot grant
+popup Open. Refresh replaces the target even for a change to another
+transfer. Focus continuity remains open. Do not refocus unconditionally.
+Neither the Swift nor the Rust peer opens a file. Both layouts exercise
+the one-use proposal after the previous Reveal exchange. Native keyboard,
+pointer, focus, drag, accessibility and paired rendering need verification.

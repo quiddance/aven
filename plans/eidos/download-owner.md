@@ -34,6 +34,10 @@ UUIDs and a named action included in the projection. Legacy playback uses
 pause, resume or cancel. [Opt-in Library menus](download-view.md#library-actions--qui-848)
 use a `menu.` prefix. The [direct Reveal control](download-view.md#direct-download-actions--qui-850)
 uses `reveal` and requires current, matching file evidence.
+[Compact Open](recent-downloads.md#open-completed-files--qui-852)
+uses `open` only when independent `recentOpen` permission was granted.
+It defaults to false. Recheck the exact file, current presentation,
+access and transfer generation before returning a proposal.
 A recognized choice consumes the frame before another synchronous read.
 The selected scope, row identity, running state, title and relevant live
 capability must still match. Byte progress alone may change. A returned

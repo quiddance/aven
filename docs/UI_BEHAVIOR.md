@@ -6470,6 +6470,10 @@ Only one verified local fixed-drive file is offered, as a copy. There is no text
 
 The behavioral sources are Aven QUI-245, QUI-236 and macOS PR #115 at `3e41bc8c`, reviewed 26 December 2026. The implementation uses Aven’s `DownloadDragGate`, `DesktopDownloadDrag`, desktop `download_index`, Chromium 159 download items, Windows `window.cc`, `media_drag.h` and WinUI `DownloadDrag.h`, `DownloadViews.h` and `LibraryView.h`. See `DesktopDownloadDragTests`, `download_recent_test.py`, `download_hover_open_test.py` and `download_rename_test.py`. Side-by-side layout, shared Quick View and a custom drag label remain follow-up work. Explorer, Chromium file input, Narrator, themes and touch need native qualification.
 
+### Recent Downloads Open preview · 2 January 2027 UTC
+
+In the [inactive Eidos preview](../plans/eidos/recent-downloads.md#open-completed-files--qui-852), activating the name and detail of an eligible completed file proposes Open once. Hover alone never opens a file. The Windows tooltip matches the Open button name. Mac uses the file name and detail for accessibility and keeps Show in Finder separate. Removal, permission changes, dismissal and another accepted action invalidate the request. A refresh replaces the button and may lose keyboard focus. Live file opening and keyboard behavior remain unverified.
+
 ### Windows Downloads hover file opening — 11 December 2026
 
 A completed, openable recent-download row in the sidebar hover popup is an **Open filename** button. One click opens that file through Chromium's explicit download-open action; Enter/Space and accessibility Invoke use the same action. The full Downloads drawer retains its separate single-click preview and double-click Open behavior. Merely hovering never opens a file or changes page focus. Pause, Resume and Cancel remain separate controls and do not trigger Open. The existing compact row geometry, adaptive palette, popup delays, dismissal, motion and reduced-motion behavior remain in place.
