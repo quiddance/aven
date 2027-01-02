@@ -34,52 +34,17 @@ jobs:
               [DllImport("user32.dll")]
               public static extern IntPtr GetForegroundWindow();
               [StructLayout(LayoutKind.Sequential)]
-              struct MouseInput {
-                  public int x, y;
-                  public uint data, flags, time;
-                  public UIntPtr extra;
-              }
-              [StructLayout(LayoutKind.Sequential)]
-              struct Input {
-                  public uint type;
-                  public MouseInput mouse;
-              }
-              [StructLayout(LayoutKind.Sequential)]
-              struct Point { public int x, y; }
+              public struct Point { public int x, y; }
               [DllImport("user32.dll")]
-              static extern bool SetCursorPos(int x, int y);
+              public static extern IntPtr WindowFromPoint(Point point);
               [DllImport("user32.dll")]
-              static extern bool GetCursorPos(out Point point);
-              [DllImport("user32.dll")]
-              static extern IntPtr WindowFromPoint(Point point);
-              [DllImport("user32.dll")]
-              static extern uint SendInput(uint count, Input[] input, int size);
+              public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
               [DllImport("user32.dll", CharSet=CharSet.Unicode)]
               static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int length);
-              public static string Kind(IntPtr hwnd) {
+              public static bool CoreWindow(IntPtr hwnd) {
                   var name = new System.Text.StringBuilder(256);
                   GetClassName(hwnd, name, name.Capacity);
-                  switch (name.ToString()) {
-                      case "Windows.UI.Core.CoreWindow": return "shell";
-                      case "ApplicationFrameWindow": return "frame";
-                      case "Shell_TrayWnd": return "taskbar";
-                      case "ConsoleWindowClass": return "console";
-                      case "Progman": return "desktop";
-                      case "#32770": return "dialog";
-                      case "LockScreenBackstopFrame": return "locked";
-                      case "Credential Dialog Xaml Host": return "login";
-                      default: return "other";
-                  }
-              }
-              public static string TryInput(IntPtr owned, int x, int y, bool click) {
-                  Point point;
-                  if (owned == IntPtr.Zero || !SetCursorPos(x, y)) return "position";
-                  if (!GetCursorPos(out point) || point.x != x || point.y != y) return "moved";
-                  if (WindowFromPoint(point) != owned) return "covered-" + Kind(WindowFromPoint(point));
-                  var inputs = new Input[click ? 2 : 1];
-                  inputs[0].mouse.flags = click ? 2u : 1u;
-                  if (click) inputs[1].mouse.flags = 4;
-                  return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == inputs.Length ? "sent" : "refused";
+                  return name.ToString() == "Windows.UI.Core.CoreWindow";
               }
               public static bool ReceivesInput() {
                   int value, needed;
@@ -97,27 +62,30 @@ jobs:
               $window.Show()
               $owner = [Windows.Interop.WindowInteropHelper]::new($window).Handle
               if (!$window.IsVisible -or $owner -eq [IntPtr]::Zero) { throw 'No WPF window' }
-              foreach ($mode in 'activate', 'move', 'click') {
-                  $sent = 'none'
-                  if ($mode -ne 'activate') {
-                      $window.Topmost = $true
-                      $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-                      $center = $window.PointToScreen([Windows.Point]::new(160, 100))
-                      $sent = [DesktopProbe]::TryInput($owner, $center.X, $center.Y, ($mode -eq 'click'))
-                      Start-Sleep -Milliseconds 500
-                  }
-                  $active = $window.Activate()
-                  $samples = 0
-                  for ($i = 0; $i -lt 4; $i++) {
-                      Start-Sleep -Milliseconds 500
-                      $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-                      if ([DesktopProbe]::GetForegroundWindow() -eq $owner) { $samples++ }
-                  }
-                  $inputDesktop = [DesktopProbe]::ReceivesInput()
-                  $hasForeground = [DesktopProbe]::GetForegroundWindow() -ne [IntPtr]::Zero
-                  Write-Host "Mode=$mode Foreground=$([DesktopProbe]::Kind([DesktopProbe]::GetForegroundWindow())) Sent=$sent Input desktop=$inputDesktop Foreground present=$hasForeground Activated=$active Samples=$samples/4"
-                  if ($samples -eq 4) { break }
+              $active = $window.Activate()
+              $samples = 0
+              for ($i = 0; $i -lt 4; $i++) {
+                  Start-Sleep -Milliseconds 500
+                  $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+                  if ([DesktopProbe]::GetForegroundWindow() -eq $owner) { $samples++ }
               }
+              $center = $window.PointToScreen([Windows.Point]::new(160, 100))
+              $point = [DesktopProbe+Point]::new()
+              $point.x = $center.X
+              $point.y = $center.Y
+              $front = [DesktopProbe]::GetForegroundWindow()
+              $kind = 'other'
+              if ([DesktopProbe]::CoreWindow($front) -and [DesktopProbe]::WindowFromPoint($point) -eq $front) {
+                  $kind = 'covered'
+                  [uint32]$processId = 0
+                  $null = [DesktopProbe]::GetWindowThreadProcessId($front, [ref]$processId)
+                  $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
+                  foreach ($name in 'LockApp','ShellExperienceHost','StartMenuExperienceHost','SearchHost','WWAHost','CloudExperienceHostBroker','TextInputHost','Widgets','ApplicationFrameHost') {
+                      if ($process.ProcessName -eq $name) { $kind = $name }
+                  }
+              }
+              $inputDesktop = [DesktopProbe]::ReceivesInput()
+              Write-Host "Mode=activate Input desktop=$inputDesktop Foreground=$kind Activated=$active Samples=$samples/4"
           } finally {
               $window.Close()
           }
