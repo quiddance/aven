@@ -90,12 +90,17 @@ private final class EssentialsHost {
             guard visible(view), view.bounds.size == CGSize(width: 24, height: 24),
                 let bitmap = view.image?.cgImage(forProposedRect: nil, context: nil, hints: nil),
                 bitmap.width == 1, bitmap.height == 1,
-                let pixel = NSBitmapImageRep(cgImage: bitmap).colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB)
+                let space = CGColorSpace(name: CGColorSpace.sRGB),
+                let sample = CGContext(
+                    data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+                let bytes = sample.data?.assumingMemoryBound(to: UInt8.self)
             else { fatalError("Missing decoded Essential favicon") }
-            precondition(
-                [pixel.redComponent, pixel.greenComponent, pixel.blueComponent, pixel.alphaComponent].map {
-                    Int(($0 * 255).rounded())
-                } == [41, 109, 233, 255])
+            // Compare in the decoder's 8-bit sRGB format without a device color round trip.
+            sample.setBlendMode(.copy)
+            sample.draw(bitmap, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let rgba = withExtendedLifetime(sample) { Array(UnsafeBufferPointer(start: bytes, count: 4)) }
+            precondition(rgba == [41, 109, 233, 255], "Unexpected decoded RGBA \(rgba)")
         }
         let labels = controls(tile, NSTextField.self).filter { !$0.stringValue.isEmpty }
         precondition(labels.count == 1 && visible(labels[0]) && labels[0].stringValue == text)
