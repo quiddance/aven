@@ -9,6 +9,12 @@ Settings pane, diagnostic control or effect handler. The host supplies both
 values independently. Changing one sends only its proposed new value.
 The owner must validate the session and revision before updating the draft.
 
+The [setup owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSetupBlocking.swift)
+checks the current opening, target profiles, step, capability and draft
+before accepting a proposed change. It shares the single-use delivery
+logic with Settings. The [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopProtectionPresentationTests.swift)
+exercise revocation and disabled controls.
+
 The version 1 object carries window and session UUIDs, a positive revision,
 style (`mac` or `windows`), and Boolean `ads`, `trackers` and `enabled`.
 The group accepts at most 4,096 bytes. A change emits
