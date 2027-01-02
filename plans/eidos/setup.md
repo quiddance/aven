@@ -60,6 +60,10 @@ requests each change in turn and checks the owner's refreshed values.
 
 ## Default browser decision · QUI-878
 
+The [setup owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSetupDefault.swift)
+accepts an immediate report for a single matching Windows request and
+rejects retired sessions, replaced drafts and obsolete observations.
+
 [SetupDefaultBrowser](../../platforms/desktop/settings-view/src/default_browser.rs)
 uses General’s default-browser action control and Windows association
 messages with its own setup session. The version 1 object carries window
@@ -100,6 +104,11 @@ request runs here. Navigation labels, return-to-app refresh, OS prompts,
 native accessibility and visual parity remain outside this preview.
 
 ## Search engine choice · QUI-879
+
+On 2 January 2027 UTC the [search owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSetupSearch.swift)
+used the ordered AvenCore SearchEngine catalog and setup scope. The
+[owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopGeneralSettingsTests.swift)
+cover default browser reports, search changes and stale proposals.
 
 [SetupSearch](../../platforms/desktop/settings-view/src/setup/search.rs)
 mounts the Eidos radio group using the ordered catalog supplied by the
