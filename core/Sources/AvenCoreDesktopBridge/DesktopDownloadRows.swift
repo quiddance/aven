@@ -67,7 +67,8 @@ final class DesktopDownloadRows {
         var scope: Scope
         var workspace: Workspace
         var accessRevision: UInt64
-        /// In native list order on Mac. On Windows supply all admitted transfers before truncation.
+        /// Preserve repository page order for filtered Library results on both hosts.
+        /// Legacy Windows snapshots supply all admitted transfers before truncation.
         var items: [Item]
         var filter: Filter? = nil
     }
@@ -228,7 +229,8 @@ final class DesktopDownloadRows {
         }
         // Reserve one menu per opted-in row and allow outgoing rows to coexist during replacement.
         guard !menus || items.filter({ $0.capabilities != nil }).count <= 16 else { return nil }
-        if host == .mac { return (identity, items, 0) }
+        // Running-first ranking and aggregate transfer counts belong to the Windows transfer list.
+        if host == .mac || grant != nil { return (identity, items, 0) }
         let count = items.filter { $0.record.state == .running }.count
         items.sort {
             let running = $0.record.state == .running

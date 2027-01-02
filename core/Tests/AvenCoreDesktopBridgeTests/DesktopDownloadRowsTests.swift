@@ -990,7 +990,7 @@ extension DesktopDownloadRowsTests {
         func date(_ day: Int, _ hour: Int) throws -> Date {
             try XCTUnwrap(calendar.date(from: DateComponents(year: 2024, month: 2, day: day, hour: hour)))
         }
-        var first = item("First.txt")
+        var first = item("First.txt", .complete)
         first.record.started = try date(12, 14)
         var second = item("Second.txt", .running, 1)
         second.record.started = try date(12, 12)
@@ -1000,16 +1000,18 @@ extension DesktopDownloadRowsTests {
         let newer = DownloadPresentation.day(first.record.started)
         let older = DownloadPresentation.day(last.record.started)
         for host in [Owner.Host.mac, .windows] {
-            var selected = selection(host == .windows ? [last, second, first] : [first, second, last])
+            var selected = selection([first, second, last])
             selected.filter = .init(value: DownloadFilter(), revision: UUID(), profiles: [profile])
             let owner = Owner(host: host, window: window, menus: true) { selected }
             let (stamp, frame) = try show(owner)
             XCTAssertNil(frame.empty)
+            XCTAssertEqual(frame.rows.map(\.title), ["First.txt", "Second.txt", "Last.txt"])
             XCTAssertEqual(frame.rows.map(\.day), [newer, nil, older])
             let pause = try event(frame, "menu.pause", 1)
             selected.items.removeAll { $0.record.id == first.record.id }
             let (current, refreshed) = try show(owner)
             XCTAssertEqual(refreshed.rows.map(\.day), [newer, older])
+            XCTAssertFalse(refreshed.rows[0].status.contains("transfers"))
             XCTAssertEqual(refreshed.rows.map(\.id), frame.rows.dropFirst().map(\.id))
             XCTAssertNil(owner.resolve(pause, from: stamp))
             let next = try event(refreshed, "menu.pause")

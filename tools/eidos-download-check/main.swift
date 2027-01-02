@@ -163,7 +163,7 @@ private func exchange(_ host: Rows.Host) throws -> Bool {
     images.kind = .image
     guard try checkFilter(result.value, expecting: images) else { return false }
     selected.items = []
-    guard try checkFilter(images, expecting: result.value) else { return false }
+    guard try checkFilter(images, expecting: result.value), readLine() == "clear" else { return false }
     var complete = DownloadFilter()
     complete.state = .complete
     return try checkFilter(DownloadFilter(), expecting: complete)

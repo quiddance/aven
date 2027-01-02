@@ -221,7 +221,7 @@ fn main() {
                 "Search Downloads",
                 "Example",
                 false,
-                |_, _, _| true,
+                |generation, text, clear| generation == 1 && clear && text.is_empty(),
             );
         },
         record(),
@@ -229,17 +229,20 @@ fn main() {
     .unwrap();
     library.on_snapshot(|_| Ok(()));
     assert!(downloads.apply(revision, lifetime, bytes.as_bytes()));
-    let search = |ui: &Ui| {
+    let search = |ui: &Ui, cleared: bool| {
         let input = ui
             .inspect()
             .into_iter()
             .find(|n| n.label == "Search Downloads")
             .unwrap();
-        assert_eq!(input.text, "Example");
-        assert_eq!(field.as_ref().unwrap().generation(), Some(0));
+        assert_eq!(input.text, if cleared { "" } else { "Example" });
+        assert_eq!(
+            field.as_ref().unwrap().generation(),
+            Some(u64::from(cleared))
+        );
         input.id
     };
-    let original = search(&library);
+    let original = search(&library, false);
     let button = library
         .inspect()
         .into_iter()
@@ -247,7 +250,7 @@ fn main() {
         .unwrap();
     let menu = native_menu::open_button(&mut library, button.id, 0);
     native_menu::invoke(&mut library, &menu, 1);
-    assert_eq!(search(&library), original);
+    assert_eq!(search(&library, false), original);
     let (rev, life, data) = sent.take().unwrap();
     assert_eq!((rev, life), (revision, lifetime));
     assert_eq!(data, format!("1|{window}|{token}|filter|reset").as_bytes());
@@ -257,12 +260,23 @@ fn main() {
         (3, 1, "reset", Some("No Matches")),
         (4, 6, "status.2", Some("No Downloads Yet")),
     ] {
+        if next == 4 {
+            let clear = library
+                .inspect()
+                .into_iter()
+                .find(|n| n.label == "Clear Search")
+                .unwrap();
+            assert!(click(&mut library, clear.id));
+            assert_eq!(search(&library, true), original);
+            println!("clear");
+        }
         io::stdout().flush().unwrap();
         let (revision, lifetime, bytes) = read();
         assert_eq!((revision, lifetime), (next, next));
         let frame: serde_json::Value = serde_json::from_str(&bytes).unwrap();
         let token = frame["token"].as_str().unwrap();
         assert!(downloads.apply(revision, lifetime, bytes.as_bytes()));
+        assert_eq!(search(&library, next == 4), original);
         let nodes = library.inspect();
         if let Some(message) = empty {
             assert!(nodes.iter().any(|n| n.text == message));

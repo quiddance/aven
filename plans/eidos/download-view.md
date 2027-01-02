@@ -214,3 +214,32 @@ a rejected frame or close. A row refresh can dismiss the menu on Eidos
 #63. Verify continuity during progress, keyboard focus and dismissal,
 real width negotiation, announcements, motion and paired native rendering
 before activation.
+
+## Library result groups · QUI-856
+
+Reviewed Aven main `40c5a02f` on 2 January 2027 UTC. With a filter
+snapshot the [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopDownloadRows.swift)
+preserves repository page order on both platforms. The Windows
+[index](../../platforms/desktop/chromium/download_index.cc) orders by
+descending start time and descending identifier for ties. Active transfers
+stay in place. The compact Windows preview retains its running-first order.
+
+The first item and each local day boundary receive a heading using
+[DownloadPresentation.day](../../core/Sources/AvenCore/MediaAndCapture.swift).
+A finite date outside the supported range suppresses headings for the
+whole page. A nonfinite date still withdraws the page. The [shared view](../../platforms/desktop/download-view/src/results.rs)
+places each heading before the corresponding row without adding a control.
+Windows exposes a level-two heading and a polite empty-result title.
+Compare locale-specific dates with the existing Windows calendar formatter
+before enabling this path.
+
+Only an admitted empty result can supply an empty reason. Both the
+[Mac list](../../platforms/macos/Sources/AvenUI/DownloadViews.swift)
+and the Windows [owner](../../platforms/windows/chromium/window.cc)
+and [view](../../platforms/windows/WinUI/LibraryView.h) distinguish an
+empty query from a search. Choosing a filter alone does not create
+a search. A clear, rejection or loss of access removes the message.
+The [paired exchange](../../tools/eidos-download-check/main.swift)
+checks image filtering, reset and explicit search clearing. Synthetic
+checks do not establish native wrapping, localized date parity,
+scroll position, keyboard focus or screen reader output.
