@@ -6,7 +6,9 @@ import SwiftUI
     import AvenKit
 #endif
 #if REFERENCE
-    @testable import AvenUI
+    #if !NEW_TAB
+        @testable import AvenUI
+    #endif
 #else
     import EidosHost
 
@@ -62,6 +64,8 @@ private enum ProfileCapture {
                 Set(presets.map(\.symbol)).count == presets.count,
                 presets.allSatisfy({ AvenIconCatalog.commands(for: $0.symbol)?.isEmpty == false })
             else { throw Issue.resources }
+        #elseif REFERENCE && NEW_TAB
+            guard AvenIconCatalog.commands(for: "plus")?.isEmpty == false else { throw Issue.resources }
         #elseif REFERENCE
             guard AvenIconCatalog.commands(for: "person.crop.circle.fill") != nil else { throw Issue.resources }
         #else
@@ -84,7 +88,9 @@ private enum ProfileCapture {
         try record(
             ["platform": "macos", "run": run, "revision": sourceRevision, "build": build, "frames": manifest],
             to: dest.appendingPathComponent("manifest.json"))
-        #if PRESETS
+        #if NEW_TAB
+            print("PASS captured \(manifest.count) synthetic New Tab frames")
+        #elseif PRESETS
             print("PASS captured \(manifest.count) synthetic preset frames")
         #else
             print("PASS captured \(manifest.count) synthetic Profiles frames")
@@ -96,7 +102,9 @@ private enum ProfileCapture {
         NSApp.appearance = appearance
         let scheme: ColorScheme = frame.dark ? .dark : .light
         let size = frame.size
-        #if REFERENCE && PRESETS
+        #if REFERENCE && NEW_TAB
+            let content = ReferenceNewTab()
+        #elseif REFERENCE && PRESETS
             let content = ReferencePresets(symbol: .constant(SpaceSymbols.presets[frame.preset].symbol))
         #elseif REFERENCE
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -128,7 +136,9 @@ private enum ProfileCapture {
                 .buttonStyle(.bordered)
         #else
             let registry = EidosNativeRegistry()
-            #if PRESETS
+            #if NEW_TAB
+                let pointer = aven_new_tab_capture_create(1, Float(size.width))
+            #elseif PRESETS
                 for preset in SpaceSymbols.presets {
                     registry.registerTemplateImage(preset.symbol, image: AvenIcon.image(preset.symbol, size: 16))
                     guard registry.hasTemplateImage(preset.symbol) else { throw Issue.resources }
@@ -143,7 +153,9 @@ private enum ProfileCapture {
             host.onIntent = { _ in preconditionFailure("Unexpected Profiles action") }
             host.lifecycle(0)
             host.resize(size)
-            guard host.updateSnapshot(Data(String(frame.index).utf8)) else { throw Issue.state }
+            #if !NEW_TAB
+                guard host.updateSnapshot(Data(String(frame.index).utf8)) else { throw Issue.state }
+            #endif
             let content = MountedProfiles(host: host)
         #endif
         let root = NSHostingView(
@@ -156,6 +168,12 @@ private enum ProfileCapture {
         window.contentView = root
         defer { window.close() }
         window.center()
+        #if NEW_TAB
+            // Keep both native controls at rest without moving the guest pointer.
+            if window.frame.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation) {
+                window.setFrameOrigin(NSPoint(x: window.frame.minX, y: window.frame.minY + 120))
+            }
+        #endif
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         let deadline = ContinuousClock.now + .seconds(5)
