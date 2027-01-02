@@ -211,12 +211,14 @@ constexpr int widths[] = {560, 460};
 constexpr bool fullSurface = footer || regularTab || newTab || downloads;
 constexpr int stateCount = footer ? 4 : regularTab ? 3 : fullSurface ? 1 : 2;
 constexpr int margin = fullSurface ? 0 : 50;
-constexpr int contentHeight = footer       ? 44
-                              : downloads  ? 400
-                              : regularTab ? 37
-                              : newTab     ? 36
-                              : presets    ? 190
-                                           : 176;
+constexpr int contentHeight =
+    footer       ? aven::desktop::appearance::kSidebarFooterReservedHeight
+    : downloads  ? 400
+    : regularTab ? 37
+    : newTab     ? 36
+    : presets    ? 190
+                 : 176;
+constexpr int logicalHeight = footer ? 44 : contentHeight;
 constexpr int height = fullSurface ? contentHeight : 216;
 constexpr int inset = (height - contentHeight) / 2;
 constexpr auto& catalog = aven::winui::kSpaceIcons;
@@ -737,19 +739,19 @@ struct FooterButtons {
               "wrong footer control state");
       const auto point =
           button.TransformToVisual(surface).TransformPoint({0, 0});
-      Require(point.X == left[i] && point.Y == 4, "wrong footer placement");
+      Require(point.X == left[i] && point.Y == 8, "wrong footer placement");
       Require(Glyph(button, glyphs[i], sizes[i]), "missing footer artwork");
       if (!reference && (i == 1 || i == 2))
         Require(
             AX::GetItemStatus(button) == (i == selected ? L"Selected" : L""),
             "wrong footer selection");
       if (pixels) {
-        const auto fill = pixels + 4 * (18 * 320 + left[i] + 3);
+        const auto fill = pixels + 4 * (22 * 320 + left[i] + 3);
         if (reference)
           Require((std::memcmp(fill, expected, 4) != 0) == (i == selected),
                   "wrong native footer fill");
         bool ink = false;
-        for (int y = 8; y < 28; ++y)
+        for (int y = 12; y < 32; ++y)
           for (int x = left[i] + 4; x < left[i] + 24; ++x)
             ink |= std::memcmp(pixels + 4 * (y * 320 + x), fill, 4) != 0;
         Require(ink, "blank footer artwork");
@@ -817,18 +819,25 @@ struct Probe : HiddenHost<Probe> {
       return;
     }
 #endif
+    controls::StackPanel header;
+    header.Spacing(12);
 #ifdef AVEN_FOOTER_CAPTURE
+    // AvenView reserves this whole row around SidebarSpaces::Footer().
+    controls::Border reserved;
+    reserved.MinHeight(aven::desktop::appearance::kSidebarFooterReservedHeight);
+    surface.Children().Append(reserved);
     if (reference) {
       owner = std::make_unique<aven::winui::FooterOwner>();
-      surface.Children().Append(
-          owner->Create(theme == xaml::ElementTheme::Dark, index));
+      reserved.Child(owner->Create(theme == xaml::ElementTheme::Dark, index));
       panel.Children().Append(surface);
       return;
     }
-#endif
-    controls::StackPanel header;
-    header.Spacing(12);
+    header.Height(logicalHeight);
+    header.VerticalAlignment(xaml::VerticalAlignment::Center);
+    reserved.Child(header);
+#else
     surface.Children().Append(header);
+#endif
 #ifdef AVEN_REGULAR_TAB_CAPTURE
     if (reference) {
       tab = std::make_unique<aven::winui::SidebarSpacesTest>();
@@ -883,7 +892,7 @@ struct Probe : HiddenHost<Probe> {
       });
       candidate.root.RequestedTheme(theme);
       Check(eidos_windows_host_resize(candidate.host, static_cast<float>(width),
-                                      contentHeight));
+                                      logicalHeight));
       if (downloads)
         candidate.Snapshot("empty");
       header.Children().Append(slot);
@@ -923,6 +932,12 @@ struct Probe : HiddenHost<Probe> {
                         .ActualHeight() <= contentHeight,
             "content exceeds viewport");
 #ifdef AVEN_FOOTER_CAPTURE
+    const auto reserved = surface.Children().GetAt(0).as<controls::Border>();
+    const auto row = reserved.Child().as<xaml::FrameworkElement>();
+    Require(reserved.ActualHeight() == height &&
+                row.ActualHeight() == (reference ? 36 : logicalHeight) &&
+                row.TransformToVisual(surface).TransformPoint({0, 0}).Y == 4,
+            "wrong reserved footer row");
     FooterButtons buttons;
     buttons.Inspect(surface);
     buttons.Verify(surface, theme, index, pixels);
@@ -1016,7 +1031,8 @@ struct Probe : HiddenHost<Probe> {
               co_await ui;
               Require(!window.Visible(), "capture window became visible");
             }
-            phase = downloads    ? "empty Downloads"
+            phase = footer       ? "render footer"
+                    : downloads  ? "empty Downloads"
                     : regularTab ? "regular tab"
                     : newTab     ? "render New Tab"
                     : presets    ? "render presets"
