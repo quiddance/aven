@@ -123,6 +123,7 @@ impl DesktopView {
         let mut sidebar = None;
         let mut heading = None;
         let mut footer = None;
+        let mut viewport = None;
         let pins = emit.clone();
         let empty = emit.clone();
         let commands = CommandSlot::new();
@@ -159,13 +160,16 @@ impl DesktopView {
                 },
             );
         };
-        ui.row(body, |ui| {
+        let body = ui.row(body, |ui| {
             let column = ui.column(style! {}, |ui| {
                 let activate = move |intent| {
                     clicks(Intent::Sidebar(intent));
                 };
-                let (mut view, title) =
-                    SidebarView::mount_with_heading_slot(ui, activate, menu, |ui| {
+                let (mut view, title) = SidebarView::mount_with_row_layout(
+                    ui,
+                    activate,
+                    menu,
+                    |ui| {
                         platform.map(|host| {
                             (
                                 host,
@@ -174,7 +178,15 @@ impl DesktopView {
                                 }),
                             )
                         })
-                    });
+                    },
+                    |ui, rows| {
+                        if platform.is_some() {
+                            viewport = Some(ui.scroll(style! {}, rows));
+                        } else {
+                            rows(ui);
+                        }
+                    },
+                );
                 heading = title;
                 if let Some((edit, finish)) = rename {
                     view = view.with_rename(edit, finish);
@@ -182,8 +194,8 @@ impl DesktopView {
                 sidebar = Some(view);
                 footer = footer_emit.map(|send| host::footer::Slot::mount(ui, send));
             });
-            if let Some(slot) = &footer {
-                slot.constrain(&column);
+            if let (Some(slot), Some(list)) = (&footer, viewport.as_ref()) {
+                slot.constrain(&column, list);
             }
             if with_page {
                 let shield = dismiss.map(|send| |ui: &mut Ui| commands.mount_shield(ui, send));
@@ -201,6 +213,11 @@ impl DesktopView {
                 mount_find(ui);
             }
         });
+        if !with_page {
+            if let Some(slot) = &footer {
+                slot.fill_available(&body);
+            }
+        }
         Self {
             window,
             page,

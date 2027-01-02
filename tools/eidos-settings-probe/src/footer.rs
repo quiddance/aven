@@ -56,6 +56,16 @@ fn samples(mac: bool) -> [Sample; 5] {
                     .unwrap()
                     .remove("replace_query");
             }
+            if index >= 2 {
+                // Exercise the same controls after growing from one to 64 tab rows.
+                let rows = content["sidebar"]["rows"].as_array_mut().unwrap();
+                for i in 2..=64 {
+                    rows.push(json!({"regular":{"tab":{
+                        "id":format!("AAAAAAAA-BBBB-CCCC-DDDD-00000011{i:04}"),
+                        "title":format!("Page {i}"),"active":false,"selected":false
+                    }}}));
+                }
+            }
             content["footer"] = json!({
                 "style":if mac {"mac"} else {"windows"}, "width":320, "right":index == 1,
                 "downloadsLabel":if mac {"View Library"} else {"Downloads"},"newTabOnly":false,

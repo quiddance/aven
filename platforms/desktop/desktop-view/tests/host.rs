@@ -980,3 +980,6 @@ mod page_loading;
 
 #[path = "support/footer.rs"]
 mod footer;
+
+#[path = "support/sidebar_scroll.rs"]
+mod sidebar_scroll;
