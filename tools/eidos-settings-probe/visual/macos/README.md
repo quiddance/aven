@@ -219,3 +219,47 @@ Compare the entire original viewport. Require four
 `PASS captured 4 synthetic loading frames` results, four manifests,
 the required matrix and sixteen raw captures across both repeats.
 Do not accept a static capture as evidence of animation or input.
+
+## Empty Downloads body · QUI-859
+
+Use the host build command above with `--empty-downloads`. Supply the
+clean main checkout at `40c5a02ff465a0097dd6cb204c49282e9c7a5246`, its
+verified AvenUI debug objects, release Custos archive and pinned
+LoricaPreferences `d7d62a53e542f9364216e255d63cfd0d02608d61`. Use the
+same clean Eidos #63 tree as the preset check. Verify the candidate
+Settings probe archive exports `aven_download_empty_probe_create`.
+The bounded output slot is `.local/visual-empty-downloads-mac` with
+`ProfileReference` and `ProfileMounted`.
+
+First-party source review on 2 January 2027 used main
+[LibraryView.swift](../../../../platforms/macos/Sources/AvenUI/LibraryView.swift)
+and [DownloadViews.swift](../../../../platforms/macos/Sources/AvenUI/DownloadViews.swift).
+The builder verifies both files and forms a temporary reference from
+LibraryView lines 81–91, 96–98 and 104–116. Those bytes have SHA-256
+`248ff15af841d6c2c069b165855589b7698acea4f7b7cf60996d470284009c73`.
+The wrapper fixes the section to Downloads, retaining the original layout,
+prompt, search field, Filter menu and real DownloadList. It excludes the
+section switch, other cases and outer navigation rail. Original sources
+remain untouched. The reference uses a new synthetic Work profile, unique
+pasteboard, temporary state and empty download index per frame, with no
+engine or download file watcher. The store can still reconcile its empty
+index asynchronously. The collector checks for an empty query, no rows,
+no failure, no selection, no previews or pages before and after capture.
+
+Use the disposable guest procedure above. Stage the verified
+`Aven_AvenKit.bundle` for both programs and `AvenIcons.ttf` and `LICENSE`
+for the candidate. The candidate receives the [empty snapshot](../../src/download_filter.rs)
+with the shared search field, a 14-point Filter template and a bold
+48-point empty icon. It requires the Mac prompt and accessible name
+`Search Downloads…`. No editor or menu interaction is performed.
+
+Each independent run produces two 420 × 400 point viewports,
+`light-420-empty.raw` and `dark-420-empty.raw`, and one manifest.
+Use the same reference, candidate, candidate repeat and reference repeat
+sequence and strict paired comparison above. Require the
+`PASS captured 2 empty Downloads body frames` message per run.
+Both sides check window focus, pointer exclusion, visible controls or
+scroll viewport, opaque output and separate header and empty content ink.
+All pixels remain in the comparison, including unused space and any layout
+differences. This covers the resting Downloads body only. Populated rows,
+loading, menus, search editing and the complete Library remain outside it.

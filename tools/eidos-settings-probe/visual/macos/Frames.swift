@@ -24,7 +24,13 @@ struct Frame {
     let width: Int
     let index: Int
 
-    #if LOADING
+    #if EMPTY_DOWNLOADS
+        static let widths = [420]
+        static let journey = "library-downloads"
+        var size: CGSize { CGSize(width: CGFloat(width), height: 400) }
+        var state: String { "empty" }
+        var selection: String { "none" }
+    #elseif LOADING
         static let widths = [320]
         static let journey = "page-loading"
         var size: CGSize { CGSize(width: CGFloat(width), height: 180) }
@@ -71,7 +77,7 @@ struct Frame {
                     for index in 0...2 {
                         frames.append(Frame(dark: dark, width: width, index: index))
                     }
-                #elseif NEW_TAB
+                #elseif NEW_TAB || EMPTY_DOWNLOADS
                     frames.append(Frame(dark: dark, width: width, index: 0))
                 #else
                     for index in 0...1 {
@@ -207,6 +213,78 @@ struct Frame {
         }
     #endif
 
+    #if EMPTY_DOWNLOADS
+        private func verifyDownloads(_ root: NSView) throws {
+            func descendants<T: NSView>(_ parent: NSView, _ type: T.Type) -> [T] {
+                parent.subviews.flatMap { child -> [T] in
+                    if let match = child as? T { return [match] }
+                    return descendants(child, type)
+                }
+            }
+            #if REFERENCE
+                let lists = descendants(root, NSScrollView.self)
+                guard lists.count == 1, let list = lists.first, list.documentView != nil,
+                    !list.isHiddenOrHasHiddenAncestor, list.bounds.width > 0, list.bounds.height > 0
+                else { throw Issue.row("\(id) expected one visible DownloadList, scroll views=\(lists.count)") }
+            #else
+                let fields = descendants(root, NSTextField.self)
+                let editors = fields.filter(\.isEditable)
+                let buttons = descendants(root, NSButton.self)
+                let prompt = "Search Downloads…"
+                guard editors.count == 1, let editor = editors.first, editor.isEnabled,
+                    editor.stringValue.isEmpty, editor.accessibilityLabel() == prompt,
+                    (editor.placeholderAttributedString?.string ?? editor.placeholderString) == prompt,
+                    buttons.count == 1, let button = buttons.first, button.isEnabled,
+                    button.accessibilityLabel() == "Filter Downloads", button.toolTip == "Filter Downloads",
+                    !button.isHiddenOrHasHiddenAncestor, !button.bounds.isEmpty,
+                    descendants(button, NSTextField.self).map(\.stringValue) == ["Filter"],
+                    fields.allSatisfy({ !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty }),
+                    fields.filter({ !$0.isEditable && !$0.isDescendant(of: button) }).map(\.stringValue)
+                        == ["\u{F132}", "No Downloads Yet", "Your downloaded files will appear here."]
+                else { throw Issue.row("\(id) unexpected empty Downloads controls or result") }
+            #endif
+        }
+
+        /// Presence checks only. Retain every pixel in the paired comparison.
+        private func verifyDownloadsInk(_ bytes: Data, scale: CGFloat) throws {
+            let strideWidth = Int(size.width * scale) * 4
+            guard stride(from: 3, to: bytes.count, by: 4).allSatisfy({ bytes[$0] == 255 }) else { throw Issue.image }
+            func ink(_ x: Int, _ y: Int) -> Bool {
+                let offset = y * strideWidth + x * 4
+                return (0..<3).allSatisfy { abs(Int(bytes[offset + $0]) - Int(bytes[$0])) > 32 }
+            }
+            // The two renderers may place the header and results at different heights.
+            for range in [18..<46, 52..<200, 304..<409] {
+                var count = 0
+                for y in 0..<Int(64 * scale) {
+                    for x in Int(CGFloat(range.lowerBound) * scale)..<Int(CGFloat(range.upperBound) * scale)
+                    where ink(x, y) {
+                        count += 1
+                    }
+                }
+                guard CGFloat(count) >= 6 * scale * scale else {
+                    throw Issue.row("\(id) missing header ink x=\(range), pixels=\(count)")
+                }
+            }
+            // Find the arrow and two independent text bands below the header.
+            var bands: [ClosedRange<Int>] = []
+            for y in Int(80 * scale)..<Int(size.height * scale) {
+                var count = 0
+                for x in Int(40 * scale)..<Int(380 * scale) where ink(x, y) { count += 1 }
+                if CGFloat(count) < 2 * scale { continue }
+                if let last = bands.last, CGFloat(y - last.upperBound) <= 2 * scale {
+                    bands[bands.count - 1] = last.lowerBound...y
+                } else {
+                    bands.append(y...y)
+                }
+            }
+            let heights = bands.map { CGFloat($0.count) / scale }.filter { $0 >= 5 }
+            guard heights.count >= 3, heights[0] >= 20 else {
+                throw Issue.row("\(id) missing icon, title or description, ink bands=\(bands)")
+            }
+        }
+    #endif
+
     #if LOADING
         /// Check the common leading arc and the extra lower arc at 85% in pane coordinates.
         /// Compare opaque pixels directly. Preserve the entire viewport, including shadows.
@@ -273,11 +351,13 @@ struct Frame {
                         + "attached=\(root.window === window) bounds=\(root.bounds) expected=\(size) "
                         + "clip=\(root.visibleRect) appearance=\(root.effectiveAppearance.name.rawValue)")
             }
-            #if NEW_TAB || REGULAR_TAB || LOADING
+            #if NEW_TAB || REGULAR_TAB || LOADING || EMPTY_DOWNLOADS
                 guard !window.frame.contains(NSEvent.mouseLocation), NSEvent.pressedMouseButtons == 0,
                     window.screen?.visibleFrame.contains(window.frame) == true
                 else { throw Issue.row("\(id) pointer, pressed button or offscreen window") }
-                #if !REFERENCE && !LOADING
+                #if EMPTY_DOWNLOADS
+                    try verifyDownloads(root)
+                #elseif !REFERENCE && !LOADING
                     func buttons(_ parent: NSView) -> [NSButton] {
                         parent.subviews.flatMap { child -> [NSButton] in
                             if let button = child as? NSButton { return [button] }
@@ -325,7 +405,9 @@ struct Frame {
                 }
             }
         }
-        #if LOADING
+        #if EMPTY_DOWNLOADS
+            try verifyDownloadsInk(bytes, scale: scale)
+        #elseif LOADING
             try verifyLoading(bytes, scale: scale, dest: dest)
         #elseif NEW_TAB || REGULAR_TAB
             // Check the glyph and title independently in logical points.
