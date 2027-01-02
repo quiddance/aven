@@ -303,14 +303,17 @@ struct Probe : HiddenHost<Probe> {
     Edit(L"Missing", &Probe::EmptyArchive);
   }
 
-  void VerifyArchiveRows() {
+  Button VerifyArchiveRows(bool available = true) {
     surface.root.UpdateLayout();
-    Button enabled{nullptr}, blocked{nullptr};
+    Button enabled{nullptr}, blocked{nullptr}, other{nullptr};
     FindButton(surface.root, L"Restore \u6771\u4EAC, archive.invalid · recent",
                enabled);
     FindButton(surface.root,
                L"Restore Internal, settings · recent · Unavailable", blocked);
-    Require(enabled && enabled.IsEnabled() && enabled.ActualWidth() > 0 &&
+    FindButton(surface.root, L"Restore Archived Tab, archive.invalid · recent",
+               other);
+    Require(enabled && enabled.IsEnabled() == available && other &&
+                other.IsEnabled() == available && enabled.ActualWidth() > 0 &&
                 enabled.ActualHeight() >= 52 && blocked &&
                 !blocked.IsEnabled() && blocked.ActualHeight() >= 52 &&
                 AX::GetHelpText(blocked) ==
@@ -328,6 +331,7 @@ struct Probe : HiddenHost<Probe> {
                           L"settings  ·  recent  ·  Unavailable") == 1 &&
                 CountText(surface.root, L"\uE777") == 3,
             "wrong archive details or restore glyphs");
+    return enabled;
   }
 
   void EmptyArchive() {
@@ -357,7 +361,23 @@ struct Probe : HiddenHost<Probe> {
                 CountText(surface.root, L"Try another search.") == 0 &&
                 CountText(surface.root, L"\uE7B8") == 0,
             "archive results did not replace empty message");
-    VerifyArchiveRows();
+    auto row = VerifyArchiveRows();
+    unsigned clicks = 0;
+    auto revoke = row.Click(winrt::auto_revoke,
+                            [&clicks](auto const&, auto const&) { ++clicks; });
+    pending = "restore";
+    xaml::Automation::Peers::ButtonAutomationPeer(row).Invoke();
+    Require(clicks == 1 && !pending.empty() && VerifyArchiveRows(false) == row,
+            "expected one deferred restore and disabled retained results");
+    Later(&Probe::RestoreDelivered);
+  }
+
+  void RestoreDelivered() {
+    phase = "Archived Tabs restore";
+    Require(pending.empty() && Ready(spaces) == rail &&
+                Ready(back) == exitButton &&
+                surface.Control<Field>(L"library.search") == editor,
+            "restore missing or replaced workspace controls");
     editor = nullptr;
     Invoke(spaces, "spaces", &Probe::Back);
   }
