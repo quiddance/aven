@@ -16,6 +16,7 @@ mod profile_menu;
 pub mod profile_picker;
 pub mod profiles;
 pub mod protection;
+pub mod quick_view;
 mod session_menu;
 pub mod shortcuts;
 pub mod sidebar;
