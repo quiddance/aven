@@ -34,3 +34,28 @@ View Library and proposes opening Downloads in Library. On Windows it reads
 Downloads and proposes opening the flyout. Selecting a Space uses its ID
 even when two names match. The other end proposes Create New. These checks
 stop at the proposal. The window has no live browser connection.
+
+## Native targets and actions · QUI-868
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`.
+[AvenView](../../platforms/macos/Sources/AvenUI/AvenView.swift)
+and [SidebarFooter](../../platforms/macos/Sources/AvenUI/SidebarFooter.swift)
+size each target at 28. Windows [SidebarStyle](../../platforms/windows/WinUI/SidebarStyle.h)
+uses the same [header button size](../../platforms/desktop/prototype/appearance.h).
+The shared footer now sets explicit minimum dimensions as well as width
+and height. This prevents the default 32-unit content minimum in Eidos
+`20a9906b` from expanding buttons. Five Mac choices fit at 292, six Windows
+choices at 288. The 320 sidebar still leaves 240 for Find at width 560.
+
+The [common fixture](../../tools/eidos-settings-probe/src/footer.rs) on
+`e6cc219c` passed twice in each isolated [Mac](../../tools/eidos-settings-probe/native/WorkspaceHost.swift)
+and [Windows](../../tools/eidos-settings-probe/native/windows/WorkspaceHost.cpp)
+guest. Both use the regular toolbar mount. They check idle labels, selected
+Space, size, order, platform gaps, reversed ends, exact action bytes and
+stale input after clear. The first attempt reused toolbar tokens and both
+guests refused the second frame. New frames use independent toolbar
+presentations. A [fixture check](../../tools/eidos-settings-probe/tests/host.rs)
+now exercises the sequence before guest runs.
+
+These checks omit live browsing, bottom anchoring beside the real page,
+physical input, assistive technology, animation and image comparison.
