@@ -61,3 +61,30 @@ the root again. A failed selection check retires the root bindings.
 Consuming toolbar tokens alone preserves this observation. The focused
 window toolbar tests cover unchanged refreshes, same-URL replacement,
 recovery, empty selection and edits after toolbar token consumption.
+
+### Background tab menu in the regular window
+
+QUI-801 reuses the [sidebar menu](sidebar-view.md) and [Move to](move-menu.md)
+in both layouts. Supply the optional `content.tab_menu` object with the
+Space heading and toolbar. Leave out the command bar, page focus handoff
+and empty search. Find may remain open. Each `tabMenu` event carries
+the existing menu payload for the current window revision. A sibling
+action retires the opening. No command runs in this preview.
+
+Pass a live expression for host availability to `resolveTabMenu`. The
+[window owner](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowTransfer.swift)
+samples it after reading the displayed selection. Call `retireTabMenu()`
+synchronously on dismissal or a change that withdraws permission, including
+during delivery. The opening and sidebar token must still match. A selected
+Folio is distinct from an empty window.
+
+Reviewed 2 January 2027 UTC against Aven main `1e654a7d` (`TabSidebar.swift`
+and `SidebarSpaces.h`), draft `fd0c9b98` and Eidos `4091166d`.
+[Owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowTabMenuTests.swift)
+and [host tests](../../platforms/desktop/desktop-view/tests/host.rs) exercise
+revocation and replay. The [paired check](../../tools/eidos-desktop-check/main.swift)
+uses two identically named Spaces. Duplicate, Show in New Window, move to the
+other Space and New Space target a background tab while preserving selection,
+address and Find field identities and the query `東京 / café`. Browser
+dispatch, native popup positioning, keyboard tracking, focus and transitions
+remain unverified.
