@@ -280,7 +280,7 @@ fn button(
             } else if let Some(plain) = &plain {
                 folder::content(ui, control, plain.clone());
             } else if let Some(face) = art {
-                tab_icon::row_content(ui, control, face);
+                tab_icon::row_content(ui, control, face, tints.clone());
             } else {
                 ui.text(move || control.with(|item| item.title.clone()));
                 ui.text(move || status.with(|item| item.status.clone()));
@@ -303,8 +303,8 @@ fn button(
             style.gap_x = Some(5.);
             style.shrink = 0.;
         } else if let Some(art) = layout.as_ref().and_then(|face| face.get()) {
-            let picked = selection.with(|item| item.selected && !item.active);
-            art.row_style(&mut style, picked.then(|| tints.get()));
+            selection
+                .with(|item| art.row_style(&mut style, tints.get(), item.active, item.selected));
         }
         style
     });

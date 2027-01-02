@@ -475,6 +475,10 @@ fn check_row_tint(ui: &mut Ui, button: u32, expected: Option<u32>) {
     check_appearance(ui, button, |style| {
         assert_eq!(style.corner_radius, 11.);
         assert_eq!(
+            style.hover_background_rgba & 255,
+            expected.unwrap_or(26) & 255
+        );
+        assert_eq!(
             (style.mask & 1 != 0).then_some(style.background_rgba),
             expected
         );
@@ -482,7 +486,7 @@ fn check_row_tint(ui: &mut Ui, button: u32, expected: Option<u32>) {
 }
 
 #[test]
-fn selection_only_tint_follows_theme_and_clears_on_active_or_deselect() {
+fn selection_tint_follows_theme_and_active_takes_priority() {
     for (p, light, dark) in [
         (Platform::Mac, 0x0000001a, 0xffffff1a),
         (Platform::Windows, 0x1a202b1a, 0xf5f7fa1a),
@@ -495,26 +499,10 @@ fn selection_only_tint_follows_theme_and_clears_on_active_or_deselect() {
         data["rows"][1]["pin"]["tab"]["selected"] = json!(true);
         assert!(view.apply(W, S, Some((TOKEN, data.to_string().as_bytes()))));
         check_row_tint(&mut ui, button, Some(light));
-        let bytes: Vec<_> = [2, 2, 1, 0, 0xfada22ff, 0x102030ff]
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        // SAFETY: this synthetic environment is read synchronously.
-        unsafe {
-            assert_eq!(
-                eidos::eidos_ui_environment(
-                    &mut ui,
-                    Bytes {
-                        data: bytes.as_ptr(),
-                        len: bytes.len()
-                    }
-                ),
-                1
-            );
-        }
+        environment(&mut ui, 2, 0);
         check_row_tint(&mut ui, button, Some(dark));
         for (active, picked, tint) in [
-            (true, true, None),
+            (true, true, Some((dark & 0xffffff00) | 41)),
             (false, true, Some(dark)),
             (false, false, None),
         ] {
@@ -525,5 +513,75 @@ fn selection_only_tint_follows_theme_and_clears_on_active_or_deselect() {
             check_row_tint(&mut ui, button, tint);
         }
         assert_eq!(node(&ui, "Pinned"), button);
+    }
+}
+
+fn environment(ui: &mut Ui, scheme: u32, contrast: u32) {
+    let bytes: Vec<_> = [2, scheme, 1, contrast, 0xfada22ff, 0x102030ff]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    // SAFETY: this synthetic environment is read synchronously.
+    unsafe {
+        assert_eq!(
+            eidos::eidos_ui_environment(
+                ui,
+                Bytes {
+                    data: bytes.as_ptr(),
+                    len: bytes.len()
+                }
+            ),
+            1
+        );
+    }
+}
+
+#[test]
+fn active_regular_row_follows_appearance_without_replacing_title_or_globe() {
+    for p in [Platform::Mac, Platform::Windows] {
+        let (mut ui, view, _) = mount();
+        let mut data: Value = serde_json::from_slice(DATA).unwrap();
+        data["rows"][8]["split"]["panes"][1]["active"] = json!(false);
+        data["rows"][7]["regular"]["tab"]["active"] = json!(true);
+        assert!(view.apply(W, S, Some((TOKEN, data.to_string().as_bytes()))));
+        assert!(deliver(&view, p, row(p, 7, "regular", 1, "globe"), &[]));
+        let button = node(&ui, "Regular, Active");
+        let [title, globe] = ["Regular", GLOBE].map(|name| {
+            ui.inspect()
+                .into_iter()
+                .find(|n| n.text == name)
+                .unwrap()
+                .id
+        });
+        for (scheme, contrast, mac, windows, primary, secondary) in [
+            (1, 0, 0x00000029, 0x1a202b29, 0x1a202bff, 0x1a202bb8),
+            (2, 0, 0xffffff29, 0xf5f7fa29, 0xf5f7faff, 0xf5f7fab8),
+            (1, 1, 0x00000029, 0xfada2259, 0xfada22ff, 0xfada22ff),
+        ] {
+            environment(&mut ui, scheme, contrast);
+            let mut commands = Commands::default();
+            // SAFETY: read only scalar properties before the next UI call.
+            unsafe {
+                assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+                let latest = |id| {
+                    (0..commands.len)
+                        .rev()
+                        .map(|i| &*commands.data.add(i))
+                        .find(|c| c.id == id && c.op == 5)
+                        .unwrap()
+                        .appearance
+                };
+                let style = latest(button);
+                assert_eq!(
+                    style.background_rgba,
+                    if p == Platform::Mac { mac } else { windows }
+                );
+                assert_eq!(style.hover_background_rgba, style.background_rgba);
+                if p == Platform::Windows {
+                    assert_eq!(latest(title).foreground_rgba, primary);
+                    assert_eq!(latest(globe).foreground_rgba, secondary);
+                }
+            }
+        }
     }
 }
