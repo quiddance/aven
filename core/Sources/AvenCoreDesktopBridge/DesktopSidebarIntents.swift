@@ -36,6 +36,8 @@ final class DesktopSidebarBinding {
         let headingActive: Bool
         // Nil seals the presentation after sibling interaction, even after preview dismissal.
         var closes: [UUID: DesktopSidebarClose]? = [:]
+        var folderMenuIssued = false
+        var folderMenu: DesktopFolderMenu?
         var clearIssued = false
         var clear: DesktopSidebarClear?
     }
@@ -63,6 +65,8 @@ final class DesktopSidebarBinding {
         if preview !== candidate {
             preview?.retire()
             current?.closes = nil
+            current?.folderMenuIssued = true
+            current?.folderMenu = nil
             current?.clearIssued = true
             current?.clear = nil
             preview = candidate
@@ -299,6 +303,35 @@ final class DesktopSidebarBinding {
         return true
     }
 
+    /// A menu replaces competing sidebar actions, even if the header stays visible.
+    func presentFolderMenu(_ state: DesktopSidebarState, current source: DesktopFolderMenu.Source) -> Data? {
+        guard let stamp = current, stamp.token == source.presentation else { return nil }
+        current?.folderMenu = nil
+        current?.folderMenuIssued = true
+        guard !stamp.folderMenuIssued, stamp.sidebarHost == nil || stamp.sidebarHost == source.host,
+            isCurrent(state), let owner,
+            let menu = DesktopFolderMenu(owner, state: state, context: stamp.context, source: source),
+            let frame = menu.frame()
+        else { return nil }
+        current?.sidebarHost = source.host
+        current?.closes = nil
+        current?.clearIssued = true
+        current?.clear = nil
+        current?.folderMenu = menu
+        return frame
+    }
+
+    func resolveFolderMenu(_ bytes: Data, state: DesktopSidebarState, current source: DesktopFolderMenu.Source)
+        -> DesktopFolderMenu.Proposal?
+    {
+        guard let stamp = current, let menu = stamp.folderMenu else { return nil }
+        current?.folderMenu = nil
+        guard menu.source == source, isCurrent(state, presentation: source.presentation), let owner,
+            let checked = DesktopFolderMenu(owner, state: state, context: stamp.context, source: source)
+        else { return nil }
+        return menu.proposal(bytes, current: checked)
+    }
+
     /// A row cannot receive a second close grant under the same presentation.
     func presentClose(_ state: DesktopSidebarState, current source: DesktopSidebarClose.Source) -> Data? {
         guard let stamp = current, stamp.token == source.presentation, let closes = stamp.closes,
@@ -385,6 +418,8 @@ final class DesktopSidebarBinding {
             preview?.retire()
             preview = nil
             self.current?.closes = nil
+            self.current?.folderMenuIssued = true
+            self.current?.folderMenu = nil
             self.current?.clearIssued = true
             self.current?.clear = nil
             return target
