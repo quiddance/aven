@@ -214,7 +214,7 @@ final class DesktopWindowTransfer {
                 return false
             }
             let scope = DesktopTabMenu.Scope(window: window, space: state.spaceID, generation: presentation.token)
-            guard let source = tabMenu.source(scope, owner: owner) else { return false }
+            guard let source = tabMenu.source(scope, owner: owner, selection: state.selection) else { return false }
             let menu: DesktopTabMenu
             switch tabMenu.availability {
             case .macOS(let store, _, _, _, _):
@@ -461,11 +461,20 @@ extension DesktopWindowTransfer {
         var availability: DesktopSpaceAccess.Availability
         var host: DesktopTabMenu.Host
 
-        fileprivate func source(_ scope: DesktopTabMenu.Scope, owner: DesktopWorkspace) -> DesktopTabMenu.Source? {
+        fileprivate func source(_ scope: DesktopTabMenu.Scope, owner: DesktopWorkspace, selection: TabSelection)
+            -> DesktopTabMenu.Source?
+        {
             guard admitted, window == scope.window, space == scope.space else { return nil }
             if case .macOS(_, _, let workspace, _, _) = availability {
                 let child = window == owner.primaryWindowID ? nil : window
                 guard owner.commandSnapshot(in: child) == workspace else { return nil }
+                // TabSidebar replaces the ordinary Mac menu with batch actions for these rows.
+                if selection.spaceID == space, selection.ids.contains(tab), selection.ids.count > 1,
+                    let current = workspace.spaces.first(where: { $0.id == space }),
+                    current.selectionOrder(includingHidden: true).filter(selection.ids.contains).count > 1
+                {
+                    return nil
+                }
             }
             return .init(workspace: .init(scope: scope, admitted: admitted, availability: availability), host: host)
         }
@@ -488,7 +497,7 @@ extension DesktopWindowTransfer {
         guard let owner, let toolbar, toolbar.matchesDisplayedSelection(),
             rowMenu?.menu === opening.menu, let current = current(), current.tab == opening.tab,
             rowMenu?.menu === opening.menu, sidebar.isCurrent(state, presentation: opening.scope.generation),
-            let source = current.source(opening.scope, owner: owner)
+            let source = current.source(opening.scope, owner: owner, selection: state.selection)
         else { return nil }
         return opening.menu.resolve(Data(event.payload.utf8), current: source)
     }
