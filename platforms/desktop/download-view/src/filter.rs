@@ -181,12 +181,7 @@ fn mount_button(ui: &mut Ui, controls: &Controls, current: &Header, narrow: Sign
                 );
                 return;
             }
-            ui.decorative_text(|| "\u{F0DB}".into()).style(|| {
-                style! {
-                    font_family:"ms-appx:///AvenIcons.ttf#Aven Interface Icons",
-                    font_size:16, secondary_text:true
-                }
-            });
+            LibraryField::header_glyph(ui, '\u{F0DB}');
         },
     );
     button.tooltip(|| NAME.into());
@@ -211,6 +206,8 @@ fn mount_button(ui: &mut Ui, controls: &Controls, current: &Header, narrow: Sign
                 style.gap = 6.;
             }
         } else {
+            style.border_width = Some(0.);
+            style.radius = Some(8.);
             style.width = Some(28.);
             style.height = Some(28.);
         }

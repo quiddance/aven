@@ -75,6 +75,17 @@ impl LibraryField {
         Some(if mac { prompt } else { name })
     }
 
+    /// Decorative catalog artwork on the shared search row and its accessory.
+    pub fn header_glyph(ui: &mut Ui, icon: char) {
+        let colors = super::windows_colors(ui);
+        ui.decorative_text(move || icon.to_string()).style(move || {
+            let mut style = super::icon_slot::catalog_style(16.);
+            style.inset_free_text = true;
+            style.shrink = 0.;
+            colors.get().muted(style)
+        });
+    }
+
     /// Frame the composed Library search field and an optional trailing control.
     /// The lower inset separates the retained header from changing results.
     pub fn header_row(ui: &mut Ui, field: impl FnOnce(&mut Ui), trailing: impl FnOnce(&mut Ui)) {
@@ -215,9 +226,13 @@ fn editor(
 ) {
     let header = matches!(appearance, Appearance::Header);
     let folder = matches!(appearance, Appearance::Folder(_));
+    let colors = header.then(|| super::windows_colors(ui));
     let row = ui.row(style! {}, |ui| {
-        if header || folder {
-            glyph(ui, '\u{F132}', if folder {14.} else {16.});
+        let colors = colors.clone();
+        if header {
+            LibraryField::header_glyph(ui, '\u{F132}');
+        } else if folder {
+            glyph(ui, '\u{F132}', 14.);
         }
         let field = ui.input(label.clone(), query.clone());
         if folder || (header && !label.ends_with('…')) {
@@ -239,6 +254,11 @@ fn editor(
             } else if header {
                 style.font_size = Some(14.);
                 style.font_weight = Some(500);
+                if let Some(colors) = &colors {
+                    let ink = colors.get();
+                    style.foreground = ink.primary;
+                    style.placeholder_color = ink.secondary;
+                }
             }
             style
         });
@@ -267,7 +287,7 @@ fn editor(
                 }
             };
             let button = if header {
-                let button = ui.button_content(CLEAR, click, |ui| glyph(ui, '\u{F1F1}', 16.));
+                let button = ui.button_content(CLEAR, click, |ui| LibraryField::header_glyph(ui, '\u{F1F1}'));
                 button.style(|| style! {width:28, height:28, padding:0, radius:14,
                     align:Align::Center, justify:Justify::Center, button_variant:ButtonVariant::Plain});
                 button.tooltip(|| CLEAR.into());
@@ -286,7 +306,10 @@ fn editor(
         if !header {
             return style! {grow:0, shrink:0};
         }
-        let fill = if scheme.get() == Some(ColorScheme::Dark) {
+        let fill = if let Some(primary) = colors.as_ref().and_then(|c| c.get().primary) {
+            // SidebarStyle::Apply uses the primary RGB at 7.5% opacity.
+            (primary.0 & 0xffffff00) | 19
+        } else if scheme.get() == Some(ColorScheme::Dark) {
             0xffffff13u32
         } else {
             0x00000013

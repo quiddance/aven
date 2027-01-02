@@ -139,6 +139,37 @@ impl Item {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct LibraryColors {
+    primary: Option<eidos::Color>,
+    secondary: Option<eidos::Color>,
+}
+
+impl LibraryColors {
+    fn muted(self, mut style: eidos::Style) -> eidos::Style {
+        style.foreground = self.secondary;
+        style.secondary_text = self.secondary.is_none();
+        style
+    }
+}
+
+// Wait for the WinUI host's palette. Other hosts keep their native label styles.
+fn windows_colors(ui: &Ui) -> eidos::Memo<LibraryColors> {
+    let scheme = ui.color_scheme();
+    let palette = ui.windows_palette();
+    eidos::memo(move || {
+        let Some(system) = palette.get() else {
+            return LibraryColors::default();
+        };
+        let contrast = system.high_contrast.then_some(system.foreground.0);
+        let (primary, secondary) = windows_ink::ink(scheme.get(), contrast);
+        LibraryColors {
+            primary: Some(eidos::Color(primary)),
+            secondary: Some(eidos::Color(secondary)),
+        }
+    })
+}
+
 fn row_content(ui: &mut Ui, item: &Signal<Item>, mac: bool) {
     icon_slot::slot(ui, 16., |ui| {
         let scheme = ui.color_scheme();

@@ -376,3 +376,79 @@ fn filtered_header_insets_search_and_leaves_a_gap_before_results() {
         }
     }
 }
+
+#[test]
+fn windows_palette_updates_the_empty_library_without_replacing_the_editor() {
+    let (mut ui, mut view, field, events) = header(windows(), signal(false));
+    let mut frame = frame_with_filter(11);
+    frame["empty"] = json!("downloads");
+    assert!(view.apply(1, 1, frame.to_string().as_bytes()));
+    let search = button(&ui, "Search Downloads");
+    let filter = button(&ui, NAME);
+    let nodes = ui.inspect();
+    let frame = nodes
+        .iter()
+        .find(|n| n.id == search)
+        .unwrap()
+        .parent
+        .unwrap();
+    let text = |value: &str| nodes.iter().find(|n| n.text == value).unwrap().id;
+    let title = text("No Downloads Yet");
+    let secondary = [
+        text("\u{F132}"),
+        text("\u{F0DB}"),
+        text("\u{F009}"),
+        text("Your downloaded files will appear here."),
+    ];
+    updates(&mut ui);
+    for (scheme, contrast, ink, muted) in [
+        (1, 0, 0x1a202bff, 0x1a202bb8),
+        (2, 0, 0xf5f7faff, 0xf5f7fab8),
+        (2, 1, 0xfada22ff, 0xfada22ff),
+        (2, 0, 0xf5f7faff, 0xf5f7fab8),
+    ] {
+        let raw: Vec<_> = [2u32, scheme, 1, contrast, 0xfada22ff, 0x102030ff]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let mut batch = Commands::default();
+        // SAFETY: the UI and environment are live throughout both calls.
+        // Consume the borrowed batch before invoking the UI again.
+        unsafe {
+            assert_eq!(
+                eidos::eidos_ui_environment(
+                    &mut ui,
+                    Bytes {
+                        data: raw.as_ptr(),
+                        len: raw.len()
+                    }
+                ),
+                1
+            );
+            assert_eq!(eidos_ui_updates(&mut ui, &mut batch), 1);
+            assert!(batch.len > 0);
+            let changes = std::slice::from_raw_parts(batch.data, batch.len);
+            let appearance = |id| {
+                &changes
+                    .iter()
+                    .find(|c| c.op == 5 && c.id == id)
+                    .unwrap()
+                    .appearance
+            };
+            assert_eq!(appearance(frame).background_rgba, (ink & 0xffffff00) | 19);
+            for id in [search, title] {
+                assert_eq!(appearance(id).foreground_rgba, ink);
+            }
+            for id in secondary {
+                assert_eq!(appearance(id).foreground_rgba, muted);
+            }
+            assert!(changes
+                .iter()
+                .any(|c| c.op == 49 && c.id == search && c.index == muted));
+        }
+        assert_eq!(button(&ui, "Search Downloads"), search);
+        assert_eq!(button(&ui, NAME), filter);
+        assert_eq!(field.generation(), Some(0));
+        assert!(events.borrow().is_empty());
+    }
+}

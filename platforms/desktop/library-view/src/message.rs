@@ -54,6 +54,7 @@ impl LibraryMessage {
         ui.show_when(
             move || visible().is_some(),
             move |ui| {
+                let colors = super::windows_colors(ui);
                 ui.column(style! {height:80}, |_| {});
                 ui.column(style! {align:Align::Center,gap:8}, |ui| {
                     #[cfg(target_vendor = "apple")]
@@ -65,16 +66,12 @@ impl LibraryMessage {
                         });
                     }
                     if !mac {
+                        let icon = colors.clone();
                         ui.decorative_text(move || match self {
                             Self::Downloads => "\u{F009}".into(),
                             Self::ArchivedTabs => "\u{E7B8}".into(),
                         })
-                        .style(|| {
-                            style! {
-                                font_family:"ms-appx:///AvenIcons.ttf#Aven Interface Icons",
-                                font_size:30,secondary_text:true
-                            }
-                        });
+                        .style(move || icon.get().muted(super::icon_slot::catalog_style(30.)));
                     }
                     let title = reason.clone();
                     let heading = ui.text(move || {
@@ -82,7 +79,12 @@ impl LibraryMessage {
                             .map(|r| self.copy(mac, r).0.into())
                             .unwrap_or_default()
                     });
-                    heading.style(|| style! {font_size:16,font_weight:600});
+                    let title_colors = colors.clone();
+                    heading.style(move || {
+                        let mut style = style! {font_size:16,font_weight:600};
+                        style.foreground = title_colors.get().primary;
+                        style
+                    });
                     heading.center_text();
                     if !mac {
                         heading.windows_live_polite();
@@ -93,7 +95,7 @@ impl LibraryMessage {
                             .map(|r| self.copy(mac, r).1.into())
                             .unwrap_or_default()
                     });
-                    detail.style(|| style! {font_size:12,secondary_text:true});
+                    detail.style(move || colors.get().muted(style! {font_size:12}));
                     detail.center_text();
                 });
             },
