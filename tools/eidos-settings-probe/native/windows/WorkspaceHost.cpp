@@ -114,9 +114,12 @@ struct SetupControls {
         target = toggle;
       } else if (auto button = node.try_as<Button>()) {
         const auto name = AX::GetName(button);
+        const bool secondary = name == L"Skip Setup" ||
+                               name == L"Take a Tour" || name == L"Skip Tour" ||
+                               name == L"Close Tour";
         auto& target = name == L"Make Aven Default…" ? defaults
                        : name == L"Back"             ? previous
-                       : name == L"Skip Setup"       ? skip
+                       : secondary                   ? skip
                                                      : primary;
         Require(!target && (composed || name == L"Make Aven Default…"),
                 "unexpected setup button");
@@ -764,7 +767,7 @@ struct Probe : HiddenHost<Probe> {
               "wrong setup default state");
       if (setup.defaults)
         TryInactiveSetupAction([this] { ButtonPeer(setup.defaults).Invoke(); });
-    } else {
+    } else if (setupPage == 3) {
       phase = "setup search";
       Require(!next.ads && !next.trackers && !next.defaults &&
                   CountText(surface.root, L"Choose a search engine") == 1 &&
@@ -778,6 +781,10 @@ struct Probe : HiddenHost<Probe> {
       if (composed && setup.radioCount)
         TryInactiveSetupAction(
             [this] { TogglePeer(setup.engines[1]).Toggle(); });
+    } else {
+      Require(composed && !next.ads && !next.trackers && !next.defaults &&
+                  !next.radioCount,
+              "unexpected Ready or tour input");
     }
     setup = next;
     Later(composed ? &Probe::EditPage : &Probe::EditSetup);
@@ -785,19 +792,72 @@ struct Probe : HiddenHost<Probe> {
 
   void VerifyNavigation(const SetupControls& next) {
     phase = "setup navigation";
-    const auto primary = setupPage == 3 ? L"Save and Continue"
-                         : setupPage == 2 && setupStep < 3 ? L"Not Now"
-                                                           : L"Continue";
-    const auto help = setupPage == 3   ? L"Choose a search engine"
-                      : setupPage == 2 ? L"Open links in Aven"
-                                       : L"Choose what to block";
+    const wchar_t* primary = setupPage == 3 ? L"Save and Continue"
+                             : setupPage == 2 && setupStep < 3 ? L"Not Now"
+                                                               : L"Continue";
+    const wchar_t* help = setupPage == 3   ? L"Choose a search engine"
+                          : setupPage == 2 ? L"Open links in Aven"
+                                           : L"Choose what to block";
+    const wchar_t* previous = L"Back";
+    const wchar_t* secondary = L"Skip Setup";
     Require(next.body && next.body.IsLoaded() && next.body.ActualHeight() > 0,
             "missing setup viewport");
+    if (setupPage == 5) {
+      phase = "setup ready";
+      previous = nullptr;
+      secondary = L"Take a Tour";
+      primary = L"Start Browsing";
+      help = L"You’re ready";
+      Require(CountText(next.body, help) == 1 &&
+                  CountText(next.body,
+                            L"Take a short tour now or find it later "
+                            L"under Help in the Aven menu.") == 1,
+              "wrong Ready captions");
+    } else if (setupPage >= 6) {
+      const bool replay = setupPage == 7;
+      phase = replay ? "setup replay" : "setup tour";
+      constexpr struct {
+        const wchar_t *step, *title, *detail, *example, *result;
+      } lessons[] = {
+          {L"Tour  ·  1 of 5", L"Spaces and profiles",
+           L"Switch Spaces at the bottom of the sidebar. Use separate profiles "
+           L"for different sign-ins.",
+           L"Personal", L"Work"},
+          {L"Tour  ·  3 of 5", L"Command bar",
+           L"Choose New Tab and start typing. Select a matching open tab or "
+           L"search the web.",
+           L"project", L"Switch to Project notes"},
+          {L"Tour  ·  5 of 5", L"Glance",
+           L"Choose New Glance from the Aven menu for a separate browsing "
+           L"window.",
+           L"Your browser", L"Glance"}};
+      const auto& lesson = lessons[setupStep - 1];
+      help = lesson.title;
+      // Glance appears once as the heading and once in the decorative result.
+      Require(CountText(next.body, lesson.step) == 1 &&
+                  CountText(next.body, lesson.title) ==
+                      (setupStep == 3 ? 2u : 1u) &&
+                  CountText(next.body, lesson.detail) == 1 &&
+                  CountText(next.body, lesson.example) == 1 &&
+                  (setupStep == 3 || CountText(next.body, lesson.result) == 1),
+              "wrong tour captions or settled examples");
+      if (replay && setupStep == 1)
+        previous = nullptr;
+      secondary = replay ? L"Close Tour" : L"Skip Tour";
+      if (setupStep == 3) {
+        secondary = nullptr;
+        primary = replay ? L"Done" : L"Start Browsing";
+      }
+    }
     auto bottom =
         next.body.TransformToVisual(surface.root).TransformPoint({0, 0}).Y +
         next.body.ActualHeight();
     auto check = [&](const Button& button, const Button& old,
                      const wchar_t* title) {
+      if (!title) {
+        Require(!button, "unexpected setup action");
+        return;
+      }
       Require(button && button != old && button.IsEnabled() &&
                   AX::GetName(button) == title &&
                   CountText(button, title) == 1 && button.ActualHeight() > 0,
@@ -807,13 +867,14 @@ struct Probe : HiddenHost<Probe> {
       Require(y >= bottom, "setup footer not stacked below body");
       bottom = y + button.ActualHeight();
     };
-    check(next.previous, setup.previous, L"Back");
-    check(next.skip, setup.skip, L"Skip Setup");
+    check(next.previous, setup.previous, previous);
+    check(next.skip, setup.skip, secondary);
     check(next.primary, setup.primary, primary);
     Require(bottom <= 400 && AX::GetHelpText(next.primary) == help,
             "wrong setup primary help or bounds");
-    if (setup.previous)
-      TryInactiveSetupAction([this] { ButtonPeer(setup.previous).Invoke(); });
+    for (const auto& old : {setup.previous, setup.skip, setup.primary})
+      if (old)
+        TryInactiveSetupAction([&] { ButtonPeer(old).Invoke(); });
   }
 
   void EditPage() {
@@ -827,12 +888,18 @@ struct Probe : HiddenHost<Probe> {
       TogglePeer(setup.engines[2]).Toggle();
     else if (setupPage == 1)
       ButtonPeer(setupStep == 2 ? setup.previous : setup.skip).Invoke();
-    else if (setupPage == 3 && setupStep == 3)
+    else if ((setupPage == 3 && setupStep == 3) ||
+             (setupPage >= 6 && setupStep == 2))
       ButtonPeer(setup.previous).Invoke();
+    else if ((setupPage == 5 && setupStep != 2) ||
+             (setupPage == 7 && setupStep == 1))
+      ButtonPeer(setup.skip).Invoke();
     else
       ButtonPeer(setup.primary).Invoke();
-    Require(!pending.empty() && !setup.previous.IsEnabled() &&
-                !setup.skip.IsEnabled() && !setup.primary.IsEnabled(),
+    Require(!pending.empty() &&
+                (!setup.previous || !setup.previous.IsEnabled()) &&
+                (!setup.skip || !setup.skip.IsEnabled()) &&
+                !setup.primary.IsEnabled(),
             "setup navigation not consumed");
     if (setup.ads) {
       Require(!setup.ads.IsEnabled() && !setup.trackers.IsEnabled() &&
@@ -885,13 +952,16 @@ struct Probe : HiddenHost<Probe> {
     Require(pending.empty(), "retired setup event");
     panel.Children().Clear();
     surface.Dispose();
-    if (++setupPage > 3) {
+    if (++setupPage == 4) {
       if (composed) {
-        Shutdown();
-        return;
+        setupPage = 5;  // Ready, first-run tour, replay.
+      } else {
+        composed = true;
+        setupPage = 1;
       }
-      composed = true;
-      setupPage = 1;
+    } else if (setupPage > 7) {
+      Shutdown();
+      return;
     }
     StartSetup();
   }
