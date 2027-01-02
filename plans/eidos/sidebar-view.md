@@ -515,7 +515,11 @@ rechecks after preparing a saved Mac image. The inactive path bounds
 ordinary artwork to 256 addressed rows and 8 MiB per presentation, separate
 from the Essential allowance. It keeps the latest revision after withdrawal.
 A failed or cancelled Mac preparation releases only its own reservation.
-Rows outside this budget retain text. Large-workspace recycling, live icons,
+A first request beyond either limit leaves the title alone. For a row
+that has already received a revision, exceeding the byte budget on a
+later request supplies the standard globe without image data (QUI-845).
+This also applies when the first request could not reserve bytes.
+Large-workspace recycling, live icons,
 audio and loading overlays, motion and native visual comparison remain open.
 
 Reviewed 2 January 2027 UTC against Aven main `40c5a02f`,

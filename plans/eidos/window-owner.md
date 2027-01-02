@@ -209,7 +209,8 @@ revocation withdraws artwork. Losing authority while a frame is being
 installed requires withdrawal after that installation returns.
 Stale replies cannot clear newer images. The ordinary row allowance
 is separate from Essentials. Exceeding it leaves new rows text-only.
-An over-budget replacement cannot revive a previous favicon.
+A newer revision for an existing slot can use the globe if the image
+exceeds the byte budget, including a retry after an initial miss.
 
 Reviewed 2 January 2027 UTC against Aven main `40c5a02f`, the retained
 window, and the QUI-826 and QUI-829 owners. The
