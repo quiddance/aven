@@ -1354,7 +1354,50 @@ private func windows() throws -> Bool {
     }
 }
 
-private func checkQuickView(windows: Bool) throws -> Bool {
+private func checkTabIcon(
+    _ workspace: DesktopSpaceAccess.Source, tab: UUID, store: UUID, owner: DesktopWorkspace?
+) throws -> Bool {
+    typealias Menu = DesktopTabMenu
+    let windows = owner != nil
+    let scope = workspace.scope
+    let source = Menu.Source(
+        workspace: workspace,
+        host: windows
+            ? .windows(row: 9, duplicate: true, window: 10, editing: .init(actions: 51, rename: 52))
+            : .macOS(showWindow: true, editing: true))
+    let revision = owner?.revision
+    func save(_ icon: String?) -> DesktopTabIcon.Effect { .save(space: scope.space, tab: tab, icon: icon) }
+    let paths: [[DesktopTabIcon.Effect]] =
+        windows ? [[save("house.fill"), save(nil)], [save("👩🏽‍🚀")]] : [[save("💻")], [save(nil)], [save("👩🏽‍🚀")]]
+    for saves in paths {
+        let menu =
+            owner.map { Menu(scope: scope, owner: $0, tab: tab) }
+            ?? Menu(scope: scope, macSource: store, tab: tab)
+        defer { menu.retire() }
+        let action = Data("1|\(menu.session)|1|icon".utf8)
+        guard menu.present(source) != nil,
+            menu.resolve(action, current: source) == .icon(space: scope.space, tab: tab),
+            let editor = menu.takeIcon(source), menu.takeIcon(source) == nil
+        else { return false }
+        defer { editor.retire() }
+        try send(Data(editor.session.uuidString.utf8))
+        guard
+            try checkNameForm(
+                saves: saves, cancel: .cancel, retry: false, normalize: editor.normalizeEmoji,
+                present: { editor.present(source, failedSave: $0) },
+                validate: {
+                    guard let preset = $0.preset, let emoji = $0.emoji else { return nil }
+                    return editor.validate(revision: $0.revision, preset: preset, emoji: emoji, current: source)
+                },
+                resolve: { editor.resolve($0, current: source) }, withdraw: { false }),
+            owner?.revision == revision
+        else { return false }
+    }
+    return true
+}
+
+// Exercise independent Quick View and icon grants from one synthetic web tab.
+private func checkTabActions(windows: Bool) throws -> Bool {
     typealias Actions = DesktopQuickViewActions
     guard let url = URL(string: "https://quick.invalid/synthetic") else { return false }
     let tab = AvenTab(url: url)
@@ -1417,7 +1460,8 @@ private func checkQuickView(windows: Bool) throws -> Bool {
             owner?.revision == revision
         else { return false }
     }
-    return owner?.discardQuickView(id: preview, page: page, in: nil) ?? true
+    guard owner?.discardQuickView(id: preview, page: page, in: nil) ?? true else { return false }
+    return try checkTabIcon(live.workspace, tab: tab.id, store: store, owner: owner)
 }
 
-exit((try? mac() && windows() && checkQuickView(windows: false) && checkQuickView(windows: true)) == true ? 0 : 1)
+exit((try? mac() && windows() && checkTabActions(windows: false) && checkTabActions(windows: true)) == true ? 0 : 1)

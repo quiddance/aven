@@ -1654,9 +1654,76 @@ fn quick_view(windows: bool) {
     }
 }
 
+fn tab_icon(windows: bool) {
+    use aven_settings_view::profile_editor::ProfileEditor;
+    let paths: &[&[&str]] = if windows {
+        &[&["Home", "Use Website Icon"], &["Emoji"]]
+    } else {
+        &[&["💻"], &["Use Website Icon"], &["Emoji"]]
+    };
+    for actions in paths {
+        let mut ui = Ui::new("Change Icon", "space.aven.component", 370., 450.);
+        let mut editor = ProfileEditor::mount_tab_icon(
+            &mut ui,
+            &line(),
+            |raw| {
+                emit(&serde_json::to_vec(raw).unwrap());
+                serde_json::from_str(&line()).unwrap()
+            },
+            |revision, preset, emoji| {
+                let draft = serde_json::json!({"revision":revision,"name":"","preset":preset,"emoji":emoji});
+                emit(draft.to_string().as_bytes());
+                serde_json::from_str(&line()).unwrap()
+            },
+            emit,
+        ).unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        for (index, &target) in actions.iter().enumerate() {
+            let frame = line();
+            assert!(!frame.contains("quick.invalid") && !frame.contains("synthetic"));
+            if index > 0 {
+                let state = serde_json::from_str::<serde_json::Value>(&frame).unwrap();
+                assert_eq!(state["icons"]["selected"], 1);
+                assert_eq!(state["failed"], true);
+            }
+            assert!(editor.apply(index as u64 + 1, Some(frame.as_bytes())));
+            let control = |ui: &Ui, label: &str| {
+                ui.inspect()
+                    .into_iter()
+                    .find(|n| n.label == label || n.kind == 3 && n.text == label)
+                    .unwrap()
+                    .id
+            };
+            let id = control(&ui, target);
+            if target == "Emoji" {
+                let save = control(&ui, "Save");
+                if windows {
+                    edit(&mut ui, id, "ab");
+                    assert!(click(&mut ui, save));
+                    assert!(ui.inspect().iter().any(|node| node.text
+                        == "Choose an icon, enter one emoji or use the website icon."));
+                }
+                edit(&mut ui, id, "👩🏽‍🚀");
+                composition(&mut ui, id, true);
+                assert!(!click(&mut ui, save));
+                composition(&mut ui, id, false);
+            } else {
+                assert!(click(&mut ui, id));
+            }
+            if windows || target != "Use Website Icon" {
+                let save = control(&ui, "Save");
+                assert!(click(&mut ui, save));
+                assert!(!click(&mut ui, save));
+            }
+        }
+    }
+}
+
 fn main() {
     mac();
     windows();
     quick_view(false);
+    tab_icon(false);
     quick_view(true);
+    tab_icon(true);
 }
