@@ -116,6 +116,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopTrafficPresentationTests",
     "AvenCoreDesktopBridgeTests.DesktopWebsiteRulesPresentationTests",
     "AvenCoreDesktopBridgeTests.DesktopWindowTransferTests",
+    "AvenCoreDesktopBridgeTests.DesktopWindowTabMenuTests",
     "AvenCoreDesktopBridgeTests.DesktopWindowToolbarTests",
 )
 FILTER = "^(" + "|".join(map(re.escape, SWIFT)) + ")/test"
