@@ -7,13 +7,15 @@ final class DesktopTabMenu {
     typealias Scope = DesktopSpaceAccess.Scope
 
     enum Host: Equatable {
-        case macOS(showWindow: Bool, split: Bool = false, pin: Bool = false)
+        case macOS(showWindow: Bool, split: Bool = false, pin: Bool = false, folders: Bool = false)
         // A nonzero row ticket implies the Duplicate binding exists. The detach callback
         // may be absent (nil), present but unavailable (zero), or issue a live ticket.
         // Split needs a current, nonzero host query ticket as well as Core eligibility.
         // Pin is a prepared metadata ticket for the selected or metadata-backed row.
         // Supply nil when the host binds the richer placement menu instead.
-        case windows(row: UInt64, duplicate: Bool, window: UInt64?, split: UInt64? = nil, pin: UInt64? = nil)
+        case windows(
+            row: UInt64, duplicate: Bool, window: UInt64?, split: UInt64? = nil, pin: UInt64? = nil,
+            placement: Placement? = nil)
     }
 
     /// Admission covers the mounted, visible button and current presentation, including
@@ -24,6 +26,8 @@ final class DesktopTabMenu {
     }
 
     enum Effect: Equatable {
+        case folder(space: UUID, tab: UUID, folder: UUID)
+        case essential(space: UUID, tab: UUID)
         case pin(space: UUID, tab: UUID)
         case split(space: UUID, tab: UUID)
         case duplicate(space: UUID, tab: UUID)
@@ -41,6 +45,8 @@ final class DesktopTabMenu {
         let window, space, presentation, tab: UUID
         let splitView: String?
         let pin: String?
+        let essentials: Bool?
+        let folders: FolderFrame?
         let duplicate: Bool
         let newWindow: Window
         var websiteProfile: DesktopCheckedMenu.ProfileFrame?
@@ -78,6 +84,7 @@ final class DesktopTabMenu {
         let selected: UUID?
         let profile, copyProfile: UUID
         let split: Split?
+        let folders: [Folder]
         let frame: Frame
     }
 
@@ -127,9 +134,9 @@ final class DesktopTabMenu {
         let window: Window
         let copyProfile: UUID
         var split: Split?
-        var pin: String?
+        let destinations: Destinations
         switch (snapshot.evidence, source.host) {
-        case (.macOS, .macOS(let showWindow, let offered, let canPin)):
+        case (.macOS, .macOS(let showWindow, let offered, let canPin, let folders)):
             // Run the store's duplicate policy on a value copy only. No selection change.
             var scratch = snapshot.workspace
             let website = scratch.websiteProfile(for: row.url, isPrivate: false)
@@ -141,19 +148,15 @@ final class DesktopTabMenu {
                 guard let panes = Split(space, snapshot: snapshot, owner: nil) else { return nil }
                 split = panes
             }
-            if canPin {
-                let request = TabTransfer(
-                    tabID: tab, destinationID: space.id, placement: .pins, before: nil, activate: false)
-                guard
-                    case .ready(let plan) = request.decide(in: snapshot.workspace, isPrivate: false, hasLivePage: true),
-                    !plan.replacesIdentity, !plan.movesBetweenSpaces
-                else { return nil }
-                pin = snapshot.evidence.style
-            }
+            guard
+                let choices = Destinations(
+                    space: space, tab: tab, workspace: snapshot.workspace, pin: canPin, folders: folders)
+            else { return nil }
+            destinations = choices
             copyProfile = effective
             duplicate = true
             window = showWindow ? .enabled : .hidden
-        case (.windows, .windows(let ticket, let available, let detach, let splitTicket, let pinTicket)):
+        case (.windows, .windows(let ticket, let available, let detach, let splitTicket, let pinTicket, let placement)):
             guard ticket != 0, let owner else { return nil }
             let child = scope.window == owner.primaryWindowID ? nil : scope.window
             guard
@@ -176,13 +179,12 @@ final class DesktopTabMenu {
                     split = nil
                 }
             }
-            if let pinTicket, pinTicket != 0,
-                (try? owner.placeRegularTab(
-                    in: child, expectedSpace: space.id, tab: tab, sourceProfile: profile,
-                    action: Action.pinTab.rawValue, folder: "", commit: false)) != nil
-            {
-                pin = snapshot.evidence.style
-            }
+            guard
+                let choices = Destinations(
+                    space: space, tab: tab, owner: owner, child: child, profile: profile,
+                    standalone: pinTicket, placement: placement)
+            else { return nil }
+            destinations = choices
             copyProfile = prepared.profile
             duplicate = available
             window = detach.map { $0 == 0 ? .disabled : .enabled } ?? .hidden
@@ -191,11 +193,16 @@ final class DesktopTabMenu {
         let frame = Frame(
             session: session, revision: 1, window: scope.window, space: space.id,
             presentation: scope.generation, tab: tab, splitView: split == nil ? nil : snapshot.evidence.style,
-            pin: pin, duplicate: duplicate, newWindow: window)
+            pin: destinations.pin ? snapshot.evidence.style : nil, essentials: destinations.essential ? true : nil,
+            folders: destinations.folders.isEmpty
+                ? nil
+                : FolderFrame(
+                    style: snapshot.evidence.style, labels: destinations.folders.map(\.label)),
+            duplicate: duplicate, newWindow: window)
         return Opening(
             evidence: snapshot.evidence, grants: snapshot.macGrants, host: source.host,
             row: row, index: index, selected: space.selectedTabID, profile: profile, copyProfile: copyProfile,
-            split: split, frame: frame)
+            split: split, folders: destinations.folders, frame: frame)
     }
 
     func present(_ source: Source, includeMove: Bool = false, includeWebsite: Bool = false) -> Data? {
@@ -208,6 +215,8 @@ final class DesktopTabMenu {
         if frame.newWindow != .hidden { labels.append("Show in New Window") }
         if frame.splitView != nil { labels.append("Open in Split View") }
         if frame.pin != nil { labels.append("Pin") }
+        if frame.essentials == true { labels.append("Add to Essentials") }
+        if let folders = frame.folders { labels += ["Move to Folder"] + folders.labels }
         let pinDivider = frame.pin == "mac"
         if includeWebsite, DesktopWebsiteProfileMenu.offered(for: opening.row, on: opening.evidence) {
             let child = DesktopWebsiteProfileMenu(scope: scope, access: access, tab: tab)
@@ -246,7 +255,7 @@ final class DesktopTabMenu {
             retire()
             return nil
         }
-        let limit = move != nil || website != nil ? 128 * 1024 : 4096
+        let limit = move != nil || website != nil || frame.folders != nil ? 128 * 1024 : 4096
         guard let bytes = try? JSONEncoder().encode(frame), bytes.count <= limit
         else {
             retire()
@@ -291,6 +300,16 @@ final class DesktopTabMenu {
             return effect.map(Effect.move)
         }
         guard isCurrent(current), let active else { return nil }
+        if let index = DesktopCheckedMenu.index(bytes, prefix: prefix + "folder|"),
+            active.folders.indices.contains(index)
+        {
+            retire()
+            return .folder(space: scope.space, tab: tab, folder: active.folders[index].id)
+        }
+        if active.frame.essentials == true && bytes.elementsEqual((prefix + "essential").utf8) {
+            retire()
+            return .essential(space: scope.space, tab: tab)
+        }
         if active.frame.pin != nil && bytes.elementsEqual((prefix + "pin").utf8) {
             retire()
             return .pin(space: scope.space, tab: tab)

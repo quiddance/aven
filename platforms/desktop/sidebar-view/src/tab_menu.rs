@@ -1,7 +1,7 @@
 //! A single owner-addressed ordinary tab. No display text or tab ID in callbacks.
 use super::{Control, Item};
 use aven_menu_view::{
-    fits_menu, present, MoveFrame, Object, ProfileFrame, ProfileTarget, MOVE_TITLE,
+    fits_menu, present, valid_choices, MoveFrame, Object, ProfileFrame, ProfileTarget, MOVE_TITLE,
 };
 use aven_sidebar_ui::{Id, Row, Snapshot};
 use eidos::{Element, MenuItem, Signal, Ui};
@@ -14,6 +14,13 @@ enum Availability {
     Hidden,
     Disabled,
     Enabled,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Folders {
+    style: String,
+    labels: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +39,10 @@ struct Frame {
     split_view: Option<String>,
     #[serde(default, deserialize_with = "present")]
     pin: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    folders: Option<Object<Folders>>,
+    #[serde(default, deserialize_with = "present")]
+    essentials: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     move_to: Option<Object<MoveFrame>>,
     #[serde(default, deserialize_with = "present")]
@@ -87,8 +98,27 @@ impl Frame {
             new_window,
             split_view,
             pin,
+            folders,
+            essentials,
             ..
         } = self;
+        // These offers may be omitted independently, but belong to one host.
+        let mut styles = [
+            split_view.as_deref(),
+            pin.as_deref(),
+            folders.as_ref().map(|Object(f)| f.style.as_str()),
+            essentials.map(|_| "windows"),
+        ]
+        .into_iter()
+        .flatten();
+        let host = styles.next();
+        if essentials == Some(false)
+            || !matches!(host, None | Some("mac" | "windows"))
+            || styles.any(|other| Some(other) != host)
+        {
+            return None;
+        }
+        let mac = host == Some("mac");
         let token = Token(Rc::new(Grant {
             session,
             presentation,
@@ -97,7 +127,7 @@ impl Frame {
         let key = |session: &Id, action: &str| {
             (token.clone(), format!("1|{}|1|{action}", session.as_str()))
         };
-        let action = |suffix, label: &str, enabled| MenuItem::Action {
+        let action = |suffix: &str, label: &str, enabled| MenuItem::Action {
             key: Some(key(&token.0.session, suffix)),
             label: label.into(),
             enabled,
@@ -111,15 +141,8 @@ impl Frame {
                 matches!(new_window, Availability::Enabled),
             ));
         }
-        if let Some(style) = split_view {
-            if pin.as_ref().is_some_and(|host| host != &style) {
-                return None;
-            }
-            let index = match style.as_str() {
-                "mac" => 0,
-                "windows" => items.len(),
-                _ => return None,
-            };
+        if split_view.is_some() {
+            let index = if mac { 0 } else { items.len() };
             items.insert(index, action("split", "Open in Split View", true));
         }
         if let Some(Object(website)) = website_profile {
@@ -136,6 +159,7 @@ impl Frame {
                 items: children,
             });
         }
+        let before_move = items.len();
         if let Some(Object(moves)) = move_to {
             let children = moves.project(&[], |suffix| Some(key(&moves.session, &suffix)))?;
             items.push(MenuItem::Submenu {
@@ -143,13 +167,33 @@ impl Frame {
                 items: children,
             });
         }
-        if let Some(style) = pin {
-            match style.as_str() {
-                "mac" => items.push(MenuItem::Separator),
-                "windows" => {}
-                _ => return None,
+        if pin.is_some() {
+            if mac {
+                items.push(MenuItem::Separator);
             }
             items.push(action("pin", "Pin", true));
+        }
+        if essentials == Some(true) {
+            items.push(action("essential", "Add to Essentials", true));
+        }
+        if let Some(Object(folders)) = folders {
+            let labels = &folders.labels;
+            if labels.is_empty() || !valid_choices(labels.iter().map(String::as_str), None, false) {
+                return None;
+            }
+            let choices = labels
+                .iter()
+                .enumerate()
+                .map(|(index, label)| action(&format!("folder|{index}"), label, true))
+                .collect();
+            let index = if mac { before_move } else { items.len() };
+            items.insert(
+                index,
+                MenuItem::Submenu {
+                    label: "Move to Folder".into(),
+                    items: choices,
+                },
+            );
         }
         if !fits_menu(&items) {
             return None;
@@ -223,7 +267,7 @@ impl Binding {
             || frame.window != snapshot.window
             || frame.space != snapshot.space
             || frame.presentation.as_str() != presentation
-            || (children.is_empty() && bytes.len() > 4096)
+            || (children.is_empty() && frame.folders.is_none() && bytes.len() > 4096)
             || last.as_ref().is_some_and(|old| {
                 old.0.used(&frame.session) || old.0.presentation == frame.presentation
             })
