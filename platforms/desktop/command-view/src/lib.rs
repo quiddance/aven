@@ -242,25 +242,20 @@ fn warning(split: Option<Split>) -> Option<&'static str> {
 
 fn split_warning(ui: &mut Ui, split: Signal<Option<Split>>) {
     let visible = split.clone();
-    ui.show_when(
-        move || warning(visible.get()).is_some(),
-        move |ui| {
-            let split = split.clone();
-            status_row(ui, 12., 8., move || {
-                warning(split.get()).unwrap_or_default().into()
-            });
-        },
-    );
+    status_row(ui, 12., 8., move || {
+        warning(split.get()).unwrap_or_default().into()
+    })
+    .visible(move || warning(visible.get()).is_some());
 }
 
-fn status_row(ui: &mut Ui, size: f32, inset: f32, text: impl Fn() -> String + 'static) {
+fn status_row(ui: &mut Ui, size: f32, inset: f32, text: impl Fn() -> String + 'static) -> Element {
     ui.row(
         style! {height:ROW_HEIGHT,shrink:0,padding_x:inset,align:eidos::Align::Center},
         |ui| {
             ui.text(text)
                 .style(move || style! {font_size:size,secondary_text:true,shrink:1,min_width:0});
         },
-    );
+    )
 }
 
 fn status_rows(ui: &mut Ui, hints: Signal<Vec<Hint>>) {
