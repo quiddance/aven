@@ -139,13 +139,17 @@ impl Controls {
             let request = item.get();
             let revision = request.revision;
             let enabled = self.active.clone();
-            ui.button_content(name, move || gate.send(&request, "open"), content)
-                .style(move || {
-                    style! {
-                        grow:1,min_width:0,shrink:1,padding:0,align:Align::Center,
-                        button_variant:ButtonVariant::Plain, enabled:enabled.get()==Some(revision)
-                    }
-                });
+            let button =
+                ui.button_content(name.clone(), move || gate.send(&request, "open"), content);
+            if !mac {
+                button.tooltip(move || name.clone());
+            }
+            button.style(move || {
+                style! {
+                    grow:1,min_width:0,shrink:1,padding:0,align:Align::Center,
+                    button_variant:ButtonVariant::Plain, enabled:enabled.get()==Some(revision)
+                }
+            });
         } else {
             content(ui);
         }

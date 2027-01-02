@@ -766,3 +766,42 @@ fn malformed_or_incompatible_compact_open_revokes_previous_target() {
         }
     }
 }
+
+#[test]
+fn compact_open_tooltip_follows_the_windows_name_only() {
+    for host in [
+        windows(),
+        #[cfg(target_vendor = "apple")]
+        Host::Mac,
+    ] {
+        let mac = !matches!(host, Host::Windows { .. });
+        let (mut ui, mut view, _) = mount_rows(host, true);
+        for (revision, title) in [(1, "First"), (2, "Second")] {
+            let data = open_frame(10 + revision, mac)
+                .to_string()
+                .replace("Row 0", title);
+            assert!(view.apply(revision, 1, data.as_bytes()));
+            let name = if mac {
+                format!("{title}, Completed")
+            } else {
+                format!("Open {title}")
+            };
+            let open = button(&ui, &name);
+            let mut commands = Commands::default();
+            // SAFETY: inspect only this synthetic UI's current command batch.
+            unsafe {
+                assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+                let mut tooltip = None;
+                for index in 0..commands.len {
+                    let cmd = &*commands.data.add(index);
+                    assert!(!matches!(cmd.op, 13 | 30));
+                    if cmd.op == 33 && cmd.id == open {
+                        assert!(tooltip.is_none() && cmd.text.len > 0 && !cmd.text.data.is_null());
+                        tooltip = Some(std::slice::from_raw_parts(cmd.text.data, cmd.text.len));
+                    }
+                }
+                assert_eq!(tooltip, (!mac).then_some(name.as_bytes()));
+            }
+        }
+    }
+}
