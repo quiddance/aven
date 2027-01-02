@@ -48,6 +48,11 @@ final class DesktopSidebarBinding {
         return Presentation(token: token, bytes: bytes)
     }
 
+    /// Identical rows can be presented again while a native menu is tracking.
+    func isCurrent(_ state: DesktopSidebarState, presentation: UUID) -> Bool {
+        current?.token == presentation && isCurrent(state)
+    }
+
     func isCurrent(_ state: DesktopSidebarState) -> Bool {
         guard let owner, let current, state.windowID == window, state.spaceID == current.state.spaceID,
             state.loadedTabIDs == current.state.loadedTabIDs, state.selection == current.state.selection,

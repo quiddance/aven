@@ -9,6 +9,5 @@ publish = false
 [dependencies]
 aven-sidebar-ui = { path = "../sidebar-ui" }
 eidos = { path = "../../../../eidos/crates/eidos" }
-
-[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"

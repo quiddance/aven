@@ -30,6 +30,7 @@ version = "0.0.0"
 dependencies = [
  "aven-sidebar-ui",
  "eidos",
+ "serde",
  "serde_json",
 ]
 

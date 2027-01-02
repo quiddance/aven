@@ -1,4 +1,7 @@
 //! Synchronous, headless peer for the disposable Swift sidebar owner.
+#[path = "../tests/support/tab_menu.rs"]
+pub mod tab_menu;
+
 use aven_sidebar_view::{
     footer::{Platform, Space},
     heading::{Heading, HeadingView},
@@ -43,10 +46,11 @@ fn send(data: &[u8]) {
 
 fn main() {
     let window = line();
+    let menu_window = window.clone();
     let space = line();
     let mut ui = Ui::new("Sidebar", "space.aven.component", 320., 720.);
     let heading = HeadingView::mount(&mut ui, |toggle| send(&toggle.wire()));
-    let view = SidebarView::mount(&mut ui, |intent| send(&intent.wire()));
+    let view = SidebarView::mount_with_tab_menu(&mut ui, |intent| send(&intent.wire()), send);
     ui.on_snapshot(|_| Ok(()));
     let apply = || {
         let token = line();
@@ -122,5 +126,19 @@ fn main() {
         .inspect()
         .iter()
         .all(|n| n.label.is_empty() && n.text.is_empty()));
-    println!("cleared");
+    send(b"cleared");
+    for action in [1, 2, 1, 2] {
+        let token = line();
+        let rows = line();
+        let menu = line();
+        assert!(!menu.contains("example.test") && !menu.contains("Regular"));
+        assert!(view.apply_with_tab_menu(
+            &menu_window,
+            &space,
+            Some((&token, rows.as_bytes(), menu.as_bytes()))
+        ));
+        let row = node(&ui, "Regular");
+        let opened = tab_menu::open(&mut ui, row);
+        tab_menu::invoke(&mut ui, &opened, action);
+    }
 }

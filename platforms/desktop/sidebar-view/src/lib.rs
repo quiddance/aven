@@ -1,6 +1,7 @@
 //! Retained regular-sidebar controls. The parent owns delivery and command validation.
 pub mod footer;
 pub mod heading;
+mod tab_menu;
 use aven_sidebar_ui::{Id, Key, Row, Sidebar, Snapshot, Tab};
 use eidos::{signal, style, Signal, Ui};
 use std::{cell::Cell, rc::Rc};
@@ -41,6 +42,7 @@ impl Intent {
 #[derive(Clone, PartialEq)]
 struct Control {
     intent: Intent,
+    menu: Option<tab_menu::Opening>,
     title: String,
     label: String,
     status: String,
@@ -107,6 +109,7 @@ impl Item {
                 _ => Action::Activate(key),
             };
             Control {
+                menu: None,
                 intent: intent(action),
                 title: name.into(),
                 label,
@@ -137,6 +140,7 @@ impl Item {
                 let kind = if *live { "Live Folder" } else { "Folder" };
                 let status = if *collapsed { "Collapsed" } else { "Expanded" };
                 vec![Control {
+                    menu: None,
                     intent: intent(Action::ToggleFolder(id.as_str().into())),
                     title: title(name, kind).into(),
                     label: format!("{kind} {}, {status}", title(path, kind)),
@@ -145,6 +149,7 @@ impl Item {
                 }]
             }
             Row::NewTab {} => vec![Control {
+                menu: None,
                 intent: intent(Action::NewTab),
                 title: "New Tab".into(),
                 label: "New Tab".into(),
@@ -161,9 +166,16 @@ impl Item {
     }
 }
 
-type Emit = Rc<dyn Fn(u64, Intent)>;
+type Emit = Rc<dyn Fn(u64, Intent, Option<tab_menu::Opening>)>;
 
-fn button(ui: &mut Ui, control: Signal<Control>, generation: u64, emit: Emit) {
+fn button(
+    ui: &mut Ui,
+    control: Signal<Control>,
+    generation: u64,
+    emit: Emit,
+    menus: Option<&Rc<tab_menu::Binding>>,
+) {
+    let menu = control.clone();
     let selected = control.clone();
     let click = control.clone();
     let label = control.clone();
@@ -171,33 +183,66 @@ fn button(ui: &mut Ui, control: Signal<Control>, generation: u64, emit: Emit) {
     let row = ui.list_item_content(
         label.with(|item| item.label.clone()),
         move || selected.with(|item| item.active),
-        move || emit(generation, click.with(|item| item.intent.clone())),
+        move || {
+            let (intent, opening) = click.with(|item| (item.intent.clone(), item.menu.clone()));
+            emit(generation, intent, opening);
+        },
         |ui| {
             ui.text(move || control.with(|item| item.title.clone()));
             ui.text(move || status.with(|item| item.status.clone()));
         },
     );
+    if let Some(binding) = menus.filter(|_| menu.with(|c| c.menu.is_some())) {
+        binding.attach(ui, &row, menu);
+    }
     row.button_accessible_label(move || label.with(|item| item.label.clone()));
 }
 
 pub struct SidebarView {
     items: Signal<Vec<Item>>,
     generation: Cell<u64>,
+    menus: Option<Rc<tab_menu::Binding>>,
 }
 
 impl SidebarView {
     pub fn mount(ui: &mut Ui, emit: impl Fn(Intent) + 'static) -> Self {
+        Self::mount_inner(ui, emit, None)
+    }
+
+    pub fn mount_with_tab_menu(
+        ui: &mut Ui,
+        emit: impl Fn(Intent) + 'static,
+        menu_emit: impl Fn(&[u8]) + 'static,
+    ) -> Self {
+        Self::mount_inner(ui, emit, Some(Box::new(menu_emit)))
+    }
+
+    fn mount_inner(
+        ui: &mut Ui,
+        emit: impl Fn(Intent) + 'static,
+        menu_emit: Option<tab_menu::Emit>,
+    ) -> Self {
         let items = signal(Vec::<Item>::new());
+        let menus = menu_emit.map(|emit| Rc::new(tab_menu::Binding::new(items.clone(), emit)));
+        let dismiss = menus.clone();
+        let targets = menus.clone();
         let rows = items.clone();
         // A parent may batch an invalidation with other changes before Eidos retires old nodes.
         let current = items.clone();
-        let send: Emit = Rc::new(move |generation, intent| {
+        let send: Emit = Rc::new(move |generation, intent, opening| {
             let present = current.with(|rows| {
                 rows.iter().any(|row| {
-                    row.key.0 == generation && row.controls.iter().any(|c| c.intent == intent)
+                    row.key.0 == generation
+                        && row
+                            .controls
+                            .iter()
+                            .any(|c| c.intent == intent && c.menu == opening)
                 })
             });
             if present {
+                if let Some(binding) = &dismiss {
+                    binding.revoke(None);
+                }
                 emit(intent);
             }
         });
@@ -212,10 +257,15 @@ impl SidebarView {
                 }
                 let depth = item.clone();
                 let send = send.clone();
+                let menus = targets.clone();
                 ui.for_each_keyed(
                     move || item.with(|row| row.controls.clone()),
-                    |control| control.intent.action.clone(),
-                    move |ui, control| button(ui, control, generation, send.clone()),
+                    // Eidos attaches secondary activation for the lifetime of a
+                    // button. Only a change of attachment replaces that button.
+                    |control| (control.intent.action.clone(), control.menu.is_some()),
+                    move |ui, control| {
+                        button(ui, control, generation, send.clone(), menus.as_ref())
+                    },
                 )
                 .style(
                     move || style! {padding_x: depth.with(|row| f32::from(row.depth.min(6)) * 16.)},
@@ -225,12 +275,27 @@ impl SidebarView {
         Self {
             items,
             generation: Cell::new(0),
+            menus,
         }
     }
 
     /// Replace synchronously. Failure or loss of access clears this mount.
     pub fn apply(&self, window: &str, space: &str, delivery: Option<(&str, &[u8])>) -> bool {
-        self.replace(window, space, delivery).is_some()
+        self.replace(window, space, delivery, None).is_some()
+    }
+
+    pub fn apply_with_tab_menu(
+        &self,
+        window: &str,
+        space: &str,
+        delivery: Option<(&str, &[u8], &[u8])>,
+    ) -> bool {
+        let Some((presentation, rows, menu)) = delivery else {
+            self.items.set(Vec::new());
+            return false;
+        };
+        self.replace(window, space, Some((presentation, rows)), Some(menu))
+            .is_some()
     }
 
     /// Publish an opted-in disclosure together with the rows it describes.
@@ -246,7 +311,7 @@ impl SidebarView {
             if let Some((header, bytes)) = delivery {
                 if header.window == window
                     && header.space.id == space
-                    && self.replace(window, space, Some((&header.presentation, bytes)))
+                    && self.replace(window, space, Some((&header.presentation, bytes)), None)
                         == Some(header.collapsed)
                     && view.apply(Some(header))
                 {
@@ -259,7 +324,13 @@ impl SidebarView {
         })
     }
 
-    fn replace(&self, window: &str, space: &str, delivery: Option<(&str, &[u8])>) -> Option<bool> {
+    fn replace(
+        &self,
+        window: &str,
+        space: &str,
+        delivery: Option<(&str, &[u8])>,
+        menu: Option<&[u8]>,
+    ) -> Option<bool> {
         let Some((token, bytes)) =
             delivery.filter(|(id, _)| id.len() == 36 && Id::try_from((*id).to_owned()).is_ok())
         else {
@@ -280,18 +351,28 @@ impl SidebarView {
         if !same_scope {
             self.generation.set(self.generation.get().wrapping_add(1));
         }
-        let rows = sidebar
-            .snapshot()
-            .map(|snapshot| {
-                snapshot
-                    .rows
-                    .iter()
-                    .map(|row| Item::from_row(snapshot, row, self.generation.get(), token))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let Some(snapshot) = sidebar.snapshot() else {
+            self.items.set(Vec::new());
+            return None;
+        };
+        let mut rows: Vec<_> = snapshot
+            .rows
+            .iter()
+            .map(|row| Item::from_row(snapshot, row, self.generation.get(), token))
+            .collect();
+        if let Some(bytes) = menu {
+            let Some((index, opening)) = self
+                .menus
+                .as_ref()
+                .and_then(|binding| binding.grant(snapshot, token, bytes))
+            else {
+                self.items.set(Vec::new());
+                return None;
+            };
+            rows[index].controls[0].menu = Some(opening);
+        }
         self.items.set(rows);
-        sidebar.snapshot().map(|s| s.pins_collapsed)
+        Some(snapshot.pins_collapsed)
     }
 }
 

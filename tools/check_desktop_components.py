@@ -99,6 +99,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopShortcutPresentationTests",
     "AvenCoreDesktopBridgeTests.DesktopShortcutResetTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarIntentTests",
+    "AvenCoreDesktopBridgeTests.DesktopTabMenuTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSettingsTests",
     "AvenCoreDesktopBridgeTests.DesktopSiteCatalogTests",
@@ -308,7 +309,7 @@ def check_library(swift, cargo):
 
 def check_sidebar(swift, cargo):
     exchange(*build_peers(swift, cargo, "sidebar", "sidebar_exchange"))
-    print("Sidebar: Swift resolved scoped Rust clicks and rejected stale events after refresh and denial", flush=True)
+    print("Sidebar: verified scoped clicks, background tab menus, refresh and denial", flush=True)
 
 
 def check_switcher(swift, cargo):

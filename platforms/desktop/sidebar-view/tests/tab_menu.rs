@@ -1,0 +1,231 @@
+#[path = "../../settings-view/tests/support/menu_model.rs"]
+mod menu_model;
+#[path = "support/tab_menu.rs"]
+mod tab_menu;
+
+use aven_sidebar_view::SidebarView;
+use eidos::{batch, eidos_ui_event, Bytes, Ui};
+use menu_model::assert_menu;
+use serde_json::{json, Value};
+use std::{cell::RefCell, rc::Rc};
+use tab_menu::{invoke, open};
+
+const DATA: &[u8] = include_bytes!("../../sidebar-ui/tests/fixtures/sidebar-v1.json");
+type Events = Rc<RefCell<Vec<Vec<u8>>>>;
+
+fn id(n: usize) -> String {
+    format!("AAAAAAAA-BBBB-CCCC-DDDD-{n:012}")
+}
+
+fn frame(n: usize) -> Value {
+    json!({"version":1, "session":id(100+n), "revision":1, "window":id(0),
+           "space":id(1), "presentation":id(200+n), "tab":id(7),
+           "duplicate":true, "newWindow":"enabled"})
+}
+
+fn mount() -> (Ui, SidebarView, Events) {
+    let mut ui = Ui::new("Sidebar", "space.aven.component", 320., 720.);
+    let events = Events::default();
+    let left = events.clone();
+    let menu = events.clone();
+    let view = SidebarView::mount_with_tab_menu(
+        &mut ui,
+        move |intent| left.borrow_mut().push(intent.wire()),
+        move |event| menu.borrow_mut().push(event.to_vec()),
+    );
+    ui.on_snapshot(|_| Ok(()));
+    (ui, view, events)
+}
+
+fn apply(view: &SidebarView, n: usize, menu: &Value) -> bool {
+    view.apply_with_tab_menu(
+        &id(0),
+        &id(1),
+        Some((&id(200 + n), DATA, menu.to_string().as_bytes())),
+    )
+}
+
+fn node(ui: &Ui, label: &str) -> u32 {
+    ui.inspect()
+        .into_iter()
+        .find(|n| n.label == label)
+        .unwrap()
+        .id
+}
+
+#[test]
+fn changing_attachment_replaces_only_the_addressed_button() {
+    let (mut ui, view, events) = mount();
+    assert!(view.apply(&id(0), &id(1), Some((&id(40), DATA))));
+    let plain = node(&ui, "Regular");
+    let others = || {
+        [
+            "Essential Mail",
+            "Pinned",
+            "New Tab",
+            "Split View, Right, Active",
+        ]
+    };
+    let before = others().map(|label| node(&ui, label));
+    assert!(apply(&view, 1, &frame(1)));
+    let target = node(&ui, "Regular");
+    assert_ne!(target, plain);
+    assert_eq!(before, others().map(|label| node(&ui, label)));
+    assert_menu(
+        &mut ui,
+        &[(1, 1, "Duplicate"), (2, 1, "Show in New Window")],
+    );
+    let old = open(&mut ui, target);
+    assert!(apply(&view, 2, &frame(2)));
+    assert_eq!(target, node(&ui, "Regular"));
+    let current = open(&mut ui, target);
+    invoke(&mut ui, &old, 2);
+    assert!(events.borrow().is_empty());
+    invoke(&mut ui, &current, 2);
+    invoke(&mut ui, &current, 1);
+    assert_eq!(
+        *events.borrow(),
+        [format!("1|{}|1|window", id(102)).into_bytes()]
+    );
+    assert_ne!(target, node(&ui, "Regular"));
+    assert_eq!(before, others().map(|label| node(&ui, label)));
+    assert!(!apply(&view, 2, &frame(2)));
+}
+
+fn click(ui: &mut Ui, target: u32) {
+    // SAFETY: the test owns the live UI and sends a synchronous click.
+    unsafe {
+        assert_eq!(eidos_ui_event(ui, target, 0, Bytes::default(), 0), 1);
+    }
+}
+
+#[test]
+fn a_consumed_menu_revokes_an_already_queued_click_on_the_same_row() {
+    for (action, command) in [(1, "duplicate"), (2, "window")] {
+        let (mut ui, view, events) = mount();
+        assert!(apply(&view, 1, &frame(1)));
+        let target = node(&ui, "Regular");
+        let menu = open(&mut ui, target);
+        batch(|| {
+            invoke(&mut ui, &menu, action);
+            click(&mut ui, target);
+        });
+        assert_eq!(
+            *events.borrow(),
+            [format!("1|{}|1|{command}", id(101)).into_bytes()]
+        );
+        let fresh = node(&ui, "Regular");
+        assert_ne!(fresh, target);
+        click(&mut ui, fresh);
+        assert_eq!(
+            events.borrow()[1],
+            format!("1|{}|{}|{}|tab|{}", id(0), id(1), id(201), id(7)).into_bytes()
+        );
+    }
+}
+
+#[test]
+fn a_queued_choice_cannot_cross_refresh_click_or_retirement() {
+    let (mut ui, view, events) = mount();
+    assert!(apply(&view, 1, &frame(1)));
+    let target = node(&ui, "Regular");
+    let old = open(&mut ui, target);
+    batch(|| {
+        assert!(apply(&view, 2, &frame(2)));
+        invoke(&mut ui, &old, 1);
+    });
+    assert!(events.borrow().is_empty());
+    let current = open(&mut ui, target);
+    batch(|| {
+        click(&mut ui, target);
+        invoke(&mut ui, &current, 2);
+    });
+    assert_eq!(
+        *events.borrow(),
+        [format!("1|{}|{}|{}|tab|{}", id(0), id(1), id(202), id(7)).into_bytes()]
+    );
+    events.borrow_mut().clear();
+    assert!(apply(&view, 3, &frame(3)));
+    let target = node(&ui, "Regular");
+    let last = open(&mut ui, target);
+    batch(|| {
+        drop(view);
+        invoke(&mut ui, &last, 1);
+    });
+    assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn hidden_and_disabled_window_actions_are_inert() {
+    for state in ["hidden", "disabled"] {
+        let (mut ui, view, events) = mount();
+        let mut menu = frame(1);
+        menu["newWindow"] = json!(state);
+        assert!(apply(&view, 1, &menu));
+        let mut entries = vec![(1, 1, "Duplicate")];
+        if state == "disabled" {
+            entries.push((2, 0, "Show in New Window"));
+        }
+        assert_menu(&mut ui, &entries);
+        let target = node(&ui, "Regular");
+        let first = open(&mut ui, target);
+        invoke(&mut ui, &first, 2);
+        assert!(events.borrow().is_empty());
+        let next = open(&mut ui, target);
+        invoke(&mut ui, &next, 1);
+        assert_eq!(
+            *events.borrow(),
+            [format!("1|{}|1|duplicate", id(101)).into_bytes()]
+        );
+    }
+}
+
+#[test]
+fn invalid_or_mismatched_delivery_clears_menu_and_rows() {
+    let (mut ui, view, events) = mount();
+    let mut good = frame(1);
+    good["duplicate"] = json!(false);
+    assert!(apply(&view, 1, &good));
+    assert_menu(
+        &mut ui,
+        &[(1, 0, "Duplicate"), (2, 1, "Show in New Window")],
+    );
+    let target = node(&ui, "Regular");
+    let pending = open(&mut ui, target);
+    for (field, value) in [
+        ("window", json!(id(99))),
+        ("space", json!(id(99))),
+        ("session", json!(id(101))),
+        ("presentation", json!(id(201))),
+        ("session", json!(id(102).to_lowercase())),
+        ("version", json!(2)),
+        ("revision", json!(2)),
+        ("duplicate", json!(1)),
+        ("newWindow", json!("other")),
+        ("extra", json!(true)),
+    ] {
+        let mut invalid = frame(2);
+        invalid[field] = value;
+        assert!(!apply(&view, 2, &invalid));
+    }
+    invoke(&mut ui, &pending, 2);
+    assert!(events.borrow().is_empty());
+    assert!(!ui.inspect().iter().any(|node| node.label == "Regular"));
+    for tab in [2, 3, 4, 5, 6, 8, 9, 10, 99] {
+        let mut invalid = frame(2);
+        invalid["tab"] = json!(id(tab));
+        assert!(!apply(&view, 2, &invalid));
+    }
+    let oversized = format!("{:4097}", frame(2).to_string());
+    assert!(!view.apply_with_tab_menu(
+        &id(0),
+        &id(1),
+        Some((&id(202), DATA, oversized.as_bytes()))
+    ));
+    assert!(apply(&view, 2, &frame(2)));
+    let target = node(&ui, "Regular");
+    let current = open(&mut ui, target);
+    assert!(!view.apply_with_tab_menu(&id(0), &id(1), None));
+    invoke(&mut ui, &current, 1);
+    assert!(events.borrow().is_empty());
+}
