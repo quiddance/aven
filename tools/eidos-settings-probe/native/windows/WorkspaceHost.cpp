@@ -468,6 +468,17 @@ struct Probe : HiddenHost<Probe> {
     if (footerStep == 1)
       footerY = y;
     Require(y == footerY, "tab overflow moved the footer");
+    for (const auto& button : {library, create, work, home}) {
+      Require(button.ActualWidth() == 28 && button.ActualHeight() == 28 &&
+                  origin(button).Y == y && y >= 0 && y + 28 <= 670,
+              "wrong footer target geometry");
+    }
+    const bool reversed = footerStep == 2;
+    Require(origin(reversed ? create : library).X == 12 &&
+                origin(reversed ? library : create).X + 28 == 320 - 12 &&
+                origin(work).X + 28 + 8 == origin(home).X &&
+                origin(work).X + origin(home).X + 28 == 320,
+            "wrong footer order, insets or Space spacing");
     if (footerStep >= 3) {
       Button last{nullptr};
       FindButton(surface.root, L"Page 64", last);
@@ -506,17 +517,6 @@ struct Probe : HiddenHost<Probe> {
         return;
       }
     }
-    for (const auto& button : {library, create, work, home}) {
-      Require(button.ActualWidth() == 28 && button.ActualHeight() == 28 &&
-                  origin(button).Y == y && y >= 0 && y + 28 <= 670,
-              "wrong footer target geometry");
-    }
-    const bool reversed = footerStep == 2;
-    Require(origin(reversed ? create : library).X == 12 &&
-                origin(reversed ? library : create).X + 28 == 320 - 12 &&
-                origin(work).X + 28 + 8 == origin(home).X &&
-                origin(work).X + origin(home).X + 28 == 320,
-            "wrong footer order, insets or Space spacing");
     const auto target = footerStep == 1 ? downloads
                         : reversed      ? createButton
                                         : homeId;
