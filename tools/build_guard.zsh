@@ -13,7 +13,11 @@ function _aven_refresh_build_guard() {
         fi
         if [[ -f "$dir/.git" && ! -L "$dir/.git" ]]; then
             IFS= read -r link < "$dir/.git" || link=""
-            if [[ "$link" == "gitdir: $owner/.git/worktrees/"* ]]; then
+            if [[ "$link" == "gitdir: "* ]]; then
+                link="${link#gitdir: }"
+                [[ "$link" = /* ]] || link="$dir/$link"
+            fi
+            if [[ "${link:A}" == "$owner/.git/worktrees/"* ]]; then
                 path=("$base/bin" "${path[@]}")
                 break
             fi

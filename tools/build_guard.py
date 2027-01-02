@@ -20,9 +20,9 @@ TOOLS = ("cargo", "swift", "swift-test", "swift-build", "xcrun", "make", *NATIVE
 TARGETS = {"build-test": "test", "build-clean": "clean", "build-audit": "audit", "build-status": "status"}
 
 
-def checkout(common, cwd, args):
+def checkout(common, cwd, args, *, scripts=()):
     """Include nested SDK/Chromium directories and manifests named from elsewhere."""
-    paths = [cwd]
+    paths = [cwd, *scripts]
     for i, arg in enumerate(args):
         key, equal, value = arg.partition("=")
         if key in ("--manifest-path", "--package-path", "-C", "--directory", "--chdir"):
@@ -79,14 +79,7 @@ def qualified_preview(root):
     path = root / ".local/linux-cross/preview-qualification.json"
     sessions.identity(path.parent)
     config = sessions.read_record(path)
-    source = Path(config["source"])
-    sessions.require(
-        config["qualified"] is True
-        and source in sessions.checkouts(root)
-        and sessions.common(source) == sessions.common(root)
-        and chromium_host.engine.read_lock(source / chromium_host.PIN) == config["chromium"],
-        "Review the qualified Linux preview checkout",
-    )
+    source = chromium_host.preview_source(root, config)
     adapter = root / "tools/linux_run.py"
     sessions.require(
         adapter.resolve() == adapter
@@ -152,10 +145,30 @@ def require_current(root, file, marker):
     sessions.require(path.is_file() and marker in path.read_text(), f"Stale {file}. Use a current Aven worktree.")
 
 
+ADAPTERS = {
+    "module-host": ("tools/build_modules.py",),
+    "folio-sibling": ("tools/folio-eidos/check.sh",),
+    "folio-host": ("tools/folio-eidos/build.sh",),
+    "folio": ("tools/folio_build.py", "tools/folio-eidos/build.sh"),
+}
+
+
+def check_adapter(root, suite):
+    # The installed supervisor removes the guard PATH inside the session.
+    # Only hand off to the reviewed, scratch-aware version of each adapter.
+    for name in ADAPTERS.get(suite, ()):
+        for file in (name, "tools/build_sessions.py"):
+            path = root / file
+            sessions.require(
+                path.resolve() == path and path.is_file() and path.read_bytes() == (HERE.parent / file).read_bytes(),
+                f"Stale or changed {file}. Run this suite in a worktree matching the installed guard.",
+            )
+
+
 def session(root, args):
     sessions.ROOT = root
     sys.argv = ["aven-build", *args]
-    return sessions.main()
+    return sessions.main(check_adapter=check_adapter)
 
 
 def hook(common, event):
@@ -178,9 +191,21 @@ def hook(common, event):
             continue
         if not any(Path(w).name in TOOLS or w.endswith(".py") for w in words):
             continue
-        root = checkout(common, cwd, words)
+        scripts = [(cwd / word).resolve() for word in words if word.endswith(".py")]
+        builders = [
+            p
+            for p in scripts
+            if p.name in ("build-host.py", "preview-build.py")
+            or any(
+                p.as_posix().endswith("/" + name)
+                for name in ("platforms/desktop/build.py", "tools/linux_run.py", "tools/engine.py")
+            )
+        ]
+        root = checkout(common, cwd, words, scripts=builders)
         if root is None:
             continue
+        if not cwd.is_relative_to(root) and any(Path(w).name in TOOLS for w in words):
+            raise ValueError("First cd into the target Aven worktree to activate the guard")
         for i, word in enumerate(words):
             if word == "rustup" and "run" in words and "cargo" in words:
                 raise ValueError("Use the guarded Cargo entry point with RUSTUP_TOOLCHAIN")
@@ -191,7 +216,7 @@ def hook(common, event):
                 raise ValueError("Use the Aven-managed command on PATH instead of an absolute tool path")
             if name in ("build-host.py", "preview-build.py"):
                 raise ValueError("Use the qualified Chromium cross-build entry point")
-            if word.endswith("platforms/desktop/build.py"):
+            if name == "build.py" and (cwd / word).resolve() == root / "platforms/desktop/build.py":
                 require_current(root, "platforms/desktop/build.py", "chromium_host.cross(")
             if name == "linux_run.py" and "--build" in words:
                 require_current(root, "tools/linux_run.py", "chromium_host.cross(")

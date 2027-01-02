@@ -242,7 +242,11 @@ def finish(store, path, record):
     record["free_after"] = shutil.disk_usage(store).free
     write_record(store / "last.json", record)
     path.unlink()
-    print(f"Retired {directory} · free bytes {record['free_before']} → {record['free_after']}", flush=True)
+    print(
+        f"Retired {directory} · free bytes {record['free_before']} → {record['free_after']}",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def environment(directory):
@@ -257,6 +261,7 @@ def environment(directory):
         CARGO_PROFILE_DEV_DEBUG="0",
         CARGO_PROFILE_TEST_DEBUG="0",
         AVEN_BUILD_SCRATCH=str(directory),
+        AVEN_TEST_SCRATCH=str(directory / "tmp"),
         PYTHONDONTWRITEBYTECODE="1",
         GIT_OPTIONAL_LOCKS="0",
         TMPDIR=str(directory / "tmp"),
@@ -358,7 +363,7 @@ def run(root, label, command, timeout=3600, *, cwd=None):
         )
         pending = store / "pending.json"
         write_record(pending, record)
-        print(f"Build session {directory} · {label} · {branch} · {revision}", flush=True)
+        print(f"Build session {directory} · {label} · {branch} · {revision}", file=sys.stderr, flush=True)
         try:
             require(not received, "Session cancelled before launch")
             code = execute(cwd or root, command, directory, record, received, timeout)
@@ -490,14 +495,18 @@ def direct(root, command, *, cwd=None):
             "Use session scratch",
         )
         if sys.platform == "darwin" and command[1] == "test":
+            flags = command[: command.index("--") if "--" in command else None]
             require(
-                "--filter" in command[: command.index("--") if "--" in command else None],
+                any(
+                    flag == "--filter" and value and not value.startswith("-")
+                    for flag, value in zip(flags, flags[1:], strict=False)
+                ),
                 "Select reviewed non-window tests with --filter",
             )
     return run(root, " ".join(command[:2]), command, cwd=cwd)
 
 
-def main():
+def main(*, check_adapter=None):
     if sys.argv[1:2] == ["run"]:
         return direct(ROOT, sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
@@ -518,6 +527,8 @@ def main():
     )
     if args.action == "test":
         require(root == ROOT or args.suite == "desktop", "Use --source only for reviewed desktop migration worktrees")
+        if check_adapter:
+            check_adapter(root, args.suite)
         if args.suite == "desktop":
             require((root / "tools/check_desktop_components.py").is_file(), "Select the migration worktree")
             # The migration runner reads SCRATCH in main and passes it to every helper.

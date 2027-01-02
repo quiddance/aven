@@ -32,21 +32,72 @@ The adapter selects the runner's normal scratch layout in the private session. I
 
 ### Host guard
 
-On the Mac build host, install one immutable copy from a reviewed commit on fetched main. It uses Git’s worktree registry at invocation time. A new checkout needs no copied configuration. Run from the reviewed source with Python 3.14. The installer stages files in `~/.local/share/aven-build-guard`. It refuses an occupied destination and never edits startup files.
+Install once per Mac user for one primary Aven clone and all its linked worktrees, including future worktrees. Use zsh, Git, Python 3.14, `du` and `lsof`. Keep the real developer tools on PATH. Contributors using Codex should enable both controls. Other contributors only need the shell step.
+
+#### Install from reviewed main
+
+Start at the root of a clean checkout of the reviewed revision on `origin/main`. A stale task branch can use the installed guard once setup is complete. Fetching main does not switch your checkout.
+
+```sh
+git fetch origin main
+git status --short
+git log -1 --oneline HEAD
+git rev-parse origin/main
+```
+
+Confirm the checkout is clean and the commit is the one you reviewed. Inspect [the installer](../tools/install_build_guard.py), [dispatcher](../tools/build_guard.py) and [shell setup](../tools/build_guard.zsh). Then run the following in the same checkout.
 
 ```sh
 python3.14 tools/install_build_guard.py --revision "$(git rev-parse HEAD)"
-source "$HOME/.local/share/aven-build-guard/tools/build_guard.zsh"
-command -v cargo swift
-make build-status
+guard="$HOME/.local/share/aven-build-guard"
+cat "$guard/checkout" "$guard/revision"
+source "$guard/tools/build_guard.zsh"
 ```
 
-For persistent use, source the installed file at the end of the user's zsh startup configuration after PATH initialization. The directory-change hook adds the private bin directory inside the registered clone and removes it on exit. Verify both login and non-login shells. The separately installed `hook` executable accepts Codex Bash PreToolUse events. Register it as a command with the Bash matcher. Review the exact definition in Codex before trusting it. It only emits denials. Never change trust state from a script. To retire an installation, wait for active work, remove its startup and hook entries, open a fresh shell and verify normal tool resolution before removing that exact installation.
+The installer checks ancestry against fetched main, copies files from the commit and generates wrappers plus a Codex configuration example. It refuses an occupied destination. Verify the recorded primary checkout and revision. The installation leaves your startup files, agent settings, toolchains and other worktrees unchanged.
+
+#### Enable zsh
+
+Add this line once at the end of `~/.zshenv` for non-interactive shells and again at the end of `~/.zprofile` if login setup changes PATH. If `~/.zshrc` resets PATH, add it there after those changes. Use your zsh configuration directory if you set `ZDOTDIR`.
+
+```sh
+[[ ! -r "$HOME/.local/share/aven-build-guard/tools/build_guard.zsh" ]] || source "$HOME/.local/share/aven-build-guard/tools/build_guard.zsh"
+```
+
+Open a new terminal. From the Aven root, check each shell and an unrelated directory.
+
+```sh
+zsh -c 'command -v cargo swift make aven-build'
+zsh -lc 'command -v cargo swift make aven-build'
+zsh -ic 'command -v cargo swift make aven-build'
+make build-status
+(cd / && command -v cargo swift make)
+```
+
+Inside Aven, all four commands should resolve under `~/.local/share/aven-build-guard/bin`. Outside Aven, the private directory should be absent. Enter the intended worktree with `cd` before using a manifest or package path. A caller starting outside Aven does not have the scoped shell wrappers. Restart long-lived terminals and editor tasks after enabling them.
+
+#### Enable the Codex hook
+
+Inspect `cat "$HOME/.local/share/aven-build-guard/hooks.json"`. It contains one `Bash` command for `PreToolUse`. In `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), append that single object to `hooks.PreToolUse`. Preserve all existing entries. If the file is absent, use the generated file as the full configuration. Keep the command pointed at the private installed executable, never a task checkout.
+
+In Codex, open `/hooks`, inspect the new command and [review and trust the hook](https://developers.openai.com/codex/hooks/#review-and-trust-hooks). Start a fresh session and confirm it is enabled. Never script trust. Test the handler directly from an Aven checkout without running a compiler.
+
+```sh
+python3.14 -c 'import json,os; print(json.dumps(dict(tool_name="Bash", cwd=os.getcwd(), tool_input=dict(command="/usr/bin/swift test"))))' | "$HOME/.local/share/aven-build-guard/hook"
+```
+
+Expect `permissionDecision` to be `deny`. Repeating from outside the clone should print nothing. This checks the executable only. Confirm activation in `/hooks` separately. The hook only denies known bypasses. It never grants permissions or rewrites commands.
+
+#### Update or remove
+
+Wait for builds to finish and check `make build-status`. Disable the Aven hook and remove only its entry and the source lines above. In a fresh shell verify normal tool resolution. After checking `checkout` and `revision`, move only the private `aven-build-guard` directory aside. For updates, repeat the install and activation steps from the new reviewed commit, then retire the old copy after verification. Repeat setup if the primary checkout moves or the installed Python interpreter changes. Never remove build sessions or a worktree to uninstall the guard.
+
+#### What the guard covers
 
 | Command in an Aven checkout | Local policy |
 | --- | --- |
 | `cargo test`, `cargo check`, `cargo build`, `swift build`, focused `swift test` | Preserve the working directory and run in a disposable session, including calls from subdirectories. No product survives command exit |
-| `aven-build status`, `test`, `audit`, `clean` | Use the installed supervisor even in an older checkout. The same Make targets work at the checkout root |
+| `aven-build status`, `test`, `audit`, `clean` | Use the installed supervisor even in an older checkout. The same Make targets work at the checkout root. Integration suites refuse stale or changed adapters. Use a matching reviewed checkout |
 | Custom target, scratch, release or unsupported build flags | Stop and select the product or integration adapter. To add a command, register the full lifetime through its last consumer |
 | Local native build, staging or preview | Hold the Chromium lease. Direct Ninja, GN generation and dependency sync are blocked. Metadata queries remain available |
 

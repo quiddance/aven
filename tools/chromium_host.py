@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 if __package__:
     from . import build_sessions as sessions
@@ -134,14 +135,24 @@ def producer(pending, target, lock, action):
     except (OSError, ValueError):
         pending.unlink()
         raise
-    except subprocess.CalledProcessError as error:
-        if 0 < error.returncode < 128:
-            pending.unlink()
-        raise
+    # Even exit 1 can conceal a killed nested Ninja process. Keep the
+    # receipt for every subprocess failure until retirement is verified.
     else:
         pending.unlink()
     finally:
         os.environ["PATH"] = path
+
+
+def preview_source(root, config):
+    source = Path(config["source"])
+    sessions.require(
+        config["qualified"] is True
+        and source in sessions.checkouts(root)
+        and sessions.common(source) == sessions.common(root)
+        and engine.read_lock(source / PIN) == config["chromium"],
+        "Review the qualified Linux preview checkout",
+    )
+    return source
 
 
 @contextlib.contextmanager

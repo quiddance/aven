@@ -1,6 +1,7 @@
 """Stage an isolated copy of the Aven build guard. Does not edit shell or agent configuration."""
 
 import argparse
+import json
 import os
 import shlex
 import subprocess
@@ -35,7 +36,9 @@ def stage(root, destination, revision):
         (temp / "bin").mkdir()
         (temp / "checkout").write_text(str(common) + "\n")
         (temp / "revision").write_text(revision + "\n")
-        for file in ["tools/build_guard.zsh", *(f"tools/{name}.py" for name in FILES)]:
+        adapters = {name for group in build_guard.ADAPTERS.values() for name in group}
+        for file in ["tools/build_guard.zsh", *(f"tools/{name}.py" for name in FILES), *sorted(adapters)]:
+            (temp / file).parent.mkdir(exist_ok=True)
             data = subprocess.check_output(["git", "-C", root, "show", f"{revision}:{file}"])
             (temp / file).write_bytes(data)
         for name in (*build_guard.TOOLS, "aven-build", "hook"):
@@ -43,6 +46,9 @@ def stage(root, destination, revision):
             argv = [sys.executable, "-I", "-B", "-S", str(destination / "tools/build_guard.py"), name]
             tool.write_text("#!/bin/sh\nexec " + shlex.join(argv) + ' "$@"\n')
             tool.chmod(0o700)
+        command = {"type": "command", "command": shlex.quote(str(destination / "hook")), "timeout": 5}
+        config = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}}
+        (temp / "hooks.json").write_text(json.dumps(config, indent=2) + "\n")
         temp.rename(destination)
 
 

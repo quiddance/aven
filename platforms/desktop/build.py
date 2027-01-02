@@ -141,8 +141,10 @@ def _stage(
     os_name = "win" if platform == "windows" else platform
     output = Path("out") / f"aven-{os_name}-{arch}"
     args_file = chromium / output / "args.gn"
-    if preserve_gn_args and (args_file.is_symlink() or not args_file.is_file()):
-        msg = f"--preserve-gn-args requires an existing regular file at {args_file}"
+    if (preserve_gn_args or os.path.lexists(args_file)) and (
+        args_file.is_symlink() or not args_file.is_file() or args_file.stat().st_nlink != 1
+    ):
+        msg = f"Staging requires an existing regular file with no links at {args_file}"
         raise ValueError(msg)
 
     lock = json.loads((PLATFORMS / "macos/chromium/lock.json").read_text(encoding="utf-8"))
@@ -151,8 +153,6 @@ def _stage(
         msg = f"Expected Chromium {lock['commit']}, found {head}"
         raise ValueError(msg)
 
-    if platform == "windows":
-        blocker = windows_blocker(PLATFORMS.parent, arch)
     overlay = chromium / "aven_desktop"
     marker = overlay / ".aven-platform"
     if overlay.exists() and (not marker.is_file() or marker.read_text(encoding="utf-8").strip() != platform):
@@ -162,6 +162,11 @@ def _stage(
     client = PLATFORMS / platform
     if preserve_gn_args:
         args = args_file.read_text(encoding="utf-8")
+        if platform == "linux":
+            for key, value in (("target_os", "linux"), ("target_cpu", arch)):
+                assignments = re.findall(rf"^\s*{key}\s*=\s*(.*?)\s*(?:#.*)?$", args, flags=re.M)
+                if assignments != [f'"{value}"']:
+                    raise ValueError(f"Expected {key} = {value} in {args_file}")
     else:
         args = (client / "args.gn").read_text(encoding="utf-8")
         args, matches = re.subn(r'^target_cpu = "[^"]+"$', f'target_cpu = "{arch}"', args, flags=re.M)
@@ -176,6 +181,7 @@ def _stage(
         import platform_codecs
 
         platform_codecs.check_windows_args(args, arch)
+        blocker = windows_blocker(PLATFORMS.parent, arch)
         platform_codecs.stage_windows_ffmpeg(chromium / "third_party/ffmpeg", DESKTOP / "chromium/ffmpeg-adts.patch")
 
     patches = [DESKTOP / "chromium" / name for name in ("desktop.patch", "navigation.patch", "download_index.patch")]
@@ -391,7 +397,9 @@ def main() -> None:
     parser.add_argument("--arch", choices=("arm64", "x64"), default="arm64")
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--windows-nightly", action="store_true", help="Stage the separate Windows Nightly identity")
-    parser.add_argument("--preserve-gn-args", action="store_true", help="Keep the existing args.gn when staging only")
+    parser.add_argument(
+        "--preserve-gn-args", action="store_true", help="Keep the qualified args.gn through staging and compilation"
+    )
     parser.add_argument("--gn-args", help="Additional GN settings for the local toolchain")
     parser.add_argument("--swift-bridge", type=Path, help="Target-architecture AvenCoreDesktopBridge library")
     parser.add_argument(
@@ -402,8 +410,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.windows_nightly and args.platform != "windows":
         parser.error("--windows-nightly requires Windows")
-    if args.preserve_gn_args and (not args.stage_only or args.gn_args is not None):
-        parser.error("--preserve-gn-args requires --stage-only and cannot be used with --gn-args")
+    if args.preserve_gn_args and args.gn_args is not None:
+        parser.error("--preserve-gn-args cannot be used with --gn-args")
     bridge = args.swift_bridge.resolve() if args.swift_bridge else None
     if bridge and (not bridge.is_file() or bridge.name != SWIFT_BRIDGE_LIBRARIES[args.platform]):
         parser.error(f"Expected an existing {SWIFT_BRIDGE_LIBRARIES[args.platform]} for {args.platform}")

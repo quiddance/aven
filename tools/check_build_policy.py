@@ -18,14 +18,14 @@ REGISTERED = {
     "tools/folio_build.py": 2,
     "platforms/windows/Tests/lorica_test_host.py": 1,
     # Retained products, cross-builds and isolated distribution workers.
-    "platforms/desktop/build.py": 1,
+    "platforms/desktop/build.py": 2,
     "platforms/desktop/build_windows_adblock.py": 1,
-    "tools/engine.py": 14,
+    "tools/engine.py": 15,
     "tools/macos_run.py": 2,
     "tools/preview.py": 2,
     "tools/ci_swift.py": 3,
     "tools/linux_engine_client.py": 2,
-    "tools/relink_macos.py": 1,
+    "tools/relink_macos.py": 2,
     "tools/windows_folio.py": 1,
     "tools/windows_custos.py": 1,
     "tools/intel_ci.py": 1,
@@ -34,6 +34,7 @@ COMMAND = re.compile(
     r"""(?<![\w.-])(?:cargo(?:\.exe)?["')]?(?:\s*,\s*(?:f?["']\+[^,\n]+,\s*)?["']|\s+(?:\+\S+\s+)?)"""
     r"""(?:build|test|check|clippy|run|rustc|bench|doc|install|clean|b|t|c|r)\b"""
     r"""|swift["']?(?:\s*,\s*["']|\s+)(?:build|test|run|package)\b"""
+    r"""|gn["']?(?:\s*,\s*["']|\s+)gen\b"""
     r"""|(?:autoninja|ninja|siso|gclient)["']?(?:\s*,\s*["']|\s+)(?:-C|sync|ninja|chrome)\b)"""
 )
 EXTENSIONS = {".py", ".sh", ".zsh", ".bash", ".ps1", ".cmd", ".bat", ".js", ".mjs", ".ts", ".rb", ".mk", ".command"}

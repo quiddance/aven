@@ -30,7 +30,7 @@ class ContentFullscreenTests(unittest.TestCase):
             patch.object(build, "retire_windows_sources", side_effect=InterruptedError),
         ):
             with self.assertRaises(InterruptedError):
-                build.stage(Path(root), "windows", "arm64")
+                build._stage(Path(root), "windows", "arm64")
             blocker.assert_called_once_with(ROOT, "arm64")
             ffmpeg.assert_called_once_with(Path(root) / "third_party/ffmpeg", ROOT / engine.FFMPEG_ADTS)
             apply.assert_any_call(
