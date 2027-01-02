@@ -2069,3 +2069,56 @@ fn preset_capture_accepts_one_fixed_selection_and_reveals_it_without_focus() {
         assert!(root.node("Circle").is_none());
     }
 }
+
+#[test]
+fn glance_requires_the_current_address_then_the_current_primary() {
+    use aven_settings_probe::aven_glance_probe_create;
+    assert!(aven_glance_probe_create(0).is_null());
+    for platform in [1, 2] {
+        let ptr = aven_glance_probe_create(platform);
+        assert!(!ptr.is_null());
+        let mut root = Root(ptr);
+        let show = |root: &mut Root, step| {
+            assert_eq!(unsafe { eidos_ui_snapshot(root.0, bytes(step)) }, 1);
+            assert!(root.drain().is_empty());
+        };
+        let chooser = |root: &Root| {
+            // Root owns the UI until after inspection. Copy only the node ID.
+            unsafe { (*root.0).inspect() }
+                .into_iter()
+                .find(|n| n.text == "Choose Space")
+                .map(|n| n.id)
+        };
+        show(&mut root, b"1");
+        assert!(chooser(&root).is_some());
+        let edit = root
+            .node(if platform == 1 {
+                "Address bar"
+            } else {
+                "glance.invalid"
+            })
+            .unwrap();
+        assert!(root.click(root.node("Open in Work").unwrap()).is_empty());
+        assert_eq!(root.click(edit), [b"edit"]);
+        assert!(chooser(&root).is_none());
+        show(&mut root, b"2");
+        assert!(root.click(edit).is_empty());
+        let current = root
+            .node(if platform == 1 {
+                "Address bar"
+            } else {
+                "Not secure, glance.invalid"
+            })
+            .unwrap();
+        assert!(root.click(current).is_empty());
+        let primary = root.node("Open in Work").unwrap();
+        assert_eq!(root.click(primary), [b"promote"]);
+        assert!(chooser(&root).is_none());
+        show(&mut root, b"3");
+        assert!(root.click(primary).is_empty());
+        assert!(root.click(chooser(&root).unwrap()).is_empty());
+        show(&mut root, b"4");
+        assert!(root.node("Open in Work").is_none());
+        assert!(root.click(edit).is_empty());
+    }
+}
