@@ -24,3 +24,34 @@ cargo check --offline --locked --target aarch64-pc-windows-msvc
 ```
 
 The cross-check compiles Rust for Windows ARM64. Browser input delivery, actual accessibility announcements and unchanged E2E suites remain unverified.
+
+## Ordinary tab context actions · QUI-799
+
+The [sidebar binding](../../platforms/desktop/sidebar-view/src/tab_menu.rs)
+attaches an Eidos context menu to the existing list item. An opted-in
+host delivers a fresh sidebar presentation and a separate menu session
+for one regular, unpinned, unsplit web tab. Duplicate precedes Show in
+New Window. The second item is omitted without a window capability.
+Windows can disable either entry when a current ticket is unavailable.
+A secondary click never selects the background tab. Retiring the menu
+detaches it from that button. Other buttons keep their identities.
+
+The [shared owner](../../core/Sources/AvenCoreDesktopBridge/DesktopTabMenu.swift)
+checks the original row, window, Space, current selection, access and
+availability again before returning a proposal. Resample admission,
+including the exact sidebar token, before resolving. Each opening needs
+fresh identifiers. Dismissal must retire the owner and withdraw the
+attachment. The native host retains Windows tickets and responsibility
+for cancellation or dispatch. No native browser actions run here.
+
+On 2 January 2027 UTC the first-party references were Aven main
+`1e654a7d`, [TabSidebar.swift](../../platforms/macos/Sources/AvenUI/TabSidebar.swift)
+and [SidebarSpaces.h](../../platforms/windows/WinUI/SidebarSpaces.h).
+At `89ed8d9a`, [Swift tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopTabMenuTests.swift)
+and [Rust tests](../../platforms/desktop/sidebar-view/tests/tab_menu.rs)
+cover changed rights, same-state refresh, disabled actions and both
+queued click orders. The [Swift](../../tools/eidos-sidebar-check/main.swift)
+and [Rust](../../platforms/desktop/sidebar-view/examples/sidebar_exchange.rs)
+peers delivered both proposals from a background row on each layout with
+the original workspace unchanged. Real popup placement, keyboard entry,
+accessibility, focus restoration and visual parity remain open.
