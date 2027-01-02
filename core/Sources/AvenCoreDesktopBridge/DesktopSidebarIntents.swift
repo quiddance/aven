@@ -1,6 +1,14 @@
 import AvenCore
 import Foundation
 
+protocol DesktopSidebarPreview: AnyObject {
+    var presentation: UUID { get }
+    var revision: UInt64 { get }
+    func retire()
+}
+
+extension DesktopFolderPreview: DesktopSidebarPreview {}
+
 /// One binding per mounted regular window. The host delivers presentations and resolves clicks synchronously.
 final class DesktopSidebarBinding {
     enum Target: Equatable {
@@ -27,15 +35,22 @@ final class DesktopSidebarBinding {
     private weak var owner: DesktopWorkspace?
     private let window: UUID
     private var current: Stamp?
-    private weak var preview: DesktopFolderPreview?
+    private weak var preview: (any DesktopSidebarPreview)?
 
     /// A sibling header replaces the old preview even if the sidebar rows did not change.
     func folderContent(_ candidate: DesktopFolderPreview, source: DesktopFolderPreview.Source) -> DesktopFolderPreview
         .Content?
     {
-        guard let owner, isCurrent(source.state, presentation: candidate.presentation),
+        previewContent(candidate, state: source.state) { candidate.content(owner: $0, source: source) }
+    }
+
+    func previewContent<T>(
+        _ candidate: any DesktopSidebarPreview, state: DesktopSidebarState,
+        read: (DesktopWorkspace) -> T?
+    ) -> T? {
+        guard let owner, isCurrent(state, presentation: candidate.presentation),
             candidate.revision == 0 || candidate === preview,
-            let content = candidate.content(owner: owner, source: source)
+            let content = read(owner)
         else { return nil }
         if preview !== candidate {
             preview?.retire()

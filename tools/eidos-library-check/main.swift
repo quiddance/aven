@@ -60,6 +60,63 @@ private func folderPreview(_ directory: URL) throws -> Bool {
     return try Data(contentsOf: file) == original
 }
 
+private func dynamicPreview(_ directory: URL) throws -> Bool {
+    typealias Preview = DesktopDynamicPreview
+    var workspace = Workspace()
+    guard let inbox = URL(string: "https://mail.google.com/mail/u/0/") else { return false }
+    var tab = AvenTab(url: inbox, pinned: true)
+    tab.essential = true
+    workspace.spaces[0].tabs = [tab]
+    workspace.spaces[0].selectedTabID = tab.id
+    let original = try JSONEncoder().encode(workspace)
+    for host in [Preview.Host.mac, .windows] {
+        let file = directory.appendingPathComponent("dynamic-\(host.rawValue).json")
+        try original.write(to: file, options: .withoutOverwriting)
+        let owner = try DesktopWorkspace(path: file.path)
+        let revision = owner.revision
+        let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        guard let shown = binding.present(state) else { return false }
+        let preview = Preview(binding: binding, presentation: shown.token, tab: tab.id)
+        let source = Preview.Source(state: state, admitted: true, host: host)
+        func publish() throws -> Bool {
+            guard let bytes = preview.present(source, age: "1 min"),
+                !String(decoding: bytes, as: UTF8.self).contains("mail.google.com")
+            else { return false }
+            try send(bytes)
+            return true
+        }
+        let api = owner.integrations
+        let job = try api.perform(["op": "poll"], owner: owner)
+        guard let ticket = job.id("ticket") else { return false }
+        try send(Data(preview.session.uuidString.utf8))
+        guard try publish() else { return false }
+        let rows = ["First", "Second"].map {
+            ["title": "Report", "detail": $0, "url": inbox.absoluteString + "#inbox/" + $0]
+        }
+        let result: IntegrationData = [
+            "url": job.string("url"), "title": "Inbox", "signedOut": false, "items": rows,
+        ]
+        _ = try api.perform(["op": "result", "ticket": ticket.uuidString, "snapshot": result], owner: owner)
+        guard try publish(), let refresh = readLine(),
+            preview.resolve(Data(refresh.utf8), current: source) == .refresh(tab.id)
+        else { return false }
+        _ = try api.perform(["op": "retry", "id": tab.id.uuidString], owner: owner)
+        let retry = try api.perform(["op": "poll"], owner: owner)
+        guard let next = retry.id("ticket"), try publish() else { return false }
+        _ = try api.perform(["op": "result", "ticket": next.uuidString], owner: owner)
+        guard try publish(), preview.resolve(Data(refresh.utf8), current: source) == nil,
+            let open = readLine(),
+            case .open(tab.id, workspace.spaces[0].profileID, let item) = preview.resolve(
+                Data(open.utf8), current: source),
+            item.url.absoluteString == rows[1]["url"], item.detail == "Second",
+            preview.resolve(Data(open.utf8), current: source) == nil, owner.revision == revision,
+            try Data(contentsOf: file) == original
+        else { return false }
+    }
+    return true
+}
+
 private func exchange() throws -> Bool {
     var workspace = Workspace()
     let space = workspace.spaces[0]
@@ -139,7 +196,7 @@ private func exchange() throws -> Bool {
     }
     guard try history(workspace, earlier: true), try history(workspace, earlier: false),
         try historySearch(workspace, earlier: true), try historySearch(workspace, earlier: false),
-        try folderPreview(directory),
+        try folderPreview(directory), try dynamicPreview(directory),
         owner.revision == startingRevision
     else { return false }
     return try Data(contentsOf: file) == original
