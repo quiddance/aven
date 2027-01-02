@@ -1,5 +1,6 @@
 //! Retained regular-sidebar controls. The parent owns delivery and command validation.
 mod clear;
+mod empty;
 pub mod footer;
 pub mod heading;
 mod rename;
@@ -71,6 +72,7 @@ struct Item {
     depth: u8,
     controls: Vec<Control>,
     clear: Option<clear::Grant>,
+    empty: Option<empty::Sections>,
 }
 
 fn title<'a>(text: &'a str, fallback: &'a str) -> &'a str {
@@ -183,6 +185,7 @@ impl Item {
             depth,
             controls,
             clear: None,
+            empty: None,
         }
     }
 }
@@ -351,7 +354,9 @@ impl SidebarView {
             }
         });
         essentials(ui, items.clone(), send.clone());
+        empty::mount(ui, items.clone(), empty::Section::Essentials);
         let heading = heading(ui);
+        empty::mount(ui, items.clone(), empty::Section::Pins);
         ui.for_each_keyed(
             move || {
                 rows.with(|rows| {
@@ -409,7 +414,7 @@ impl SidebarView {
 
     /// Replace synchronously. Failure or loss of access clears this mount.
     pub fn apply(&self, window: &str, space: &str, delivery: Option<(&str, &[u8])>) -> bool {
-        self.replace(window, space, delivery, None).is_some()
+        self.replace(window, space, delivery, None, None).is_some()
     }
 
     /// A sibling interaction retires both menu tracking and any resulting inline editor.
@@ -473,8 +478,14 @@ impl SidebarView {
             return false;
         };
         eidos::batch(|| {
-            self.replace(window, space, Some((presentation, rows)), Some(wrap(frame)))
-                .is_some()
+            self.replace(
+                window,
+                space,
+                Some((presentation, rows)),
+                Some(wrap(frame)),
+                None,
+            )
+            .is_some()
         })
     }
 
@@ -535,6 +546,7 @@ impl SidebarView {
                         space,
                         Some((&header.presentation, bytes)),
                         attachment.map(Companion::Tab),
+                        Some(header.platform),
                     ) == Some(header.collapsed)
                     && match previous {
                         Some(rows) => {
@@ -583,6 +595,7 @@ impl SidebarView {
         space: &str,
         delivery: Option<(&str, &[u8])>,
         attachment: Option<Companion<'_>>,
+        platform: Option<footer::Platform>,
     ) -> Option<bool> {
         let Some((token, bytes)) =
             delivery.filter(|(id, _)| id.len() == 36 && Id::try_from((*id).to_owned()).is_ok())
@@ -639,6 +652,15 @@ impl SidebarView {
                 return None;
             };
             rows[index].controls[0].editor = Some(editor);
+        }
+        // Keep empty sections on the required divider. They disappear with the grant
+        // and never change owner row indices or the keys of neighboring controls.
+        if let Some(divider) = rows.iter_mut().find(|item| item.key.1 == Identity::Divider) {
+            let mac = divider.clear.as_ref().map_or_else(
+                || platform.map_or(!cfg!(windows), |p| p == footer::Platform::Mac),
+                |grant| grant.mac,
+            );
+            divider.empty = Some(empty::Sections::new(snapshot, mac));
         }
         self.items.set(rows);
         Some(snapshot.pins_collapsed)
