@@ -290,6 +290,36 @@ private func emptyBrowser(_ platform: Find.Session.Host) throws -> Bool {
     return root.present(state, find: nil, bar: nil, send: send) && root.clear(send: send)
 }
 
+private func renameInWindow(
+    _ root: DesktopWindowTransfer, _ state: DesktopSidebarState, windows: Bool, tab: UUID,
+    sample: () -> DesktopWindowTransfer.TabMenu?
+) -> Bool {
+    defer { root.retireTabMenu() }
+    let menu = root.revision
+    guard root.presentRename(state, rootRevision: menu, current: sample(), send: send),
+        root.revision == menu + 1, let edit = readLine()
+    else { return false }
+    let parts = edit.split(separator: "|", maxSplits: 3, omittingEmptySubsequences: false)
+    guard parts.count == 4, let window = UInt64(parts[0]), window == root.revision,
+        let session = UUID(uuidString: String(parts[1])), let revision = UInt64(parts[2]), revision == 1,
+        root.editRename(
+            rootRevision: window, session: session, revision: revision, draft: String(parts[3]),
+            state: state, current: sample()), let reply = readLine()
+    else { return false }
+    let first = Data(reply.utf8)
+    let save = DesktopTabRename.Effect.save(space: state.spaceID, tab: tab, name: "Reading 東京")
+    guard root.resolveRename(first, state: state, current: sample()) == save,
+        root.resolveRename(first, state: state, current: sample()) == nil
+    else { return false }
+    if windows {
+        guard root.presentRename(state, rootRevision: window, failed: true, current: sample(), send: send),
+            root.revision == window + 1, root.resolveRename(first, state: state, current: sample()) == nil,
+            let retry = readLine(), root.resolveRename(Data(retry.utf8), state: state, current: sample()) == save
+        else { return false }
+    }
+    return true
+}
+
 private func rowMenu(windows: Bool) throws -> Bool {
     let fixture = try ToolbarFixture()
     let owner = fixture.owner
@@ -370,6 +400,13 @@ private func rowMenu(windows: Bool) throws -> Bool {
             owner.commandSnapshot(in: nil)?.websiteProfiles?["background.invalid"] == nil,
             owner.commandSnapshot(in: nil)?.spaces.first?.selectedTabID == first.selectedTabID
         else { return false }
+        if case .rename = effect {
+            guard renameInWindow(root, state, windows: windows, tab: tab.id, sample: sample),
+                owner.revision == revision, let space = owner.commandSnapshot(in: nil)?.spaces.first,
+                space.selectedTabID == first.selectedTabID,
+                space.tabs.first(where: { $0.id == tab.id })?.title == "Background"
+            else { return false }
+        }
     }
     return root.clear(send: send)
 }

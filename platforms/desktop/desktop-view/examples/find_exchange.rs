@@ -4,7 +4,7 @@ pub mod tab_menu;
 use aven_command_view::{EditorEvent, EditorInput, TabRequest};
 use aven_desktop_view::{
     mount_window, mount_window_with_command_editor, mount_window_with_command_overlay,
-    mount_window_with_page, CommandOwner, CommandScope, CommandSource,
+    mount_window_with_page, mount_window_with_rename, CommandOwner, CommandScope, CommandSource,
 };
 use aven_toolbar_view::Host;
 use eidos::{eidos_ui_event, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands, Ui};
@@ -192,9 +192,55 @@ fn combined_window(host: Host, address: &str) {
     assert!(drain(&mut ui).is_empty());
 }
 
+fn rename_in_window(ui: &mut Ui, host: Host, address: &str, ids: (u32, u32)) {
+    let draft = "  Reading 東京  ";
+    let mut field = None;
+    for retry in [false, true] {
+        if retry && matches!(host, Host::Mac) {
+            break;
+        }
+        let data = line();
+        // SAFETY: the owner frame outlives this synchronous snapshot.
+        assert_eq!(unsafe { eidos_ui_snapshot(ui, bytes(&data)) }, 1);
+        let editor = node(ui, "Rename Background");
+        assert_eq!(*field.get_or_insert(editor.id), editor.id);
+        assert_eq!(editor.text, if retry { draft } else { "Background" });
+        assert!(updates(ui, (!retry).then_some(editor.id)).is_empty());
+        assert_eq!(node(ui, FIELD).text, QUERY);
+        assert_eq!((node(ui, FIELD).id, node(ui, address).id), ids);
+        println!("ready");
+        io::stdout().flush().unwrap();
+        if !retry {
+            let data = [
+                1u32.to_le_bytes(),
+                editor.id.to_le_bytes(),
+                0u32.to_le_bytes(),
+            ]
+            .concat();
+            let focus = Bytes {
+                data: data.as_ptr(),
+                len: data.len(),
+            };
+            // SAFETY: the field and focus bytes stay live through dispatch.
+            unsafe {
+                assert_eq!(eidos::eidos_ui_focus(ui, focus), 1);
+                assert_eq!(eidos_ui_event(ui, editor.id, 1, bytes(draft), 0), 1);
+            }
+            assert!(drain(ui).is_empty());
+        }
+        event(ui, editor.id, 3, "", 0);
+    }
+}
+
 fn row_menu(host: Host, address: &str) {
     let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
-    mount_window_with_page(&mut ui, line(), host).unwrap();
+    let _editor =
+        mount_window_with_rename(&mut ui, line(), host, |window, session, revision, draft| {
+            println!("{window}|{session}|{revision}|{draft}");
+            io::stdout().flush().unwrap();
+            true
+        })
+        .unwrap();
     let name = line();
     let mut retained = None;
     // Mac starts with clean and exact links. Windows offers Copy Link after Split.
@@ -206,7 +252,7 @@ fn row_menu(host: Host, address: &str) {
         Host::Mac => &[6, 7, 8, 10, 11, 15, 16, 17, 12, 13, 1, 2, 3, 4, 5],
         Host::Windows => &[3, 1, 2, 8, 9, 11, 12, 14, 16, 17, 15, 4, 5, 13, 6],
     };
-    for &item in order {
+    for (index, &item) in order.iter().enumerate() {
         frame(&mut ui);
         let field = node(&ui, FIELD);
         assert_eq!(field.text, QUERY);
@@ -219,6 +265,9 @@ fn row_menu(host: Host, address: &str) {
         forward_one(&mut ui);
         assert_eq!(node(&ui, "Background").label, "Background");
         assert_eq!(node(&ui, FIELD).id, field.id);
+        if index == 13 {
+            rename_in_window(&mut ui, host, address, ids);
+        }
     }
     frame(&mut ui);
     assert!(ui
