@@ -177,3 +177,6 @@ fn strict_frames_and_full_native_menu_budget() {
     }
     assert!(events.borrow().is_empty());
 }
+
+#[path = "glance/header.rs"]
+mod header;

@@ -199,6 +199,10 @@ impl SessionMenu {
         })
     }
 
+    pub fn clear(&self) {
+        self.current.set(None);
+    }
+
     pub fn apply<T: DeserializeOwned>(
         &mut self,
         revision: u64,
@@ -225,6 +229,6 @@ impl SessionMenu {
 
 impl Drop for SessionMenu {
     fn drop(&mut self) {
-        self.current.set(None);
+        self.clear();
     }
 }
