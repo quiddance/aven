@@ -466,3 +466,130 @@ extension DesktopWindowToolbarTests {
         XCTAssertFalse(active.present(try self.state(live), find: nil, bar: nil, emptySearch: prompt, send: denied))
     }
 }
+
+extension DesktopWindowToolbarTests {
+    private func withBatch(
+        _ check: (Root, Root.FindOwner, DesktopSidebarState, Root.FindBatch, ToolbarFixture) throws -> Void
+    ) throws {
+        let fixture = try ToolbarFixture()
+        let state = try state(fixture)
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        let find = Root.FindOwner(host: .windows)
+        let snapshot = Root.Find(
+            document: 1, generation: 1, queryRevision: 1, count: "", spokenCount: "",
+            previous: true, next: true, close: true, replacement: "")
+        XCTAssertTrue(root.present(state, find: snapshot, bar: nil) { _ in true })
+        XCTAssertNotNil(find.bind(root.root, generation: 1, revision: 1, on: 1))
+        XCTAssertNil(root.beginFindBatch(find, document: 2))
+        let batch = try XCTUnwrap(root.beginFindBatch(find, document: 1))
+        XCTAssertNil(root.beginFindBatch(find, document: 1))
+        try check(root, find, state, batch, fixture)
+        XCTAssertFalse(batch.append(Data()))
+        XCTAssertTrue(
+            root.drainFindBatch(batch, state: state) {
+                XCTFail(); return (true, false)
+            }.isEmpty)
+    }
+
+    private func envelope(_ state: DesktopSidebarState, _ payload: String, kind: String = "find", revision: Int = 1)
+        throws -> Data
+    {
+        try JSONSerialization.data(
+            withJSONObject: [
+                "window": state.windowID.uuidString, "space": state.spaceID.uuidString, "version": 1,
+                "revision": revision, "kind": kind, "payload": payload,
+            ], options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
+    private var advance: String { #"{"generation":1,"query_revision":2,"action":"find.next"}"# }
+    private var editQuery: String { #"{"generation":1,"query_revision":2,"edit":"seed"}"# }
+
+    func testBatchDrainsFailuresBeforeNavigation() throws {
+        try withBatch { root, find, state, batch, _ in
+            XCTAssertFalse(batch.append(try envelope(state, self.advance, kind: "toolbar")))
+            XCTAssertFalse(batch.append(try envelope(state, self.advance, revision: 2)))
+            for payload in [
+                self.editQuery, self.advance, #"{"generation":1,"query_revision":3,"error":"edit-undelivered"}"#,
+            ] {
+                XCTAssertTrue(batch.append(try envelope(state, payload)))
+            }
+            let effects = root.drainFindBatch(batch, state: state) { (true, false) }
+            guard effects.count == 2, case .search(1, _, "seed", true, false) = effects[0], case .stop(1) = effects[1]
+            else { return XCTFail() }
+            XCTAssertFalse(find.canNavigate)
+            XCTAssertEqual(find.revision, 3)
+        }
+    }
+
+    func testBatchWrongWindowDoesNotConsumeAndCloseDropsNavigation() throws {
+        try withBatch { root, find, state, batch, _ in
+            for payload in [self.editQuery, self.advance, #"{"generation":1,"action":"find.close"}"#, self.advance] {
+                XCTAssertTrue(batch.append(try envelope(state, payload)))
+            }
+            let sibling = DesktopSidebarState(windowID: UUID(), spaceID: state.spaceID)
+            XCTAssertTrue(
+                root.drainFindBatch(batch, state: sibling) {
+                    XCTFail(); return (true, false)
+                }.isEmpty)
+            let effects = root.drainFindBatch(batch, state: state) { (true, false) }
+            guard effects.count == 3, case .search(1, _, "seed", true, false) = effects[0],
+                case .stop(1) = effects[1], case .focusPage(1) = effects[2]
+            else { return XCTFail() }
+            XCTAssertNil(find.session.presentation)
+        }
+    }
+
+    func testBatchRechecksCompositionAndOwnership() throws {
+        for replace in [false, true] {
+            try withBatch { root, find, state, batch, _ in
+                XCTAssertTrue(batch.append(try envelope(state, self.editQuery)))
+                XCTAssertTrue(batch.append(try envelope(state, self.advance)))
+                var reads = 0
+                let effects = root.drainFindBatch(batch, state: state) {
+                    reads += 1
+                    XCTAssertFalse(root.clear { _ in true })
+                    if reads == 2 && replace {
+                        _ = find.retire()
+                        XCTAssertNotNil(find.bind(root.root, generation: 2, revision: 1, on: 1))
+                    }
+                    return (true, reads == 2 && !replace)
+                }
+                XCTAssertEqual(reads, 2)
+                XCTAssertEqual(effects.count, replace ? 0 : 1)
+                XCTAssertTrue(find.owns(root.root, generation: replace ? 2 : 1, on: 1))
+            }
+        }
+    }
+
+    func testBatchOverflowRetiresOnlyMatchingField() throws {
+        for large in [false, true] {
+            try withBatch { root, find, state, batch, _ in
+                let input = try envelope(state, large ? String(repeating: "x", count: 525000) : self.advance)
+                for _ in 0..<(large ? 1 : 64) { XCTAssertTrue(batch.append(input)) }
+                XCTAssertFalse(batch.append(input))
+                let refresh = Root.Find(
+                    document: 1, generation: 1, queryRevision: 1, count: "", spokenCount: "",
+                    previous: true, next: true, close: true, replacement: nil)
+                XCTAssertFalse(
+                    root.present(state, find: refresh, bar: nil) { _ in
+                        XCTFail(); return true
+                    })
+                let effects = root.drainFindBatch(batch, state: state) { (true, false) }
+                guard effects.count == 1, case .stop(1) = effects.first else { return XCTFail() }
+                XCTAssertNil(find.session.presentation)
+                XCTAssertNil(root.beginFindBatch(find, document: 1))
+            }
+        }
+        try withBatch { root, find, state, batch, _ in
+            XCTAssertTrue(batch.append(try envelope(state, self.editQuery)))
+            XCTAssertTrue(root.clear { _ in true })
+            _ = find.retire()
+            XCTAssertNotNil(find.bind(root.root, generation: 2, revision: 1, on: 1))
+            XCTAssertTrue(
+                root.drainFindBatch(batch, state: state) {
+                    XCTFail(); return (true, false)
+                }.isEmpty)
+            XCTAssertTrue(find.owns(root.root, generation: 2, on: 1))
+        }
+    }
+}

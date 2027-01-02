@@ -604,6 +604,42 @@ private func sidebarDetails(_ host: DesktopDynamicPreview.Host, folderMenu: Bool
     return owner.commandSnapshot(in: nil) == model && root.clear(send: send)
 }
 
+private func batchFind(_ host: Find.Session.Host) throws -> Bool {
+    let fixture = try ToolbarFixture()
+    guard let space = fixture.owner.snapshot?.selectedSpaceID else { return false }
+    let state = DesktopSidebarState(windowID: fixture.window, spaceID: space)
+    let root = DesktopWindowTransfer(owner: fixture.owner, window: fixture.window) { fixture.selection }
+    let find = Find(host: host)
+    guard find.bind(root.root, generation: 1, revision: 1, on: 1) != nil,
+        find.replace("seed", revision: 2, from: root.root, generation: 1, on: 1) != nil
+    else { return false }
+    try FileHandle.standardOutput.write(contentsOf: Data((fixture.window.uuidString + "\n").utf8))
+    for step in 0..<3 {
+        let field = DesktopWindowTransfer.Find(
+            document: 1, generation: 1, queryRevision: find.revision, count: "", spokenCount: "",
+            previous: true, next: true, close: true, replacement: step == 0 ? find.session.query : nil)
+        guard root.present(state, find: field, bar: nil, send: send),
+            let batch = root.beginFindBatch(find, document: 1), readLine() == "2"
+        else { return false }
+        for _ in 0..<2 {
+            guard let line = readLine(), batch.append(Data(line.utf8)) else { return false }
+        }
+        let effects = root.drainFindBatch(batch, state: state) { (true, false) }
+        switch step {
+        case 0:
+            guard find.revision == 3, effects.count == 2, case .search(1, _, "東京", true, false) = effects[0],
+                case .search(1, _, "東京", true, true) = effects[1]
+            else { return false }
+        case 1:
+            guard find.revision == 4, effects.count == 1, case .search(1, _, "café", true, false) = effects[0]
+            else { return false }
+        default:
+            guard effects.count == 2, case .stop(1) = effects[0], case .focusPage(1) = effects[1] else { return false }
+        }
+    }
+    return root.clear(send: send)
+}
+
 private func checkWindows() throws -> Bool {
     try journey(.macOS) && journey(.windows) && combinedWindow() && combinedWindow()
         && toggleHeading() && toggleHeading() && rowMenu(windows: false) && rowMenu(windows: true)
@@ -612,6 +648,7 @@ private func checkWindows() throws -> Bool {
         && sidebarDetails(.mac) && sidebarDetails(.windows)
         && sidebarDetails(.mac, folderMenu: true) && sidebarDetails(.windows, folderMenu: true)
         && sidebarDetails(.mac, artwork: true) && sidebarDetails(.windows, artwork: true)
+        && batchFind(.macOS) && batchFind(.windows)
 }
 
 exit((try? checkWindows()) == true ? 0 : 1)
