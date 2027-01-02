@@ -578,6 +578,43 @@ fn space_profile(windows: bool) {
         profile_menu::invoke(&mut ui, &menu, choice);
     }
     glance_promotion();
+    glance_header(windows);
+}
+
+fn glance_header(windows: bool) {
+    use aven_settings_view::glance::{GlanceHeader, Host};
+    let host = if windows { Host::Windows } else { Host::Mac };
+    for edit in [true, false] {
+        let mut ui = Ui::new("Glance", "space.aven.component", 860., 60.);
+        let mut header = GlanceHeader::mount(&mut ui, host, &line(), &line(), emit).unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let frame = line();
+        assert!(!frame.contains("synthetic") && !frame.contains("https://"));
+        assert!(header.apply(1, Some(frame.as_bytes())));
+        let name = match (windows, edit) {
+            (false, _) => "Address bar",
+            (true, true) => "glance.invalid",
+            (true, false) => "Not secure, glance.invalid",
+        };
+        let control = |label: &str| {
+            ui.inspect()
+                .into_iter()
+                .find(|n| n.kind == 15 && n.label.starts_with(label))
+                .unwrap()
+                .id
+        };
+        let address = control(name);
+        let primary = control("Open in ");
+        assert!(ui.inspect().iter().any(|n| n.text == "glance.invalid"));
+        if edit {
+            assert!(click(&mut ui, address));
+        } else {
+            let menu = profile_menu::open_named(&mut ui, "Choose Space");
+            profile_menu::invoke(&mut ui, &menu, 2);
+        }
+        assert!(!click(&mut ui, primary));
+        assert!(!click(&mut ui, address));
+    }
 }
 
 fn glance_promotion() {
