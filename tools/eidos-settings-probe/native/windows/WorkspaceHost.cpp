@@ -685,6 +685,14 @@ struct Probe : HiddenHost<Probe> {
 
   void NextSetup() {
     Require(pending.empty(), "missing setup event");
+    // Recheck disabled clicks after dispatch, before replacing the controls.
+    if (composed && setupStep > 1) {
+      if (setup.radioCount)
+        setup.VerifyEngines(2, false);
+      if (setup.ads && setup.trackers)
+        Require(!setup.ads.IsOn() && setup.trackers.IsOn(),
+                "disabled setup switch changed after dispatch");
+    }
     surface.Snapshot(SetupSample(false));
     Later(&Probe::VerifySetup);
   }
