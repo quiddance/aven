@@ -112,6 +112,8 @@ final class DesktopWindowTransfer {
         sidebar = DesktopSidebarBinding(owner: owner, window: window)
     }
 
+    deinit { drawer?.retire() }
+
     /// Call synchronously on dismissal or any loss of row admission, including from
     /// the toolbar reader or send callback during present. Delivery checks this before
     /// and after send. This also retires nested menus and any tab editor.

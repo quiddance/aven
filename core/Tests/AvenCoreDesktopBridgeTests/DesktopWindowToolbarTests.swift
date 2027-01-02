@@ -894,6 +894,29 @@ extension DesktopWindowToolbarTests {
         }
     }
 
+    func testRetainedArchiveDrawerLosesDraftAndResultsWhenWindowDrops() throws {
+        let fixture = try ToolbarFixture()
+        let state = try state(fixture)
+        let drawer: DesktopWindowArchive
+        do {
+            let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
+            drawer = try XCTUnwrap(root.openArchive(state, host: .mac, width: 420))
+            XCTAssertTrue(root.present(state, find: nil, bar: nil, archive: drawer) { _ in true })
+            drawer.live.focused = true
+            drawer.live.generation = 1
+            drawer.live.text = "draft"
+            let edit = DesktopArchiveSearch.Action(editor: drawer.editor, generation: 1, text: "draft", clear: false)
+            XCTAssertTrue(
+                root.editArchive(drawer, state: state, revision: root.revision, opening: drawer.opening, action: edit))
+            XCTAssertTrue(root.present(state, find: nil, bar: nil, archive: drawer) { _ in true })
+            withExtendedLifetime(root) { XCTAssertEqual(drawer.live.text, "draft") }
+        }
+        XCTAssertTrue(drawer.live.text.isEmpty)
+        drawer.live.text = "draft"
+        XCTAssertNil(drawer.frame(revision: 4))
+    }
+
     func testArchiveDrawerRejectsConflictingContentAndReentrantWithdrawal() throws {
         let fixture = try ToolbarFixture()
         let state = try state(fixture)
@@ -902,7 +925,7 @@ extension DesktopWindowToolbarTests {
             withdraw?.retire()
             return fixture.selection
         }
-        for stage in 0..<4 {
+        for stage in 0..<5 {
             XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
             let drawer = try XCTUnwrap(root.openArchive(state, host: .windows, width: 420))
             if stage == 0 { withdraw = drawer }
@@ -912,7 +935,15 @@ extension DesktopWindowToolbarTests {
                     archive: drawer
                 ) { _ in
                     XCTAssertGreaterThan(stage, 1)
-                    if stage == 2 { drawer.retire() } else { drawer.live.marked = true }
+                    if stage == 2 {
+                        drawer.retire()
+                    } else if stage == 3 {
+                        drawer.live.marked = true
+                    } else {
+                        do { try fixture.owner.mutate { $0.spaces[0].name = "Changed during send" } } catch {
+                            XCTFail("Mutation failed")
+                        }
+                    }
                     return true
                 })
             XCTAssertFalse(
