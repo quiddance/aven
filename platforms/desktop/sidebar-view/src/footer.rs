@@ -81,6 +81,7 @@ impl Footer {
     }
 }
 
+const BOOKS: char = '\u{F042}';
 pub(super) const PLUS: &str = "\u{F16B}";
 
 /// Draw a decorative glyph from the shared Aven Interface Icons font.
@@ -183,7 +184,7 @@ impl Controls {
             (
                 action,
                 mount.with(|m| m.footer.downloads_label.clone()),
-                "\u{F042}",
+                BOOKS.to_string(),
                 if platform == Platform::Windows {
                     19.
                 } else {
@@ -196,10 +197,22 @@ impl Controls {
             } else {
                 (Action::Create, "Create New")
             };
-            (action, label.into(), PLUS, 15.)
+            (action, label.into(), PLUS.into(), 15.)
         };
         let button = ui.button_content(label, self.click(mount.clone(), action), |ui| {
-            self.icon(ui, platform, glyph.into(), size, move || downloads)
+            #[cfg(target_os = "windows")]
+            if downloads && platform == Platform::Windows {
+                // DownloadViews.h centers the 19-DIP glyph in a 24-DIP indicator.
+                // The decorative FontIcon can occupy that slot directly.
+                let books = ui.icon(eidos::Icon::Note);
+                books.windows_font_icon(crate::icon_slot::CATALOG_FAMILY, BOOKS, size);
+                let tints = self.tints.clone();
+                books.style(move || {
+                    style! {width:24,height:24,font_size:size,foreground:tints.get().secondary}
+                });
+                return;
+            }
+            self.icon(ui, platform, glyph, size, move || downloads)
         });
         if downloads {
             button

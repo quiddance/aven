@@ -1,12 +1,13 @@
 //! Noninteractive tab decoration. The caller owns artwork selection and lifetime.
 use eidos::{style, Align, Color, Ui};
 
+#[cfg(target_os = "windows")]
+pub(super) const CATALOG_FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
+#[cfg(not(target_os = "windows"))]
+const CATALOG_FAMILY: &str = "Aven Interface Icons";
+
 pub(super) fn catalog_style(size: f32) -> eidos::Style {
-    #[cfg(target_os = "windows")]
-    const FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
-    #[cfg(not(target_os = "windows"))]
-    const FAMILY: &str = "Aven Interface Icons";
-    style! {font_family:FAMILY,font_size:size}
+    style! {font_family:CATALOG_FAMILY,font_size:size}
 }
 
 pub(super) fn slot(ui: &mut Ui, size: f32, content: impl FnOnce(&mut Ui)) {
