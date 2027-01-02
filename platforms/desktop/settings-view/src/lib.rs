@@ -3,6 +3,7 @@ pub mod autofill;
 pub mod confirmation;
 pub mod default_browser;
 pub mod general;
+pub mod glance;
 pub mod header;
 pub mod icon_presets;
 pub mod links;

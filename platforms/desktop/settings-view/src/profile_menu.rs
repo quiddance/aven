@@ -32,9 +32,9 @@ impl Frame {
         let count = self.profiles.len();
         let labels = self.profiles.iter().map(String::as_str);
         match target {
-            Target::Space => self.selected < count && valid_choices(labels, NEW, true),
+            Target::Space => self.selected < count && valid_choices(labels, Some(NEW), true),
             Target::Website => {
-                count > 0 && self.selected <= count && valid_choices(labels, NONE, false)
+                count > 0 && self.selected <= count && valid_choices(labels, Some(NONE), false)
             }
         }
     }
@@ -67,6 +67,7 @@ impl Frame {
             append_new(&mut items, NEW);
         }
         Some(MenuFrame {
+            primary: None,
             version: self.version,
             session: self.session,
             revision: self.revision,
