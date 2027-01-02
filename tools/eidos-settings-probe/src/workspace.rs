@@ -292,9 +292,38 @@ impl Fixture {
             } else {
                 RailLayout::Mac
             };
-            let mut view =
-                ArchiveSearch::mount_header(ui, &session, prompt, layout, false, edit, |_, _| {})
-                    .unwrap();
+            let owner = self.clone();
+            let current = projection.clone();
+            let revision = 1;
+            let mut view = ArchiveSearch::mount_header(
+                ui,
+                &session,
+                prompt,
+                layout,
+                false,
+                edit,
+                move |generation, intent| {
+                    let (live, sample) = current.get();
+                    if !owner.route.get().admits_body(Archived, opening) || live != generation {
+                        return;
+                    }
+                    // Verify the exact synthetic target without forwarding any row data.
+                    let prefix = format!("1|{}|{revision}|", sample_id(opening, live));
+                    let wire = intent.wire();
+                    let marker = match (sample, wire.strip_prefix(prefix.as_bytes())) {
+                        (
+                            Sample::All | Sample::Match,
+                            Some(b"AAAAAAAA-BBBB-CCCC-DDDD-000000000004"),
+                        ) => "restore",
+                        (Sample::All, Some(b"AAAAAAAA-BBBB-CCCC-DDDD-000000000002")) => {
+                            "restore-other"
+                        }
+                        _ => return,
+                    };
+                    owner.sink.send(marker);
+                },
+            )
+            .unwrap();
             effect(move || {
                 let (generation, sample) = projection.get();
                 let token = sample_id(opening, generation);
@@ -312,7 +341,7 @@ impl Fixture {
                             opening: &session,
                             generation,
                             session: &token,
-                            revision: 1,
+                            revision,
                             body: Some(&serde_json::to_vec(&data).unwrap())
                         },
                         if windows && sample == Sample::Empty {
