@@ -83,3 +83,38 @@ and confirm the footer stays still without dispatching another action.
 These checks use synthetic toolbar hosts. Real wheel and trackpad gestures,
 Space-specific offset restoration, overflows in other sections and pixel
 and motion parity still require separate checks.
+
+## Paired footer captures · QUI-871
+
+Checked on 2 January 2027 UTC. The [common sample](../../tools/eidos-settings-probe/src/footer.rs)
+mounts the same FooterView with Work and Home. Compare both selections, both
+dock positions, light and dark, idle at 1×. Both guests ran main and the
+candidate twice. All repeats were byte-identical. Compare every pixel in
+each full viewport with [the paired runner](../../tools/desktop_snapshots.py).
+The dashboard baseline remains main `40c5a02f` with Eidos `20a9906b` in
+the candidate. No accepted snapshots were replaced.
+
+| Host | Candidate | Viewport | Exact states | Changed pixels |
+| --- | --- | --- | --- | --- |
+| [Mac](../../tools/eidos-settings-probe/visual/macos/README.md) | `42cd5d37` | 320 × 44 | 0 of 8 | 9,422 of 112,640 |
+| [Windows](../../tools/eidos-settings-probe/visual/windows/README.md) | `2ce0ee08` | 320 × 52 | 0 of 8 | 9,008 of 133,120 |
+
+Mac uses the original sidebar body and idle buttons. The host initially
+expected the previous two-case count. The successful run required eight
+cases and nine files per rendering. On Windows, a bare 44-unit reference
+produced a 46-unit bitmap and failed the dimension check. The comparison
+now includes the native 52-unit reserved area from AvenView and appearance.h.
+The Windows-only collector correction leaves both renderers and the Mac
+collector unchanged. No images were cropped or scaled.
+
+The Mac candidate has a blue selection against main's neutral fill.
+The Windows candidate announces selection but lacks the native fill.
+The idle glyphs also differ. QUI-872 tracks corrections. These captures
+exclude private status, active transfers, hover, input, overflow and motion.
+
+Paired report SHA-256 values are
+`931823b8d6b268982710ebedf94e16e96da59a8130ddaf12abe9e50c7c0100e5`
+on Mac and
+`d5ca10874bdd47b9912675ba24f3ebaa51a68b23c16e87728a973b0ae7a34d6e`
+on Windows. The Windows transfer receipt identifying both runs is
+`91f2dea95d801e52f23f790ae241dc12fbad3cb2f1ea365e3508009436779b26`.
