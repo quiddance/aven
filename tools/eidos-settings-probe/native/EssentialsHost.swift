@@ -84,7 +84,9 @@ private final class EssentialsHost {
         let images = controls(tile, NSImageView.self)
         precondition(images.count == (favicon ? 1 : 0))
         if let view = images.first {
-            try await wait { view.image != nil }
+            try await wait {
+                view.image != nil && !self.controls(tile, NSTextField.self).contains { $0.stringValue == "\u{F0F0}" }
+            }
             guard visible(view), view.bounds.size == CGSize(width: 24, height: 24),
                 let bitmap = view.image?.cgImage(forProposedRect: nil, context: nil, hints: nil),
                 bitmap.width == 1, bitmap.height == 1,

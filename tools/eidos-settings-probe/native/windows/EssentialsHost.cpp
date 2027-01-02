@@ -2,6 +2,7 @@
 #include "../EssentialsProbe.h"
 
 #include <map>
+#include <vector>
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.Storage.Streams.h>
 
@@ -73,7 +74,7 @@ struct Probe : HiddenHost<Probe> {
 
   struct Face {
     controls::Image image{nullptr};
-    controls::TextBlock label{nullptr};
+    std::vector<controls::TextBlock> labels;
 
     void Read(const xaml::DependencyObject& node) {
       if (auto view = node.try_as<controls::Image>()) {
@@ -82,8 +83,7 @@ struct Probe : HiddenHost<Probe> {
       }
       if (auto text = node.try_as<controls::TextBlock>();
           text && !text.Text().empty()) {
-        Require(!label, "unexpected additional Essential text");
-        label = text;
+        labels.push_back(text);
       }
       for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
         Read(Tree::GetChild(node, i));
@@ -97,14 +97,25 @@ struct Probe : HiddenHost<Probe> {
     const std::wstring expected =
         favicon ? (stale ? L"3" : L"10")
                 : (site == 1 ? L"\uF0F0" : L"Site " + std::to_wstring(site));
-    Require(face.label && face.label.Text() == expected.c_str(),
-            "incorrect Essential badge or fallback");
-    Visible(face.label);
     Require(bool(face.image) == favicon, "wrong Essential image owner");
+    if (favicon) {
+      if (!face.image.Source())
+        return false;
+      // Source can be set before Ready removes the temporary globe.
+      if (face.labels.size() == 2) {
+        const auto a = face.labels[0].Text();
+        const auto b = face.labels[1].Text();
+        if ((a == L"\uF0F0" && b == expected.c_str()) ||
+            (b == L"\uF0F0" && a == expected.c_str()))
+          return false;
+      }
+    }
+    Require(face.labels.size() == 1 &&
+                face.labels.front().Text() == expected.c_str(),
+            "incorrect Essential badge or fallback");
+    Visible(face.labels.front());
     if (!favicon)
       return true;
-    if (!face.image.Source())
-      return false;
     Visible(face.image);
     auto bitmap =
         face.image.Source().try_as<xaml::Media::Imaging::WriteableBitmap>();
