@@ -1595,6 +1595,16 @@ final class DesktopWorkspace {
         return id
     }
 
+    /// Only the registered, presented child can supply web Quick View action controls.
+    func matchesQuickView(id: UUID, page: UUID, source: UUID, profile: UUID, window: UUID) -> Bool {
+        guard !visiting, let preview = quickViews[id], preview.window == window,
+            preview.source == source, preview.profile == profile, preview.page == page,
+            preview.closeRequest == nil, tabCloses[source] == nil, profileIsAccessible(profile),
+            let lifecycle = session.auxiliarySessions(in: window)
+        else { return false }
+        return lifecycle.quickViewID == id && lifecycle.owner(of: id) == source && !lifecycle.isClosing(id)
+    }
+
     func retainsQuickView(source: UUID, profile: UUID, in child: UUID?) -> Bool {
         quickViews.values.contains {
             $0.window == (child ?? session.primaryWindowID) && $0.source == source && $0.profile == profile
