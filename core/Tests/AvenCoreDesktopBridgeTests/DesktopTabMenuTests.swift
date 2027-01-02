@@ -320,3 +320,128 @@ extension DesktopTabMenuTests {
         XCTAssertFalse(accepts(show: false))
     }
 }
+
+extension DesktopTabMenuTests {
+    private func websiteActions(_ parent: Menu, _ source: Menu.Source) throws -> (choose: Data, new: Data) {
+        let data = try XCTUnwrap(parent.present(source, includeMove: true, includeWebsite: true))
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        let child = try XCTUnwrap(frame["websiteProfile"] as? NSDictionary)
+        let website = try XCTUnwrap(child["session"] as? String)
+        let move = try XCTUnwrap((frame["moveTo"] as? NSDictionary)?["session"] as? String)
+        XCTAssertEqual(
+            Set([parent.session.uuidString, website, move, source.workspace.scope.generation.uuidString]).count, 4)
+        XCTAssertEqual(
+            child,
+            [
+                "version": 1, "revision": 1, "session": website, "enabled": true,
+                "profiles": ["Work", "Work"], "selected": 0,
+            ])
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("example.invalid"))
+        return (Data("1|\(website)|1|choose|2".utf8), Data("1|\(move)|1|new".utf8))
+    }
+
+    func testWebsiteRuleAndSiblingsHaveOneLifetime() throws {
+        var workspace = destinations()
+        workspace.profiles[0].name = "Work"
+        workspace.profiles.append(AvenProfile(name: "Work"))
+        let source = mac(workspace)
+        let parent = menu(source)
+        let events = try websiteActions(parent, source)
+        XCTAssertNil(parent.resolve(action(parent, "choose|2"), current: source))
+        XCTAssertEqual(
+            parent.resolve(events.choose, current: source),
+            .website(
+                .choose(
+                    space: workspace.selectedSpaceID, tab: tab, host: "example.invalid", expected: nil,
+                    profile: workspace.profiles[1].id)))
+        XCTAssertNil(parent.resolve(events.new, current: source))
+        XCTAssertNil(parent.resolve(action(parent, "duplicate"), current: source))
+        XCTAssertNil(parent.resolve(events.choose, current: source))
+        XCTAssertNil(workspace.websiteProfiles?["example.invalid"])
+
+        for change in ["website", "move", "parent"] {
+            let original = mac(workspace)
+            let next = menu(original)
+            let pending = try websiteActions(next, original)
+            var edited = workspace
+            let request: Data
+            switch change {
+            case "website":
+                edited.profiles[1].name = "Changed"
+                request = pending.new
+            case "move":
+                edited.spaces[1].id = UUID()
+                request = pending.choose
+            default:
+                edited.profiles.swapAt(0, 1)
+                request = action(next, "window")
+            }
+            let changed = mac(edited, presentation: original.workspace.scope.generation)
+            XCTAssertNil(next.resolve(request, current: changed))
+            XCTAssertFalse(next.isCurrent(original))
+            XCTAssertNil(next.resolve(pending.choose, current: original))
+        }
+    }
+
+    func testWebsiteOnlyCheckedSelectionAndRemovalBothConsumeParent() throws {
+        var workspace = model()
+        let profile = workspace.profiles[0].id
+        workspace.websiteProfiles = ["example.invalid": profile]
+        for index in [0, 1] {
+            let source = mac(workspace)
+            let parent = menu(source)
+            let bytes = try XCTUnwrap(parent.present(source, includeWebsite: true))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+            XCTAssertNil(frame["moveTo"])
+            let child = try XCTUnwrap(frame["websiteProfile"] as? NSDictionary)
+            XCTAssertEqual(child["selected"] as? Int, 1)
+            let session = try XCTUnwrap(child["session"] as? String)
+            let request = Data("1|\(session)|1|choose|\(index)".utf8)
+            let removal = Menu.Effect.website(
+                .choose(
+                    space: workspace.selectedSpaceID, tab: tab, host: "example.invalid", expected: profile, profile: nil
+                ))
+            XCTAssertEqual(parent.resolve(request, current: source), index == 0 ? removal : nil)
+            XCTAssertNil(parent.resolve(action(parent, "duplicate"), current: source))
+        }
+    }
+
+    func testIneligibleWebsiteOmittedButInvalidProjectionRetiresParent() throws {
+        var workspace = model()
+        workspace.profiles[0].name = String(repeating: "x", count: 257)
+        let invalid = mac(workspace)
+        let parent = menu(invalid)
+        XCTAssertNil(parent.present(invalid, includeMove: true, includeWebsite: true))
+        XCTAssertNil(parent.present(invalid))
+        workspace.spaces[0].tabs[1].url = try XCTUnwrap(URL(string: "https://chromewebstore.google.com/"))
+        let source = mac(workspace)
+        let fresh = menu(source)
+        let bytes = try XCTUnwrap(fresh.present(source, includeMove: true, includeWebsite: true))
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+        XCTAssertNil(frame["websiteProfile"])
+        XCTAssertNotNil(frame["moveTo"])
+        XCTAssertEqual(
+            fresh.resolve(action(fresh, "duplicate"), current: source),
+            .duplicate(space: workspace.selectedSpaceID, tab: tab))
+    }
+
+    func testWebsiteBudgetIncludesSiblingSubmenuAndParent() {
+        var workspace = model()
+        workspace.spaces[0].name = "X"
+        workspace.profiles[0].name = String(repeating: "p", count: 59)
+        for _ in 1..<248 { workspace.profiles.append(AvenProfile(name: String(repeating: "x", count: 244))) }
+        func accepts(move: Bool = true) -> Bool {
+            let source = mac(workspace)
+            return menu(source).present(source, includeMove: move, includeWebsite: true) != nil
+        }
+        // 256 records, 12 header bytes, 76 fixed label bytes and one single-byte Space.
+        XCTAssertTrue(accepts())
+        workspace.profiles[0].name += "x"
+        XCTAssertFalse(accepts())
+        XCTAssertTrue(accepts(move: false))
+        workspace.profiles[0].name = "Y"
+        workspace.profiles.append(AvenProfile(name: "Z"))
+        XCTAssertFalse(accepts())
+        XCTAssertTrue(accepts(move: false))
+    }
+}

@@ -222,7 +222,7 @@ final class DesktopWindowTransfer {
             case .windows:
                 menu = DesktopTabMenu(scope: scope, owner: owner, tab: tabMenu.tab)
             }
-            guard let encoded = menu.present(source, includeMove: true) else { return false }
+            guard let encoded = menu.present(source, includeMove: true, includeWebsite: true) else { return false }
             rowMenu = (scope, tabMenu.tab, menu)
             bytes.append(Data(#","tab_menu":"#.utf8))
             bytes.append(encoded)

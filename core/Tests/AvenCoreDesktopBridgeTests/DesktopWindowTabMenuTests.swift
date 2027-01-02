@@ -41,7 +41,14 @@ final class DesktopWindowTabMenuTests: XCTestCase {
         XCTAssertEqual(menu["presentation"] as? String, token)
         XCTAssertNotNil(content["heading"])
         XCTAssertNotNil(content["toolbar"])
-        let session = try XCTUnwrap((action.hasPrefix("move|") || action == "new" ? move : menu)["session"] as? String)
+        let website = try XCTUnwrap(menu["websiteProfile"] as? [String: Any])
+        let target: [String: Any]
+        if action.hasPrefix("choose|") {
+            target = website
+        } else {
+            target = action.hasPrefix("move|") || action == "new" ? move : menu
+        }
+        let session = try XCTUnwrap(target["session"] as? String)
         let payload = kind == "sidebar" ? "1|\(window)|\(space)|\(token)|\(action)" : "1|\(session)|1|\(action)"
         return try JSONSerialization.data(
             withJSONObject: [
@@ -61,6 +68,13 @@ final class DesktopWindowTabMenuTests: XCTestCase {
                 ("window", .window(space: sample.space, tab: sample.tab)),
                 ("move|1", .move(.move(space: sample.space, tab: sample.tab, destination: destination))),
                 ("new", .move(.newSpace(space: sample.space, tab: sample.tab))),
+                (
+                    "choose|1",
+                    .website(
+                        .choose(
+                            space: sample.space, tab: sample.tab, host: "background.invalid", expected: nil,
+                            profile: try XCTUnwrap(before?.profiles.first?.id)))
+                ),
             ]
             var stale: Data?
             for (action, effect) in actions {
