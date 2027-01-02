@@ -189,3 +189,35 @@ uses the [desktop owner](../../tools/eidos-desktop-check/main.swift).
 This inactive path stops at a proposal. Native menu placement and
 dismissal, keyboard and assistive technology behavior, motion, and
 mutation of a real workspace are unverified.
+
+## Sidebar artwork in the window · QUI-845
+
+The [window owner](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowTransfer.swift)
+can authorize the existing [Essential](sidebar-view.md#shared-tab-artwork--qui-826-and-qui-827)
+and [pin and tab](sidebar-view.md#pinned-and-regular-artwork--qui-829)
+icons in a regular window. The toolbar, heading, active Space, profile
+access and visible role must agree. The frame names the host style.
+Subsequent deliveries use a [weak handle](../../platforms/desktop/desktop-view/src/host/artwork.rs)
+with separate metadata and image buffers. Images stay out of the window
+snapshot. The Mac adapter can prepare a legacy image asynchronously.
+It must check the same scope again after preparation.
+
+Each delivery addresses one presentation, tab and revision. A fresh
+window frame removes the preceding artwork. Hosts can repopulate
+eligible rows after a new grant. A non-Find interaction or explicit
+revocation withdraws artwork. Losing authority while a frame is being
+installed requires withdrawal after that installation returns.
+Stale replies cannot clear newer images. The ordinary row allowance
+is separate from Essentials. Exceeding it leaves new rows text-only.
+An over-budget replacement cannot revive a previous favicon.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`, the retained
+window, and the QUI-826 and QUI-829 owners. The
+[Swift](../../tools/eidos-desktop-check/main.swift) and
+[Rust](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
+peers deliver a synthetic Mail image and two globe fallbacks on both
+layouts. [Host tests](../../platforms/desktop/desktop-view/tests/support/artwork.rs)
+and [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowTabMenuTests.swift)
+cover stale replies, limits, denied access, cancellation and replacement.
+No browser or service is connected. Native redraw between successive
+deliveries, motion, hit testing and full-window visual parity remain open.

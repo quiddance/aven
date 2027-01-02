@@ -1,6 +1,6 @@
 # Eidos UI coverage · 2 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-844. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-845. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
@@ -54,6 +54,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 ## Limits of the count
 
 - [Workspace navigation](workspace-navigation.md) covers fitting Spaces, the Library rail and card actions. Overflow, press timing, gestures, card editing and live profile access remain open.
+- QUI-845 reuses [sidebar artwork](window-owner.md#sidebar-artwork-in-the-window--qui-845) in the regular window. The Essential and tab groups already include these icons.
 - QUI-844 attaches the existing [folder menu](window-owner.md#ordinary-folder-menu-in-the-window--qui-844) inside the shared window and adds no new group.
 - QUI-843 delivers [counts and shortcut help](window-owner.md#essential-badges-and-new-tab-help--qui-843) to the shared window. The existing Essential and New Tab controls still count once.
 - QUI-842 adds [ordinary folder commands](sidebar-view.md#ordinary-folder-commands--qui-842) to the existing folder groups. QUI-840 and QUI-841 remain local visual experiments.
