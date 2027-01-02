@@ -1,5 +1,6 @@
 import AppKit
 import AvenKit
+import CoreText
 import EidosHost
 
 // A windowless synthetic panel. No browser, file access actions or download service.
@@ -15,22 +16,32 @@ enum DownloadHost {
         }
     }
 
-    static func mount(reveal: Bool) -> EidosHost {
+    enum Sample { case playback, reveal, rows, empty }
+
+    static func mount(_ sample: Sample) -> EidosHost {
+        let library = sample == .rows || sample == .empty
         let registry = EidosNativeRegistry()
-        let keys = ["play.fill", "pause.fill"] + (reveal ? ["magnifyingglass"] : [])
+        var keys = ["play.fill", "pause.fill"]
+        if sample == .reveal { keys.append("magnifyingglass") }
+        if library { keys += ["line.3.horizontal.decrease.circle", "arrow.down.circle"] }
         for key in keys {
             precondition(AvenIconCatalog.commands(for: key)?.isEmpty == false, "Missing Aven template")
-            registry.registerTemplateImage(key, image: AvenIcon.image(key, size: 16))
+            registry.registerTemplateImage(key, image: AvenIcon.image(key, size: key == "arrow.down.circle" ? 48 : 16))
             precondition(registry.hasTemplateImage(key))
         }
         let app = Data(window.utf8).withUnsafeBytes { buffer in
             let owner = EidosBytes(data: buffer.bindMemory(to: UInt8.self).baseAddress, len: buffer.count)
-            return reveal ? aven_download_reveal_probe_create(owner, 1) : aven_download_probe_create(owner, 1)
+            switch sample {
+            case .playback: return aven_download_probe_create(owner, 1)
+            case .reveal: return aven_download_reveal_probe_create(owner, 1)
+            case .rows: return aven_download_filter_probe_create(owner, 1)
+            case .empty: return aven_download_empty_probe_create(owner, 1)
+            }
         }
         guard let app else { fatalError("Download factory failed") }
         let host = EidosHost(application: app, registry: registry)
         host.lifecycle(0)
-        host.resize(CGSize(width: 360, height: 400))
+        host.resize(CGSize(width: library ? 420 : 360, height: 400))
         return host
     }
 
@@ -73,7 +84,7 @@ enum DownloadHost {
     }
 
     static func exercise(_ frame: Data, reveal: Bool, expected: String) {
-        let host = mount(reveal: reveal)
+        let host = mount(reveal ? .reveal : .playback)
         var emitted: [Data] = []
         host.onIntent = { emitted.append($0) }
         precondition(host.updateSnapshot(frame))
@@ -91,6 +102,82 @@ enum DownloadHost {
         precondition(host.close() == nil && !host.updateSnapshot(frame))
     }
 
+    static func template(_ view: NSImageView, _ key: String, size: CGFloat) {
+        guard let image = view.image, let expected = AvenIcon.image(key, size: size).tiffRepresentation else {
+            fatalError("Missing Library image")
+        }
+        precondition(!view.isAccessibilityElement() && !view.isHiddenOrHasHiddenAncestor && !view.bounds.isEmpty)
+        precondition(image.isTemplate && image.tiffRepresentation == expected, "Unexpected Library template")
+    }
+
+    static func exerciseLibrary(empty: Bool) {
+        let host = mount(empty ? .empty : .rows)
+        let root = host.root
+        host.onIntent = { _ in fatalError("Unexpected Library intent") }
+        var editor: NSTextField?
+        var filter: NSButton?
+        for state in empty ? ["empty"] : ["rows", "matches"] {
+            precondition(host.updateSnapshot(Data(state.utf8)))
+            let fields = controls(root, NSTextField.self)
+            let inputs = fields.filter(\.isEditable)
+            guard inputs.count == 1, let input = inputs.first, input.isEnabled,
+                input.accessibilityLabel() == "Search Downloads", input.stringValue == (empty ? "" : "Example"),
+                (input.placeholderAttributedString?.string ?? input.placeholderString) == "Search Downloads"
+            else { fatalError("Wrong Library search") }
+            let buttons = controls(root, NSButton.self)
+            guard buttons.count == (empty ? 1 : 2),
+                let button = buttons.first(where: { $0.accessibilityLabel() == "Filter Downloads" }),
+                button.toolTip == "Filter Downloads",
+                controls(button, NSTextField.self).map(\.stringValue) == ["Filter"]
+            else { fatalError("Wrong Library filter") }
+            precondition(buttons.allSatisfy { $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty })
+            if let editor { precondition(input === editor && button === filter, "Header replaced") }
+            editor = input
+            filter = button
+            let icons = controls(root, NSImageView.self)
+            guard icons.count == (state == "rows" ? 1 : 2),
+                let glyph = icons.first(where: { $0.isDescendant(of: button) })
+            else { fatalError("Missing Library filter icon") }
+            template(glyph, "line.3.horizontal.decrease.circle", size: 16)
+            if state != "rows" {
+                guard let arrow = icons.first(where: { !$0.isDescendant(of: button) }) else {
+                    fatalError("Missing empty icon")
+                }
+                template(arrow, "arrow.down.circle", size: 48)
+            }
+            if !empty {
+                guard let clear = buttons.first(where: { $0.accessibilityLabel() == "Clear Search" }),
+                    clear.toolTip == "Clear Search",
+                    controls(clear, NSTextField.self).map(\.stringValue) == ["\u{F1F1}"]
+                else { fatalError("Wrong Clear Search button") }
+            }
+            precondition(fields.allSatisfy { !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty })
+            let labels = fields.filter { field in
+                !field.isEditable && !buttons.contains(where: { field.isDescendant(of: $0) })
+            }
+            guard let search = labels.first, search.stringValue == "\u{F132}",
+                search.font?.familyName == "Aven Interface Icons"
+            else { fatalError("Wrong Library search glyph") }
+            let expected =
+                state == "rows"
+                ? ["Today", "Example.txt", "Completed"]
+                : (empty
+                    ? ["No Downloads Yet", "Your downloaded files will appear here."]
+                    : ["No Matches", "Try another name, source, or filter."])
+            let results = Array(labels.dropFirst())
+            precondition(results.map(\.stringValue) == expected, "Unexpected Library results")
+            let first = results[0].convert(results[0].bounds, to: root)
+            let next = results[1].convert(results[1].bounds, to: root)
+            precondition(root.isFlipped ? first.maxY <= next.minY : next.maxY <= first.minY, "Wrong result order")
+        }
+        precondition(host.updateSnapshot(Data()))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        precondition(controls(root, NSButton.self).isEmpty && controls(root, NSTextField.self).isEmpty)
+        precondition(controls(root, NSImageView.self).isEmpty && editor?.superview == nil && filter?.superview == nil)
+        precondition(editor?.delegate == nil && editor?.target == nil && filter?.target == nil && filter?.action == nil)
+        precondition(host.close() == nil && !host.updateSnapshot(Data("rows".utf8)))
+    }
+
     static func main() throws {
         precondition(CommandLine.arguments.count == 2)
         let lines = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8).split(
@@ -104,6 +191,13 @@ enum DownloadHost {
         exercise(
             Data("reveal".utf8), reveal: true,
             expected: "1|\(window)|AAAAAAAA-BBBB-CCCC-DDDD-000000000011|AAAAAAAA-BBBB-CCCC-DDDD-000000000050|reveal")
+        let icons = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+            .appendingPathComponent("AvenIcons.ttf")
+        precondition(CTFontManagerRegisterFontsForURL(icons as CFURL, .process, nil), "Missing AvenIcons.ttf")
+        defer { CTFontManagerUnregisterFontsForURL(icons as CFURL, .process, nil) }
+        exerciseLibrary(empty: false)
+        exerciseLibrary(empty: true)
+        print("PASS Downloads AppKit Library filter, day, empty states and clear")
         print("PASS Downloads AppKit compact Reveal, scoped delivery and clear")
         print("PASS Downloads AppKit rows, playback, deferred resume and clear")
     }
