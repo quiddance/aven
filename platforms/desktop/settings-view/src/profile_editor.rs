@@ -61,13 +61,23 @@ struct Frame {
     icons: Option<Icons>,
 }
 
+const RESET_PROFILE: i32 = -2;
+const CIRCLE: i32 = 0;
+
 impl Frame {
     fn valid(&self, owner: &Owner) -> bool {
         match (&self.icons, &owner.has_template) {
             (None, None) => {}
-            (Some(icons), Some(check)) if (-1..PRESETS.len() as i32).contains(&icons.selected) => {
+            (Some(icons), Some(check)) => {
                 let space = owner.target == Target::NewSpace;
-                if space && icons.selected < 0 {
+                let minimum = if space {
+                    0
+                } else if self.style == Style::Mac {
+                    -1
+                } else {
+                    RESET_PROFILE
+                };
+                if !(minimum..PRESETS.len() as i32).contains(&icons.selected) {
                     return false;
                 }
                 if self.style == Style::Mac
@@ -146,7 +156,7 @@ pub struct ProfileEditor {
 /// preflight and retain every preset template before transferring this root.
 pub fn mount_preset_preview(ui: &mut Ui, mac: bool, selected: usize) {
     assert!(selected < PRESETS.len());
-    preset_grid::render(ui, mac, move || selected as i32, || true, |_| {});
+    preset_grid::render(ui, mac, None, move || selected as i32, || true, |_| {});
 }
 
 impl ProfileEditor {
@@ -587,6 +597,11 @@ impl Form {
         preset_grid::render(
             ui,
             self.mac,
+            (!self.mac).then_some(if self.owner.target == Target::NewSpace {
+                CIRCLE
+            } else {
+                RESET_PROFILE
+            }),
             move || draft.with(|d| d.preset),
             move || live.active(),
             move |preset| {

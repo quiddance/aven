@@ -31,6 +31,25 @@ opening. If unavailable, retain the native editor.
   gaps, a 190-unit viewport and a 10-unit trailing gutter. Eidos supplies
   selection feedback. There is no new animation or persistence.
 
+## Windows Use Default · QUI-793
+
+The shared grid adds a leading **Use Default** button 10 units below the
+Windows viewport in both opt-in editors. It uses the same validation path
+as the tiles and leaves the form open. A Profile clears the selection
+and passes −2 to the [owner](profile-icon-owner.md). A
+[New Space](space-icon-grid.md) selects Circle. Collapsing the disclosure
+retires the button with the tiles. A marked edit still blocks submission.
+Cancel discards the reset and a failed save retains it. The standalone
+visual collector continues to mount the viewport alone on Windows.
+
+Reviewed on 2 January 2027 UTC at Aven `2f754f3f`. The
+[WinUI picker](../../platforms/windows/WinUI/IconPicker.h) calls Choose
+without a scroll request. [ProfileSettings](../../platforms/windows/WinUI/ProfileSettings.h)
+supplies an empty fallback and [SpacesManager](../../platforms/windows/WinUI/SpacesManager.h)
+supplies `circle.fill`. The paired [Swift](../../tools/eidos-settings-check/main.swift)
+and [Rust](../../platforms/desktop/settings-view/examples/search_exchange.rs)
+fixtures check Home, reset, retry and cancellation using synthetic drafts.
+
 ## Evidence and limits
 
 Reviewed 2 January 2027 UTC at Aven `9cfd3942`, catalog generation
@@ -47,11 +66,11 @@ preflight, stale nodes, retry, composition and same-batch validation.
 On opening and retry, the selected tile requests a single reveal in the
 inner grid viewport. Eidos #62 `Element::scroll_into_view` scrolls just
 enough to show the tile without moving focus. The native pickers aim to
-center it. No reveal is requested for −1 or for subsequent tile clicks.
+center it. No reveal is requested for −1, −2 or for subsequent tile clicks.
 The native scroll region name Icons remains unavailable here. The Windows
 grid stops horizontal navigation at row boundaries, while WinUI’s native
 picker can cross to the adjacent row. Eidos selection uses selectable
 buttons and Windows item status. Native toggle semantics, screen reader
 announcements, scrolling, artwork, selection borders and keyboard behavior
-need host verification. Emoji entry, the Windows Use Default action and
-the Mac identity preview remain outside this preset-only opening.
+need host verification. Emoji entry and the Mac identity
+preview remain outside this preset-only opening.

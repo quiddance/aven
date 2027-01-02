@@ -261,7 +261,7 @@ fn icon_frames_require_opt_in_valid_indices_and_mac_template_preflight() {
         Value::Null,
         json!([-1]),
         json!({}),
-        json!({"selected":-2}),
+        json!({"selected":-3}),
         json!({"selected":84}),
         json!({"selected":0,"name":"Circle"}),
         json!({"selected":"0"}),
@@ -398,4 +398,72 @@ fn space_requires_both_objects_a_known_preset_and_all_mac_artwork() {
     assert!(!view.apply(4, Some(draft.to_string().as_bytes())));
     assert!(calls.borrow().is_empty() && events.borrow().is_empty());
     assert!(!ui.inspect().iter().any(|n| n.label == "Choose Space icon"));
+}
+
+#[test]
+fn windows_profile_reset_clears_selection_and_retries_without_revealing_a_tile() {
+    let (mut ui, mut view, calls, events) = editor(|_| true);
+    assert!(!view.apply(1, Some(page(1, "mac", "Work", -2).to_string().as_bytes())));
+    assert!(view.apply(2, Some(page(2, "mac", "Work", 1).to_string().as_bytes())));
+    assert!(!ui.inspect().iter().any(|n| n.text == "Use Default"));
+    assert!(view.apply(
+        3,
+        Some(page(3, "windows", "Work", 1).to_string().as_bytes())
+    ));
+    let reset = id(&ui, "Use Default");
+    let name = id(&ui, "Profile name");
+    event(&mut ui, name, 14, "", 1);
+    event(&mut ui, reset, 0, "", 0);
+    event(&mut ui, name, 3, "", 0);
+    assert!(events.borrow().is_empty());
+    event(&mut ui, name, 14, "", 0);
+    event(&mut ui, name, 3, "", 0);
+    assert_eq!(calls.take(), ["2:Work:1", "3:Work:1", "3:Work:-2"]);
+    assert_eq!(events.take(), [format!("1|{SESSION}|3|save|3")]);
+    // SAFETY: Drain the old selection before checking the retry's updates.
+    unsafe {
+        assert_eq!(eidos_ui_updates(&mut ui, &mut Commands::default()), 1);
+    }
+    assert!(view.apply(
+        4,
+        Some(page(4, "windows", "Work", -2).to_string().as_bytes())
+    ));
+    assert_grid(&mut ui, "windows", None);
+    let home = id(&ui, "Home");
+    let cancel = id(&ui, "Cancel");
+    let fresh = id(&ui, "Use Default");
+    event(&mut ui, home, 0, "", 0);
+    event(&mut ui, reset, 0, "", 0);
+    event(&mut ui, cancel, 0, "", 0);
+    event(&mut ui, fresh, 0, "", 0);
+    assert_eq!(calls.take(), ["4:Work:-2", "4:Work:1"]);
+    assert_eq!(events.take(), [format!("1|{SESSION}|4|cancel")]);
+}
+
+#[test]
+fn windows_space_reset_is_scoped_to_the_current_disclosure_and_selects_circle() {
+    let (mut ui, mut view, calls, events) = space_editor(|_| true);
+    let mut draft = space_frame(1, "windows", "Atlas", false);
+    draft["icons"] = json!({"selected":-2});
+    assert!(!view.apply(1, Some(draft.to_string().as_bytes())));
+    draft["revision"] = json!(2);
+    draft["icons"]["selected"] = json!(1);
+    assert!(view.apply(2, Some(draft.to_string().as_bytes())));
+    let toggle = id(&ui, "Choose Space icon");
+    event(&mut ui, toggle, 0, "", 0);
+    let reset = id(&ui, "Use Default");
+    eidos::batch(|| {
+        event(&mut ui, toggle, 0, "", 0);
+        event(&mut ui, toggle, 0, "", 0);
+        event(&mut ui, reset, 0, "", 0);
+    });
+    assert_eq!(calls.borrow().len(), 1);
+    let fresh = id(&ui, "Use Default");
+    let create = id(&ui, "Create");
+    eidos::batch(|| {
+        event(&mut ui, fresh, 0, "", 0);
+        event(&mut ui, create, 0, "", 0);
+    });
+    assert_eq!(calls.take(), ["2:Atlas:0::1", "2:Atlas:0::0"]);
+    assert_eq!(events.take(), [format!("1|{SESSION}|2|save|2")]);
 }

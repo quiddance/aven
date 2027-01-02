@@ -749,7 +749,22 @@ fn name_editor(windows: bool, purpose: NameForm) {
         assert!(!ui.inspect().iter().any(|n| n.label == field));
         return;
     }
-    assert!(editor.apply(2, Some(line().as_bytes())));
+    let retry_frame = |revision| {
+        let data = line();
+        if icons || space_icons {
+            let value = serde_json::from_str::<serde_json::Value>(&data).unwrap();
+            let expected = if !windows || revision == 2 {
+                1
+            } else if space_icons {
+                0
+            } else {
+                -2
+            };
+            assert_eq!(value["icons"]["selected"], expected);
+        }
+        data
+    };
+    assert!(editor.apply(2, Some(retry_frame(2).as_bytes())));
     assert!(!click(&mut ui, original));
     assert!(ui
         .inspect()
@@ -761,6 +776,14 @@ fn name_editor(windows: bool, purpose: NameForm) {
             .iter()
             .any(|n| n.label == "Home" && n.kind == 15));
     }
+    if windows && (icons || space_icons) {
+        if space_icons {
+            let toggle = control(&ui, "Choose Space icon");
+            assert!(click(&mut ui, toggle));
+        }
+        let reset = button(&ui, "Use Default");
+        assert!(click(&mut ui, reset));
+    }
     if space {
         let profile = control(&ui, "Profile");
         assert!(menus::pick(&mut ui, profile, 2));
@@ -770,7 +793,7 @@ fn name_editor(windows: bool, purpose: NameForm) {
             .any(|n| n.label == "Profile name" && n.text == "  Studio  "));
         let create = button(&ui, primary);
         assert!(click(&mut ui, create));
-        assert!(editor.apply(3, Some(line().as_bytes())));
+        assert!(editor.apply(3, Some(retry_frame(3).as_bytes())));
         assert!(!menus::pick(&mut ui, profile, 0));
         assert!(ui
             .inspect()
@@ -778,10 +801,9 @@ fn name_editor(windows: bool, purpose: NameForm) {
             .any(|n| n.label == "Profile name" && n.text == "  Studio  "));
     }
     if icons {
-        // Save again without touching the grid. Swift requires house.fill on both attempts.
         let retry = button(&ui, primary);
         assert!(click(&mut ui, retry));
-        assert!(editor.apply(3, Some(line().as_bytes())));
+        assert!(editor.apply(3, Some(retry_frame(3).as_bytes())));
         assert!(!click(&mut ui, retry));
     }
     let cancel = button(&ui, "Cancel");

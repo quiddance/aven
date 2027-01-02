@@ -14,6 +14,11 @@ the Windows implicit default use `-1`. The frame never carries the original
 icon text. Choosing `-1` restores the opening value or platform default,
 even after selecting another preset.
 
+[Windows Use Default](profile-icon-grid.md#windows-use-default--qui-793)
+passes `-2` for an explicit reset. It proposes a nil profile icon even
+when the original was custom. Retry preserves `-2` with the raw name.
+Mac, Space and name-only openings reject this value.
+
 Send the raw name and `preset` together on initial validation, on committed
 name changes and on every preset change. A missing or invalid index in this
 mode, an unsolicited index in name-only mode, or an invalid name revokes

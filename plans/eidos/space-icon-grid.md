@@ -6,8 +6,9 @@ The inactive [New Space form](space-creation.md) can opt into the existing
 `profiles` and `icons`. The latter contains a zero-based `selected` index
 in the [Aven catalog](../../platforms/desktop/settings-view/src/space_presets.rs).
 A new Space always has a known preset. The owner supplies Circle by default.
-The value −1 is reserved for preserving an existing or default profile icon
-and is invalid here. The original New Space form still rejects icon data.
+[Windows Use Default](profile-icon-grid.md#windows-use-default--qui-793)
+selects Circle at index 0. Both negative Profile choices are invalid
+here. The original New Space form still rejects icon data.
 
 **Choose Space icon** begins collapsed between Name and Profile. Mac displays
 Icon, the selected symbol and its name. Windows displays Choose Space icon.
@@ -45,5 +46,5 @@ in a single batch, stale events, submission and retry.
 The preview does not implement WinUI Expander semantics or its animation.
 The grid’s existing reveal and accessibility limits remain. Native keyboard
 and screen reader behavior, focus traversal and visual parity remain
-unverified. The emoji and reset controls, separate inline profile artwork,
+unverified. Emoji controls, separate inline profile artwork,
 private creation and VPN options remain native.
