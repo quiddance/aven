@@ -13,6 +13,9 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[3]
 OUT = ROOT / ".local/visual-profile-mac"
+LOADING_OUT = ROOT / ".local/visual-loading-mac"
+LOADING_SHA = "30bbd3bc7a35b5bcdde76e86f9e1e5b3b8d04daf46407222b53876638cbd6470"
+SPLIT_BOARD_SHA = "a882e4da0ecf25300828d42877034fd6659e06a3fb89af9960c6c95b41e457b2"
 REGULAR_OUT = ROOT / ".local/visual-regular-tab-mac"
 REGULAR_LORICA = "d7d62a53e542f9364216e255d63cfd0d02608d61"
 REGULAR_SHA = "3fbe882a880a03e0d56f7dc0f44c2b59dd5927925aa85938b777ecae996cfa2a"
@@ -134,7 +137,7 @@ def verify_new_tab_sources():
     print("New Tab cached reference", PRESET_MAIN, "source equivalent through", NEW_TAB_MAIN)
 
 
-def verify_preset_sources(root, backend, baseline=PRESET_MAIN):
+def verify_preset_sources(root, backend, baseline=PRESET_MAIN, *, loading=False):
     sources = [
         "Package.swift",
         "Package.resolved",
@@ -161,7 +164,7 @@ def verify_preset_sources(root, backend, baseline=PRESET_MAIN):
         or git(backend, "status", "--porcelain", "--untracked-files=all")
     ):
         raise SystemExit("Expected clean preset Eidos revision or identical merged main")
-    label = "regular tab" if baseline == NEW_TAB_MAIN else "preset"
+    label = "loading" if loading else "regular tab" if baseline == NEW_TAB_MAIN else "preset"
     print(label, "source and object build", baseline, "Eidos", revision, "tree", PRESET_TREE)
 
 
@@ -197,18 +200,20 @@ def lorica_objects(root, ref, debug, commands, revision=LORICA):
 
 def link(args, out):
     baseline = PRESET_MAIN if args.presets or args.new_tab else MAIN
-    if args.regular_tab:
+    if args.regular_tab or args.loading:
         baseline = NEW_TAB_MAIN
     reference_root = FIND["reference_sources"](args.reference_root, baseline)
     candidate = git(ROOT, "rev-parse", "HEAD")
     if git(ROOT, "status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("Expected a clean candidate checkout")
     backend = ROOT.parent / "eidos"
-    if args.presets or args.new_tab or args.regular_tab:
+    if args.presets or args.new_tab or args.regular_tab or args.loading:
         if candidate == baseline:
             raise SystemExit("Expected a distinct preset candidate")
-        verify_preset_sources(reference_root, backend, baseline)
-        if args.regular_tab and git(ROOT, "diff", "--name-only", baseline, "HEAD", "--", "assets/icons"):
+        verify_preset_sources(reference_root, backend, baseline, loading=args.loading)
+        if (args.regular_tab or args.loading) and git(
+            ROOT, "diff", "--name-only", baseline, "HEAD", "--", "assets/icons"
+        ):
             raise SystemExit("Candidate icon assets changed")
         if args.new_tab:
             verify_new_tab_sources()
@@ -236,7 +241,7 @@ def link(args, out):
     maps = [x for i, flag in enumerate(flags) if flag == "-Xcc" for x in flags[i : i + 2]]
     modules = ["AvenCore", "AvenWebKit", "AvenBridge", "CustosMac", "AvenKit", "AvenUI"]
     objects = [p for name in modules for p in sorted((debug / (name + ".build")).glob("*.o"))]
-    if args.regular_tab:
+    if args.regular_tab or args.loading:
         objects.extend(lorica_objects(reference_root, ref, debug, commands, REGULAR_LORICA))
         catalog = debug / "Aven_AvenKit.bundle/Resources/AvenIcons.json"
         if digest(catalog) != digest(reference_root / "platforms/macos/Sources/AvenKit/Resources/AvenIcons.json"):
@@ -245,7 +250,14 @@ def link(args, out):
         objects.extend(lorica_objects(reference_root, ref, debug, commands))
     with tempfile.TemporaryDirectory(dir=out) as directory:
         work = Path(directory)
-        if args.regular_tab:
+        if args.loading:
+            for name, expected in (("PageLoadingIndicator", LOADING_SHA), ("SplitBoard", SPLIT_BOARD_SHA)):
+                if digest(reference_root / UI / f"{name}.swift") != expected:
+                    raise SystemExit(f"Unexpected {name} reference")
+                print(name, expected)
+            # The collector can directly instantiate the original internal view.
+            extracted = None
+        elif args.regular_tab:
             extracted = work / "ReferenceRegularTab.swift"
             extracted.write_bytes(regular_tab_view(reference_root))
             print("SidebarTabLabel", REGULAR_SHA, "generated", digest(extracted))
@@ -267,13 +279,15 @@ def link(args, out):
             "-I",
             debug / "Modules",
             *maps,
-            extracted,
+            *([extracted] if extracted else []),
             *objects,
             ref / "cargo/release/libcustos.a",
             "-liconv",
             "-lsqlite3",
         ]
         header = "NewTabCapture.h" if args.new_tab else "ProfileCapture.h"
+        if args.loading:
+            header = "LoadingCapture.h"
         mounted = [
             "-I",
             host,
@@ -331,6 +345,7 @@ def link(args, out):
                     *(["-D", "PRESETS"] if args.presets else []),
                     *(["-D", "NEW_TAB"] if args.new_tab else []),
                     *(["-D", "REGULAR_TAB"] if args.regular_tab else []),
+                    *(["-D", "LOADING"] if args.loading else []),
                     SOURCE / "ProfileCapture.swift",
                     SOURCE / "Frames.swift",
                     stamp,
@@ -353,12 +368,15 @@ def main():
     for key in ("host-sha256", "archive-sha256", "module-sha256"):
         parser.add_argument("--" + key, required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--loading", action="store_true", help="Capture static page loading fractions")
     mode.add_argument("--regular-tab", action="store_true", help="Capture resting regular sidebar tab states")
     mode.add_argument("--new-tab", action="store_true", help="Capture the resting sidebar New Tab button")
     mode.add_argument("--presets", action="store_true", help="Capture the standalone Space preset grid")
     args = parser.parse_args()
     out = NEW_TAB_OUT if args.new_tab else PRESET_OUT if args.presets else OUT
-    if args.regular_tab:
+    if args.loading:
+        out = LOADING_OUT
+    elif args.regular_tab:
         out = REGULAR_OUT
     out.mkdir(parents=True, exist_ok=True)
     shared = Path(git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent

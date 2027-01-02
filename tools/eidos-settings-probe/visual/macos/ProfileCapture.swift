@@ -96,7 +96,9 @@ private enum ProfileCapture {
         try record(
             ["platform": "macos", "run": run, "revision": sourceRevision, "build": build, "frames": manifest],
             to: dest.appendingPathComponent("manifest.json"))
-        #if REGULAR_TAB
+        #if LOADING
+            print("PASS captured \(manifest.count) synthetic loading frames")
+        #elseif REGULAR_TAB
             print("PASS captured \(manifest.count) synthetic regular tab frames")
         #elseif NEW_TAB
             print("PASS captured \(manifest.count) synthetic New Tab frames")
@@ -112,7 +114,11 @@ private enum ProfileCapture {
         NSApp.appearance = appearance
         let scheme: ColorScheme = frame.dark ? .dark : .light
         let size = frame.size
-        #if REFERENCE && NEW_TAB
+        #if REFERENCE && LOADING
+            let content = Color.clear.overlay(alignment: .topTrailing) {
+                PageStatusControls(loading: true, progress: frame.progress, load: nil) { EmptyView() }
+            }
+        #elseif REFERENCE && NEW_TAB
             let content = ReferenceNewTab()
         #elseif REFERENCE && PRESETS
             let content = ReferencePresets(symbol: .constant(SpaceSymbols.presets[frame.preset].symbol))
@@ -184,7 +190,18 @@ private enum ProfileCapture {
             #endif
         #else
             let registry = EidosNativeRegistry()
-            #if REGULAR_TAB
+            #if LOADING
+                var surface: NSColor?
+                appearance.performAsCurrentDrawingAppearance {
+                    surface = NSColor.windowBackgroundColor.usingColorSpace(.sRGB)
+                }
+                guard let surface, surface.alphaComponent == 1 else { throw Issue.environment }
+                let rgba = [
+                    surface.redComponent, surface.greenComponent, surface.blueComponent, surface.alphaComponent,
+                ]
+                .reduce(UInt32(0)) { ($0 << 8) | UInt32((min(1, max(0, $1)) * 255).rounded()) }
+                let pointer = aven_loading_capture_create(frame.dark ? 1 : 0, UInt32(frame.index), rgba)
+            #elseif REGULAR_TAB
                 let pointer = aven_regular_tab_capture_create(1, Float(size.width), UInt32(frame.index))
             #elseif NEW_TAB
                 let pointer = aven_new_tab_capture_create(1, Float(size.width))
@@ -203,14 +220,19 @@ private enum ProfileCapture {
             host.onIntent = { _ in preconditionFailure("Unexpected Profiles action") }
             host.lifecycle(0)
             host.resize(size)
-            #if !NEW_TAB && !REGULAR_TAB
+            #if !NEW_TAB && !REGULAR_TAB && !LOADING
                 guard host.updateSnapshot(Data(String(frame.index).utf8)) else { throw Issue.state }
             #endif
             let content = MountedProfiles(host: host)
         #endif
+        #if LOADING
+            let background = Color(.sRGB, white: Double(frame.paneGray) / 255, opacity: 1)
+        #else
+            let background = Color(nsColor: .windowBackgroundColor)
+        #endif
         let root = NSHostingView(
             rootView: content.frame(width: size.width, height: size.height, alignment: .topLeading)
-                .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme))
+                .background(background).environment(\.colorScheme, scheme))
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -218,10 +240,15 @@ private enum ProfileCapture {
         window.contentView = root
         defer { window.close() }
         window.center()
-        #if NEW_TAB || REGULAR_TAB
+        #if NEW_TAB || REGULAR_TAB || LOADING
             // Keep both native controls at rest without moving the guest pointer.
             if window.frame.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation) {
-                window.setFrameOrigin(NSPoint(x: window.frame.minX, y: window.frame.minY + 120))
+                #if LOADING
+                    window.setFrameOrigin(
+                        NSPoint(x: window.frame.minX, y: window.frame.minY + window.frame.height + 20))
+                #else
+                    window.setFrameOrigin(NSPoint(x: window.frame.minX, y: window.frame.minY + 120))
+                #endif
             }
         #endif
         window.makeKeyAndOrderFront(nil)

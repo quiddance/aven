@@ -24,7 +24,15 @@ struct Frame {
     let width: Int
     let index: Int
 
-    #if REGULAR_TAB
+    #if LOADING
+        static let widths = [320]
+        static let journey = "page-loading"
+        var size: CGSize { CGSize(width: CGFloat(width), height: 180) }
+        var progress: Double { index == 0 ? 0.20 : 0.85 }
+        var state: String { index == 0 ? "progress-20" : "progress-85" }
+        var selection: String { "none" }
+        var paneGray: Int { dark ? 70 : 210 }
+    #elseif REGULAR_TAB
         static let widths = [300, 244]
         static let journey = "sidebar-regular-tab"
         var size: CGSize { CGSize(width: CGFloat(width), height: 37) }
@@ -198,6 +206,55 @@ struct Frame {
         }
     #endif
 
+    #if LOADING
+        /// Check the common leading arc and the extra lower arc at 85% in pane coordinates.
+        /// Compare opaque pixels directly. Preserve the entire viewport, including shadows.
+        private func verifyLoading(_ bytes: Data, scale: CGFloat, dest: URL) throws {
+            let strideWidth = Int(size.width * scale) * 4
+            func offset(_ x: CGFloat, _ y: CGFloat) -> Int {
+                Int(y * scale) * strideWidth + Int(x * scale) * 4
+            }
+            let center = offset(286, 34)
+            guard stride(from: 3, to: bytes.count, by: 4).allSatisfy({ bytes[$0] == 255 }),
+                (0..<3).allSatisfy({ abs(Int(bytes[$0]) - paneGray) <= 3 }),
+                (0..<3).allSatisfy({ abs(Int(bytes[center + $0]) - paneGray) >= 10 })
+            else { throw Issue.row("\(id) missing badge surface or incorrect pane") }
+
+            var previous: Data?
+            if index == 1 {
+                let first = Frame(dark: dark, width: width, index: 0)
+                let data = try Data(contentsOf: dest.appendingPathComponent(first.id + ".raw"))
+                guard data.count == bytes.count else { throw Issue.image }
+                previous = data
+            }
+            var leading = 0
+            var lower = 0
+            for y in Int(23 * scale)..<Int(45 * scale) {
+                for x in Int(275 * scale)..<Int(297 * scale) {
+                    let dx = (CGFloat(x) + 0.5) / scale - 286
+                    let dy = (CGFloat(y) + 0.5) / scale - 34
+                    guard (6...11).contains(hypot(dx, dy)) else { continue }
+                    let pixel = y * strideWidth + x * 4
+                    let ink = (0..<3).contains { abs(Int(bytes[pixel + $0]) - Int(bytes[center + $0])) > 64 }
+                    if ink && dx > 0 && dy < -2 { leading += 1 }
+                    if ink && dy > 2 {
+                        if let previous {
+                            guard
+                                (0..<3).contains(where: {
+                                    abs(Int(bytes[pixel + $0]) - Int(previous[pixel + $0])) > 48
+                                })
+                            else { continue }
+                        }
+                        lower += 1
+                    }
+                }
+            }
+            let area = scale * scale
+            guard CGFloat(leading) >= 5 * area, index == 0 ? lower == 0 : CGFloat(lower) >= 14 * area
+            else { throw Issue.row("\(id) unexpected progress arc leading=\(leading) lower=\(lower) scale=\(scale)") }
+        }
+    #endif
+
     func capture(_ root: NSView, window: NSWindow, dest: URL) throws -> [String: Any] {
         func verify(_ bitmap: NSBitmapImageRep? = nil) throws {
             guard NSApp.isActive, window.isKeyWindow, NSApp.keyWindow === window, window.isVisible,
@@ -211,11 +268,11 @@ struct Frame {
                         + "attached=\(root.window === window) bounds=\(root.bounds) expected=\(size) "
                         + "clip=\(root.visibleRect) appearance=\(root.effectiveAppearance.name.rawValue)")
             }
-            #if NEW_TAB || REGULAR_TAB
+            #if NEW_TAB || REGULAR_TAB || LOADING
                 guard !window.frame.contains(NSEvent.mouseLocation), NSEvent.pressedMouseButtons == 0,
                     window.screen?.visibleFrame.contains(window.frame) == true
                 else { throw Issue.row("\(id) pointer, pressed button or offscreen window") }
-                #if !REFERENCE
+                #if !REFERENCE && !LOADING
                     func buttons(_ parent: NSView) -> [NSButton] {
                         parent.subviews.flatMap { child -> [NSButton] in
                             if let button = child as? NSButton { return [button] }
@@ -263,7 +320,9 @@ struct Frame {
                 }
             }
         }
-        #if NEW_TAB || REGULAR_TAB
+        #if LOADING
+            try verifyLoading(bytes, scale: scale, dest: dest)
+        #elseif NEW_TAB || REGULAR_TAB
             // Check the glyph and title independently in logical points.
             // These checks never alter the full viewport saved below.
             guard stride(from: 3, to: bytes.count, by: 4).allSatisfy({ bytes[$0] == 255 }) else { throw Issue.image }
