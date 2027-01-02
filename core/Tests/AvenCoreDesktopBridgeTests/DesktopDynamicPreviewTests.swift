@@ -43,9 +43,11 @@ final class DesktopDynamicPreviewTests: XCTestCase {
         }
     }
 
-    private func fixture(_ host: Preview.Host = .mac) throws -> Fixture {
+    private func fixture(_ host: Preview.Host = .mac, url: String = "https://mail.google.com/mail/u/0/") throws
+        -> Fixture
+    {
         var workspace = Workspace()
-        var tab = AvenTab(url: try XCTUnwrap(URL(string: "https://mail.google.com/mail/u/0/")), pinned: true)
+        var tab = AvenTab(url: try XCTUnwrap(URL(string: url)), pinned: true)
         tab.essential = true
         workspace.spaces[0].tabs = [tab]
         workspace.spaces[0].selectedTabID = tab.id
@@ -68,17 +70,66 @@ final class DesktopDynamicPreviewTests: XCTestCase {
             XCTAssertEqual(try f.frame().string("state"), "loading")
             XCTAssertNil(f.preview.resolve(f.action("refresh"), current: f.source))
             try f.finish(job)
-            XCTAssertEqual(try f.frame().string("state"), "error")
+            let error = try f.frame()
+            XCTAssertEqual(error.string("state"), "error")
+            XCTAssertFalse(error.string("message").isEmpty)
             let retry = f.action("refresh")
             XCTAssertEqual(f.preview.resolve(retry, current: f.source), .refresh(f.tab))
             XCTAssertNil(f.preview.resolve(retry, current: f.source))
-            try f.finish(f.begin(), items: [])
-            XCTAssertEqual(try f.frame().string("state"), "empty")
+            let retryJob = try f.begin()
+            let loading = try f.frame()
+            XCTAssertEqual(loading.string("state"), "loading")
+            XCTAssertEqual(loading.string("message"), error.string("message"))
+            try f.finish(retryJob, items: [])
+            let empty = try f.frame()
+            XCTAssertEqual(empty.string("state"), "empty")
+            XCTAssertFalse(empty.string("message").isEmpty)
+            let next = try f.begin()
+            XCTAssertEqual(try f.frame().string("message"), empty.string("message"))
+            try f.finish(next, items: [])
+            _ = try f.frame()
             XCTAssertNil(f.preview.resolve(retry, current: f.source))
             let command = host == .mac ? "customize" : "service"
             let effect: Preview.Effect = host == .mac ? .customize(f.tab) : .service(f.tab)
             XCTAssertEqual(f.preview.resolve(f.action(command), current: f.source), effect)
             XCTAssertNil(f.preview.present(f.source))
+        }
+    }
+
+    func testCalendarStartAndAgeTickStayScopedToCurrentItems() throws {
+        let calendar = "https://calendar.google.com/calendar/u/0/r/"
+        let start = Date(timeIntervalSince1970: 2_000_000_000)
+        for host in [Preview.Host.mac, .windows] {
+            let f = try fixture(host, url: calendar + "agenda")
+            func publish(_ id: String) throws {
+                let job = try f.begin()
+                let row: IntegrationData = [
+                    "url": calendar + "eventedit/" + id, "title": "Meeting", "detail": "Work",
+                    "startsAt": start.timeIntervalSince1970 * 1000,
+                ]
+                let snapshot: IntegrationData = [
+                    "url": job.string("url"), "signedOut": false, "title": "Agenda", "items": [row],
+                ]
+                _ = try f.owner.integrations.perform(
+                    ["op": "result", "ticket": job.string("ticket"), "snapshot": snapshot], owner: f.owner)
+            }
+            try publish("abc")
+            let preview = f.preview
+            let bytes = try XCTUnwrap(preview.present(f.source, age: "1 min", starts: [start: "in 10 min"]))
+            XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("calendar.google.com"))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? IntegrationData)
+            let entries = try XCTUnwrap(frame["entries"] as? [IntegrationData])
+            XCTAssertEqual(entries.first?["start"] as? String, host == .mac ? "in 10 min" : "")
+            let revision = preview.revision
+            let command = f.action("open|0")
+            XCTAssertNil(preview.ageTick(session: UUID(), revision: revision, current: f.source))
+            XCTAssertNil(preview.ageTick(session: preview.session, revision: revision - 1, current: f.source))
+            let checked = preview.ageTick(session: preview.session, revision: revision, current: f.source)
+            XCTAssertEqual(checked != nil, host == .windows)
+            XCTAssertEqual(preview.revision, revision)
+            try publish("def")
+            XCTAssertNil(preview.ageTick(session: preview.session, revision: revision, current: f.source))
+            XCTAssertNil(preview.resolve(command, current: f.source))
         }
     }
 
