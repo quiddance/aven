@@ -255,12 +255,7 @@ impl SetupDefaultBrowser {
                         if mac {
                             mac_setup_label(ui, current);
                         } else {
-                            let heading = ui.text(|| "Open links in Aven".into());
-                            heading.accessibility_heading(1);
-                            heading.windows_live_polite();
-                            heading.style(
-                                || style! {font_family:"Georgia",font_size:32,font_weight:600},
-                            );
+                            crate::setup::Page::DefaultBrowser.windows_heading(ui);
                             ui.text(|| {
                                 "Windows lets you choose which browser opens web links.".into()
                             })
