@@ -1,4 +1,7 @@
 //! Inactive Getting Started choices. Only the setup owner can change its draft.
+mod search;
+pub use search::SetupSearch;
+
 use crate::preferences::{Binding, Group, ICON_FONT};
 use aven_desktop_identity::Id;
 use eidos::{signal, style, untrack, Align, ButtonVariant, GridTrack, Justify, Signal, Ui, Wrap};
@@ -68,7 +71,15 @@ impl SetupBlocking {
                     }
                     choices.rows(ui, &binding, &row_width);
                     if mac {
-                        ui.column(style! {gap:8}, |ui| disclosure(ui, state.borrow().clone()));
+                        ui.column(style! {gap:8}, |ui| disclosure(
+                            ui,
+                            state.borrow().clone(),
+                            "About blocking",
+                            concat!(
+                                "Uses Aven’s filter lists across profiles. Site exceptions are kept. ",
+                                "Choices save at the end of setup."
+                            ),
+                        ));
                     } else {
                         if !choices.enabled {
                             ui.text(|| "Content blocking is unavailable in this build.".into())
@@ -178,9 +189,9 @@ impl Choices {
     }
 }
 
-fn disclosure(ui: &mut Ui, expanded: Signal<bool>) {
+fn disclosure(ui: &mut Ui, expanded: Signal<bool>, title: &'static str, detail: &'static str) {
     let chevron = expanded.clone();
-    ui.expander_button("About blocking", expanded.clone(), |ui| {
+    ui.expander_button(title, expanded.clone(), |ui| {
         ui.row(style! {align:Align::Center,gap:4}, |ui| {
             ui.decorative_text(move || {
                 if chevron.get() {
@@ -190,22 +201,16 @@ fn disclosure(ui: &mut Ui, expanded: Signal<bool>) {
                 }
             })
             .style(|| style! {font_family:ICON_FONT,font_size:12,secondary_text:true});
-            ui.decorative_text(|| "About blocking".into())
+            ui.decorative_text(move || title.into())
                 .style(|| style! {font_size:12,secondary_text:true});
         });
     })
     .style(|| style! {button_variant:ButtonVariant::Plain,padding:0});
     ui.show_when(
         move || expanded.get(),
-        |ui| {
-            ui.text(|| {
-                concat!(
-                    "Uses Aven’s filter lists across profiles. Site exceptions are kept. ",
-                    "Choices save at the end of setup."
-                )
-                .into()
-            })
-            .style(|| style! {font_size:12,secondary_text:true});
+        move |ui| {
+            ui.text(move || detail.into())
+                .style(|| style! {font_size:12,secondary_text:true});
         },
     );
 }

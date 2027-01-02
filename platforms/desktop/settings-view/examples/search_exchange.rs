@@ -1722,6 +1722,22 @@ fn tab_icon(windows: bool) {
 #[path = "../tests/support/startup.rs"]
 pub mod startup;
 
+#[path = "../tests/support/setup_search.rs"]
+mod setup_search;
+
+fn setup_engine(windows: bool) {
+    let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
+    let mut setup =
+        aven_settings_view::setup::SetupSearch::mount(&mut ui, &line(), &line(), emit).unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    assert!(setup.apply(1, Some(line().as_bytes())));
+    let bing = setup_search::verify(&mut ui, windows, 0);
+    assert!(click(&mut ui, bing));
+    assert!(setup.apply(2, Some(line().as_bytes())));
+    setup_search::verify(&mut ui, windows, 2);
+    emit(b"applied");
+}
+
 fn setup_default(windows: bool) {
     use aven_settings_view::default_browser::SetupDefaultBrowser;
     let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
@@ -1805,4 +1821,6 @@ fn main() {
     setup_blocking("Choose what to block");
     setup_default(false);
     setup_default(true);
+    setup_engine(false);
+    setup_engine(true);
 }
