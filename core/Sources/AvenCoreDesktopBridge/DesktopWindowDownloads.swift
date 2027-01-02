@@ -24,7 +24,7 @@ final class DesktopWindowDownloads: DesktopWindowDrawer {
     private weak var owner: DesktopWorkspace?
     private(set) var retired = false
     private var generation: UInt64 = 0
-    private var rootRevision: UInt64?
+    private var presented: (revision: UInt64, generation: UInt64)?
     private var stamp: Rows.Stamp?
     private var queries = DownloadQueries()
     private var filter: DownloadFilter
@@ -49,7 +49,7 @@ final class DesktopWindowDownloads: DesktopWindowDrawer {
     func retire() {
         retired = true
         stamp = nil
-        rootRevision = nil
+        presented = nil
         items = nil
         live.text = ""
         filter = DownloadFilter()
@@ -95,12 +95,12 @@ final class DesktopWindowDownloads: DesktopWindowDrawer {
     }
 
     func matchesFrame(_ revision: UInt64) -> Bool {
-        editorCurrent && stamp != nil && rootRevision == revision
+        editorCurrent && stamp != nil && presented?.revision == revision && presented?.generation == generation
     }
 
     func frame(revision: UInt64) -> Data? {
         guard editorCurrent, let update = rows.refresh(), !update.bytes.isEmpty else { return nil }
-        rootRevision = revision
+        presented = (revision, generation)
         stamp = update.stamp
         return location.encode(update.bytes, live: live, stamp: update.stamp)
     }
@@ -113,7 +113,7 @@ final class DesktopWindowDownloads: DesktopWindowDrawer {
     }
 
     func commit(_ action: DesktopArchiveSearch.Action, revision: UInt64) -> Bool {
-        guard !retired, rootRevision == revision, action.generation > generation else { return false }
+        guard !retired, presented?.revision == revision, action.generation > generation else { return false }
         guard !live.restoring, live.restoreToken == nil,
             live.accepts(action, scope: location.scope, editor: editor, generation: generation, query: filter.query)
         else {
@@ -128,17 +128,20 @@ final class DesktopWindowDownloads: DesktopWindowDrawer {
     }
 
     func resolve(_ payload: String, revision: UInt64) -> Proposal? {
-        guard rootRevision == revision, let stamp else { return nil }
+        guard presented?.revision == revision, presented?.generation == generation else { return nil }
         let prefix = "1|\(opening.uuidString)|\(generation)|"
         guard payload.hasPrefix(prefix) else { return nil }
-        guard matchesFrame(revision) else { retire(); return nil }
-        self.stamp = nil
-        rootRevision = nil
+        guard editorCurrent else { retire(); return nil }
+        // Progress may replace the rows before the host drains Back. The
+        // published editor still owns dismissal, but no longer owns row actions.
         let action = payload.dropFirst(prefix.count)
         if action == "back" {
             retire()
             return .back
         }
+        guard let stamp else { return nil }
+        self.stamp = nil
+        presented = nil
         if action == "downloads" { return .downloads }
         guard action.hasPrefix("action|") else { return nil }
         let bytes = Data(action.dropFirst("action|".count).utf8)
