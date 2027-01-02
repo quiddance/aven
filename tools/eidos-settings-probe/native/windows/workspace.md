@@ -71,3 +71,14 @@ enabled and unavailable rows must be discoverable by name and have a
 minimum height of 52. Require the title tooltip and the separate
 unavailability explanation, then repeat after clearing the search.
 See the [shared row](../../../../plans/eidos/library-results.md#composed-restore-rows--qui-864).
+
+## Restore proposal · QUI-866
+
+After Clear, invoke the enabled 東京 row once via its automation peer.
+Require one native click, immediate disablement of both eligible rows
+and exactly one deferred `restore` marker. Internal stays disabled.
+Check the retained editor and rail before continuing to Spaces and Back.
+
+The 2 January 2027 check follows [ArchiveHost.cpp](ArchiveHost.cpp) and the
+[synthetic workspace](../../src/workspace.rs). It requests no focus or
+activation. No browser tab opens or archive record changes.

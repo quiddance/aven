@@ -264,9 +264,19 @@ private final class WorkspaceHost {
             $0.accessibilityLabel() == "Restore Internal, settings · recent · Unavailable"
         }
         precondition(blocked.count == 1 && visible(blocked[0]) && !blocked[0].isEnabled)
+        let other = descendants(pane).compactMap { $0 as? NSButton }.filter {
+            $0.accessibilityLabel() == "Restore Archived Tab, archive.invalid · recent"
+        }
+        precondition(other.count == 1 && visible(other[0]) && other[0].isEnabled)
+        blocked[0].performClick(nil)
+        try await Task.sleep(for: .milliseconds(100))
+        try await click(row, expecting: "restore")
+        let results = rows + blocked + other
+        precondition(results.allSatisfy { visible($0) && !$0.isEnabled })
+        for result in results { result.performClick(nil) }
         precondition(button("library.back") === back && button("library.spaces") === spaces)
         try await click(spaces, expecting: "spaces")
-        try await stale(rows)
+        try await stale(results)
         precondition(globe.window == nil)
         label("Work")
         label("Private Space Locked")

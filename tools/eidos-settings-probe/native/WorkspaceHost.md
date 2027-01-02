@@ -48,3 +48,14 @@ Register the regular 16-point arrow.uturn.backward and bold 48-point
 archivebox. Check the title, origin and age in the same enabled button,
 its Restore Tab help and its decorative restore template. Verify that
 the unavailable sibling is visible and disabled. See the [shared row](../../../plans/eidos/library-results.md#composed-restore-rows--qui-864).
+
+## Restore proposal · QUI-866
+
+After Clear, use AppKit target-action on the disabled Internal row and
+then the enabled 東京 row. Require exactly one `restore` marker. Check
+that all three result buttons remain visible and disabled. Retry them,
+switch to Spaces and reject the detached buttons again.
+
+The 2 January 2027 check follows [ArchiveHost.swift](ArchiveHost.swift)
+and the [synthetic workspace](../src/workspace.rs). The marker confirms
+proposal delivery only. No browser tab opens or archive record changes.
