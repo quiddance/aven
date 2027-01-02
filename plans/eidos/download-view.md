@@ -132,7 +132,7 @@ before any future operation. No file or clipboard operation is connected.
 
 Reserve 16 menu slots and 16 more for replacement on Eidos #63. Reject
 oversized sets instead of truncating them. Capacity beyond the preview,
-the destructive Mac Move to Trash role, Rename, native input, dismissal,
+the destructive Mac Move to Trash role, live file reconciliation, native input, dismissal,
 accessibility and visual parity remain open.
 
 [Swift tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopDownloadRowsTests.swift)
@@ -141,3 +141,27 @@ exercise revocation, disabled items, replay and replacement. The
 [paired exchange](../../platforms/desktop/download-view/examples/recent_downloads_exchange.rs)
 opens the Actions menu and returns the Copy File proposal for a synthetic
 completed row on each layout.
+
+## Direct download actions · QUI-850
+
+Compared Aven main `40c5a02f` on 2 January 2027 UTC. The Mac compact
+[download row](../../platforms/macos/Sources/AvenUI/DownloadViews.swift)
+uses a magnifying glass for Show in Finder on hover. Regular Mac rows
+keep this action in their menu. In the [Windows Library](../../platforms/windows/WinUI/LibraryView.h)
+the first available command among Pause, Resume and Show in File Explorer
+appears as a direct button next to Actions. Cancel remains in the menu.
+The shared row consumes one proposal across both controls. Legacy playback
+frames without a menu retain their existing behavior.
+
+The Mac [popup owner](../../core/Sources/AvenCoreDesktopBridge/DesktopRecentDownloads.swift)
+requires host verification for direct Reveal. Windows checks the exact
+same grant as the menu. An old action cannot follow a changed path.
+[Mac](../../platforms/macos/Sources/AvenKit/DownloadIndex.swift) and
+[Windows](../../platforms/desktop/chromium/download_index.cc) reconcile
+external file renames. Neither reference offers an inline file rename
+editor. The preview accepts a refreshed row from its owner and leaves
+file inspection and reconciliation to the existing adapters.
+The [synthetic exchange](../../tools/eidos-download-check/main.swift)
+checks a single direct Reveal proposal on each platform without invoking
+the OS. Native hover, focus, accessibility, menus and visual comparison
+remain open.

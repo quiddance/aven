@@ -2234,7 +2234,9 @@ Aven checks the current list, session, profile access, transfer state, readable 
 
 ### Shared Library download actions preview · 2 January 2027
 
-In the [inactive Library preview](../plans/eidos/download-view.md#library-actions--qui-848), secondary activation and the Actions button open the same menu. The selection expires after one choice, file replacement, a change of profile or loss of access. Windows playback controls also check their current permissions. The [paired exchange](../tools/eidos-download-check/main.swift) checks Copy on both layouts with synthetic data. No clipboard or file operations are connected. Mac Move to Trash, Rename, native focus and visual parity remain open.
+In the [inactive Library preview](../plans/eidos/download-view.md#library-actions--qui-848), secondary activation and the Actions button open the same menu. The selection expires after one choice, file replacement, a change of profile or loss of access. Windows playback controls also check their current permissions. The [paired exchange](../tools/eidos-download-check/main.swift) checks Copy on both layouts with synthetic data. No clipboard or file operations are connected. Mac Move to Trash, live external rename tracking, native focus and visual parity remain open.
+
+**Direct download actions preview, 2 January 2027 UTC.** The [shared row](../plans/eidos/download-view.md#direct-download-actions--qui-850) shows Show in Finder on hover over a verified Mac Recent Download. Mac Library keeps it in the menu. Windows Library offers one direct control beside Actions, preferring Pause, then Resume, then Show in File Explorer. Cancel Download stays in the menu. If the file is renamed externally, reopen the action on the refreshed row. The preview never opens a file manager.
 
 ### Shared Recent Downloads preview · 1 January 2027
 
