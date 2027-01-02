@@ -15,16 +15,23 @@ struct DesktopSettingsPickerBudget: Equatable {
     }
 }
 
+protocol DesktopDeliveryScope: Equatable {
+    var window: UUID { get }
+}
+
+extension DesktopSettingsNavigation.Scope: DesktopDeliveryScope {}
+
 protocol DesktopSettingsEvidence: Equatable {
+    associatedtype Scope: DesktopDeliveryScope
     associatedtype Frame: Encodable
-    var scope: DesktopSettingsNavigation.Scope { get }
+    var scope: Scope { get }
     var frame: Frame { get }
 }
 
 /// One live presentation per settings owner. An admitted matching envelope
 /// consumes it, including when the enclosed action is malformed or stale.
 final class DesktopSettingsDelivery<Evidence: DesktopSettingsEvidence> {
-    typealias Scope = DesktopSettingsNavigation.Scope
+    typealias Scope = Evidence.Scope
     let session = UUID()
     private(set) var revision: UInt64 = 0
     private var active: Evidence?

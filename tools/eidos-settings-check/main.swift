@@ -1464,4 +1464,34 @@ private func checkTabActions(windows: Bool) throws -> Bool {
     return try checkTabIcon(live.workspace, tab: tab.id, store: store, owner: owner)
 }
 
-exit((try? mac() && windows() && checkTabActions(windows: false) && checkTabActions(windows: true)) == true ? 0 : 1)
+private func checkSetup(_ style: DesktopSetupBlocking.Style) throws -> Bool {
+    typealias Setup = DesktopSetupBlocking
+    let scope = Setup.Scope(window: UUID(), opening: UUID(), style: style, profiles: [UUID()])
+    let pane = Setup(scope: scope)
+    defer { pane.retire() }
+    var source = Setup.Source(
+        scope: scope, revision: 1, admitted: true,
+        page: style == .mac ? .mac(.blocking) : .windows(.blocking, available: true), draft: .init())
+    source.draft.blockAds = true
+    source.draft.blockTrackers = true
+    try send(Data(scope.window.uuidString.utf8))
+    try send(Data(pane.session.uuidString.utf8))
+    for (suffix, expected) in [("setupAds|0", Setup.Proposal.ads(false)), ("setupTrackers|0", .trackers(false))] {
+        try send(pane.present(source))
+        guard let input = event(scope.window, pane.session, Int(pane.revision), suffix),
+            let proposal = pane.resolve(input, current: source), proposal == expected,
+            pane.resolve(input, current: source) == nil
+        else { return false }
+        switch proposal {
+        case .ads(let value): source.draft.blockAds = value
+        case .trackers(let value): source.draft.blockTrackers = value
+        }
+        source.revision += 1
+    }
+    try send(pane.present(source))
+    return readLine() == "applied"
+}
+
+exit(
+    (try? mac() && windows() && checkTabActions(windows: false) && checkTabActions(windows: true)
+        && checkSetup(.mac) && checkSetup(.windows)) == true ? 0 : 1)

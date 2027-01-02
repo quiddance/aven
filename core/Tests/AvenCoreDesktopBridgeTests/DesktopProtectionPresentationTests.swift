@@ -13,6 +13,88 @@ final class DesktopProtectionPresentationTests: XCTestCase {
         account: .excluded, accountTitle: nil, profileAccessible: true, browserSource: true)
     private let windows = Navigation.Host.windows(siteTransparency: true)
 
+    private typealias Setup = DesktopSetupBlocking
+
+    func testSetupSwitchesOnlyProposeOneDraftChangeInTheLiveOpening() throws {
+        for style in [Setup.Style.mac, .windows] {
+            let scope = Setup.Scope(window: window, opening: UUID(), style: style, profiles: [source])
+            let pane = Setup(scope: scope)
+            var flow = OnboardingFlow()
+            XCTAssertTrue(flow.beginPreferences(importOnly: false))
+            var draft = BrowserMigrationOptions()
+            draft.blockAds = true
+            draft.blockTrackers = false
+            draft.searchEngine = .bing
+            let live = Setup.Source(
+                scope: scope, revision: 1, admitted: true,
+                page: style == .mac ? .mac(flow.step) : .windows(.blocking, available: true), draft: draft)
+            func action(_ suffix: String) -> Data {
+                Data("1|\(window)|\(pane.session)|\(pane.revision)|\(suffix)".utf8)
+            }
+            let bytes = try XCTUnwrap(pane.present(live))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+            XCTAssertEqual(
+                frame,
+                [
+                    "window": window.uuidString, "session": pane.session.uuidString, "revision": 1, "version": 1,
+                    "ads": true, "trackers": false, "enabled": true, "style": style.rawValue,
+                ] as NSDictionary)
+            let old = action("setupAds|0")
+            XCTAssertNotNil(pane.present(live))
+            XCTAssertNil(pane.resolve(old, current: live))
+            XCTAssertEqual(pane.resolve(action("setupAds|0"), current: live), .ads(false))
+            XCTAssertNil(pane.resolve(action("setupTrackers|1"), current: live))
+            XCTAssertNotNil(pane.present(live))
+            XCTAssertEqual(pane.resolve(action("setupTrackers|1"), current: live), .trackers(true))
+            XCTAssertEqual(live.draft, draft)
+
+            for suffix in ["ads|0", "setupAds|1", "setupTrackers|0", "setupAds|0|extra"] {
+                XCTAssertNotNil(pane.present(live))
+                XCTAssertNil(pane.resolve(action(suffix), current: live))
+                XCTAssertNil(pane.resolve(action("setupAds|0"), current: live))
+            }
+            var changed = live
+            changed.draft.searchEngine = .brave
+            var replacement = live
+            replacement.scope = .init(window: window, opening: UUID(), style: style, profiles: [source])
+            var denied = live
+            denied.admitted = false
+            var newer = live
+            newer.revision += 1
+            var away = live
+            away.page = style == .mac ? .mac(.search) : .windows(.ready, available: true)
+            for stale in [changed, replacement, denied, newer, away] {
+                XCTAssertNotNil(pane.present(live))
+                XCTAssertNil(pane.resolve(action("setupAds|0"), current: stale))
+                XCTAssertNil(pane.resolve(action("setupAds|0"), current: live))
+            }
+            XCTAssertNil(pane.present(away))
+            XCTAssertNil(pane.present(denied))
+            XCTAssertNil(pane.present(replacement))
+            XCTAssertNotNil(pane.present(live))
+            pane.retire()
+            XCTAssertNil(pane.resolve(action("setupAds|0"), current: live))
+        }
+    }
+
+    func testWindowsSetupBlockingCapabilityIsRequiredAtBothReads() throws {
+        let scope = Setup.Scope(window: window, opening: UUID(), style: .windows, profiles: [source])
+        let pane = Setup(scope: scope)
+        var live = Setup.Source(
+            scope: scope, revision: 1, admitted: true, page: .windows(.blocking, available: true), draft: .init())
+        live.draft.blockAds = true
+        var disabled = live
+        disabled.page = .windows(.blocking, available: false)
+        for (state, enabled) in [(live, true), (disabled, false)] {
+            let bytes = try XCTUnwrap(pane.present(state))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            XCTAssertEqual(frame["enabled"] as? Bool, enabled)
+            let action = Data("1|\(window)|\(pane.session)|\(pane.revision)|setupAds|0".utf8)
+            XCTAssertNil(pane.resolve(action, current: disabled))
+            XCTAssertNil(pane.resolve(action, current: live))
+        }
+    }
+
     private func navigation(_ host: Navigation.Host) -> Navigation {
         let navigation = Navigation(window: window, host: host)
         XCTAssertTrue(
