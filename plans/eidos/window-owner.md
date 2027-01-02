@@ -253,3 +253,39 @@ Reviewed 2 January 2027 UTC against Aven main `40c5a02f`, the sidebar and
 Downloads sources in [the footer notes](sidebar-footer.md) and the shared
 window at `c3cbc06b`. Browser actions, active counts, real focus, native
 motion, reduced motion and visual parity remain open.
+
+## Archived Tabs beside the page · QUI-870
+
+The [regular page host](../../platforms/desktop/desktop-view/src/host/archive.rs)
+can replace the sidebar with the existing [Library drawer](library-rail.md),
+Archived Tabs header and search results. Only Archived Tabs and Back are
+available in this opt-in path. Require a live ordinary page, an eligible
+Space, a width from 360 to 480 and at least 240 units remaining for the page.
+Decline a simultaneous sidebar footer, menu, command overlay, rename, empty
+page, artwork delivery or page focus request. Opening interrupts any pending
+page focus request, including when Find is absent.
+
+The [Swift opening](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowArchive.swift)
+uses [archive scope](library-scope.md) across eligible regular profiles.
+Match the original page, window, Space, owner context and editor. Read
+current focus, composition and restoration status before committing an
+edit synchronously. Keep the query out of queued window events. Stale search
+results cannot replace a newer generation. Verify a restore against the
+current record and revision before returning a proposal.
+
+Back closes the drawer. A host must retire its Swift opening on loss of
+fit or access, and publish a normal sidebar frame before reopening.
+Discard stale input from both the hidden sidebar and the retired drawer.
+A fresh opening gets a new identity. Dropping the transfer retires the
+retained editor. The toolbar, page and Find keep their identities.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`, the existing
+[Library owner](library-archive.md), native Library views referenced in
+[the rail notes](library-rail.md) and Aven `e957c018`.
+[Owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowToolbarTests.swift)
+and [component tests](../../platforms/desktop/desktop-view/tests/support/archive.rs)
+exercise rejection, coalesced updates, focus cancellation and teardown.
+The [paired exchange](../../platforms/desktop/desktop-view/examples/find_exchange.rs)
+exercises both layouts with a synthetic query, Clear, restore and Back.
+The tests do not mutate a real archive. Native gestures, opening and closing
+motion, assistive technology and exact visual parity remain unverified.
