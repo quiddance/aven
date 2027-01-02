@@ -691,3 +691,143 @@ fn pin_requires_one_host_and_room_for_the_action_and_any_divider() {
         assert!(apply(&view, 2, &menu));
     }
 }
+
+fn placement(n: usize, style: &str) -> Value {
+    let mut menu = with_profiles(n);
+    menu["pin"] = json!(style);
+    if style == "windows" {
+        menu["essentials"] = json!(true);
+    }
+    menu["folders"] = json!({"style":style, "labels":["Work / Today", "Work / Today"]});
+    menu
+}
+
+#[test]
+fn placement_preserves_host_order_and_indexes_equal_folder_paths() {
+    for (style, choice, suffix) in [
+        ("mac", 7, "folder|1"),
+        ("windows", 10, "essential"),
+        ("windows", 11, "folder|0"),
+        ("windows", 9, "pin"),
+    ] {
+        let (mut ui, view, events) = mount();
+        assert!(apply(&view, 1, &placement(1, style)));
+        let mut rows = vec![
+            (0, 1, 0, 1, "Duplicate"),
+            (0, 2, 0, 1, "Show in New Window"),
+            (2, 0, 0, 1, "Website Profile"),
+            (0, 3, 1, 3, "No Website Rule"),
+            (0, 4, 1, 7, "Personal"),
+            (0, 5, 1, 3, "Personal"),
+        ];
+        let folders = |first| {
+            [
+                (2, 0, 0, 1, "Move to Folder"),
+                (0, first, 1, 1, "Work / Today"),
+                (0, first + 1, 1, 1, "Work / Today"),
+            ]
+        };
+        let first_move = if style == "mac" {
+            rows.extend(folders(6));
+            8
+        } else {
+            6
+        };
+        rows.extend([
+            (2, 0, 0, 1, "Move to"),
+            (0, first_move, 1, 6, "Work"),
+            (0, first_move + 1, 1, 1, "Work"),
+            (1, 0, 1, 0, ""),
+            (0, first_move + 2, 1, 1, "New Space…"),
+        ]);
+        if style == "mac" {
+            rows.extend([(1, 0, 0, 0, ""), (0, 11, 0, 1, "Pin")]);
+        } else {
+            rows.extend([(0, 9, 0, 1, "Pin"), (0, 10, 0, 1, "Add to Essentials")]);
+            rows.extend(folders(11));
+        }
+        menu_model::assert_tree(&mut ui, &rows);
+        let target = node(&ui, "Regular");
+        let current = open(&mut ui, target);
+        batch(|| {
+            invoke(&mut ui, &current, choice);
+            invoke(&mut ui, &current, first_move + 1);
+            click(&mut ui, target);
+        });
+        assert_eq!(
+            events.take(),
+            [format!("1|{}|1|{suffix}", id(101)).into_bytes()]
+        );
+    }
+}
+
+#[test]
+fn withdrawn_folder_cannot_invoke_another_placement_at_the_same_index() {
+    let (mut ui, view, events) = mount();
+    let mut menu = frame(1);
+    menu["folders"] = json!({"style":"windows","labels":["Docs"]});
+    assert!(apply(&view, 1, &menu));
+    let target = node(&ui, "Regular");
+    let stale = open(&mut ui, target);
+    let mut next = frame(2);
+    next["essentials"] = json!(true);
+    batch(|| {
+        assert!(apply(&view, 2, &next));
+        invoke(&mut ui, &stale, 3);
+    });
+    assert_eq!(target, node(&ui, "Regular"));
+    let current = open(&mut ui, target);
+    invoke(&mut ui, &stale, 3);
+    invoke(&mut ui, &current, 3);
+    assert_eq!(
+        events.take(),
+        [format!("1|{}|1|essential", id(102)).into_bytes()]
+    );
+}
+
+#[test]
+fn placement_requires_nonempty_authorized_offers_from_one_host() {
+    let (_ui, view, _events) = mount();
+    for invalid in [
+        Value::Null,
+        json!(["mac", ["Docs"]]),
+        json!({"style":"Mac","labels":["Docs"]}),
+        json!({"style":"mac","labels":[]}),
+        json!({"style":"mac","labels":["Docs"],"extra":true}),
+        json!({"style":"mac","labels":["Docs"," "]}),
+        json!({"style":"mac","labels":["x".repeat(257)]}),
+        json!({"style":"windows","labels":["A\u{2028}B"]}),
+    ] {
+        let mut menu = frame(1);
+        menu["folders"] = invalid;
+        assert!(!apply(&view, 1, &menu));
+    }
+    for bad in [Value::Null, json!(false), json!("windows")] {
+        let mut menu = frame(1);
+        menu["essentials"] = bad;
+        assert!(!apply(&view, 1, &menu));
+    }
+    for field in ["pin", "splitView"] {
+        let mut menu = frame(1);
+        menu[field] = json!("windows");
+        menu["folders"] = json!({"style":"mac","labels":["Docs"]});
+        assert!(!apply(&view, 1, &menu));
+    }
+    let mut menu = placement(1, "mac");
+    menu["essentials"] = json!(true);
+    assert!(!apply(&view, 1, &menu));
+}
+
+#[test]
+fn folders_share_native_menu_limits_with_every_parent_and_sibling() {
+    let (_ui, view, _events) = mount();
+    let mut menu = frame(1);
+    menu["folders"] = json!({"style":"mac","labels":vec!["Docs";254]});
+    assert!(!apply(&view, 1, &menu));
+    // 256 records, 41 fixed label bytes and 60,363 folder label bytes.
+    menu["folders"]["labels"] = json!(vec!["x".repeat(239); 253]);
+    menu["folders"]["labels"][252] = json!("x".repeat(136));
+    assert!(!apply(&view, 1, &menu));
+    menu["folders"]["labels"][252] = json!("x".repeat(135));
+    assert!(apply(&view, 1, &menu));
+}
