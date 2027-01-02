@@ -12,7 +12,11 @@ final class DesktopSetupBlocking {
         let profiles: Set<UUID>
 
         func admits(_ source: Source) -> Bool {
-            source.scope == self && source.admitted && source.revision > 0 && !profiles.isEmpty
+            admits(source.scope, admitted: source.admitted, revision: source.revision)
+        }
+
+        func admits(_ current: Scope, admitted: Bool, revision: UInt64) -> Bool {
+            current == self && admitted && revision > 0 && !profiles.isEmpty
         }
     }
 
