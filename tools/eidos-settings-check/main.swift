@@ -411,7 +411,8 @@ private func checkProfileRemoval(
 
 private func checkProfileEditor(
     _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
-    workspace: Workspace, selected: DesktopProfilePresentation.Selection, mode: DesktopProfileEditor.Mode
+    workspace: Workspace, selected: DesktopProfilePresentation.Selection, mode: DesktopProfileEditor.Mode,
+    icons: Bool = false
 ) throws -> Bool {
     typealias Editor = DesktopProfileEditor
     let scope = navigation.snapshot.scope
@@ -425,22 +426,24 @@ private func checkProfileEditor(
     guard let original = workspace.profiles.first(where: { $0.id == selected.profile }) else { return false }
     let fallback = owner == nil ? "person.crop.circle.fill" : nil
     let editor =
-        owner.map { Editor(navigation: navigation, owner: $0, mode: mode) }
-        ?? Editor(navigation: navigation, macSource: source, mode: mode)
+        owner.map { Editor(navigation: navigation, owner: $0, mode: mode, icons: icons) }
+        ?? Editor(navigation: navigation, macSource: source, mode: mode, icons: icons)
     defer { editor.retire() }
     try send(Data(editor.session.uuidString.utf8))
     let save: Editor.Effect =
         mode == .create
-        ? .create(name: "Atlas", icon: fallback)
+        ? .create(name: "Atlas", icon: icons ? "house.fill" : fallback)
         : .edit(selected.profile, name: "Atlas", icon: original.icon ?? fallback)
     return try checkNameForm(
-        saves: [save], cancel: .cancel,
+        // Retry the unchanged icon draft. Both tickets must propose Home.
+        saves: icons ? [save, save] : [save], cancel: .cancel,
         present: {
             editor.present(from: scope, current: host, admitted: true, availability: availability, failedSave: $0)
         },
         validate: {
             editor.validate(
-                revision: $0.revision, name: $0.name, current: host, admitted: true, availability: availability)
+                revision: $0.revision, name: $0.name, preset: $0.preset, current: host, admitted: true,
+                availability: availability)
         },
         resolve: { editor.resolve($0, current: host, admitted: true, availability: availability) },
         withdraw: {
@@ -633,6 +636,7 @@ private func checkSpaceItem(
 }
 
 private struct NameEdit: Decodable {
+    let preset: Int?
     let revision: UInt64
     let name: String
     let selected: Int?
@@ -929,6 +933,9 @@ private func checkPanes(
         else { return false }
     }
     guard
+        try checkProfileEditor(
+            navigation, host, owner: owner, source: source, workspace: model, selected: selected, mode: .create,
+            icons: true),
         try checkSpaceCreation(
             window: target.window, owner: owner, source: source, workspace: model, selected: selected)
     else { return false }
