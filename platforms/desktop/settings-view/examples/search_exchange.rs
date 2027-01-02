@@ -1969,7 +1969,12 @@ fn setup_tour(windows: bool, replay: bool) {
             {
                 assert!(tour.apply(index as u64 + 1, Some(line().as_bytes())));
                 let controls = ui.inspect();
-                assert!(controls.iter().any(|node| node.label == title));
+                // Text nodes carry the caption in text. The Windows Glance
+                // example repeats the title in its decorative result.
+                assert_eq!(
+                    controls.iter().filter(|node| node.text == title).count(),
+                    if windows && title == "Glance" { 2 } else { 1 }
+                );
                 assert_eq!(
                     controls.iter().any(|node| node.label == "Back"),
                     !replay || index != 0
