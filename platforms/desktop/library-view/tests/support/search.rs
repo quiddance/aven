@@ -1,5 +1,5 @@
 use super::*;
-use aven_library_view::{ArchiveSearch, SearchFrame, SearchIssue};
+use aven_library_view::{ArchiveSearch, RailLayout, SearchFrame, SearchIssue};
 const OPEN: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000031";
 const OTHER: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000032";
 
@@ -500,6 +500,7 @@ fn composed_archive_header_revokes_rows_on_clear() {
         &mut ui,
         OPEN,
         "Search",
+        RailLayout::Windows,
         false,
         |_, _, _| true,
         |_, _| panic!("stale restore"),
@@ -518,4 +519,126 @@ fn composed_archive_header_revokes_rows_on_clear() {
     });
     assert!(deliver(&mut view, 2, THIRD, 1));
     assert_eq!(node(&ui, "Search"), input);
+}
+
+fn empty_header(
+    view: &mut ArchiveSearch,
+    generation: u64,
+    session: &str,
+    revision: u64,
+    restoring: bool,
+    copy: &str,
+) -> bool {
+    let body = json!({
+        "version": 1, "session": session, "revision": revision,
+        "restoring": restoring, "rows": []
+    });
+    view.apply(
+        SearchFrame {
+            opening: OPEN,
+            generation,
+            session,
+            revision,
+            body: Some(&serde_json::to_vec(&body).unwrap()),
+        },
+        copy,
+        |_| panic!("empty archive formatted a row"),
+    )
+}
+
+#[test]
+fn archive_messages_follow_the_admitted_query_without_replacing_the_editor() {
+    for layout in [RailLayout::Mac, RailLayout::MacCompact, RailLayout::Windows] {
+        let mac = layout != RailLayout::Windows;
+        let mut ui = Ui::new("Library", "space.aven.component", 480., 600.);
+        let mut view = ArchiveSearch::mount_header(
+            &mut ui,
+            OPEN,
+            "Search",
+            layout,
+            false,
+            |_, _, _| true,
+            |_, _| panic!("stale restore"),
+        )
+        .unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let icon = if mac {
+            "required:archivebox"
+        } else {
+            "\u{E7B8}"
+        };
+        let title = "No Archived Tabs";
+        let detail = if mac {
+            "Closed tabs appear here. Click one to restore it."
+        } else {
+            "Closed tabs appear here. Select one to restore it."
+        };
+        let verify = |ui: &Ui, expected: &[&str]| {
+            let nodes = ui.inspect();
+            for text in [
+                title,
+                detail,
+                "No Matches",
+                "Try another search.",
+                TOO_LONG,
+                "Loading…",
+                icon,
+            ] {
+                if mac && text == icon && !cfg!(target_vendor = "apple") {
+                    continue;
+                }
+                assert_eq!(
+                    nodes.iter().filter(|n| n.text == text).count(),
+                    usize::from(expected.contains(&text)),
+                    "{layout:?} {text}"
+                );
+            }
+        };
+        assert!(empty_header(&mut view, 0, SESSION, 1, false, title));
+        verify(&ui, &[title, detail, icon]);
+        let editor = node(&ui, "Search");
+        assert!(deliver(&mut view, 0, SESSION, 2));
+        verify(&ui, &[]);
+        let old = node(&ui, FIRST);
+        edit(&mut ui, editor, "東京", 0);
+        click(&mut ui, old);
+        verify(&ui, &[]);
+        assert!(!empty_header(&mut view, 0, SESSION, 3, false, title));
+        verify(&ui, &[]);
+        assert!(empty_header(&mut view, 1, SECOND, 1, false, "No Matches"));
+        if mac {
+            verify(&ui, &[title, detail, icon]);
+        } else {
+            verify(&ui, &["No Matches", "Try another search.", icon]);
+        }
+        assert!(issue(&mut view, 2, json!([]), false));
+        verify(&ui, &[TOO_LONG]);
+        assert!(!empty_header(&mut view, 1, SECOND, 1, false, "No Matches"));
+        verify(&ui, &[TOO_LONG]);
+        assert!(empty_header(&mut view, 1, SECOND, 3, true, title));
+        verify(&ui, &[]);
+        assert!(empty_header(&mut view, 1, SECOND, 4, false, "Loading…"));
+        verify(&ui, &["Loading…"]);
+        assert_eq!(node(&ui, "Search"), editor);
+        let clear = node(&ui, "Clear Search");
+        click(&mut ui, clear);
+        verify(&ui, &[]);
+        assert!(empty_header(&mut view, 2, THIRD, 1, false, title));
+        verify(&ui, &[title, detail, icon]);
+        assert_eq!(node(&ui, "Search"), editor);
+        assert!(!view.apply(
+            SearchFrame {
+                opening: OPEN,
+                generation: 2,
+                session: THIRD,
+                revision: 2,
+                body: None,
+            },
+            title,
+            |_| unreachable!(),
+        ));
+        assert!(!empty_header(&mut view, 2, THIRD, 3, false, title));
+        verify(&ui, &[]);
+        assert!(ui.inspect().iter().all(|n| n.id != editor));
+    }
 }

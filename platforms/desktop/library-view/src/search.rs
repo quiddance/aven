@@ -1,7 +1,10 @@
 //! Inactive Archive search. The owner supplies scoped results and all matching.
-use super::{field::Appearance, ArchiveView, LibraryField, RestoreIntent};
+use super::{field::Appearance, ArchiveView, EmptyReason, LibraryField, RailLayout, RestoreIntent};
 use eidos::{batch, signal, style, Signal, Ui};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[derive(Clone)]
 struct Results {
@@ -71,27 +74,21 @@ impl ArchiveSearch {
         edit: impl Fn(u64, String, bool) -> bool + 'static,
         restore: impl Fn(u64, RestoreIntent) + 'static,
     ) -> Option<Self> {
-        Self::build(
-            ui,
-            opening,
-            label,
-            focus,
-            edit,
-            restore,
-            Appearance::ArchiveProbe,
-        )
+        Self::build(ui, opening, label, focus, edit, restore, None)
     }
 
     /// Mount the shared icon header in a composed Library presentation.
+    /// Apple hosts must register the bold 48pt archivebox template.
     pub fn mount_header(
         ui: &mut Ui,
         opening: &str,
         label: &str,
+        layout: RailLayout,
         focus: bool,
         edit: impl Fn(u64, String, bool) -> bool + 'static,
         restore: impl Fn(u64, RestoreIntent) + 'static,
     ) -> Option<Self> {
-        Self::build(ui, opening, label, focus, edit, restore, Appearance::Header)
+        Self::build(ui, opening, label, focus, edit, restore, Some(layout))
     }
 
     fn build(
@@ -101,22 +98,38 @@ impl ArchiveSearch {
         focus: bool,
         edit: impl Fn(u64, String, bool) -> bool + 'static,
         restore: impl Fn(u64, RestoreIntent) + 'static,
-        appearance: Appearance,
+        layout: Option<RailLayout>,
     ) -> Option<Self> {
         let issue = signal(None);
         let results = signal(None);
         let old_issue = issue.clone();
         let old_results = results.clone();
+        // The accepted draft selects the Windows empty copy. Retain no text here.
+        let reason = Rc::new(Cell::new(EmptyReason::NoItems));
+        let next = reason.clone();
         let field = LibraryField::prepare(
             ui,
             opening,
             label,
             "",
             focus,
-            appearance,
+            if layout.is_some() {
+                Appearance::Header
+            } else {
+                Appearance::ArchiveProbe
+            },
             move |generation, text, clear| {
                 revoke(&old_issue, &old_results);
-                edit(generation, text, clear)
+                let empty = if text.is_empty() {
+                    EmptyReason::NoItems
+                } else {
+                    EmptyReason::NoMatches
+                };
+                if !edit(generation, text, clear) {
+                    return false;
+                }
+                next.set(empty);
+                true
             },
         )?;
         let state = Rc::new(Search {
@@ -145,7 +158,8 @@ impl ArchiveSearch {
                 let row = item.get();
                 let generation = row.generation;
                 let target = target.clone();
-                row.view.borrow().attach(ui, move |intent| {
+                let header = layout.map(|layout| (layout, reason.get()));
+                row.view.borrow().attach(ui, header, move |intent| {
                     if let Some(search) = target
                         .upgrade()
                         .filter(|s| s.field.generation() == Some(generation))
