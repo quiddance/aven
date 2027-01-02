@@ -7,7 +7,9 @@ final class DesktopSetupTour {
     typealias Scope = DesktopSetupBlocking.Scope
 
     enum Observation {
-        case mac(progress: OnboardingProgress, tourRequested: Bool, importOnly: Bool, pending: Bool, shortcut: String?)
+        case mac(
+            progress: OnboardingProgress, tourRequested: Bool, importOnly: Bool, pending: Bool, shortcut: String?,
+            failure: DesktopSetupReady.Failure? = nil)
         case windows(page: DesktopOnboarding.Page, profile: UUID?, replay: Bool)
     }
 
@@ -55,6 +57,7 @@ final class DesktopSetupTour {
         let lesson: Lesson
         let replay: Bool
         let shortcut: String?
+        let failure: DesktopSetupReady.Failure?
     }
 
     private struct Presentation: DesktopSettingsEvidence {
@@ -80,8 +83,9 @@ final class DesktopSetupTour {
         let replay: Bool
         let profile: UUID?
         let shortcut: String?
+        let failure: DesktopSetupReady.Failure?
         switch (scope.style, source.observation) {
-        case (.mac, .mac(let progress, true, false, true, let label)):
+        case (.mac, .mac(let progress, true, false, true, let label, let error)):
             guard case .tour(let feature) = progress.step else { return nil }
             lesson = Lesson(feature)
             if let label {
@@ -93,6 +97,7 @@ final class DesktopSetupTour {
                 else { return nil }
             }
             shortcut = label
+            failure = error
             replay = false
             profile = nil
         case (.windows, .windows(let page, let id, let isReplay)):
@@ -104,6 +109,7 @@ final class DesktopSetupTour {
             }
             lesson = current
             shortcut = nil
+            failure = nil
             replay = isReplay
             profile = id
         default: return nil
@@ -118,7 +124,7 @@ final class DesktopSetupTour {
         }
         let frame = Frame(
             window: scope.window, session: session, revision: revision, style: scope.style, lesson: lesson,
-            replay: replay, shortcut: shortcut)
+            replay: replay, shortcut: shortcut, failure: failure)
         return Presentation(
             scope: scope, frame: frame, sourceRevision: source.revision, profile: profile,
             shortcutBytes: shortcut.map { Data($0.utf8) })

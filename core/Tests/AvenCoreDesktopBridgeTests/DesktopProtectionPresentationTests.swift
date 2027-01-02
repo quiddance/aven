@@ -510,6 +510,37 @@ extension DesktopProtectionPresentationTests {
         }
     }
 
+    func testMacTourSaveFailureIsRedactedAndReplacesTheGrantOnEveryLesson() throws {
+        let scope = Setup.Scope(window: window, opening: UUID(), style: .mac, profiles: [source])
+        let pane = Tour(scope: scope)
+        var progress = OnboardingProgress()
+        func read(_ failure: Ready.Failure?) -> Tour.Source {
+            Tour.Source(
+                scope: scope, revision: 1, admitted: true,
+                observation: .mac(
+                    progress: progress, tourRequested: true, importOnly: false, pending: true,
+                    shortcut: nil, failure: failure))
+        }
+        func skip() -> Data {
+            Data("1|\(window)|\(pane.session)|\(pane.revision)|setupTour|skip".utf8)
+        }
+        for _ in OnboardingFeature.allCases {
+            XCTAssertFalse(progress.advance())
+            let normal = read(nil)
+            let failed = read(.save)
+            for (shown, changed) in [(normal, failed), (failed, normal)] {
+                XCTAssertNotNil(pane.present(shown))
+                XCTAssertNil(pane.resolve(skip(), current: changed))
+                XCTAssertNil(pane.resolve(skip(), current: shown))
+            }
+            let bytes = try XCTUnwrap(pane.present(failed))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+            XCTAssertEqual(frame["failure"] as? String, "Couldn’t save setup.")
+            XCTAssertEqual(pane.resolve(skip(), current: failed), .skip)
+            XCTAssertNil(pane.resolve(skip(), current: failed))
+        }
+    }
+
     func testMacTourRequiresActiveFirstRunLessonAndExactShortcut() {
         let scope = Setup.Scope(window: window, opening: UUID(), style: .mac, profiles: [source])
         let pane = Tour(scope: scope)
