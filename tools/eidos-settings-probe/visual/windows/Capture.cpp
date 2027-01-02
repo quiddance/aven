@@ -727,7 +727,7 @@ struct FooterButtons {
         aven::icons::FontGlyph(L"briefcase.fill"),
         aven::icons::FontGlyph(L"house.fill"),
         reference ? L"\uE710" : aven::icons::FontGlyph(L"plus")};
-    const double sizes[] = {reference ? 19. : 20., 13., 13., 15.};
+    const double sizes[] = {19., 13., 13., 15.};
     const auto bg = Background(theme);
     const uint8_t expected[] = {bg.B, bg.G, bg.R, 255};
     for (int i = 0; i < 4; ++i) {
@@ -747,9 +747,8 @@ struct FooterButtons {
             "wrong footer selection");
       if (pixels) {
         const auto fill = pixels + 4 * (22 * 320 + left[i] + 3);
-        if (reference)
-          Require((std::memcmp(fill, expected, 4) != 0) == (i == selected),
-                  "wrong native footer fill");
+        Require((std::memcmp(fill, expected, 4) != 0) == (i == selected),
+                "wrong footer fill");
         bool ink = false;
         for (int y = 12; y < 32; ++y)
           for (int x = left[i] + 4; x < left[i] + 24; ++x)

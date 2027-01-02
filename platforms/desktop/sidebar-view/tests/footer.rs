@@ -191,3 +191,117 @@ fn dropping_footer_releases_callback_owner_while_ui_is_alive() {
     assert!(owner.upgrade().is_none());
     drop(ui);
 }
+
+fn appearance(ui: &mut Ui) -> std::collections::HashMap<u32, eidos::Appearance> {
+    let mut commands = Commands::default();
+    let mut updates = std::collections::HashMap::new();
+    // SAFETY: inspect only scalar appearance properties on this thread.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
+        for i in 0..commands.len {
+            let c = &*commands.data.add(i);
+            if c.op == 5 {
+                updates.insert(c.id, c.appearance);
+            }
+        }
+    }
+    updates
+}
+
+fn environment(ui: &mut Ui, scheme: u32, contrast: u32) {
+    let raw: Vec<_> = [2, scheme, 1, contrast, 0xfada22ff, 0x102030ff]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    // SAFETY: the synthetic environment is borrowed for this call only.
+    unsafe {
+        assert_eq!(
+            eidos::eidos_ui_environment(
+                ui,
+                Bytes {
+                    data: raw.as_ptr(),
+                    len: raw.len()
+                }
+            ),
+            1
+        );
+    }
+}
+
+#[test]
+fn idle_footer_tracks_the_selected_space_and_native_palette_in_place() {
+    const SECONDARY: u32 = 1 << 22;
+    const BORDER_WIDTH: u32 = 1 << 4;
+    for platform in [Platform::Mac, Platform::Windows] {
+        let mac = platform == Platform::Mac;
+        let mut footer = Footer { platform, ..data() };
+        footer.spaces[0].icon = "\u{F04D}".into();
+        footer.spaces[1].icon = "\u{F10A}".into();
+        let (mut ui, view, _) = mount(footer.clone());
+        let ids = |ui: &Ui| {
+            ["Downloads", "Space A", "Space B", "Create New"].map(|label| button(ui, label))
+        };
+        let controls = ids(&ui);
+        let glyphs = controls.map(|id| {
+            ui.inspect()
+                .into_iter()
+                .find(|n| n.parent == Some(id))
+                .unwrap()
+                .id
+        });
+        let [_, a, b, _] = controls;
+        let [books, work, home, plus] = glyphs;
+        let first = appearance(&mut ui);
+        assert_eq!(first[&books].font_size, if mac { 20. } else { 19. });
+        assert_eq!(first[&plus].font_size, 15.);
+        assert_eq!(first[&work].font_size, 13.);
+        assert_eq!(first[&home].font_size, 13.);
+        assert_eq!(
+            first[&a].background_rgba,
+            if mac { 0x0000001a } else { 0x1a202b1c }
+        );
+        assert_eq!(first[&b].background_rgba, 0);
+        for id in controls {
+            assert_eq!(
+                first[&id].mask & BORDER_WIDTH,
+                if mac { 0 } else { BORDER_WIDTH }
+            );
+            assert_eq!(first[&id].border_width, 0.);
+        }
+        if mac {
+            assert_eq!(
+                glyphs.map(|id| first[&id].mask & SECONDARY != 0),
+                [true, false, true, false]
+            );
+        } else {
+            assert!(glyphs
+                .iter()
+                .all(|id| first[id].foreground_rgba == 0x1a202bb8));
+        }
+        footer.selected = "B".into();
+        assert!(view.apply(Some(footer)));
+        let changed = appearance(&mut ui);
+        assert_eq!(changed[&a].background_rgba, 0);
+        assert_eq!(changed[&b].background_rgba, first[&a].background_rgba);
+        if mac {
+            assert_ne!(changed[&work].mask & SECONDARY, 0);
+            assert_eq!(changed[&home].mask & SECONDARY, 0);
+        }
+        for (scheme, contrast, mac_fill, windows_fill, ink) in [
+            (2, 0, 0xffffff1a, 0xf5f7fa1c, 0xf5f7fab8),
+            (1, 1, 0x0000001a, 0xfada2259, 0xfada22ff),
+            (2, 0, 0xffffff1a, 0xf5f7fa1c, 0xf5f7fab8),
+        ] {
+            environment(&mut ui, scheme, contrast);
+            let update = appearance(&mut ui);
+            assert_eq!(ids(&ui), controls);
+            assert_eq!(
+                update[&b].background_rgba,
+                if mac { mac_fill } else { windows_fill }
+            );
+            if !mac {
+                assert!(glyphs.iter().all(|id| update[id].foreground_rgba == ink));
+            }
+        }
+    }
+}

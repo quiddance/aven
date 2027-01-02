@@ -1,6 +1,7 @@
 //! Regular sidebar footer. The owner scopes visible Spaces and revalidates every intent.
 pub(super) use crate::icon_slot::catalog_style;
-use eidos::{signal, style, Align, ButtonVariant, Justify, Layout, Signal, Ui};
+use crate::tab_icon::{selection_tints, Tints};
+use eidos::{signal, style, Align, ButtonVariant, Color, Justify, Layout, Memo, Signal, Ui};
 use std::{
     collections::BTreeSet,
     rc::{Rc, Weak},
@@ -77,10 +78,6 @@ impl Footer {
     }
 }
 
-fn icon(ui: &mut Ui, glyph: String, size: f32) {
-    catalog_icon(ui, move || glyph.clone(), size);
-}
-
 pub(super) const PLUS: &str = "\u{F16B}";
 
 /// Draw a decorative glyph from the shared Aven Interface Icons font.
@@ -97,10 +94,31 @@ struct Mount {
 #[derive(Clone)]
 struct Controls {
     current: Signal<Option<Mount>>,
+    tints: Memo<Tints>,
     emit: Weak<dyn Fn(Intent)>,
 }
 
 impl Controls {
+    fn icon(
+        &self,
+        ui: &mut Ui,
+        platform: Platform,
+        glyph: String,
+        size: f32,
+        secondary: impl Fn() -> bool + 'static,
+    ) {
+        let tints = self.tints.clone();
+        ui.decorative_text(move || glyph.clone()).style(move || {
+            let mut icon = catalog_style(size);
+            icon.inset_free_text = true;
+            match platform {
+                Platform::Windows => icon.foreground = Some(tints.get().secondary),
+                Platform::Mac => icon.secondary_text = secondary(),
+            }
+            icon
+        });
+    }
+
     fn click(&self, mount: Signal<Mount>, action: Action) -> impl FnMut() {
         let controls = self.clone();
         move || {
@@ -132,7 +150,11 @@ impl Controls {
                 action,
                 mount.with(|m| m.footer.downloads_label.clone()),
                 "\u{F042}",
-                20.,
+                if platform == Platform::Windows {
+                    19.
+                } else {
+                    20.
+                },
             )
         } else {
             let (action, label) = if new_tab {
@@ -143,7 +165,7 @@ impl Controls {
             (action, label.into(), PLUS, 15.)
         };
         let button = ui.button_content(label, self.click(mount.clone(), action), |ui| {
-            icon(ui, glyph.into(), size)
+            self.icon(ui, platform, glyph.into(), size, move || downloads)
         });
         if downloads {
             button
@@ -152,7 +174,8 @@ impl Controls {
         } else {
             button.automation_id("sidebar.create");
         }
-        button.style(button_style);
+        let tints = self.tints.clone();
+        button.style(move || button_style(platform, tints.get(), false));
     }
 
     fn render(&self, ui: &mut Ui, mount: Signal<Mount>) {
@@ -179,18 +202,23 @@ impl Controls {
                             label,
                             icon: glyph,
                         } = space.get();
-                        let selected = scope.clone();
                         let click = controls.click(scope.clone(), Action::SelectSpace(id.clone()));
                         let automation = format!("sidebar.space.{id}");
+                        let current = scope.clone();
+                        let selected =
+                            eidos::memo(move || current.with(|m| m.footer.selected == id));
+                        let checked = selected.clone();
+                        let primary = selected.clone();
                         let button = ui.selectable_row(
                             label,
-                            move || selected.with(|m| m.footer.selected == id),
+                            move || checked.get(),
                             click,
-                            |ui| icon(ui, glyph, 13.),
+                            |ui| controls.icon(ui, platform, glyph, 13., move || !primary.get()),
                         );
                         button.automation_id(automation);
                         button.button_accessible_label(move || space.with(|s| s.label.clone()));
-                        button.style(button_style);
+                        let tints = controls.tints.clone();
+                        button.style(move || button_style(platform, tints.get(), selected.get()));
                     },
                 );
                 self.edge(ui, mount, right);
@@ -203,9 +231,32 @@ impl Controls {
 /// Match both Aven desktop footers, including Eidos content button minima.
 pub const BUTTON_SIZE: u16 = 28;
 
-fn button_style() -> eidos::Style {
+fn button_style(platform: Platform, tints: Tints, selected: bool) -> eidos::Style {
     let size = f32::from(BUTTON_SIZE);
-    style! {width:size,height:size,min_width:size,min_height:size,shrink:0,padding_x:0,padding_y:0,radius:7,align:Align::Center,justify:Justify::Center,button_variant:ButtonVariant::Plain}
+    let mut style = style! {width:size,height:size,min_width:size,min_height:size,shrink:0,padding_x:0,padding_y:0,radius:7,align:Align::Center,justify:Justify::Center,button_variant:ButtonVariant::Plain};
+    let mac = platform == Platform::Mac;
+    let rgb = tints.primary(mac).0 & 0xffffff00;
+    // AvenView.sidebarFooter uses the same 10% neutral selection as tab rows.
+    // WinUI SpaceButton uses SidebarStyle.result (11%, 35% in high contrast).
+    if selected {
+        style.background = Some(if mac {
+            tints.mac_row(false)
+        } else {
+            Color(rgb | if tints.high_contrast { 89 } else { 28 })
+        });
+    }
+    // SidebarHover adds 8% behind the Mac selection. Windows uses header_hover (12%).
+    style.hover_background = Some(Color(
+        rgb | match (platform, selected) {
+            (Platform::Mac, true) => 44,
+            (Platform::Mac, false) => 20,
+            (Platform::Windows, _) => 31,
+        },
+    ));
+    if !mac {
+        style.border_width = Some(0.);
+    }
+    style
 }
 
 pub struct FooterView {
@@ -220,6 +271,7 @@ impl FooterView {
         let source = current.clone();
         let emit: Rc<dyn Fn(Intent)> = Rc::new(emit);
         let controls = Controls {
+            tints: selection_tints(ui),
             current: current.clone(),
             emit: Rc::downgrade(&emit),
         };

@@ -215,13 +215,21 @@ pub(super) fn current(control: &Signal<Control>, faces: Faces) -> Option<Current
 pub(super) struct Tints {
     mac: Color,
     windows: Color,
-    secondary: Color,
-    high_contrast: bool,
+    pub(super) secondary: Color,
+    pub(super) high_contrast: bool,
 }
 
 pub(super) const ROW_RADIUS: f32 = 11.;
 
 impl Tints {
+    pub fn primary(self, mac: bool) -> Color {
+        if mac {
+            self.mac
+        } else {
+            self.windows
+        }
+    }
+
     pub fn mac_row(self, active: bool) -> Color {
         self.row(true, active)
     }
@@ -229,7 +237,7 @@ impl Tints {
     // TabSidebar, RefreshTabVisual and SidebarStyle use 16% for active,
     // 35% for Windows high-contrast active, 10% for selection and hover.
     fn row(self, mac: bool, active: bool) -> Color {
-        let primary = if mac { self.mac } else { self.windows };
+        let primary = self.primary(mac);
         let alpha = if !active {
             26
         } else if !mac && self.high_contrast {
