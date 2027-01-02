@@ -1440,8 +1440,12 @@ fn preferences_window(window: &Id, windows: bool) {
         assert_eq!(privacy, node(&ui, "Privacy"));
         // SAFETY: the live root dispatches switch events synchronously with no text.
         unsafe {
-            if let Some(old) = stale {
-                assert_eq!(eidos_ui_event(&mut ui, old, 2, Bytes::default(), 1), 0);
+            if let Some((old, button)) = stale {
+                if button {
+                    assert!(!click(&mut ui, old));
+                } else {
+                    assert_eq!(eidos_ui_event(&mut ui, old, 2, Bytes::default(), 1), 0);
+                }
             }
             if (3..=6).contains(&revision) {
                 assert!(shows(&ui, "Site exceptions"));
@@ -1459,7 +1463,7 @@ fn preferences_window(window: &Id, windows: bool) {
                 } else {
                     assert!(click(&mut ui, id));
                 }
-                stale = Some(id);
+                stale = Some((id, value.is_none()));
                 continue;
             }
             assert!(!shows(&ui, "Site exceptions"));
@@ -1472,12 +1476,12 @@ fn preferences_window(window: &Id, windows: bool) {
                 1..=2 => {
                     let target = if revision == 1 { ads } else { trackers };
                     assert_eq!(eidos_ui_event(&mut ui, target, 2, Bytes::default(), 0), 1);
-                    stale = Some(target);
+                    stale = Some((target, false));
                 }
                 7 => {
                     let toggle = node(&ui, diagnostics);
                     assert_eq!(eidos_ui_event(&mut ui, toggle, 2, Bytes::default(), 1), 1);
-                    stale = Some(toggle);
+                    stale = Some((toggle, false));
                 }
                 8 => {
                     let toggle = node(&ui, diagnostics);
@@ -1485,7 +1489,7 @@ fn preferences_window(window: &Id, windows: bool) {
                     assert!(ui.inspect().iter().any(|n| n.text == "Try again"));
                     let retry = node(&ui, "Retry Turning Off");
                     assert!(click(&mut ui, retry));
-                    stale = Some(toggle);
+                    stale = Some((toggle, false));
                 }
                 _ => assert!(!ui
                     .inspect()

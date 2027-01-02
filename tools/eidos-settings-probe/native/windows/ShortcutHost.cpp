@@ -56,6 +56,8 @@ struct Probe : HiddenHost<Probe> {
   std::string_view pending;
   unsigned step = 0;
   Button previous{nullptr};
+  Button retiredRemove{nullptr};
+  Switch retiredSiteAds{nullptr}, retiredSiteTrackers{nullptr};
   Switch retiredAds{nullptr}, retiredTrackers{nullptr},
       retiredDiagnostics{nullptr};
 
@@ -242,11 +244,14 @@ struct Probe : HiddenHost<Probe> {
             "wrong Privacy selection");
     if (retired) {
       RequireRemoved();
-      // All three controls were retired by an owner refresh or navigation.
+      // These controls were retired by an owner refresh or navigation.
       // Toggled must not reach the replacement presentation.
       retiredAds.IsOn(true);
       retiredTrackers.IsOn(true);
       retiredDiagnostics.IsOn(false);
+      retiredSiteAds.IsOn(false);
+      retiredSiteTrackers.IsOn(true);
+      ClickOnce(retiredRemove);
       Later(&Probe::Done);
       return;
     }
@@ -299,6 +304,9 @@ struct Probe : HiddenHost<Probe> {
       RequireVisible(siteAds);
       RequireVisible(siteTrackers);
       RequireVisible(remove);
+      retiredSiteAds = siteAds;
+      retiredSiteTrackers = siteTrackers;
+      retiredRemove = remove;
       retiredAds = ads;
       retiredTrackers = trackers;
       Invoke(general, "general");
@@ -324,6 +332,9 @@ struct Probe : HiddenHost<Probe> {
         pending.empty() && general && AX::GetItemStatus(general) == L"Selected",
         "retired shortcut changed Settings");
     RequireRemoved();
+    retiredSiteAds = nullptr;
+    retiredSiteTrackers = nullptr;
+    retiredRemove = nullptr;
     retiredAds = nullptr;
     retiredTrackers = nullptr;
     retiredDiagnostics = nullptr;

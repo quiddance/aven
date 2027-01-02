@@ -99,6 +99,15 @@ is accepted from a control event. The [tests](../../core/Tests/AvenCoreDesktopBr
 exercise opt-in and retirement. The [paired exchange](../../tools/eidos-settings-check/main.swift)
 uses only synthetic domains and disposable preferences. Adding sites,
 the Lorica detail, save errors and live engine effects remain separate.
+QUI-906 tracks Add Site.
+
+Aven `927904da` passed the paired owner exchange and two isolated
+Privacy runs per desktop against a synthetic example.test row. AppKit
+`a5d842bc63095f7a` and WinUI `fb6416f03a3fcb91` are executable SHA-256
+prefixes for that run. Both hosts checked the labels, switch states,
+Remove and retirement on returning to General. The paired exchange
+exercised changes and deletion. Native input changes, actual scrolling,
+keyboard order and assistive announcements remain unverified.
 
 ## Diagnostics controls
 

@@ -143,7 +143,7 @@ impl ProtectionControls {
                     .exceptions
                     .map(|rows| rows.into_iter().map(|r| r.0).collect::<Vec<_>>());
                 if let Some(rows) = &exceptions {
-                    if rows.len() > 4096
+                    if !within_exception_budget(rows)
                         || rows.windows(2).any(|pair| pair[0].host >= pair[1].host)
                         || rows.iter().any(|r| {
                             r.host.is_empty()
@@ -169,6 +169,11 @@ impl ProtectionControls {
                 })
             })
     }
+}
+
+// Match the owner’s transfer budget even when compact JSON fits under the wire cap.
+fn within_exception_budget(rows: &[Exception]) -> bool {
+    rows.len() <= 4096 && rows.iter().map(|row| row.host.len() + 64).sum::<usize>() <= 960 << 10
 }
 
 fn exceptions(ui: &mut Ui, binding: &Binding, rules: Vec<Exception>, enabled: bool, mac: bool) {
@@ -339,4 +344,27 @@ pub(crate) fn mac_summary(ui: &mut Ui) {
             );
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exception_budget_includes_row_overhead() {
+        let mut rows: Vec<_> = (0..4096)
+            .map(|index| Exception {
+                host: format!("{index:04}{}.net", format!(".{}", "a".repeat(55)).repeat(3)),
+                allow_ads: true,
+                allow_trackers: false,
+            })
+            .collect();
+        assert_eq!(rows[0].host.len(), 176);
+        assert!(within_exception_budget(&rows));
+        rows[0].host.push('a');
+        assert!(!within_exception_budget(&rows));
+        rows[0].host.truncate(4);
+        rows.push(rows[1].clone());
+        assert!(!within_exception_budget(&rows));
+    }
 }

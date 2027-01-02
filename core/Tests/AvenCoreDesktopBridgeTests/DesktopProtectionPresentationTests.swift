@@ -187,6 +187,27 @@ final class DesktopProtectionPresentationTests: XCTestCase {
             resolve("siteAds|1|1", current), .exception(.init(host: child.host, allowAds: true, allowTrackers: true)))
     }
 
+    func testSiteRowBudgetIncludesPerRowOverhead() throws {
+        let navigation = navigation(mac)
+        let pane = Protection(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let domain = String(repeating: "." + String(repeating: "a", count: 55), count: 3) + ".net"
+        var prefs = BrowserPreferences()
+        prefs.contentBlocking.exceptions = (0..<4096).map {
+            SiteBlockingException(host: String(format: "%04d", $0) + domain, allowAds: true)
+        }
+        func present() -> Data? {
+            let source = Protection.MacSnapshot(scope: scope, source: self.source, revision: 1, preferences: prefs)
+            return pane.present(
+                from: scope, current: mac, admitted: true, availability: .macFallback(source, enabled: true),
+                includeExceptions: true)
+        }
+        XCTAssertEqual(prefs.contentBlocking.exceptions[0].host.utf8.count, 176)
+        XCTAssertLessThan(try XCTUnwrap(present()).count, 1 << 20)
+        prefs.contentBlocking.exceptions[0].host += "a"
+        XCTAssertNil(present())
+    }
+
     private func diagnostics(
         _ scope: Navigation.Scope, source: UUID? = nil, revision: UInt64 = 27, style: Navigation.Host? = nil,
         enabled: Bool = false, paused: Bool = false, retry: Bool = false, warning: String? = nil
