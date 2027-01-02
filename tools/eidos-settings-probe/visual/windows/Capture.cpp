@@ -1,7 +1,8 @@
 // Inactive, synthetic Library, Profiles, icon presets or sidebar rows.
 // Capture only this XAML grid.
-#ifdef AVEN_EMPTY_DOWNLOADS_CAPTURE
-// LibraryView queries classic COM identity. Declare it before C++/WinRT.
+#if defined(AVEN_EMPTY_DOWNLOADS_CAPTURE) || defined(AVEN_FOOTER_CAPTURE)
+// Native Library and download UI query classic COM identity. Declare it before
+// C++/WinRT.
 #include <unknwn.h>
 #pragma comment(lib, "comctl32.lib")
 #endif
@@ -61,6 +62,44 @@ struct SidebarSpacesTest {
   }
 };
 }  // namespace aven::winui
+#elif defined(AVEN_FOOTER_CAPTURE)
+#include "../FooterCapture.h"
+#pragma comment(lib, "shcore.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "gdi32.lib")
+#include "DownloadViews.h"
+#include "SidebarSpaces.h"
+
+namespace aven::winui {
+struct FooterOwner {
+  SidebarStyle style;
+  std::unique_ptr<DownloadViews> transfers;
+  std::unique_ptr<SidebarSpaces> sidebar;
+
+  Grid Create(bool dark, int state) {
+    using Color = winrt::Windows::UI::Color;
+    style.Apply(dark ? Color{255, 245, 247, 250} : Color{255, 26, 32, 43},
+                false);
+    transfers = std::make_unique<DownloadViews>(
+        style, nullptr,
+        [](auto, auto) { Finish(1, "unexpected download action"); },
+        [] { return false; });
+    sidebar = std::make_unique<SidebarSpaces>(
+        style, [](auto, auto, auto) { Finish(1, "unexpected Space action"); },
+        [] { Finish(1, "unexpected New Tab"); }, [] { return false; },
+        [](bool) {}, [](const Button&) {}, true, transfers->Control());
+    const bool home = (state & 1) != 0;
+    const SidebarRowDisplay spaces[] = {
+        {SidebarRowKind::kSpace, "work", L"Work", L"briefcase.fill", !home,
+         false, false},
+        {SidebarRowKind::kSpace, "home", L"Home", L"house.fill", home, false,
+         false}};
+    sidebar->SetLeft((state & 2) == 0);
+    sidebar->Update(spaces);
+    return sidebar->Footer();
+  }
+};
+}  // namespace aven::winui
 #elif defined(AVEN_REGULAR_TAB_CAPTURE)
 #include "../RegularTabCapture.h"
 #include "SidebarSpaces.h"
@@ -111,8 +150,13 @@ using Tree = xaml::Media::VisualTreeHelper;
 using AX = xaml::Automation::AutomationProperties;
 #if (defined(AVEN_NEW_TAB_CAPTURE) + defined(AVEN_PRESET_CAPTURE) + \
      defined(AVEN_REGULAR_TAB_CAPTURE) +                            \
-     defined(AVEN_EMPTY_DOWNLOADS_CAPTURE)) > 1
+     defined(AVEN_EMPTY_DOWNLOADS_CAPTURE) + defined(AVEN_FOOTER_CAPTURE)) > 1
 #error Select only one collector
+#endif
+#ifdef AVEN_FOOTER_CAPTURE
+constexpr bool footer = true;
+#else
+constexpr bool footer = false;
 #endif
 #ifdef AVEN_REGULAR_TAB_CAPTURE
 constexpr bool regularTab = true;
@@ -141,6 +185,12 @@ constexpr auto createRoot = [](uint32_t platform, int, int) {
   return aven_download_empty_probe_create(
       {reinterpret_cast<const uint8_t*>(window), sizeof(window) - 1}, platform);
 };
+#elif defined(AVEN_FOOTER_CAPTURE)
+constexpr bool presets = false;
+constexpr int widths[] = {320};
+constexpr auto createRoot = [](uint32_t platform, int, int index) {
+  return aven_footer_capture_create(platform, static_cast<uint32_t>(index));
+};
 #elif defined(AVEN_REGULAR_TAB_CAPTURE)
 constexpr bool presets = false;
 constexpr int widths[] = {300, 244};
@@ -158,10 +208,11 @@ constexpr auto createRoot = aven_profile_capture_create;
 constexpr int widths[] = {560, 460};
 #endif
 #endif
-constexpr bool fullSurface = regularTab || newTab || downloads;
-constexpr int stateCount = regularTab ? 3 : fullSurface ? 1 : 2;
+constexpr bool fullSurface = footer || regularTab || newTab || downloads;
+constexpr int stateCount = footer ? 4 : regularTab ? 3 : fullSurface ? 1 : 2;
 constexpr int margin = fullSurface ? 0 : 50;
-constexpr int contentHeight = downloads    ? 400
+constexpr int contentHeight = footer       ? 44
+                              : downloads  ? 400
                               : regularTab ? 37
                               : newTab     ? 36
                               : presets    ? 190
@@ -225,6 +276,11 @@ void CheckFontFile() {
     checkGlyph(aven::icons::FontGlyph(L"magnifyingglass"));
     checkGlyph(aven::icons::FontGlyph(L"line.3.horizontal.decrease.circle"));
     checkGlyph(aven::icons::FontGlyph(L"arrow.down.circle"));
+  } else if (footer) {
+    for (auto symbol :
+         {L"briefcase.fill", L"house.fill", L"books.vertical", L"plus"})
+      checkGlyph(aven::icons::FontGlyph(symbol));
+    checkGlyph(L"\uE710");
   } else if (regularTab) {
     checkGlyph(L"\uE774");
     checkGlyph(aven::icons::FontGlyph(L"globe"));
@@ -614,7 +670,105 @@ struct DownloadsPanel {
 };
 #endif
 
+#ifdef AVEN_FOOTER_CAPTURE
+struct FooterButtons {
+  controls::Button found[4]{nullptr, nullptr, nullptr, nullptr};
+  static constexpr const wchar_t* labels[] = {L"Downloads", L"Space Work",
+                                              L"Space Home", L"Create New"};
+
+  void Inspect(const xaml::DependencyObject& node) {
+    if (const auto button = node.try_as<controls::Button>()) {
+      for (int i = 0; i < 4; ++i) {
+        if (AX::GetName(button) == labels[i]) {
+          Require(!found[i], "duplicate footer control");
+          found[i] = button;
+          return;
+        }
+      }
+      Finish(1, "unexpected footer button");
+    }
+    for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
+      Inspect(Tree::GetChild(node, i));
+  }
+
+  static bool Glyph(const xaml::DependencyObject& node,
+                    const wchar_t* glyph,
+                    double size) {
+    const auto family = aven::winui::SharedIconFont().Source();
+    if (reference) {
+      if (auto icon = node.try_as<controls::FontIcon>())
+        return icon.IsLoaded() &&
+               icon.Visibility() == xaml::Visibility::Visible &&
+               icon.Glyph() == glyph && icon.FontSize() == size &&
+               icon.FontFamily().Source() == family;
+    } else if (auto text = node.try_as<controls::TextBlock>()) {
+      return text.IsLoaded() &&
+             text.Visibility() == xaml::Visibility::Visible &&
+             text.Text() == glyph && text.FontSize() == size &&
+             text.FontFamily().Source() == family;
+    }
+    for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
+      if (Glyph(Tree::GetChild(node, i), glyph, size))
+        return true;
+    return false;
+  }
+
+  void Verify(const controls::Grid& surface,
+              xaml::ElementTheme theme,
+              int index,
+              const uint8_t* pixels) const {
+    const bool right = (index & 2) != 0;
+    const int selected = 1 + (index & 1);
+    const int left[] = {right ? 280 : 12, 128, 164, right ? 12 : 280};
+    const wchar_t* glyphs[] = {
+        aven::icons::FontGlyph(L"books.vertical"),
+        aven::icons::FontGlyph(L"briefcase.fill"),
+        aven::icons::FontGlyph(L"house.fill"),
+        reference ? L"\uE710" : aven::icons::FontGlyph(L"plus")};
+    const double sizes[] = {reference ? 19. : 20., 13., 13., 15.};
+    const auto bg = Background(theme);
+    const uint8_t expected[] = {bg.B, bg.G, bg.R, 255};
+    for (int i = 0; i < 4; ++i) {
+      const auto& button = found[i];
+      Require(button && button.IsEnabled() && button.IsLoaded() &&
+                  button.FocusState() == xaml::FocusState::Unfocused &&
+                  button.ActualTheme() == theme && button.ActualWidth() == 28 &&
+                  button.ActualHeight() == 28,
+              "wrong footer control state");
+      const auto point =
+          button.TransformToVisual(surface).TransformPoint({0, 0});
+      Require(point.X == left[i] && point.Y == 4, "wrong footer placement");
+      Require(Glyph(button, glyphs[i], sizes[i]), "missing footer artwork");
+      if (!reference && (i == 1 || i == 2))
+        Require(
+            AX::GetItemStatus(button) == (i == selected ? L"Selected" : L""),
+            "wrong footer selection");
+      if (pixels) {
+        const auto fill = pixels + 4 * (18 * 320 + left[i] + 3);
+        if (reference)
+          Require((std::memcmp(fill, expected, 4) != 0) == (i == selected),
+                  "wrong native footer fill");
+        bool ink = false;
+        for (int y = 8; y < 28; ++y)
+          for (int x = left[i] + 4; x < left[i] + 24; ++x)
+            ink |= std::memcmp(pixels + 4 * (y * 320 + x), fill, 4) != 0;
+        Require(ink, "blank footer artwork");
+      }
+    }
+    if (pixels) {
+      Require(!std::memcmp(pixels, expected, 4),
+              "unexpected footer background");
+      for (int i = 0; i < 320 * height; ++i)
+        Require(pixels[4 * i + 3] == 255, "nonopaque footer");
+    }
+  }
+};
+#endif
+
 struct Probe : HiddenHost<Probe> {
+#ifdef AVEN_FOOTER_CAPTURE
+  std::unique_ptr<aven::winui::FooterOwner> owner;
+#endif
 #ifdef AVEN_EMPTY_DOWNLOADS_CAPTURE
   std::unique_ptr<aven::winui::SidebarSpacesTest> library;
 #endif
@@ -635,7 +789,8 @@ struct Probe : HiddenHost<Probe> {
   }
 
   void Create(int width, xaml::ElementTheme theme, int index) {
-    phase = downloads    ? "empty Downloads"
+    phase = footer       ? "footer"
+            : downloads  ? "empty Downloads"
             : regularTab ? "regular tab"
             : newTab     ? "mount New Tab"
             : presets    ? "mount presets"
@@ -658,6 +813,15 @@ struct Probe : HiddenHost<Probe> {
       library = std::make_unique<aven::winui::SidebarSpacesTest>();
       surface.Children().Append(
           library->Create(theme == xaml::ElementTheme::Dark));
+      panel.Children().Append(surface);
+      return;
+    }
+#endif
+#ifdef AVEN_FOOTER_CAPTURE
+    if (reference) {
+      owner = std::make_unique<aven::winui::FooterOwner>();
+      surface.Children().Append(
+          owner->Create(theme == xaml::ElementTheme::Dark, index));
       panel.Children().Append(surface);
       return;
     }
@@ -710,7 +874,8 @@ struct Probe : HiddenHost<Probe> {
           });
       header.Children().Append(native->header());
     } else {
-      auto* app = createRoot(2, width, regularTab ? index : contentHeight);
+      auto* app =
+          createRoot(2, width, regularTab || footer ? index : contentHeight);
       Require(app != nullptr, "missing capture factory");
       controls::StackPanel slot;
       candidate.Attach(slot, app, this, [](void*, EidosBytes) {
@@ -757,6 +922,12 @@ struct Probe : HiddenHost<Probe> {
                         .as<xaml::FrameworkElement>()
                         .ActualHeight() <= contentHeight,
             "content exceeds viewport");
+#ifdef AVEN_FOOTER_CAPTURE
+    FooterButtons buttons;
+    buttons.Inspect(surface);
+    buttons.Verify(surface, theme, index, pixels);
+    return;
+#endif
 #ifdef AVEN_EMPTY_DOWNLOADS_CAPTURE
     DownloadsPanel content;
     content.Inspect(surface);
@@ -834,7 +1005,7 @@ struct Probe : HiddenHost<Probe> {
           const int rasterWidth = width + margin;
           for (int index = 0; index < stateCount; ++index) {
             // Only Profiles exercise an update on the existing mount.
-            if (regularTab || presets || index == 0)
+            if (footer || regularTab || presets || index == 0)
               Create(width, theme, index);
             if (!fullSurface)
               Select(index);
@@ -868,6 +1039,9 @@ struct Probe : HiddenHost<Probe> {
               surface.Children().Clear();
 #ifdef AVEN_REGULAR_TAB_CAPTURE
               tab.reset();
+#endif
+#ifdef AVEN_FOOTER_CAPTURE
+              owner.reset();
 #endif
 #ifdef AVEN_EMPTY_DOWNLOADS_CAPTURE
               library.reset();
@@ -925,7 +1099,8 @@ int wmain(int argc, wchar_t** argv) {
   Require(mode == L"--main" || mode == L"--candidate", "invalid capture mode");
   reference = mode == L"--main";
   RunHidden<Probe>();
-  std::fputs(downloads    ? "PASS: hidden WinUI empty Downloads capture\n"
+  std::fputs(footer       ? "PASS: hidden WinUI footer capture\n"
+             : downloads  ? "PASS: hidden WinUI empty Downloads capture\n"
              : regularTab ? "PASS: hidden WinUI regular tab capture\n"
              : newTab     ? "PASS: hidden WinUI New Tab capture\n"
              : presets    ? "PASS: hidden WinUI preset capture\n"
