@@ -217,6 +217,7 @@ impl Face {
 pub(super) fn row_content(ui: &mut Ui, control: Signal<Control>, face: Current) {
     let status = control.clone();
     let visible = face.clone();
+    let decorated = face.clone();
     let leading = ui.for_each_keyed(
         move || face.get().into_iter().collect(),
         |art| (art.presentation.as_str().to_owned(), art.revision),
@@ -233,9 +234,13 @@ pub(super) fn row_content(ui: &mut Ui, control: Signal<Control>, face: Current) 
     leading.style(|| style! {shrink:0});
     leading.visible(move || visible.with(Option::is_some));
     ui.text(move || control.with(|item| item.title.clone()))
-        .style(
-            || style! {character_ellipsis:true,min_width:0,grow:1,shrink:1,inset_free_text:true},
-        );
+        .style(move || {
+            if decorated.with(Option::is_some) {
+                style! {character_ellipsis:true,min_width:0,grow:1,shrink:1,inset_free_text:true}
+            } else {
+                style! {}
+            }
+        });
     ui.text(move || status.with(|item| item.status.clone()));
 }
 
