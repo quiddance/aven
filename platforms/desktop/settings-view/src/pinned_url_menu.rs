@@ -23,6 +23,7 @@ impl PinnedURLMenu {
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
         self.0.apply(revision, bytes, 4096, |frame: Frame| {
             Some(MenuFrame {
+                primary: None,
                 version: frame.version,
                 session: frame.session,
                 revision: frame.revision,

@@ -577,6 +577,33 @@ fn space_profile(windows: bool) {
         let menu = profile_menu::open_named(&mut ui, "Move to");
         profile_menu::invoke(&mut ui, &menu, choice);
     }
+    glance_promotion();
+}
+
+fn glance_promotion() {
+    use aven_settings_view::glance::Glance;
+    for primary in [true, false] {
+        let mut ui = Ui::new("Glance", "space.aven.component", 320., 60.);
+        let mut view = Glance::mount(&mut ui, &line(), emit).unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        let frame = line();
+        assert!(!frame.contains("glance.invalid"));
+        assert!(view.apply(1, Some(frame.as_bytes())));
+        let button = ui
+            .inspect()
+            .into_iter()
+            .find(|node| node.kind == 15 && node.label.starts_with("Open in "))
+            .unwrap()
+            .id;
+        if primary {
+            assert!(click(&mut ui, button));
+        } else {
+            // The target labels are identical. Only the second row selects the other Space.
+            let menu = profile_menu::open_named(&mut ui, "Choose Space");
+            profile_menu::invoke(&mut ui, &menu, 2);
+        }
+        assert!(!click(&mut ui, button));
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

@@ -1,20 +1,13 @@
 //! Inactive Move to submenu. The owner admits the tab and each destination.
 use crate::{
     preferences::Object,
-    session_menu::{append_new, valid_choices, MenuFrame, SessionMenu},
+    session_menu::{destinations, MenuFrame, SessionMenu, Space},
 };
 use aven_desktop_identity::Id;
-use eidos::{MenuItem, Ui};
+use eidos::Ui;
 use serde::Deserialize;
 
 const NEW: &str = "New Space…";
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Space {
-    name: String,
-    enabled: bool,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,25 +21,12 @@ struct Frame {
 
 impl Frame {
     fn project(self) -> Option<MenuFrame> {
-        let names = self.spaces.iter().map(|Object(space)| space.name.as_str());
-        if self.current >= self.spaces.len() || !valid_choices(names, NEW, true) {
+        if self.current >= self.spaces.len() {
             return None;
         }
-        let mut items = self
-            .spaces
-            .into_iter()
-            .enumerate()
-            .map(|(index, Object(space))| MenuItem::Action {
-                // Eidos identifies every item by key, including disabled destinations.
-                key: Some(format!("move|{index}")),
-                label: space.name,
-                enabled: space.enabled,
-                // Mac permits choosing the current Space. Windows disables it.
-                checked: (index == self.current).then_some(true),
-            })
-            .collect();
-        append_new(&mut items, NEW);
+        let items = destinations(self.spaces, "move", Some(self.current), Some(NEW))?;
         Some(MenuFrame {
+            primary: None,
             version: self.version,
             session: self.session,
             revision: self.revision,
