@@ -141,6 +141,33 @@ private final class EssentialsHost {
         return (tiles, heading.minY, first.width)
     }
 
+    private func regularRows(refreshed: Bool) -> [(button: NSButton, title: NSTextField)] {
+        requireKey()
+        let all = buttons()
+        func row(_ title: String, _ name: String, active: Bool = false) -> (NSButton, NSTextField) {
+            let matches = all.filter { $0.accessibilityLabel() == name }
+            guard matches.count == 1, let button = matches.first, visible(button), button.isEnabled,
+                button.visibleRect.contains(button.bounds)
+            else { fatalError("Missing regular row: \(name)") }
+            let labels = controls(button, NSTextField.self).filter { !$0.stringValue.isEmpty && visible($0) }
+            guard labels.count == 2, let glyph = labels.first(where: { $0.stringValue == "\u{F0F0}" }),
+                let text = labels.first(where: { $0.stringValue == title }),
+                glyph.convert(glyph.bounds, to: button).maxX <= text.convert(text.bounds, to: button).minX
+            else { fatalError("Expected just the leading globe and title for \(name)") }
+            let expected = NSFont.systemFont(ofSize: 13, weight: active ? .medium : .regular)
+            precondition(button.bounds.height == 37 && text.convert(text.bounds, to: button).minX == 37)
+            precondition(text.font?.pointSize == 13 && text.font?.fontName == expected.fontName)
+            return (button, text)
+        }
+        return [
+            row("Notes", refreshed ? "Notes" : "Notes, Active", active: !refreshed),
+            refreshed
+                ? row("Updated", "Updated, Active, in tab selection", active: true)
+                : row("Inbox", "Inbox, In tab selection"),
+            row("Tasks", "Tasks, In tab selection"),
+        ]
+    }
+
     private func exercise(_ host: EidosHost) async throws {
         send("initial", to: host)
         let original = try await verify(5)
@@ -153,6 +180,15 @@ private final class EssentialsHost {
         precondition(reduced.heading < original.heading && reduced.width > original.width)
         stale()
         try await Task.sleep(for: .milliseconds(100))
+        send("tabs", to: host)
+        let rows = regularRows(refreshed: false)
+        rows[1].button.performClick(nil)
+        try await expect("activate:inbox")
+        send("refresh", to: host)
+        let updated = regularRows(refreshed: true)
+        precondition(rows.elementsEqual(updated, by: { $0.button === $1.button && $0.title === $1.title }))
+        updated[0].button.performClick(nil)
+        try await expect("activate:notes")
         send("close", to: host)
         precondition(buttons().isEmpty)
         precondition(host.close() == nil && !host.updateSnapshot(Data("initial".utf8)) && pending.isEmpty)

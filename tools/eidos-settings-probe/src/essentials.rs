@@ -12,6 +12,43 @@ fn id(n: usize) -> String {
     format!("AAAAAAAA-BBBB-CCCC-DDDD-{n:012}")
 }
 
+fn regular_page(refresh: bool) -> Vec<u8> {
+    let mut rows = vec![json!({"divider":{}}), json!({"newTab":{}})];
+    for (index, title) in ["Notes", if refresh { "Updated" } else { "Inbox" }, "Tasks"]
+        .iter()
+        .enumerate()
+    {
+        rows.push(json!({"regular":{"tab":{
+            "id":id(20+index),"title":title,"active":index == usize::from(refresh),"selected":index != 0
+        }}}));
+    }
+    serde_json::to_vec(&json!({"version":1,"window":id(0),"space":id(1),
+        "pinsCollapsed":false,"rows":rows}))
+    .expect("fixed regular frame")
+}
+
+fn decorate_rows(sidebar: &SidebarView, platform: Platform, presentation: &str) -> bool {
+    let style = if platform == Platform::Mac {
+        "mac"
+    } else {
+        "windows"
+    };
+    (20..=22).all(|n| {
+        let tab = id(n);
+        let frame = json!({
+            "version":1,"window":id(0),"space":id(1),"presentation":presentation,
+            "revision":1,"tab":tab,"style":style,"kind":"globe","icon":"","role":"regular"
+        });
+        sidebar.apply_row_icon(
+            platform,
+            presentation,
+            &tab,
+            1,
+            Some((frame.to_string().as_bytes(), &[])),
+        )
+    })
+}
+
 fn page(count: usize) -> Vec<u8> {
     let mut rows = (1..=count)
         .map(|n| {
@@ -77,6 +114,10 @@ enum Step {
     Initial,
     Activate,
     Shrink,
+    Tabs,
+    SelectInbox,
+    Refresh,
+    SelectNotes,
     Close,
     Retired,
 }
@@ -98,21 +139,28 @@ pub extern "C" fn aven_essentials_probe_create(platform: u32) -> *mut Ui {
         let (sidebar, heading) = SidebarView::mount_with_heading_slot(
             &mut ui,
             move |intent| {
-                if actions.replace(Step::Retired) == Step::Activate
-                    && intent.wire()
-                        == format!("1|{}|{}|{}|tab|{}", id(0), id(1), id(5), id(15)).as_bytes()
-                    && markers.send("activate:5")
+                let (token, tab, marker, next) = match actions.replace(Step::Retired) {
+                    Step::Activate => (5, 15, "activate:5", Step::Shrink),
+                    Step::SelectInbox => (6, 21, "activate:inbox", Step::Refresh),
+                    Step::SelectNotes => (7, 20, "activate:notes", Step::Close),
+                    _ => return,
+                };
+                if intent.wire()
+                    == format!("1|{}|{}|{}|tab|{}", id(0), id(1), id(token), id(tab)).as_bytes()
+                    && markers.send(marker)
                 {
-                    actions.set(Step::Shrink);
+                    actions.set(next);
                 }
             },
             None,
             |ui| HeadingView::mount(ui, move |_| toggle.set(Step::Retired)),
         );
         ui.on_snapshot(move |bytes| {
-            let (count, next) = match (step.replace(Step::Retired), bytes) {
-                (Step::Initial, b"initial") => (5, Step::Activate),
-                (Step::Shrink, b"shrink") => (2, Step::Close),
+            let (token, frame, next) = match (step.replace(Step::Retired), bytes) {
+                (Step::Initial, b"initial") => (5, page(5), Step::Activate),
+                (Step::Shrink, b"shrink") => (2, page(2), Step::Tabs),
+                (Step::Tabs, b"tabs") => (6, regular_page(false), Step::SelectInbox),
+                (Step::Refresh, b"refresh") => (7, regular_page(true), Step::SelectNotes),
                 (Step::Close, b"close") => {
                     sidebar.apply_with_heading(&heading, &id(0), &id(1), None);
                     return Ok(());
@@ -121,7 +169,7 @@ pub extern "C" fn aven_essentials_probe_create(platform: u32) -> *mut Ui {
             };
             let header = Heading {
                 window: id(0),
-                presentation: id(count),
+                presentation: id(token),
                 platform,
                 space: Space {
                     id: id(1),
@@ -131,10 +179,16 @@ pub extern "C" fn aven_essentials_probe_create(platform: u32) -> *mut Ui {
                 collapsed: false,
                 enabled: true,
             };
-            if !sidebar.apply_with_heading(&heading, &id(0), &id(1), Some((header, &page(count)))) {
+            if !sidebar.apply_with_heading(&heading, &id(0), &id(1), Some((header, &frame))) {
                 return Err("Rejected Essentials frame".into());
             }
-            if !decorate(&sidebar, platform, count) {
+            let accepted = match next {
+                Step::SelectInbox | Step::SelectNotes => {
+                    decorate_rows(&sidebar, platform, &id(token))
+                }
+                _ => decorate(&sidebar, platform, token),
+            };
+            if !accepted {
                 return Err("Rejected Essentials artwork or counts".into());
             }
             step.set(next);
