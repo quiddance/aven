@@ -4,6 +4,7 @@ mod counts;
 mod empty;
 pub mod footer;
 pub mod heading;
+mod new_tab;
 mod rename;
 mod tab_icon;
 mod tab_menu;
@@ -239,6 +240,8 @@ fn button(
     let tile = control.with(|c| c.essential_generation.is_some());
     let art = tab_icon::current(&control, decorations.faces.clone());
     let face = art.clone();
+    let new_tab =
+        control.with(|c| (c.intent.action == Action::NewTab).then(|| decorations.new_tab.clone()));
     let row = ui.selectable_row(
         label.with(|item| item.label.clone()),
         move || selected.with(|item| item.active),
@@ -250,6 +253,8 @@ fn button(
             if tile {
                 let tile = counts::Tile::new(&control, decorations, art.unwrap());
                 counts::content(ui, control, tile);
+            } else if let Some(help) = &new_tab {
+                new_tab::content(ui, help.clone());
             } else if let Some(face) = art {
                 tab_icon::row_content(ui, control, face);
             } else {
@@ -260,6 +265,9 @@ fn button(
     );
     let tokens = ui.tokens();
     let layout = face.clone();
+    if let Some(help) = &new_tab {
+        new_tab::bind(&row, help.clone());
+    }
     row.style(move || {
         let mut style = tokens.list_item_style();
         if tile {
@@ -267,6 +275,8 @@ fn button(
             style.padding_y = Some(0.);
             style.height = Some(TILE_HEIGHT);
             style.shrink = 0.;
+        } else if let Some(help) = &new_tab {
+            help.with(|hint| hint.style(&mut style));
         } else if let Some(art) = layout.as_ref().and_then(|face| face.get()) {
             art.row_style(&mut style);
         }

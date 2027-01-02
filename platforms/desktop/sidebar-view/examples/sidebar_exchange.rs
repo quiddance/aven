@@ -293,4 +293,25 @@ fn main() {
         assert_eq!(node(&ui, "Regular, Active"), regular);
         assert_eq!(click(&mut ui, pin), 1);
     }
+
+    for platform in [Platform::Mac, Platform::Windows] {
+        let window = line();
+        let space = line();
+        let token = line();
+        assert!(view.apply(&window, &space, Some((&token, line().as_bytes()))));
+        let button = node(&ui, "New Tab");
+        let (tooltip, accelerator) = match platform {
+            Platform::Mac => ("New Tab (⌘T)", ""),
+            Platform::Windows => ("New Tab (Ctrl+T)", "Ctrl+T"),
+        };
+        for revision in 1..=2 {
+            let frame = line();
+            let help: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!(help["help"], tooltip);
+            assert_eq!(help["accelerator"], accelerator);
+            assert!(view.apply_new_tab_help(platform, &token, revision, Some(frame.as_bytes())));
+            assert_eq!(node(&ui, "New Tab"), button);
+        }
+        assert_eq!(click(&mut ui, button), 1);
+    }
 }
