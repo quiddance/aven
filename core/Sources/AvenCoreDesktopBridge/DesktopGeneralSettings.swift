@@ -54,6 +54,14 @@ final class DesktopGeneralSettings {
         case macOS
         case windows(canOpen: Bool, status: Status)
 
+        var openEffect: Effect? {
+            switch self {
+            case .macOS: .macMakeDefault
+            case .windows(true, _): .windowsOpenDefaultApps
+            case .windows(false, _): nil
+            }
+        }
+
         fileprivate struct Payload: Encodable {
             let version = 1
             let window, session: UUID
@@ -260,11 +268,7 @@ final class DesktopGeneralSettings {
             guard data.elementsEqual((prefix(target) + "default|open").utf8),
                 sidebar.isCurrent(current: current, admitted: admitted, availability: inputs.sidebar)
             else { return nil }
-            switch defaultBrowser {
-            case .macOS: return .macMakeDefault
-            case .windows(true, _): return .windowsOpenDefaultApps
-            default: return nil
-            }
+            return defaultBrowser?.openEffect
         }
         if target == startupSession {
             return startup.resolve(data, current: current, admitted: admitted, availability: inputs.startup).map(

@@ -1492,6 +1492,31 @@ private func checkSetup(_ style: DesktopSetupBlocking.Style) throws -> Bool {
     return readLine() == "applied"
 }
 
+private func checkSetupDefault(_ style: DesktopSetupBlocking.Style) throws -> Bool {
+    typealias Setup = DesktopSetupBlocking
+    let scope = Setup.Scope(window: UUID(), opening: UUID(), style: style, profiles: [UUID()])
+    let pane = DesktopSetupDefault(scope: scope)
+    defer { pane.retire() }
+    var source = Setup.Source(
+        scope: scope, revision: 1, admitted: true,
+        page: style == .mac ? .mac(.defaultBrowser) : .windows(.defaultBrowser, available: true), draft: .init())
+    let initial: DesktopSetupDefault.Observation =
+        style == .mac ? .mac(isDefault: false, available: true) : .windows(.neither)
+    let expected: General.Effect = style == .mac ? .macMakeDefault : .windowsOpenDefaultApps
+    try send(Data(scope.window.uuidString.utf8))
+    try send(Data(pane.session.uuidString.utf8))
+    try send(pane.present(source, observation: initial))
+    guard let action = event(scope.window, pane.session, Int(pane.revision), "setupDefault|open"),
+        pane.resolve(action, current: source, observation: initial) == expected,
+        pane.resolve(action, current: source, observation: initial) == nil
+    else { return false }
+    source.revision += 1
+    try send(
+        pane.present(source, observation: style == .mac ? .mac(isDefault: true, available: true) : .windows(.both)))
+    return readLine() == "applied"
+}
+
 exit(
     (try? mac() && windows() && checkTabActions(windows: false) && checkTabActions(windows: true)
-        && checkSetup(.mac) && checkSetup(.windows)) == true ? 0 : 1)
+        && checkSetup(.mac) && checkSetup(.windows) && checkSetupDefault(.mac) && checkSetupDefault(.windows)) == true
+        ? 0 : 1)

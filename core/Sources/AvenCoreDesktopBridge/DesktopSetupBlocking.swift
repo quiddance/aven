@@ -10,6 +10,10 @@ final class DesktopSetupBlocking {
         let window, opening: UUID
         let style: Style
         let profiles: Set<UUID>
+
+        func admits(_ source: Source) -> Bool {
+            source.scope == self && source.admitted && source.revision > 0 && !profiles.isEmpty
+        }
     }
 
     enum Page {
@@ -56,7 +60,7 @@ final class DesktopSetupBlocking {
     }
 
     private func read(_ source: Source) -> Presentation? {
-        guard source.scope == scope, source.admitted, source.revision > 0, !scope.profiles.isEmpty else { return nil }
+        guard scope.admits(source) else { return nil }
         let enabled: Bool
         switch (scope.style, source.page) {
         case (.mac, .mac(.blocking)): enabled = true

@@ -23,6 +23,73 @@ final class DesktopGeneralSettingsTests: XCTestCase {
         Data("1|\(window.uuidString)|\(session.uuidString)|\(revision)|\(suffix)".utf8)
     }
 
+    func testSetupDefaultRequiresTheSamePageDraftStatusAndCapability() throws {
+        typealias Setup = DesktopSetupBlocking
+        typealias Observation = DesktopSetupDefault.Observation
+        for style in [Setup.Style.mac, .windows] {
+            let scope = Setup.Scope(window: window, opening: UUID(), style: style, profiles: [source])
+            let pane = DesktopSetupDefault(scope: scope)
+            let live = Setup.Source(
+                scope: scope, revision: 1, admitted: true,
+                page: style == .mac ? .mac(.defaultBrowser) : .windows(.defaultBrowser, available: true), draft: .init()
+            )
+            let initial: Observation = style == .mac ? .mac(isDefault: false, available: true) : .windows(.http)
+            let active: Observation = style == .mac ? .mac(isDefault: true, available: true) : .windows(.both)
+            let expected: General.Effect = style == .mac ? .macMakeDefault : .windowsOpenDefaultApps
+            func action() -> Data { event(pane.session, pane.revision, "setupDefault|open") }
+            let bytes = try XCTUnwrap(pane.present(live, observation: initial))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+            XCTAssertEqual(
+                frame,
+                [
+                    "version": 1, "window": window.uuidString, "session": pane.session.uuidString, "revision": 1,
+                    "style": style.rawValue, "status": style == .mac ? "neither" : "http", "canOpen": true,
+                ] as NSDictionary)
+            let stale = action()
+            XCTAssertNotNil(pane.present(live, observation: initial))
+            XCTAssertNil(pane.resolve(stale, current: live, observation: initial))
+            XCTAssertEqual(pane.resolve(action(), current: live, observation: initial), expected)
+            XCTAssertNil(pane.resolve(action(), current: live, observation: initial))
+
+            var changed = live
+            changed.draft.blockAds.toggle()
+            var away = live
+            away.page = style == .mac ? .mac(.search) : .windows(.search, available: true)
+            var replaced = live
+            replaced.scope = .init(window: window, opening: UUID(), style: style, profiles: [source])
+            var newer = live
+            newer.revision += 1
+            var denied = live
+            denied.admitted = false
+            var disabled = live
+            if style == .windows { disabled.page = .windows(.defaultBrowser, available: false) }
+            let unavailable: Observation = style == .mac ? .mac(isDefault: false, available: false) : initial
+            for (current, observation) in [
+                (changed, initial), (away, initial), (replaced, initial), (newer, initial), (denied, initial),
+                (live, active), (disabled, unavailable),
+            ] {
+                XCTAssertNotNil(pane.present(live, observation: initial))
+                XCTAssertNil(pane.resolve(action(), current: current, observation: observation))
+                XCTAssertNil(pane.resolve(action(), current: live, observation: initial))
+            }
+            for (state, observation) in [(live, active), (disabled, unavailable)] {
+                let bytes = try XCTUnwrap(pane.present(state, observation: observation))
+                let object = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+                XCTAssertEqual(object["canOpen"] as? Bool, false)
+                XCTAssertNil(pane.resolve(action(), current: state, observation: observation))
+            }
+            XCTAssertNil(pane.present(away, observation: initial))
+            XCTAssertNil(pane.present(denied, observation: initial))
+            XCTAssertNotNil(pane.present(live, observation: initial))
+            XCTAssertNil(
+                pane.resolve(event(pane.session, pane.revision, "default|open"), current: live, observation: initial))
+            XCTAssertNil(pane.resolve(action(), current: live, observation: initial))
+            XCTAssertNotNil(pane.present(live, observation: initial))
+            pane.retire()
+            XCTAssertNil(pane.resolve(action(), current: live, observation: initial))
+        }
+    }
+
     private func check(_ frame: General.Frame, _ group: General, revision: UInt64) throws {
         let sessions = [group.startupSession, group.sidebarSession, group.switcherSession]
         XCTAssertEqual(Set(sessions).count, 3)
