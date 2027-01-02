@@ -13,6 +13,7 @@ mod loading_capture;
 mod new_tab_capture;
 mod profile_capture;
 mod regular_tab_capture;
+mod setup;
 mod space_creation;
 pub use download_filter::{aven_download_empty_probe_create, aven_download_filter_probe_create};
 pub use essentials::aven_essentials_probe_create;
@@ -24,6 +25,7 @@ pub use loading_capture::aven_loading_capture_create;
 pub use new_tab_capture::aven_new_tab_capture_create;
 pub use profile_capture::{aven_preset_capture_create, aven_profile_capture_create};
 pub use regular_tab_capture::aven_regular_tab_capture_create;
+pub use setup::{aven_setup_probe_create, aven_setup_probe_sample};
 pub use space_creation::{
     aven_space_creation_icons_probe_create, aven_space_creation_probe_create,
 };
