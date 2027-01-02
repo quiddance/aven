@@ -293,6 +293,7 @@ extension BrowserFindTests {
         store.pageDidChange(page.identifier)
         try await settle { count.stringValue == "0 of 3" && input.activeSelection == caret }
         XCTAssertEqual(count.stringValue, "0 of 3")
+        XCTAssertEqual(input.activeSelection, caret)
         page.findActiveMatch = 2
         store.pageDidChange(page.identifier)
         try await settle { count.stringValue == "2 of 3" && input.activeSelection == caret }
