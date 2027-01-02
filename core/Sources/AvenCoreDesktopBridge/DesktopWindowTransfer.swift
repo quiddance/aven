@@ -1159,9 +1159,8 @@ extension DesktopWindowTransfer {
             let count = source.fitting.count
             guard (1...32).contains(count), (256...480).contains(source.width) else { return nil }
             let mac = source.host == .mac
-            // Match desktop-view's fit check. Eidos #63 imposes a 32-point minimum on
-            // the two edge buttons and the selectable rows, even when styled at 28.
-            let required = 2 * (12 + 32) + (mac ? 24 : 0) + 32 * count + (mac ? 12 : 8) * (count - 1)
+            // Match FooterView's explicit desktop button size and both native insets.
+            let required = 2 * (12 + 28) + (mac ? 24 : 0) + 28 * count + (mac ? 12 : 8) * (count - 1)
             guard source.width >= required,
                 source.window == state.windowID, source.space == state.spaceID, source.admitted,
                 let context = owner.commandRevisions(in: child)?.context,

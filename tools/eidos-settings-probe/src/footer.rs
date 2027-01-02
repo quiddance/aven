@@ -59,7 +59,7 @@ fn samples(mac: bool) -> [Sample; 5] {
             }
             content["footer"] = json!({
                 "style":if mac {"mac"} else {"windows"}, "width":320, "right":index == 1,
-                "downloadsLabel":"Downloads","newTabOnly":false,
+                "downloadsLabel":if mac {"View Library"} else {"Downloads"},"newTabOnly":false,
                 "spaces":[{"id":WORK,"label":"Space Work","icon":"\u{F04D}"},
                           {"id":HOME,"label":"Space Home","icon":"\u{F10A}"}]
             });
