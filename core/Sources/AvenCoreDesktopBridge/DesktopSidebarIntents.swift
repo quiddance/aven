@@ -155,7 +155,7 @@ final class DesktopSidebarBinding {
             label = observation.label
         case (.windows, nil):
             let bindings = desktopWindowsShortcuts(workspace.shortcutOverrides(for: .windows), scope: .regular)
-            label = bindings[.newTab]?.first.map(desktopShortcutDisplay) ?? ""
+            label = bindings[.newTab]?.first.map(desktopWindowsHintDisplay) ?? ""
         default: return nil
         }
         let help = label.isEmpty ? "New Tab" : "New Tab (" + label + ")"

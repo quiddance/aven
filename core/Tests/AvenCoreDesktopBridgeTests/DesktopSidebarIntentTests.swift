@@ -128,6 +128,34 @@ final class DesktopSidebarIntentTests: XCTestCase {
         }
     }
 
+    func testWindowsNewTabHintUppercasesOnlyASCIIKeys() throws {
+        let (owner, state, _) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let source = DesktopDynamicPreview.Source(state: state, admitted: true, host: .windows)
+        // A single lowercase digraph with distinct Unicode uppercase and no virtual key.
+        let legacy = ShortcutBinding("ǆ", modifiers: ShortcutBinding.control)
+        XCTAssertTrue(legacy.isValid)
+        XCTAssertEqual(desktopShortcutDisplay(legacy), "Ctrl+Ǆ")
+        XCTAssertEqual(desktopWindowsHintDisplay(legacy), "Ctrl+ǆ")
+        let cases: [(ShortcutBinding?, String)] = [
+            (legacy, "Ctrl+ǆ"),
+            (ShortcutBinding("t", modifiers: ShortcutBinding.control), "Ctrl+T"),
+            (
+                ShortcutBinding("\u{F72C}", modifiers: ShortcutBinding.control | ShortcutBinding.option),
+                "Ctrl+Alt+Page Up"
+            ),
+            (nil, ""),
+        ]
+        for (shortcut, accelerator) in cases {
+            try owner.mutate { $0.setShortcutOverrides(["newTab": ShortcutOverride(binding: shortcut)], for: .windows) }
+            let token = try XCTUnwrap(binding.present(state)?.token)
+            let bytes = try XCTUnwrap(binding.newTabHelp(source, presentation: token, revision: 1))
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? IntegrationData)
+            XCTAssertEqual(frame["accelerator"] as? String, accelerator)
+            XCTAssertEqual(frame.string("help"), accelerator.isEmpty ? "New Tab" : "New Tab (\(accelerator))")
+        }
+    }
+
     func testMacNewTabUsesCurrentOverridesBeforeLayoutAndDisplay() throws {
         let (owner, state, _) = try fixture()
         let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
