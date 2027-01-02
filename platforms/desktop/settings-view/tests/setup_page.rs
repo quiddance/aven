@@ -125,6 +125,65 @@ fn activate(ui: &mut Ui, id: u32, toggle: bool) {
     }
 }
 
+fn check_marks(ui: &mut Ui, page: Page, edited: u32, won: bool) {
+    let mut changes = eidos::Commands::default();
+    // SAFETY: read the final native marks on this owned app before its next FFI call.
+    let mut marks = std::collections::HashMap::new();
+    unsafe {
+        assert_eq!(eidos::eidos_ui_updates(ui, &mut changes), 1);
+        for i in 0..changes.len {
+            let c = &*changes.data.add(i);
+            match c.op {
+                3 => {
+                    marks.insert(c.id, c.checked != 0);
+                }
+                42 => {
+                    marks.insert(c.id, c.index == 1);
+                }
+                _ => {}
+            }
+        }
+    }
+    match page {
+        Page::Blocking => assert_eq!(marks.get(&edited).copied(), Some(!won)),
+        Page::Search => {
+            let original = ui
+                .inspect()
+                .into_iter()
+                .find(|node| node.kind == 20 && node.text.starts_with("Example "))
+                .unwrap();
+            assert_eq!(marks.get(&original.id).copied(), Some(!won));
+            assert_eq!(marks.get(&edited).copied(), Some(won));
+        }
+        Page::DefaultBrowser => {}
+    }
+}
+
+#[test]
+fn missing_body_then_valid_search_in_one_batch_arms_the_current_footer() {
+    for style in ["mac", "windows"] {
+        for (title, verb) in [
+            ("Save and Continue", "save"),
+            ("Skip Setup", "skip"),
+            ("Back", "back"),
+        ] {
+            exercise(Page::Search, |ui, mut f| {
+                let (_, footer) = frames(Page::Search, style, 1);
+                batch(|| {
+                    assert!(!f.page.apply(1, None, Some(footer.to_string().as_bytes())));
+                    assert!(f.apply(2, frames(Page::Search, style, 2)));
+                });
+                let id = button(ui, title);
+                activate(ui, id, false);
+                assert_eq!(
+                    f.events.take(),
+                    [format!("1|{WINDOW}|{FOOTER}|2|setupNavigation|{verb}")]
+                );
+            });
+        }
+    }
+}
+
 #[test]
 fn one_revision_allows_exactly_one_proposal_in_either_order() {
     for style in ["mac", "windows"] {
@@ -148,6 +207,14 @@ fn one_revision_allows_exactly_one_proposal_in_either_order() {
                     let footer = button(ui, title);
                     assert_ne!(stale, Some((body, footer)));
                     let body_first = n != 2;
+                    // Drain mounts, so initial marks cannot satisfy the edit assertions.
+                    unsafe {
+                        // SAFETY: with_app retains the app on this thread.
+                        assert_eq!(
+                            eidos::eidos_ui_updates(ui, &mut eidos::Commands::default()),
+                            1
+                        );
+                    }
                     batch(|| {
                         if body_first {
                             activate(ui, body, page == Page::Blocking);
@@ -157,7 +224,9 @@ fn one_revision_allows_exactly_one_proposal_in_either_order() {
                             activate(ui, body, page == Page::Blocking);
                         }
                     });
-                    activate(ui, button(ui, "Back"), false);
+                    check_marks(ui, page, body, body_first);
+                    let back = button(ui, "Back");
+                    activate(ui, back, false);
                     let expected = if body_first {
                         format!("1|{WINDOW}|{BODY}|{n}|{result}")
                     } else {

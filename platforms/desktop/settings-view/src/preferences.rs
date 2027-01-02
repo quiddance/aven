@@ -159,14 +159,10 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
         })
     }
 
-    /// A sibling action must wait for any pending native choice to settle.
-    pub fn readiness(&self) -> impl Fn() -> bool + 'static {
-        let heading = Rc::downgrade(&self.heading);
-        move || {
-            heading
-                .upgrade()
-                .is_some_and(|target| target.borrow().as_ref().is_some_and(|h| (h.ready)()))
-        }
+    /// Check the current decoded revision even if a sibling renders first.
+    pub fn readiness(&self, check: fn(&T) -> bool) -> impl Fn() -> bool + 'static {
+        let items = self.items.clone();
+        move || items.with(|items| items.first().is_some_and(|(_, value)| check(value)))
     }
 
     pub fn reveal(&self, revision: u64) -> bool {
@@ -585,13 +581,24 @@ impl Binding {
         checked: bool,
         available: bool,
     ) {
-        let live = self.clone();
         let action = self.clone();
-        ui.switch_with_action(title, signal(checked), move |value| {
+        self.switch_with_action(ui, title, signal(checked), available, move |value| {
             if available {
                 action.send(field, if value { "1" } else { "0" });
             }
-        })
-        .style(move || style! {enabled: available && live.enabled()});
+        });
+    }
+
+    pub fn switch_with_action(
+        &self,
+        ui: &mut Ui,
+        title: impl Into<String>,
+        state: Signal<bool>,
+        available: bool,
+        edited: impl FnMut(bool) + 'static,
+    ) {
+        let live = self.clone();
+        ui.switch_with_action(title, state, edited)
+            .style(move || style! {enabled: available && live.enabled()});
     }
 }
