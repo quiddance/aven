@@ -71,6 +71,25 @@ fn activate(ui: &mut Ui, id: u32, edit: Option<bool>) {
 }
 
 #[test]
+fn malformed_mount_ids_leave_no_nodes() {
+    owned::with_app(
+        || {
+            let mut ui = Ui::new("Setup", "space.aven.synthetic", 840., 540.);
+            let before = ui.inspect().len();
+            for (window, session) in [("bad", SESSION), (WINDOW, "bad")] {
+                assert!(
+                    SetupReady::mount(&mut ui, window, session, signal(840.), |_| {}).is_none()
+                );
+                assert_eq!(ui.inspect().len(), before);
+            }
+            ui.on_snapshot(|_| Ok(()));
+            (ui, before)
+        },
+        |ui, before| assert_eq!(ui.inspect().len(), before),
+    );
+}
+
+#[test]
 fn choices_and_footer_survive_resize_and_retire_together() {
     for (style, tour) in [("mac", "Explore Aven"), ("windows", "Take a Tour")] {
         exercise(|ui, mut f| {
