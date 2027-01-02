@@ -23,7 +23,13 @@ struct Frame {
     let width: Int
     let index: Int
 
-    #if NEW_TAB
+    #if REGULAR_TAB
+        static let widths = [300, 244]
+        static let journey = "sidebar-regular-tab"
+        var size: CGSize { CGSize(width: CGFloat(width), height: 37) }
+        var state: String { ["inactive", "active", "selected"][index] }
+        var selection: String { index == 2 ? "selected" : "none" }
+    #elseif NEW_TAB
         static let widths = [300, 244]
         static let journey = "sidebar-new-tab"
         var size: CGSize { CGSize(width: CGFloat(width), height: 36) }
@@ -51,7 +57,11 @@ struct Frame {
         var frames: [Frame] = []
         for dark in [false, true] {
             for width in widths {
-                #if NEW_TAB
+                #if REGULAR_TAB
+                    for index in 0...2 {
+                        frames.append(Frame(dark: dark, width: width, index: index))
+                    }
+                #elseif NEW_TAB
                     frames.append(Frame(dark: dark, width: width, index: 0))
                 #else
                     for index in 0...1 {
@@ -194,7 +204,7 @@ struct Frame {
                 root.visibleRect.contains(root.bounds),
                 root.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance
             else { throw Issue.environment }
-            #if NEW_TAB
+            #if NEW_TAB || REGULAR_TAB
                 guard !window.frame.contains(NSEvent.mouseLocation), NSEvent.pressedMouseButtons == 0,
                     window.screen?.visibleFrame.contains(window.frame) == true
                 else { throw Issue.environment }
@@ -205,9 +215,14 @@ struct Frame {
                             return buttons(child)
                         }
                     }
+                    #if REGULAR_TAB
+                        let expected = ["Example", "Example, Active", "Example, In tab selection"][index]
+                    #else
+                        let expected = "New Tab"
+                    #endif
                     let matches = buttons(root)
                     guard matches.count == 1, let button = matches.first, button.isEnabled,
-                        button.accessibilityLabel() == "New Tab", !button.isHiddenOrHasHiddenAncestor,
+                        button.accessibilityLabel() == expected, !button.isHiddenOrHasHiddenAncestor,
                         button.convert(button.bounds, to: root) == root.bounds,
                         button.visibleRect.contains(button.bounds)
                     else { throw Issue.state }
@@ -232,23 +247,33 @@ struct Frame {
                 }
             }
         }
-        #if NEW_TAB
-            // Check the 12pt inset glyph and title independently in logical points.
+        #if NEW_TAB || REGULAR_TAB
+            // Check the glyph and title independently in logical points.
             // These checks never alter the full viewport saved below.
             guard stride(from: 3, to: bytes.count, by: 4).allSatisfy({ bytes[$0] == 255 }) else { throw Issue.image }
+            #if REGULAR_TAB
+                // Sample inside the resting row, away from the title and rounded corners.
+                let background = ((bitmap.pixelsHigh / 2) * bitmap.pixelsWide + bitmap.pixelsWide / 2) * 4
+            #else
+                let background = 0
+            #endif
             func inkArea(_ xRange: Range<Int>) -> CGFloat {
                 var pixels = 0
                 for y in Int(8 * scale)..<Int(28 * scale) {
                     for x in Int(CGFloat(xRange.lowerBound) * scale)..<Int(CGFloat(xRange.upperBound) * scale) {
                         let offset = (y * bitmap.pixelsWide + x) * 4
-                        if (0..<3).allSatisfy({ abs(Int(bytes[offset + $0]) - Int(bytes[$0])) > 16 }) {
+                        if (0..<3).allSatisfy({ abs(Int(bytes[offset + $0]) - Int(bytes[background + $0])) > 16 }) {
                             pixels += 1
                         }
                     }
                 }
                 return CGFloat(pixels) / (scale * scale)
             }
-            guard inkArea(12..<26) >= 6, inkArea(34..<100) >= 32 else { throw Issue.image }
+            #if REGULAR_TAB
+                guard inkArea(10..<27) >= 6, inkArea(37..<105) >= 32 else { throw Issue.image }
+            #else
+                guard inkArea(12..<26) >= 6, inkArea(34..<100) >= 32 else { throw Issue.image }
+            #endif
         #endif
         try bytes.write(to: dest.appendingPathComponent(id + ".raw"), options: .withoutOverwriting)
         var row = try metadata(scale: scale)

@@ -10,6 +10,8 @@ use eidos::{
     Signal, Ui,
 };
 use serde::Deserialize;
+#[cfg(feature = "visual-probe")]
+pub(super) mod sample;
 use std::{collections::HashMap, rc::Rc};
 
 #[path = "../../settings-view/src/space_presets.rs"]

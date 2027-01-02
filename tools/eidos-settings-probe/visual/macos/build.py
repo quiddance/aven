@@ -13,6 +13,9 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[3]
 OUT = ROOT / ".local/visual-profile-mac"
+REGULAR_OUT = ROOT / ".local/visual-regular-tab-mac"
+REGULAR_LORICA = "d7d62a53e542f9364216e255d63cfd0d02608d61"
+REGULAR_SHA = "3fbe882a880a03e0d56f7dc0f44c2b59dd5927925aa85938b777ecae996cfa2a"
 NEW_TAB_OUT = ROOT / ".local/visual-new-tab-mac"
 NEW_TAB_MAIN = "40c5a02ff465a0097dd6cb204c49282e9c7a5246"
 UI = Path("platforms/macos/Sources/AvenUI")
@@ -96,6 +99,30 @@ def new_tab_view(root):
     )
 
 
+def regular_tab_view(root):
+    """Keep the original selection style, full private label and close button verbatim."""
+    tab = (root / UI / "TabSidebar.swift").read_bytes()
+    lines = tab.splitlines(keepends=True)
+    row = b"".join(lines[915:920] + lines[973:1135])
+    if hashlib.sha256(tab).hexdigest() != TAB_SHA or hashlib.sha256(row).hexdigest() != REGULAR_SHA:
+        raise SystemExit("Unexpected TabSidebar.swift or SidebarTabLabel source")
+    return (
+        b"@testable import AvenUI\n"
+        + b"".join(lines[:4])
+        + row
+        + b"""
+@MainActor
+func referenceRegularTab(_ tab: AvenTab, store: AvenStore) -> some View {
+    SidebarTabLabel(
+        tab: tab, store: store, selected: store.space.selectedTabID == tab.id, developer: false,
+        picked: store.tabSelection.ids.contains(tab.id), detail: false, open: nil,
+        renaming: .constant(false), folderPath: nil)
+        .environmentObject(TabDragSession())
+}
+"""
+    )
+
+
 def verify_new_tab_sources():
     # The cached catalog objects are from PRESET_MAIN. Report that actual revision
     # even when the relevant source trees match the newer main exactly.
@@ -107,7 +134,7 @@ def verify_new_tab_sources():
     print("New Tab cached reference", PRESET_MAIN, "source equivalent through", NEW_TAB_MAIN)
 
 
-def verify_preset_sources(root, backend):
+def verify_preset_sources(root, backend, baseline=PRESET_MAIN):
     sources = [
         "Package.swift",
         "Package.resolved",
@@ -116,7 +143,7 @@ def verify_preset_sources(root, backend):
         "platforms/macos/chromium/bridge",
         "platforms/ios/Sources",
     ]
-    if git(root, "diff", "--name-only", PRESET_MAIN, "--", *sources):
+    if git(root, "diff", "--name-only", baseline, "--", *sources):
         raise SystemExit("Reference object sources differ from preset main")
     artwork = [
         "platforms/macos/Sources/AvenUI/AvenIcon.swift",
@@ -125,7 +152,7 @@ def verify_preset_sources(root, backend):
         "core/Sources/AvenCore/SpaceIconPresets.swift",
         "core/Sources/AvenCore/SpaceSymbols.swift",
     ]
-    if git(ROOT, "diff", "--name-only", PRESET_MAIN, "HEAD", "--", *artwork):
+    if git(ROOT, "diff", "--name-only", baseline, "HEAD", "--", *artwork):
         raise SystemExit("Candidate preset catalog or artwork changed")
     revision = git(backend, "rev-parse", "HEAD")
     if (
@@ -134,15 +161,16 @@ def verify_preset_sources(root, backend):
         or git(backend, "status", "--porcelain", "--untracked-files=all")
     ):
         raise SystemExit("Expected clean preset Eidos revision or identical merged main")
-    print("preset source and object build", PRESET_MAIN, "Eidos", revision, "tree", PRESET_TREE)
+    label = "regular tab" if baseline == NEW_TAB_MAIN else "preset"
+    print(label, "source and object build", baseline, "Eidos", revision, "tree", PRESET_TREE)
 
 
-def lorica_objects(root, ref, debug, commands):
+def lorica_objects(root, ref, debug, commands, revision=LORICA):
     pins = json.loads((root / "Package.resolved").read_text())["pins"]
-    if len(pins) != 1 or pins[0]["identity"] != "lorica" or pins[0]["state"]["revision"] != LORICA:
+    if len(pins) != 1 or pins[0]["identity"] != "lorica" or pins[0]["state"]["revision"] != revision:
         raise SystemExit("Unexpected reference Lorica resolution")
     checkout = ref / "swift/checkouts/lorica"
-    if FIND["reference_sources"](checkout, LORICA) != checkout:
+    if FIND["reference_sources"](checkout, revision) != checkout:
         raise SystemExit("Aliased Lorica checkout")
     matches = [c for c in commands.values() if c["moduleName"] == "LoricaPreferences"]
     if len(matches) != 1:
@@ -163,21 +191,25 @@ def lorica_objects(root, ref, debug, commands):
         or any(not path.is_file() or path.resolve(strict=True) != path for path in sources | objects)
     ):
         raise SystemExit("Unexpected LoricaPreferences sources or objects")
-    print("LoricaPreferences", LORICA, {path.name: digest(path) for path in sorted(objects)})
+    print("LoricaPreferences", revision, {path.name: digest(path) for path in sorted(objects)})
     return sorted(objects)
 
 
 def link(args, out):
     baseline = PRESET_MAIN if args.presets or args.new_tab else MAIN
+    if args.regular_tab:
+        baseline = NEW_TAB_MAIN
     reference_root = FIND["reference_sources"](args.reference_root, baseline)
     candidate = git(ROOT, "rev-parse", "HEAD")
     if git(ROOT, "status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("Expected a clean candidate checkout")
     backend = ROOT.parent / "eidos"
-    if args.presets or args.new_tab:
+    if args.presets or args.new_tab or args.regular_tab:
         if candidate == baseline:
             raise SystemExit("Expected a distinct preset candidate")
-        verify_preset_sources(reference_root, backend)
+        verify_preset_sources(reference_root, backend, baseline)
+        if args.regular_tab and git(ROOT, "diff", "--name-only", baseline, "HEAD", "--", "assets/icons"):
+            raise SystemExit("Candidate icon assets changed")
         if args.new_tab:
             verify_new_tab_sources()
     elif git(backend, "rev-parse", "HEAD") != FIND["EIDOS"]["58"] or git(backend, "status", "--porcelain"):
@@ -204,11 +236,20 @@ def link(args, out):
     maps = [x for i, flag in enumerate(flags) if flag == "-Xcc" for x in flags[i : i + 2]]
     modules = ["AvenCore", "AvenWebKit", "AvenBridge", "CustosMac", "AvenKit", "AvenUI"]
     objects = [p for name in modules for p in sorted((debug / (name + ".build")).glob("*.o"))]
-    if args.presets:
+    if args.regular_tab:
+        objects.extend(lorica_objects(reference_root, ref, debug, commands, REGULAR_LORICA))
+        catalog = debug / "Aven_AvenKit.bundle/Resources/AvenIcons.json"
+        if digest(catalog) != digest(reference_root / "platforms/macos/Sources/AvenKit/Resources/AvenIcons.json"):
+            raise SystemExit("Unexpected reference icon bundle")
+    elif args.presets:
         objects.extend(lorica_objects(reference_root, ref, debug, commands))
     with tempfile.TemporaryDirectory(dir=out) as directory:
         work = Path(directory)
-        if args.new_tab:
+        if args.regular_tab:
+            extracted = work / "ReferenceRegularTab.swift"
+            extracted.write_bytes(regular_tab_view(reference_root))
+            print("SidebarTabLabel", REGULAR_SHA, "generated", digest(extracted))
+        elif args.new_tab:
             extracted = work / "ReferenceNewTab.swift"
             extracted.write_bytes(new_tab_view(reference_root))
             print("New Tab", BUTTON_SHA, "row style", ROW_STYLE_SHA, "generated", digest(extracted))
@@ -232,11 +273,12 @@ def link(args, out):
             "-liconv",
             "-lsqlite3",
         ]
+        header = "NewTabCapture.h" if args.new_tab else "ProfileCapture.h"
         mounted = [
             "-I",
             host,
             "-import-objc-header",
-            SOURCE.parent / ("NewTabCapture.h" if args.new_tab else "ProfileCapture.h"),
+            SOURCE.parent / ("RegularTabCapture.h" if args.regular_tab else header),
             frontend,
             archive,
             "-framework",
@@ -288,6 +330,7 @@ def link(args, out):
                     out / "cache",
                     *(["-D", "PRESETS"] if args.presets else []),
                     *(["-D", "NEW_TAB"] if args.new_tab else []),
+                    *(["-D", "REGULAR_TAB"] if args.regular_tab else []),
                     SOURCE / "ProfileCapture.swift",
                     SOURCE / "Frames.swift",
                     stamp,
@@ -310,10 +353,13 @@ def main():
     for key in ("host-sha256", "archive-sha256", "module-sha256"):
         parser.add_argument("--" + key, required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--regular-tab", action="store_true", help="Capture resting regular sidebar tab states")
     mode.add_argument("--new-tab", action="store_true", help="Capture the resting sidebar New Tab button")
     mode.add_argument("--presets", action="store_true", help="Capture the standalone Space preset grid")
     args = parser.parse_args()
     out = NEW_TAB_OUT if args.new_tab else PRESET_OUT if args.presets else OUT
+    if args.regular_tab:
+        out = REGULAR_OUT
     out.mkdir(parents=True, exist_ok=True)
     shared = Path(git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     with ExitStack() as stack:

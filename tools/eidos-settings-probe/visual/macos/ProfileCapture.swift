@@ -64,6 +64,8 @@ private enum ProfileCapture {
                 Set(presets.map(\.symbol)).count == presets.count,
                 presets.allSatisfy({ AvenIconCatalog.commands(for: $0.symbol)?.isEmpty == false })
             else { throw Issue.resources }
+        #elseif REFERENCE && REGULAR_TAB
+            guard AvenIconCatalog.commands(for: "globe")?.isEmpty == false else { throw Issue.resources }
         #elseif REFERENCE && NEW_TAB
             guard AvenIconCatalog.commands(for: "plus")?.isEmpty == false else { throw Issue.resources }
         #elseif REFERENCE
@@ -83,12 +85,20 @@ private enum ProfileCapture {
             if frame.index == 1, let previous = manifest.last {
                 guard previous["sha256"] as? String != row["sha256"] as? String else { throw Issue.image }
             }
+            #if REGULAR_TAB
+                if frame.index == 2 {
+                    guard manifest.suffix(2).allSatisfy({ $0["sha256"] as? String != row["sha256"] as? String })
+                    else { throw Issue.image }
+                }
+            #endif
             manifest.append(row)
         }
         try record(
             ["platform": "macos", "run": run, "revision": sourceRevision, "build": build, "frames": manifest],
             to: dest.appendingPathComponent("manifest.json"))
-        #if NEW_TAB
+        #if REGULAR_TAB
+            print("PASS captured \(manifest.count) synthetic regular tab frames")
+        #elseif NEW_TAB
             print("PASS captured \(manifest.count) synthetic New Tab frames")
         #elseif PRESETS
             print("PASS captured \(manifest.count) synthetic preset frames")
@@ -112,31 +122,55 @@ private enum ProfileCapture {
             defer { try? FileManager.default.removeItem(at: dir) }
             let clipboard = NSPasteboard.withUniqueName()
             defer { clipboard.releaseGlobally() }
-            let work = AvenProfile(name: "Work")
-            let personal = AvenProfile(name: "Personal")
-            var sample = Workspace()
-            sample.profiles = [work, personal]
-            sample.spaces = [AvenSpace(name: "One", profileID: work.id), AvenSpace(name: "Two", profileID: work.id)]
-            sample.selectedSpaceID = sample.spaces[0].id
+            #if REGULAR_TAB
+                guard let url = URL(string: "https://example.test/") else { throw Issue.state }
+                let tab = AvenTab(url: url, title: "Example")
+                let other = AvenTab(url: url, title: "Other")
+                var sample = Workspace()
+                sample.spaces[0].tabs = [tab, other]
+                sample.spaces[0].selectedTabID = frame.index == 1 ? tab.id : other.id
+            #else
+                let work = AvenProfile(name: "Work")
+                let personal = AvenProfile(name: "Personal")
+                var sample = Workspace()
+                sample.profiles = [work, personal]
+                sample.spaces = [
+                    AvenSpace(name: "One", profileID: work.id), AvenSpace(name: "Two", profileID: work.id),
+                ]
+                sample.selectedSpaceID = sample.spaces[0].id
+            #endif
             let store = AvenStore(
                 engine: nil, stateURL: dir.appendingPathComponent("workspace.json"), pasteboard: clipboard,
                 mirror: sample, monitorDownloadFiles: false)
             defer { store.shutdown() }
-            let selected = sample.profiles[frame.index].id
-            let model = store.presentationWorkspace
-            guard model.profiles == sample.profiles,
-                model.settingsProfile(selected, fallback: store.space.profileID) == selected,
-                model.spaces.filter({ $0.profileID == selected }).count == (frame.index == 0 ? 2 : 0)
-            else { throw Issue.state }
-            let content = ReferenceProfiles(store: store, selected: selected)
-                .tint(
-                    Color.spaceAccent(
-                        gradient: store.space.theme?.gradient, tint: store.space.themeColor, scheme: scheme)
-                )
-                .buttonStyle(.bordered)
+            #if REGULAR_TAB
+                if frame.index == 2 { store.selectSidebarTab(tab.id, individual: true) }
+                guard store.space.id == sample.selectedSpaceID, store.space.tabs == [tab, other],
+                    store.space.selectedTabID == sample.spaces[0].selectedTabID,
+                    store.tabSelection.ids.contains(tab.id) == (frame.index == 2),
+                    store.tabForDisplay(tab) == tab, store.pages.isEmpty,
+                    tab.faviconData == nil, tab.icon == nil, tab.folioID == nil
+                else { throw Issue.state }
+                let content = referenceRegularTab(tab, store: store)
+            #else
+                let selected = sample.profiles[frame.index].id
+                let model = store.presentationWorkspace
+                guard model.profiles == sample.profiles,
+                    model.settingsProfile(selected, fallback: store.space.profileID) == selected,
+                    model.spaces.filter({ $0.profileID == selected }).count == (frame.index == 0 ? 2 : 0)
+                else { throw Issue.state }
+                let content = ReferenceProfiles(store: store, selected: selected)
+                    .tint(
+                        Color.spaceAccent(
+                            gradient: store.space.theme?.gradient, tint: store.space.themeColor, scheme: scheme)
+                    )
+                    .buttonStyle(.bordered)
+            #endif
         #else
             let registry = EidosNativeRegistry()
-            #if NEW_TAB
+            #if REGULAR_TAB
+                let pointer = aven_regular_tab_capture_create(1, Float(size.width), UInt32(frame.index))
+            #elseif NEW_TAB
                 let pointer = aven_new_tab_capture_create(1, Float(size.width))
             #elseif PRESETS
                 for preset in SpaceSymbols.presets {
@@ -153,7 +187,7 @@ private enum ProfileCapture {
             host.onIntent = { _ in preconditionFailure("Unexpected Profiles action") }
             host.lifecycle(0)
             host.resize(size)
-            #if !NEW_TAB
+            #if !NEW_TAB && !REGULAR_TAB
                 guard host.updateSnapshot(Data(String(frame.index).utf8)) else { throw Issue.state }
             #endif
             let content = MountedProfiles(host: host)
@@ -168,7 +202,7 @@ private enum ProfileCapture {
         window.contentView = root
         defer { window.close() }
         window.center()
-        #if NEW_TAB
+        #if NEW_TAB || REGULAR_TAB
             // Keep both native controls at rest without moving the guest pointer.
             if window.frame.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation) {
                 window.setFrameOrigin(NSPoint(x: window.frame.minX, y: window.frame.minY + 120))

@@ -154,3 +154,22 @@ same main revision with `desktop_snapshots.py paired`. Each run contains
 `light-300-resting.raw`, `light-244-resting.raw`, `dark-300-resting.raw`
 and `dark-244-resting.raw` alongside its manifest. This checks the resting
 row only, excluding hover, focus, shortcut help and command execution.
+
+## Settled regular tab · QUI-839
+
+Use the same verified main `40c5a02ff465a0097dd6cb204c49282e9c7a5246`,
+opaque background, guarded guest and four-run procedure as New Tab.
+Compile with only `AVEN_REGULAR_TAB_CAPTURE` as the collector mode.
+The existing friend seam in [SidebarSpaces](../../../../platforms/windows/WinUI/SidebarSpaces.h)
+creates its real noninteractive regular row and refreshes it without
+animation. The native row takes a title and icon, with no URL field.
+For Example at `https://example.test/`, leave the icon empty and provide
+no saved or live favicon. Preserve the native globe and the transparent
+Close button. The candidate mounts `aven_regular_tab_capture_create(2, width, index)`.
+
+Require exit zero and `PASS: hidden WinUI regular tab capture` for each
+stream. Keep all twelve 37-high rows in order, light then dark, 300 then
+244 wide within each theme, then inactive (0), active (1) and inactive
+in a multi-selection (2) at each width. Use `frames.py --regular-tab`
+with the same four-stream arguments and compare the full rasters.
+These captures exclude hover, keyboard focus, Quick View and interaction.

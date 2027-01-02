@@ -9,6 +9,7 @@ mod glance;
 mod history;
 mod new_tab_capture;
 mod profile_capture;
+mod regular_tab_capture;
 mod space_creation;
 pub use essentials::aven_essentials_probe_create;
 pub use folder::aven_folder_probe_create;
@@ -16,6 +17,7 @@ pub use glance::aven_glance_probe_create;
 pub use history::aven_history_probe_create;
 pub use new_tab_capture::aven_new_tab_capture_create;
 pub use profile_capture::{aven_preset_capture_create, aven_profile_capture_create};
+pub use regular_tab_capture::aven_regular_tab_capture_create;
 pub use space_creation::{
     aven_space_creation_icons_probe_create, aven_space_creation_probe_create,
 };

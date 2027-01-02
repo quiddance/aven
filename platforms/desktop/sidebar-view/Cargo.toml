@@ -6,6 +6,9 @@ publish = false
 
 [workspace]
 
+[features]
+visual-probe = []
+
 [dependencies]
 aven-menu-view = { path = "../menu-view" }
 aven-sidebar-ui = { path = "../sidebar-ui" }

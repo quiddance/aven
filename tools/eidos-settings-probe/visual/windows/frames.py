@@ -1,4 +1,4 @@
-"""Package four verified WinUI Profiles, icon preset or New Tab captures for desktop_snapshots.py paired.
+"""Package four verified WinUI Profiles, icon preset or sidebar row captures for desktop_snapshots.py paired.
 
 Supply each binary stream and its recorded SHA-256 only after checking the
 collector's exit status and stderr PASS marker. Basenames identify individual runs.
@@ -13,7 +13,7 @@ from pathlib import Path
 MAIN = "430a586276f1b90307ed8b6689ffbeac2e9a637b"
 PRESET_MAIN = "1e654a7df75cfda617b6b91ee2bd684488b9af43"
 CURRENT_PRESET_MAIN = "4c7d4e1cc79047bea07133dc43fdff39b64df176"
-NEW_TAB_MAIN = "40c5a02ff465a0097dd6cb204c49282e9c7a5246"
+SIDEBAR_MAIN = "40c5a02ff465a0097dd6cb204c49282e9c7a5246"
 ROLES = {"ref1": "main", "cand1": "candidate", "ref2": "main", "cand2": "candidate"}
 
 
@@ -97,8 +97,13 @@ def package(args):
     context = None
     if args.preset_reference and not args.presets:
         raise ValueError("--preset-reference requires --presets")
-    if args.new_tab:
-        reference = NEW_TAB_MAIN
+    if args.regular_tab:
+        reference = SIDEBAR_MAIN
+        widths, height = (300, 244), 37
+        journey = "sidebar-regular-tab"
+        states = (("inactive", "none"), ("active", "none"), ("selected", "selected"))
+    elif args.new_tab:
+        reference = SIDEBAR_MAIN
         widths, height = (300, 244), 36
         journey, states = "sidebar-new-tab", (("resting", "none"),)
     elif args.presets:
@@ -109,7 +114,7 @@ def package(args):
         reference = MAIN
         widths, height = (610, 510), 216
         journey, states = "settings-profiles", (("work", "profile-0"), ("personal", "profile-1"))
-    if (args.presets or args.new_tab) and args.candidate_revision == reference:
+    if (args.presets or args.new_tab or args.regular_tab) and args.candidate_revision == reference:
         raise ValueError("expected a distinct candidate")
     cases = [(theme, width, index) for theme in ("light", "dark") for width in widths for index in range(len(states))]
     for name, role in ROLES.items():
@@ -143,6 +148,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("output", type=Path, metavar="NEW_DIR")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--regular-tab", action="store_true", help="require the AVEN_REGULAR_TAB_CAPTURE raster set")
     mode.add_argument("--new-tab", action="store_true", help="require the AVEN_NEW_TAB_CAPTURE raster set")
     mode.add_argument("--presets", action="store_true", help="require the AVEN_PRESET_CAPTURE raster set")
     parser.add_argument(
