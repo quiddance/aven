@@ -1,7 +1,7 @@
 import AvenCore
 import Foundation
 
-/// A single name-only dialog. The host retires it after success or supplies a failed
+/// A single profile dialog. The host retires it after success or supplies a failed
 /// result for the submitted draft. No mutation of the live workspace occurs here.
 final class DesktopProfileEditor {
     typealias Navigation = DesktopSettingsNavigation
@@ -27,19 +27,27 @@ final class DesktopProfileEditor {
     private let access: Access
     private weak var owner: DesktopWorkspace?
     private let mode: Mode
+    private let icons: Bool
 
-    init(navigation: Navigation, owner: DesktopWorkspace, mode: Mode) {
+    init(navigation: Navigation, owner: DesktopWorkspace, mode: Mode, icons: Bool = false) {
         access = Access(.profiles, navigation: navigation, owner: owner)
         self.owner = owner
         self.mode = mode
+        self.icons = icons
     }
 
-    init(navigation: Navigation, macSource: UUID, mode: Mode) {
+    init(navigation: Navigation, macSource: UUID, mode: Mode, icons: Bool = false) {
         access = Access(.profiles, navigation: navigation, macSource: macSource)
         self.mode = mode
+        self.icons = icons
     }
 
     func retire() { editor.retire() }
+
+    private func originalIcon(_ profile: AvenProfile, style: String) -> String? {
+        if mode == .edit, let icon = profile.icon { return icon }
+        return style == "mac" ? "person.crop.circle.fill" : nil
+    }
 
     private func read(
         _ scope: Navigation.Scope, _ host: Navigation.Host, _ admitted: Bool, _ availability: Availability
@@ -66,9 +74,15 @@ final class DesktopProfileEditor {
             retire()
             return nil
         }
+        func initialPreset(_ profile: AvenProfile) -> Int? {
+            guard icons else { return nil }
+            let icon = originalIcon(profile, style: evidence.style)
+            return SpaceSymbols.presets.firstIndex { $0.symbol == icon } ?? -1
+        }
         guard
             editor.bind(
-                evidence, profile: selected.profile, in: workspace, style: evidence.style, editing: mode == .edit)
+                evidence, profile: selected.profile, in: workspace, style: evidence.style, editing: mode == .edit,
+                initialPreset: initialPreset)
         else { return nil }
         return workspace
     }
@@ -89,19 +103,23 @@ final class DesktopProfileEditor {
     /// Validate the initial field and every subsequent committed edit. A rejected edit
     /// must never leave an earlier name submittable.
     func validate(
-        revision observed: UInt64, name: String, current host: Navigation.Host, admitted: Bool,
+        revision observed: UInt64, name: String, preset: Int? = nil, current host: Navigation.Host, admitted: Bool,
         availability: Availability
     ) -> UInt64? {
         guard let evidence = editor.authority, var copy = read(evidence.scope, host, admitted, availability)
         else { return nil }
-        return editor.validate(revision: observed, name: name) { draft, original in
-            let fallback = evidence.style == "mac" ? "person.crop.circle.fill" : nil
+        return editor.validate(revision: observed, name: name, preset: preset) { draft, original in
+            let icon: String?
+            if let preset, preset != -1 {
+                icon = SpaceSymbols.presets[preset].symbol
+            } else {
+                icon = originalIcon(original, style: evidence.style)
+            }
             switch mode {
             case .create:
-                guard let proposed = copy.addProfile(name: draft, icon: fallback, isPrivate: false) else { return nil }
+                guard let proposed = copy.addProfile(name: draft, icon: icon, isPrivate: false) else { return nil }
                 return .create(name: proposed.name, icon: proposed.icon)
             case .edit:
-                let icon = original.icon ?? fallback
                 guard copy.editProfile(original.id, name: draft, icon: icon) else { return nil }
                 return .edit(original.id, name: BrowserEditorInput.name(draft), icon: icon)
             }
