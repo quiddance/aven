@@ -9,10 +9,14 @@ const ITEM: &str = "Open Report";
 type Log = Rc<RefCell<Vec<String>>>;
 
 fn mount() -> (Ui, DynamicEssentialPreview, Log) {
+    mount_session(SESSION)
+}
+
+fn mount_session(session: &str) -> (Ui, DynamicEssentialPreview, Log) {
     let mut ui = Ui::new("Preview", "space.aven.component", 340., 480.);
     let log = Log::default();
     let events = log.clone();
-    let view = DynamicEssentialPreview::mount(&mut ui, SESSION, move |bytes| {
+    let view = DynamicEssentialPreview::mount(&mut ui, session, move |bytes| {
         events
             .borrow_mut()
             .push(String::from_utf8(bytes.to_vec()).unwrap());
@@ -271,7 +275,7 @@ fn only_valid_mac_start_text_appears_after_the_detail() {
     first["entries"][0]["start"] = json!("in 10 minutes");
     first["entries"][1]["start"] = json!("in 1 hour");
     assert!(apply(&mut view, &first));
-    assert!(!view.update_age(1, "3 min"));
+    assert!(!view.update_age(SESSION, 1, "3 min"));
     let nodes = ui.inspect();
     let row = nodes.iter().find(|n| n.text == "First").unwrap().parent;
     let lines: Vec<_> = nodes
@@ -302,7 +306,7 @@ fn only_valid_mac_start_text_appears_after_the_detail() {
 #[test]
 fn age_ticks_keep_windows_nodes_and_grant_but_replacement_retires_them() {
     let (mut ui, mut view, events) = mount();
-    assert!(!view.update_age(1, "3 min"));
+    assert!(!view.update_age(SESSION, 1, "3 min"));
     let mut first = frame("windows", 1);
     first["stale"] = json!(true);
     assert!(apply(&mut view, &first));
@@ -319,7 +323,7 @@ fn age_ticks_keep_windows_nodes_and_grant_but_replacement_retires_them() {
     // SAFETY: read only this owned UI's current command buffer before the next update.
     unsafe {
         assert_eq!(eidos::eidos_ui_updates(&mut ui, &mut commands), 1);
-        assert!(view.update_age(1, "3 min"));
+        assert!(view.update_age(SESSION, 1, "3 min"));
         assert_eq!(eidos::eidos_ui_updates(&mut ui, &mut commands), 1);
         let spoken = (0..commands.len)
             .map(|i| &*commands.data.add(i))
@@ -331,24 +335,41 @@ fn age_ticks_keep_windows_nodes_and_grant_but_replacement_retires_them() {
         );
     }
     for invalid in ["", " ", "x\n", &"x".repeat(4097)] {
-        assert!(!view.update_age(1, invalid));
+        assert!(!view.update_age(SESSION, 1, invalid));
     }
-    assert!(!view.update_age(2, "4 min"));
+    assert!(!view.update_age(SESSION, 2, "4 min"));
     assert_eq!(ids(&ui), before);
     assert!(visible(&ui, "3 min"));
     let mut replacement = first;
     replacement["revision"] = json!(2);
     batch(|| {
         assert!(apply(&mut view, &replacement));
-        assert!(!view.update_age(1, "4 min"));
+        assert!(!view.update_age(SESSION, 1, "4 min"));
         click(&mut ui, old[1]);
     });
     assert!(events.borrow().is_empty());
     assert!(visible(&ui, "2 min"));
     let fresh = buttons(&ui, ITEM);
     assert!(fresh.iter().all(|id| !old.contains(id)));
-    assert!(view.update_age(2, "5 min"));
+    assert!(view.update_age(SESSION, 2, "5 min"));
     click(&mut ui, fresh[1]);
     assert_eq!(*events.borrow(), [format!("1|{SESSION}|2|open|1")]);
-    assert!(!view.update_age(2, "6 min"));
+    assert!(!view.update_age(SESSION, 2, "6 min"));
+}
+
+#[test]
+fn concurrent_previews_at_the_same_revision_reject_each_others_age_ticks() {
+    const OTHER: &str = "AAAAAAAA-BBBB-CCCC-DDDD-000000000002";
+    let (first_ui, mut first, _) = mount();
+    let (second_ui, mut second, _) = mount_session(OTHER);
+    let mut page = frame("windows", 1);
+    assert!(apply(&mut first, &page));
+    page["session"] = json!(OTHER);
+    assert!(apply(&mut second, &page));
+    assert!(first.update_age(SESSION, 1, "3 min"));
+    assert!(second.update_age(OTHER, 1, "4 min"));
+    assert!(!first.update_age(OTHER, 1, "4 min"));
+    assert!(!second.update_age(SESSION, 1, "3 min"));
+    assert!(visible(&first_ui, "3 min"));
+    assert!(visible(&second_ui, "4 min"));
 }

@@ -298,9 +298,10 @@ impl DynamicEssentialPreview {
 
     /// The host supplies a formatted tick for the current checked Windows preview.
     /// A tick can neither renew the grant nor change the displayed item identities.
-    pub fn update_age(&self, revision: u64, age: &str) -> bool {
+    pub fn update_age(&self, session: &str, revision: u64, age: &str) -> bool {
         let owner = &self.owner;
-        if owner.active.get() != Some(revision)
+        if owner.session.as_str() != session
+            || owner.active.get() != Some(revision)
             || !text(age, 4096)
             || !owner
                 .page
