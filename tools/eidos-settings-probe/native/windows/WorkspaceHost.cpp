@@ -4,6 +4,7 @@
 namespace {
 using AX = xaml::Automation::AutomationProperties;
 using Button = controls::Button;
+using Field = controls::TextBox;
 constexpr auto heading = L"space-pins-disclosure";
 constexpr auto downloads = L"sidebar.downloads";
 constexpr auto archive = L"library.archived";
@@ -38,8 +39,30 @@ unsigned CountText(const xaml::DependencyObject& node, const wchar_t* text) {
   return count;
 }
 
+void FindFilter(const xaml::DependencyObject& node, Button& result) {
+  if (auto button = node.try_as<Button>()) {
+    if (AX::GetName(button) == L"Filter Downloads") {
+      Require(!result, "duplicate Downloads filter");
+      result = button;
+    }
+    return;
+  }
+  if (auto scroll = node.try_as<controls::ScrollViewer>()) {
+    if (auto content = scroll.Content())
+      FindFilter(content.as<xaml::DependencyObject>(), result);
+    return;
+  }
+  if (node.try_as<controls::Control>())
+    return;
+  using Tree = xaml::Media::VisualTreeHelper;
+  for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
+    FindFilter(Tree::GetChild(node, i), result);
+}
+
 struct Probe : HiddenHost<Probe> {
   FindRoot surface;
+  Field editor{nullptr};
+  Button filter{nullptr}, clear{nullptr};
   std::string_view pending;
   Button entry{nullptr}, rail{nullptr}, exitButton{nullptr}, tab{nullptr};
 
@@ -140,6 +163,66 @@ struct Probe : HiddenHost<Probe> {
     Later(&Probe::Archive);
   }
 
+  void VerifyHeader(const wchar_t* text) {
+    surface.root.UpdateLayout();
+    auto input = surface.Control<Field>(L"library.search");
+    Button button{nullptr};
+    FindFilter(surface.root, button);
+    Require(input.IsEnabled() && !input.IsReadOnly() && input.Text() == text &&
+                input.Visibility() == xaml::Visibility::Visible &&
+                input.ActualWidth() > 0 && input.ActualHeight() > 0 &&
+                AX::GetName(input) == L"Search Downloads" &&
+                input.PlaceholderText() == L"Search Downloads\u2026",
+            "wrong Downloads search field");
+    Require(button && button.IsEnabled() &&
+                button.Visibility() == xaml::Visibility::Visible &&
+                button.ActualWidth() > 0 && button.ActualHeight() > 0 &&
+                winrt::unbox_value<winrt::hstring>(
+                    controls::ToolTipService::GetToolTip(button)) ==
+                    L"Filter Downloads",
+            "missing or unavailable Downloads filter");
+    auto glyphs = button.Content().as<controls::Canvas>().Children();
+    Require(glyphs.Size() == 1, "wrong filter content");
+    auto glyph = glyphs.GetAt(0).as<controls::TextBlock>();
+    Require(glyph.Text() == L"\uF0DB" &&
+                AX::GetAccessibilityView(glyph) ==
+                    xaml::Automation::Peers::AccessibilityView::Raw &&
+                glyph.FontFamily().Source() ==
+                    L"ms-appx:///AvenIcons.ttf#Aven Interface Icons",
+            "wrong Downloads filter glyph");
+    if (editor)
+      Require(input == editor && button == filter, "Downloads header replaced");
+    editor = input;
+    filter = button;
+  }
+
+  enum class Results { All, Match, NoMatch, Retired };
+
+  void VerifyGroups(Results state) const {
+    const bool yesterday = state == Results::All;
+    const bool today = yesterday || state == Results::Match;
+    const bool noMatches = state == Results::NoMatch;
+    Require(CountText(surface.root, L"Today") == today &&
+                CountText(surface.root, L"Yesterday") == yesterday &&
+                CountText(surface.root, L"Done.txt") == yesterday &&
+                CountText(surface.root, L"R\u00e9sum\u00e9.pdf") == yesterday &&
+                CountText(surface.root, L"Cancelled.txt") == yesterday &&
+                CountText(surface.root, L"No Matches") == noMatches &&
+                CountText(surface.root,
+                          L"Try another name, source, or filter.") == noMatches,
+            "wrong day groups or search message");
+    // The rail's Downloads icon is also present on every Library page.
+    Require(CountText(surface.root, L"\uF009") == 1u + noMatches,
+            "wrong empty Downloads icon count");
+  }
+
+  void Edit(const wchar_t* text, void (Probe::*next)()) {
+    Require(pending.empty(), "unexpected marker before search");
+    pending = "edit";
+    editor.Text(text);
+    Later(next);
+  }
+
   void Archive() {
     phase = "Library Downloads";
     Require(pending.empty(), "missing downloads marker");
@@ -152,11 +235,62 @@ struct Probe : HiddenHost<Probe> {
     exitButton = Ready(back);
     Require(AX::GetItemStatus(Ready(L"library.downloads")) == L"Selected",
             "Downloads not selected");
+    VerifyHeader(L"");
+    VerifyGroups(Results::All);
+    Edit(L"Interrupted", &Probe::Match);
+  }
+
+  void Match() {
+    phase = "Downloads search result";
+    if (Await(L"library.clear", &Probe::Match))
+      return;
+    Require(pending.empty(), "missing first edit");
+    VerifyHeader(L"Interrupted");
+    VerifyGroups(Results::Match);
+    Require(CountText(surface.root, L"Interrupted.zip") == 1 &&
+                CountText(surface.root, L"Example.txt") == 0,
+            "wrong filtered download rows");
+    clear = Ready(L"library.clear");
+    Require(AX::GetName(clear) == L"Clear Search", "wrong Clear Search button");
+    Edit(L"Interruptedx", &Probe::NoMatches);
+  }
+
+  void NoMatches() {
+    phase = "Downloads no matches";
+    Require(pending.empty(), "missing second edit");
+    VerifyHeader(L"Interruptedx");
+    VerifyGroups(Results::NoMatch);
+    VerifyRows(0);
+    Require(Ready(L"library.clear") == clear, "Clear Search replaced");
+    Invoke(L"library.clear", "clear", &Probe::Restored);
+  }
+
+  void Restored() {
+    phase = "Downloads cleared";
+    Require(pending.empty(), "missing clear marker");
+    VerifyHeader(L"");
+    VerifyGroups(Results::All);
+    VerifyRows(1);
+    xaml::DependencyObject remaining{nullptr};
+    Find(surface.root, L"library.clear", remaining);
+    Require(!remaining && Ready(spaces) == rail && Ready(back) == exitButton,
+            "clear retained or rail replaced");
     Invoke(archive, "archive", &Probe::Spaces);
   }
 
   void Spaces() {
     phase = "Archived Tabs";
+    surface.root.UpdateLayout();
+    Button remaining{nullptr};
+    FindFilter(surface.root, remaining);
+    auto query = surface.Control<Field>(L"library.search");
+    Require(!remaining && query != editor &&
+                AX::GetName(query) == L"Search Archived Tabs" &&
+                query.Text().empty(),
+            "Downloads header survived navigation");
+    VerifyGroups(Results::Retired);
+    filter = clear = nullptr;
+    editor = nullptr;
     VerifyRows(0);
     Require(CountText(surface.root, L"\u6771\u4EAC") == 1 &&
                 AX::GetItemStatus(Ready(archive)) == L"Selected" &&
