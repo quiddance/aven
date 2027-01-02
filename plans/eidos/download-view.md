@@ -253,3 +253,23 @@ button while replacing Today and its file with No Matches. A separate
 blank field showed No Downloads Yet. The final snapshot withdrew the
 field, button and results. These checks inspect controls. They do not
 open the menu, type, compare rendered pixels or exercise a live download.
+
+## Empty results comparison · QUI-859
+
+Compared Aven main `40c5a02f` with Eidos #63 on 2 January 2027 UTC.
+Both hosts used an empty catalog and blank search in a 420 × 400
+Downloads body, excluding the rail. The Mac reference uses the pinned
+Library body and original DownloadList in a resized drawer. Windows
+mounts the original LibraryView panel at the corresponding pane width.
+Each theme and build repeated exactly. All four pairs differed.
+
+| Host | Candidate | Light pixels changed | Dark pixels changed | Report SHA-256 |
+| --- | --- | --- | --- | --- |
+| [Mac](../../tools/eidos-settings-probe/visual/macos/README.md) | `5fd56a6f` | 28,297 | 28,839 | `44fab8ea2c2fbb4be15b4fb5c570a88e23aea03a5a873c1bb288ea4ff1d5666c` |
+| [Windows](../../tools/eidos-settings-probe/visual/windows/README.md) | `e7a730db` | 22,183 | 22,183 | `a1f73458a4d69599df5d05895de6f0fc4a687bdebb16f6f8b757288efebc0b6a` |
+
+The shared pane starts above the native header and lacks the gap between
+search and results. Both platform sources specify these insets. The Mac
+reference chooses its compact filter and system empty presentation.
+Keep the native route active while these differences are open. These
+fixtures exclude populated downloads, scrolling, live focus and motion.
