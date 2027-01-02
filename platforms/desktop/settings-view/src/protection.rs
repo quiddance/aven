@@ -2,7 +2,7 @@
 //! The owner supplies effective values and applies changes.
 use crate::preferences::{present, symbol, Binding, Group, Object};
 use aven_desktop_identity::Id;
-use eidos::{style, Align, Ui, Wrap};
+use eidos::{signal, style, Align, Ui, Wrap};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -39,6 +39,10 @@ struct Controls {
     enabled: bool,
 }
 
+pub(super) const ARMOUR_TITLE: &str = "Aven Armour";
+// Both weights of aven.armour in desktop/icons/aven_font_icons.h.
+pub(super) const ARMOUR_ICON: &str = "\u{F1F4}";
+
 pub struct ProtectionControls(Group<Controls>);
 
 impl ProtectionControls {
@@ -48,19 +52,21 @@ impl ProtectionControls {
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
-        Group::<Controls>::mount(
+        Group::<Controls>::mount_with_target(
             ui,
             window,
             session,
+            signal(None),
             emit,
-            |controls| {
-                if controls.mac {
-                    "Content blocking"
-                } else {
-                    "Site protection"
-                }
-            },
             |ui, controls, binding| {
+                let heading = ui.row(style! {align:Align::Center,gap:6}, |ui| {
+                    symbol(ui, ARMOUR_ICON, if controls.mac { 15. } else { 16. }, false);
+                    let title = ui.text(|| ARMOUR_TITLE.into());
+                    title.accessibility_heading(2);
+                    title.style(
+                        move || style! {font_size:if controls.mac {11.}else{14.},font_weight:600},
+                    );
+                });
                 binding.toggle(ui, "Block ads", "ads", controls.ads, controls.enabled);
                 binding.toggle(
                     ui,
@@ -77,7 +83,7 @@ impl ProtectionControls {
                 if let Some(summary) = controls.diagnostics {
                     diagnostics(ui, binding, controls.mac, summary);
                 }
-                || true
+                (heading, || true)
             },
         )
         .map(Self)

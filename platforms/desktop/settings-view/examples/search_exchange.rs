@@ -1434,6 +1434,7 @@ fn preferences_window(window: &Id, windows: bool) {
                 frame: frame.as_bytes()
             }
         ));
+        assert!(ui.inspect().iter().any(|n| n.text == "Aven Armour"));
         let ads = node(&ui, "Block ads");
         let trackers = node(&ui, "Block trackers");
         assert_eq!(privacy, node(&ui, "Privacy"));
@@ -1780,7 +1781,7 @@ fn setup_default(windows: bool) {
     emit(b"applied");
 }
 
-fn setup_blocking(heading: &str) {
+fn setup_blocking(windows: bool) {
     let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
     let mut setup = aven_settings_view::setup::SetupBlocking::mount(
         &mut ui,
@@ -1796,9 +1797,12 @@ fn setup_blocking(heading: &str) {
         .enumerate()
     {
         assert!(setup.apply(index as u64 + 1, Some(line().as_bytes())));
+        let nodes = ui.inspect();
+        assert_eq!(nodes.iter().filter(|n| n.text == "\u{F1F4}").count(), 1);
+        assert_eq!(nodes.iter().any(|n| n.text == "A quieter page."), !windows);
         let controls = startup::named_switches(
             &mut ui,
-            heading,
+            "Aven Armour",
             ["Block ads", "Block trackers"],
             state,
             [true, true],
@@ -2000,8 +2004,8 @@ fn main() {
     tab_icon(false);
     quick_view(true);
     tab_icon(true);
-    setup_blocking("Built-in protection");
-    setup_blocking("Choose what to block");
+    setup_blocking(false);
+    setup_blocking(true);
     setup_default(false);
     setup_default(true);
     setup_engine(false);

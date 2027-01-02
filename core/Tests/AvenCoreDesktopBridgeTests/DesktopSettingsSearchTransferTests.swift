@@ -216,7 +216,7 @@ extension DesktopSettingsSearchTransferTests {
     }
 
     private func complete(
-        _ heading: Search.Heading, titles: [String] = ["Content blocking", "Site exceptions"],
+        _ heading: Search.Heading, titles: [String] = ["Aven Armour", "Site exceptions"],
         pane: Navigation.Pane = .section(.privacy), admitted: Bool = true,
         deliver: (Int) -> Void = { _ in XCTFail("Unexpected delivery") }
     ) -> Bool {

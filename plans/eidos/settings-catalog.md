@@ -1,6 +1,6 @@
 # On-demand Mac Settings catalog · QUI-603
 
-The inactive [desktop search owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSettingsSearch.swift) uses one matcher for both hosts. It searches static pane titles first, then pane-qualified headings in native order. All tokens must match. Label prefixes come first. Windows retains its existing aliases, capability gates and title spelling. Mac indexes only static titles. A result selects the pane and, for a group, requests a reveal of its exact visible heading after layout. No setting is changed. This slice adds no editor, shortcut or application route.
+The inactive [desktop search owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSettingsSearch.swift) uses one matcher for both hosts. It searches static pane titles first, then pane-qualified headings in native order. All tokens must match. Label prefixes come first. Windows retains its existing aliases, capability gates and title spelling. Mac indexes static titles. For the renamed Aven Armour group both layouts retain “content blocking”, “site protection” and “armor” as search terms. Only the visible title can be a scroll destination. A result selects the pane and, for a group, requests a reveal of its exact visible heading after layout. No setting is changed. This slice adds no editor, shortcut or application route.
 
 ## Mac host inputs
 
@@ -9,7 +9,7 @@ Use the existing navigation snapshot. A locked profile yields no list. Only an a
 Pass capabilities for the actual destination. Omit a gated heading if the host cannot establish its availability.
 
 - Profiles and Passwords & Autofill each select a profile independently. Supply `macProfiles` and `macAutofill` only for accessible selections. Streaming playback additionally requires `macStreaming` from the streaming configuration gate. Profile and Saved details additionally require `macMultipleProfiles` and `macSavedDetails` respectively.
-- Privacy includes Space VPN. Supply `macDiagnostics` when the diagnostics owner exists. Use `blocking` for the legacy inline Content blocking and Site exceptions groups. With Lorica use only `macSiteProtection` or `macSiteExceptions` for the visible group.
+- Privacy includes Space VPN. Supply `macDiagnostics` when the diagnostics owner exists. Use `blocking` for the legacy inline Aven Armour and Site exceptions groups. With Lorica use only `macSiteProtection` or `macSiteExceptions` for the visible group.
 - In Live Folders supply `macLiveFolderUpdates` for an unlocked selected Space. In Dynamic Essentials supply `macPreviews` for an unlocked selection and additionally `macServices` when previews are enabled.
 - Quick View contains hover settings. Link routing contains launchers for Traffic Control and Website Profiles. The Mac results use the real parent headings. Nested sheets, per-service rows and provider-defined modules supply no anchors.
 

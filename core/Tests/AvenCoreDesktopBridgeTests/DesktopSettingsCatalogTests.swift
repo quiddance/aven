@@ -46,12 +46,22 @@ final class DesktopSettingsCatalogTests: XCTestCase {
         XCTAssertEqual(try rows("privacy").compactMap(\.heading), ["Space VPN"])
         XCTAssertEqual(
             try rows("privacy", [.blocking]).compactMap(\.heading),
-            ["Space VPN", "Content blocking", "Site exceptions"])
+            ["Space VPN", "Aven Armour", "Site exceptions"])
         XCTAssertEqual(
             try rows("privacy", [.macDiagnostics, .macSiteProtection]).compactMap(\.heading),
-            ["Space VPN", "Diagnostics", "Site protection"])
+            ["Space VPN", "Diagnostics", "Aven Armour"])
         XCTAssertEqual(
             try rows("privacy", [.macSiteExceptions]).compactMap(\.heading), ["Space VPN", "Site exceptions"])
+    }
+
+    func testArmourAliasesRequireItsVisibleHeading() throws {
+        for query in ["AVEN armour", "armor", "protection site", "content blocking"] {
+            for flag in [Search.Feature.macSiteProtection, .blocking] {
+                XCTAssertEqual(try rows(query, [flag]).map(\.label), ["Aven Armour  ·  Privacy"])
+            }
+            XCTAssertTrue(try rows(query).isEmpty)
+            XCTAssertTrue(try rows(query, [.macSiteExceptions]).isEmpty)
+        }
     }
 
     func testSpaceBoundGroups() throws {

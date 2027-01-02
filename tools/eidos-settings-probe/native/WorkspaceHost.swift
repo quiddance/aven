@@ -427,11 +427,14 @@ private final class WorkspaceHost {
         requireKey()
         switch page {
         case 1:
-            label("Built-in protection")
+            label("Aven Armour")
+            let marks = descendants(pane).compactMap { $0 as? NSTextField }.filter { $0.stringValue == "\u{F1F4}" }
+            precondition(marks.count == 1 && visible(marks[0]))
+            precondition(marks[0].font?.familyName == "Aven Interface Icons" && marks[0].font?.pointSize == 22)
             label("A quieter page.")
             label("Less cross-site tracking.")
             let about = disclosure(
-                "About blocking",
+                "About Aven Armour",
                 detail:
                     "Uses Aven’s filter lists across profiles. Site exceptions are kept. Choices save at the end of setup.",
                 step: step)

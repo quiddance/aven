@@ -2,7 +2,7 @@ use super::*;
 use aven_settings_view::setup::SetupBlocking;
 
 const LABELS: [&str; 2] = ["Block ads", "Block trackers"];
-const ABOUT: &str = "About blocking";
+const ABOUT: &str = "About Aven Armour";
 const DETAIL: &str = concat!(
     "Uses Aven’s filter lists across profiles. Site exceptions are kept. ",
     "Choices save at the end of setup."
@@ -38,10 +38,8 @@ fn shown(ui: &Ui, text: &str) -> bool {
 
 #[test]
 fn setup_choices_are_independent_single_use_and_scoped_to_the_draft() {
-    for (style, heading) in [
-        ("mac", "Built-in protection"),
-        ("windows", "Choose what to block"),
-    ] {
+    for style in ["mac", "windows"] {
+        let heading = "Aven Armour";
         let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
         let events = Rc::new(RefCell::new(Vec::new()));
         let mut setup = view(&mut ui, events.clone());
@@ -96,7 +94,7 @@ fn mac_explanation_tracks_local_disclosure_and_retires_on_clear() {
     for text in [
         "A quieter page.",
         "Less cross-site tracking.",
-        "\u{F186}",
+        "\u{F1F4}",
         "\u{F0FF}",
     ] {
         assert!(shown(&ui, text));
@@ -125,7 +123,7 @@ fn unavailable_windows_choices_keep_values_and_explain_why() {
     let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
     let events = Rc::new(RefCell::new(Vec::new()));
     let mut setup = view(&mut ui, events.clone());
-    let unavailable = "Content blocking is unavailable in this build.";
+    let unavailable = "Aven Armour is unavailable in this build.";
     for (n, enabled) in [(1, false), (2, true)] {
         assert!(setup.apply(
             n,
@@ -135,13 +133,8 @@ fn unavailable_windows_choices_keep_values_and_explain_why() {
                     .as_bytes()
             )
         ));
-        let ids = named_switches(
-            &mut ui,
-            "Choose what to block",
-            LABELS,
-            [true, false],
-            [enabled; 2],
-        );
+        let ids = named_switches(&mut ui, "Aven Armour", LABELS, [true, false], [enabled; 2]);
+        assert!(shown(&ui, "\u{F1F4}"));
         assert_eq!(shown(&ui, unavailable), !enabled);
         assert!(shown(
             &ui,

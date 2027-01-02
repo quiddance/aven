@@ -81,9 +81,9 @@ struct Probe : HiddenHost<Probe>, SearchSurface {
     expected = "visible:1";
     surface.Snapshot(frames[0]);
     Verify(1);
-    previous = Rows({L"Content blocking  \u00B7  Privacy",
-                     L"Site exceptions  \u00B7  Privacy"},
-                    true);
+    previous = Rows(
+        {L"Aven Armour  \u00B7  Privacy", L"Site exceptions  \u00B7  Privacy"},
+        true);
     Later(&Probe::Dismiss);
   }
 

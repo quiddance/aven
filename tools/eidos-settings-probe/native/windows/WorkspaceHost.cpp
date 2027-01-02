@@ -734,18 +734,18 @@ struct Probe : HiddenHost<Probe> {
     if (setupPage == 1) {
       const bool unavailable = finalState && !composed;
       phase = "setup blocking";
-      Require(
-          next.ads && next.trackers && !next.defaults && !next.radioCount &&
-              next.ads != setup.ads && next.trackers != setup.trackers &&
-              next.ads.IsEnabled() == !unavailable &&
-              next.trackers.IsEnabled() == !unavailable &&
-              next.ads.IsOn() == (setupStep == 1) &&
-              next.trackers.IsOn() == !unavailable &&
-              CountText(surface.root, L"Choose what to block") == 1 &&
-              CountText(surface.root,
-                        L"Content blocking is unavailable in this build.") ==
-                  unavailable,
-          "wrong setup blocking state");
+      Require(next.ads && next.trackers && !next.defaults && !next.radioCount &&
+                  next.ads != setup.ads && next.trackers != setup.trackers &&
+                  next.ads.IsEnabled() == !unavailable &&
+                  next.trackers.IsEnabled() == !unavailable &&
+                  next.ads.IsOn() == (setupStep == 1) &&
+                  next.trackers.IsOn() == !unavailable &&
+                  CountText(surface.root, L"Aven Armour") == 1 &&
+                  CountText(surface.root, L"\uF1F4") == 1 &&
+                  CountText(surface.root,
+                            L"Aven Armour is unavailable in this build.") ==
+                      unavailable,
+              "wrong setup blocking state");
       if (setup.ads)
         setup.ads.IsOn(!setup.ads.IsOn());
     } else if (setupPage == 2) {
@@ -797,7 +797,7 @@ struct Probe : HiddenHost<Probe> {
                                                                : L"Continue";
     const wchar_t* help = setupPage == 3   ? L"Choose a search engine"
                           : setupPage == 2 ? L"Open links in Aven"
-                                           : L"Choose what to block";
+                                           : L"Aven Armour";
     const wchar_t* previous = L"Back";
     const wchar_t* secondary = L"Skip Setup";
     Require(next.body && next.body.IsLoaded() && next.body.ActualHeight() > 0,

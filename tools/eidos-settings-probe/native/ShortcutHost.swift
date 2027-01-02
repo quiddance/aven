@@ -164,10 +164,13 @@ private final class ShortcutHost {
             precondition(buttons.contains(retry) == (step == 10))
             if step == 12 {
                 precondition(!switches.contains("Block ads") && !switches.contains("Block trackers"))
-                precondition(!labels.contains("Content blocking"))
+                precondition(!labels.contains("Aven Armour") && !labels.contains("\u{F1F4}"))
                 break
             }
-            precondition(labels.contains("Content blocking"))
+            precondition(labels.filter { $0 == "Aven Armour" }.count == 1)
+            let marks = views.compactMap { $0 as? NSTextField }.filter { $0.stringValue == "\u{F1F4}" }
+            precondition(marks.count == 1 && visible(marks[0]))
+            precondition(marks[0].font?.familyName == "Aven Interface Icons" && marks[0].font?.pointSize == 15)
             let ads = toggle("Block ads", on: step == 7, enabled: !diagnostics)
             let trackers = toggle("Block trackers", on: step <= 8, enabled: !diagnostics)
             var controls = [ads, trackers]

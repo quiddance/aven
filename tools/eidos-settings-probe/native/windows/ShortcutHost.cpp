@@ -218,6 +218,7 @@ struct Probe : HiddenHost<Probe> {
                 !Named<Switch>(diagnosticsName) && !Named(retryName) &&
                 !Named<Label>(warning) && !Named<Label>(L"Diagnostics") &&
                 !Named<Label>(adsName) && !Named<Label>(trackersName) &&
+                !Named<Label>(L"Aven Armour") && !Named<Label>(L"\uF1F4") &&
                 !Named<Label>(diagnosticsName),
             "Privacy controls survived General");
   }
@@ -257,12 +258,18 @@ struct Probe : HiddenHost<Probe> {
       Later(&Probe::Verify);
       return;
     }
+    const auto title = Named<Label>(L"Aven Armour");
+    const auto mark = Named<Label>(L"\uF1F4");
+    Require(title && mark && mark.FontSize() == 16,
+            "missing Aven Armour heading or mark");
+    RequireVisible(title);
+    RequireVisible(mark);
     RequireVisible(ads);
     RequireVisible(trackers);
     const bool enabled = step < 9 || step == 11;
     Require(ads.IsOn() == (step == 7) && trackers.IsOn() == (step <= 8) &&
                 ads.IsEnabled() == enabled && trackers.IsEnabled() == enabled,
-            "wrong site protection state");
+            "wrong Aven Armour state");
     Require(step == 10 || (!retry && !message),
             "unexpected diagnostics warning or retry");
     if (enabled) {

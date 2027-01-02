@@ -496,7 +496,8 @@ fn protection(revision: u64, style: &str, [ads, trackers]: [bool; 2], enabled: b
 #[test]
 fn independent_privacy_switches_consume_one_presentation() {
     use aven_settings_view::protection::ProtectionControls;
-    for (style, heading) in [("mac", "Content blocking"), ("windows", "Site protection")] {
+    for style in ["mac", "windows"] {
+        let heading = "Aven Armour";
         let mut ui = Ui::new("Privacy", "space.aven.component", 600., 400.);
         let received = Rc::new(RefCell::new(Vec::new()));
         let output = received.clone();
@@ -514,6 +515,13 @@ fn independent_privacy_switches_consume_one_presentation() {
         };
         let labels = ["Block ads", "Block trackers"];
         assert!(apply(&mut view, 1, [true, true], true));
+        let nodes = ui.inspect();
+        let marks: Vec<_> = nodes.iter().filter(|n| n.text == "\u{F1F4}").collect();
+        assert_eq!(marks.len(), 1);
+        assert!(marks[0].label.is_empty());
+        assert_eq!(nodes.iter().filter(|n| n.text == heading).count(), 1);
+        assert!(view.reveal(1));
+        assert!(!view.reveal(2));
         let [ads, trackers] = named_switches(&mut ui, heading, labels, [true, true], [true, true]);
         assert!(ui.inspect().iter().any(|n| n.text
             == "Ads and trackers can overlap. Reload open pages after changing these settings."));

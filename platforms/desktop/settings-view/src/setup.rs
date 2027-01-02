@@ -11,7 +11,8 @@ pub use ready::SetupReady;
 mod search;
 pub use search::SetupSearch;
 
-use crate::preferences::{Binding, Group, ICON_FONT};
+use crate::preferences::{symbol, Binding, Group, ICON_FONT};
+use crate::protection::{ARMOUR_ICON, ARMOUR_TITLE};
 use aven_desktop_identity::Id;
 use eidos::{signal, style, untrack, Align, ButtonVariant, GridTrack, Justify, Signal, Ui, Wrap};
 use serde::Deserialize;
@@ -27,7 +28,7 @@ pub enum Page {
 impl Page {
     fn windows_title(self) -> &'static str {
         match self {
-            Self::Blocking => "Choose what to block",
+            Self::Blocking => ARMOUR_TITLE,
             Self::DefaultBrowser => "Open links in Aven",
             Self::Search => "Choose a search engine",
         }
@@ -106,9 +107,10 @@ impl SetupBlocking {
                 let mac = choices.mac;
                 let content = ui.column(style! {gap:if mac {22}else{16},align:Align::Stretch}, |ui| {
                     if mac {
-                        ui.text(|| "Built-in protection".into())
+                        ui.text(|| ARMOUR_TITLE.into())
                             .style(|| style! {font_size:17,font_weight:600});
                     } else {
+                        ui.row(style! {}, |ui| symbol(ui, ARMOUR_ICON, 34., false));
                         Page::Blocking.windows_heading(ui);
                         ui.text(|| {
                             "These settings apply to all profiles. Your site exceptions stay in place.".into()
@@ -120,7 +122,7 @@ impl SetupBlocking {
                         ui.column(style! {gap:8}, |ui| disclosure(
                             ui,
                             state.borrow().clone(),
-                            "About blocking",
+                            "About Aven Armour",
                             concat!(
                                 "Uses Aven’s filter lists across profiles. Site exceptions are kept. ",
                                 "Choices save at the end of setup."
@@ -128,7 +130,7 @@ impl SetupBlocking {
                         ));
                     } else {
                         if !choices.enabled {
-                            ui.text(|| "Content blocking is unavailable in this build.".into())
+                            ui.text(|| "Aven Armour is unavailable in this build.".into())
                                 .style(|| style! {font_size:14});
                         }
                         ui.text(|| "Setup leaves diagnostic preferences unchanged.".into())
@@ -223,13 +225,13 @@ fn setup_switch(
 impl Choices {
     fn rows(&self, ui: &mut Ui, binding: &Binding, row_width: &Signal<f32>) {
         let mac = self.mac;
-        // Aven Interface Icons: shield.lefthalf.filled and hand.raised.
+        // Aven Interface Icons: aven.armour and hand.raised.
         for (title, field, checked, icon, detail) in [
             (
                 "Block ads",
                 "setupAds",
                 self.ads,
-                "\u{F186}",
+                ARMOUR_ICON,
                 "A quieter page.",
             ),
             (

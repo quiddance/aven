@@ -20,6 +20,22 @@ Placement is provisional. Verify native Windows, menus, focus and speech, errors
 
 ## Privacy controls
 
+QUI-903 follows Aven main 28a7d4e6 on 2 January 2027 UTC. The first-party
+[Mac heading](../../platforms/macos/Sources/AvenUI/SettingsWindow.swift)
+and [WinUI heading](../../platforms/windows/WinUI/SettingsStyle.h) place
+the decorative aven.armour mark beside **Aven Armour**. The shared group
+retains a single level-two heading and reveals the whole row. The
+[setup preview](setup.md) uses the same glyph for the ad choice on Mac
+and the step illustration on Windows. The [Mac wizard](../../platforms/macos/Sources/AvenUI/BrowserMigrationSetup.swift)
+also has a separate illustrated panel outside the preview.
+The [search owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSettingsSearch.swift)
+uses Aven's existing [command aliases](../../core/Sources/AvenCore/CommandActions.swift)
+and [Windows terms](../../platforms/windows/WinUI/SettingsHeader.h).
+The [catalog tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSettingsCatalogTests.swift)
+and [control tests](../../platforms/desktop/settings-view/tests/controls.rs)
+check availability, identity and interaction. Past captures and native
+checks below apply to their original revisions.
+
 QUI-733 follows the [Mac fallback](../../platforms/macos/Sources/AvenUI/ContentBlockingSettings.swift)
 and [Windows Site protection](../../platforms/windows/WinUI/ContentBlockingSettings.h)
 at Aven `6dfaea82` on 1 January 2027 with Eidos `b27be025`.

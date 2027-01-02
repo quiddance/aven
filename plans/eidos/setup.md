@@ -23,12 +23,12 @@ The group accepts at most 4,096 bytes. A change emits
 frame after a change. A missing, stale, malformed or foreign frame withdraws
 the controls. Drop the group on exit.
 
-- Mac shows **Built-in protection**, the two illustrated choices and their
-  short explanations. **About blocking** expands locally to explain filter
+- Mac shows **Aven Armour**, the two illustrated choices and their
+  short explanations. **About Aven Armour** expands locally to explain filter
   lists, site exceptions and when choices save. It retains expansion across
   draft refreshes, without sending an intent. The native choice region
   always allows both switches, so a disabled Mac frame is invalid.
-- Windows shows **Choose what to block**, the explanation about profiles and
+- Windows shows the decorative shield and **Aven Armour**, the explanation about profiles and
   site exceptions and the diagnostic preferences notice. A build without
   blocking shows the supplied values disabled with the availability notice.
 

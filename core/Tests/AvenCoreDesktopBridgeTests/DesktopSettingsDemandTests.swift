@@ -287,7 +287,10 @@ final class DesktopSettingsDemandTests: XCTestCase {
     }
 
     func testFinalLayoutRequiresExactUniqueVisibleTitleAndPane() throws {
-        for titles in [[], ["content blocking"], ["Content blocking "], ["Content blocking", "Content blocking"]] {
+        for titles in [
+            [], ["Content blocking"], ["Site protection"], ["aven armour"], ["Aven Armour "],
+            ["Aven Armour", "Aven Armour"],
+        ] {
             let heading = try requestBlocking()
             XCTAssertFalse(complete(heading, titles: titles))
             XCTAssertFalse(complete(heading))

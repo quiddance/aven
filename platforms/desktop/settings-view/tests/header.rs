@@ -67,10 +67,7 @@ fn exact_header_sequence_keeps_empty_results_inert_and_back_independent() {
     let list = view.suggestions().unwrap();
     assert_eq!(
         list.rows(),
-        [
-            "Content blocking  ·  Privacy",
-            "Site exceptions  ·  Privacy"
-        ]
+        ["Aven Armour  ·  Privacy", "Site exceptions  ·  Privacy"]
     );
     assert!(!view.choose(&list, Choice::Pick(2)));
     assert!(view.choose(&list, Choice::Pick(1)));
@@ -168,7 +165,7 @@ fn requires_valid_identity_and_existing_regular_font_glyph() {
 #[test]
 fn repeated_titles_still_emit_the_bound_index_and_stale_delivery_clears() {
     let (mut ui, mut view, events) = mount();
-    let duplicate = frame(1).replace("Site exceptions", "Content blocking");
+    let duplicate = frame(1).replace("Site exceptions", "Aven Armour");
     assert!(view.apply(1, Some(duplicate.as_bytes())));
     let shown = view.suggestions().unwrap();
     assert_eq!(shown.rows()[0], shown.rows()[1]);

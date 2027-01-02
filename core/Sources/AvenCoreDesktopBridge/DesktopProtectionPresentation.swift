@@ -24,7 +24,7 @@ final class DesktopProtectionPresentation {
     }
 
     enum Availability {
-        /// Only for the Content blocking pane built without AVEN_LORICA.
+        /// Only for the Aven Armour pane built without AVEN_LORICA.
         case macFallback(MacSnapshot, enabled: Bool)
         case windows(enabled: Bool)
         case lorica

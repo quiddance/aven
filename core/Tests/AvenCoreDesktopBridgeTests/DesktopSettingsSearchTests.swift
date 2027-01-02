@@ -83,7 +83,7 @@ final class DesktopSettingsSearchTests: XCTestCase {
         XCTAssertEqual(
             try suggestions("\t TRACkers   PrIvAcY ").rows.map(\.label),
             [
-                "Content blocking  ·  Privacy", "Site exceptions  ·  Privacy",
+                "Aven Armour  ·  Privacy", "Site exceptions  ·  Privacy",
             ])
         XCTAssertEqual(try suggestions("search").rows.map(\.heading), ["Search", "Command bar search providers"])
         XCTAssertEqual(
@@ -99,6 +99,17 @@ final class DesktopSettingsSearchTests: XCTestCase {
         XCTAssertTrue(try suggestions("download\n").rows.isEmpty)
         features = [.browserImport, .workspaceExport]
         XCTAssertEqual(try suggestions("recovery").rows.map(\.heading), ["Workspace data"])
+    }
+
+    func testArmourAliasesRevealOnlyTheAvailablePrivacyHeading() throws {
+        for query in ["Aven Armour", "armor", "content blocking", "site protection", "block ads"] {
+            features = [.blocking]
+            let results = try suggestions(query)
+            XCTAssertEqual(results.rows.map(\.label), ["Aven Armour  ·  Privacy"])
+            features = []
+            XCTAssertNil(perform(.submit(results, index: nil)))
+            XCTAssertTrue(try suggestions(query).rows.isEmpty)
+        }
     }
 
     func testEmptyResultsAndEscape() throws {

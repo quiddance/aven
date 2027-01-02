@@ -5,6 +5,8 @@ import Foundation
 final class DesktopSettingsSearch {
     typealias Navigation = DesktopSettingsNavigation
 
+    private static let armourTitle = "Aven Armour"
+    private static let armourAliases = "content blocking site protection armor"
     private static let tabSwitcherTitle = "Tab switcher"
 
     enum Feature: Hashable {
@@ -129,7 +131,9 @@ final class DesktopSettingsSearch {
         for section in sections { add(section) }
         switch current {
         case .macOS:
-            Self.macHeadings(features) { add($0, $1) }
+            Self.macHeadings(features) { section, heading in
+                add(section, heading, heading == Self.armourTitle ? Self.armourAliases : "")
+            }
         case .windows:
             Self.windowsHeadings(features, current: current, add: add)
         }
@@ -145,13 +149,13 @@ final class DesktopSettingsSearch {
 
         add(.privacy, "Space VPN")
         if features.contains(.macDiagnostics) { add(.privacy, "Diagnostics") }
-        // Lorica replaces Site protection with Site exceptions. Legacy builds show both groups inline.
+        // Lorica replaces Armour with Site exceptions. The fallback shows both groups inline.
         if features.contains(.macSiteExceptions) {
             add(.privacy, "Site exceptions")
         } else if features.contains(.macSiteProtection) {
-            add(.privacy, "Site protection")
+            add(.privacy, armourTitle)
         } else if features.contains(.blocking) {
-            add(.privacy, "Content blocking")
+            add(.privacy, armourTitle)
             add(.privacy, "Site exceptions")
         }
         if features.contains(.macProfiles) {
@@ -192,7 +196,7 @@ final class DesktopSettingsSearch {
         if features.contains(.updates) { add(.general, "Updates", "automatic download") }
         if features.contains(.integrations) { add(.privacy, "Space VPN", "connections server gateway protocol") }
         if features.contains(.blocking) {
-            add(.privacy, "Content blocking", "block ads trackers")
+            add(.privacy, armourTitle, "block ads trackers " + armourAliases)
             add(.privacy, "Site exceptions", "allow ads trackers")
         }
         if features.contains(.search) { add(.profiles, "Search", "engine suggestions") }

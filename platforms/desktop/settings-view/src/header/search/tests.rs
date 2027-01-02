@@ -67,7 +67,7 @@ fn same_caption_preview_stale_pick_and_replay() {
         .lines()
         .next()
         .unwrap()
-        .replace("Site exceptions", "Content blocking");
+        .replace("Site exceptions", "Aven Armour");
     assert!(header.apply(1, Some(duplicate.as_bytes())));
     let search = header.search.clone().unwrap();
     let rows = search.popup().items;
