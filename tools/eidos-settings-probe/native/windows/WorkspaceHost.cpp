@@ -84,12 +84,19 @@ void TryInactiveSetupAction(Action action) {
 
 struct SetupControls {
   Switch ads{nullptr}, trackers{nullptr};
-  Button defaults{nullptr};
+  Button defaults{nullptr}, previous{nullptr}, skip{nullptr}, primary{nullptr};
+  controls::ScrollViewer body{nullptr};
   Radio engines[5]{nullptr, nullptr, nullptr, nullptr, nullptr};
   unsigned radioCount = 0, labels = 0;
   bool loaded = true;
 
-  void Read(const xaml::DependencyObject& node) {
+  void Read(const xaml::DependencyObject& node, bool composed) {
+    if (auto scroll = node.try_as<controls::ScrollViewer>()) {
+      Require(composed && !body, "unexpected setup scroller");
+      body = scroll;
+      Read(scroll.Content().as<controls::Canvas>(), composed);
+      return;
+    }
     if (node.try_as<controls::TextBlock>()) {
       ++labels;
       return;
@@ -106,9 +113,14 @@ struct SetupControls {
         Require(!target, "duplicate setup switch");
         target = toggle;
       } else if (auto button = node.try_as<Button>()) {
-        Require(!defaults && AX::GetName(button) == L"Make Aven Default…",
+        const auto name = AX::GetName(button);
+        auto& target = name == L"Make Aven Default…" ? defaults
+                       : name == L"Back"             ? previous
+                       : name == L"Skip Setup"       ? skip
+                                                     : primary;
+        Require(!target && (composed || name == L"Make Aven Default…"),
                 "unexpected setup button");
-        defaults = button;
+        target = button;
       } else if (auto radio = node.try_as<Radio>()) {
         Require(radioCount < 5, "extra setup engine");
         engines[radioCount++] = radio;
@@ -119,7 +131,7 @@ struct SetupControls {
     }
     using Tree = xaml::Media::VisualTreeHelper;
     for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
-      Read(Tree::GetChild(node, i));
+      Read(Tree::GetChild(node, i), composed);
   }
 
   void VerifyEngines(unsigned selected, bool enabled) const {
@@ -150,6 +162,7 @@ struct Probe : HiddenHost<Probe> {
   float footerY = 0;
   uint32_t setupPage = 1, setupStep = 1;
   SetupControls setup;
+  bool composed = false;
   controls::ScrollViewer::ViewChanged_revoker scrolled;
   Button retiredHome{nullptr};
 
@@ -650,16 +663,18 @@ struct Probe : HiddenHost<Probe> {
   }
 
   void StartSetup() {
-    phase = "setup preview";
+    phase = composed ? "setup page" : "setup preview";
     setupStep = 1;
-    Attach(aven_setup_probe_create(2, setupPage));
+    Attach(composed ? aven_setup_page_create(2, setupPage)
+                    : aven_setup_probe_create(2, setupPage));
     Check(eidos_windows_host_resize(surface.host, 460, 400));
     NextSetup();
   }
 
   std::string_view SetupSample(bool event) const {
-    const auto bytes =
-        aven_setup_probe_sample(2, setupPage, setupStep, event ? 1 : 0);
+    const auto sample =
+        composed ? aven_setup_page_sample : aven_setup_probe_sample;
+    const auto bytes = sample(2, setupPage, setupStep, event ? 1 : 0);
     if (setupStep == 4 && !event) {
       Require(!bytes.len, "nonempty setup retirement");
       return "";
@@ -677,44 +692,55 @@ struct Probe : HiddenHost<Probe> {
   void VerifySetup() {
     surface.root.UpdateLayout();
     SetupControls next;
-    next.Read(surface.root);
+    next.Read(surface.root, composed);
     if (!next.loaded) {
       Later(&Probe::VerifySetup);
       return;
     }
     if (setupStep == 4) {
       Require(!next.ads && !next.trackers && !next.defaults &&
-                  !next.radioCount && !next.labels,
+                  !next.radioCount && !next.labels && !next.previous &&
+                  !next.skip && !next.primary,
               "setup survived clear");
+      if (composed)
+        TryInactiveSetupAction([this] { ButtonPeer(setup.primary).Invoke(); });
       if (setup.ads)
         setup.ads.IsOn(true);
-      if (setup.radioCount)
-        TogglePeer(setup.engines[4]).Toggle();
+      if (setup.radioCount) {
+        if (composed)
+          TryInactiveSetupAction(
+              [this] { TogglePeer(setup.engines[4]).Toggle(); });
+        else
+          TogglePeer(setup.engines[4]).Toggle();
+      }
       setup = {};
       Later(&Probe::FinishSetup);
       return;
     }
     const bool finalState = setupStep == 3;
+    if (composed)
+      VerifyNavigation(next);
     if (setupPage == 1) {
+      const bool unavailable = finalState && !composed;
       phase = "setup blocking";
       Require(
           next.ads && next.trackers && !next.defaults && !next.radioCount &&
               next.ads != setup.ads && next.trackers != setup.trackers &&
-              next.ads.IsEnabled() == !finalState &&
-              next.trackers.IsEnabled() == !finalState &&
+              next.ads.IsEnabled() == !unavailable &&
+              next.trackers.IsEnabled() == !unavailable &&
               next.ads.IsOn() == (setupStep == 1) &&
-              next.trackers.IsOn() == !finalState &&
+              next.trackers.IsOn() == !unavailable &&
               CountText(surface.root, L"Choose what to block") == 1 &&
               CountText(surface.root,
                         L"Content blocking is unavailable in this build.") ==
-                  finalState,
+                  unavailable,
           "wrong setup blocking state");
       if (setup.ads)
         setup.ads.IsOn(!setup.ads.IsOn());
     } else if (setupPage == 2) {
       phase = "setup default";
       const auto message =
-          setupStep == 1
+          setupStep == 1 || (composed && setupStep == 2)
               ? L"Choose Aven for HTTP and HTTPS links in Windows Settings."
           : setupStep == 2
               ? L"Could not open Windows default apps settings."
@@ -737,10 +763,86 @@ struct Probe : HiddenHost<Probe> {
                   CountText(surface.root, L"Default search engine") == 1 &&
                   next.engines[0] != setup.engines[0],
               "wrong setup search page");
-      next.VerifyEngines(setupStep == 1 ? 0 : finalState ? 1 : 2, true);
+      next.VerifyEngines(setupStep == 1            ? 0
+                         : finalState && !composed ? 1
+                                                   : 2,
+                         true);
+      if (composed && setup.radioCount)
+        TryInactiveSetupAction(
+            [this] { TogglePeer(setup.engines[1]).Toggle(); });
     }
     setup = next;
-    Later(&Probe::EditSetup);
+    Later(composed ? &Probe::EditPage : &Probe::EditSetup);
+  }
+
+  void VerifyNavigation(const SetupControls& next) {
+    phase = "setup navigation";
+    const auto primary = setupPage == 3 ? L"Save and Continue"
+                         : setupPage == 2 && setupStep < 3 ? L"Not Now"
+                                                           : L"Continue";
+    const auto help = setupPage == 3   ? L"Choose a search engine"
+                      : setupPage == 2 ? L"Open links in Aven"
+                                       : L"Choose what to block";
+    Require(next.body && next.body.IsLoaded() && next.body.ActualHeight() > 0,
+            "missing setup viewport");
+    auto bottom =
+        next.body.TransformToVisual(surface.root).TransformPoint({0, 0}).Y +
+        next.body.ActualHeight();
+    auto check = [&](const Button& button, const Button& old,
+                     const wchar_t* title) {
+      Require(button && button != old && button.IsEnabled() &&
+                  AX::GetName(button) == title &&
+                  CountText(button, title) == 1 && button.ActualHeight() > 0,
+              "wrong setup action");
+      const auto y =
+          button.TransformToVisual(surface.root).TransformPoint({0, 0}).Y;
+      Require(y >= bottom, "setup footer not stacked below body");
+      bottom = y + button.ActualHeight();
+    };
+    check(next.previous, setup.previous, L"Back");
+    check(next.skip, setup.skip, L"Skip Setup");
+    check(next.primary, setup.primary, primary);
+    Require(bottom <= 400 && AX::GetHelpText(next.primary) == help,
+            "wrong setup primary help or bounds");
+    if (setup.previous)
+      TryInactiveSetupAction([this] { ButtonPeer(setup.previous).Invoke(); });
+  }
+
+  void EditPage() {
+    Require(pending.empty(), "stale setup page event");
+    pending = SetupSample(true);
+    if (setupPage == 1 && setupStep == 1)
+      SwitchPeer(setup.ads).Toggle();
+    else if (setupPage == 2 && setupStep == 2)
+      ButtonPeer(setup.defaults).Invoke();
+    else if (setupPage == 3 && setupStep == 1)
+      TogglePeer(setup.engines[2]).Toggle();
+    else if (setupPage == 1)
+      ButtonPeer(setupStep == 2 ? setup.previous : setup.skip).Invoke();
+    else if (setupPage == 3 && setupStep == 3)
+      ButtonPeer(setup.previous).Invoke();
+    else
+      ButtonPeer(setup.primary).Invoke();
+    Require(!pending.empty() && !setup.previous.IsEnabled() &&
+                !setup.skip.IsEnabled() && !setup.primary.IsEnabled(),
+            "setup navigation not consumed");
+    if (setup.ads) {
+      Require(!setup.ads.IsEnabled() && !setup.trackers.IsEnabled() &&
+                  !setup.ads.IsOn() && setup.trackers.IsOn(),
+              "setup switches not consumed");
+      TryInactiveSetupAction([this] { SwitchPeer(setup.trackers).Toggle(); });
+    }
+    if (setup.defaults) {
+      Require(!setup.defaults.IsEnabled(), "setup default not consumed");
+      TryInactiveSetupAction([this] { ButtonPeer(setup.defaults).Invoke(); });
+    }
+    if (setup.radioCount) {
+      setup.VerifyEngines(2, false);
+      TryInactiveSetupAction([this] { TogglePeer(setup.engines[1]).Toggle(); });
+    }
+    TryInactiveSetupAction([this] { ButtonPeer(setup.primary).Invoke(); });
+    ++setupStep;
+    Later(&Probe::NextSetup);
   }
 
   void EditSetup() {
@@ -775,10 +877,15 @@ struct Probe : HiddenHost<Probe> {
     Require(pending.empty(), "retired setup event");
     panel.Children().Clear();
     surface.Dispose();
-    if (++setupPage <= 3)
-      StartSetup();
-    else
-      Shutdown();
+    if (++setupPage > 3) {
+      if (composed) {
+        Shutdown();
+        return;
+      }
+      composed = true;
+      setupPage = 1;
+    }
+    StartSetup();
   }
 };
 }  // namespace
