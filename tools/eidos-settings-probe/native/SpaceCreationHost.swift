@@ -176,6 +176,8 @@ private final class SpaceCreationHost {
         pane.layoutSubtreeIfNeeded()
         let circle = button("Circle")
         let home = button("Home")
+        precondition(circle.enclosingScrollView?.accessibilityLabel() == "Icons")
+        precondition(home.enclosingScrollView === circle.enclosingScrollView)
         artwork(circle, ["circle.fill"])
         artwork(home, ["house.fill"])
         precondition(circle.isAccessibilitySelected() == !retry && home.isAccessibilitySelected() == retry)
