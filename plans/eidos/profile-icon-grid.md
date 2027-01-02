@@ -109,3 +109,40 @@ treatment. Retain native routing until visual and interaction gaps close.
 The captures exclude the footer, dialog, live workspace and motion.
 QUI-793 tests the Windows reset through the shared owner and view.
 Native reset interaction and rendering still need separate verification.
+
+## Custom profile icons · QUI-794
+
+The inactive Profile editor can opt into `mount_with_emoji`. Use
+`DesktopProfileEditor(..., emoji: true)` for that opening. The existing
+`icons` object then requires an additional string named `emoji`.
+Older openings continue to reject that key. The standalone grid and
+New Space picker keep their previous contracts.
+
+- A preset requires empty text. A custom draft uses −1 and the committed
+  text. Explicit Windows reset uses −2 with empty text. Windows can start
+  with −1 and empty text when the profile has no explicit icon.
+- The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopProfileEditor.swift)
+  normalizes committed Mac input to the first Swift Character. Windows
+  keeps up to 64 UTF-16 units and 128 UTF-8 bytes and trims the proposed
+  icon for validation. Control scalars or unsupported stored icons keep
+  the opening on its native path. Joiners and combining marks are allowed.
+- Both fields share validation and composition checks. Choosing a preset
+  retires the previous Emoji field so delayed edits and Return cannot
+  override the choice. Selecting Home on retry clears the restored text.
+  Save still sends only the ticket for the current draft.
+
+First-party basis on 2 January 2027 UTC at main `1e654a7d` includes
+[EmojiField](../../platforms/macos/Sources/AvenUI/EmojiField.swift),
+[SpaceIconPicker](../../platforms/macos/Sources/AvenUI/SpaceIconPicker.swift),
+[Windows IconPicker](../../platforms/windows/WinUI/IconPicker.h) and
+[DesktopProfileSettings](../../core/Sources/AvenCoreDesktopBridge/DesktopProfileSettings.swift).
+At `cef15677`, 26 Rust editor and 23 Swift profile and Space checks passed.
+The paired [editor](../../platforms/desktop/settings-view/examples/search_exchange.rs)
+and [owner](../../tools/eidos-settings-check/main.swift) checked a joined
+emoji followed by another character, failed save, preset replacement and
+cancellation on both layouts.
+
+The system chooser, text alignment and Windows focus selection are still
+open. Eidos was asked to check native display correction when appending
+a character normalizes back to the existing value. Keep native routing
+until composition, editing, focus and visual comparisons pass in guests.
