@@ -470,6 +470,15 @@ fn shared_header_frames_one_retained_editor_per_section() {
                 assert_eq!(heading.y, row.y + row.height);
                 assert_eq!(heading.x, row.x + 12.);
             }
+            if section == "Archived Tabs" {
+                let restore = nodes
+                    .iter()
+                    .find(|n| n.label.starts_with("Restore 東京,"))
+                    .unwrap();
+                let button = bounds(restore.id);
+                assert_eq!(button.x, row.x + 12.);
+                assert_eq!(button.width, row.width - 24.);
+            }
             let mut right = editor.x + editor.width;
             if let Some(button) = filter {
                 let trailing = bounds(button.id);

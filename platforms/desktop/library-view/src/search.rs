@@ -78,7 +78,8 @@ impl ArchiveSearch {
     }
 
     /// Mount the shared icon header in a composed Library presentation.
-    /// Apple hosts must register the bold 48pt archivebox template.
+    /// Apple hosts must register the bold 48pt archivebox template and the
+    /// regular 16pt arrow.uturn.backward template.
     pub fn mount_header(
         ui: &mut Ui,
         opening: &str,

@@ -39,24 +39,26 @@ unsigned CountText(const xaml::DependencyObject& node, const wchar_t* text) {
   return count;
 }
 
-void FindFilter(const xaml::DependencyObject& node, Button& result) {
+void FindButton(const xaml::DependencyObject& node,
+                const wchar_t* name,
+                Button& result) {
   if (auto button = node.try_as<Button>()) {
-    if (AX::GetName(button) == L"Filter Downloads") {
-      Require(!result, "duplicate Downloads filter");
+    if (AX::GetName(button) == name) {
+      Require(!result, "duplicate named button");
       result = button;
     }
     return;
   }
   if (auto scroll = node.try_as<controls::ScrollViewer>()) {
     if (auto content = scroll.Content())
-      FindFilter(content.as<xaml::DependencyObject>(), result);
+      FindButton(content.as<xaml::DependencyObject>(), name, result);
     return;
   }
   if (node.try_as<controls::Control>())
     return;
   using Tree = xaml::Media::VisualTreeHelper;
   for (int i = 0; i < Tree::GetChildrenCount(node); ++i)
-    FindFilter(Tree::GetChild(node, i), result);
+    FindButton(Tree::GetChild(node, i), name, result);
 }
 
 struct Probe : HiddenHost<Probe> {
@@ -167,7 +169,7 @@ struct Probe : HiddenHost<Probe> {
     surface.root.UpdateLayout();
     auto input = surface.Control<Field>(L"library.search");
     Button button{nullptr};
-    FindFilter(surface.root, button);
+    FindButton(surface.root, L"Filter Downloads", button);
     Require(input.IsEnabled() && !input.IsReadOnly() && input.Text() == text &&
                 input.Visibility() == xaml::Visibility::Visible &&
                 input.ActualWidth() > 0 && input.ActualHeight() > 0 &&
@@ -282,7 +284,7 @@ struct Probe : HiddenHost<Probe> {
     phase = "Archived Tabs";
     surface.root.UpdateLayout();
     Button remaining{nullptr};
-    FindFilter(surface.root, remaining);
+    FindButton(surface.root, L"Filter Downloads", remaining);
     auto query = surface.Control<Field>(L"library.search");
     Require(!remaining && query != editor &&
                 AX::GetName(query) == L"Search Archived Tabs" &&
@@ -302,6 +304,21 @@ struct Probe : HiddenHost<Probe> {
   }
 
   void VerifyArchiveRows() {
+    surface.root.UpdateLayout();
+    Button enabled{nullptr}, blocked{nullptr};
+    FindButton(surface.root, L"Restore \u6771\u4EAC, archive.invalid · recent",
+               enabled);
+    FindButton(surface.root,
+               L"Restore Internal, settings · recent · Unavailable", blocked);
+    Require(enabled && enabled.IsEnabled() && enabled.ActualWidth() > 0 &&
+                enabled.ActualHeight() >= 52 && blocked &&
+                !blocked.IsEnabled() && blocked.ActualHeight() >= 52 &&
+                AX::GetHelpText(blocked) ==
+                    L"This address or profile is unavailable." &&
+                winrt::unbox_value<winrt::hstring>(
+                    controls::ToolTipService::GetToolTip(enabled)) ==
+                    L"\u6771\u4EAC",
+            "wrong archive button state, size, title or unavailable help");
     Require(CountText(surface.root, L"archive.invalid  ·  recent") == 2 &&
                 CountText(surface.root,
                           L"settings  ·  recent  ·  Unavailable") == 1 &&

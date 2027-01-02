@@ -287,7 +287,7 @@ impl ArchiveView {
                     button.button_accessible_label(move || item.with(Item::label));
                 },
             );
-            if header.is_some_and(|(layout, _)| layout != RailLayout::Windows) {
+            if header.is_some() {
                 let items = self.items.clone();
                 list.style(move || {
                     if items.with(|rows| rows.first().is_some_and(|i| i.intent.is_some())) {
