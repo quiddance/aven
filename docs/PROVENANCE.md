@@ -2,6 +2,10 @@
 
 Aven's [project policy](../AGENTS.md) governs research, implementation, and publication. The project retains earlier research sources and exposure details in private provenance records. The current UI reference links to Aven source and tests. The [Chromium lock](../platforms/macos/chromium/lock.json) identifies the upstream source used by the embedder and patch.
 
+## Aven Armour — 2 January 2027
+
+The maintainer chose the British spelling for the desktop protection controls in [QUI-895](https://linear.app/quiddance/issue/QUI-895). In Aven `271a93bc`, setup, Settings and Page Actions used different labels. The macOS and Windows clients now use Aven Armour. The [Eidos host](../tools/folio-eidos/src/lib.rs) passes that name to the reusable component based on Lorica `e1b77fe`. Its default wording, SDK identity, filter attribution and protection policies remain intact. No third-party design references, assets or new dependencies were used. This change does not establish trademark clearance.
+
 ## Lorica browser signals — 2 January 2027
 
 Behavior comes from the maintainer’s SDK ownership requirement and [QUI-710](https://linear.app/quiddance/issue/QUI-710), [QUI-711](https://linear.app/quiddance/issue/QUI-711), [QUI-712](https://linear.app/quiddance/issue/QUI-712) and [QUI-713](https://linear.app/quiddance/issue/QUI-713). Reduce passive disclosure while preserving localization, accessibility and user-authorized devices.

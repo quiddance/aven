@@ -510,14 +510,14 @@ class Onboarding : public std::enable_shared_from_this<Onboarding> {
         }
         break;
       case Page::kBlocking:
-        Heading(L"Choose what to block",
+        Heading(L"Aven Armour",
                 L"These settings apply to all profiles. Your site exceptions "
                 L"stay in place.");
         Switch(L"Block ads", true);
         Switch(L"Block trackers", false);
         if (!callbacks_.blocking_available)
           body_.Children().Append(
-              SettingsText(L"Content blocking is unavailable in this build."));
+              SettingsText(L"Aven Armour is unavailable in this build."));
         body_.Children().Append(
             SettingsText(L"Setup leaves diagnostic preferences unchanged.", 14,
                          false, true));

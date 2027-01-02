@@ -231,7 +231,7 @@ inline StackPanel SettingsPlaceholders(
              L"Configure a Space: connection and disconnected traffic policy",
              L"Connect, disconnect and connection status"});
       if (!c.blocking) {
-        group(L"Content blocking", missing,
+        group(L"Aven Armour", missing,
               L"These protection controls are not connected in this Windows "
               L"build.",
               {L"Block ads", L"Block trackers"});

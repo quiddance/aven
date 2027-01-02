@@ -47,14 +47,14 @@ struct BrowserMigrationSetup: View {
                     VStack(alignment: .leading, spacing: 22) {
                         switch step {
                         case .blocking:
-                            Text("Built-in protection").font(.system(size: 17, weight: .semibold))
+                            Text("Aven Armour").font(.system(size: 17, weight: .semibold))
                             blockingToggle(
                                 "Block ads", detail: "A quieter page.",
                                 symbol: "shield.lefthalf.filled", value: $options.blockAds)
                             blockingToggle(
                                 "Block trackers", detail: "Less cross-site tracking.",
                                 symbol: "hand.raised", value: $options.blockTrackers)
-                            DisclosureGroup("About blocking") {
+                            DisclosureGroup("About Aven Armour") {
                                 Text(
                                     "Uses Aven’s filter lists across profiles. Site exceptions are kept. Choices save at the end of setup."
                                 )

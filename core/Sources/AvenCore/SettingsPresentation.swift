@@ -14,7 +14,7 @@ package enum SettingsSection: String, CaseIterable, Identifiable {
     package var summary: String? {
         switch self {
         case .general, .icon, .account: nil
-        case .privacy: "Control ad and tracker blocking and manage exceptions for individual sites."
+        case .privacy: "Control how Aven Armour blocks ads and trackers on individual sites."
         case .profiles: "Keep browsing data separate. Assign profiles to Spaces from the Space menu."
         case .autofill: "Manage password saving and autofill for each browsing profile."
         case .links: "Choose how links open in Glance, Quick View, and your Spaces."

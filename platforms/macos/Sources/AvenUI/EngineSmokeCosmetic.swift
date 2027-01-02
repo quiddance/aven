@@ -35,7 +35,7 @@ extension EngineSmoke {
         do {
             try await checkSiteProtection(page)
         } catch {
-            return finish(error: "Site protection: \(error)")
+            return finish(error: "Aven Armour: \(error)")
         }
         parts?.fragment = "same"
         guard let same = parts?.url else { return finish(error: "Invalid fragment") }

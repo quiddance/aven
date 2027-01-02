@@ -6,7 +6,7 @@ import Foundation
 #endif
 
 var packageDependencies: [Package.Dependency] = [
-    .package(url: "https://github.com/quiddance/lorica", revision: "e871f31523ae04cc3cfb2aba772419bdf92d5fc3")
+    .package(url: "https://github.com/quiddance/lorica", revision: "144896ff7fdbbe112af0459f66498be76d86002c")
 ]
 
 var products: [Product] = [.library(name: "AvenCore", targets: ["AvenCore"])]
