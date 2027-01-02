@@ -73,8 +73,9 @@ fn magnifier(ui: &mut Ui) -> Element {
     icon
 }
 
-// BrowserBackground supplies standard ink. SidebarStyle::Apply replaces
-// secondary alpha in high contrast. The WinUI host owns the popup background.
+#[path = "windows_ink.rs"]
+mod windows_ink;
+
 #[derive(Clone, Copy)]
 struct WindowsColors {
     primary: u32,
@@ -83,15 +84,8 @@ struct WindowsColors {
 
 impl WindowsColors {
     fn standard(scheme: Option<eidos::ColorScheme>) -> Self {
-        let rgb = if scheme == Some(eidos::ColorScheme::Dark) {
-            0xf5f7fa00
-        } else {
-            0x1a202b00
-        };
-        Self {
-            primary: rgb | 255,
-            secondary: rgb | 184,
-        }
+        let (primary, secondary) = windows_ink::ink(scheme, None);
+        Self { primary, secondary }
     }
 
     fn brush(self, alpha: u8) -> u32 {
@@ -106,10 +100,8 @@ fn windows_colors(ui: &Ui) -> impl Fn() -> WindowsColors + 'static {
     move || {
         #[cfg(feature = "windows-palette")]
         if let Some(system) = palette.get().filter(|p| p.high_contrast) {
-            return WindowsColors {
-                primary: system.foreground.0,
-                secondary: system.foreground.0 | 255,
-            };
+            let (primary, secondary) = windows_ink::ink(None, Some(system.foreground.0));
+            return WindowsColors { primary, secondary };
         }
         WindowsColors::standard(scheme.get())
     }
