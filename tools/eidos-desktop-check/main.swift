@@ -294,7 +294,7 @@ private func rowMenu(windows: Bool) throws -> Bool {
     let fixture = try ToolbarFixture()
     let owner = fixture.owner
     let store = UUID()
-    guard let url = URL(string: "https://background.invalid/"),
+    guard let url = URL(string: "https://background.invalid/?utm_source=test&q=keep#part"),
         let first = owner.snapshot?.spaces.first
     else { return false }
     guard let profile = owner.snapshot?.profiles.first, owner.snapshot?.profiles.count == 1 else { return false }
@@ -325,8 +325,11 @@ private func rowMenu(windows: Bool) throws -> Bool {
             host: windows
                 ? .windows(
                     row: 31, duplicate: true, window: 9, split: 23,
-                    placement: .init(pin: 24, essential: 25, folders: [parent.id: 26, child.id: 27]))
-                : .macOS(showWindow: true, split: true, pin: true, folders: true))
+                    placement: .init(pin: 24, essential: 25, folders: [parent.id: 26, child.id: 27]),
+                    copyLink: .init(tab: tab.id, address: url, generation: 1))
+                : .macOS(
+                    showWindow: true, split: true, pin: true, folders: true,
+                    copyLink: .init(tab: tab.id, address: url, generation: 1)))
     }
     var effects: [DesktopTabMenu.Effect] = [
         .split(space: first.id, tab: tab.id),
@@ -339,7 +342,16 @@ private func rowMenu(windows: Bool) throws -> Bool {
         .folder(space: first.id, tab: tab.id, folder: parent.id),
         .folder(space: first.id, tab: tab.id, folder: child.id),
     ]
-    if windows { effects.append(.essential(space: first.id, tab: tab.id)) }
+    if windows {
+        effects.append(.essential(space: first.id, tab: tab.id))
+        effects.append(.copy(space: first.id, tab: tab.id, text: url.absoluteString, confirmation: nil))
+    } else {
+        effects.append(
+            .copy(
+                space: first.id, tab: tab.id, text: "https://background.invalid/?q=keep#part",
+                confirmation: "Clean link copied"))
+        effects.append(.copy(space: first.id, tab: tab.id, text: url.absoluteString, confirmation: "Exact URL copied"))
+    }
     try FileHandle.standardOutput.write(contentsOf: Data("\(fixture.window.uuidString)\n\(first.name)\n".utf8))
     for (index, effect) in effects.enumerated() {
         let find = DesktopWindowTransfer.Find(

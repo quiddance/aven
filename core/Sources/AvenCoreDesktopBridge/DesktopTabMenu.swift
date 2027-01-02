@@ -10,12 +10,13 @@ final class DesktopTabMenu {
     /// Resample after dismissal. Change generation on page replacement or navigation, including
     /// same-address loads. Windows must pass CanUseManagerPage, Mac must own an unlocked page.
     struct CopyLink: Equatable, CustomStringConvertible, CustomReflectable {
+        let tab: UUID
         let address: URL
         let generation: UInt64
 
         // Bind exact address bytes even when a URL comparison could normalize them.
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.generation == rhs.generation
+            lhs.tab == rhs.tab && lhs.generation == rhs.generation
                 && lhs.address.absoluteString.utf8.elementsEqual(rhs.address.absoluteString.utf8)
         }
 
@@ -231,7 +232,8 @@ final class DesktopTabMenu {
         default: return nil
         }
         if let link {
-            guard link.generation != 0, link.address.absoluteString.utf8.elementsEqual(row.url.absoluteString.utf8)
+            guard link.tab == tab, link.generation != 0,
+                link.address.absoluteString.utf8.elementsEqual(row.url.absoluteString.utf8)
             else { return nil }
         }
         let frame = Frame(

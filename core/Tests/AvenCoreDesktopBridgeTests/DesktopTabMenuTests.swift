@@ -820,6 +820,22 @@ extension DesktopTabMenuTests {
         XCTAssertFalse(String(reflecting: source.host).contains("secret"))
     }
 
+    func testCopyRejectsIdenticalAddressFromAnotherTab() throws {
+        let workspace = model()
+        let address = workspace.spaces[0].tabs[1].url
+        XCTAssertEqual(address, workspace.spaces[0].tabs[0].url)
+        var source = mac(workspace)
+        source.host = .macOS(showWindow: true, copyLink: .init(tab: selected, address: address, generation: 1))
+        XCTAssertNil(menu(source).present(source))
+
+        let wrong = source
+        source.host = .macOS(showWindow: true, copyLink: .init(tab: tab, address: address, generation: 1))
+        let parent = menu(source)
+        try linkFrame(parent, source, style: "mac")
+        XCTAssertNil(parent.resolve(action(parent, "copy"), current: wrong))
+        XCTAssertNil(parent.resolve(action(parent, "exact"), current: source))
+    }
+
     func testMacCopyUsesAddressedRowAndCoreFeedback() throws {
         var workspace = model()
         let base = "https://example.invalid/secret?q=kept"
@@ -828,7 +844,7 @@ extension DesktopTabMenuTests {
             workspace.spaces[0].tabs[1].url = address
             for exact in [false, true] {
                 var source = mac(workspace)
-                source.host = .macOS(showWindow: true, copyLink: .init(address: address, generation: 1))
+                source.host = .macOS(showWindow: true, copyLink: .init(tab: tab, address: address, generation: 1))
                 let parent = menu(source)
                 try linkFrame(parent, source, style: "mac")
                 XCTAssertNil(parent.resolve(action(parent, "copy|1"), current: source))
@@ -866,7 +882,7 @@ extension DesktopTabMenuTests {
             func host(_ epoch: UInt64?) -> Menu.Host {
                 .windows(
                     row: 1, duplicate: true, window: nil,
-                    copyLink: epoch.map { .init(address: address, generation: $0) })
+                    copyLink: epoch.map { .init(tab: tab, address: address, generation: $0) })
             }
             var source = Menu.Source(
                 workspace: .init(scope: scope, admitted: true, availability: .windows), host: host(1))
@@ -889,7 +905,7 @@ extension DesktopTabMenuTests {
         let next = try XCTUnwrap(URL(string: original.absoluteString + "#next"))
         for change in ["address", "navigation", "pending", "profile", "access", "host"] {
             var source = mac(workspace)
-            source.host = .macOS(showWindow: true, copyLink: .init(address: original, generation: 3))
+            source.host = .macOS(showWindow: true, copyLink: .init(tab: tab, address: original, generation: 3))
             let parent = menu(source)
             try linkFrame(parent, source, style: "mac")
             var model = workspace
@@ -910,12 +926,13 @@ extension DesktopTabMenuTests {
             current.workspace.admitted = change != "access"
             current.host = .macOS(
                 showWindow: true,
-                copyLink: .init(address: change == "host" ? next : model.spaces[0].tabs[1].url, generation: 3))
+                copyLink: .init(
+                    tab: tab, address: change == "host" ? next : model.spaces[0].tabs[1].url, generation: 3))
             XCTAssertNil(parent.resolve(action(parent, "copy"), current: current))
             XCTAssertNil(parent.resolve(action(parent, "exact"), current: source))
         }
         var denied = mac(workspace)
-        denied.host = .macOS(showWindow: true, copyLink: .init(address: original, generation: 0))
+        denied.host = .macOS(showWindow: true, copyLink: .init(tab: tab, address: original, generation: 0))
         XCTAssertNil(menu(denied).present(denied))
     }
 
@@ -928,7 +945,8 @@ extension DesktopTabMenuTests {
         }
         func accepts() -> Bool {
             var source = mac(workspace)
-            source.host = .macOS(showWindow: true, pin: true, copyLink: .init(address: address, generation: 1))
+            source.host = .macOS(
+                showWindow: true, pin: true, copyLink: .init(tab: tab, address: address, generation: 1))
             return menu(source).present(source, includeMove: true) != nil
         }
         // 256 records including three dividers, 12 header bytes and 78 fixed label bytes.
