@@ -150,3 +150,33 @@ Implementation references in the pinned Eidos checkout are
 checks the emitted feedback commands, selection changes, palette changes,
 control identity and click delivery. Physical tracking, press cancellation,
 reduced-motion playback and hover pixels still need native verification.
+
+## Idle selection · QUI-872
+
+On 2 January 2027 UTC, the shared footer at `2a626767` reused the
+[tab row palette](../../platforms/desktop/sidebar-view/src/tab_icon.rs)
+and native selection policy from Aven main `40c5a02f` (AvenView,
+SidebarStyle and SidebarSpaces). The Windows collector checks the
+candidate selection as well as the reference. The guest captures use
+Eidos `20a9906b`. Unchanged main images and both repetitions were
+byte-identical for all eight states on each platform.
+
+| Platform | Changed pixels before | After | All pixels | Matching frames |
+| --- | ---: | ---: | ---: | ---: |
+| macOS | 9,422 | 9,122 | 112,640 | 0/8 |
+| Windows | 9,008 | 1,216 | 133,120 | 0/8 |
+
+The Windows differences cover only Downloads, 152 pixels per state.
+Mac still differs on the selection and glyphs. QUI-874 tracks both.
+The interactive workspace checks passed twice in each isolated guest.
+Those checks cover delivery and retention, separate from raster comparisons.
+The matrix test now inspects its owned UI before Eidos transfers it to
+the host. It still checks all eight states, exported root construction,
+invalid arguments, selection updates and cleanup.
+
+Paired report SHA-256 values are
+`3e44b0d19c473dae7a679f74d990f9192637d7d5327c72b0b3ef57ee2c904d06`
+on Mac and
+`d47f4211e84423b296552116e84a2cd16623718ad71859c8740a0f0b460b8b01`
+on Windows. Windows transfer receipt SHA-256 is
+`3c99ca0100b2d5a31f023d12e37b57cbd7bf8f610a039368e51aeb6efacdfe9b`.
