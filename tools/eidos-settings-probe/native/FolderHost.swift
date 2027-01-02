@@ -122,7 +122,9 @@ private final class FolderHost {
         let query = field()
         try await wait { query.currentEditor() != nil }
         let input = editor(query)
-        precondition(input.string.isEmpty && query.placeholderString == "Search Work…")
+        precondition(input.string.isEmpty, "Unexpected initial query")
+        let placeholder = query.placeholderAttributedString?.string ?? query.placeholderString
+        precondition(placeholder == "Search Work…", "Unexpected Folder placeholder")
         input.insertText("x", replacementRange: NSRange(location: 0, length: 0))
         try await expect("edit:1")
         precondition(buttons().isEmpty)
