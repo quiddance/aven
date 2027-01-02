@@ -582,13 +582,20 @@ def prepare(lock):
 
 
 def build_adblock():
-    for command in [("test",), ("build", "--release", "--target", "aarch64-apple-darwin")]:
+    # Test intermediates expire before the release build. Keep the staged
+    # native library at its established path for the Chromium overlay.
+    # Unpacked public relinking kits have no Git metadata or shared lease.
+    managed = (ROOT / ".git").exists() and os.environ.get("GITHUB_ACTIONS") != "true"
+    runner = (sys.executable, ROOT / "tools/build_sessions.py", "run") if managed else ()
+    for command in [
+        (*runner, "cargo", "test"),
+        ("cargo", "build", "--release", "--target", "aarch64-apple-darwin"),
+    ]:
         run(
             "env",
             "CARGO_HOME=" + str(LOCAL / "cargo-home"),
             "CARGO_TARGET_DIR=" + str(LOCAL / "adblock-target"),
             "MACOSX_DEPLOYMENT_TARGET=13.0",
-            "cargo",
             *command,
             "--locked",
             "--manifest-path",

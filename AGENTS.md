@@ -70,6 +70,8 @@ Use `make fix FILES="path ..."` only on your own files. Review its edits, resolv
 
 ## Build output retention
 
+Use [disposable build sessions](docs/BUILD_SESSIONS.md) for local Cargo checks, focused Swift tests and supported integration suites. Run `make build-status` before and after. Use `make build-clean` for a pending session. Never share a mutable target across worktrees or start a second cache to bypass a blocked session. Keep installations, preserved SDK inputs and guest promotion under their existing managers.
+
 **Leave zero inactive intermediate builds.** The agent that builds, transfers or tests Aven owns cleanup on the Mac and in every guest it uses. This includes the common and task worktrees' `.local` directories, temporary paths, Windows and Linux. Remove disposable outputs as soon as their last test finishes, including on failure, cancellation and supersession. Do this before handoff or another build. Keep small receipts and the evidence needed to reproduce the result.
 
 Reuse fixed slots per platform, architecture and configuration. Preserve the installed app or preview and its one verified recovery build. A test build can stay only while it has a named owner, an active test and an explicit cleanup trigger. Release it when testing ends. A failed result, an open issue or a pending PR alone never qualifies. Do not keep an extra copy after promoting a build to live use.
