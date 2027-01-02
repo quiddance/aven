@@ -503,7 +503,8 @@ Visible ordinary pins, including visible folder children, and regular rows
 reuse the [tab icon](../../platforms/desktop/sidebar-view/src/tab_icon.rs).
 The decorative 16-unit image shares the existing row button, menu and
 accessibility name. With artwork, the leading slot is 37 units on Mac and
-27 on Windows. The title truncates before the status. Withdrawal removes
+27 on Windows. Decorated rows now keep status in the accessible name (QUI-835).
+Withdrawal removes
 the slot and restores the undecorated text layout. The current tab role
 and visibility determine admission. Split panes and closed folder children
 without a visible row cannot request this presentation.
@@ -622,3 +623,67 @@ rows matched (0 / 39,168 pixels). The report SHA-256 is
 The Mac change remains outside this draft pending upstream review,
 publication and a rerun with the adopted SDK. All results here cover
 resting rows in isolated guest hosts only.
+
+## Tab titles and selection · QUI-835 and QUI-836
+
+The shared [tab row](../../platforms/desktop/sidebar-view/src/tab_icon.rs)
+shows the icon and title. The button name includes active and selection
+status. With a current icon grant, active rows use medium text and
+inactive rows use regular text. Membership in a multi-selection leaves
+the weight unchanged. An inactive member uses 10% of the primary color
+behind the row. Removing the selection clears that tint.
+
+At ordinary density both clients use a 37-unit row with a 13-unit title
+and an 11-unit corner radius. The title begins 37 units from the leading
+edge. Regular rows reserve 40 units on the trailing side even before
+Close is revealed. Mac pins retain that space. Windows pins without a
+close slot reserve 10. Withdrawing artwork restores the undecorated
+fallback. Split rows, Essentials, inline editing, away-from-pin hints
+and detail rows are outside this comparison.
+
+On 2 January 2027 UTC the references were Aven main `40c5a02f`,
+TabSidebar.swift, TabSelection.swift and SidebarSpaces.h. AvenCore
+[SidebarSnapshot](../../core/Sources/AvenCore/SidebarSnapshot.swift)
+supplies both flags. [Row tests](../../platforms/desktop/sidebar-view/tests/support/artwork.rs)
+exercise appearance changes, removal and activation. The native checks
+reuse the [Essentials fixture](../../tools/eidos-settings-probe/src/essentials.rs)
+and both of its guest hosts.
+
+At `12c98939`, Windows completed a first run before a VM command
+returned 255 without probe output. Two fresh guarded runs passed on
+the same binary. On Mac the first font check rejected a system alias.
+The diagnostic found the same 13-point size and weight in the applied
+and displayed fonts. At `47884ed9` the probe resolves the expected
+system descriptor and checks the face, point size and AppKit weight
+on both. Both Mac runs passed on the same Rust archive.
+
+The hosts required three visible regular buttons, each displaying
+only the globe and title, with status in its accessible name. They
+activated Inbox, refreshed its title and selection under a fresh token,
+verified button and label identity and activated Notes. Both checked
+the leading position and active weight. These are programmatic checks.
+They do not measure color, physical input, screen-reader traversal,
+motion or screenshot equality.
+
+## Ordinary Close proposal · QUI-837
+
+[DesktopSidebarClose](../../core/Sources/AvenCoreDesktopBridge/DesktopSidebarClose.swift)
+allows a host to request one Close action per eligible regular web tab in
+a presentation. Mac names it Close Tab. Windows includes the display
+title. A matching event consumes the presentation, even when the host
+now denies the action. A sibling activation or opening a preview seals
+the grants. Multiple selection, pins, split panes, Folios and competing
+editors or Quick View do not receive this action.
+
+Resample eligibility on the owner loop. The host must rotate the unique
+nonzero row ticket after page replacement, navigation including same-URL
+reloads, pending or cancelled unload, changes of editor or Quick View
+and any loss of permission. The resulting proposal is for immediate
+dispatch only. Existing native close and unload checks still apply.
+The shared component does not close pages.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`,
+SidebarCloseButton, SidebarSpaces::AddCloseButton and WorkspaceBridge.
+[Binding tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSidebarIntentTests.swift)
+cover denial, replacement and replay. The separate local reveal
+experiment awaits upstream support and native input verification.
