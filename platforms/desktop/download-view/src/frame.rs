@@ -79,6 +79,18 @@ pub(super) enum Action {
     Pause,
     Resume,
     Cancel,
+    Reveal,
+}
+
+impl Action {
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::Cancel => "cancel",
+            Self::Reveal => "reveal",
+        }
+    }
 }
 
 // Reject positional arrays at every object boundary without losing duplicate keys.
@@ -104,7 +116,7 @@ fn text(s: &str) -> bool {
 }
 
 impl Frame {
-    pub fn decode(bytes: &[u8], host: &Host) -> Option<Self> {
+    pub fn decode(bytes: &[u8], host: &Host, reveal_available: bool) -> Option<Self> {
         if bytes.len() > 1 << 20 || !bytes.trim_ascii_start().starts_with(b"{") {
             return None;
         }
@@ -115,7 +127,17 @@ impl Frame {
             let actions: Vec<_> = row.actions.iter().map(|a| a.action).collect();
             let order = match host {
                 #[cfg(target_vendor = "apple")]
-                Host::Mac => matches!(actions.as_slice(), [] | [Pause | Resume]),
+                Host::Mac => matches!(actions.as_slice(), [] | [Pause | Resume | Reveal]),
+                // The owner chooses the direct control. A Library shortcut cannot
+                // grant an operation omitted or disabled in the same row's menu.
+                Host::Windows { .. } if !row.menu.is_empty() => match actions.as_slice() {
+                    [] => true,
+                    [action @ (Pause | Resume | Reveal)] => row
+                        .menu
+                        .iter()
+                        .any(|entry| entry.enabled && entry.action == action.verb()),
+                    _ => false,
+                },
                 Host::Windows { .. } => matches!(
                     actions.as_slice(),
                     [] | [Pause | Resume | Cancel] | [Pause | Resume, Cancel]
@@ -128,6 +150,7 @@ impl Frame {
                     .progress
                     .is_none_or(|v| row.running && (0.0..=1.0).contains(&v))
                 && order
+                && (reveal_available || !actions.contains(&Reveal))
                 && row.actions.iter().all(|a| text(&a.name) && text(&a.label))
         });
         (valid && frame.version == 1).then_some(frame)

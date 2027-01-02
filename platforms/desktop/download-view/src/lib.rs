@@ -40,7 +40,7 @@ impl Host {
             animate_indeterminate,
         }
     }
-    fn icon(&self, ui: &mut Ui, action: Action) {
+    fn icon(&self, ui: &mut Ui, action: Action, library_menu: bool) {
         match self {
             #[cfg(target_vendor = "apple")]
             Self::Mac => {
@@ -48,6 +48,7 @@ impl Host {
                     Action::Pause => "pause.fill",
                     Action::Resume => "play.fill",
                     Action::Cancel => unreachable!(),
+                    Action::Reveal => "magnifyingglass",
                 };
                 ui.required_template_icon(key, "");
             }
@@ -56,11 +57,13 @@ impl Host {
                     Action::Pause => '\u{E769}',
                     Action::Resume => '\u{E768}',
                     Action::Cancel => '\u{E711}',
+                    Action::Reveal => '\u{E838}',
                 };
-                ui.decorative_text(move || code.to_string()).style(|| {
+                ui.decorative_text(move || code.to_string()).style(move || {
                     style! {
                         font_family: "ms-appx:///AvenIcons.ttf#Aven Interface Icons",
-                        font_size: 12
+                        font_size: if library_menu { 15 } else { 12 },
+                        secondary_text: library_menu
                     }
                 });
             }
@@ -181,11 +184,8 @@ impl Controls {
     fn button(&self, ui: &mut Ui, item: Item, index: usize) {
         let choice = &item.row.actions[index];
         let action = choice.action;
-        let verb = match action {
-            Action::Pause => "pause",
-            Action::Resume => "resume",
-            Action::Cancel => "cancel",
-        };
+        let verb = action.verb();
+        let library_menu = !item.row.menu.is_empty();
         let tooltip = if self.host.mac() {
             choice.label.clone()
         } else {
@@ -202,7 +202,7 @@ impl Controls {
                     gate.send(&item, verb);
                 }
             },
-            |ui| self.host.icon(ui, action),
+            |ui| self.host.icon(ui, action, library_menu),
         );
         button.tooltip(move || tooltip.clone());
         button.style(move || style! {
@@ -223,6 +223,7 @@ pub struct DownloadView {
     latest: Option<Id>,
     controls: Controls,
     menu_available: bool,
+    reveal_available: bool,
     // None revokes the surface. Only a validated empty list has an empty state.
     rows: Signal<Option<Vec<Item>>>,
 }
@@ -267,6 +268,9 @@ impl DownloadView {
         {
             return None;
         }
+        // Reveal is compact-only on Mac and Library-menu-only on Windows.
+        // Hosts without the glyph can still display legacy playback frames.
+        let reveal_available = recent == host.mac() && available("magnifyingglass");
         let controls = Controls {
             host,
             recent,
@@ -310,6 +314,7 @@ impl DownloadView {
             retired: 0,
             latest: None,
             controls,
+            reveal_available,
             menu_available: !recent && available("ellipsis"),
             rows,
         })
@@ -342,7 +347,7 @@ impl DownloadView {
         }
         let host = &self.controls.host;
         let frame = (fresh && lifetime > self.retired)
-            .then(|| Frame::decode(bytes, host))
+            .then(|| Frame::decode(bytes, host, self.reveal_available))
             .flatten()
             // AvenKit DownloadIndex.recent and pinned_downloads.h kRecentCount.
             .filter(|f| !self.controls.recent || f.rows.len() <= if host.mac() { 5 } else { 12 })

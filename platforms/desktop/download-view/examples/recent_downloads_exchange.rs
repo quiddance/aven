@@ -1,4 +1,4 @@
-//! Two synthetic owner configurations drive one compact list. No native transfer or file access.
+//! Two synthetic owner configurations drive compact and Library lists. No native transfer or file access.
 #[path = "../../settings-view/tests/support/menu_model.rs"]
 mod menu_model;
 #[path = "../../settings-view/tests/support/native_menu.rs"]
@@ -47,22 +47,21 @@ fn main() {
             panic!("Use --windows outside Apple hosts")
         }
     };
-    let mut ui = Ui::new("Recent Downloads", "space.aven.component", 360., 400.);
     let sent = Rc::new(RefCell::new(None));
-    let result = sent.clone();
-    let mut panel = DownloadView::mount_recent(
-        &mut ui,
-        host.clone(),
-        window,
-        |_| true,
-        move |revision, lifetime, bytes| {
-            assert!(result
-                .replace(Some((revision, lifetime, bytes.to_vec())))
-                .is_none());
-        },
-    )
-    .unwrap();
-    ui.on_snapshot(|_| Ok(()));
+    let record = || {
+        let output = sent.clone();
+        move |rev, life, bytes: &[u8]| {
+            assert!(output.replace(Some((rev, life, bytes.to_vec()))).is_none());
+        }
+    };
+    let compact = |window: &str| {
+        let mut ui = Ui::new("Recent Downloads", "space.aven.component", 360., 400.);
+        let panel =
+            DownloadView::mount_recent(&mut ui, host.clone(), window, |_| true, record()).unwrap();
+        ui.on_snapshot(|_| Ok(()));
+        (ui, panel)
+    };
+    let (mut ui, mut panel) = compact(window);
     let mut last = None;
     let mut next = Some(first);
     for action in ["Pause", "Resume"] {
@@ -109,17 +108,8 @@ fn main() {
     let regular: serde_json::Value = serde_json::from_str(&bytes).unwrap();
     let window = regular["window"].as_str().unwrap();
     let mut library = Ui::new("Downloads", "space.aven.component", 360., 400.);
-    let output = sent.clone();
-    let mut downloads = DownloadView::mount(
-        &mut library,
-        host,
-        window,
-        |_| true,
-        move |rev, life, bytes| {
-            assert!(output.replace(Some((rev, life, bytes.to_vec()))).is_none());
-        },
-    )
-    .unwrap();
+    let mut downloads =
+        DownloadView::mount(&mut library, host.clone(), window, |_| true, record()).unwrap();
     library.on_snapshot(|_| Ok(()));
     assert!(downloads.apply(revision, lifetime, bytes.as_bytes()));
     let expected: &[(u32, u32, &str)] = if windows {
@@ -158,5 +148,34 @@ fn main() {
         data,
         format!("1|{window}|{token}|{target}|menu.copyFile").as_bytes()
     );
+    println!("{}", String::from_utf8(data).unwrap());
+    io::stdout().flush().unwrap();
+
+    let (revision, lifetime, bytes) = read();
+    let reveal: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+    let window = reveal["window"].as_str().unwrap();
+    let token = reveal["token"].as_str().unwrap();
+    let row = reveal["rows"][0]["id"].as_str().unwrap();
+    let (mut ui, mut view) = if windows {
+        (library, downloads)
+    } else {
+        compact(window)
+    };
+    assert!(view.apply(revision, lifetime, bytes.as_bytes()));
+    let name = if windows {
+        "Show Example.txt in File Explorer"
+    } else {
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == "Show Example.txt in Finder"));
+        view.hover(lifetime, Some(row));
+        "Show Example.txt in Finder"
+    };
+    let button = ui.inspect().into_iter().find(|n| n.label == name).unwrap();
+    assert!(click(&mut ui, button.id));
+    let (rev, life, data) = sent.take().unwrap();
+    assert_eq!((rev, life), (revision, lifetime));
+    assert_eq!(data, format!("1|{window}|{token}|{row}|reveal").as_bytes());
     println!("{}", String::from_utf8(data).unwrap());
 }
