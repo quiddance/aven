@@ -39,7 +39,16 @@ final class DesktopMoveMenuTests: XCTestCase {
         var spaces: [[String: Any]] = [
             ["name": "Personal", "enabled": true], ["name": "Personal", "enabled": !windows],
         ]
-        if windows { spaces.append(["name": "Private", "enabled": false]) }
+        if windows {
+            // settingsProfileFixture loads the sealed v2 snapshot only on Windows.
+            // Other hosts exercise the Windows menu using the unsealed seed.
+            #if os(Windows)
+                let lockedName = "Private Space"
+            #else
+                let lockedName = "Private"
+            #endif
+            spaces.append(["name": lockedName, "enabled": false])
+        }
         XCTAssertEqual(
             fields,
             [
