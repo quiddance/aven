@@ -120,6 +120,8 @@ to isolated checks. The app and its production SDK inputs are unchanged.
 
 ## Library archive exchange · QUI-608 through QUI-610
 
+The [dynamic Essential exchange](sidebar-view.md#dynamic-essential-preview--qui-824) uses a synthetic mailbox on each layout. It checks loading, two entries with the same name, refresh, saved results after a failure, correct selection of the second entry and rejection of stale actions. The fixture checks that the workspace file is unchanged.
+
 On 31 December 2026, the [Swift peer](../../tools/eidos-library-check/main.swift)
 and [Rust peer](../../platforms/desktop/library-view/examples/archive_exchange.rs)
 exercised the real profile mapping and archive controls in memory using

@@ -370,3 +370,46 @@ without either use the build target. [Shared checks](../../platforms/desktop/sid
 cover visibility, order, labels and lifetime. The earlier native fixture
 covers populated tiles only. Drag targets, animation, spoken output and
 native empty-state rendering still need verification.
+
+## Dynamic Essential preview · QUI-824
+
+The inactive [preview body](../../platforms/desktop/library-view/src/dynamic.rs)
+shows an ordinary service name and view, refresh and customization controls,
+a scrolling list, and an action to open the service. The header and footer
+stay outside the list. Mac shows a progress ring while Windows shows
+Updating…. Refresh is unavailable during a read. A retry keeps any account
+guidance visible. A failed refresh can leave saved rows and a status message.
+Mac can show Join and owner-formatted relative start times for eligible
+entries. On Windows an age tick updates the visible and spoken time without
+replacing the rows. Deliver a tick only after validating its session,
+revision and checked date against the same owner.
+
+The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopDynamicPreview.swift)
+uses [existing service rules](../../core/Sources/AvenCore/DynamicEssentials.swift)
+and the [preview cache](../../core/Sources/AvenCoreDesktopBridge/DesktopIntegrationReads.swift).
+Only the current regular Space and an eligible non-player Essential can
+supply contents. A folder and an Essential cannot own a preview at the
+same time. Display rows contain labels and presentation hints. Navigation
+destinations stay with the owner. Each action names a session, a revision
+and, for an item, a visible index. Before resolving it, the owner rechecks
+access, profile, source, tab placement and the underlying items. Replacing
+identically named entries still retires the previous actions. Open and
+Customize retire the preview. Refresh consumes the current actions until a
+new delivery arrives. A rejected or withdrawn current delivery clears the
+body. A delivery for a different session cannot take it over.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`,
+[Mac preview](../../platforms/macos/Sources/AvenUI/DynamicEssentialPreview.swift)
+and [Windows preview](../../platforms/windows/WinUI/EssentialPreview.h).
+[Owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopDynamicPreviewTests.swift)
+and [component tests](../../platforms/desktop/library-view/tests/dynamic.rs)
+cover refresh, expiry, repeated titles, time labels, access loss and malformed
+input. The [Swift](../../tools/eidos-library-check/main.swift) and
+[Rust](../../platforms/desktop/library-view/examples/archive_exchange.rs)
+peers use a synthetic mailbox on each layout. No sign-in, fetch, navigation
+or saved workspace edit is part of that exchange.
+
+This body does not place a popup or handle hover transfer, music controls,
+live reads, customization screens, browser navigation or motion. Entry text
+currently truncates to one line in the preview. Native two-line rendering,
+focus, assistive technology and visual comparison remain open.
