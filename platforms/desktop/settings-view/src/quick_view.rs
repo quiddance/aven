@@ -53,6 +53,7 @@ impl Frame {
 
     fn render(&self, ui: &mut Ui, send: impl Fn(&str) + Clone + 'static) {
         let mac = self.style == Style::Mac;
+        let interactive = self.interactive;
         // The desktop catalog maps these same three symbols on both hosts.
         // Use its bold glyphs for the Mac semibold rail and regular on Windows.
         ui.column(style! {width:36,padding:4,gap:4,radius:9,shrink:0}, |ui| {
@@ -62,7 +63,7 @@ impl Frame {
                               glyph: char,
                               available: bool| {
                 let dispatch = send.clone();
-                let enabled = self.interactive && available;
+                let enabled = interactive && available;
                 let control = ui.button_content(
                     title,
                     move || {
@@ -74,18 +75,23 @@ impl Frame {
                 );
                 let help = hint.to_owned();
                 control.tooltip(move || help.clone());
-                let variant = if action == "close" && self.highlighted {
+                // A visible Windows promotion can be unavailable even on an active rail.
+                control.button_accessibility_hidden(move || !interactive);
+                let highlighted = mac && action == "close" && self.highlighted;
+                if highlighted {
                     let value = hint.to_owned();
                     control.accessible_details(move || (value.clone(), String::new()));
-                    ButtonVariant::Prominent
-                } else {
-                    ButtonVariant::Plain
-                };
+                    control.macos_accent_fill(|| 0.35);
+                }
                 control.style(move || {
-                    style! {
+                    let mut style = style! {
                         width:28,height:28,min_width:28,min_height:28,padding:0,align:Align::Center,justify:Justify::Center,
-                        enabled:enabled,button_variant:variant
+                        enabled:enabled,button_variant:ButtonVariant::Plain
+                    };
+                    if highlighted {
+                        style.radius = Some(6.);
                     }
+                    style
                 });
             };
             button(
