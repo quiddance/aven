@@ -130,10 +130,13 @@ final class DesktopAddressBinding {
         return frame
     }
 
+    static func matchesEdit(_ bytes: Data, window: UUID, token: UUID) -> Bool {
+        bytes.elementsEqual("1|\(window.uuidString)|\(token.uuidString)|edit-current".utf8)
+    }
+
     func resolve(_ bytes: Data) -> BrowserCommandIntent? {
         guard let current,
-            bytes.elementsEqual(
-                "1|\(current.state.selection.window.uuidString)|\(current.token.uuidString)|edit-current".utf8)
+            Self.matchesEdit(bytes, window: current.state.selection.window, token: current.token)
         else { return nil }
         retire()
         guard fresh() == current.state else { return nil }

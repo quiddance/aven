@@ -626,7 +626,7 @@ private func checkGlancePromotion(
         glance = UUID()
     }
     defer { if let owner { precondition(owner.glances.discard(glance, page: page)) } }
-    for destination in [current.id, other.id] {
+    for (index, destination) in [current.id, other.id, current.id, other.id].enumerated() {
         let scope = DesktopSpaceAccess.Scope(
             window: owner?.primaryWindowID ?? window, space: current.id, generation: UUID())
         let opening = Promotion.Source(
@@ -636,6 +636,28 @@ private func checkGlancePromotion(
                     source: source, revision: 1, workspace: workspace, isPrivate: false,
                     accessible: Set(workspace.profiles.map(\.id))) : .windows,
             glance: glance, page: page, profile: current.profileID, url: url, navigation: 1, enabled: true)
+        if index >= 2 {
+            typealias Header = DesktopGlanceHeader
+            let edit = index == 2
+            let live = Header.Source(
+                promotion: opening, security: edit ? .secure : .warning, canEdit: edit, prompt: false)
+            let header =
+                owner.map { Header(scope: scope, owner: $0, glance: glance, page: page) }
+                ?? Header(scope: scope, macSource: source, glance: glance, page: page)
+            defer { header.retire() }
+            try send(Data(scope.window.uuidString.utf8))
+            try send(Data(header.session.uuidString.utf8))
+            try send(header.present(live))
+            guard let line = readLine() else { return false }
+            let action = Data(line.utf8)
+            let expected: Header.Effect =
+                edit
+                ? .edit(glance: glance, page: page)
+                : .promote(.adopt(glance: glance, page: page, space: destination))
+            guard header.resolve(action, current: live) == expected, header.resolve(action, current: live) == nil
+            else { return false }
+            continue
+        }
         let view =
             owner.map { Promotion(scope: scope, owner: $0, glance: glance, page: page) }
             ?? Promotion(scope: scope, macSource: source, glance: glance, page: page)

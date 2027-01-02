@@ -22,7 +22,7 @@ final class DesktopGlancePromotion {
         case reload(glance: UUID, page: UUID, space: UUID)
     }
 
-    private struct Frame: Encodable {
+    struct Frame: Encodable {
         struct Row: Encodable {
             let name: String
             let enabled: Bool
@@ -49,6 +49,7 @@ final class DesktopGlancePromotion {
         let evidence: DesktopSpaceAccess.Evidence
         let grants: Set<UUID>?
         let profile: UUID
+        let profileName: Data
         let url: URL
         let navigation: UInt64
         let enabled: Bool
@@ -146,7 +147,7 @@ final class DesktopGlancePromotion {
         let profiles = Set(model.profiles.map(\.id))
         var seen = Set([session, scope.window, glance, page])
         guard seen.count == 4, model.tabLocation(glance) == nil, profiles.count == model.profiles.count,
-            profiles.contains(source.profile),
+            let profile = model.profiles.first(where: { $0.id == source.profile }),
             profiles.isDisjoint(with: seen), (1...256).contains(spaces.count),
             spaces.allSatisfy({
                 profiles.contains($0.profileID) && !profiles.contains($0.id) && seen.insert($0.id).inserted
@@ -162,11 +163,17 @@ final class DesktopGlancePromotion {
                 effect: proposal(source, space: space, destination: destination, grants: snapshot.macGrants))
         }
         return Opening(
-            evidence: snapshot.evidence, grants: snapshot.macGrants, profile: source.profile, url: source.url,
+            evidence: snapshot.evidence, grants: snapshot.macGrants, profile: source.profile,
+            profileName: Data(profile.name.utf8), url: source.url,
             navigation: source.navigation, enabled: source.enabled, targets: targets, current: current)
     }
 
     func present(_ current: Source) -> Data? {
+        presentation(current)?.bytes
+    }
+
+    /// The badge and destinations must come from the same authorized presentation workspace.
+    func presentation(_ current: Source) -> (frame: Frame, profile: String, bytes: Data)? {
         guard !retired, active == nil, let opening = read(current) else {
             retire()
             return nil
@@ -183,7 +190,7 @@ final class DesktopGlancePromotion {
             return nil
         }
         active = opening
-        return bytes
+        return (frame, String(decoding: opening.profileName, as: UTF8.self), bytes)
     }
 
     func isCurrent(_ current: Source) -> Bool {
