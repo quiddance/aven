@@ -9,7 +9,9 @@ registers an Escape shortcut. A replacement frame binds new buttons, and a
 consumed or retired frame cannot send another action.
 
 The main input retains its initial focus request. Native editing and input
-method composition take precedence. Field Return still uses the existing
+method composition take precedence. Each field requests nonrepeating
+submission so a Mac key that just confirmed composition cannot also submit.
+The form accepts only unmodified Return. Field Return still uses the existing
 [submission checks](editor-composition.md), including the current profile
 selection and both visible fields in New Space. In particular, Return in a
 blank Mac pinned address field shows validation even though the Save button
@@ -30,7 +32,10 @@ and the Windows [Settings profile dialog](../../platforms/windows/WinUI/ProfileS
 and [Spaces Manager forms](../../platforms/windows/WinUI/SpacesManager.h).
 Eidos `85be1059` documents the panel binding and input limit in
 `docs/controls.md`. Its AppKit and WinUI hosts own focus eligibility and
-event precedence. An embedded AppKit host must forward Return, keypad Enter
+event precedence. In particular, `backends/apple/FieldKeyRoute.swift` checks
+the confirmation event for nonrepeating fields, and
+`backends/windows/main.cpp` filters repeat and composition before submission.
+An embedded AppKit host must forward Return, keypad Enter
 and Escape to `handleKeyEvent` and respect its result.
 
 [Focused tests](../../platforms/desktop/settings-view/tests/profile_editor.rs)

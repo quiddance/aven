@@ -4,7 +4,7 @@ use crate::profile_picker::valid_profile_labels;
 use aven_desktop_identity::Id;
 use eidos::{
     batch, effect, on_cleanup, signal, style, untrack, ButtonVariant, ChoiceState, Justify, Memo,
-    Signal, Ui,
+    Signal, SubmitModifiers, Ui,
 };
 use serde::Deserialize;
 use std::rc::Rc;
@@ -446,8 +446,8 @@ impl Form {
         let form = self.clone();
         // Field Return takes precedence over dialog keys. In particular a
         // blank Mac pin still validates while the Save button is disabled.
-        field.on_submit(move || {
-            if index == 0 || form.inline() {
+        field.on_submit_once_with_modifiers(move |keys| {
+            if keys == SubmitModifiers::default() && (index == 0 || form.inline()) {
                 form.save();
             }
         });

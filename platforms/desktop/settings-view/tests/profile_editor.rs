@@ -159,6 +159,7 @@ struct Dialog {
     primary: u32,
     cancel: u32,
     limits: Vec<(u32, u32)>,
+    submits: Vec<(u32, u32)>,
 }
 
 // The native host routes keys. Inspect its binding, then activate exactly the
@@ -178,6 +179,11 @@ fn dialog_keys(ui: &mut Ui) -> Dialog {
             panel: cmd.id,
             primary: cmd.index,
             cancel: cmd.kind,
+            submits: updates
+                .iter()
+                .filter(|c| c.op == 31)
+                .map(|c| (c.id, c.index))
+                .collect(),
             limits: updates
                 .iter()
                 .filter(|c| c.op == 67)
@@ -224,6 +230,28 @@ fn dialog_targets_belong_to_the_current_form_and_retire_on_replacement() {
                             .unwrap();
                     }
                 }
+                let mode = if cfg!(any(target_os = "macos", windows)) {
+                    3
+                } else {
+                    1
+                };
+                let fields: Vec<_> = nodes.iter().filter(|n| n.kind == 4).collect();
+                assert_eq!(
+                    fields.len(),
+                    if matches!(editor, Editor::Space) {
+                        2
+                    } else {
+                        1
+                    }
+                );
+                assert_eq!(keys.submits.len(), fields.len());
+                for field in fields {
+                    assert!(keys.submits.contains(&(field.id, mode)));
+                    for modifiers in [1, 2, 4, 8] {
+                        event(ui, field.id, 3, "", modifiers);
+                    }
+                }
+                assert!(events.borrow().is_empty());
                 if cfg!(windows) && style == "windows" && matches!(editor, Editor::Profile) {
                     assert_eq!(keys.limits, [(id(ui, "Profile name"), 4096)]);
                 } else {
@@ -816,6 +844,8 @@ fn pinned_url_only_accepts_edit_and_honors_blank_submission_and_cancel() {
         event(&mut ui, field, 3, "", 0);
         assert!(!ui.inspect().iter().any(|n| n.text.starts_with("Enter a ")));
         event(&mut ui, field, 14, "", 0);
+        event(&mut ui, field, 3, "", 1);
+        assert!(!ui.inspect().iter().any(|n| n.text.starts_with("Enter a ")));
         event(&mut ui, save, 0, "", 0);
         assert_eq!(
             ui.inspect().iter().any(|n| n.text.starts_with("Enter a ")),
