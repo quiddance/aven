@@ -7,6 +7,88 @@ on:
 permissions:
   contents: read
 jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-11-arm, windows-11-vs2026-arm]
+    runs-on: ${{ matrix.image }}
+    permissions: {}
+    timeout-minutes: 4
+    steps:
+      - name: Measure desktop focus with a blank WPF window
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName PresentationFramework
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DesktopProbe {
+              [DllImport("kernel32.dll")]
+              static extern uint GetCurrentThreadId();
+              [DllImport("user32.dll")]
+              static extern IntPtr GetThreadDesktop(uint thread);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+              static extern bool GetUserObjectInformation(IntPtr obj, int index, out int value, int size, out int needed);
+              [DllImport("user32.dll")]
+              public static extern IntPtr GetForegroundWindow();
+              [StructLayout(LayoutKind.Sequential)]
+              public struct Point { public int x, y; }
+              [DllImport("user32.dll")]
+              public static extern IntPtr WindowFromPoint(Point point);
+              [DllImport("user32.dll")]
+              public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+              static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int length);
+              public static bool CoreWindow(IntPtr hwnd) {
+                  var name = new System.Text.StringBuilder(256);
+                  GetClassName(hwnd, name, name.Capacity);
+                  return name.ToString() == "Windows.UI.Core.CoreWindow";
+              }
+              public static bool ReceivesInput() {
+                  int value, needed;
+                  if (!GetUserObjectInformation(GetThreadDesktop(GetCurrentThreadId()), 6, out value, 4, out needed))
+                      throw new InvalidOperationException("Cannot query desktop input");
+                  return value != 0;
+              }
+          }
+          '@
+          $window = [Windows.Window]::new()
+          $window.WindowStartupLocation = "CenterScreen"
+          $window.Width = 320
+          $window.Height = 200
+          try {
+              $window.Show()
+              $owner = [Windows.Interop.WindowInteropHelper]::new($window).Handle
+              if (!$window.IsVisible -or $owner -eq [IntPtr]::Zero) { throw 'No WPF window' }
+              $active = $window.Activate()
+              $samples = 0
+              for ($i = 0; $i -lt 4; $i++) {
+                  Start-Sleep -Milliseconds 500
+                  $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+                  if ([DesktopProbe]::GetForegroundWindow() -eq $owner) { $samples++ }
+              }
+              $center = $window.PointToScreen([Windows.Point]::new(160, 100))
+              $point = [DesktopProbe+Point]::new()
+              $point.x = $center.X
+              $point.y = $center.Y
+              $front = [DesktopProbe]::GetForegroundWindow()
+              $kind = 'other'
+              if ([DesktopProbe]::CoreWindow($front) -and [DesktopProbe]::WindowFromPoint($point) -eq $front) {
+                  $kind = 'covered'
+                  [uint32]$processId = 0
+                  $null = [DesktopProbe]::GetWindowThreadProcessId($front, [ref]$processId)
+                  $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
+                  foreach ($name in 'LockApp','ShellExperienceHost','StartMenuExperienceHost','SearchHost','WWAHost','CloudExperienceHostBroker','TextInputHost','Widgets','ApplicationFrameHost') {
+                      if ($process.ProcessName -eq $name) { $kind = $name }
+                  }
+              }
+              $inputDesktop = [DesktopProbe]::ReceivesInput()
+              Write-Host "Mode=activate Input desktop=$inputDesktop Foreground=$kind Activated=$active Samples=$samples/4"
+          } finally {
+              $window.Close()
+          }
   client:
     runs-on: windows-11-vs2026-arm
     timeout-minutes: 45

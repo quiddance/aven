@@ -143,6 +143,27 @@ class Rehearsal(unittest.TestCase):
             self.assertFalse(any(k.startswith(("TEST_", "AWS_", "ACTIONS_", "GH_")) for k in env))
             self.assertEqual((root / "out").read_text(), "verified=" + ENV["UNSIGNED_DIGEST"] + "\n")
 
+    def test_arm_coverage_warning_is_fixed_and_requires_receipt(self):
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(worker.client, "run_worker") as run:
+            root = Path(folder)
+            marker = root / "verified.sha256"
+            with (
+                patch.dict(os.environ, CLIENT_TARGET="windows-arm64", GITHUB_OUTPUT=str(root / "out")),
+                patch("sys.stdout", new_callable=StringIO) as report,
+            ):
+                (root / "phase").write_text("smoke-shell-covered")
+                with self.assertRaises(FileNotFoundError):
+                    worker.execute(root, "verify", "work")
+                self.assertEqual(report.getvalue(), "")
+                run.side_effect = lambda *args: marker.write_text(os.environ["UNSIGNED_DIGEST"])
+                worker.execute(root, "verify", "work")
+                self.assertEqual(
+                    report.getvalue(),
+                    "::warning::Windows overlay covered Aven. Verify foreground focus separately on interactive ARM64.\n",
+                )
+
     def test_manual_owner_on_native_intel_only(self):
         with (
             patch("platform.system", return_value="Darwin"),

@@ -390,6 +390,10 @@ def execute(root, stage, operation):
         if stage == "verify":
             if marker.is_symlink() or marker.read_bytes() != os.environ["UNSIGNED_DIGEST"].encode("ascii"):
                 raise ValueError("Missing verification receipt")
+            if target() == "windows-arm64" and client.failure_phase(root, target()) == "smoke-shell-covered":
+                print(
+                    "::warning::Windows overlay covered Aven. Verify foreground focus separately on interactive ARM64."
+                )
             with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
                 print("verified=" + os.environ["UNSIGNED_DIGEST"], file=output)
         return
