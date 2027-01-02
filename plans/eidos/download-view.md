@@ -298,3 +298,42 @@ vertical placement, text size and contrast. Windows has differences in
 field bounds and colors. Both search controls still differ in appearance.
 The empty pane excludes the navigation rail, filled searches, progress,
 keyboard interaction and animation. Production routes remain unchanged.
+
+## Library colors · QUI-859
+
+On 2 January 2027 UTC the [shared Library](../../platforms/desktop/library-view/src/lib.rs)
+at `461db95f` used Aven main `271a93bc` and Eidos #65 (`920cb437`).
+[LibrarySearchField](../../platforms/windows/WinUI/LibrarySearchField.h),
+[SidebarStyle](../../platforms/windows/WinUI/SidebarStyle.h) and
+[LibraryView](../../platforms/windows/WinUI/LibraryView.h) define the Windows
+field, filter and empty result presentation. The header, placeholder,
+decorative glyphs and empty results now use the same [Windows palette](../../platforms/desktop/find-ui/src/windows_ink.rs)
+as Find. The field background takes 7.5% of the primary color. Filter
+uses the native header button radius and zero border. Without the Windows
+palette the field and result labels keep their existing colors.
+
+The [regression test](../../platforms/desktop/download-view/tests/support/filter.rs)
+switches a retained editor and empty results between light, dark and
+synthetic high contrast, then restores dark appearance. No query, focus
+request or filter action is required. The shared field also serves Media,
+Archived Tabs and Folios. Archived Tabs shares the empty message.
+
+Both guests repeated each full 420 × 400 Downloads body twice per build
+and appearance, without masks or tolerance. Every reference matched the
+earlier QUI-863 capture. The Mac candidate also matched its predecessor.
+Both Windows frames improved. All four comparisons still fail exact
+equality. This covers idle, blank search with no items. It excludes the
+rail, filled queries, keyboard interaction, active transfers, motion and
+native high contrast. Other sections have no new pixel evidence.
+
+| Platform | Light differences before → after | Dark differences before → after |
+| --- | ---: | ---: |
+| macOS | 23,326 → 23,326 | 23,768 → 23,768 |
+| Windows ARM64 | 16,953 → 2,626 | 16,934 → 2,626 |
+
+The paired report SHA-256 values are
+`ded15ae5d455a2186218dce9923095a6a39d91e50c6937116a02d11b4bded3db`
+on Mac and
+`188ffe02bcc0f9f26a05945daee65b812bbb07be2767c2c018366fc918206a0b`
+on Windows. QUI-859 remains open. Existing native browser routes and
+end-to-end tests are unchanged.

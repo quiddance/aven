@@ -379,12 +379,21 @@ fn filtered_header_insets_search_and_leaves_a_gap_before_results() {
 
 #[test]
 fn windows_palette_updates_the_empty_library_without_replacing_the_editor() {
-    let (mut ui, mut view, field, events) = header(windows(), signal(false));
+    owned::with_app(
+        || {
+            let (ui, view, field, events) = header(windows(), signal(false));
+            (ui, (view, field, events))
+        },
+        |ui, (mut view, field, events)| check_palette(ui, &mut view, field, events),
+    );
+}
+
+fn check_palette(ui: &mut Ui, view: &mut DownloadView, field: LibraryField, events: Events) {
     let mut frame = frame_with_filter(11);
     frame["empty"] = json!("downloads");
     assert!(view.apply(1, 1, frame.to_string().as_bytes()));
-    let search = button(&ui, "Search Downloads");
-    let filter = button(&ui, NAME);
+    let search = button(ui, "Search Downloads");
+    let filter = button(ui, NAME);
     let nodes = ui.inspect();
     let frame = nodes
         .iter()
@@ -400,7 +409,7 @@ fn windows_palette_updates_the_empty_library_without_replacing_the_editor() {
         text("\u{F009}"),
         text("Your downloaded files will appear here."),
     ];
-    updates(&mut ui);
+    updates(ui);
     for (scheme, contrast, ink, muted) in [
         (1, 0, 0x1a202bff, 0x1a202bb8),
         (2, 0, 0xf5f7faff, 0xf5f7fab8),
@@ -417,7 +426,7 @@ fn windows_palette_updates_the_empty_library_without_replacing_the_editor() {
         unsafe {
             assert_eq!(
                 eidos::eidos_ui_environment(
-                    &mut ui,
+                    ui,
                     Bytes {
                         data: raw.as_ptr(),
                         len: raw.len()
@@ -425,7 +434,7 @@ fn windows_palette_updates_the_empty_library_without_replacing_the_editor() {
                 ),
                 1
             );
-            assert_eq!(eidos_ui_updates(&mut ui, &mut batch), 1);
+            assert_eq!(eidos_ui_updates(ui, &mut batch), 1);
             assert!(batch.len > 0);
             let changes = std::slice::from_raw_parts(batch.data, batch.len);
             let appearance = |id| {
@@ -444,10 +453,10 @@ fn windows_palette_updates_the_empty_library_without_replacing_the_editor() {
             }
             assert!(changes
                 .iter()
-                .any(|c| c.op == 49 && c.id == search && c.index == muted));
+                .any(|c| c.op == 49 && c.id == search && c.checked != 0 && c.index == muted));
         }
-        assert_eq!(button(&ui, "Search Downloads"), search);
-        assert_eq!(button(&ui, NAME), filter);
+        assert_eq!(button(ui, "Search Downloads"), search);
+        assert_eq!(button(ui, NAME), filter);
         assert_eq!(field.generation(), Some(0));
         assert!(events.borrow().is_empty());
     }

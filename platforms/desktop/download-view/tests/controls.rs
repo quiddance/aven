@@ -381,6 +381,8 @@ fn recent_mac_playback_requires_current_hover() {
 mod menu_model;
 #[path = "../../settings-view/tests/support/native_menu.rs"]
 mod native_menu;
+#[path = "../../settings-view/tests/support/owned.rs"]
+mod owned;
 
 fn library_frame(token: u64, count: u64) -> serde_json::Value {
     let mut frame: serde_json::Value =
