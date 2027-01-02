@@ -412,7 +412,7 @@ private func checkProfileRemoval(
 private func checkProfileEditor(
     _ navigation: Navigation, _ host: Navigation.Host, owner: DesktopWorkspace?, source: UUID,
     workspace: Workspace, selected: DesktopProfilePresentation.Selection, mode: DesktopProfileEditor.Mode,
-    icons: Bool = false
+    icons: Bool = false, emoji: Bool = false
 ) throws -> Bool {
     typealias Editor = DesktopProfileEditor
     let scope = navigation.snapshot.scope
@@ -426,23 +426,29 @@ private func checkProfileEditor(
     guard let original = workspace.profiles.first(where: { $0.id == selected.profile }) else { return false }
     let fallback = owner == nil ? "person.crop.circle.fill" : nil
     let editor =
-        owner.map { Editor(navigation: navigation, owner: $0, mode: mode, icons: icons) }
-        ?? Editor(navigation: navigation, macSource: source, mode: mode, icons: icons)
+        owner.map { Editor(navigation: navigation, owner: $0, mode: mode, icons: icons, emoji: emoji) }
+        ?? Editor(navigation: navigation, macSource: source, mode: mode, icons: icons, emoji: emoji)
     defer { editor.retire() }
     try send(Data(editor.session.uuidString.utf8))
     let save: Editor.Effect =
         mode == .create
         ? .create(name: "Atlas", icon: icons ? "house.fill" : fallback)
         : .edit(selected.profile, name: "Atlas", icon: original.icon ?? fallback)
-    return try checkNameForm(
+    let saves: [Editor.Effect]
+    if emoji {
+        saves = [.create(name: "Atlas", icon: "👩🏽‍🚀"), .create(name: "Atlas", icon: "house.fill")]
+    } else {
         // Windows resets the retried Home draft. Mac keeps its selection.
-        saves: icons ? [save, owner == nil ? save : .create(name: "Atlas", icon: nil)] : [save], cancel: .cancel,
+        saves = icons ? [save, owner == nil ? save : .create(name: "Atlas", icon: nil)] : [save]
+    }
+    return try checkNameForm(
+        saves: saves, cancel: .cancel, normalize: emoji ? editor.normalizeEmoji : nil,
         present: {
             editor.present(from: scope, current: host, admitted: true, availability: availability, failedSave: $0)
         },
         validate: {
             editor.validate(
-                revision: $0.revision, name: $0.name, preset: $0.preset, current: host, admitted: true,
+                revision: $0.revision, name: $0.name, preset: $0.preset, emoji: $0.emoji, current: host, admitted: true,
                 availability: availability)
         },
         resolve: { editor.resolve($0, current: host, admitted: true, availability: availability) },
@@ -638,6 +644,7 @@ private func checkSpaceItem(
 
 private struct NameEdit: Decodable {
     let preset: Int?
+    let emoji: String?
     let revision: UInt64
     let name: String
     let selected: Int?
@@ -645,7 +652,8 @@ private struct NameEdit: Decodable {
 }
 
 private func checkNameForm<Effect: Equatable>(
-    saves: [Effect], cancel: Effect, retry: Bool = true, present: (Data?) -> Data?, validate: (NameEdit) -> UInt64?,
+    saves: [Effect], cancel: Effect, retry: Bool = true, normalize: ((String) -> String)? = nil,
+    present: (Data?) -> Data?, validate: (NameEdit) -> UInt64?,
     resolve: (Data) -> Effect?, withdraw: () -> Bool
 ) throws -> Bool {
     var submission: Data?
@@ -659,6 +667,11 @@ private func checkNameForm<Effect: Equatable>(
                 return true
             }
             let bytes = Data(line.utf8)
+            if let normalize, line.first == "\"" {
+                let raw = try JSONDecoder().decode(String.self, from: bytes)
+                try send(JSONEncoder().encode(normalize(raw)))
+                continue
+            }
             if line.hasPrefix("{") {
                 let input = try JSONDecoder().decode(NameEdit.self, from: bytes)
                 try send(JSONEncoder().encode(validate(input)))
@@ -936,7 +949,10 @@ private func checkPanes(
     guard
         try checkProfileEditor(
             navigation, host, owner: owner, source: source, workspace: model, selected: selected, mode: .create,
-            icons: true)
+            icons: true),
+        try checkProfileEditor(
+            navigation, host, owner: owner, source: source, workspace: model, selected: selected, mode: .create,
+            emoji: true)
     else { return false }
     for icons in [false, true] {
         guard

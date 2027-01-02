@@ -37,6 +37,13 @@ struct Profiles {
 #[serde(deny_unknown_fields)]
 struct Icons {
     selected: i32,
+    #[serde(default, deserialize_with = "emoji_text")]
+    emoji: Option<String>,
+}
+
+// Omission belongs to the preset-only contract. Null is never a text field.
+fn emoji_text<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(data).map(Some)
 }
 
 fn object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -69,6 +76,22 @@ impl Frame {
         match (&self.icons, &owner.has_template) {
             (None, None) => {}
             (Some(icons), Some(check)) => {
+                if icons.emoji.is_some() != owner.normalize.is_some() {
+                    return false;
+                }
+                if let (Some(text), Some(normalize)) = (&icons.emoji, &owner.normalize) {
+                    if text.contains(char::is_control)
+                        || text.len() > 16384
+                        || (self.style == Style::Windows
+                            && (text.len() > 128 || text.encode_utf16().count() > 64))
+                        || (!text.is_empty() && icons.selected != -1)
+                        || (self.style == Style::Mac
+                            && icons.selected == -1
+                            && (text.is_empty() || normalize(text) != *text))
+                    {
+                        return false;
+                    }
+                }
                 let space = owner.target == Target::NewSpace;
                 let minimum = if space {
                     0
@@ -115,6 +138,7 @@ impl Frame {
     }
 }
 
+type Normalize = dyn Fn(&str) -> String;
 type Validate = dyn Fn(u64, &Draft) -> Option<u64>;
 type HasTemplate = dyn Fn(&str) -> bool;
 type Emit = dyn Fn(&[u8]);
@@ -133,6 +157,7 @@ struct Owner {
     session: Id,
     active: Signal<Option<u64>>,
     has_template: Option<Box<HasTemplate>>,
+    normalize: Option<Box<Normalize>>,
     validate: Box<Validate>,
     emit: Box<Emit>,
 }
@@ -156,7 +181,15 @@ pub struct ProfileEditor {
 /// preflight and retain every preset template before transferring this root.
 pub fn mount_preset_preview(ui: &mut Ui, mac: bool, selected: usize) {
     assert!(selected < PRESETS.len());
-    preset_grid::render(ui, mac, None, move || selected as i32, || true, |_| {});
+    preset_grid::render(
+        ui,
+        mac,
+        None,
+        None,
+        move || selected as i32,
+        || true,
+        |_| {},
+    );
 }
 
 impl ProfileEditor {
@@ -183,7 +216,28 @@ impl ProfileEditor {
             session,
             Target::Profile,
             Some(Box::new(has_template)),
-            move |rev, draft| validate(rev, &draft.names[0], draft.preset),
+            None,
+            move |rev, draft| validate(rev, &draft.fields[0], draft.preset),
+            emit,
+        )
+    }
+
+    /// Profile presets plus the host-normalized committed emoji field.
+    pub fn mount_with_emoji(
+        ui: &mut Ui,
+        session: &str,
+        has_template: impl Fn(&str) -> bool + 'static,
+        normalize: impl Fn(&str) -> String + 'static,
+        validate: impl Fn(u64, &str, i32, &str) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::mount_for(
+            ui,
+            session,
+            Target::Profile,
+            Some(Box::new(has_template)),
+            Some(Box::new(normalize)),
+            move |rev, draft| validate(rev, &draft.fields[0], draft.preset, &draft.fields[1]),
             emit,
         )
     }
@@ -229,7 +283,8 @@ impl ProfileEditor {
             session,
             target,
             None,
-            move |rev, draft| validate(rev, &draft.names[0]),
+            None,
+            move |rev, draft| validate(rev, &draft.fields[0]),
             emit,
         )
     }
@@ -246,7 +301,8 @@ impl ProfileEditor {
             session,
             Target::NewSpace,
             None,
-            move |rev, draft| validate(rev, &draft.names[0], draft.selected, &draft.names[1]),
+            None,
+            move |rev, draft| validate(rev, &draft.fields[0], draft.selected, &draft.fields[1]),
             emit,
         )
     }
@@ -264,12 +320,13 @@ impl ProfileEditor {
             session,
             Target::NewSpace,
             Some(Box::new(has_template)),
+            None,
             move |rev, draft| {
                 validate(
                     rev,
-                    &draft.names[0],
+                    &draft.fields[0],
                     draft.selected,
-                    &draft.names[1],
+                    &draft.fields[1],
                     draft.preset,
                 )
             },
@@ -282,6 +339,7 @@ impl ProfileEditor {
         session: &str,
         target: Target,
         has_template: Option<Box<HasTemplate>>,
+        normalize: Option<Box<Normalize>>,
         validate: impl Fn(u64, &Draft) -> Option<u64> + 'static,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
@@ -290,6 +348,7 @@ impl ProfileEditor {
             session: Id::try_from(session.to_owned()).ok()?,
             active: signal(None),
             has_template,
+            normalize,
             validate: Box::new(validate),
             emit: Box::new(emit),
         });
@@ -355,7 +414,8 @@ const FAILED: &str =
 #[derive(Clone, PartialEq)]
 struct Draft {
     preset: i32,
-    names: [String; 2],
+    // The second field is either the inline profile name or the Profile emoji.
+    fields: [String; 2],
     selected: usize,
 }
 
@@ -383,6 +443,7 @@ struct Form {
     menu: Option<Signal<ChoiceState>>,
     text: [Signal<String>; 2],
     composition: [Signal<Option<Composition>>; 2],
+    emoji_generation: Signal<u64>,
     committed: Signal<Draft>,
     ticket: Signal<Option<u64>>,
     feedback: Signal<&'static str>,
@@ -392,12 +453,18 @@ impl Form {
     fn new(page: &Frame, owner: Rc<Owner>) -> Rc<Self> {
         let mut draft = Draft {
             preset: page.icons.as_ref().map_or(-1, |icons| icons.selected),
-            names: [page.name.clone(), String::new()],
+            fields: [
+                page.name.clone(),
+                page.icons
+                    .as_ref()
+                    .and_then(|i| i.emoji.clone())
+                    .unwrap_or_default(),
+            ],
             selected: 0,
         };
         let menu = page.profiles.as_ref().map(|profiles| {
             draft.selected = profiles.selected;
-            draft.names[1] = profiles.new_name.clone();
+            draft.fields[1] = profiles.new_name.clone();
             let mut labels = profiles.labels.clone();
             labels.push("New Profile…".into());
             signal(choices(&labels, None, draft.selected))
@@ -407,8 +474,9 @@ impl Form {
             owner,
             revision: page.revision,
             menu,
-            text: draft.names.clone().map(signal),
+            text: draft.fields.clone().map(signal),
             composition: [signal(None), signal(None)],
+            emoji_generation: signal(0),
             committed: signal(draft.clone()),
             ticket: signal(None),
             feedback: signal(""),
@@ -470,15 +538,34 @@ impl Form {
             // A queued inline edit can update its live signal after switching
             // away. Keep the hidden draft at the last committed value.
             match change {
+                Change::Field(1, raw) if self.owner.normalize.is_some() => {
+                    let text = (self.owner.normalize.as_ref().unwrap())(&raw);
+                    if !text.is_empty() {
+                        draft.preset = -1;
+                    } else if !draft.fields[1].is_empty() {
+                        draft.preset = if self.mac { CIRCLE } else { RESET_PROFILE };
+                    }
+                    self.text[1].set(text.clone());
+                    draft.fields[1] = text;
+                }
                 Change::Field(1, _) if !self.inline() => {
-                    self.text[1].set(draft.names[1].clone());
+                    self.text[1].set(draft.fields[1].clone());
                     if !switched {
                         return;
                     }
                 }
-                Change::Field(field, value) => draft.names[field] = value,
-                Change::Preset(preset) if !switched && draft.preset == preset => return,
-                Change::Preset(preset) => draft.preset = preset,
+                Change::Field(field, value) => draft.fields[field] = value,
+                Change::Preset(preset) => {
+                    if self.owner.normalize.is_some() {
+                        self.emoji_generation.set(self.emoji_generation.get() + 1);
+                        draft.fields[1].clear();
+                        self.text[1].set(String::new());
+                    }
+                    if !switched && draft.preset == preset {
+                        return;
+                    }
+                    draft.preset = preset;
+                }
                 Change::Selection if !switched => return,
                 Change::Selection => {}
             }
@@ -494,12 +581,12 @@ impl Form {
             let ready = |index: usize| {
                 !self.composition[index]
                     .with(|session| session.as_ref().is_some_and(|ime| ime.0.get()))
-                    && self.text[index].with(|value| value == &draft.names[index])
+                    && self.text[index].with(|value| value == &draft.fields[index])
             };
             self.active()
                 && self.selection() == Some(draft.selected)
                 && ready(0)
-                && (!self.inline() || ready(1))
+                && (!(self.inline() || self.owner.normalize.is_some()) || ready(1))
                 && (self.owner.target == Target::PinnedUrl || self.ticket.get().is_some())
         })
     }
@@ -532,28 +619,57 @@ impl Form {
     }
 
     fn field(self: &Rc<Self>, ui: &mut Ui, index: usize) {
+        let emoji = index == 1 && self.owner.normalize.is_some();
+        let generation = self.emoji_generation.get();
+        if emoji {
+            // An old native edit may have updated the signal before this batch flushed.
+            self.text[1].set(self.committed.with(|draft| draft.fields[1].clone()));
+        }
         let label = match self.owner.target {
+            _ if emoji => "Emoji",
             Target::PinnedUrl if self.mac => "Name or URL",
             Target::PinnedUrl => "Saved URL",
             _ if index == 1 || self.windows_profile() => "Profile name",
             _ => "Name",
         };
         let field = ui.input(label, self.text[index].clone());
+        if emoji && self.mac {
+            field.input_placeholder(|| "☺".into());
+        }
         if self.windows_profile() {
-            field.windows_max_length(4096);
+            field.windows_max_length(if emoji { 64 } else { 4096 });
         }
         let session = self.composition[index].clone();
-        session.set(Some(Composition(Rc::new(field.is_composing()))));
-        on_cleanup(move || session.set(None));
+        let observer = Composition(Rc::new(field.is_composing()));
+        session.set(Some(observer.clone()));
+        on_cleanup(move || {
+            if session.get().as_ref() == Some(&observer) {
+                session.set(None);
+            }
+        });
         let live = self.clone();
-        field.style(move || style! {enabled:live.active(),min_width:0});
+        field.style(move || {
+            let mut style = style! {enabled:live.active(),min_width:0};
+            if emoji {
+                style.width = Some(if live.mac { 56. } else { 68. });
+            }
+            style
+        });
         let edits = self.clone();
-        field.on_committed_edit(move |value| edits.sync(Change::Field(index, value)));
+        field.on_committed_edit(move |value| {
+            if !emoji || generation == edits.emoji_generation.get() {
+                edits.sync(Change::Field(index, value));
+            }
+        });
         let form = self.clone();
         // Field Return takes precedence over dialog keys. In particular a
         // blank Mac pin still validates while the Save button is disabled.
         field.on_submit_once_with_modifiers(move |keys| {
-            if keys == SubmitModifiers::default() && (index == 0 || form.inline()) {
+            if keys == SubmitModifiers::default()
+                && (index == 0
+                    || (emoji && generation == form.emoji_generation.get())
+                    || form.inline())
+            {
                 form.save();
             }
         });
@@ -594,6 +710,17 @@ impl Form {
         let draft = self.committed.clone();
         let live = self.clone();
         let form = self.clone();
+        // Preset clicks supersede even queued edits from the previous input.
+        // Keep the same native field for all typing and composition updates.
+        let emoji = |ui: &mut Ui| {
+            let generation = self.emoji_generation.clone();
+            let form = self.clone();
+            ui.for_each_keyed(
+                move || vec![generation.get()],
+                |key| *key,
+                move |ui, _| form.field(ui, 1),
+            );
+        };
         preset_grid::render(
             ui,
             self.mac,
@@ -602,11 +729,15 @@ impl Form {
             } else {
                 RESET_PROFILE
             }),
+            self.owner
+                .normalize
+                .as_ref()
+                .map(|_| &emoji as &dyn Fn(&mut Ui)),
             move || draft.with(|d| d.preset),
             move || live.active(),
             move |preset| {
                 if visible() {
-                    form.sync(Change::Preset(preset));
+                    batch(|| form.sync(Change::Preset(preset)));
                 }
             },
         );
@@ -631,7 +762,7 @@ impl Form {
                 ui.style(|| style! {gap:6});
                 ui.decorative_text(|| "Profile name".into())
                     .style(move || style! {secondary_text:mac});
-                form.text[1].set(form.committed.with(|draft| draft.names[1].clone()));
+                form.text[1].set(form.committed.with(|draft| draft.fields[1].clone()));
                 form.field(ui, 1);
                 if mac {
                     ui.text(|| "Created together with this Space.".into())

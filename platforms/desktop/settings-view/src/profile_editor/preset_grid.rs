@@ -12,6 +12,7 @@ fn section(
     ui: &mut Ui,
     mac: bool,
     reset: Option<impl Fn() + 'static>,
+    emoji: Option<&dyn Fn(&mut Ui)>,
     enabled: impl Fn() -> bool + 'static,
     viewport: impl FnOnce(&mut Ui),
 ) {
@@ -24,13 +25,25 @@ fn section(
             ui.decorative_text(|| "Icon".into())
                 .style(|| style! {secondary_text:true,font_size:11,font_weight:500,shrink:0});
             scroll(ui);
+            if let Some(field) = emoji {
+                ui.separator(eidos::Orientation::Horizontal);
+                ui.row(style! {gap:8,shrink:0,align:Align::Center}, |ui| {
+                    ui.decorative_text(|| "Emoji".into())
+                        .style(|| style! {grow:1});
+                    field(ui);
+                });
+            }
         });
     } else if let Some(reset) = reset {
         ui.column(style! {gap:10,shrink:0}, |ui| {
             scroll(ui);
-            ui.row(style! {shrink:0}, |ui| {
+            ui.row(style! {shrink:0,gap:6,align:Align::Center}, |ui| {
                 ui.button("Use Default", reset)
                     .style(move || style! {enabled:enabled()});
+                if let Some(field) = emoji {
+                    ui.column(style! {grow:1}, |_| {});
+                    field(ui);
+                }
             });
         });
     } else {
@@ -42,6 +55,7 @@ pub(super) fn render(
     ui: &mut Ui,
     mac: bool,
     reset: Option<i32>,
+    emoji: Option<&dyn Fn(&mut Ui)>,
     selected: impl Fn() -> i32 + Clone + 'static,
     enabled: impl Fn() -> bool + Clone + 'static,
     choose: impl Fn(i32) + Clone + 'static,
@@ -52,7 +66,7 @@ pub(super) fn render(
         let pick = choose.clone();
         move || pick(value)
     });
-    section(ui, mac, reset, enabled.clone(), |ui| {
+    section(ui, mac, reset, emoji, enabled.clone(), |ui| {
         ui.row(style! {}, |ui| {
             let gap = if mac { 6 } else { 5 };
             let grid = ui.grid(

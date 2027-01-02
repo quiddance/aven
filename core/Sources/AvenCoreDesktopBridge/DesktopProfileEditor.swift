@@ -28,18 +28,29 @@ final class DesktopProfileEditor {
     private weak var owner: DesktopWorkspace?
     private let mode: Mode
     private let icons: Bool
+    private let emoji: Bool
+    private let windows: Bool
 
-    init(navigation: Navigation, owner: DesktopWorkspace, mode: Mode, icons: Bool = false) {
+    init(navigation: Navigation, owner: DesktopWorkspace, mode: Mode, icons: Bool = false, emoji: Bool = false) {
         access = Access(.profiles, navigation: navigation, owner: owner)
         self.owner = owner
         self.mode = mode
-        self.icons = icons
+        self.icons = icons || emoji
+        self.emoji = emoji
+        windows = true
     }
 
-    init(navigation: Navigation, macSource: UUID, mode: Mode, icons: Bool = false) {
+    init(navigation: Navigation, macSource: UUID, mode: Mode, icons: Bool = false, emoji: Bool = false) {
         access = Access(.profiles, navigation: navigation, macSource: macSource)
         self.mode = mode
-        self.icons = icons
+        self.icons = icons || emoji
+        self.emoji = emoji
+        windows = false
+    }
+
+    /// Normalize only committed input. Validation independently checks the supplied draft.
+    func normalizeEmoji(_ raw: String) -> String {
+        windows ? raw : String(raw.prefix(1))
     }
 
     func retire() { editor.retire() }
@@ -82,7 +93,7 @@ final class DesktopProfileEditor {
         guard
             editor.bind(
                 evidence, profile: selected.profile, in: workspace, style: evidence.style, editing: mode == .edit,
-                initialPreset: initialPreset)
+                emoji: emoji, initialPreset: initialPreset)
         else { return nil }
         return workspace
     }
@@ -103,18 +114,23 @@ final class DesktopProfileEditor {
     /// Validate the initial field and every subsequent committed edit. A rejected edit
     /// must never leave an earlier name submittable.
     func validate(
-        revision observed: UInt64, name: String, preset: Int? = nil, current host: Navigation.Host, admitted: Bool,
+        revision observed: UInt64, name: String, preset: Int? = nil, emoji: String? = nil,
+        current host: Navigation.Host, admitted: Bool,
         availability: Availability
     ) -> UInt64? {
         guard let evidence = editor.authority, var copy = read(evidence.scope, host, admitted, availability)
         else { return nil }
-        return editor.validate(revision: observed, name: name, preset: preset) { draft, original in
+        return editor.validate(revision: observed, name: name, preset: preset, emoji: emoji) { draft, original in
             let icon: String?
             if preset == -2 {
                 // Explicit Windows reset also clears a custom opening icon.
                 icon = nil
             } else if let preset, preset != -1 {
                 icon = SpaceSymbols.presets[preset].symbol
+            } else if let emoji {
+                // WinUI passes the raw field to the shared settings draft, which trims it.
+                let value = windows ? emoji.trimmingCharacters(in: .whitespacesAndNewlines) : emoji
+                icon = value.isEmpty ? nil : value
             } else {
                 icon = originalIcon(original, style: evidence.style)
             }

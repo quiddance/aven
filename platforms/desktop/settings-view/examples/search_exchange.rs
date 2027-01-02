@@ -583,6 +583,7 @@ fn space_profile(windows: bool) {
 enum NameForm {
     Profile,
     ProfileIcons,
+    ProfileEmoji,
     EditProfile,
     Space,
     SpaceIcons,
@@ -593,12 +594,13 @@ enum NameForm {
 
 fn name_editor(windows: bool, purpose: NameForm) {
     use aven_settings_view::profile_editor::ProfileEditor;
+    let emoji = purpose == NameForm::ProfileEmoji;
     let icons = purpose == NameForm::ProfileIcons;
     let space_icons = purpose == NameForm::SpaceIcons;
     let space = purpose == NameForm::Space || space_icons;
     let pin = purpose == NameForm::PinnedUrl;
     let primary = match purpose {
-        NameForm::Profile | NameForm::ProfileIcons => "Create Profile",
+        NameForm::Profile | NameForm::ProfileIcons | NameForm::ProfileEmoji => "Create Profile",
         NameForm::EditProfile | NameForm::PinnedUrl => "Save",
         _ => "Create",
     };
@@ -622,7 +624,25 @@ fn name_editor(windows: bool, purpose: NameForm) {
             emit(draft.to_string().as_bytes());
             serde_json::from_str(&line()).unwrap()
         };
-    let mut editor = if icons {
+    let mut editor = if emoji {
+        ProfileEditor::mount_with_emoji(
+            &mut ui,
+            &line(),
+            |_| true,
+            |raw| {
+                emit(&serde_json::to_vec(raw).unwrap());
+                serde_json::from_str(&line()).unwrap()
+            },
+            |revision, name, preset, emoji| {
+                let draft = serde_json::json!({
+                    "revision":revision, "name":name, "preset":preset, "emoji":emoji
+                });
+                emit(draft.to_string().as_bytes());
+                serde_json::from_str(&line()).unwrap()
+            },
+            emit,
+        )
+    } else if icons {
         ProfileEditor::mount_with_icons(
             &mut ui,
             &line(),
@@ -674,7 +694,10 @@ fn name_editor(windows: bool, purpose: NameForm) {
     } else if windows
         && matches!(
             purpose,
-            NameForm::Profile | NameForm::EditProfile | NameForm::ProfileIcons
+            NameForm::Profile
+                | NameForm::EditProfile
+                | NameForm::ProfileIcons
+                | NameForm::ProfileEmoji
         )
     {
         "Profile name"
@@ -727,6 +750,18 @@ fn name_editor(windows: bool, purpose: NameForm) {
         let toggle = control(&ui, "Choose Space icon");
         assert!(click(&mut ui, toggle));
     }
+    const CUSTOM: &str = "👩🏽‍🚀";
+    if emoji {
+        let field = control(&ui, "Emoji");
+        composition(&mut ui, field, true);
+        assert!(!click(&mut ui, original));
+        composition(&mut ui, field, false);
+        edit(&mut ui, field, "👩🏽‍🚀x");
+        if windows {
+            assert!(!click(&mut ui, original));
+            edit(&mut ui, field, CUSTOM);
+        }
+    }
     if icons || space_icons {
         let home = control(&ui, "Home");
         assert!(click(&mut ui, home));
@@ -751,6 +786,14 @@ fn name_editor(windows: bool, purpose: NameForm) {
     }
     let retry_frame = |revision| {
         let data = line();
+        if emoji {
+            let value = serde_json::from_str::<serde_json::Value>(&data).unwrap();
+            let expected = if revision == 2 { (-1, CUSTOM) } else { (1, "") };
+            assert_eq!(
+                value["icons"],
+                serde_json::json!({"selected":expected.0, "emoji":expected.1})
+            );
+        }
         if icons || space_icons {
             let value = serde_json::from_str::<serde_json::Value>(&data).unwrap();
             let expected = if !windows || revision == 2 {
@@ -800,7 +843,19 @@ fn name_editor(windows: bool, purpose: NameForm) {
             .iter()
             .any(|n| n.label == "Profile name" && n.text == "  Studio  "));
     }
-    if icons {
+    if emoji {
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == "Emoji" && n.text == CUSTOM));
+        let home = control(&ui, "Home");
+        assert!(click(&mut ui, home));
+        assert!(ui
+            .inspect()
+            .iter()
+            .any(|n| n.label == "Emoji" && n.text.is_empty()));
+    }
+    if icons || emoji {
         let retry = button(&ui, primary);
         assert!(click(&mut ui, retry));
         assert!(editor.apply(3, Some(retry_frame(3).as_bytes())));
@@ -1144,6 +1199,7 @@ fn preferences_window(window: &Id, windows: bool) {
                     );
                     if revision == 14 {
                         name_editor(windows, NameForm::ProfileIcons);
+                        name_editor(windows, NameForm::ProfileEmoji);
                         name_editor(windows, NameForm::Space);
                         name_editor(windows, NameForm::SpaceIcons);
                         space_profile(windows);
