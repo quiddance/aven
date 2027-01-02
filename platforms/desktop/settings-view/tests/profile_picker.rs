@@ -1,3 +1,5 @@
+#[path = "support/layout.rs"]
+mod layout;
 #[path = "support/menus.rs"]
 pub mod menus;
 #[path = "support/profile_menu.rs"]
@@ -235,40 +237,6 @@ fn bounded_owner_labels_never_become_action_keys_or_survive_redaction() {
     assert!(!ui.inspect().iter().any(|n| n.label == "Browsing profile"));
 }
 
-fn layout(ui: &mut Ui, width: f32, frames: &mut std::collections::HashMap<u32, eidos::Frame>) {
-    unsafe extern "C" fn measure(
-        _: *mut std::ffi::c_void,
-        _: u32,
-        _: f32,
-        _: f32,
-    ) -> eidos::UiSize {
-        eidos::UiSize {
-            width: 96.,
-            height: 18.,
-        }
-    }
-    let mut updates = eidos::Frames::default();
-    // SAFETY: The synthetic UI stays live while copying each changed absolute frame.
-    unsafe {
-        assert_eq!(eidos_ui_updates(ui, &mut Commands::default()), 1);
-        assert_eq!(
-            eidos::eidos_ui_layout(
-                ui,
-                width,
-                176.,
-                Some(measure),
-                std::ptr::null_mut(),
-                &mut updates
-            ),
-            1
-        );
-        for index in 0..updates.len {
-            let frame = *updates.data.add(index);
-            frames.insert(frame.id, frame);
-        }
-    }
-}
-
 #[test]
 fn header_keeps_the_same_controls_and_count_when_resized() {
     for style in ["mac", "windows"] {
@@ -282,7 +250,7 @@ fn header_keeps_the_same_controls_and_count_when_resized() {
         let id = choice(&ui);
         let mut frames = std::collections::HashMap::new();
         for width in [560., 460., 479., 480., 560.] {
-            layout(&mut ui, width, &mut frames);
+            layout::layout(&mut ui, width, 176., &mut frames);
             assert_eq!(id, choice(&ui));
             let label = frames[&caption.id];
             let control = frames[&id];

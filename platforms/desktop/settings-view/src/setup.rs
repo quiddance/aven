@@ -1,7 +1,7 @@
 //! Inactive Getting Started choices. Only the setup owner can change its draft.
 use crate::preferences::{Binding, Group, ICON_FONT};
 use aven_desktop_identity::Id;
-use eidos::{signal, style, untrack, Align, ButtonVariant, Justify, Signal, Ui, Wrap};
+use eidos::{signal, style, untrack, Align, ButtonVariant, GridTrack, Justify, Signal, Ui, Wrap};
 use serde::Deserialize;
 use std::{cell::RefCell, rc::Rc};
 
@@ -33,10 +33,13 @@ pub struct SetupBlocking {
 
 impl SetupBlocking {
     /// Supply a fresh setup session, independent of regular Privacy controls.
+    /// The host measures the available choice row including its padding,
+    /// after removing the surrounding panel margins and card border.
     pub fn mount(
         ui: &mut Ui,
         window: &str,
         session: &str,
+        row_width: Signal<f32>,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
         let about = Rc::new(RefCell::new(signal(false)));
@@ -63,7 +66,7 @@ impl SetupBlocking {
                         })
                             .style(|| style! {font_size:16});
                     }
-                    choices.rows(ui, &binding);
+                    choices.rows(ui, &binding, &row_width);
                     if mac {
                         ui.column(style! {gap:8}, |ui| disclosure(ui, state.borrow().clone()));
                     } else {
@@ -111,7 +114,7 @@ impl SetupBlocking {
 }
 
 impl Choices {
-    fn rows(&self, ui: &mut Ui, binding: &Binding) {
+    fn rows(&self, ui: &mut Ui, binding: &Binding, row_width: &Signal<f32>) {
         let mac = self.mac;
         // Aven Interface Icons: shield.lefthalf.filled and hand.raised.
         for (title, field, checked, icon, detail) in [
@@ -130,32 +133,47 @@ impl Choices {
                 "Less cross-site tracking.",
             ),
         ] {
-            ui.row(
-                style! {align:Align::Center,justify:Justify::SpaceBetween,wrap:Wrap::Wrap,
-                padding_y:12,padding_x:if mac{0}else{16},min_height:if mac{0}else{56},
-                gap_x:if mac{12}else{16},gap_y:8},
-                |ui| {
-                    if mac {
-                        ui.decorative_text(move || icon.into()).style(
-                            || style! {font_family:ICON_FONT,font_size:22,foreground:0x1A4AE6FF},
-                        );
-                    }
-                    ui.column(style! {gap:4,grow:1}, |ui| {
-                        ui.decorative_text(move || title.into()).style(move || {
-                            if mac {
-                                style! {font_size:15,font_weight:600}
-                            } else {
-                                style! {font_size:14}
-                            }
-                        });
+            let content = |ui: &mut Ui| {
+                if mac {
+                    ui.decorative_text(move || icon.into()).style(
+                        || style! {font_family:ICON_FONT,font_size:22,foreground:0x1A4AE6FF},
+                    );
+                }
+                ui.column(style! {gap:4,grow:1}, |ui| {
+                    ui.decorative_text(move || title.into()).style(move || {
                         if mac {
-                            ui.text(move || detail.into())
-                                .style(|| style! {font_size:12,secondary_text:true});
+                            style! {font_size:15,font_weight:600}
+                        } else {
+                            style! {font_size:14}
                         }
                     });
-                    binding.switch(ui, title, field, checked, self.enabled);
-                },
-            );
+                    if mac {
+                        ui.text(move || detail.into())
+                            .style(|| style! {font_size:12,secondary_text:true});
+                    }
+                });
+                binding.switch(ui, title, field, checked, self.enabled);
+            };
+            if mac {
+                ui.row(
+                    style! {align:Align::Center,justify:Justify::SpaceBetween,wrap:Wrap::Wrap,
+                    padding_y:12,gap_x:12,gap_y:8},
+                    content,
+                );
+            } else {
+                let width = row_width.clone();
+                ui.grid(style! {}, content).style(move || {
+                    // WinUI SettingsRow moves the same switch below its label
+                    // when the measured row is strictly narrower than 420.
+                    let mut columns = vec![GridTrack::fraction(1.)];
+                    if width.get() >= 420. {
+                        columns.push(GridTrack::default());
+                    }
+                    style! {align:Align::Center,align_content:Justify::Center,justify_items:Align::Start,
+                    padding_y:12,padding_x:16,min_height:56,gap_x:16,gap_y:8,
+                    grid_columns:columns}
+                });
+            }
         }
     }
 }

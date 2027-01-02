@@ -35,10 +35,15 @@ the controls. Drop the group on exit.
 The preview excludes the surrounding wizard, artwork panel, navigation,
 imports, saving, telemetry and live blocking changes. It uses stock controls
 without custom motion or focus requests. Eidos `20a9906b` has no switch
-accessibility hint setter. Mac details remain separate text. The shared
-wrapping layout uses the Windows row padding and minimum height. Exact
-420-unit reflow, themed card brushes, native focus, screen reader output and
-visual parity remain unverified.
+accessibility hint setter. Mac details remain separate text.
+
+The owner supplies the measured choice row width as a reactive signal,
+including row padding and excluding the surrounding margins and card
+border. Windows uses one grid column below 420 units and places the switch
+8 units below its label, aligned left. At 420 units and above the same switch
+moves to the right of the label. Resizing leaves the draft and current grant
+intact. Themed card brushes, native focus, screen reader output and visual
+parity remain unverified.
 
 Review on 2 January 2027 UTC used Aven `c5e7bf46` for
 [Mac setup](../../platforms/macos/Sources/AvenUI/BrowserMigrationSetup.swift),
@@ -47,6 +52,8 @@ Review on 2 January 2027 UTC used Aven `c5e7bf46` for
 [Windows rows](../../platforms/windows/WinUI/SettingsStyle.h) and
 [Aven Interface Icons](../../platforms/desktop/icons/aven_font_icons.h).
 [Headless tests](../../platforms/desktop/settings-view/tests/support/setup.rs)
-cover switch values, availability, retirement and disclosure.
+cover switch values, availability, retirement and disclosure. The Windows
+layout test keeps the window at 740 units while the row resizes through
+400, 419, 420 and 421 units, then returns to 419.
 The [paired exchange](../../platforms/desktop/settings-view/examples/search_exchange.rs)
 requests each change in turn and checks the owner's refreshed values.

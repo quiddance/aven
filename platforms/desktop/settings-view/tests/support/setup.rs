@@ -9,7 +9,15 @@ const DETAIL: &str = concat!(
 );
 
 fn view(ui: &mut Ui, output: Rc<RefCell<Vec<String>>>) -> SetupBlocking {
-    let setup = SetupBlocking::mount(ui, WINDOW, SESSION, move |wire| {
+    with_width(ui, output, eidos::signal(460.))
+}
+
+fn with_width(
+    ui: &mut Ui,
+    output: Rc<RefCell<Vec<String>>>,
+    width: eidos::Signal<f32>,
+) -> SetupBlocking {
+    let setup = SetupBlocking::mount(ui, WINDOW, SESSION, width, move |wire| {
         output
             .borrow_mut()
             .push(String::from_utf8(wire.to_vec()).unwrap())
@@ -181,4 +189,60 @@ fn invalid_setup_frames_retire_the_switches() {
         assert!(!ui.inspect().iter().any(|n| n.kind == 11));
     }
     assert!(events.borrow().is_empty());
+}
+
+#[path = "layout.rs"]
+mod layout;
+
+#[test]
+fn windows_moves_the_same_switches_at_the_measured_row_breakpoint() {
+    let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 740., 500.);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let width = eidos::signal(400.);
+    let panel = width.clone();
+    let mut setup = None;
+    ui.column(eidos::style! {}, |ui| {
+        setup = Some(with_width(ui, events.clone(), width.clone()));
+    })
+    .style(move || eidos::style! {width:panel.get()});
+    let mut setup = setup.unwrap();
+    assert!(setup.apply(
+        1,
+        Some(
+            frame(1, "windows", [true, false], true)
+                .to_string()
+                .as_bytes()
+        )
+    ));
+    let nodes = ui.inspect();
+    let controls = LABELS.map(|name| node(&ui, name));
+    let labels = LABELS.map(|name| nodes.iter().find(|n| n.text == name).unwrap().id);
+    let mut bounds = std::collections::HashMap::new();
+    for size in [400., 419., 420., 421., 419.] {
+        width.set(size);
+        layout::layout(&mut ui, 740., 500., &mut bounds);
+        assert_eq!(LABELS.map(|name| node(&ui, name)), controls);
+        for (label, control) in labels.into_iter().zip(controls) {
+            let label = bounds[&label];
+            let control = bounds[&control];
+            if size < 420. {
+                assert_eq!(label.x, control.x);
+                assert_eq!(
+                    label.y + label.height + 8.,
+                    control.y,
+                    "{size} {label:?} {control:?}"
+                );
+            } else {
+                assert_eq!(label.y, control.y);
+                assert!(label.x + label.width + 16. <= control.x);
+                assert_eq!(control.x + control.width + 16., size);
+            }
+        }
+    }
+    assert!(events.borrow().is_empty());
+    assert!(toggle(&mut ui, controls[1], true));
+    assert_eq!(
+        events.take(),
+        [format!("1|{WINDOW}|{SESSION}|1|setupTrackers|1")]
+    );
 }
