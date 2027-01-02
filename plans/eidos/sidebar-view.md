@@ -525,3 +525,55 @@ exercise hidden pins, profile changes, stale completions and limits.
 [Shared tests](../../platforms/desktop/sidebar-view/tests/support/artwork.rs)
 check narrow layout, movement, activation and byte bounds. The [menu test](../../platforms/desktop/sidebar-view/tests/tab_menu.rs)
 checks the same retained row after replacing its icon.
+
+## New Tab row · QUI-830
+
+The [shared New Tab row](../../platforms/desktop/sidebar-view/src/new_tab.rs)
+retains the existing button and request to open the command bar. Both
+layouts place the plus and a secondary label in a 36-unit row. The leading
+inset is 12 on Mac and 10 on Windows. The Mac preview uses an 8-unit gap
+pending visual verification. The symbol has no independent focus or action.
+Rebinding updates help and the Windows accelerator without changing the
+button's name. Unbound shortcuts and rejected current help restore just
+“New Tab”. Old presentations cannot update the new button.
+
+[The owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSidebarIntents.swift)
+resolves the regular shortcut from current workspace overrides. Mac supplies
+keyboard-layout mapping, availability and display functions. Windows reuses
+the [shortcut formatter](../../core/Sources/AvenCoreDesktopBridge/DesktopShortcuts.swift)
+with the host's ASCII casing rule for unmapped keys. Existing callers retain
+their prior formatting.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`,
+[Mac row](../../platforms/macos/Sources/AvenUI/TabSidebar.swift),
+[Mac help](../../platforms/macos/Sources/AvenKit/AvenStore.swift),
+[WinUI row](../../platforms/windows/WinUI/SidebarStyle.h),
+[accelerator](../../platforms/windows/WinUI/TitleBar.h) and
+[shortcut names](../../platforms/windows/chromium/window.cc).
+[Row checks](../../platforms/desktop/sidebar-view/tests/support/new_tab.rs)
+and [owner checks](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSidebarIntentTests.swift)
+cover defaults, rebinding, disabling, old settings, retirement and malformed
+help. Native keyboard handling, motion and the paired visual check are open.
+
+## Plain folder disclosure · QUI-831
+
+For visible, unmarked ordinary folders, the [scoped transfer](../../core/Sources/AvenCoreDesktopBridge/DesktopSidebarTransfer.swift)
+includes a positive flag. Custom marks and service folders stay on the
+previous presentation. No mark text crosses this boundary. The existing
+folder button handles activation and announces the path and expanded or
+collapsed state. The [shared drawing](../../platforms/desktop/sidebar-view/src/folder.rs)
+places the front and back panels around one hinge. It shows the settled
+state immediately in both motion settings. The current draft has no clock
+for the native 180 ms transition. The Eidos team owns the reusable animation
+work. The Windows palette and Mac light and dark approximations still need
+comparison against the real sidebar surface.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`,
+[FolderIcon](../../platforms/macos/Sources/AvenUI/FolderIcon.swift),
+[FolderGeometry](../../platforms/windows/WinUI/FolderGeometry.h)
+and [SidebarIcons](../../platforms/windows/WinUI/SidebarIcons.h).
+[Transfer checks](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopSidebarTransferTests.swift)
+and [row checks](../../platforms/desktop/sidebar-view/tests/support/folder.rs)
+exercise both endpoints, eligibility, replacement and activation. Partial
+disclosure announcements, native keyboard traversal, assistive technology,
+custom badges, line joins and frame timing remain unverified.
