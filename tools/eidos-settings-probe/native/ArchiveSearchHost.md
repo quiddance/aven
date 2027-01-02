@@ -29,7 +29,7 @@ restore service or live archive is involved.
 ## Execution and limits
 
 Use the Mac host build procedure in [Archive.md](Archive.md) with the
-matching Eidos #62 checkout (`85be105919e6dbd590ebceedea246ba84f9fe7ea`), `ArchiveSearchProbe.h`, `ArchiveSearchHost.swift`
+matching Eidos #62 checkout (`4091166d1f655ca0daa9aff422c18529466edf58`), `ArchiveSearchProbe.h`, `ArchiveSearchHost.swift`
 and an arm64 archive exporting `aven_archive_search_probe_create`.
 Sign on the host. Stage only the verified executable and run
 `./ArchiveSearchHost --guest-archive` in the disposable Aqua guest

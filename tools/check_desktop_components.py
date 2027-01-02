@@ -13,7 +13,7 @@ import folio_build
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ROOT / ".local/desktop-components"
-EIDOS = "85be105919e6dbd590ebceedea246ba84f9fe7ea"
+EIDOS = "4091166d1f655ca0daa9aff422c18529466edf58"
 WINDOWS = "aarch64-pc-windows-msvc"
 CRATES = (
     "platforms/desktop/identity",
