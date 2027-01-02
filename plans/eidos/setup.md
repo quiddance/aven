@@ -138,3 +138,35 @@ The setup tests cover stale grants, invalid frames, disclosure, one-shot
 selection and attribution to a synthetic replacement catalog. Both styles
 in the paired exchange inspect radio state before and after changing the
 draft from DuckDuckGo to Microsoft Bing.
+
+## Native setup checks · QUI-880
+
+On 2 January 2027 UTC, Aven `2a9637c0` with Eidos `20a9906b`
+passed two isolated AppKit and two hidden WinUI ARM64 runs. Both
+[Mac](../../tools/eidos-settings-probe/native/WorkspaceHost.swift)
+and [Windows](../../tools/eidos-settings-probe/native/windows/WorkspaceHost.cpp)
+use the same [synthetic setup fixture](../../tools/eidos-settings-probe/src/setup.rs)
+after the original workspace checks. All native links were built on Mac.
+Each setup page receives three ordered samples and then an empty withdrawal.
+The host checks the emitted action against the exact expected bytes.
+Only the fixture receives events. The probe cannot import files, save settings,
+change associations or use a personal profile.
+
+- Change the two blocking choices separately. Check the Mac explanation
+  and the unavailable Windows state.
+- Request a default-browser change. Check the unavailable Mac action,
+  Windows launch failure and retry, then completion without a live action.
+- Choose Microsoft Bing then Google. Check the Mac explanation, single
+  selection, no duplicate requests and withdrawal.
+- Reject callbacks from retired controls. The Windows radio replay is
+  exercised after final withdrawal. The Mac fixture also retains old targets
+  across refreshes.
+
+The Mac host SHA-256 was
+`2cf7aa749e28a3ce5b8e05aa39277063bf1e4c92128a1963bdcdbb70bcdfeafd`.
+The Windows host SHA-256 was
+`5e116315755c1b2a3e46af0f6af3d019d485ff61fa5f88be9c1f89152679083c`.
+
+The hosts invoke native controls programmatically. Physical input, keyboard
+focus continuity, speech, exact visual comparisons, motion and real system
+integration remain open.
