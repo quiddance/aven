@@ -134,6 +134,16 @@ The [Mac](native/Download.md) compact row uses simulated hover. The
 [Windows](native/windows/download.md) Library row also has Actions.
 Expect only `reveal` for token 11 and row 50 in the fixture UUID series.
 
+QUI-857 adds two fresh 420 × 400 [Library roots](src/download_filter.rs)
+using the same window and platform. The filter factory takes `rows`,
+`matches`, then zero bytes. Require the same search editor with Example
+and the same Filter Downloads button through the first two snapshots.
+The empty factory takes `empty` and then zero bytes with a blank field.
+Both withdraw all controls on clear and must emit no intents.
+See the [AppKit](native/Download.md#library-results--qui-857) and
+[WinUI](native/windows/download.md#library-results--qui-857) checks.
+The markers represent synthetic snapshots and never carry user data.
+
 Based on Aven `d16efae1`, the [row contract](../../plans/eidos/download-view.md)
 and [Eidos #30](https://github.com/quiddance/eidos/tree/d84dfb3d28c3e7cc82c2e0981520506b98865706)
 on 31 December 2026. These synthetic inputs cannot establish physical hover,
@@ -197,7 +207,7 @@ Check native definitions with Xcode LLVM. Expect one strong text definition of e
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 for lib in .local/rust/aarch64-apple-darwin/debug/libaven_settings_probe.a .local/rust/aarch64-pc-windows-msvc/debug/aven_settings_probe.lib; do
   xcrun llvm-nm --no-llvm-bc --defined-only --extern-only "$lib" |
-    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_download_reveal_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_mac_search_probe_create|aven_mac_search_session_create|aven_about_probe_create|aven_archive_probe_create|aven_command_probe_create|aven_switcher_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
+    grep -E ' [A-Z] _?(eidos_app_create|aven_lorica_privacy|aven_lorica_page|aven_find_create|aven_find_presented_create|aven_settings_probe_create|aven_desktop_probe_create|aven_toolbar_probe_create|aven_permission_probe_create|aven_download_probe_create|aven_download_reveal_probe_create|aven_download_filter_probe_create|aven_download_empty_probe_create|aven_search_probe_create|aven_closed_search_probe_create|aven_mac_search_probe_create|aven_mac_search_session_create|aven_about_probe_create|aven_archive_probe_create|aven_command_probe_create|aven_switcher_probe_create|eidos_ui_updates|eidos_ui_snapshot)$'
 done
 ```
 

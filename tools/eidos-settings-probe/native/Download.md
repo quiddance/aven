@@ -6,7 +6,7 @@ A click must disable playback immediately. A second click cannot produce a dupli
 
 ## Host build
 
-Use Apple Silicon and Xcode. Build the combined [settings probe archive](../README.md) with [Eidos #63](https://github.com/quiddance/eidos/tree/20a9906bec507fdef34b48486c455684b91b7be5), requiring one strong definition each of `aven_download_probe_create` and `aven_download_reveal_probe_create`. Use the [Mac Find build](../../eidos-find-probe/visual/macos/README.md) reference AvenKit objects, module maps and matching AppKit host library. Verify the reference icon source and catalog against the candidate. Set `debug` to the reference Swift debug directory, `host` to the EidosHost module directory and `lib` to the verified ARM64 archive. In zsh from the Aven root run the following without launching the executable.
+Use Apple Silicon and Xcode. Build the combined [settings probe archive](../README.md) with [Eidos #63](https://github.com/quiddance/eidos/tree/20a9906bec507fdef34b48486c455684b91b7be5), requiring one strong definition each of `aven_download_probe_create`, `aven_download_reveal_probe_create`, `aven_download_filter_probe_create` and `aven_download_empty_probe_create`. Use the [Mac Find build](../../eidos-find-probe/visual/macos/README.md) reference AvenKit objects, module maps and matching AppKit host library. Verify the reference icon source and catalog against the candidate. Set `debug` to the reference Swift debug directory, `host` to the EidosHost module directory and `lib` to the verified ARM64 archive. In zsh from the Aven root run the following without launching the executable.
 
 ```zsh
 set -e
@@ -59,3 +59,26 @@ PASS Downloads AppKit rows, playback, deferred resume and clear
 
 Signed probe SHA-256 `546f2ad6588478ec51e4af71c543a0576e8bcc365df6a53389b3b6386a270053`.
 Archive SHA-256 `536946dfc17bf05e65a3589c9cd6926674ee9fff313b2330387c4f953c6f8a0f`.
+
+## Library results · QUI-857
+
+On 2 January 2027 UTC, two isolated runs of signed host `b039ac10`
+with main `40c5a02f` resources and Eidos `20a9906b` passed. For the
+[current protocol](../README.md#download-protocol), also stage
+[AvenIcons.ttf](../../../assets/icons/AvenIcons.ttf) and its
+[license](../../../assets/icons/LICENSE) beside the executable. Verify
+both digests in the guest. Registration lasts only for this process.
+Use a fresh temporary home per run. Expect the following line before
+the Reveal and playback lines in each run.
+
+```text
+PASS Downloads AppKit Library filter, day, empty states and clear
+```
+
+The probe checks the wide 14-point filter template and bold 48-point
+empty icon from [AvenIcon](../../../platforms/macos/Sources/AvenUI/AvenIcon.swift),
+field contents, names, Clear Search visibility, label order and control
+withdrawal. No keyboard or menu interaction was attempted.
+
+Signed probe SHA-256 `265967de75a6075c3a78da0de032933ce9c3a4c21e4a67d5b45abebff02247ae`.
+Archive SHA-256 `85b8322e5d0b64b1bb98e22c916bd2b10f3b5a88a5d000cc851c64b2efc5a9e2`.

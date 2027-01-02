@@ -243,3 +243,13 @@ The [paired exchange](../../tools/eidos-download-check/main.swift)
 checks image filtering, reset and explicit search clearing. Synthetic
 checks do not establish native wrapping, localized date parity,
 scroll position, keyboard focus or screen reader output.
+
+## Native Library checks · QUI-857
+
+On 2 January 2027 UTC the [AppKit](../../tools/eidos-settings-probe/native/Download.md#library-results--qui-857)
+and [WinUI](../../tools/eidos-settings-probe/native/windows/download.md#library-results--qui-857)
+checks passed twice each. Both hosts retained the editor and Filter
+button while replacing Today and its file with No Matches. A separate
+blank field showed No Downloads Yet. The final snapshot withdrew the
+field, button and results. These checks inspect controls. They do not
+open the menu, type, compare rendered pixels or exercise a live download.

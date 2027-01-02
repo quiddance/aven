@@ -78,3 +78,20 @@ Only the scoped Reveal proposal can arrive. No menu is presented.
 
 Probe SHA-256 `abbeddc2777af41810b464c6d90204f5a993f35c210c5b4eba22c2056933edf2`.
 Archive SHA-256 `73acc3dd4c8a9cce1ba6da5c27783f4f928e6263f06764ebd312280419650c66`.
+
+## Library results · QUI-857
+
+On 2 January 2027 UTC, two hidden Windows ARM64 runs of `5a620a63`
+with Eidos `20a9906b` passed. The [two Library roots](../../README.md#download-protocol)
+use the same verified runtime, font and license as playback and Reveal.
+Check the input value, Filter Downloads, Clear Search visibility,
+level-two Today heading and polite empty title. Require the same field
+and filter across the change to No Matches. Both roots must withdraw
+all controls without sending actions. Each run also prints the following line.
+
+```text
+PASS: WinUI Library filter, day, empty states and clear
+```
+
+Probe SHA-256 `17b3b9efe2a9197cf873b0e64a47e54984a9ca5a56e030f228c9d742ec2df5f9`.
+Archive SHA-256 `68e3ae7051379dc1076b7d70fe0e4eed08f2d3997889d88fad5aeba19a069161`.
