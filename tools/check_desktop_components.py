@@ -60,6 +60,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopConnectionBindingTests",
     "AvenCoreDesktopBridgeTests.DesktopDownloadHoverTests",
     "AvenCoreDesktopBridgeTests.DesktopDownloadRowsTests",
+    "AvenCoreDesktopBridgeTests.DesktopDynamicPreviewTests",
     "AvenCoreDesktopBridgeTests.DesktopFindIntentsTests",
     "AvenCoreDesktopBridgeTests.DesktopFolderPreviewTests",
     "AvenCoreDesktopBridgeTests.DesktopHistoryPresentationTests",
@@ -313,7 +314,10 @@ def check_command(swift, cargo):
 
 def check_library(swift, cargo):
     exchange(*build_peers(swift, cargo, "library", "archive_exchange"))
-    print("Library: verified archive selections, history paging and folder search without browser effects", flush=True)
+    print(
+        "Library: verified archive selections, history paging, folder search and dynamic Essential actions without browser effects",
+        flush=True,
+    )
 
 
 def check_sidebar(swift, cargo):

@@ -143,7 +143,7 @@ impl Drop for LibraryField {
     }
 }
 
-fn glyph(ui: &mut Ui, icon: char, size: f32) {
+pub(super) fn glyph(ui: &mut Ui, icon: char, size: f32) {
     let family = if cfg!(target_os = "windows") {
         "ms-appx:///AvenIcons.ttf#Aven Interface Icons"
     } else {
