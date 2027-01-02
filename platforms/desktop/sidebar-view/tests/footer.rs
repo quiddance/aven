@@ -21,23 +21,60 @@ fn data() -> Footer {
     }
 }
 type Events = Rc<RefCell<Vec<Intent>>>;
-fn mount(footer: Footer) -> (Ui, FooterView, Events) {
-    let mut ui = Ui::new("Footer", "space.aven.component", 320., 44.);
+// NonNull is neither Send nor Sync. Only the creating thread can use or
+// release the app, including when a test assertion unwinds.
+struct Root(std::ptr::NonNull<Ui>);
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        // SAFETY: mount transfers sole ownership of a successful create_app.
+        unsafe { eidos::eidos_ui_destroy(self.0.as_ptr()) };
+    }
+}
+
+impl Root {
+    fn inspect(&self) -> Vec<eidos::NodeSnapshot> {
+        // SAFETY: this root is live. Only owned snapshots leave this call.
+        unsafe { self.0.as_ref() }.inspect()
+    }
+
+    fn updates(&mut self) -> &[eidos::Command] {
+        let mut commands = Commands::default();
+        // SAFETY: the live root owns the batch. The exclusive borrow prevents
+        // another host call until this slice and its nested data are consumed.
+        unsafe {
+            assert_eq!(eidos_ui_updates(self.0.as_ptr(), &mut commands), 1);
+            if commands.len == 0 {
+                return &[];
+            }
+            std::slice::from_raw_parts(commands.data, commands.len)
+        }
+    }
+}
+
+fn mount(footer: Footer) -> (Root, FooterView, Events) {
     let events = Events::default();
     let output = events.clone();
-    let view = FooterView::mount(&mut ui, move |event| output.borrow_mut().push(event));
-    ui.on_snapshot(|_| Ok(()));
-    assert!(view.apply(Some(footer)));
-    (ui, view, events)
+    let mut mounted = None;
+    let app = eidos::create_app(|| {
+        let mut ui = Ui::new("Footer", "space.aven.component", 320., 44.);
+        let view = FooterView::mount(&mut ui, move |event| output.borrow_mut().push(event));
+        ui.on_snapshot(|_| Ok(()));
+        assert!(view.apply(Some(footer)));
+        mounted = Some(view);
+        ui
+    });
+    let root = Root(std::ptr::NonNull::new(app).expect("footer construction failed"));
+    (root, mounted.unwrap(), events)
 }
-fn button(ui: &Ui, label: &str) -> u32 {
+fn button(ui: &Root, label: &str) -> u32 {
     ui.inspect().iter().find(|n| n.label == label).unwrap().id
 }
-fn click(ui: &mut Ui, id: u32) {
+fn click(ui: &mut Root, id: u32) {
     // SAFETY: synchronous empty input on this test's live root.
     unsafe {
         eidos_ui_event(
-            ui,
+            ui.0.as_ptr(),
             id,
             0,
             Bytes {
@@ -48,20 +85,12 @@ fn click(ui: &mut Ui, id: u32) {
         );
     }
 }
-fn selection(ui: &mut Ui) -> Vec<(u32, bool)> {
-    let mut commands = Commands::default();
-    let mut changes = Vec::new();
-    // SAFETY: read only this update batch before any other UI call.
-    unsafe {
-        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
-        for i in 0..commands.len {
-            let c = &*commands.data.add(i);
-            if c.op == 35 {
-                changes.push((c.id, c.checked != 0));
-            }
-        }
-    }
-    changes
+fn selection(ui: &mut Root) -> Vec<(u32, bool)> {
+    ui.updates()
+        .iter()
+        .filter(|c| c.op == 35)
+        .map(|c| (c.id, c.checked != 0))
+        .collect()
 }
 
 #[test]
@@ -197,13 +226,10 @@ fn windows_downloads_uses_one_decorative_catalog_font_icon() {
     assert!(icon.label.is_empty());
     assert_eq!(icon.text, "note");
 
-    let mut commands = Commands::default();
-    // SAFETY: the test owns the root and reads each nonempty byte slice
-    // synchronously, before another call could replace the command buffer.
+    let batch = ui.updates();
+    // SAFETY: both expected strings are nonempty and the borrowed batch
+    // remains live throughout the byte comparisons.
     unsafe {
-        assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
-        assert!(commands.len > 0);
-        let batch = std::slice::from_raw_parts(commands.data, commands.len);
         let mut bindings = batch.iter().filter(|command| command.op == 105);
         let books = bindings.next().unwrap();
         assert!(bindings.next().is_none());
@@ -232,23 +258,24 @@ fn dropping_footer_releases_callback_owner_while_ui_is_alive() {
     drop(ui);
 }
 
-fn appearance(ui: &mut Ui) -> std::collections::HashMap<u32, eidos::Appearance> {
-    let mut commands = Commands::default();
-    let mut updates = std::collections::HashMap::new();
-    // SAFETY: inspect only scalar appearance properties on this thread.
-    unsafe {
-        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
-        for i in 0..commands.len {
-            let c = &*commands.data.add(i);
-            if c.op == 5 {
-                updates.insert(c.id, c.appearance);
-            }
-        }
-    }
-    updates
+fn appearance(ui: &mut Root) -> std::collections::HashMap<u32, eidos::Appearance> {
+    ui.updates()
+        .iter()
+        .filter(|c| c.op == 5)
+        .map(|c| {
+            // Never retain the borrowed font-family buffer across updates.
+            (
+                c.id,
+                eidos::Appearance {
+                    font_family: Bytes::default(),
+                    ..c.appearance
+                },
+            )
+        })
+        .collect()
 }
 
-fn environment(ui: &mut Ui, scheme: u32, contrast: u32) {
+fn environment(ui: &mut Root, scheme: u32, contrast: u32) {
     let raw: Vec<_> = [2, scheme, 1, contrast, 0xfada22ff, 0x102030ff]
         .into_iter()
         .flat_map(u32::to_le_bytes)
@@ -257,7 +284,7 @@ fn environment(ui: &mut Ui, scheme: u32, contrast: u32) {
     unsafe {
         assert_eq!(
             eidos::eidos_ui_environment(
-                ui,
+                ui.0.as_ptr(),
                 Bytes {
                     data: raw.as_ptr(),
                     len: raw.len()
@@ -278,7 +305,7 @@ fn idle_footer_tracks_the_selected_space_and_native_palette_in_place() {
         footer.spaces[0].icon = "\u{F04D}".into();
         footer.spaces[1].icon = "\u{F10A}".into();
         let (mut ui, view, _) = mount(footer.clone());
-        let ids = |ui: &Ui| {
+        let ids = |ui: &Root| {
             ["Downloads", "Space A", "Space B", "Create New"].map(|label| button(ui, label))
         };
         let controls = ids(&ui);
@@ -346,20 +373,12 @@ fn idle_footer_tracks_the_selected_space_and_native_palette_in_place() {
     }
 }
 
-fn feedback(ui: &mut Ui) -> std::collections::HashMap<u32, (u8, u32, u32, i32)> {
-    let mut commands = Commands::default();
-    let mut output = std::collections::HashMap::new();
-    // SAFETY: copy feedback values from this synchronous update batch.
-    unsafe {
-        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
-        for index in 0..commands.len {
-            let c = &*commands.data.add(index);
-            if c.op == 50 {
-                output.insert(c.id, (c.checked, c.kind, c.index, c.parent));
-            }
-        }
-    }
-    output
+fn feedback(ui: &mut Root) -> std::collections::HashMap<u32, (u8, u32, u32, i32)> {
+    ui.updates()
+        .iter()
+        .filter(|c| c.op == 50)
+        .map(|c| (c.id, (c.checked, c.kind, c.index, c.parent)))
+        .collect()
 }
 
 #[test]
@@ -367,7 +386,7 @@ fn footer_feedback_follows_selection_and_palette_without_rebinding() {
     for platform in [Platform::Mac, Platform::Windows] {
         let mut footer = Footer { platform, ..data() };
         let (mut ui, view, events) = mount(footer.clone());
-        let ids = |ui: &Ui| {
+        let ids = |ui: &Root| {
             ["Downloads", "Space A", "Space B", "Create New"].map(|label| button(ui, label))
         };
         let controls = ids(&ui);
