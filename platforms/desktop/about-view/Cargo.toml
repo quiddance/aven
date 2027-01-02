@@ -1,0 +1,10 @@
+[package]
+name = "aven-about-view"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+eidos = { path = "../../../../eidos/crates/eidos" }

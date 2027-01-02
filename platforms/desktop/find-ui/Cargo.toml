@@ -1,0 +1,19 @@
+[package]
+name = "aven-find-ui"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+eidos = { path = "../../../../eidos/crates/eidos" }
+
+[features]
+apple-templates = []
+apple-submit-selection = ["apple-templates"]
+button-feedback = []
+windows-accelerator = []
+windows-palette = []
+localized-counts = ["eidos/integer-format"]
+macos-swiftui-count = []

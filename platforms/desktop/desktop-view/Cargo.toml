@@ -1,0 +1,30 @@
+[package]
+name = "aven-desktop-view"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+aven-download-view = { path = "../download-view" }
+aven-library-view = { path = "../library-view" }
+aven-settings-view = { path = "../settings-view" }
+aven-command-ui = { path = "../command-ui" }
+aven-find-wire = { path = "../find-wire" }
+aven-sidebar-ui = { path = "../sidebar-ui" }
+aven-command-view = { path = "../command-view" }
+aven-find-ui = { path = "../find-ui" }
+aven-sidebar-view = { path = "../sidebar-view" }
+aven-toolbar-view = { path = "../toolbar-view" }
+eidos = { path = "../../../../eidos/crates/eidos" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+
+[features]
+apple-templates = ["aven-find-ui/apple-templates"]
+apple-submit-selection = ["apple-templates", "aven-find-ui/apple-submit-selection"]
+button-feedback = ["aven-find-ui/button-feedback"]
+windows-accelerator = ["aven-find-ui/windows-accelerator"]
+windows-palette = ["aven-find-ui/windows-palette"]
+localized-counts = ["aven-find-ui/localized-counts", "aven-find-wire/localized-counts"]

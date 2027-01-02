@@ -99,6 +99,17 @@ private final class DesktopDownloads {
 
     private static func isAbsolutePath(_ path: String) -> Bool {
         #if os(Windows)
+            return DesktopDownloadPath.isAbsolute(path, windows: true)
+        #else
+            return DesktopDownloadPath.isAbsolute(path, windows: false)
+        #endif
+    }
+}
+
+enum DesktopDownloadPath {
+    static func isAbsolute(_ path: String, windows: Bool) -> Bool {
+        let components: [Substring]
+        if windows {
             if path.hasPrefix("\\\\") {
                 guard !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
                     return false
@@ -123,11 +134,11 @@ private final class DesktopDownloads {
             guard prefix.count == 3, (65...90).contains(prefix[0]) || (97...122).contains(prefix[0]),
                 prefix[1] == 58, prefix[2] == 47 || prefix[2] == 92
             else { return false }
-            let components = path.dropFirst(3).split { $0 == "/" || $0 == "\\" }
-        #else
+            components = path.dropFirst(3).split { $0 == "/" || $0 == "\\" }
+        } else {
             guard path.hasPrefix("/") else { return false }
-            let components = path.split(separator: "/")
-        #endif
+            components = path.split(separator: "/")
+        }
         return !components.isEmpty && !components.contains { $0 == "." || $0 == ".." }
     }
 }
@@ -211,8 +222,13 @@ public func desktopDownloadsActivity(
 
 @c(aven_core_download_age)
 public func desktopDownloadAge(_ started: Double, _ now: Double) -> UnsafeMutablePointer<CChar>? {
-    guard (0...253_402_300_799).contains(started), (0...253_402_300_799).contains(now) else { return nil }
-    return copyString(
-        DownloadPresentation.age(
-            started: Date(timeIntervalSince1970: started), now: Date(timeIntervalSince1970: now)))
+    boundedDownloadAge(started, now).map(copyString)
+}
+
+let downloadTimestampRange: ClosedRange<Double> = 0...253_402_300_799
+
+func boundedDownloadAge(_ started: Double, _ now: Double) -> String? {
+    guard downloadTimestampRange.contains(started), downloadTimestampRange.contains(now) else { return nil }
+    return DownloadPresentation.age(
+        started: Date(timeIntervalSince1970: started), now: Date(timeIntervalSince1970: now))
 }

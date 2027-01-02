@@ -76,6 +76,12 @@ func desktopWindowsShortcutController(
     )
 }
 
+func desktopWindowsCatalogBindings(_ overrides: [String: ShortcutOverride]?) -> [BrowserCommand: [ShortcutBinding]] {
+    var bindings = desktopWindowsShortcuts(overrides, scope: .regular)
+    bindings[.closeRecentTab] = desktopWindowsShortcuts(overrides, scope: .recentTabs)[.closeRecentTab]
+    return bindings
+}
+
 func desktopWindowsShortcuts(
     _ overrides: [String: ShortcutOverride]?, scope: DesktopShortcutScope
 ) -> [BrowserCommand: [ShortcutBinding]] {
@@ -89,6 +95,16 @@ private func desktopShortcutToken(_ overrides: [String: ShortcutOverride]?) thro
 }
 
 func desktopShortcutDisplay(_ binding: ShortcutBinding) -> String {
+    desktopShortcutText(binding) { $0.uppercased() }
+}
+
+/// The Windows window host uses ToUpperASCII for unnamed shortcut keys.
+/// Valid bindings contain one UTF-16 unit, including unmapped legacy keys.
+func desktopWindowsHintDisplay(_ binding: ShortcutBinding) -> String {
+    desktopShortcutText(binding) { $0.utf8.count == 1 ? $0.uppercased() : $0 }
+}
+
+private func desktopShortcutText(_ binding: ShortcutBinding, fallback: (String) -> String) -> String {
     let names = [
         "\r": "Enter", "\u{8}": "Backspace", "\u{F72E}": "Print Screen",
         "\t": "Tab", "\u{1B}": "Esc", " ": "Space", "\u{F700}": "Up", "\u{F701}": "Down",
@@ -98,7 +114,7 @@ func desktopShortcutDisplay(_ binding: ShortcutBinding) -> String {
     let scalar = binding.key.unicodeScalars.first?.value ?? 0
     let key =
         names[binding.key]
-        ?? ((0xF704...0xF71B).contains(scalar) ? "F\(scalar - 0xF704 + 1)" : binding.key.uppercased())
+        ?? ((0xF704...0xF71B).contains(scalar) ? "F\(scalar - 0xF704 + 1)" : fallback(binding.key))
     let flags = [(UInt(1 << 18), "Ctrl"), (UInt(1 << 19), "Alt"), (UInt(1 << 17), "Shift"), (UInt(1 << 20), "Win")]
     return (flags.compactMap { binding.modifiers & $0.0 == 0 ? nil : $0.1 } + [key]).joined(separator: "+")
 }
@@ -133,10 +149,7 @@ public func desktopShortcutCatalog(
         workspace = owner.snapshot
     }
     guard let workspace else { return nil }
-    let regular = desktopWindowsShortcuts(workspace.shortcutOverrides(for: .windows), scope: .regular)
-    let recent = desktopWindowsShortcuts(workspace.shortcutOverrides(for: .windows), scope: .recentTabs)
-    var bindings = regular
-    bindings[.closeRecentTab] = recent[.closeRecentTab]
+    let bindings = desktopWindowsCatalogBindings(workspace.shortcutOverrides(for: .windows))
     func title(_ command: BrowserCommand) -> String { workspace.shortcutTitle(command, on: .windows) }
     let commands = workspace.matchingShortcuts(query, on: .windows, bindings: bindings, display: desktopShortcutDisplay)
         .filter(desktopWindowsShortcutImplemented)

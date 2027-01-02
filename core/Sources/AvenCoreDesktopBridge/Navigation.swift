@@ -115,6 +115,14 @@ public func disposeString(_ value: UnsafeMutablePointer<CChar>?) {
 
 // Existing AvenTab storage is shared with macOS (whose image bytes can be TIFF).
 let desktopFaviconByteLimit = 1_048_576
+
+extension AvenTab {
+    var desktopStoredFavicon: Data? {
+        guard let faviconData, !faviconData.isEmpty, faviconData.count <= desktopFaviconByteLimit else { return nil }
+        return faviconData
+    }
+}
+
 public typealias DesktopFaviconVisitor =
     @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>, UnsafePointer<UInt8>?, Int32) -> Void
 
@@ -136,9 +144,8 @@ public func visitDesktopTabFavicon(
     guard child == nil || window != nil else { return WorkspaceStatus.invalid.rawValue }
     var status = WorkspaceStatus.invalid
     func publish(_ source: AvenTab) {
-        let stored = source.faviconData ?? Data()
         // Unusable saved image bytes must not hide a valid custom text icon.
-        let data = stored.count <= desktopFaviconByteLimit ? stored : Data()
+        let data = source.desktopStoredFavicon ?? Data()
         (source.icon ?? "").withCString { icon in
             data.withUnsafeBytes { bytes in
                 visitor(context, icon, bytes.bindMemory(to: UInt8.self).baseAddress, Int32(data.count))

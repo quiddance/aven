@@ -6,7 +6,7 @@ private enum DesktopTrafficEdit: Int32 {
 }
 
 extension DesktopWorkspace {
-    fileprivate func lockedTrafficSpaces(in workspace: Workspace) -> Set<UUID> {
+    func lockedTrafficSpaces(in workspace: Workspace) -> Set<UUID> {
         Set(workspace.spaces.filter { !protectedAccess.isAccessible($0) }.map(\.id))
     }
 }

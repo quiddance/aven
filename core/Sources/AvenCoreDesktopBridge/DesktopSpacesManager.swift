@@ -28,6 +28,27 @@ enum DesktopSpacesManagerOperation: Int32 {
     case folderOptions = 40, createSubfolder, moveFolder, indentFolder, outdentFolder
 }
 
+/// Shared with the regular sidebar. Preserve Space order, including identical path labels.
+struct DesktopFolderOptions: Equatable {
+    struct Destination: Equatable {
+        let id: UUID
+        let path: String
+    }
+    let create, top: Bool
+    let destinations: [Destination]
+
+    init?(_ space: AvenSpace, folder: UUID) {
+        guard let source = space.folders.first(where: { $0.id == folder }), source.live == nil else { return nil }
+        let tree = FolderTree(pathsIn: space)
+        let allowed = tree.destinations(for: folder)
+        destinations = space.folders.filter { allowed.contains($0.id) }.map {
+            Destination(id: $0.id, path: tree.label($0.id))
+        }
+        create = tree.canContain(folder)
+        top = source.parentID != nil
+    }
+}
+
 extension AvenTab {
     // A live folder owns its destinations. Ordinary pins and Essentials use
     // the same saved-address policy in the sidebar and Spaces Manager.
@@ -49,6 +70,10 @@ extension AvenTab {
 
     var desktopSharedEssentialFlag: UInt32 {
         isSharedEssential ? 1 << 16 : 0
+    }
+
+    var canMoveDesktopTab: Bool {
+        !isSharedEssential && liveItem == nil && pendingWebNavigation != true
     }
 
     var canSetDesktopWebsiteProfile: Bool {
@@ -225,12 +250,12 @@ extension DesktopWorkspace {
 
 // The shared editor also accepts native destinations such as file URLs.
 // Desktop saved pins must be returnable through the web navigation adapter.
-private func desktopPinnedAddressValid(_ text: String) -> Bool {
+func desktopPinnedAddressValid(_ text: String) -> Bool {
     BrowserEditorInput.pinnedURL(text).map(isDesktopPage) ?? false
 }
 
 // Empty restores the website icon. A composed emoji is one Character.
-private func desktopTabIconValid(_ text: String) -> Bool {
+func desktopTabIconValid(_ text: String) -> Bool {
     text.isEmpty || (SpaceSymbols.accepts(text) && text.first?.isWhitespace == false)
 }
 
@@ -282,15 +307,11 @@ public func applyDesktopSpacesManager(
                 owner.revision == revision, owner.commandRevisions(in: child?.id)?.rows == rows,
                 owner.spaceIsAccessible(space), let snapshot = owner.commandSnapshot(in: child?.id),
                 let source = snapshot.spaces.first(where: { $0.id == space }),
-                let folder = source.folders.first(where: { $0.id == row }), folder.live == nil
+                let choices = DesktopFolderOptions(source, folder: row)
             else { throw WorkspaceStatus.invalid }
-            let tree = FolderTree(pathsIn: source)
-            let allowed = tree.destinations(for: row)
-            let destinations = source.folders.filter { allowed.contains($0.id) }.map {
-                ["id": $0.id.uuidString, "path": tree.label($0.id)]
-            }
             let options: [String: Any] = [
-                "create": tree.canContain(row), "top": folder.parentID != nil, "destinations": destinations,
+                "create": choices.create, "top": choices.top,
+                "destinations": choices.destinations.map { ["id": $0.id.uuidString, "path": $0.path] },
             ]
             let data = try JSONSerialization.data(withJSONObject: options)
             outcome(.ok, status: status, error: error)
@@ -458,7 +479,7 @@ extension Workspace {
                 | (isDesktopPage(tab.url) ? 0 : 8) | (tab.pendingWebNavigation == true ? 128 : 0)
                 | tab.desktopRowActionFlags
                 | (space.protection == nil && tab.canSetDesktopWebsiteProfile ? 1 << 11 : 0)
-                | (!tab.isSharedEssential && tab.liveItem == nil && tab.pendingWebNavigation != true ? 1 << 12 : 0),
+                | (tab.canMoveDesktopTab ? 1 << 12 : 0),
             muted: tab.muted == true, pinAway: tab.isAwayFromPinnedURL)
     }
 

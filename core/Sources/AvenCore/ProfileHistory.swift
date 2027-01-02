@@ -52,7 +52,7 @@
                 try read { visit in
                     rows += 1
                     guard let visit, visit.time >= cutoff, let url = URL(string: visit.url),
-                        let destination = ProfileHistory.destination(for: url)
+                        let destination = HistoryMatch.profileDestination(for: url)
                     else { return }
                     let address = destination.url.absoluteString
                     times[address, default: []].insert(visit.time)
@@ -109,7 +109,7 @@
         package func record(
             _ url: URL, title: String, profile: UUID, visitedAt: Date, isTitleUpdate: Bool = false
         ) throws {
-            guard let destination = Self.destination(for: url),
+            guard let destination = HistoryMatch.profileDestination(for: url),
                 visitedAt.timeIntervalSince1970.isFinite,
                 visitedAt >= cutoff,
                 clearedAt[profile].map({ visitedAt > $0 }) ?? true
@@ -164,7 +164,7 @@
                             "visited": sqlite3_column_double(statement, 2),
                             "visits": Int(sqlite3_column_int64(statement, 3)),
                         ]),
-                    Self.historyAddress(row.url) == row.url
+                    row.isProfileHistoryDestination
                 {
                     rows.append(row)
                 }
@@ -230,33 +230,7 @@
             return connection
         }
 
-        package static func historyAddress(_ url: URL) -> URL? { destination(for: url)?.url }
-
-        private static func destination(for url: URL) -> (url: URL, hasSensitiveFields: Bool)? {
-            guard url.absoluteString.utf8.count <= 16_384,
-                url.user == nil, url.password == nil, WebsiteProfile.host(of: url) != nil,
-                var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            else { return nil }
-            let sensitiveFields: Set<String> = [
-                "access_token", "api_key", "apikey", "auth", "auth_token", "authorization", "client_secret", "code",
-                "credential", "credentials", "id_token", "jwt", "otp", "pass", "passwd", "password", "refresh_token",
-                "secret", "session_token", "signature", "sig", "token",
-            ]
-            var hasSensitiveFields = parts.fragment != nil
-            if let items = parts.percentEncodedQueryItems {
-                let publicItems = items.filter {
-                    let decoded = $0.name.removingPercentEncoding ?? $0.name
-                    let name = decoded.lowercased().replacingOccurrences(of: "-", with: "_")
-                    return !sensitiveFields.contains(name) && !name.hasSuffix("_token") && !name.hasSuffix("_signature")
-                }
-                if publicItems.count < items.count {
-                    hasSensitiveFields = true
-                    parts.percentEncodedQueryItems = publicItems.isEmpty ? nil : publicItems
-                }
-            }
-            parts.fragment = nil
-            return parts.url.map { ($0, hasSensitiveFields) }
-        }
+        package static func historyAddress(_ url: URL) -> URL? { HistoryMatch.profileDestination(for: url)?.url }
 
         private static func lookup(terms: [Substring], limit: Int, offset: Int, frequent: Bool) -> (
             String, [HistoryDatabase.Value]

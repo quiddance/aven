@@ -99,6 +99,14 @@ public typealias FolderVisitor =
         UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, UInt32, Int32, Double
     ) -> Void
 
+extension AvenTab {
+    func desktopFolderTitle(in id: UUID, paths: FolderTree) -> String {
+        folderID.flatMap { parent in
+            parent == id ? nil : paths.label(parent) + " › " + displayTitle
+        } ?? displayTitle
+    }
+}
+
 final class DesktopWorkspace {
     struct Revisions {
         var rows: UInt64 = 0
@@ -878,10 +886,7 @@ final class DesktopWorkspace {
                 | (paths.path(to: id)?.contains(where: \.collapsed) == true ? Flag.collapsed : 0)
         ).visitFolder(visitor, context: context)
         for (tab, profile, visited) in members {
-            let title =
-                tab.folderID.flatMap { parent in
-                    parent == id ? nil : paths.label(parent) + " › " + tab.displayTitle
-                } ?? tab.displayTitle
+            let title = tab.desktopFolderTitle(in: id, paths: paths)
             Row(
                 kind: .folderTab, id: tab.id.uuidString, containerID: id.uuidString, profileID: profile.uuidString,
                 title: title, url: tab.url.absoluteString, icon: tab.icon ?? "",
@@ -988,6 +993,10 @@ final class DesktopWorkspace {
             guard !visiting, let workspace = session.snapshot(in: window) else { throw WorkspaceStatus.invalid }
             _ = try placed(workspace)
         }
+    }
+
+    func toolbarNavigation(window: UUID, page: @escaping () -> DesktopPageNavigation.Page?) -> DesktopPageNavigation {
+        DesktopPageNavigation(window: window, session: session, privateWindow: false, page: page)
     }
 
     func matchesOpener(for tab: UUID, opener: UUID, in window: UUID?) -> Bool {
@@ -1154,12 +1163,25 @@ final class DesktopWorkspace {
     }
 
     func validateSplitCommand(in child: UUID?, space: UUID, selected: UUID, split: AvenSplit?) throws {
+        guard try splitCommandAvailability(in: child, space: space, selected: selected, split: split) == .ready
+        else { throw WorkspaceStatus.invalid }
+    }
+
+    enum SplitAvailability: String, Encodable { case ready, noPage, full }
+
+    func splitCommandAvailability(
+        in child: UUID?, space: UUID, selected: UUID?, split: AvenSplit?
+    ) throws -> SplitAvailability {
         guard !visiting, !hasPresentedQuickView(in: child),
             let snapshot = commandSnapshot(in: child), snapshot.selectedSpaceID == space,
             let index = snapshot.spaceIndex(space), snapshot.spaces[index].selectedTabID == selected,
-            snapshot.spaces[index].activeSplit == split, snapshot.spaces[index].visibleTabIDs.count < SplitLayout.limit
+            snapshot.spaces[index].activeSplit == split
         else { throw WorkspaceStatus.invalid }
-        try validateSplitMembers(snapshot.spaces[index].visibleTabIDs, in: snapshot, space: index)
+        guard selected != nil else { return .noPage }
+        let members = snapshot.spaces[index].visibleTabIDs
+        guard members.count < SplitLayout.limit else { return .full }
+        try validateSplitMembers(members, in: snapshot, space: index)
+        return .ready
     }
 
     func splitRegularWindow(
@@ -1589,6 +1611,18 @@ final class DesktopWorkspace {
         quickViews[id] = (window, source, page, profile, nil)
         auxiliaryPages.insert(page)
         return id
+    }
+
+    /// DesktopQuickViewActions checks host admission and the selected source. Windows can
+    /// remount its retained child without changing the lifecycle's last registered quickViewID.
+    func matchesQuickView(id: UUID, page: UUID, source: UUID, profile: UUID, window: UUID) -> Bool {
+        guard !visiting, let preview = quickViews[id], preview.window == window,
+            preview.source == source, preview.profile == profile, preview.page == page,
+            preview.closeRequest == nil, tabCloses[source] == nil, profileIsAccessible(profile),
+            !quickViews.contains(where: { $0.key != id && $0.value.window == window && $0.value.source == source }),
+            let lifecycle = session.auxiliarySessions(in: window)
+        else { return false }
+        return lifecycle.owner(of: id) == source && !lifecycle.isClosing(id)
     }
 
     func retainsQuickView(source: UUID, profile: UUID, in child: UUID?) -> Bool {

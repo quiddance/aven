@@ -184,6 +184,10 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
     public var glanceGlobalShortcut = false
     public var glanceModifierClick = true
     public var externalLinksInGlance = true
+    public static func isValidGlanceArchiveHours(_ hours: Int) -> Bool {
+        [0, 1, 6, 12, 24, 168, 720].contains(hours)
+    }
+
     public var glanceArchiveHours = 6
     public var quickViewShiftClick = true
     public var quickViewHoverModifier = QuickViewHoverModifier.shift
@@ -243,7 +247,7 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
         externalLinksInGlance = (try? values.decode(Bool.self, forKey: .externalLinksInGlance)) ?? true
         glanceArchiveHours =
             (try? values.decode(Int.self, forKey: .glanceArchiveHours)).flatMap {
-                [0, 1, 6, 12, 24, 168, 720].contains($0) ? $0 : nil
+                Self.isValidGlanceArchiveHours($0) ? $0 : nil
             } ?? 6
         quickViewShiftClick = (try? values.decode(Bool.self, forKey: .quickViewShiftClick)) ?? true
         tabSwitcher = (try? values.decode(TabSwitcherPreferences.self, forKey: .tabSwitcher)) ?? .init()

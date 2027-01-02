@@ -43,6 +43,12 @@ private final class LiveMailbox: @unchecked Sendable {
     }
 }
 
+extension DynamicEssentialPreferences {
+    func badgeCount(for state: EssentialPreviewState) -> Int {
+        badges ? state.items.count : 0
+    }
+}
+
 final class DesktopIntegrationReads {
     private struct Preview {
         let profile: UUID
@@ -134,6 +140,17 @@ final class DesktopIntegrationReads {
         status[id] = nil
     }
 
+    /// Read the current session without requesting a page or changing retry timing.
+    func cachedPreview(tab: UUID, profile: UUID, source: EssentialSource) -> EssentialPreviewState? {
+        guard let entry = previews[tab] else { return .init() }
+        guard entry.profile == profile, entry.source == source else { return nil }
+        var state = entry.state
+        if case .preview(let active, _) = pending?.read, active == tab {
+            state.refreshing = true
+        }
+        return state
+    }
+
     func preview(_ input: IntegrationData, spaces: [AvenSpace]) throws -> IntegrationData {
         guard let id = input.id("id"),
             let space = spaces.first(where: { $0.tabs.contains(where: { $0.id == id && $0.isEssential }) }),
@@ -170,7 +187,7 @@ final class DesktopIntegrationReads {
             else { throw WorkspaceStatus.invalid }
             return ["open": source.navigationURL(for: item.url).absoluteString, "profile": space.profileID.uuidString]
         }
-        let count = prefs.badges ? state.items.count : 0
+        let count = prefs.badgeCount(for: state)
         if op == "badge" { return ["count": count] }
         var result = DesktopIntegrations.options(tab)
         result["title"] = source.service.name

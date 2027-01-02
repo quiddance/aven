@@ -1,0 +1,134 @@
+[
+  {
+    "frame": {
+      "version": 1,
+      "window": "AAAAAAAA-BBBB-CCCC-DDDD-000000000001",
+      "session": "AAAAAAAA-BBBB-CCCC-DDDD-000000000002",
+      "revision": 1,
+      "enabled": true,
+      "rows": [
+        {
+          "id": 1,
+          "title": "General"
+        },
+        {
+          "id": 2,
+          "title": "Identity 🗝"
+        },
+        {
+          "id": 3,
+          "title": "Privacy",
+          "group": "Browsing"
+        },
+        {
+          "id": 4,
+          "title": "Profiles",
+          "group": "Browsing"
+        },
+        {
+          "id": 5,
+          "title": "Passwords & Autofill",
+          "group": "Browsing"
+        },
+        {
+          "id": 6,
+          "title": "Links",
+          "group": "Browsing"
+        },
+        {
+          "id": 7,
+          "title": "Live Folders",
+          "group": "Browsing"
+        },
+        {
+          "id": 8,
+          "title": "Dynamic Essentials",
+          "group": "Browsing"
+        },
+        {
+          "id": 9,
+          "title": "Shortcuts",
+          "group": "App"
+        },
+        {
+          "id": 10,
+          "title": "Dock Icon",
+          "group": "App"
+        },
+        {
+          "id": 11,
+          "title": "Advanced",
+          "group": "App"
+        }
+      ],
+      "selected": 1,
+      "back": "Back to General"
+    },
+    "selectIcon": "1|AAAAAAAA-BBBB-CCCC-DDDD-000000000001|AAAAAAAA-BBBB-CCCC-DDDD-000000000002|1|10",
+    "back": "1|AAAAAAAA-BBBB-CCCC-DDDD-000000000001|AAAAAAAA-BBBB-CCCC-DDDD-000000000002|1|0"
+  },
+  {
+    "frame": {
+      "version": 1,
+      "window": "AAAAAAAA-BBBB-CCCC-DDDD-000000000001",
+      "session": "AAAAAAAA-BBBB-CCCC-DDDD-000000000002",
+      "revision": 1,
+      "enabled": true,
+      "rows": [
+        {
+          "id": 1,
+          "title": "General"
+        },
+        {
+          "id": 3,
+          "title": "Privacy",
+          "group": "Browsing"
+        },
+        {
+          "id": 4,
+          "title": "Profiles",
+          "group": "Browsing"
+        },
+        {
+          "id": 5,
+          "title": "Passwords & Autofill",
+          "group": "Browsing"
+        },
+        {
+          "id": 6,
+          "title": "Links",
+          "group": "Browsing"
+        },
+        {
+          "id": 7,
+          "title": "Live Folders",
+          "group": "Browsing"
+        },
+        {
+          "id": 8,
+          "title": "Dynamic Essentials",
+          "group": "Browsing"
+        },
+        {
+          "id": 9,
+          "title": "Shortcuts",
+          "group": "App"
+        },
+        {
+          "id": 10,
+          "title": "App Icon",
+          "group": "App"
+        },
+        {
+          "id": 11,
+          "title": "Advanced",
+          "group": "App"
+        }
+      ],
+      "selected": 1,
+      "back": "Back"
+    },
+    "selectIcon": "1|AAAAAAAA-BBBB-CCCC-DDDD-000000000001|AAAAAAAA-BBBB-CCCC-DDDD-000000000002|1|10",
+    "back": "1|AAAAAAAA-BBBB-CCCC-DDDD-000000000001|AAAAAAAA-BBBB-CCCC-DDDD-000000000002|1|0"
+  }
+]

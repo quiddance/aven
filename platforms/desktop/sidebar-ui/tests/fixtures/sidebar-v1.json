@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "window": "AAAAAAAA-BBBB-CCCC-DDDD-000000000000",
+  "space": "AAAAAAAA-BBBB-CCCC-DDDD-000000000001",
+  "pinsCollapsed": false,
+  "rows": [
+    {
+      "essential": {
+        "tab": {
+          "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000002",
+          "title": "Mail",
+          "active": false,
+          "selected": false
+        }
+      }
+    },
+    {
+      "pin": {
+        "tab": {
+          "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000003",
+          "title": "Pinned",
+          "active": false,
+          "selected": false
+        }
+      }
+    },
+    {
+      "folder": {
+        "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000004",
+        "name": "Работа",
+        "path": "Работа",
+        "depth": 0,
+        "collapsed": true,
+        "live": false,
+        "plain": true
+      }
+    },
+    {
+      "folder": {
+        "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000005",
+        "parent": "AAAAAAAA-BBBB-CCCC-DDDD-000000000004",
+        "name": "東京",
+        "path": "Работа › 東京",
+        "depth": 1,
+        "collapsed": true,
+        "live": false,
+        "plain": true
+      }
+    },
+    {
+      "folderPin": {
+        "tab": {
+          "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000006",
+          "title": "📂 \"Notes\"",
+          "active": false,
+          "selected": true
+        },
+        "folder": "AAAAAAAA-BBBB-CCCC-DDDD-000000000005",
+        "depth": 2
+      }
+    },
+    {
+      "divider": {}
+    },
+    {
+      "newTab": {}
+    },
+    {
+      "regular": {
+        "tab": {
+          "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000007",
+          "title": "Regular",
+          "active": false,
+          "selected": false
+        }
+      }
+    },
+    {
+      "split": {
+        "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000010",
+        "layout": "sideBySide",
+        "panes": [
+          {
+            "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000008",
+            "title": "Left",
+            "active": false,
+            "selected": true
+          },
+          {
+            "id": "AAAAAAAA-BBBB-CCCC-DDDD-000000000009",
+            "title": "Right",
+            "active": true,
+            "selected": false
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+# Inactive toolbar owner · QUI-578
+
+[DesktopToolbarBinding](../../core/Sources/AvenCoreDesktopBridge/DesktopToolbarBinding.swift) scopes the [address](address-owner.md) and [navigation](navigation-view.md) controls to the same regular or private window. A synchronous owner read supplies one authorized selection for both. Return nil on loss of access, closure or uncertainty. Rotate the selection generation on target replacement and rotate the shared epoch on selection, history, load, admission or preference changes, including transitions away and back. A mismatched window, page, document, tab, profile or epoch cannot produce a combined presentation. The workspace supplies the current tab even for a local Folio.
+
+Version 1 sends the independently bound window UUID, increasing revision, page lifetime and the two existing component presentations. Empty and Folio selections have an address button and explicit null navigation. A new native page, generation, selected tab, profile or document advances the page lifetime. The component tokens are independent. A recognized current click consumes both. Unrecognized input leaves current controls available. An expired selection revokes both. Use a resolved target immediately on the same executor, preserving all host admission and unload checks. Never queue, log or persist presentation data.
+
+Call retire on access loss, replacement or close. Stop input and clear both controls at the host on retirement or any failed send, including failed revalidation after delivery. Close the root if a clear cannot be confirmed. Swift invalidation alone cannot remove native content. No native placement, keyboard, editor, routing or production ABI changes are included.
+
+## Verification and provenance
+
+Reviewed 31 December 2026 using Aven `10023c68` with the address fix `efd8df14`, [UI behavior](../../docs/UI_BEHAVIOR.md#address-bar-and-loading), the component contracts above and [shared navigation policy](../../core/Sources/AvenCoreDesktopBridge/DesktopPageNavigation.swift). [Focused Swift tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopToolbarBindingTests.swift) compare [synthetic frames](../../platforms/desktop/toolbar-view/tests/fixtures/toolbar-v1.jsonl) after runtime identity substitutions. They cover stale, failed and mixed deliveries, access, private settings, Folios, empty selection and single-use actions.
+
+The [separate Swift peer](../../tools/eidos-toolbar-check/main.swift) exchanges synthetic lines with the Rust toolbar example. Both presentation modes resolved edit-current, Back, Forward, Stop and Reload in order and rejected replay. This verifies headless byte delivery. Native application behavior, user input and visual results remain unverified.
+
+Use the [component checks](component-check.md) with the pinned Eidos sibling to build both peers and run the two exchanges. The host uses SwiftPM's current bridge object list, a disposable synthetic workspace and anonymous pipes. Only the fixture programs read the frames and events.

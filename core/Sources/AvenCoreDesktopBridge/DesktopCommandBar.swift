@@ -5,7 +5,7 @@ private enum ResultKind: Int32 {
     case provider, navigation, openTab, closedTab, history, suggestion, action, browse, frequent, folio
 }
 
-private enum Submission: Int32 {
+enum DesktopCommandSubmission: Int32 {
     case none, provider, navigate, selectTab, newDocument, action, browse, navigateNewTab
 }
 
@@ -46,7 +46,32 @@ public typealias CommandBarDecorationVisitor =
         UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<UInt8>?, Int32
     ) -> Void
 
-private final class DesktopCommandBar {
+/// Presentation only. IDs are local to one session and lookup, never submission credentials.
+struct DesktopCommandRows: Equatable, Sendable {
+    enum Target: Hashable, Sendable {
+        case provider(UUID), navigation, openTab(UUID), closedTab(UUID), history(URL), suggestion(String)
+        case action(CommandAction.Target), browse, newDocument, frequent(URL), folio(UUID, generation: UUID?)
+    }
+
+    struct Row: Identifiable, Equatable, Sendable {
+        struct ID: Hashable, Sendable {
+            fileprivate let scope: UUID
+            let target: Target
+        }
+
+        let id: ID
+        let title: String
+        let detail: String
+        let hint: String
+        let enabled: Bool
+        let selected: Bool
+    }
+
+    let list: [Row]
+    let frequent: [Row]
+}
+
+final class DesktopCommandBar {
     private static let historyLimit = 20
     private static let countedHistoryLimit = 512 + 64
     private static let nativeSearchRowID = "native-search"
@@ -75,6 +100,7 @@ private final class DesktopCommandBar {
         return shownFrequent[index - listCount]
     }
 
+    private var projectionScope: (lookup: CommandBarSession.Lookup, id: UUID)?
     private var shownLookup: CommandBarSession.Lookup?
     private var catalog: DesktopCommandCatalog?
     private var actionsAllowed: Bool { catalog != nil && !addingSplit && workflow.provider == nil }
@@ -146,7 +172,7 @@ private final class DesktopCommandBar {
     private var historyContextRevision: UInt64?
     private var pendingHistory: (token: UUID, request: CommandBarSession.HistoryRequest)?
 
-    private struct NativeSearch: Equatable {
+    fileprivate struct NativeSearch: Equatable {
         let query: String
         let revision: UInt64
         let state: Int32
@@ -222,7 +248,37 @@ private final class DesktopCommandBar {
 
     func setQuery(_ query: String) {
         guard !visiting, query != workflow.query else { return }
+        replaceQuery(query)
+    }
+
+    /// A committed editor replacement can preserve canonical equality but change the submitted bytes.
+    func setEditorQuery(_ query: String) {
+        guard !visiting, !query.utf8.elementsEqual(workflow.query.utf8) else { return }
+        replaceQuery(query)
+    }
+
+    // Every lookup replacement invalidates editor bindings, including a change back to the same text.
+    private(set) var editorLookup = UUID()
+
+    var acceptsEditorInput: Bool {
+        guard !visiting, !isPrivate, !addingSplit, let workspace, !workspace.visiting,
+            revisions?.context == initialContextRevision, workspace.spaceIsAccessible(spaceID),
+            workspace.profileIsAccessible(profileID), current() != nil
+        else { return false }
+        return true
+    }
+
+    func commitEditorQuery(_ query: String) -> UUID? {
+        guard acceptsEditorInput, !query.utf8.contains(0) else { return nil }
+        setEditorQuery(query)
+        shownRevision = nil
+        return editorLookup
+    }
+
+    private func replaceQuery(_ query: String) {
+        editorLookup = UUID()
         workflow.query = query
+        projectionScope = nil
         shownLookup = nil
         workflow.queryChanged()
         invalidateNativeSearch()
@@ -235,6 +291,8 @@ private final class DesktopCommandBar {
 
     func clearProvider() {
         guard !visiting else { return }
+        projectionScope = nil
+        editorLookup = UUID()
         workflow.clearProvider()
         clearHistory()
         shownRevision = nil
@@ -529,7 +587,146 @@ private final class DesktopCommandBar {
         }
     }
 
+    struct EditorStatus: Encodable, Equatable {
+        enum Empty: String, Encodable { case start, query, commands, provider }
+        let historyUnavailable: Bool
+        let empty: Empty?
+        let provider: String?
+        var split: DesktopWorkspace.SplitAvailability?
+    }
+
+    func editorStatus(rows: DesktopCommandRows, guidance: DesktopCommandTransfer.SplitGuidance?) -> EditorStatus? {
+        let base = editorStatus
+        guard let guidance, acceptsEditorInput, !commandsOnly, let workspace,
+            let row = rows.list.first(where: { $0.selected }), row.enabled
+        else { return base }
+        // Preview runs the existing submission rules on a workflow copy. Switching
+        // an existing tab needs additional destination checks outside this slice.
+        let (kind, _) = resolveSubmission(index: nil, providerOnly: false, asSplit: true, preview: true)
+        guard kind == .navigate else { return base }
+        guard
+            let availability = try? workspace.splitCommandAvailability(
+                in: child, space: spaceID, selected: splitAnchor, split: initialSplit)
+        else { return base }
+        switch (guidance, availability) {
+        case (.available, .ready), (.refused, .full), (.refused, .noPage):
+            var result = base ?? EditorStatus(historyUnavailable: false, empty: nil, provider: nil)
+            result.split = availability
+            return result
+        default: return base
+        }
+    }
+
+    /// Sample only after a validated projection. Enumeration has already retired
+    /// missing providers and cleared history from an obsolete context.
+    var editorStatus: EditorStatus? {
+        guard let shownLookup else { return nil }
+        let unavailable = !localOnly && workflow.historyUnavailable(for: shownLookup)
+        if listCount > 0 {
+            return unavailable ? EditorStatus(historyUnavailable: true, empty: nil, provider: nil) : nil
+        }
+        if let provider = workflow.provider {
+            // Preserve the saved provider and its identity. Only the hint is single-line.
+            var name = ""
+            for scalar in provider.name.unicodeScalars {
+                let separator = scalar.properties.generalCategory == .control || CharacterSet.newlines.contains(scalar)
+                name.unicodeScalars.append(separator ? " " : scalar)
+            }
+            name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return EditorStatus(
+                historyUnavailable: false, empty: name.isEmpty ? .start : .provider,
+                provider: name.isEmpty ? nil : name)
+        }
+        let empty: EditorStatus.Empty
+        if commandsOnly {
+            empty = .commands
+        } else {
+            empty = !addingSplit && !unavailable && !workflow.query.isEmpty ? .query : .start
+        }
+        return EditorStatus(historyUnavailable: unavailable, empty: empty, provider: nil)
+    }
+
+    /// A navigation row can keep the same visible text while the native search URL changes.
+    struct ProjectionStamp: Equatable {
+        fileprivate let rows: UInt64
+        fileprivate let workspace: UInt64?
+        fileprivate let access: UInt64?
+        fileprivate let search: NativeSearch?
+    }
+
+    var projectionStamp: ProjectionStamp? {
+        guard !visiting, let revisions, revisions.context == initialContextRevision,
+            shownRevision == revisions.rows, shownLookup == lookup
+        else { return nil }
+        return ProjectionStamp(
+            rows: revisions.rows, workspace: workspace?.revision, access: workspace?.protectedAccessRevision,
+            search: nativeSearch)
+    }
+
+    func belongs(to owner: DesktopWorkspace, window: UUID, space: UUID) -> Bool {
+        !isPrivate && workspace === owner && (child ?? owner.primaryWindowID) == window && spaceID == space
+    }
+
+    func projectedRows(includeFrequent: Bool = false) -> DesktopCommandRows? {
+        guard !visiting, let revisions, revisions.context == initialContextRevision else { return nil }
+        if isPrivate {
+            guard workspace == nil, child == nil else { return nil }
+        } else {
+            guard let workspace, !workspace.visiting,
+                child == nil || revisions.window?.owner === workspace,
+                workspace.spaceIsAccessible(spaceID), workspace.profileIsAccessible(profileID)
+            else { return nil }
+        }
+        var rows: [(CommandRow, Bool)] = []
+        enumerateRows(includeFrequent: includeFrequent) { row, selected in rows.append((row, selected)) }
+        guard shownRevision == revisions.rows, let shownLookup, shownLookup == lookup else { return nil }
+        let scope = projectionScope.flatMap { $0.lookup == shownLookup ? $0.id : nil } ?? UUID()
+        projectionScope = (shownLookup, scope)
+        var list: [DesktopCommandRows.Row] = []
+        var frequent: [DesktopCommandRows.Row] = []
+        for (index, (row, selected)) in rows.enumerated() {
+            let target: DesktopCommandRows.Target
+            if shownResults.indices.contains(index) {
+                target = projectionTarget(shownResults[index])
+            } else if shownNewDocument && index == shownResults.count {
+                target = .newDocument
+            } else if let match = self.frequent(at: index) {
+                target = .frequent(match.id)
+            } else {
+                return nil
+            }
+            let item = DesktopCommandRows.Row(
+                id: .init(scope: scope, target: target), title: row.title, detail: row.detail,
+                hint: row.action, enabled: row.enabled, selected: selected)
+            if index < listCount { list.append(item) } else { frequent.append(item) }
+        }
+        return DesktopCommandRows(list: list, frequent: frequent)
+    }
+
+    private func projectionTarget(_ item: CommandCatalogRow) -> DesktopCommandRows.Target {
+        switch item {
+        case .folio(let id, _): return .folio(id, generation: folioGenerations[id])
+        case .action(let action): return .action(action.target)
+        case .browse: return .browse
+        case .destination(let result):
+            switch result {
+            case .provider(let provider): return .provider(provider.id)
+            case .navigation: return .navigation
+            case .tab(let tab): return .openTab(tab.id)
+            case .closed(let tab): return .closedTab(tab.id)
+            case .history(let match): return .history(match.id)
+            case .suggestion(let text): return .suggestion(text)
+            }
+        }
+    }
+
     func visit(_ visitor: CommandBarVisitor, context: UnsafeMutableRawPointer?, includeFrequent: Bool = false) {
+        enumerateRows(includeFrequent: includeFrequent) { row, selected in
+            row.visit(visitor, context: context, selected: selected)
+        }
+    }
+
+    private func enumerateRows(includeFrequent: Bool, emit: (CommandRow, Bool) -> Void) {
         guard !visiting else { return }
         let previousLookup = shownLookup
         let previous = shownResults
@@ -540,7 +737,10 @@ private final class DesktopCommandBar {
         shownFrequent = []
         shownNewDocument = false
         guard let revisions, let contextValues = current() else { return }
-        if workflow.retireMissingProvider(in: contextValues.preferences.searchProviders) { clearHistory() }
+        if workflow.retireMissingProvider(in: contextValues.preferences.searchProviders) {
+            editorLookup = UUID()
+            clearHistory()
+        }
         if let historyContextRevision, historyContextRevision != revisions.context { clearHistory() }
         var actions: [CommandAction] = []
         if actionsAllowed, var available = catalog {
@@ -602,21 +802,22 @@ private final class DesktopCommandBar {
                 row = destinationRow(
                     destination, preferences: contextValues.preferences, workspace: contextValues.workspace)
             }
-            row.visit(visitor, context: context, selected: index == workflow.selectedIndex)
+            emit(row, index == workflow.selectedIndex)
         }
         if shownNewDocument {
-            CommandRow(
+            let row = CommandRow(
                 kind: .navigation, id: BrowserCommand.newDocument.rawValue,
                 title: BrowserCommand.newDocument.title, action: "New Document"
             )
-            .visit(visitor, context: context, selected: workflow.selectedIndex == shownResults.count)
+            emit(row, workflow.selectedIndex == shownResults.count)
         }
         for (index, match) in shownFrequent.enumerated() {
-            CommandRow(
+            let row = CommandRow(
                 kind: .frequent, id: String(index + 1), title: match.displayTitle,
                 detail: CommandBarResult.displayAddress(match.url), action: "Frequent site",
                 enabled: canOpen(match.url, workspace: contextValues.workspace)
-            ).visit(visitor, context: context, selected: false)
+            )
+            emit(row, false)
         }
     }
 
@@ -731,7 +932,48 @@ private final class DesktopCommandBar {
             && current() != nil
     }
 
-    func submit(index: Int?, providerOnly: Bool) -> (Submission, String?) {
+    func supportsSubmission(of target: DesktopCommandRows.Target) -> Bool {
+        if case .folio = target { return false }
+        return !addingSplit && !isPrivate
+    }
+
+    private func tabProvider(for selected: CommandCatalogRow, preferences: ProfilePreferences) -> SearchProvider? {
+        let input = desktopNavigation(workflow.query, searchEngine: preferences.searchEngine)
+        return CommandCatalogRow.providerForTab(selected, rows: shownResults, input: input)
+    }
+
+    /// Resolve the same implicit list selection as submit(index: nil). Tab can target a different provider row.
+    func keyboardTarget(in rows: DesktopCommandRows, draft: String, providerOnly: Bool) -> DesktopCommandRows.Target? {
+        let index = workflow.selectedIndex
+        guard !isPrivate, !addingSplit, workflow.query.utf8.elementsEqual(draft.utf8),
+            rows.list.indices.contains(index), rows.list[index].selected
+        else { return nil }
+        let selected = rows.list[index]
+        if providerOnly {
+            guard shownResults.indices.contains(index), let context = current(),
+                let provider = tabProvider(for: shownResults[index], preferences: context.preferences),
+                rows.list.contains(where: { $0.enabled && $0.id.target == .provider(provider.id) })
+            else { return nil }
+            return .provider(provider.id)
+        }
+        guard selected.enabled, supportsSubmission(of: selected.id.target) else { return nil }
+        return selected.id.target
+    }
+
+    func submitKeyboard(_ key: DesktopCommandTransfer.VerifiedKey) -> (DesktopCommandSubmission, String)? {
+        let (kind, value) = submit(index: nil, providerOnly: key.providerOnly)
+        guard kind != .none, let value else { return nil }
+        return (kind, value)
+    }
+
+    func submitRow(_ row: DesktopCommandTransfer.VerifiedRow) -> (DesktopCommandSubmission, String)? {
+        guard supportsSubmission(of: row.target) else { return nil }
+        let (kind, value) = submit(index: row.index, providerOnly: false)
+        guard kind != .none, let value else { return nil }
+        return (kind, value)
+    }
+
+    fileprivate func submit(index: Int?, providerOnly: Bool) -> (DesktopCommandSubmission, String?) {
         guard !addingSplit else { return (.none, nil) }
         return resolveSubmission(index: index, providerOnly: providerOnly)
     }
@@ -746,7 +988,7 @@ private final class DesktopCommandBar {
                 in: child, space: spaceID, selected: splitAnchor, split: initialSplit)) != nil
     }
 
-    func submitSplit(index: Int?, providerOnly: Bool) -> (SplitSubmission, String?) {
+    fileprivate func submitSplit(index: Int?, providerOnly: Bool) -> (SplitSubmission, String?) {
         guard canSubmitSplit, let workspace else { return (.none, nil) }
         let (kind, value) = resolveSubmission(index: index, providerOnly: providerOnly, asSplit: true)
         guard let value else { return (.none, nil) }
@@ -826,7 +1068,7 @@ private final class DesktopCommandBar {
 
     private func resolveSubmission(
         index: Int?, providerOnly: Bool, asSplit: Bool = false, preview: Bool = false
-    ) -> (Submission, String?) {
+    ) -> (DesktopCommandSubmission, String?) {
         guard !visiting, let revisions, shownRevision == revisions.rows, let context = current()
         else { return (.none, nil) }
         let explicit = index != nil
@@ -855,8 +1097,7 @@ private final class DesktopCommandBar {
         }
         let item: CommandBarResult
         if providerOnly {
-            let input = desktopNavigation(workflow.query, searchEngine: context.preferences.searchEngine)
-            guard let provider = CommandCatalogRow.providerForTab(selected, rows: shownResults, input: input) else {
+            guard let provider = tabProvider(for: selected, preferences: context.preferences) else {
                 return (.none, nil)
             }
             item = .provider(provider)
@@ -881,14 +1122,17 @@ private final class DesktopCommandBar {
                 return (.action, id)
             }
         }
-        let navigation: Submission =
+        let navigation: DesktopCommandSubmission =
             newTabProfile(in: context.workspace, asSplit: asSplit) == nil ? .navigate : .navigateNewTab
         let canNavigate = navigationRow(
             preferences: context.preferences, workspace: context.workspace, asSplit: asSplit
         ).enabled
         var resolved = workflow
         let submission = resolved.submit(item, canNavigate: canNavigate, addingSplit: asSplit)
-        if !preview { workflow = resolved }
+        if !preview {
+            editorLookup = UUID()
+            workflow = resolved
+        }
         switch submission {
         case .none:
             if case .provider(let provider) = item {
@@ -1219,7 +1463,7 @@ public func submitCommandBar(
     _ session: UnsafeMutableRawPointer?, _ index: Int64, _ providerOnly: Int32, _ kind: UnsafeMutablePointer<Int32>?
 ) -> UnsafeMutablePointer<CChar>? {
     guard let kind else { return nil }
-    kind.pointee = Submission.none.rawValue
+    kind.pointee = DesktopCommandSubmission.none.rawValue
     guard let session, index >= -1, let position = Int(exactly: index) else { return nil }
     let bar = Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue()
     let (result, text) = bar.submit(index: position == -1 ? nil : position, providerOnly: providerOnly != 0)

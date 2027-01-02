@@ -1,0 +1,6 @@
+{"version":1,"window":"AAAAAAAA-BBBB-CCCC-DDDD-000000000001","token":"AAAAAAAA-BBBB-CCCC-DDDD-000000000011","label":"Search or Enter URL…","hint":""}
+{"version":1,"window":"AAAAAAAA-BBBB-CCCC-DDDD-000000000001","token":"AAAAAAAA-BBBB-CCCC-DDDD-000000000012","label":"example.test","hint":""}
+{"version":1,"window":"AAAAAAAA-BBBB-CCCC-DDDD-000000000001","token":"AAAAAAAA-BBBB-CCCC-DDDD-000000000013","label":"https://example.test/path","hint":"Connection is not secure"}
+{"version":1,"window":"AAAAAAAA-BBBB-CCCC-DDDD-000000000001","token":"AAAAAAAA-BBBB-CCCC-DDDD-000000000014","label":"http.test","hint":""}
+{"version":1,"window":"AAAAAAAA-BBBB-CCCC-DDDD-000000000001","token":"AAAAAAAA-BBBB-CCCC-DDDD-000000000015","label":"http.test","hint":"Connection is not secure"}
+{"version":1,"window":"AAAAAAAA-BBBB-CCCC-DDDD-000000000001","token":"AAAAAAAA-BBBB-CCCC-DDDD-000000000016","label":"file:///tmp/example.html","hint":""}

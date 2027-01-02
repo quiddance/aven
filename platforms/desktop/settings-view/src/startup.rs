@@ -1,0 +1,87 @@
+//! Inactive General → Startup presentation. Availability comes from the owner.
+use crate::preferences::Group;
+use aven_desktop_identity::Id;
+use eidos::Ui;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Frame {
+    version: u8,
+    window: Id,
+    session: Id,
+    revision: u64,
+    restore: bool,
+    warn: bool,
+    can_restore: bool,
+    can_warn: bool,
+}
+
+#[derive(Clone, PartialEq)]
+struct Toggle {
+    title: &'static str,
+    field: &'static str,
+    checked: bool,
+    available: bool,
+}
+
+pub struct Startup(Group<[Toggle; 2]>);
+
+impl Startup {
+    /// Mount once per independently supplied Settings session.
+    pub fn mount(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Group::mount(
+            ui,
+            window,
+            session,
+            emit,
+            |_| "Startup",
+            |ui, items: [Toggle; 2], binding| {
+                for Toggle {
+                    title,
+                    field,
+                    checked,
+                    available,
+                } in items
+                {
+                    binding.toggle(ui, title, field, checked, available);
+                }
+                || true
+            },
+        )
+        .map(Self)
+    }
+
+    /// Request a single authorized scroll to the mounted heading without moving focus.
+    pub fn reveal(&self, revision: u64) -> bool {
+        self.0.reveal(revision)
+    }
+
+    /// A clear, replay or rejected frame retires both switches.
+    pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
+        self.0.apply(revision, bytes, |owner, data| {
+            let f: Frame = serde_json::from_slice(data).ok()?;
+            owner
+                .matches(f.version, f.window, f.session, f.revision)
+                .then_some([
+                    Toggle {
+                        title: "Restore browsing windows when Aven opens",
+                        field: "restore",
+                        checked: f.restore,
+                        available: f.can_restore,
+                    },
+                    Toggle {
+                        title: "Warn before quitting",
+                        field: "warn",
+                        checked: f.warn,
+                        available: f.can_warn,
+                    },
+                ])
+        })
+    }
+}
