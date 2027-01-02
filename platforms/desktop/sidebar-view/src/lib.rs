@@ -678,7 +678,7 @@ impl SidebarView {
         space: &str,
         delivery: Option<(&str, &[u8])>,
         attachment: Option<Companion<'_>>,
-        platform: Option<footer::Platform>,
+        mut platform: Option<footer::Platform>,
     ) -> Option<bool> {
         let Some((token, bytes)) =
             delivery.filter(|(id, _)| id.len() == 36 && Id::try_from((*id).to_owned()).is_ok())
@@ -724,6 +724,13 @@ impl SidebarView {
                 self.withdraw();
                 return None;
             };
+            if let Some(host) = opening.folder_platform() {
+                if platform.is_some_and(|p| p != host) || !self.counts.accepts(token, host) {
+                    self.withdraw();
+                    return None;
+                }
+                platform = Some(host);
+            }
             rows[index].controls[0].menu = Some(opening);
         } else if let Some(Companion::Rename(bytes)) = attachment {
             let Some((index, editor)) = self

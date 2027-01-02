@@ -724,3 +724,63 @@ on Mac and
 on Windows. Both reports describe isolated settled rows. Hover,
 keyboard input, close actions, animation, connected groups and the
 full browser remain open.
+
+## Regular tab follow-ups · QUI-840 and QUI-841
+
+On 2 January 2027 UTC we repeated the same 12 settled cases per platform
+against main `40c5a02f`. The original reference frames and both repeat
+sets remained identical. These experiments are local. The draft retains
+the public SDK and the QUI-839 results above.
+
+- On Mac, Aven `2390b852` with Eidos `f5aa0298` uses the registered
+  globe, SwiftUI title and a single rounded selection surface. It matched
+  all 120,768 pixels. The control test keeps the activation button when a
+  pin becomes a regular tab and back. The guest captures cover regular
+  rows at rest. Hover feedback and detailed pinned rows remain unverified.
+- On Windows the outer Grid with a painted Canvas (`fdec5a72`) changed
+  344 pixels. Direct Grid painting (`8293f3cd`, Eidos `b7a43acc`) restored
+  the original eight differences. The entire candidate stream matched
+  QUI-839 byte for byte. Compare the native and embedded visual trees and
+  capture order before attributing this to WinUI rasterization.
+
+The strict comparison reports have SHA-256
+`b9dc71db1145dcc3c0f81affa73ec3aeacc630deb322a01df916e74e945f24d3`
+for Mac and
+`c3f026b2fe650197fc1bbfff5e122ea7cc4d6dbb132a6337b9438cda753cef11`
+for the direct Windows Grid.
+
+## Ordinary folder commands · QUI-842
+
+The [shared menu](../../platforms/desktop/sidebar-view/src/tab_menu/folder.rs)
+uses the existing context menu on the addressed folder disclosure button.
+The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopFolderMenu.swift)
+and [Spaces Manager](../../core/Sources/AvenCoreDesktopBridge/DesktopSpacesManager.swift)
+use the same FolderTree decisions for creation, promotion and ordered
+destination paths. Only display labels travel to the menu. The owner
+resolves a destination by its original index, including duplicate labels.
+
+Mac shows Rename, Change Icon and New Subfolder. Windows offers New
+Subfolder first when available. Mac disables it at the depth limit.
+Move Folder to lists Top Level for nested folders, then eligible parents.
+With no choices Windows omits the submenu. Mac needs a disabled submenu,
+unsupported on Eidos `20a9906b`, so that opening remains native.
+Remove Folder, Move Contents Up comes last on both platforms.
+
+The owner rechecks visibility, access, presentation, host ticket and
+destinations. A sibling activation or a consumed request invalidates the
+opening. A proposal does not modify a workspace, show a dialog or begin a
+drag. Private, protected, editing, sharing and live folder cases remain out
+of scope. Native focus return, appearance, menu timing, assistive technology
+and final command execution require separate verification.
+
+Reviewed 2 January 2027 UTC against Aven main `40c5a02f`,
+[TabSidebar](../../platforms/macos/Sources/AvenUI/TabSidebar.swift),
+[FolderActions](../../platforms/macos/Sources/AvenUI/FolderOrganization.swift)
+and [FolderPreview](../../platforms/windows/WinUI/FolderPreview.h).
+[Owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopFolderMenuTests.swift)
+and [menu tests](../../platforms/desktop/sidebar-view/tests/support/folder_menu.rs)
+exercise unavailable commands, cycles, replacement and malformed replies.
+The [Swift](../../tools/eidos-sidebar-check/main.swift) and
+[Rust](../../platforms/desktop/sidebar-view/examples/sidebar_exchange.rs)
+peers request a move to the second identically named folder and check
+replay and workspace integrity on both layouts.

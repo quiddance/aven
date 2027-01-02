@@ -131,6 +131,21 @@ final class DesktopFolderMenuTests: XCTestCase {
         XCTAssertNil(service.binding.presentFolderMenu(service.state, current: service.source))
     }
 
+    func testDelayedReplyCannotRetireANewerMenu() throws {
+        let folder = AvenFolder(name: "Folder")
+        var f = try fixture([folder, AvenFolder(name: "Other")], folder.id)
+        let old = f
+        let (_, first) = try old.open()
+        f.source.presentation = try XCTUnwrap(f.binding.present(f.state)?.token)
+        f.source.ticket += 1
+        let (_, second) = try f.open()
+        XCTAssertNil(old.resolve(first + "remove"))
+        XCTAssertNil(f.resolve(first + "remove"))
+        XCTAssertNil(old.resolve(second + "remove"))
+        XCTAssertEqual(f.resolve(second + "rename")?.action, .rename)
+        XCTAssertNil(f.resolve(second + "rename"))
+    }
+
     func testStaleMenuAndNoncanonicalEventsCannotRetry() throws {
         let folder = AvenFolder(name: "Folder")
         let other = AvenFolder(name: "Other")

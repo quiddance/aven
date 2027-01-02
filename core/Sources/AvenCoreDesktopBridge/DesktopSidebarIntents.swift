@@ -324,7 +324,9 @@ final class DesktopSidebarBinding {
     func resolveFolderMenu(_ bytes: Data, state: DesktopSidebarState, current source: DesktopFolderMenu.Source)
         -> DesktopFolderMenu.Proposal?
     {
-        guard let stamp = current, let menu = stamp.folderMenu else { return nil }
+        guard let stamp = current, stamp.token == source.presentation, let menu = stamp.folderMenu,
+            menu.addresses(bytes)
+        else { return nil }
         current?.folderMenu = nil
         guard menu.source == source, isCurrent(state, presentation: source.presentation), let owner,
             let checked = DesktopFolderMenu(owner, state: state, context: stamp.context, source: source)

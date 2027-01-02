@@ -202,3 +202,21 @@ fn windows_without_destinations_keeps_separator_and_removal() {
         [format!("1|{}|1|remove", id(101)).into_bytes()]
     );
 }
+
+// Guard the platform on either delivery order.
+#[test]
+fn folder_menu_and_decorations_must_share_one_platform() {
+    use aven_sidebar_view::footer::Platform;
+    let frame = json!({"version":1,"window":id(0),"space":id(1),"presentation":id(201),
+        "revision":1,"style":"mac","counts":[]})
+    .to_string();
+    let (_ui, view, _) = mount();
+    assert!(view.apply(&id(0), &id(1), Some((&id(201), DATA))));
+    assert!(view.apply_counts(Platform::Mac, &id(201), 1, Some(frame.as_bytes())));
+    assert!(!show(&view, 1, &folder("windows", 1)));
+
+    let (_ui, view, _) = mount();
+    assert!(show(&view, 1, &folder("windows", 1)));
+    assert!(!view.apply_counts(Platform::Mac, &id(201), 1, Some(frame.as_bytes())));
+    assert!(show(&view, 2, &folder("mac", 2)));
+}

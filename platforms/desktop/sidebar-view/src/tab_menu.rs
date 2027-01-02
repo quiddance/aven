@@ -127,6 +127,17 @@ pub(super) struct Opening {
     items: Rc<Vec<MenuItem<Request>>>,
 }
 
+impl Opening {
+    pub fn folder_platform(&self) -> Option<super::footer::Platform> {
+        use super::footer::Platform;
+        self.token.0.tab.is_none().then_some(if self.token.0.mac {
+            Platform::Mac
+        } else {
+            Platform::Windows
+        })
+    }
+}
+
 impl PartialEq for Opening {
     fn eq(&self, other: &Self) -> bool {
         self.token == other.token

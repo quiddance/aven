@@ -70,6 +70,10 @@ impl Binding {
         });
     }
 
+    pub fn accepts(&self, token: &str, platform: Platform) -> bool {
+        *self.presentation.borrow() != token || self.platform.get().is_none_or(|p| p == platform)
+    }
+
     pub fn present(
         &self,
         same_scope: bool,

@@ -67,6 +67,10 @@ struct DesktopFolderMenu: CustomReflectable {
         return data
     }
 
+    func addresses(_ bytes: Data) -> Bool {
+        bytes.starts(with: "1|\(session)|".utf8)
+    }
+
     func proposal(_ bytes: Data, current: Self) -> Proposal? {
         guard current.source == source, current.choices == choices, bytes.count <= 64 else { return nil }
         let prefix = "1|\(session)|1|"
