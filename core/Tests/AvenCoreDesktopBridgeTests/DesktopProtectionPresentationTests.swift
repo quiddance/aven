@@ -194,8 +194,9 @@ final class DesktopProtectionPresentationTests: XCTestCase {
         XCTAssertEqual(submit("new.test"), .ready(7))
         present(live)
         XCTAssertNil(resolve("siteAdd|7", live))
-        for suffix in ["siteAdd|08", "siteAdd|8|", "siteAdd|new.test"] {
+        for (index, suffix) in ["siteAdd|08", "siteAdd|9|", "siteAdd|new.test"].enumerated() {
             present(live)
+            XCTAssertEqual(submit("new.test"), .ready(UInt64(8 + index)))
             XCTAssertNil(resolve(suffix, live))
         }
         pane.retire()

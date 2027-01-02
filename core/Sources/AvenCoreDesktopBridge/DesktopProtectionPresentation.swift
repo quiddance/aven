@@ -179,9 +179,20 @@ final class DesktopProtectionPresentation {
         return .ready(siteToken)
     }
 
+    // Match the frame decoder, including unreserved characters in IPv6 zone IDs.
+    private static let hostBytes = Set("abcdefghijklmnopqrstuvwxyz0123456789.-:[]%_~".utf8)
+
     private static func fits(_ rules: [SiteBlockingException]) -> Bool {
-        rules.count <= 4096 && rules.allSatisfy { $0.host.utf8.count <= 4096 }
-            && rules.reduce(0, { $0 + $1.host.utf8.count + 64 }) <= 960 << 10
+        guard rules.count <= 4096 else { return false }
+        var remaining = 960 << 10
+        for rule in rules {
+            let bytes = rule.host.utf8
+            remaining -= bytes.count + 64
+            guard remaining >= 0, bytes.count <= 4096,
+                bytes.allSatisfy(hostBytes.contains)
+            else { return false }
+        }
+        return true
     }
 
     func resolve(

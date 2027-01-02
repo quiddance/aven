@@ -42,7 +42,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 | [Getting Started choices and navigation](setup.md#native-page-actions--qui-885) | `preferences` | `setup-options` |
 | [Ready](setup.md#ready-choices--qui-886) and [tour lessons](setup.md#tour-lessons--qui-887) | `onboarding`, `tour` | `tour` |
 | [Settings and About](settings-view.md) | `settings`, `general`, `switch-settings`, `styles`, `updates`, `about` | `settings`, `settings-search`, `general`, `default`, `transparency`, `updates`, `about` |
-| [Privacy switches](settings-panes.md#privacy-controls) | `blocking` | `privacy` |
+| [Privacy switches](settings-panes.md#privacy-controls) and [site exceptions](settings-panes.md#add-site--qui-906) | `blocking` | `privacy` |
 | [Diagnostics](settings-panes.md#diagnostics-controls) | `diagnostics` | `diagnostics` |
 | [Application icon presets](icon-presets.md) | `dock-icon` | `icon` |
 | [Shortcuts](shortcut-controls.md) | `shortcut-settings` | `shortcuts` |

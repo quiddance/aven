@@ -1489,15 +1489,15 @@ fn preferences_window(window: &Id, windows: bool) {
                     assert!(click(&mut ui, add));
                     assert!(shows(&ui, "Enter a valid website address."));
                     assert_eq!(node(&ui, "Site address for Aven Armour exception"), field);
-                    edit(&mut ui, field, "https://Example.TEST./path");
+                    edit(&mut ui, field, "https://[fe80::1%25en_0]/path");
                     composition(&mut ui, field, true);
                     assert!(!click(&mut ui, add));
                     eidos_ui_event(&mut ui, field, 3, Bytes::default(), 0);
                     composition(&mut ui, field, false);
                     assert!(click(&mut ui, add));
                 } else {
-                    assert!(shows(&ui, "example.test"));
-                    edit(&mut ui, field, "example.test");
+                    assert!(shows(&ui, "[fe80::1%25en_0]"));
+                    edit(&mut ui, field, "[fe80::1%25en_0]");
                     assert_eq!(eidos_ui_event(&mut ui, field, 3, Bytes::default(), 0), 1);
                 }
                 stale = Some((add, true));

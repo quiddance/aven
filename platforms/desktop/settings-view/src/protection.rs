@@ -171,7 +171,7 @@ impl ProtectionControls {
                                 || !r.host.bytes().all(|b| {
                                     b.is_ascii_lowercase()
                                         || b.is_ascii_digit()
-                                        || b".-:[]%".contains(&b)
+                                        || b".-:[]%_~".contains(&b)
                                 })
                                 || (!r.allow_ads && !r.allow_trackers)
                         })
@@ -216,11 +216,12 @@ fn site_entry(ui: &mut Ui, binding: &Binding, controls: &Controls, validate: Rc<
             field.on_committed_edit(move |value| edits.set(value));
 
             let live = binding.clone();
+            let shown = text.clone();
             let current = move || {
                 enabled
                     && live.enabled()
                     && !composing.get()
-                    && text.with(|value| {
+                    && shown.with(|value| {
                         !value.trim().is_empty() && committed.with(|edit| edit == value)
                     })
             };

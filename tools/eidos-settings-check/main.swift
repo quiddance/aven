@@ -1164,7 +1164,7 @@ private func checkPanes(
                     switch expected {
                     case .ads(let value): $0.contentBlocking.blockAds = value
                     case .trackers(let value): $0.contentBlocking.blockTrackers = value
-                    case .diagnostics, .retryDiagnostics, .exception:
+                    case .diagnostics, .retryDiagnostics, .exception, .addException, .duplicateException:
                         preconditionFailure("Unexpected protection request")
                     }
                 } != nil)
@@ -1210,7 +1210,7 @@ private func checkPanes(
         let revision: UInt64
         let text: String
     }
-    let newSite = SiteBlockingException(host: site, allowAds: true, allowTrackers: true)
+    let newSite = SiteBlockingException(host: "[fe80::1%25en_0]", allowAds: true, allowTrackers: true)
     for (index, expected) in [Protection.Effect.addException(newSite), .duplicateException].enumerated() {
         let current = protectionState(UInt64(7 + index), enabled: true)
         try rows()
@@ -1228,7 +1228,7 @@ private func checkPanes(
             default: return false
             }
         }
-        guard let reply = readLine(), !reply.contains(site) else { return false }
+        guard let reply = readLine(), !reply.contains(newSite.host) else { return false }
         func resolve() -> Protection.Effect? {
             protection.resolve(
                 Data(reply.utf8), current: host, admitted: true, availability: current, includeExceptions: true)
