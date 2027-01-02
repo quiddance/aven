@@ -202,7 +202,7 @@ class HostTests(unittest.TestCase):
             pass
 
     def test_retired_receipts_and_existing_rollback_are_preserved(self):
-        old = self.local / "engines" / ("d" * 40)
+        old = self.local / "engines" / ("f" * 40)
         (old / "src/out").mkdir(parents=True)
         (old / "prepared.json").touch()
         self.assertIsNone(host.revision(old))
