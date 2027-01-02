@@ -228,3 +228,6 @@ fn a_new_binding_token_updates_retained_callbacks_and_rejects_old_clicks_in_flig
 
 #[path = "support/clear.rs"]
 mod clear;
+
+#[path = "support/essentials.rs"]
+mod essentials;
