@@ -164,6 +164,7 @@ dependencies = [
 name = "aven-settings-view"
 version = "0.0.0"
 dependencies = [
+ "aven-address-view",
  "aven-desktop-identity",
  "eidos",
  "serde",

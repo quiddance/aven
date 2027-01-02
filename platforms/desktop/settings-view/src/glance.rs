@@ -1,4 +1,8 @@
 //! Inactive standalone Glance header actions. The owner retains the destination IDs.
+mod header;
+pub use aven_address_view::Host;
+pub use header::GlanceHeader;
+
 use crate::{
     preferences::Object,
     session_menu::{destinations, MenuFrame, Primary, SessionMenu, Space},
@@ -57,6 +61,15 @@ impl Glance {
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
-        self.0.apply(revision, bytes, 128 * 1024, Frame::project)
+        self.apply_for(revision, bytes, None)
+    }
+
+    fn apply_for(&mut self, revision: u64, bytes: Option<&[u8]>, mac: Option<bool>) -> bool {
+        self.0.apply(revision, bytes, 128 * 1024, |frame: Frame| {
+            if mac.is_some_and(|mac| mac != (frame.style == Style::Mac)) {
+                return None;
+            }
+            frame.project()
+        })
     }
 }
