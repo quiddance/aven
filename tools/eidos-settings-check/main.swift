@@ -598,9 +598,57 @@ private func checkSpaceProfile(
             return false
         }
     }
+    guard try checkGlancePromotion(window, source, workspace, owner) else { return false }
     let after = owner?.snapshot ?? workspace
     return after.selectedSpaceID == workspace.selectedSpaceID && after.spaces == workspace.spaces
         && after.websiteProfiles == workspace.websiteProfiles
+}
+
+private func checkGlancePromotion(
+    _ window: UUID, _ source: UUID, _ workspace: Workspace, _ owner: DesktopWorkspace?
+) throws -> Bool {
+    typealias Promotion = DesktopGlancePromotion
+    guard let current = workspace.spaces.first, current.id == workspace.selectedSpaceID,
+        let other = workspace.spaces.last, other.name == current.name,
+        current.id != other.id, current.profileID == other.profileID,
+        let url = URL(string: "https://glance.invalid/synthetic")
+    else { return false }
+    let page = UUID()
+    let glance: UUID
+    if let owner {
+        guard
+            let id = owner.beginGlance(
+                from: nil, profile: current.profileID, page: page, independent: true, externalURL: url),
+            owner.glances.update(id, page: page, navigation: .init(url: url, title: "Synthetic"))
+        else { return false }
+        glance = id
+    } else {
+        glance = UUID()
+    }
+    defer { if let owner { precondition(owner.glances.discard(glance, page: page)) } }
+    for destination in [current.id, other.id] {
+        let scope = DesktopSpaceAccess.Scope(
+            window: owner?.primaryWindowID ?? window, space: current.id, generation: UUID())
+        let opening = Promotion.Source(
+            scope: scope, admitted: true,
+            availability: owner == nil
+                ? .macOS(
+                    source: source, revision: 1, workspace: workspace, isPrivate: false,
+                    accessible: Set(workspace.profiles.map(\.id))) : .windows,
+            glance: glance, page: page, profile: current.profileID, url: url, navigation: 1, enabled: true)
+        let view =
+            owner.map { Promotion(scope: scope, owner: $0, glance: glance, page: page) }
+            ?? Promotion(scope: scope, macSource: source, glance: glance, page: page)
+        defer { view.retire() }
+        try send(Data(view.session.uuidString.utf8))
+        try send(view.present(opening))
+        guard let line = readLine() else { return false }
+        let action = Data(line.utf8)
+        guard view.resolve(action, current: opening) == .adopt(glance: glance, page: page, space: destination),
+            view.resolve(action, current: opening) == nil
+        else { return false }
+    }
+    return true
 }
 
 private func checkPinEditor(
