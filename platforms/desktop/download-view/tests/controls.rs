@@ -630,3 +630,139 @@ fn missing_magnifyingglass_only_rejects_frames_requiring_it() {
         assert!(!view.apply(2, 1, reveal_frame(12, compact).to_string().as_bytes()));
     }
 }
+
+fn open_frame(token: u64, mac: bool) -> serde_json::Value {
+    let mut frame = reveal_frame(token, true);
+    let row = &mut frame["rows"][0];
+    if mac {
+        row["openName"] = "Row 0, Completed".into();
+    } else {
+        row["openName"] = "Open Row 0".into();
+        row["actions"] = serde_json::json!([]);
+    }
+    frame
+}
+
+#[test]
+fn compact_open_owns_title_and_status_and_expires_with_the_grant() {
+    for host in [
+        windows(),
+        #[cfg(target_vendor = "apple")]
+        Host::Mac,
+    ] {
+        let mac = !matches!(host, Host::Windows { .. });
+        let label = if mac {
+            "Row 0, Completed"
+        } else {
+            "Open Row 0"
+        };
+        let (mut ui, mut view, events) = mount_rows(host, true);
+        let payload = |n| open_frame(n, mac).to_string();
+        assert!(view.apply(1, 1, payload(11).as_bytes()));
+        let old = button(&ui, label);
+        let nodes = ui.inspect();
+        for text in ["Row 0", "Completed"] {
+            let matches: Vec<_> = nodes.iter().filter(|n| n.text == text).collect();
+            assert_eq!(matches.len(), 1);
+            let column = nodes
+                .iter()
+                .find(|n| Some(n.id) == matches[0].parent)
+                .unwrap();
+            assert_eq!(column.parent, Some(old));
+        }
+        batch(|| {
+            assert!(view.apply(2, 1, payload(12).as_bytes()));
+            click(&mut ui, old);
+        });
+        assert_eq!(click(&mut ui, old), 0);
+        let open = button(&ui, label);
+        view.hover(1, Some(&id(50)));
+        assert_eq!(open, button(&ui, label));
+        assert_eq!(click(&mut ui, open), 1);
+        click(&mut ui, open);
+        if mac {
+            let reveal = button(&ui, "Show Row 0 in Finder");
+            click(&mut ui, reveal);
+        }
+        assert_eq!(
+            events.take(),
+            [(2, 1, format!("1|{WINDOW}|{}|{}|open", id(12), id(50)))]
+        );
+        assert!(view.apply(3, 1, payload(13).as_bytes()));
+        let pending = button(&ui, label);
+        assert!(view.apply(4, 1, b""));
+        assert_eq!(click(&mut ui, pending), 0);
+        assert!(events.borrow().is_empty());
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn mac_reveal_consumes_open_and_withdrawal_restores_plain_content() {
+    let (mut ui, mut view, events) = mount_rows(Host::Mac, true);
+    assert!(view.apply(1, 1, open_frame(11, true).to_string().as_bytes()));
+    view.hover(1, Some(&id(50)));
+    let open = button(&ui, "Row 0, Completed");
+    let show = button(&ui, "Show Row 0 in Finder");
+    assert_eq!(click(&mut ui, show), 1);
+    click(&mut ui, open);
+    assert_eq!(
+        events.take(),
+        [(1, 1, format!("1|{WINDOW}|{}|{}|reveal", id(11), id(50)))]
+    );
+    assert!(view.apply(2, 1, reveal_frame(12, true).to_string().as_bytes()));
+    assert!(ui.inspect().iter().any(|n| n.text == "Row 0"));
+    assert_eq!(click(&mut ui, open), 0);
+    assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn malformed_or_incompatible_compact_open_revokes_previous_target() {
+    use serde_json::json;
+    for host in [
+        windows(),
+        #[cfg(target_vendor = "apple")]
+        Host::Mac,
+    ] {
+        let mac = !matches!(host, Host::Windows { .. });
+        let good = open_frame(11, mac).to_string();
+        let (_, mut regular, _) = mount(host.clone());
+        assert!(!regular.apply(1, 1, good.as_bytes()));
+        for (field, bad) in [
+            ("openName", json!(null)),
+            ("openName", json!(false)),
+            ("openName", json!(" ")),
+            ("openName", json!("Open other")),
+            (
+                "openName",
+                open_frame(12, !mac)["rows"][0]["openName"].clone(),
+            ),
+            ("running", json!(true)),
+            ("progress", json!(0.4)),
+            (
+                "menu",
+                json!([{"action":"open","label":"Open","enabled":true}]),
+            ),
+            (
+                "actions",
+                json!([{"action":"resume","label":"Resume","name":"Resume Row 0"}]),
+            ),
+        ] {
+            let (mut ui, mut view, events) = mount_rows(host.clone(), true);
+            assert!(view.apply(1, 1, good.as_bytes()));
+            let old = button(
+                &ui,
+                if mac {
+                    "Row 0, Completed"
+                } else {
+                    "Open Row 0"
+                },
+            );
+            let mut frame = open_frame(12, mac);
+            frame["rows"][0][field] = bad;
+            assert!(!view.apply(2, 1, frame.to_string().as_bytes()));
+            assert_eq!(click(&mut ui, old), 0);
+            assert!(events.borrow().is_empty());
+        }
+    }
+}
