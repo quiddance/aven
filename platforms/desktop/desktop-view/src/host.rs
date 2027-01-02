@@ -1,5 +1,6 @@
 //! One inactive, synchronous host boundary per regular window.
 mod artwork;
+pub(super) mod footer;
 use crate::{CommandScope, DesktopView, FindScope, Intent, Snapshot};
 pub use artwork::{mount_window_with_artwork, ArtworkHandle, ArtworkTarget};
 use aven_command_ui::CommandRows;
@@ -41,6 +42,8 @@ struct Content<'a> {
     sidebar: &'a RawValue,
     #[serde(borrow, default, deserialize_with = "present")]
     heading: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    footer: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     artwork_style: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
@@ -108,6 +111,11 @@ pub(super) fn object<'a, T: Deserialize<'a>>(data: &'a [u8]) -> Option<T> {
         return None;
     }
     serde_json::from_slice(data).ok()
+}
+
+fn glyph(icon: &str) -> bool {
+    let mut chars = icon.chars();
+    matches!(chars.next(), Some('\u{E000}'..='\u{F8FF}')) && chars.next().is_none()
 }
 
 // Distinguish an absent field from an unsolicited explicit null.
@@ -376,6 +384,7 @@ fn mount(
         let sidebar_host = platform.map(|platform| crate::SidebarHost {
             platform,
             menu: forward(ui.host_intents(), "menu"),
+            footer: forward(ui.host_intents(), "footer"),
             rename,
         });
         let icon = match &body {
@@ -510,6 +519,7 @@ impl Window {
             }
         };
         if kind != "find" {
+            self.view.clear_footer();
             self.revoke_artwork();
         }
         let sent = intents.send(
@@ -688,8 +698,7 @@ impl Window {
         let heading = if let Some(raw) = content.heading {
             let (platform, _) = self.view.heading.as_ref()?;
             let data: HeadingData = object(raw.get().as_bytes())?;
-            let mut glyphs = data.icon.chars();
-            if !matches!(glyphs.next(), Some('\u{E000}'..='\u{F8FF}')) || glyphs.next().is_some() {
+            if !glyph(&data.icon) {
                 return None;
             }
             Some(Heading {
@@ -704,6 +713,19 @@ impl Window {
                 collapsed: data.collapsed,
                 enabled: true,
             })
+        } else {
+            None
+        };
+        let footer = if let Some(raw) = content.footer {
+            if actions.iter().any(Option::is_some)
+                || self.toolbar.is_none()
+                || content.commands.is_some()
+                || content.empty.is_some()
+                || content.focus_page.is_some()
+            {
+                return None;
+            }
+            Some(footer::decode(raw, heading.as_ref()?)?)
         } else {
             None
         };
@@ -861,6 +883,11 @@ impl Window {
             .apply_frame(window, revision, Some(snapshot), heading, attachment)
         {
             return None;
+        }
+        if let Some(slot) = &self.view.footer {
+            if !slot.replace(footer) {
+                return None;
+            }
         }
         // Deliver omissions too. A continuation reuses the presentation
         // token, but never inherits decorations from the menu opening.
