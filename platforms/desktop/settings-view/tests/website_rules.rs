@@ -2,7 +2,7 @@
 pub mod menus;
 
 use aven_settings_view::website_rules::WebsiteRules;
-use eidos::{eidos_ui_event, Bytes, Ui};
+use eidos::{eidos_ui_event, eidos_ui_updates, Bytes, Commands, Ui};
 use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc};
 
@@ -301,4 +301,126 @@ fn pending_edits_and_missing_draft_revoke_prior_approval() {
     submit(&mut ui, field);
     click(&mut ui, add);
     assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn separate_placeholder_and_platform_ellipsis_keep_the_full_host() {
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, events) = mount(|_, _, _| panic!("placeholder is not a draft"));
+        let host = format!("{}.{}.example", "a".repeat(60), "b".repeat(60));
+        let mut data = frame(1, style);
+        data["rules"] = json!([{"host":host,"selected":1}]);
+        assert!(view.apply(1, Some(data.to_string().as_bytes())));
+        let field = id(&ui, "Website host");
+        let nodes = ui.inspect();
+        assert!(nodes.iter().any(|n| n.id == field && n.text.is_empty()));
+        let label = nodes
+            .iter()
+            .find(|n| n.kind == 2 && n.text == host)
+            .unwrap()
+            .id;
+        assert_ne!(
+            id(&ui, &format!("Profile for {host}")),
+            id(&ui, &format!("Remove rule for {host}"))
+        );
+        let mut commands = Commands::default();
+        // SAFETY: All native text buffers are inspected before the next UI mutation.
+        unsafe {
+            assert_eq!(eidos_ui_updates(&mut ui, &mut commands), 1);
+            assert!(commands.len > 0 && !commands.data.is_null());
+            let updates = std::slice::from_raw_parts(commands.data, commands.len);
+            let text = |id, op| {
+                updates.iter().find(|c| c.id == id && c.op == op).map(|c| {
+                    assert!(!c.text.data.is_null());
+                    std::slice::from_raw_parts(c.text.data, c.text.len)
+                })
+            };
+            assert_eq!(text(field, 69), Some("example.com".as_bytes()));
+            assert_eq!(
+                text(label, 33),
+                (style == "windows").then_some(host.as_bytes())
+            );
+            let mask = updates
+                .iter()
+                .rev()
+                .find(|c| c.id == label && c.op == 5)
+                .unwrap()
+                .appearance
+                .mask;
+            // The middle mode includes the constrained measurement flag.
+            assert_ne!(mask & (1 << 24), 0);
+            assert_eq!(mask & (1 << 31) != 0, style == "mac");
+        }
+        assert!(events.borrow().is_empty());
+    }
+}
+
+fn composition(ui: &mut Ui, field: u32, active: bool) {
+    // SAFETY: This synchronous IME state notification carries no payload.
+    assert_eq!(
+        unsafe { eidos_ui_event(ui, field, 14, Bytes::default(), u8::from(active)) },
+        1
+    );
+}
+
+fn assert_add_enabled(ui: &mut Ui, add: u32, expected: bool) {
+    let mut commands = Commands::default();
+    // SAFETY: The command buffer is borrowed only for this synchronous check.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
+        assert!(commands.len > 0 && !commands.data.is_null());
+        let last = std::slice::from_raw_parts(commands.data, commands.len)
+            .iter()
+            .rev()
+            .find(|c| c.id == add && c.op == 5 && c.appearance.mask & (1 << 7) != 0)
+            .unwrap();
+        assert_eq!(last.appearance.enabled != 0, expected);
+    }
+}
+
+#[test]
+fn unchanged_composition_suspends_add_and_return_until_commit_or_cancel() {
+    for style in ["mac", "windows"] {
+        for commit in [false, true] {
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let log = calls.clone();
+            let (mut ui, mut view, events) = mount(move |revision, index, host| {
+                log.borrow_mut().push((revision, index, host.to_owned()));
+                Some(42)
+            });
+            assert!(view.apply(1, Some(frame(1, style).to_string().as_bytes())));
+            let field = id(&ui, "Website host");
+            let add = id(&ui, "Add");
+            input(&mut ui, field, "approved.example", 0);
+            assert_add_enabled(&mut ui, add, true);
+            eidos::batch(|| {
+                composition(&mut ui, field, true);
+                click(&mut ui, add);
+                submit(&mut ui, field);
+            });
+            assert_add_enabled(&mut ui, add, false);
+            input(&mut ui, field, "approved.example", 1);
+            click(&mut ui, add);
+            submit(&mut ui, field);
+            assert!(events.borrow().is_empty());
+            if commit {
+                input(&mut ui, field, "approved.example", 2);
+            } else {
+                composition(&mut ui, field, false);
+            }
+            assert_add_enabled(&mut ui, add, true);
+            assert_eq!(field, id(&ui, "Website host"));
+            assert_eq!(calls.take(), [(1, 1, "approved.example".to_string())]);
+            assert!(events.borrow().is_empty());
+            if commit {
+                submit(&mut ui, field);
+            } else {
+                click(&mut ui, add);
+            }
+            assert_eq!(events.take(), [format!("1|{WINDOW}|{SESSION}|1|add|42")]);
+            click(&mut ui, add);
+            submit(&mut ui, field);
+            assert!(events.borrow().is_empty());
+        }
+    }
 }
