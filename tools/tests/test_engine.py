@@ -326,7 +326,10 @@ class UpdateVerificationTests(unittest.TestCase):
         with patch.object(engine.subprocess, "run", return_value=success) as run:
             engine.run("codesign", "--verify", "/fixture.app")
             self.assertEqual(run.call_args.args[0][0], "codesign")
-            self.assertEqual(run.call_args.kwargs["env"]["PATH"], engine.os.environ["PATH"])
+            shims = str(Path.home() / ".local/share/aven-build-guard/bin")
+            original = engine.os.environ["PATH"].split(engine.os.pathsep)
+            expected = [p for p in original if p != shims]
+            self.assertEqual(run.call_args.kwargs["env"]["PATH"].split(engine.os.pathsep), expected)
             engine.run("caffeinate", "autoninja", "-C", "out")
             tool_directory = engine.LOCAL / "depot_tools"
             self.assertEqual(run.call_args.args[0][1], str(tool_directory / "autoninja"))

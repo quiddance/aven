@@ -99,7 +99,9 @@ def build_on_host():
     if (ROOT / ".git").exists():
         import chromium_host
 
-        lease = chromium_host.cross(chromium_host.preview_source(ROOT, config), "linux", "arm64")
+        lease = chromium_host.cross(
+            chromium_host.preview_source(ROOT, config), "linux", "arm64", qualified=config["chromium"]
+        )
     with lease:
         run(ROOT / python, builder, cwd=ROOT)
         verify_builder()

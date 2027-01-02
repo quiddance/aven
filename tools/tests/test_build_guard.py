@@ -88,22 +88,33 @@ class BuildGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "interrupted"), host.cross(self.other, "windows", "arm64"):
             self.fail()
 
-    def test_cross_rejects_other_tree_stale_pin_and_redirected_output(self):
+    def test_cross_uses_reviewed_pin_and_rejects_other_tree_or_redirected_output(self):
         with self.assertRaisesRegex(ValueError, "registered"), host.cross(self.root, "linux", "arm64", self.other):
             self.fail()
         (self.other / host.PIN).write_text(json.dumps(dict(self.pin, version="158.0.1.1")))
-        with self.assertRaisesRegex(ValueError, "Stale"), host.cross(self.other, "linux", "arm64"):
+        with host.cross(self.other, "linux", "arm64") as pin:
+            self.assertEqual(pin, self.pin)
+        with self.assertRaisesRegex(ValueError, "Requalify"), host.cross(self.other, "linux", "arm64", qualified={}):
             self.fail()
         (self.sources["linux"] / "out").symlink_to(self.base)
         with self.assertRaisesRegex(ValueError, "Unsafe"), host.cross(self.root, "linux", "arm64"):
             self.fail()
         self.assertFalse((self.store / host.PENDING).exists())
 
+    def test_guard_checks_incremental_mac_runtime_including_accepted_fallback(self):
+        path = self.root / ".local/accepted.json"
+        sessions.write_record(path, {"lock": self.pin})
+        self.assertIsNone(guard.dispatch(self.root, self.root, "make", ["macos-build"]))
+        sessions.write_record(self.root / ".local/macos-arm64-build.json", {"lock": dict(self.pin, version="1.2.3.4")})
+        with self.assertRaisesRegex(ValueError, "runtime is stale"):
+            guard.dispatch(self.root, self.root, "make", ["macos-build"])
+
     def test_desktop_public_stage_and_full_build_hold_the_lease(self):
         import windows_custos
 
         from platforms.desktop import build
 
+        (self.other / host.PIN).write_text("unfinished change")
         src = self.sources["windows"]
         output = Path("out/aven-win-arm64")
         args = src / output / "args.gn"
@@ -131,6 +142,7 @@ class BuildGuardTests(unittest.TestCase):
             self.assertFalse(pending.exists())
             build.main()
             self.assertTrue(stage.call_args.kwargs["preserve_gn_args"])
+            self.assertEqual(stage.call_args.kwargs["pin"], self.pin)
             self.assertEqual([call.args[0] for call in run.call_args_list], ["gn", "autoninja"])
         self.assertFalse(pending.exists())
         self.assertEqual(args.read_bytes(), tuned)
@@ -197,6 +209,42 @@ class BuildGuardTests(unittest.TestCase):
             )
             self.assertIn("Stale or changed", result.stderr)
             self.assertFalse((self.other / "escaped").exists())
+
+    def test_installed_pin_follows_new_main_even_without_checkout_tools(self):
+        install.stage(self.root, self.home, self.revision)
+        shutil.rmtree(self.other / "tools")
+        path = self.other / host.PIN
+        path.write_text("dirty")
+        new = dict(self.pin, version="160.0.0.1", commit="a" * 40)
+        for pin in [self.pin, new]:
+            if pin == new:
+                (self.root / host.PIN).write_text(json.dumps(new))
+                git(self.root, "update-ref", host.MAIN, commit(self.root))
+            for tool in ["aven-build", "make"]:
+                result = subprocess.check_output([self.home / "bin" / tool, "chromium-pin"], cwd=self.other)
+                self.assertEqual(json.loads(result), pin)
+                self.assertEqual(path.read_text(), "dirty")
+
+    def test_legacy_adapter_needs_lease_and_receives_only_temporary_pin(self):
+        install.stage(self.root, self.home, self.revision)
+        adapter = self.other / "tools/engine.py"
+        path = self.other / host.PIN
+        path.write_text("dirty")
+        command = [self.home / "bin/make", "build"]
+        adapter.write_text("raise AssertionError")
+        result = subprocess.run(command, cwd=self.other, capture_output=True, text=True, check=False)
+        self.assertIn("predates managed", result.stderr)
+        adapter.write_text(
+            "# fixture: chromium_host.operation( and read_lock(args.lock or path)\n"
+            "import sys,pathlib\n"
+            "assert sys.argv[1:3] == ['build','--lock']\n"
+            "snapshot=pathlib.Path(sys.argv[3]); print(snapshot);print(snapshot.read_text())\n"
+        )
+        output = subprocess.check_output(command, cwd=self.other, text=True)
+        name, data = output.splitlines()
+        self.assertEqual(json.loads(data), self.pin)
+        self.assertFalse(Path(name).exists())
+        self.assertEqual(path.read_text(), "dirty")
 
     def test_installed_snapshot_works_in_stale_worktree_and_preserves_unrelated_tools(self):
         install.stage(self.root, self.home, self.revision)

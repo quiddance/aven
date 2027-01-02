@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -87,13 +88,47 @@ def qualified_preview(root):
         "Requalify the Linux preview adapter",
     )
     print(f"Using the qualified Linux preview source at {source}", flush=True)
-    with chromium_host.cross(source, "linux", "arm64"):
+    with chromium_host.cross(source, "linux", "arm64", qualified=config["chromium"]):
         subprocess.run([sys.executable, adapter, "--build"], cwd=root, check=True)
+    return 0
+
+
+def managed_engine(root, action):
+    """Pass a private reviewed lock to compatible legacy CLIs. Never edit their checkout."""
+    import chromium_host
+
+    sessions.require(action in ("sync", "build"), "Use aven-build engine sync or build")
+    adapter = root / "tools/engine.py"
+    sessions.require(adapter.resolve() == adapter and adapter.is_file(), "Missing local engine adapter")
+    source = adapter.read_text()
+    sessions.require(
+        "chromium_host.operation(" in source and "read_lock(args.lock" in source,
+        "This checkout predates managed Chromium builds. Use a current task worktree. "
+        "Run aven-build chromium-pin for the effective pin.",
+    )
+    if "def default_lock(" in source:
+        return subprocess.call([sys.executable, adapter, action], cwd=root)
+    _, pin = chromium_host.active(root)
+    with tempfile.NamedTemporaryFile(mode="w", dir=sessions.storage(root), suffix=".json") as snapshot:
+        json.dump(pin, snapshot)
+        snapshot.flush()
+        command = [sys.executable, adapter, action, "--lock", snapshot.name]
+        # This CLI already takes the shared lease. Never take it twice.
+        subprocess.run(command, cwd=root, check=True)
+        chromium_host.require_pin(root, pin)
     return 0
 
 
 def dispatch(root, cwd, tool, args):
     """None delegates to the original tool. A session returns its exact exit status."""
+    if tool in ("aven-build", "make") and args == ["chromium-pin"]:
+        import chromium_host
+
+        chromium_host.pin_json(root)
+        return 0
+    if tool == "aven-build" and args[:1] == ["engine"]:
+        sessions.require(len(args) == 2, "Expected aven-build engine sync or build")
+        return managed_engine(root, args[1])
     if tool in ("aven-build", "make") and args == ["chromium-check"]:
         import chromium_host
 
@@ -118,8 +153,26 @@ def dispatch(root, cwd, tool, args):
                     "Stale Linux build adapter. Use the qualified checkout.",
                 )
                 return qualified_preview(root)
+        if "macos-build" in args:
+            import chromium_host
+
+            state = root / ".local/macos-arm64-build.json"
+            base = sessions.read_record(state if state.is_file() else root / ".local/accepted.json")
+            chromium_host.require_pin(root, base["lock"])
         if "build" in args:
-            require_current(root, "tools/engine.py", "chromium_host.operation(")
+            platforms = [arg[9:] for arg in args if arg.startswith("PLATFORM=")]
+            if (platforms[-1] if platforms else os.environ.get("PLATFORM")) in ("ios", "ios-simulator"):
+                return None
+            adapter = root / "tools/engine.py"
+            if (
+                args in (["build"], ["build", "PLATFORM=macos"], ["PLATFORM=macos", "build"])
+                and ("PLATFORM=macos" in args or os.environ.get("PLATFORM", "macos") == "macos")
+                and adapter.is_file()
+                and "def default_lock(" not in adapter.read_text()
+            ):
+                sessions.require(cwd == root, "Run make build from the Aven checkout root")
+                return managed_engine(root, "build")
+            require_current(root, "tools/engine.py", "def default_lock(")
         return None
     if tool == "aven-build":
         return session(root, args)
@@ -217,11 +270,14 @@ def hook(common, event):
             if name in ("build-host.py", "preview-build.py"):
                 raise ValueError("Use the qualified Chromium cross-build entry point")
             if name == "build.py" and (cwd / word).resolve() == root / "platforms/desktop/build.py":
-                require_current(root, "platforms/desktop/build.py", "chromium_host.cross(")
+                require_current(
+                    root, "platforms/desktop/build.py", "with build_lease(chromium, args.platform, args.arch) as pin:"
+                )
             if name == "linux_run.py" and "--build" in words:
                 require_current(root, "tools/linux_run.py", "chromium_host.cross(")
-            if name == "engine.py" and set(words) & {"sync", "build", "verify", "accept"}:
+            if name == "engine.py" and set(words) & {"sync", "build", "verify", "accept", "dev"}:
                 require_current(root, "tools/engine.py", "chromium_host.operation(")
+                require_current(root, "tools/engine.py", "def default_lock(")
 
 
 def main():

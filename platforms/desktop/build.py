@@ -125,8 +125,8 @@ def build_lease(chromium, platform, arch):
 
 
 def stage(chromium: Path, platform: str, arch: str, **options) -> Path:
-    with build_lease(chromium, platform, arch):
-        return _stage(chromium, platform, arch, **options)
+    with build_lease(chromium, platform, arch) as pin:
+        return _stage(chromium, platform, arch, pin=pin, **options)
 
 
 def _stage(
@@ -134,6 +134,7 @@ def _stage(
     platform: str,
     arch: str,
     *,
+    pin=None,
     preserve_gn_args: bool = False,
     extra_args: str = "",
     windows_nightly: bool = False,
@@ -147,7 +148,7 @@ def _stage(
         msg = f"Staging requires an existing regular file with no links at {args_file}"
         raise ValueError(msg)
 
-    lock = json.loads((PLATFORMS / "macos/chromium/lock.json").read_text(encoding="utf-8"))
+    lock = pin or json.loads((PLATFORMS / "macos/chromium/lock.json").read_text(encoding="utf-8"))
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=chromium, text=True).strip()
     if head != lock["commit"]:
         msg = f"Expected Chromium {lock['commit']}, found {head}"
@@ -425,15 +426,16 @@ def main() -> None:
     elif not args.custos_sdk:
         parser.error("Linux staging requires --custos-sdk from custos/linux/build.py")
     chromium = args.chromium.resolve()
-    with build_lease(chromium, args.platform, args.arch):
-        produce(args, chromium, bridge)
+    with build_lease(chromium, args.platform, args.arch) as pin:
+        produce(args, chromium, bridge, pin)
 
 
-def produce(args, chromium, bridge):
+def produce(args, chromium, bridge, pin):
     output = _stage(
         chromium,
         args.platform,
         args.arch,
+        pin=pin,
         preserve_gn_args=args.preserve_gn_args,
         extra_args=args.gn_args or "",
         windows_nightly=args.windows_nightly,

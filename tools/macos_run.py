@@ -636,7 +636,14 @@ def main():
         if not args.build:
             launch(base)
             return 0
+        managed = (ROOT / ".git").exists()
+        if managed:
+            import chromium_host
+
+            chromium_host.require_pin(ROOT, base["lock"])
         candidate = stage(base)
+        if managed:
+            chromium_host.require_pin(ROOT, base["lock"])
         previous = json.loads(ROLLBACK.read_text()) if ROLLBACK.is_file() else None
         if previous and Path(previous["app"]).parent.parent in SLOTS:
             validate(previous)
