@@ -347,3 +347,281 @@ fn empty_areas_follow_the_grant_lifetime_across_space_changes_and_batched_locks(
     apply(&space, &id(46));
     assert_eq!(areas(), third);
 }
+
+use aven_sidebar_view::footer::Platform;
+
+fn counts(platform: Platform, revision: u64, count: u8) -> Value {
+    let style = if platform == Platform::Mac {
+        "mac"
+    } else {
+        "windows"
+    };
+    json!({"version":1,"window":W,"space":S,"presentation":TOKEN,"style":style,"revision":revision,
+        "counts":[{"tab":id(2),"count":count}]})
+}
+
+#[test]
+fn dynamic_count_uses_the_original_tile_with_no_extra_actions() {
+    for platform in [Platform::Mac, Platform::Windows] {
+        let (mut ui, view, events) = mount();
+        let peers = |ui: &Ui| ["Essential Mail", "Pinned", "New Tab"].map(|name| node(ui, name));
+        let old = peers(&ui);
+        let mut frames = HashMap::new();
+        layout(&mut ui, 320., &mut frames);
+        let tile = frames[&old[0]];
+        let mut prior = None;
+        for (revision, count) in [(1, 2), (2, 10), (3, 0)] {
+            let mut data = counts(platform, revision, count);
+            if count == 0 {
+                data["counts"] = json!([]);
+            }
+            assert!(view.apply_counts(
+                platform,
+                TOKEN,
+                revision,
+                Some(data.to_string().as_bytes())
+            ));
+            layout(&mut ui, 320., &mut frames);
+            assert_eq!(peers(&ui), old);
+            assert_eq!(frames[&old[0]], tile);
+            if count == 0 {
+                assert!(ui.inspect().iter().all(|n| Some(n.id) != prior));
+                continue;
+            }
+            let label = guidance(&ui, &count.to_string()).unwrap();
+            assert_eq!(label.kind, 2);
+            assert!(label.label.is_empty());
+            assert_eq!(*prior.get_or_insert(label.id), label.id);
+            let pill = frames[&label.parent.unwrap()];
+            let mut node_id = label.id;
+            while node_id != tile.id {
+                assert_eq!(click(&mut ui, node_id), 0);
+                node_id = ui
+                    .inspect()
+                    .iter()
+                    .find(|n| n.id == node_id)
+                    .unwrap()
+                    .parent
+                    .unwrap();
+            }
+            assert!(events.borrow().is_empty());
+            if platform == Platform::Mac {
+                assert_eq!(pill.x + pill.width, tile.x + tile.width - 5.);
+                assert_eq!(pill.y + pill.height, tile.y + tile.height - 5.);
+            } else {
+                assert_eq!((pill.x, pill.y), (tile.x + 3., tile.y + 3.));
+            }
+            assert_eq!(click(&mut ui, tile.id), 1);
+            assert_eq!(
+                events.borrow_mut().pop().unwrap().wire(),
+                format!("1|{W}|{S}|{TOKEN}|tab|{}", id(2)).as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn count_delivery_is_scoped_monotonic_and_never_renews_an_action() {
+    let (mut ui, view, events) = mount();
+    let platform = Platform::Windows;
+    let first = counts(platform, 1, 2);
+    let apply = |token: &str, revision, frame: &Value| {
+        view.apply_counts(
+            platform,
+            token,
+            revision,
+            Some(frame.to_string().as_bytes()),
+        )
+    };
+    assert!(apply(TOKEN, 1, &first));
+    let badge = guidance(&ui, "2").unwrap().id;
+    let tile = node(&ui, "Essential Mail");
+    assert!(view.apply(W, S, Some((TOKEN, DATA))));
+    assert!(!apply(TOKEN, 1, &first));
+    assert!(!view.apply_counts(Platform::Mac, TOKEN, 2, None));
+    for key in ["window", "space", "presentation"] {
+        let mut foreign = counts(platform, 2, 3);
+        foreign[key] = json!(id(101));
+        assert!(!apply(TOKEN, 2, &foreign));
+    }
+    assert_eq!(guidance(&ui, "2").unwrap().id, badge);
+    assert!(!view.apply_counts(platform, TOKEN, 2, None));
+    assert!(guidance(&ui, "2").is_none());
+    assert!(!apply(TOKEN, 2, &counts(platform, 2, 3)));
+    assert!(apply(TOKEN, 3, &counts(platform, 3, 4)));
+    let next = id(43);
+    assert!(view.apply(W, S, Some((&next, DATA))));
+    assert!(guidance(&ui, "4").is_none());
+    let mut frame = first.clone();
+    frame["presentation"] = json!(next);
+    assert!(apply(&next, 1, &frame));
+    assert!(!view.apply_counts(platform, TOKEN, 4, None));
+    assert_eq!(node(&ui, "Essential Mail"), tile);
+    assert!(guidance(&ui, "2").is_some());
+    click(&mut ui, tile);
+    assert_eq!(
+        events.borrow_mut().pop().unwrap().wire(),
+        format!("1|{W}|{S}|{next}|tab|{}", id(2)).as_bytes()
+    );
+    batch(|| {
+        assert!(!view.apply(W, S, None));
+        assert!(!apply(&next, 2, &frame));
+        assert!(view.apply(W, S, Some((&next, DATA))));
+        assert!(!apply(&next, 1, &frame));
+    });
+    assert!(guidance(&ui, "2").is_none());
+    assert_eq!(click(&mut ui, tile), 0);
+    assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn invalid_counts_withdraw_only_the_badges_and_reject_partial_sets() {
+    let platform = Platform::Mac;
+    let frame = counts(platform, 2, 2);
+    let item = frame["counts"][0].clone();
+    let mut invalid = vec![vec![b' '; 4097], b"[]".to_vec(), b"{}".to_vec()];
+    for (key, value) in [
+        ("counts", json!([item, item])),
+        ("counts", json!([item,{"tab":id(3),"count":1}])),
+        ("counts", json!([{"tab":id(2),"count":11}])),
+        ("counts", json!([{"tab":id(2),"count":0}])),
+        ("counts", json!([{"tab":id(2),"count":1,"url":"hidden"}])),
+        ("counts", json!([[id(2), 2]])),
+        ("counts", json!(vec![item.clone(); 13])),
+        ("style", json!("windows")),
+        ("version", json!(2)),
+        ("revision", json!(3)),
+        ("other", json!(true)),
+    ] {
+        let mut data = frame.clone();
+        data[key] = value;
+        invalid.push(serde_json::to_vec(&data).unwrap());
+    }
+    for bytes in invalid {
+        let (ui, view, _) = mount();
+        let tile = node(&ui, "Essential Mail");
+        assert!(view.apply_counts(
+            platform,
+            TOKEN,
+            1,
+            Some(counts(platform, 1, 2).to_string().as_bytes())
+        ));
+        assert!(!view.apply_counts(platform, TOKEN, 2, Some(&bytes)));
+        assert!(!view.apply_counts(platform, TOKEN, 2, Some(frame.to_string().as_bytes())));
+        assert!(guidance(&ui, "2").is_none());
+        assert_eq!(node(&ui, "Essential Mail"), tile);
+    }
+}
+
+#[test]
+fn counting_two_tiles_follows_owner_identity_and_removal_drops_old_counts() {
+    let (ui, view, _) = mount();
+    let platform = Platform::Windows;
+    let apply = |order: &[usize]| {
+        assert!(view.apply(
+            W,
+            S,
+            Some((TOKEN, &serde_json::to_vec(&data(order)).unwrap()))
+        ));
+    };
+    apply(&[0, 1]);
+    let mut frame = counts(platform, 1, 2);
+    frame["counts"] = json!([{"tab":id(102),"count":4},{"tab":id(101),"count":3}]);
+    assert!(view.apply_counts(platform, TOKEN, 1, Some(frame.to_string().as_bytes())));
+    let check = |name: &str, value: &str| {
+        let nodes = ui.inspect();
+        let mut label = nodes.iter().find(|n| n.text == value).unwrap();
+        while label.kind != 15 {
+            let parent = label.parent.unwrap();
+            label = nodes.iter().find(|n| n.id == parent).unwrap();
+        }
+        assert_eq!(label.label, name);
+    };
+    apply(&[1, 0]);
+    check("Essential Site 0", "3");
+    check("Essential Site 1", "4");
+    batch(|| {
+        apply(&[0]);
+        apply(&[1, 0]);
+    });
+    assert!(guidance(&ui, "4").is_none());
+    check("Essential Site 0", "3");
+}
+
+#[test]
+fn narrow_active_selected_tiles_reserve_the_measured_two_digit_count() {
+    unsafe extern "C" fn measure(
+        context: *mut std::ffi::c_void,
+        id: u32,
+        _: f32,
+        _: f32,
+    ) -> UiSize {
+        // SAFETY: the label ID is borrowed only for synchronous layout.
+        let count = unsafe { *context.cast::<u32>() };
+        UiSize {
+            width: if id == count { 16. } else { 180. },
+            height: 16.,
+        }
+    }
+    for platform in [Platform::Mac, Platform::Windows] {
+        let (mut ui, view, events) = mount();
+        let mut rows = data(&[0, 1, 2, 3]);
+        let tab = &mut rows["rows"][0]["essential"]["tab"];
+        tab["title"] = json!("Long unread messages");
+        tab["active"] = json!(true);
+        tab["selected"] = json!(true);
+        rows["rows"][11]["split"]["panes"][1]["active"] = json!(false);
+        assert!(view.apply(W, S, Some((TOKEN, &serde_json::to_vec(&rows).unwrap()))));
+        let label = "Essential Long unread messages, Active, in tab selection";
+        let tile = node(&ui, label);
+        let title = guidance(&ui, "Long unread messages").unwrap().id;
+        let status = guidance(&ui, "Active, in tab selection").unwrap().id;
+        let mut frame = counts(platform, 1, 10);
+        frame["counts"][0]["tab"] = json!(id(101));
+        assert!(view.apply_counts(platform, TOKEN, 1, Some(frame.to_string().as_bytes())));
+        assert_eq!(node(&ui, label), tile);
+        let digits = guidance(&ui, "10").unwrap();
+        let mut changed = Frames::default();
+        // SAFETY: the UI owns these frames and the label ID lives through layout.
+        let frames = unsafe {
+            assert_eq!(eidos_ui_updates(&mut ui, &mut Commands::default()), 1);
+            assert_eq!(
+                eidos_ui_layout(
+                    &mut ui,
+                    244.,
+                    720.,
+                    Some(measure),
+                    std::ptr::from_ref(&digits.id).cast_mut().cast(),
+                    &mut changed
+                ),
+                1
+            );
+            (0..changed.len)
+                .map(|i| {
+                    let f = *changed.data.add(i);
+                    (f.id, f)
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let bounds = frames[&tile];
+        let pill = frames[&digits.parent.unwrap()];
+        assert_eq!((bounds.width, bounds.height), (55., 52.));
+        assert_eq!(pill.width, 26.);
+        assert!(pill.x >= bounds.x && pill.x + pill.width <= bounds.x + bounds.width);
+        for line in [frames[&title], frames[&status]] {
+            assert!(
+                line.width > 0.
+                    && line.x >= bounds.x
+                    && line.x + line.width <= bounds.x + bounds.width,
+                "{line:?}"
+            );
+            if platform == Platform::Mac {
+                assert!(line.x + line.width < pill.x, "{line:?} {pill:?}");
+            } else {
+                assert!(line.x > pill.x + pill.width, "{line:?} {pill:?}");
+            }
+        }
+        assert_eq!(click(&mut ui, tile), 1);
+        assert_eq!(events.borrow().len(), 1);
+    }
+}

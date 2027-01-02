@@ -43,6 +43,12 @@ private final class LiveMailbox: @unchecked Sendable {
     }
 }
 
+extension DynamicEssentialPreferences {
+    func badgeCount(for state: EssentialPreviewState) -> Int {
+        badges ? state.items.count : 0
+    }
+}
+
 final class DesktopIntegrationReads {
     private struct Preview {
         let profile: UUID
@@ -181,7 +187,7 @@ final class DesktopIntegrationReads {
             else { throw WorkspaceStatus.invalid }
             return ["open": source.navigationURL(for: item.url).absoluteString, "profile": space.profileID.uuidString]
         }
-        let count = prefs.badges ? state.items.count : 0
+        let count = prefs.badgeCount(for: state)
         if op == "badge" { return ["count": count] }
         var result = DesktopIntegrations.options(tab)
         result["title"] = source.service.name

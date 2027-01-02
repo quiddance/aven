@@ -134,6 +134,58 @@ private func checkClear(
     return true
 }
 
+private func checkCounts(_ directory: URL) throws -> Bool {
+    guard let inbox = URL(string: "https://mail.google.com/mail/u/0/"),
+        let page = URL(string: "https://example.test/")
+    else { return false }
+    var mail = AvenTab(url: inbox, title: "Mail", pinned: true)
+    mail.essential = true
+    let regular = AvenTab(url: page, title: "Reading")
+    var workspace = Workspace()
+    workspace.spaces[0].tabs = [mail, regular]
+    workspace.spaces[0].selectedTabID = regular.id
+    workspace.spaces[0].dynamicEssentials?.badges = true
+    let original = try JSONEncoder().encode(workspace)
+    for host in [DesktopDynamicPreview.Host.mac, .windows] {
+        let file = directory.appendingPathComponent("counts-\(host.rawValue).json")
+        try original.write(to: file, options: .withoutOverwriting)
+        let owner = try DesktopWorkspace(path: file.path)
+        let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
+        let source = DesktopDynamicPreview.Source(state: state, admitted: true, host: host)
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        guard let shown = binding.present(state) else { return false }
+        for id in [state.windowID, state.spaceID, shown.token] { try send(Data(id.uuidString.utf8)) }
+        try send(shown.bytes)
+        let api = owner.integrations
+        for revision in UInt64(1)...3 {
+            _ = try api.perform(["op": "retry", "id": mail.id.uuidString], owner: owner)
+            let job = try api.perform(["op": "poll"], owner: owner)
+            guard let ticket = job.id("ticket") else { return false }
+            var result: IntegrationData = ["op": "result", "ticket": ticket.uuidString]
+            if revision != 2 {
+                let items = ["a", "b"].map {
+                    ["title": "Private report", "detail": "Synthetic", "url": inbox.absoluteString + "#inbox/" + $0]
+                }
+                result["snapshot"] =
+                    ["url": job.string("url"), "title": "Inbox", "signedOut": revision == 3, "items": items]
+                    as IntegrationData
+            }
+            _ = try api.perform(result, owner: owner)
+            guard let frame = binding.essentialCounts(source, presentation: shown.token, revision: revision),
+                binding.essentialCounts(source, presentation: shown.token, revision: revision) == nil
+            else { return false }
+            try send(frame)
+        }
+        guard let reply = readLine(), binding.resolve(Data(reply.utf8), state: state) == .workspace(.selectTab, mail.id)
+        else { return false }
+        binding.retire()
+        guard binding.essentialCounts(source, presentation: shown.token, revision: 4) == nil,
+            try Data(contentsOf: file) == original
+        else { return false }
+    }
+    return true
+}
+
 private func exchange() throws -> Bool {
     let files = FileManager.default
     let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -220,7 +272,7 @@ private func exchange() throws -> Bool {
     guard readLine() == "cleared",
         try checkRowMenus(binding, state, owner, workspace, regular.id),
         try checkClear(binding, state, space: space, regular: regular.id, left: left.id, right: right.id),
-        readLine() == nil, owner.revision == revision
+        try checkCounts(directory), readLine() == nil, owner.revision == revision
     else { return false }
     return try Data(contentsOf: path) == before
 }

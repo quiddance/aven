@@ -43,12 +43,15 @@ final class DesktopDynamicPreviewTests: XCTestCase {
         }
     }
 
-    private func fixture(_ host: Preview.Host = .mac, url: String = "https://mail.google.com/mail/u/0/") throws
+    private func fixture(
+        _ host: Preview.Host = .mac, url: String = "https://mail.google.com/mail/u/0/", badges: Bool = false
+    ) throws
         -> Fixture
     {
         var workspace = Workspace()
         var tab = AvenTab(url: try XCTUnwrap(URL(string: url)), pinned: true)
         tab.essential = true
+        workspace.spaces[0].dynamicEssentials?.badges = badges
         workspace.spaces[0].tabs = [tab]
         workspace.spaces[0].selectedTabID = tab.id
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -61,6 +64,66 @@ final class DesktopDynamicPreviewTests: XCTestCase {
         return Fixture(
             owner: owner, binding: binding, preview: Preview(binding: binding, presentation: token, tab: tab.id),
             tab: tab.id, source: .init(state: state, admitted: true, host: host))
+    }
+
+    func testCountsAreOptionalReadOnlyAndIndependentOfPreview() throws {
+        for badges in [false, true] {
+            let f = try fixture(badges: badges)
+            let token = f.preview.presentation
+            let revision = f.owner.revision
+            func counts(_ number: UInt64) throws -> [Int] {
+                let data = try XCTUnwrap(f.binding.essentialCounts(f.source, presentation: token, revision: number))
+                let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? IntegrationData)
+                XCTAssertEqual(
+                    Set(frame.keys), ["version", "window", "space", "presentation", "revision", "style", "counts"])
+                XCTAssertEqual(frame.id("presentation"), token)
+                XCTAssertEqual(frame["revision"] as? UInt64, number)
+                let rows = try XCTUnwrap(frame["counts"] as? [IntegrationData])
+                for row in rows {
+                    XCTAssertEqual(Set(row.keys), ["tab", "count"])
+                    XCTAssertEqual(row.id("tab"), f.tab)
+                }
+                return rows.map { $0.number("count") }
+            }
+            XCTAssertEqual(try counts(1), [])
+            try f.finish(f.begin(), items: ["a", "b"])
+            _ = try f.frame()
+            let expected = badges ? [2] : []
+            XCTAssertEqual(try counts(2), expected)
+            XCTAssertEqual(f.preview.resolve(f.action("customize"), current: f.source), .customize(f.tab))
+            let retry = try f.begin()
+            XCTAssertEqual(try counts(3), expected)
+            try f.finish(retry)
+            XCTAssertEqual(try counts(4), expected)
+            XCTAssertNil(try f.owner.integrations.perform(["op": "poll"], owner: f.owner)["ticket"])
+            try f.finish(f.begin(), items: [])
+            XCTAssertEqual(try counts(5), [])
+            XCTAssertEqual(f.owner.revision, revision)
+        }
+    }
+
+    func testCountRevisionAndAccessBelongToOnePresentation() throws {
+        let f = try fixture(.windows, badges: true)
+        try f.finish(f.begin(), items: ["a"])
+        let token = f.preview.presentation
+        func deliver(_ revision: UInt64, _ source: Preview.Source) -> Data? {
+            f.binding.essentialCounts(source, presentation: token, revision: revision)
+        }
+        XCTAssertNil(deliver(0, f.source))
+        XCTAssertNotNil(deliver(1, f.source))
+        XCTAssertNil(deliver(1, f.source))
+        var denied = f.source
+        denied.admitted = false
+        XCTAssertNil(deliver(3, denied))
+        XCTAssertNil(deliver(2, f.source))
+        denied = f.source
+        denied.state = DesktopSidebarState(windowID: f.source.state.windowID, spaceID: UUID())
+        XCTAssertNil(deliver(4, denied))
+        let next = try XCTUnwrap(f.binding.present(f.source.state))
+        XCTAssertNil(deliver(5, f.source))
+        XCTAssertNotNil(f.binding.essentialCounts(f.source, presentation: next.token, revision: 1))
+        f.binding.retire()
+        XCTAssertNil(f.binding.essentialCounts(f.source, presentation: next.token, revision: 2))
     }
 
     func testLoadingEmptyFailureAndOneShotActions() throws {
