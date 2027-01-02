@@ -941,3 +941,107 @@ extension DesktopTabMenuTests {
         XCTAssertFalse(accepts())
     }
 }
+
+extension DesktopTabMenuTests {
+    func testMacEditUsesOriginalMuteStateAndRetiresSiblingsOnChange() throws {
+        var workspace = model()
+        workspace.spaces[0].tabs[1].muted = true
+        var source = mac(workspace)
+        source.host = .macOS(showWindow: true, editing: true)
+        let parent = menu(source)
+        let bytes = try XCTUnwrap(parent.present(source))
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+        XCTAssertEqual(
+            frame["editing"] as? NSDictionary, ["style": "mac", "icon": true, "rename": true, "muted": true])
+        for invalid in ["mute", "unmute|1", "icon|", "rename|1"] {
+            XCTAssertNil(parent.resolve(action(parent, invalid), current: source))
+        }
+        XCTAssertEqual(
+            parent.resolve(action(parent, "unmute"), current: source),
+            .mute(space: workspace.selectedSpaceID, tab: tab, muted: false))
+        XCTAssertNil(parent.resolve(action(parent, "rename"), current: source))
+
+        workspace.spaces[0].tabs[1].muted = false
+        for suffix in ["icon", "unmute", "rename", "duplicate"] {
+            var opening = source
+            opening.workspace.scope = .init(window: window, space: workspace.selectedSpaceID, generation: UUID())
+            var current = mac(workspace, presentation: opening.workspace.scope.generation)
+            current.host = opening.host
+            let stale = menu(opening)
+            XCTAssertNotNil(stale.present(opening))
+            XCTAssertNil(stale.resolve(action(stale, suffix), current: current))
+            XCTAssertNil(stale.resolve(action(stale, "icon"), current: opening))
+        }
+    }
+
+    func testWindowsEditingRequiresCurrentBindingsAndDistinguishesPlacementOrder() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let workspace = model()
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let before = owner.rawSnapshot
+        for rich in [false, true] {
+            func host(_ actions: UInt64, _ rename: UInt64) -> Menu.Host {
+                .windows(
+                    row: 1, duplicate: true, window: nil, pin: rich ? nil : 2,
+                    placement: rich ? .init(pin: 2, essential: 0, folders: [:]) : nil,
+                    editing: .init(actions: actions, rename: rename))
+            }
+            for (actions, rename) in [(0, 0), (3, 0), (0, 4), (3, 4)] as [(UInt64, UInt64)] {
+                let scope = Menu.Scope(
+                    window: owner.primaryWindowID, space: workspace.selectedSpaceID, generation: UUID())
+                let parent = Menu(scope: scope, owner: owner, tab: tab)
+                let source = Menu.Source(
+                    workspace: .init(scope: scope, admitted: true, availability: .windows),
+                    host: host(actions, rename))
+                let bytes = try XCTUnwrap(parent.present(source))
+                let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+                if actions == 0 && rename == 0 {
+                    XCTAssertNil(frame["editing"])
+                } else {
+                    let fields = try XCTUnwrap(frame["editing"] as? NSDictionary)
+                    XCTAssertEqual(fields["style"] as? String, "windows")
+                    XCTAssertEqual(fields["icon"] as? Bool, actions != 0)
+                    XCTAssertEqual(fields["rename"] as? Bool, rename != 0)
+                    XCTAssertEqual(fields["muted"] as? Bool, actions != 0 ? false : nil)
+                    XCTAssertEqual(fields["placement"] as? Bool, rich && rename != 0 ? true : nil)
+                }
+                if actions == 0 {
+                    XCTAssertNil(parent.resolve(action(parent, "icon"), current: source))
+                    XCTAssertNil(parent.resolve(action(parent, "mute"), current: source))
+                }
+                if rename == 0 { XCTAssertNil(parent.resolve(action(parent, "rename"), current: source)) }
+                var current = source
+                current.host = rename != 0 ? host(actions, 5) : host(6, rename)
+                XCTAssertNil(parent.resolve(action(parent, rename != 0 ? "rename" : "mute"), current: current))
+                XCTAssertNil(parent.resolve(action(parent, "duplicate"), current: source))
+            }
+        }
+        XCTAssertEqual(owner.rawSnapshot, before)
+    }
+
+    func testEditingLabelsAndDividerShareFullMenuBudget() {
+        var workspace = model()
+        workspace.spaces[0].tabs[1].muted = true
+        let address = workspace.spaces[0].tabs[1].url
+        let profile = workspace.profiles[0].id
+        for _ in 1..<242 {
+            workspace.spaces.append(AvenSpace(name: String(repeating: "x", count: 250), profileID: profile))
+        }
+        func accepts() -> Bool {
+            var source = mac(workspace)
+            source.host = .macOS(
+                showWindow: true, pin: true, copyLink: .init(address: address, generation: 1), editing: true)
+            return menu(source).present(source, includeMove: true) != nil
+        }
+        // 256 records including four dividers, 12 header bytes and 107 fixed label bytes.
+        workspace.spaces[0].name = String(repeating: "y", count: 47)
+        XCTAssertTrue(accepts())
+        workspace.spaces[0].name += "x"
+        XCTAssertFalse(accepts())
+        workspace.spaces[0].name = "X"
+        workspace.spaces.append(AvenSpace(name: "X", profileID: profile))
+        XCTAssertFalse(accepts())
+    }
+}
