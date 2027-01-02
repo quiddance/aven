@@ -107,9 +107,6 @@ pub(crate) struct Slot {
 impl Slot {
     pub(crate) fn mount(ui: &mut Ui, emit: crate::HostOutput) -> Self {
         let scope = signal(None::<(String, u16)>);
-        let visible = scope.clone();
-        ui.column(style! {grow:1}, |_| {})
-            .visible(move || visible.with(Option::is_some));
         let active = scope.clone();
         let viewport = ui.viewport();
         let available = viewport.clone();
@@ -156,7 +153,18 @@ impl Slot {
         }
     }
 
-    pub(crate) fn constrain(&self, column: &Element) {
+    pub(crate) fn fill_available(&self, element: &Element) {
+        let scope = self.scope.clone();
+        // Without a footer, short lists keep their intrinsic height. Long lists
+        // still need a bounded parent, even immediately after a footer action.
+        element.style(move || {
+            let grow = if scope.with(Option::is_some) { 1. } else { 0. };
+            style! {grow:grow,shrink:1,min_height:0}
+        });
+    }
+
+    pub(crate) fn constrain(&self, column: &Element, list: &Element) {
+        self.fill_available(list);
         let scope = self.scope.clone();
         column.style(move || {
             if let Some(width) = scope.with(|s| s.as_ref().map(|(_, w)| *w)) {

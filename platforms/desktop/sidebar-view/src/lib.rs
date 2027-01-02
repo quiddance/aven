@@ -382,6 +382,18 @@ impl SidebarView {
         menu_emit: Option<tab_menu::Emit>,
         heading: impl FnOnce(&mut Ui) -> T,
     ) -> (Self, T) {
+        Self::mount_with_row_layout(ui, emit, menu_emit, heading, |ui, rows| rows(ui))
+    }
+
+    /// Place only the pin and tab list in a caller-owned viewport. Mount the
+    /// supplied content once, after the fixed Essentials and Space heading.
+    pub fn mount_with_row_layout<T>(
+        ui: &mut Ui,
+        emit: impl Fn(Intent) + 'static,
+        menu_emit: Option<tab_menu::Emit>,
+        heading: impl FnOnce(&mut Ui) -> T,
+        layout: impl FnOnce(&mut Ui, Box<dyn FnOnce(&mut Ui)>),
+    ) -> (Self, T) {
         let items = signal(Vec::<Item>::new());
         let menus = menu_emit.map(|emit| Rc::new(tab_menu::Binding::new(items.clone(), emit)));
         let dismiss = menus.clone();
@@ -413,8 +425,32 @@ impl SidebarView {
         essentials(ui, items.clone(), send.clone(), counts.clone());
         empty::mount(ui, items.clone(), empty::Section::Essentials);
         let heading = heading(ui);
-        empty::mount(ui, items.clone(), empty::Section::Pins);
         let decorations = counts.clone();
+        layout(
+            ui,
+            Box::new(move |ui| Self::mount_rows(ui, rows, send, targets, decorations)),
+        );
+        (
+            Self {
+                items,
+                generation: Cell::new(0),
+                clear: clear::Binding::default(),
+                counts,
+                rename: None,
+                menus,
+            },
+            heading,
+        )
+    }
+
+    fn mount_rows(
+        ui: &mut Ui,
+        rows: Signal<Vec<Item>>,
+        send: Emit,
+        targets: Option<Rc<tab_menu::Binding>>,
+        decorations: Rc<counts::Binding>,
+    ) {
+        empty::mount(ui, rows.clone(), empty::Section::Pins);
         ui.for_each_keyed(
             move || {
                 rows.with(|rows| {
@@ -466,17 +502,6 @@ impl SidebarView {
                 );
             },
         );
-        (
-            Self {
-                items,
-                generation: Cell::new(0),
-                clear: clear::Binding::default(),
-                counts,
-                rename: None,
-                menus,
-            },
-            heading,
-        )
     }
 
     /// Replace synchronously. Failure or loss of access clears this mount.
