@@ -7,6 +7,57 @@ on:
 permissions:
   contents: read
 jobs:
+  desktop:
+    runs-on: windows-11-vs2026-arm
+    permissions: {}
+    timeout-minutes: 3
+    steps:
+      - name: Measure desktop focus with a blank WPF window
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName PresentationFramework
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DesktopProbe {
+              [DllImport("kernel32.dll")]
+              static extern uint GetCurrentThreadId();
+              [DllImport("user32.dll")]
+              static extern IntPtr GetThreadDesktop(uint thread);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+              static extern bool GetUserObjectInformation(IntPtr obj, int index, out int value, int size, out int needed);
+              [DllImport("user32.dll")]
+              public static extern IntPtr GetForegroundWindow();
+              public static bool ReceivesInput() {
+                  int value, needed;
+                  if (!GetUserObjectInformation(GetThreadDesktop(GetCurrentThreadId()), 6, out value, 4, out needed))
+                      throw new InvalidOperationException("Cannot query desktop input");
+                  return value != 0;
+              }
+          }
+          '@
+          $window = [Windows.Window]::new()
+          $window.Width = 320
+          $window.Height = 200
+          try {
+              $window.Show()
+              $owner = [Windows.Interop.WindowInteropHelper]::new($window).Handle
+              if (!$window.IsVisible -or $owner -eq [IntPtr]::Zero) { throw 'No WPF window' }
+              $active = $window.Activate()
+              $samples = 0
+              $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+              for ($i = 0; $i -lt 4; $i++) {
+                  Start-Sleep -Milliseconds 500
+                  $window.Dispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+                  if ([DesktopProbe]::GetForegroundWindow() -eq $owner) { $samples++ }
+              }
+              $inputDesktop = [DesktopProbe]::ReceivesInput()
+              $hasForeground = [DesktopProbe]::GetForegroundWindow() -ne [IntPtr]::Zero
+              Write-Host "Input desktop=$inputDesktop Foreground present=$hasForeground Activated=$active Samples=$samples/4"
+          } finally {
+              $window.Close()
+          }
   client:
     runs-on: windows-11-vs2026-arm
     timeout-minutes: 45
