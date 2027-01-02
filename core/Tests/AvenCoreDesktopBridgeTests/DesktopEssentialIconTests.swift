@@ -244,6 +244,57 @@ final class DesktopEssentialIconTests: XCTestCase {
         }
 
         @MainActor
+        func testFailedMacRowReleasesOnlyItsOwnProvisionalBytes() async throws {
+            var model = try workspace()
+            let page = model.spaces[0].tabs[1]
+            model.spaces[0].tabs[1].faviconData = try bitmap(.png)
+            let full = Data(repeating: 1, count: desktopFaviconByteLimit)
+            let rows = (0..<8).map { i in
+                var row = AvenTab(url: page.url, title: "Row \(i)")
+                row.faviconData = full
+                return row
+            }
+            model.spaces[0].tabs.append(contentsOf: rows)
+            let owner = try owner(model)
+            let profile = model.spaces[0].profileID
+            let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: model.selectedSpaceID)
+            let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+            let source = Source(state: state, admitted: true, host: .mac)
+            enum Outcome { case denied, missing, newerRevision, newPresentation }
+            for outcome in [Outcome.denied, .missing, .newerRevision, .newPresentation] {
+                var token = try XCTUnwrap(binding.present(state)?.token)
+                func reserve(_ id: UUID, _ revision: UInt64 = 1) -> Bool {
+                    binding.rowIcon(
+                        source, presentation: token, tab: id, profile: profile, revision: revision, role: .regular)?
+                        .image.isEmpty == false
+                }
+                var checks = 0
+                let result = await binding.macSidebarIcon(
+                    presentation: token, tab: page.id, profile: profile, revision: 1, role: .regular
+                ) {
+                    checks += 1
+                    guard checks == 2 else { return source }
+                    switch outcome {
+                    case .denied: return Source(state: state, admitted: false, host: .mac)
+                    case .missing: return nil
+                    case .newerRevision: XCTAssertTrue(reserve(page.id, 2))
+                    case .newPresentation:
+                        guard let next = binding.present(state) else { XCTFail("Missing replacement"); return nil }
+                        token = next.token
+                        XCTAssertTrue(reserve(page.id))
+                    }
+                    return source
+                }
+                XCTAssertEqual(checks, 2)
+                XCTAssertNil(result)
+                XCTAssertFalse(reserve(page.id))
+                for row in rows.prefix(7) { XCTAssertTrue(reserve(row.id)) }
+                // The eighth full row fits only if no newer grant holds the PNG.
+                XCTAssertEqual(reserve(rows[7].id), outcome == .denied || outcome == .missing)
+            }
+        }
+
+        @MainActor
         func testRegularMacTIFFRechecksAdmissionAfterPreparing() async throws {
             var model = try workspace()
             model.spaces[0].tabs[1].faviconData = try bitmap(.tiff)

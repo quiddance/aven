@@ -137,12 +137,21 @@ final class DesktopSidebarBinding {
                     phase: .issue)
             else { return nil }
             guard !icon.image.isEmpty else { return icon }
+            var delivery: DesktopSidebarIcon?
+            defer {
+                // Release the provisional bytes, preserving the revision tombstone.
+                // A newer presentation or grant owns its reservation independently.
+                if delivery == nil, role != nil, current?.token == presentation {
+                    _ = current?.rowIcons.reserve(tab, revision: revision, bytes: 0)
+                }
+            }
             let converted = await DesktopMacFavicon.prepare(icon.image)
             guard !Task.isCancelled, let fresh = currentSource(), !Task.isCancelled, fresh.host == .mac
             else { return nil }
-            return iconDelivery(
+            delivery = iconDelivery(
                 fresh, presentation: presentation, tab: tab, profile: profile, revision: revision,
                 role: role, phase: .complete(original: icon.image, converted: converted))
+            return delivery
         }
     #endif
 
