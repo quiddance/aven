@@ -28,6 +28,7 @@ final class DesktopSidebarBinding {
         let workspace: UInt64
         let rows: UInt64
         let context: UInt64
+        var newTabRevision: UInt64 = 0
         var countRevision: UInt64 = 0
         var iconRevisions: [UUID: UInt64] = [:]
         var rowIcons = DesktopRowIconBudget()
@@ -88,6 +89,80 @@ final class DesktopSidebarBinding {
             token: token, state: state, access: owner.protectedAccessRevision,
             workspace: owner.revision, rows: revisions.rows, context: revisions.context, headingActive: headingActive)
         return Presentation(token: token, bytes: bytes)
+    }
+
+    /// Capture the regular Mac controller and ShortcutBinding.display together
+    /// on the owner loop. Advance revision when the keyboard layout changes.
+    struct MacNewTabShortcut {
+        fileprivate let presentation: UUID
+        fileprivate let revision: UInt64
+        fileprivate let overrides: [String: ShortcutOverride]?
+        fileprivate let label: String
+
+        init?(
+            presentation: UUID, revision: UInt64, workspace: Workspace, controller: ShortcutController,
+            display: (ShortcutBinding) -> String
+        ) {
+            guard controller.platform == .macOS, controller.scope == .regular else { return nil }
+            self.presentation = presentation
+            self.revision = revision
+            overrides = workspace.shortcutOverrides(for: .macOS)
+            if let first = controller.bindings[.newTab]?.first {
+                label = display(first)
+                guard !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            } else {
+                label = ""
+            }
+        }
+    }
+
+    private struct NewTabFrame: Encodable {
+        let version = 1
+        let window, space, presentation: UUID
+        let revision: UInt64
+        let style, help, accelerator: String
+    }
+
+    func newTabHelp(
+        _ input: DesktopDynamicPreview.Source, presentation: UUID, revision: UInt64,
+        mac: MacNewTabShortcut? = nil
+    ) -> Data? {
+        guard let stamp = current, stamp.token == presentation, revision > stamp.newTabRevision,
+            stamp.sidebarHost == nil || stamp.sidebarHost == input.host
+        else { return nil }
+        current?.newTabRevision = revision
+        current?.sidebarHost = input.host
+        guard input.admitted, isCurrent(input.state), let owner, !owner.visiting else { return nil }
+        let child = window == owner.primaryWindowID ? nil : window
+        guard owner.commandRevisions(in: child)?.context == stamp.context,
+            let sidebar = owner.sidebarSnapshot(in: window, state: input.state),
+            sidebar.rows.contains(where: {
+                if case .newTab = $0.content { return true }
+                return false
+            }),
+            let workspace = owner.commandSnapshot(in: child)
+        else { return nil }
+        let label: String
+        switch (input.host, mac) {
+        case (.mac, let observation?):
+            guard observation.presentation == presentation, observation.revision == revision,
+                observation.overrides == workspace.shortcutOverrides(for: .macOS)
+            else { return nil }
+            label = observation.label
+        case (.windows, nil):
+            let bindings = desktopWindowsShortcuts(workspace.shortcutOverrides(for: .windows), scope: .regular)
+            label = bindings[.newTab]?.first.map(desktopShortcutDisplay) ?? ""
+        default: return nil
+        }
+        let help = label.isEmpty ? "New Tab" : "New Tab (" + label + ")"
+        guard help.utf8.count <= 4096,
+            !help.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+        else { return nil }
+        let frame = NewTabFrame(
+            window: window, space: sidebar.spaceID, presentation: presentation, revision: revision,
+            style: input.host.rawValue, help: help, accelerator: input.host == .windows ? label : "")
+        guard let bytes = try? JSONEncoder().encode(frame), bytes.count <= 32768 else { return nil }
+        return bytes
     }
 
     /// Issue a full replacement without refreshing, re-presenting rows or

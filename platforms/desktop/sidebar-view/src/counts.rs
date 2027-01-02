@@ -1,6 +1,6 @@
 //! Optional, display-only Dynamic Essential counts. The owner decides which
 //! services may expose cached results, including saved results after a failure.
-use super::{footer::Platform, tab_icon, Action, Control, Id, Item, SidebarView};
+use super::{footer::Platform, new_tab, tab_icon, Action, Control, Id, Item, SidebarView};
 use aven_menu_view::Object;
 use eidos::{signal, style, Align, ColorScheme, GridPlacement, GridTrack, Signal, TrackSize, Ui};
 use serde::Deserialize;
@@ -35,7 +35,9 @@ pub(super) struct Badge {
     mac: bool,
 }
 
+/// Sidebar decorations share presentation and platform checks, with independent revisions.
 pub(super) struct Binding {
+    pub new_tab: Signal<new_tab::Hint>,
     pub badges: Signal<Vec<Badge>>,
     pub faces: tab_icon::Faces,
     presentation: RefCell<String>,
@@ -46,6 +48,7 @@ pub(super) struct Binding {
 impl Binding {
     pub fn new() -> Self {
         Self {
+            new_tab: signal(new_tab::Hint::plain(None, 0)),
             badges: signal(Vec::new()),
             faces: signal(Default::default()),
             presentation: RefCell::default(),
@@ -55,6 +58,8 @@ impl Binding {
     }
 
     pub fn withdraw(&self) {
+        self.new_tab
+            .update(|hint| *hint = new_tab::Hint::plain(self.platform.get(), hint.revision));
         self.badges.set(Vec::new());
         self.faces.update(|map| {
             for slot in map.values_mut() {
@@ -74,6 +79,7 @@ impl Binding {
         if fresh {
             self.presentation.replace(token.to_owned());
             self.revision.set(0);
+            self.new_tab.set(new_tab::Hint::plain(platform, 0));
             self.faces.set(Default::default());
         }
         let changed = platform.is_some() && platform != self.platform.get();
