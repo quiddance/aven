@@ -1,0 +1,4 @@
+# GitHub-hosted Windows 11 ARM64 with VS 2026, newer than actionlint 1.7.12.
+# This setting only extends the linter's list of known labels.
+self-hosted-runner:
+  labels: [windows-11-vs2026-arm]
