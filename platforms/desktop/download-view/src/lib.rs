@@ -1,4 +1,5 @@
 //! Inactive download rows. Only the Swift owner can revalidate a transfer intent.
+mod filter;
 mod frame;
 mod menu;
 use aven_desktop_identity::Id;
@@ -216,10 +217,14 @@ impl Controls {
     }
 
     fn send(&self, item: &Item, verb: &str) {
-        if self.active.get() == Some(item.revision) {
+        self.dispatch(item.revision, item.lifetime, &item.prefix, verb)
+    }
+
+    fn dispatch(&self, revision: u64, lifetime: u64, prefix: &str, verb: &str) {
+        if self.active.get() == Some(revision) {
             self.active.set(None);
-            let event = format!("{}|{verb}", item.prefix);
-            (self.emit)(item.revision, item.lifetime, event.as_bytes());
+            let event = format!("{prefix}|{verb}");
+            (self.emit)(revision, lifetime, event.as_bytes());
         }
     }
 
@@ -264,6 +269,7 @@ pub struct DownloadView {
     // an entire history for a progress stream that can update every 100 ms.
     latest: Option<Id>,
     controls: Controls,
+    filter: Option<filter::Header>,
     menu_available: bool,
     reveal_available: bool,
     // None revokes the surface. Only a validated empty list has an empty state.
@@ -281,7 +287,9 @@ impl DownloadView {
         available: impl Fn(&str) -> bool,
         emit: impl Fn(u64, u64, &[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_rows(ui, host, window, available, Rc::new(emit), false)
+        Self::mount_rows(ui, host, window, available, Rc::new(emit), false, |_, _| {
+            None
+        })
     }
 
     /// Mount the compact popup body. The host owns placement, scrolling and dismissal.
@@ -292,7 +300,35 @@ impl DownloadView {
         available: impl Fn(&str) -> bool,
         emit: impl Fn(u64, u64, &[u8]) + 'static,
     ) -> Option<Self> {
-        Self::mount_rows(ui, host, window, available, Rc::new(emit), true)
+        Self::mount_rows(ui, host, window, available, Rc::new(emit), true, |_, _| {
+            None
+        })
+    }
+
+    /// Mount the regular Library header and rows. The host supplies its
+    /// retained LibraryField and narrow layout state. Reserve one additional
+    /// native menu slot beyond the row budget documented on Self::mount.
+    pub fn mount_with_filter(
+        ui: &mut Ui,
+        host: Host,
+        window: &str,
+        available: impl Fn(&str) -> bool,
+        narrow: Signal<bool>,
+        field: impl FnOnce(&mut Ui),
+        emit: impl Fn(u64, u64, &[u8]) + 'static,
+    ) -> Option<Self> {
+        if !available(filter::ICON) {
+            return None;
+        }
+        Self::mount_rows(
+            ui,
+            host,
+            window,
+            available,
+            Rc::new(emit),
+            false,
+            |ui, controls| Some(filter::mount(ui, controls, narrow, field)),
+        )
     }
 
     fn mount_rows(
@@ -302,6 +338,7 @@ impl DownloadView {
         available: impl Fn(&str) -> bool,
         emit: Emit,
         recent: bool,
+        header: impl FnOnce(&mut Ui, Controls) -> Option<filter::Header>,
     ) -> Option<Self> {
         let window = Id::try_from(window.to_owned()).ok()?;
         if !available("play.fill")
@@ -320,6 +357,7 @@ impl DownloadView {
             active: signal(None),
             emit,
         };
+        let filter = header(ui, controls.clone());
         let rows = signal(None::<Vec<Item>>);
         if recent {
             let empty = rows.clone();
@@ -358,6 +396,7 @@ impl DownloadView {
             retired: 0,
             latest: None,
             controls,
+            filter,
             reveal_available,
             menu_available: !recent && available("ellipsis"),
             rows,
@@ -399,8 +438,12 @@ impl DownloadView {
                 let count = f.rows.iter().filter(|r| !r.menu.is_empty()).count();
                 count == 0 || (self.menu_available && count <= 16)
             })
+            .filter(|f| self.filter.is_some() || f.filter.is_none())
             .filter(|f| f.window == self.window && self.latest.as_ref() != Some(&f.token));
         let Some(frame) = frame else {
+            if let Some(header) = &self.filter {
+                header.set(None);
+            }
             self.rows.set(None);
             self.controls.hover.set(None);
             return clear;
@@ -420,6 +463,17 @@ impl DownloadView {
         if !rows.iter().any(|i| self.controls.visible(i)) {
             self.controls.hover.set(None);
         }
+        if let Some(header) = &self.filter {
+            header.set(frame.filter.map(|filter| {
+                filter::Grant::new(
+                    filter,
+                    revision,
+                    lifetime,
+                    &prefix,
+                    self.controls.host.mac(),
+                )
+            }));
+        }
         self.controls.active.set(Some(revision));
         self.rows.set(Some(rows));
         true
@@ -429,6 +483,9 @@ impl DownloadView {
 impl Drop for DownloadView {
     fn drop(&mut self) {
         self.controls.active.set(None);
+        if let Some(header) = &self.filter {
+            header.set(None);
+        }
         self.rows.set(None);
     }
 }

@@ -931,3 +931,6 @@ fn compact_age_never_grants_open_and_clears_sensitive_labels_on_rejection() {
     frame["rows"][0].as_object_mut().unwrap().remove("age");
     assert!(!view.apply(1, 1, frame.to_string().as_bytes()));
 }
+
+#[path = "support/filter.rs"]
+mod filter;
