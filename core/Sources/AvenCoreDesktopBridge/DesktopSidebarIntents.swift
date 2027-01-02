@@ -39,6 +39,8 @@ final class DesktopSidebarBinding {
         else { return nil }
         if preview !== candidate {
             preview?.retire()
+            current?.clearIssued = true
+            current?.clear = nil
             preview = candidate
         }
         return content
@@ -130,6 +132,8 @@ final class DesktopSidebarBinding {
             return .workspace(.togglePins, snapshot.spaceID)
         }
         func sibling(_ target: Target) -> Target {
+            preview?.retire()
+            preview = nil
             self.current?.clearIssued = true
             self.current?.clear = nil
             return target

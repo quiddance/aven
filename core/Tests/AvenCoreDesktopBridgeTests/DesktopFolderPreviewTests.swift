@@ -141,6 +141,33 @@ final class DesktopFolderPreviewTests: XCTestCase {
             .select(space: source.state.spaceID, tab: fixture.second))
     }
 
+    func testPreviewRevokesClearAndSidebarActionRevokesPreview() throws {
+        for windows in [false, true] {
+            let fixture = try fixture(windows: windows)
+            let source = fixture.source
+            let state = source.state
+            let binding = fixture.binding
+            let ordinary = AvenTab(url: try XCTUnwrap(URL(string: "https://ordinary.invalid/")))
+            try fixture.owner.mutate { $0.spaces[0].tabs.append(ordinary) }
+            let profile = try XCTUnwrap(fixture.owner.snapshot?.spaces.first?.profileID)
+            let clear = DesktopSidebarClear.Source(
+                window: state.windowID, space: state.spaceID,
+                host: windows ? .windows(ticket: 1) : .macOS(store: UUID(), revision: 1), admitted: true,
+                tabs: [ordinary.id: .init(profile: profile, page: nil, available: true)])
+            let preview = try fixture.open()
+            let token = preview.presentation
+            let prefix = "1|\(state.windowID)|\(state.spaceID)|\(token)|"
+            XCTAssertNotNil(binding.presentClear(state, presentation: token, current: clear))
+            _ = try rows(preview, source)
+            XCTAssertNil(binding.resolveClear(Data((prefix + "clear").utf8), state: state, current: clear))
+            XCTAssertNil(binding.presentClear(state, presentation: token, current: clear))
+            let pending = action(preview, "submit")
+            XCTAssertEqual(binding.resolve(Data((prefix + "new").utf8), state: state), .command(.newTab))
+            XCTAssertNil(preview.resolve(pending, current: source))
+            XCTAssertNil(preview.present(source))
+        }
+    }
+
     func testHiddenHeadersAndSiblingReplacementRetireOldControls() throws {
         let fixture = try fixture()
         let source = fixture.source
