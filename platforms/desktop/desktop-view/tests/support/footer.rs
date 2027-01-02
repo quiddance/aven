@@ -168,6 +168,27 @@ fn require_fitting_choices_including_gaps_and_preserve_page_at_minimum_window_si
 }
 
 #[test]
+fn default_sidebar_preserves_find_at_the_minimum_page_width() {
+    for host in [Host::Mac, Host::Windows] {
+        let mut ui = Ui::new("Window", "space.aven.synthetic", 560., 520.);
+        aven_desktop_view::mount_window_with_page(&mut ui, WINDOW.into(), host).unwrap();
+        assert!(send(&mut ui, &footer(host, 1)));
+        let frames = layout(&mut ui, 560., 520.);
+        let page = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+        let bounds = |id| frames.iter().find(|f| f.id == id).unwrap();
+        assert_eq!((bounds(page).x, bounds(page).width), (320., 240.));
+        for label in ["Find in page", "Find Previous", "Find Next", "Close Find"] {
+            let field = bounds(node(&ui, label).id);
+            assert!(field.width > 0. && field.x >= 320. && field.x + field.width <= 560.);
+        }
+        let mut wider = footer(host, 2);
+        wider["content"]["footer"]["width"] = json!(321);
+        assert!(!send(&mut ui, &wider));
+        assert!(drain(&mut ui).is_empty());
+    }
+}
+
+#[test]
 fn malformed_or_unscoped_footer_retires_the_whole_current_frame() {
     for host in [Host::Mac, Host::Windows] {
         let good = footer(host, 1);
