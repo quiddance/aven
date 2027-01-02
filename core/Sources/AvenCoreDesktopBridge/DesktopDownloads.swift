@@ -222,8 +222,11 @@ public func desktopDownloadsActivity(
 
 @c(aven_core_download_age)
 public func desktopDownloadAge(_ started: Double, _ now: Double) -> UnsafeMutablePointer<CChar>? {
+    boundedDownloadAge(started, now).map(copyString)
+}
+
+func boundedDownloadAge(_ started: Double, _ now: Double) -> String? {
     guard (0...253_402_300_799).contains(started), (0...253_402_300_799).contains(now) else { return nil }
-    return copyString(
-        DownloadPresentation.age(
-            started: Date(timeIntervalSince1970: started), now: Date(timeIntervalSince1970: now)))
+    return DownloadPresentation.age(
+        started: Date(timeIntervalSince1970: started), now: Date(timeIntervalSince1970: now))
 }

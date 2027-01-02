@@ -164,16 +164,20 @@ package enum ProfileSite {
     package static func host(_ url: URL) -> String? {
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
             url.port == nil || url.port == 443, let host = url.host()?.lowercased(),
-            host.utf8.count <= 253, WebsiteProfile.allowsAssignment(for: host)
-        else { return nil }
-        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard labels.count > 1, labels.last?.contains(where: { $0.isLetter }) == true,
-            labels.allSatisfy({ label in
-                (1...63).contains(label.count) && label.first != "-" && label.last != "-"
-                    && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
-            })
+            isDNSName(host), WebsiteProfile.allowsAssignment(for: host)
         else { return nil }
         return host
+    }
+
+    /// Syntax only. Callers retain responsibility for scheme, credentials and permission.
+    package static func isDNSName(_ host: String) -> Bool {
+        guard host.utf8.count <= 253 else { return false }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        return labels.count > 1 && labels.last?.contains(where: { $0.isLetter }) == true
+            && labels.allSatisfy { label in
+                (1...63).contains(label.count) && label.first != "-" && label.last != "-"
+                    && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+            }
     }
 
     package static func parse(_ input: String) -> String? {

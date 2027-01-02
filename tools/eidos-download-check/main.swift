@@ -111,6 +111,7 @@ private func exchange(_ host: Rows.Host) throws -> Bool {
     selected.scope = .init(window: window, space: space.id, profile: profile, isPrivate: false, presentation: UUID())
     selected.items[0].capabilities?.windowsMask = 0
     selected.items[0].capabilities?.recentOpen = true
+    selected.items[0].recentDetail = .init(now: Date(timeIntervalSince1970: 130), approvedSite: "example.test")
     return try compact(
         .init(scope: selected.scope, record: completed.record.id, generation: completed.generation, action: .open))
 }
