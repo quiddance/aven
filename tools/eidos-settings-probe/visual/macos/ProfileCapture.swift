@@ -1,9 +1,11 @@
 import AppKit
 import CoreText
 import SwiftUI
-#if REFERENCE
+#if REFERENCE || PRESETS
     import AvenCore
     import AvenKit
+#endif
+#if REFERENCE
     @testable import AvenUI
 #else
     import EidosHost
@@ -53,7 +55,14 @@ private enum ProfileCapture {
     private static func collect(_ dest: URL, run: String) async throws {
         guard let exe = Bundle.main.executableURL else { throw Issue.resources }
         let build = sha256(try Data(contentsOf: exe, options: .mappedIfSafe))
-        #if REFERENCE
+        #if PRESETS
+            let presets = SpaceSymbols.presets
+            guard presets.count == 84, presets[0].symbol == "circle.fill",
+                presets[32].symbol == "person.crop.circle.fill",
+                Set(presets.map(\.symbol)).count == presets.count,
+                presets.allSatisfy({ AvenIconCatalog.commands(for: $0.symbol)?.isEmpty == false })
+            else { throw Issue.resources }
+        #elseif REFERENCE
             guard AvenIconCatalog.commands(for: "person.crop.circle.fill") != nil else { throw Issue.resources }
         #else
             let folder = exe.deletingLastPathComponent()
@@ -75,7 +84,11 @@ private enum ProfileCapture {
         try record(
             ["platform": "macos", "run": run, "revision": sourceRevision, "build": build, "frames": manifest],
             to: dest.appendingPathComponent("manifest.json"))
-        print("PASS captured \(manifest.count) synthetic Profiles frames")
+        #if PRESETS
+            print("PASS captured \(manifest.count) synthetic preset frames")
+        #else
+            print("PASS captured \(manifest.count) synthetic Profiles frames")
+        #endif
     }
 
     private static func measure(_ frame: Frame, dest: URL) async throws -> [String: Any] {
@@ -83,7 +96,9 @@ private enum ProfileCapture {
         NSApp.appearance = appearance
         let scheme: ColorScheme = frame.dark ? .dark : .light
         let size = frame.size
-        #if REFERENCE
+        #if REFERENCE && PRESETS
+            let content = ReferencePresets(symbol: .constant(SpaceSymbols.presets[frame.preset].symbol))
+        #elseif REFERENCE
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: dir) }
@@ -112,9 +127,18 @@ private enum ProfileCapture {
                 )
                 .buttonStyle(.bordered)
         #else
-            guard let pointer = aven_profile_capture_create(1, UInt32(size.width), UInt32(size.height))
-            else { throw Issue.resources }
-            let host = EidosHost(application: pointer, registry: EidosNativeRegistry())
+            let registry = EidosNativeRegistry()
+            #if PRESETS
+                for preset in SpaceSymbols.presets {
+                    registry.registerTemplateImage(preset.symbol, image: AvenIcon.image(preset.symbol, size: 16))
+                    guard registry.hasTemplateImage(preset.symbol) else { throw Issue.resources }
+                }
+                let pointer = aven_preset_capture_create(1, UInt32(size.width), UInt32(size.height))
+            #else
+                let pointer = aven_profile_capture_create(1, UInt32(size.width), UInt32(size.height))
+            #endif
+            guard let pointer else { throw Issue.resources }
+            let host = EidosHost(application: pointer, registry: registry)
             defer { precondition(host.close() == nil) }
             host.onIntent = { _ in preconditionFailure("Unexpected Profiles action") }
             host.lifecycle(0)
