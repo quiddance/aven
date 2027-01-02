@@ -325,6 +325,7 @@ enum Companion<'a> {
 }
 
 pub enum Attachment<'a> {
+    FolderMenu(&'a [u8]),
     Menu(&'a [u8]),
     Rename(&'a [u8]),
 }
@@ -621,6 +622,9 @@ impl SidebarView {
                         space,
                         Some((&header.presentation, bytes)),
                         attachment.map(|a| match a {
+                            Attachment::FolderMenu(b) => {
+                                Companion::Menu(tab_menu::Source::Folder(b))
+                            }
                             Attachment::Menu(b) => Companion::Menu(tab_menu::Source::Tab(b)),
                             Attachment::Rename(b) => Companion::Rename(b),
                         }),
