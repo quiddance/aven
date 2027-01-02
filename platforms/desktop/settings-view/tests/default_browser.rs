@@ -245,3 +245,185 @@ fn only_changed_windows_results_request_a_polite_announcement() {
         assert_eq!(count, usize::from(cfg!(windows) && announce));
     }
 }
+
+const SETUP: &str = "Make Aven Default…";
+
+fn setup_frame(revision: u64, style: &str, status: &str, enabled: bool) -> String {
+    let mut value = frame(revision, status, enabled);
+    value["style"] = json!(style);
+    value.to_string()
+}
+
+#[test]
+fn setup_uses_its_own_action_and_hides_it_when_current() {
+    for style in ["mac", "windows"] {
+        let mut ui = ui();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let output = events.clone();
+        let mut view = aven_settings_view::default_browser::SetupDefaultBrowser::mount(
+            &mut ui,
+            WINDOW,
+            SESSION,
+            move |event| output.borrow_mut().push(event.to_vec()),
+        )
+        .unwrap();
+        for (revision, enabled) in [(1, false), (2, true)] {
+            let data = setup_frame(revision, style, "neither", enabled);
+            assert!(view.apply(revision, Some(data.as_bytes())));
+            let nodes = ui.inspect();
+            let button = nodes.iter().find(|n| n.label == SETUP).unwrap().id;
+            let expected = match (style, enabled) {
+                ("mac", true) => "macOS will ask you to confirm.",
+                ("mac", false) => "Available in the full Aven app.",
+                _ => "Choose Aven for HTTP and HTTPS links in Windows Settings.",
+            };
+            assert!(nodes.iter().any(|n| n.text == expected));
+            assert_eq!(click(&mut ui, button), i32::from(enabled));
+            assert_eq!(click(&mut ui, button), 0);
+        }
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{SESSION}|2|setupDefault|open").into_bytes()]
+        );
+        let old = ui.inspect().iter().find(|n| n.label == SETUP).unwrap().id;
+        let data = setup_frame(3, style, "both", false);
+        assert!(view.apply(3, Some(data.as_bytes())));
+        click(&mut ui, old);
+        assert!(events.borrow().is_empty());
+        let nodes = ui.inspect();
+        assert!(nodes.iter().all(|n| n.label != SETUP && n.label != NAME));
+        let current = if style == "mac" {
+            "Aven is your default"
+        } else {
+            "Aven is your default browser for HTTP and HTTPS links."
+        };
+        assert!(nodes.iter().any(|n| n.text == current));
+    }
+}
+
+#[test]
+fn setup_rejects_invalid_frames_and_preserves_partial_windows_status() {
+    let mut ui = ui();
+    let mut view = aven_settings_view::default_browser::SetupDefaultBrowser::mount(
+        &mut ui,
+        WINDOW,
+        SESSION,
+        |_| panic!("stale action"),
+    )
+    .unwrap();
+    let mut revision = 0;
+    for (status, message) in [
+        ("checking", "Checking the default browser…"),
+        (
+            "unavailable",
+            "Could not check the default browser in Windows.",
+        ),
+        (
+            "http",
+            "Aven opens HTTP links. Choose Aven for HTTPS in Windows Settings.",
+        ),
+        (
+            "https",
+            "Aven opens HTTPS links. Choose Aven for HTTP in Windows Settings.",
+        ),
+    ] {
+        revision += 1;
+        let data = setup_frame(revision, "windows", status, true);
+        assert!(view.apply(revision, Some(data.as_bytes())));
+        assert!(ui.inspect().iter().any(|n| n.text == message));
+        let old = ui.inspect().iter().find(|n| n.label == SETUP).unwrap().id;
+        revision += 1;
+        let invalid = setup_frame(revision, "mac", status, true);
+        batch(|| {
+            assert!(!view.apply(revision, Some(invalid.as_bytes())));
+            click(&mut ui, old);
+        });
+        assert!(ui.inspect().iter().all(|n| n.label != SETUP));
+    }
+    for (style, status) in [
+        ("mac", "both"),
+        ("windows", "both"),
+        ("windows", "macOS"),
+        ("other", "neither"),
+    ] {
+        revision += 1;
+        let invalid = setup_frame(revision, style, status, true);
+        assert!(!view.apply(revision, Some(invalid.as_bytes())));
+    }
+    revision += 1;
+    let general = frame(revision, "neither", true).to_string();
+    assert!(!view.apply(revision, Some(general.as_bytes())));
+    revision += 1;
+    let setup = setup_frame(revision, "mac", "neither", true);
+    assert!(view.apply(revision, Some(setup.as_bytes())));
+    assert!(!view.apply(revision, Some(setup.as_bytes())));
+    assert!(ui.inspect().iter().all(|n| n.label != SETUP));
+}
+
+#[test]
+fn setup_reports_replace_the_check_message_until_a_new_observation() {
+    let mut ui = ui();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let output = events.clone();
+    let mut view = aven_settings_view::default_browser::SetupDefaultBrowser::mount(
+        &mut ui,
+        WINDOW,
+        SESSION,
+        move |event| output.borrow_mut().push(event.to_vec()),
+    )
+    .unwrap();
+    let mut revision = 0;
+    for (report, message) in [
+        ("nightly", "Nightly cannot be set as your default browser."),
+        (
+            "registrationFailed",
+            "Could not register Aven for web links. Try again.",
+        ),
+        (
+            "launchFailed",
+            "Could not open Windows default apps settings.",
+        ),
+    ] {
+        revision += 1;
+        let mut value = frame(revision, "checking", true);
+        value["style"] = json!("windows");
+        value["report"] = json!(report);
+        assert!(view.apply(revision, Some(value.to_string().as_bytes())));
+        let nodes = ui.inspect();
+        assert!(nodes.iter().any(|n| n.text == message));
+        assert!(nodes
+            .iter()
+            .all(|n| n.text != "Checking the default browser…"));
+        let retry = nodes.iter().find(|n| n.label == SETUP).unwrap().id;
+        assert_eq!(click(&mut ui, retry), 1);
+        assert_eq!(click(&mut ui, retry), 0);
+        assert_eq!(
+            events.take(),
+            [format!("1|{WINDOW}|{SESSION}|{revision}|setupDefault|open").into_bytes()]
+        );
+        revision += 1;
+        let next = setup_frame(revision, "windows", "checking", true);
+        assert!(view.apply(revision, Some(next.as_bytes())));
+        assert!(ui.inspect().iter().all(|n| n.text != message));
+    }
+    for (style, status, enabled, report) in [
+        ("mac", "neither", true, json!("nightly")),
+        ("windows", "both", false, json!("launchFailed")),
+        ("windows", "neither", false, json!("registrationFailed")),
+        ("windows", "neither", true, json!("arbitrary message")),
+        ("windows", "neither", true, json!({"nightly":null})),
+        ("windows", "neither", true, Value::Null),
+    ] {
+        revision += 1;
+        let mut value = frame(revision, status, enabled);
+        value["style"] = json!(style);
+        value["report"] = report;
+        assert!(!view.apply(revision, Some(value.to_string().as_bytes())));
+        assert!(ui.inspect().iter().all(|n| n.label != SETUP));
+    }
+    let mut general =
+        DefaultBrowser::mount(&mut ui, WINDOW, SESSION, |_| panic!("unexpected action")).unwrap();
+    let mut invalid = frame(1, "neither", true);
+    invalid["report"] = json!("nightly");
+    assert!(!general.apply(1, Some(invalid.to_string().as_bytes())));
+}
