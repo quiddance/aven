@@ -4,7 +4,7 @@ pub mod tab_menu;
 use aven_command_view::{EditorEvent, EditorInput, TabRequest};
 use aven_desktop_view::{
     mount_window, mount_window_with_command_editor, mount_window_with_command_overlay,
-    mount_window_with_page, mount_window_with_rename, CommandOwner, CommandScope, CommandSource,
+    mount_window_with_page, mount_window_with_tab_icon, CommandOwner, CommandScope, CommandSource,
 };
 use aven_toolbar_view::Host;
 use eidos::{eidos_ui_event, eidos_ui_snapshot, eidos_ui_updates, Bytes, Commands, Ui};
@@ -232,13 +232,49 @@ fn rename_in_window(ui: &mut Ui, host: Host, address: &str, ids: (u32, u32)) {
     }
 }
 
+fn icon_in_window(ui: &mut Ui, host: Host, address: &str, ids: (u32, u32)) {
+    let windows = matches!(host, Host::Windows);
+    for retry in [false, true] {
+        if retry && !windows {
+            break;
+        }
+        let data = line();
+        // SAFETY: the owned snapshot stays live during synchronous validation.
+        assert_eq!(unsafe { eidos_ui_snapshot(ui, bytes(&data)) }, 1);
+        let field = node(ui, "Emoji");
+        assert!(updates(ui, windows.then_some(field.id)).is_empty());
+        assert_eq!((node(ui, FIELD).id, node(ui, address).id), ids);
+        assert_eq!(node(ui, FIELD).text, QUERY);
+        println!("ready");
+        io::stdout().flush().unwrap();
+        if !retry {
+            let tile = node(ui, if windows { "Home" } else { "🏠" });
+            // SAFETY: dispatch to the current synthetic icon grid.
+            assert_eq!(unsafe { eidos_ui_event(ui, tile.id, 0, bytes(""), 0) }, 1);
+            assert!(drain(ui).is_empty());
+        }
+        let action = if retry { "Cancel" } else { "Save" };
+        let button = ui
+            .inspect()
+            .into_iter()
+            .find(|n| n.kind == 3 && n.text == action)
+            .unwrap();
+        event(ui, button.id, 0, "", 0);
+    }
+}
+
 fn row_menu(host: Host, address: &str) {
     let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
     let _editor =
-        mount_window_with_rename(&mut ui, line(), host, |window, session, revision, draft| {
+        mount_window_with_tab_icon(&mut ui, line(), host, |window, session, revision, draft| {
             println!("{window}|{session}|{revision}|{draft}");
             io::stdout().flush().unwrap();
             true
+        }, str::to_owned, |root,session,revision,preset,emoji| {
+            println!("{}", serde_json::json!({"root":root,"session":session,"revision":revision,"preset":preset,"emoji":emoji}));
+            io::stdout().flush().unwrap();
+            let ticket = line().parse::<u64>().unwrap();
+            (ticket != 0).then_some(ticket)
         })
         .unwrap();
     let name = line();
@@ -265,7 +301,9 @@ fn row_menu(host: Host, address: &str) {
         forward_one(&mut ui);
         assert_eq!(node(&ui, "Background").label, "Background");
         assert_eq!(node(&ui, FIELD).id, field.id);
-        if index == 13 {
+        if index == 12 {
+            icon_in_window(&mut ui, host, address, ids);
+        } else if index == 13 {
             rename_in_window(&mut ui, host, address, ids);
         }
     }

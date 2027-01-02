@@ -50,6 +50,7 @@ pub(super) fn mount(
     commands: impl FnOnce(&mut Ui),
     find: impl FnOnce(&mut Ui),
     shield: Option<impl FnOnce(&mut Ui)>,
+    icon: Option<&crate::tab_icon::Slot>,
     send: impl Fn(String) -> bool + 'static,
 ) -> Slot {
     let mut page = None;
@@ -83,6 +84,9 @@ pub(super) fn mount(
         } else {
             mount_commands(ui);
             mount_find(ui);
+            if let Some(icon) = icon {
+                icon.mount(ui);
+            }
         }
     });
     page.expect("synchronous page stack")

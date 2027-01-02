@@ -44,6 +44,8 @@ struct Content<'a> {
     #[serde(borrow, default, deserialize_with = "present")]
     rename: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
+    tab_icon: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
     empty: Option<&'a RawValue>,
     #[serde(borrow)]
     find: Option<&'a RawValue>,
@@ -107,6 +109,7 @@ struct Window {
     toolbar: Option<ToolbarView>,
     view: DesktopView,
     secondary: Cell<bool>,
+    icon: Option<crate::tab_icon::Slot>,
     rename_pending: Cell<bool>,
     space: Option<String>,
     find: Delivery,
@@ -248,13 +251,34 @@ pub fn mount_window_with_rename(
     host: Host,
     edit: impl Fn(u64, &str, u64, &str) -> bool + 'static,
 ) -> Result<RenameHandle, String> {
-    mount(ui, window, Some(host), Body::Rename(Rc::new(edit)))
+    mount(ui, window, Some(host), Body::Rename(Rc::new(edit), None))
+}
+
+/// Regular page with both ordinary row editors. Only the ticket is sent on Save.
+pub fn mount_window_with_tab_icon(
+    ui: &mut Ui,
+    window: String,
+    host: Host,
+    edit: impl Fn(u64, &str, u64, &str) -> bool + 'static,
+    normalize: impl Fn(&str) -> String + 'static,
+    validate: impl Fn(u64, &str, u64, i32, &str) -> Option<u64> + 'static,
+) -> Result<RenameHandle, String> {
+    let callbacks = crate::tab_icon::Callbacks {
+        normalize: Rc::new(normalize),
+        validate: Rc::new(validate),
+    };
+    mount(
+        ui,
+        window,
+        Some(host),
+        Body::Rename(Rc::new(edit), Some(callbacks)),
+    )
 }
 
 type Edit = Rc<dyn Fn(u64, &str, u64, &str) -> bool>;
 
 enum Body {
-    Rename(Edit),
+    Rename(Edit, Option<crate::tab_icon::Callbacks>),
     Controls,
     Page,
     CommandOverlay,
@@ -312,7 +336,7 @@ fn mount(
             Host::Mac => Platform::Mac,
             Host::Windows => Platform::Windows,
         });
-        let rename = if let Body::Rename(edit) = &body {
+        let rename = if let Body::Rename(edit, _) = &body {
             let root = weak.clone();
             let edit = edit.clone();
             let callback: crate::RenameEdit = Box::new(move |session, revision, text| {
@@ -336,12 +360,20 @@ fn mount(
             menu: forward(ui.host_intents(), "tabMenu"),
             rename,
         });
+        let icon = match &body {
+            Body::Rename(_, Some(callbacks)) => Some(crate::tab_icon::Slot::new(
+                callbacks.clone(),
+                forward(ui.host_intents(), "tabIcon"),
+            )),
+            _ => None,
+        };
         let mut view = DesktopView::mount_body(
             ui,
             id.as_str().into(),
             with_page,
             dismiss,
             sidebar_host,
+            icon.as_ref(),
             move |intent| {
                 owner.upgrade().is_some_and(|host| {
                     host.try_borrow()
@@ -354,6 +386,7 @@ fn mount(
         }
         RefCell::new(Window {
             toolbar,
+            icon,
             view,
             secondary: Cell::new(false),
             rename_pending: Cell::new(false),
@@ -409,6 +442,9 @@ impl Window {
             toolbar.apply(None);
         }
         self.view.clear();
+        if let Some(icon) = &self.icon {
+            icon.retire();
+        }
         self.secondary.set(false);
         self.rename_pending.set(false);
         self.space = None;
@@ -448,6 +484,13 @@ impl Window {
             })
             .to_string(),
         );
+        if let Some(icon) = &self.icon {
+            if sent {
+                icon.sent(kind, payload);
+            } else {
+                icon.retire();
+            }
+        }
         self.rename_pending.set(
             sent && match kind {
                 "tabMenu" => payload.ends_with("|rename"),
@@ -520,7 +563,9 @@ impl Window {
         };
         let content: Content = object(frame.content.get().as_bytes())?;
         let space = content.space.as_str();
-        let attachment = if let Some(raw) = content.tab_menu.or(content.rename) {
+        let editing = content.rename.is_some() || content.tab_icon.is_some();
+        let attachment = if let Some(raw) = content.tab_menu.or(content.rename).or(content.tab_icon)
+        {
             if self.toolbar.is_none()
                 || content.heading.is_none()
                 || content.commands.is_some()
@@ -531,14 +576,21 @@ impl Window {
                 return None;
             }
             let bytes = raw.get().as_bytes();
-            if content.rename.is_some() {
-                if content.tab_menu.is_some()
-                    || !self.rename_pending.get()
-                    || self.view.latest?.checked_add(1)? != revision
-                {
+            if editing {
+                if content.tab_menu.is_some() || self.view.latest?.checked_add(1)? != revision {
                     return None;
                 }
-                Some(Attachment::Rename(bytes))
+                if content.tab_icon.is_some() {
+                    if content.rename.is_some() {
+                        return None;
+                    }
+                    None
+                } else {
+                    if !self.rename_pending.get() {
+                        return None;
+                    }
+                    Some(Attachment::Rename(bytes))
+                }
             } else {
                 Some(Attachment::Menu(bytes))
             }
@@ -648,7 +700,7 @@ impl Window {
                 if !toolbar.apply(Some(raw.get().as_bytes())) {
                     return None;
                 }
-                if content.rename.is_some() && previous != toolbar.last_selection() {
+                if editing && previous != toolbar.last_selection() {
                     return None;
                 }
                 if let Some((scope, _)) = &find {
@@ -711,13 +763,23 @@ impl Window {
             None
         };
         let scope = find.as_ref().map(|(scope, _)| scope.clone());
-        if content.rename.is_some()
+        if editing
             && (scope != self.find_scope
                 || find
                     .as_ref()
                     .is_some_and(|(_, state)| state.replace_query.is_some() || state.select_all))
         {
             return None;
+        }
+        if let Some(raw) = content.tab_icon {
+            self.icon
+                .as_ref()?
+                .apply(revision, heading.as_ref()?, sidebar, raw)?;
+        } else if let Some(icon) = &self.icon {
+            icon.retire();
+            if let Some(menu) = content.tab_menu {
+                icon.menu(heading.as_ref()?, sidebar, menu)?;
+            }
         }
         let snapshot = Snapshot {
             space,
