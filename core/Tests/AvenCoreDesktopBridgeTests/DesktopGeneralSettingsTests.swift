@@ -23,6 +23,70 @@ final class DesktopGeneralSettingsTests: XCTestCase {
         Data("1|\(window.uuidString)|\(session.uuidString)|\(revision)|\(suffix)".utf8)
     }
 
+    func testSetupSearchUsesTheCurrentDraftAndCatalogOnly() throws {
+        typealias Setup = DesktopSetupBlocking
+        for style in [Setup.Style.mac, .windows] {
+            let scope = Setup.Scope(window: window, opening: UUID(), style: style, profiles: [source])
+            let pane = DesktopSetupSearch(scope: scope)
+            let live = Setup.Source(
+                scope: scope, revision: 1, admitted: true,
+                page: style == .mac ? .mac(.search) : .windows(.search, available: true), draft: .init())
+            func action(_ suffix: String = "setupSearch|2") -> Data {
+                event(pane.session, pane.revision, suffix)
+            }
+            let catalog = SearchEngine.allCases.map { ["name": $0.displayName, "keyword": $0.keyword] }
+            for (index, engine) in SearchEngine.allCases.enumerated() {
+                let bytes = try XCTUnwrap(pane.present(live))
+                let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+                XCTAssertEqual(
+                    frame,
+                    [
+                        "version": 1, "window": window.uuidString, "session": pane.session.uuidString,
+                        "revision": pane.revision, "style": style.rawValue, "engines": catalog, "selected": 0,
+                    ] as NSDictionary)
+                let selection = action("setupSearch|\(index)")
+                XCTAssertEqual(pane.resolve(selection, current: live), engine == .duckDuckGo ? nil : engine)
+                XCTAssertNil(pane.resolve(action(), current: live))
+            }
+            XCTAssertEqual(live.draft, BrowserMigrationOptions())
+            for invalid in [
+                "setupSearch|-1", "setupSearch|02", "setupSearch|\(catalog.count)", "setupSearch|2|", "default|open",
+            ] {
+                XCTAssertNotNil(pane.present(live))
+                XCTAssertNil(pane.resolve(action(invalid), current: live))
+                XCTAssertNil(pane.resolve(action(), current: live))
+            }
+            var changed = live
+            changed.draft.blockTrackers.toggle()
+            var selected = live
+            selected.draft.searchEngine = .google
+            var denied = live
+            denied.admitted = false
+            var newer = live
+            newer.revision += 1
+            var replaced = live
+            replaced.scope = .init(window: window, opening: UUID(), style: style, profiles: [source])
+            var away = live
+            away.page = style == .mac ? .mac(.blocking) : .windows(.search, available: false)
+            for stale in [changed, selected, denied, newer, replaced, away] {
+                XCTAssertNotNil(pane.present(live))
+                XCTAssertNil(pane.resolve(action(), current: stale))
+                XCTAssertNil(pane.resolve(action(), current: live))
+            }
+            XCTAssertNil(pane.present(away))
+            XCTAssertNil(pane.present(denied))
+            XCTAssertNil(pane.present(replaced))
+            XCTAssertNotNil(pane.present(live))
+            let previous = action()
+            XCTAssertNotNil(pane.present(selected))
+            XCTAssertNil(pane.resolve(previous, current: selected))
+            XCTAssertEqual(pane.resolve(action(), current: selected), .bing)
+            XCTAssertNotNil(pane.present(live))
+            pane.retire()
+            XCTAssertNil(pane.resolve(action(), current: live))
+        }
+    }
+
     func testSetupDefaultReportsBelongOnlyToTheAcceptedWindowsAction() throws {
         typealias Setup = DesktopSetupBlocking
         let scope = Setup.Scope(window: window, opening: UUID(), style: .windows, profiles: [source])
