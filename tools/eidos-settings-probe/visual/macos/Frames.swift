@@ -6,6 +6,7 @@ import CryptoKit
 
 enum Issue: Error {
     case resources, environment, activation, state, image
+    case row(String)
 }
 
 func sha256(_ data: Data) -> String {
@@ -203,11 +204,17 @@ struct Frame {
                 window.firstResponder === window, root.window === window, root.bounds.size == size,
                 root.visibleRect.contains(root.bounds),
                 root.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance
-            else { throw Issue.environment }
+            else {
+                throw Issue.row(
+                    "\(id) active=\(NSApp.isActive) key=\(window.isKeyWindow && NSApp.keyWindow === window) "
+                        + "visible=\(window.isVisible) responder=\(window.firstResponder === window) "
+                        + "attached=\(root.window === window) bounds=\(root.bounds) expected=\(size) "
+                        + "clip=\(root.visibleRect) appearance=\(root.effectiveAppearance.name.rawValue)")
+            }
             #if NEW_TAB || REGULAR_TAB
                 guard !window.frame.contains(NSEvent.mouseLocation), NSEvent.pressedMouseButtons == 0,
                     window.screen?.visibleFrame.contains(window.frame) == true
-                else { throw Issue.environment }
+                else { throw Issue.row("\(id) pointer, pressed button or offscreen window") }
                 #if !REFERENCE
                     func buttons(_ parent: NSView) -> [NSButton] {
                         parent.subviews.flatMap { child -> [NSButton] in
@@ -221,11 +228,20 @@ struct Frame {
                         let expected = "New Tab"
                     #endif
                     let matches = buttons(root)
-                    guard matches.count == 1, let button = matches.first, button.isEnabled,
+                    guard matches.count == 1, let button = matches.first else {
+                        throw Issue.row("\(id) button count=\(matches.count)")
+                    }
+                    guard button.isEnabled,
                         button.accessibilityLabel() == expected, !button.isHiddenOrHasHiddenAncestor,
                         button.convert(button.bounds, to: root) == root.bounds,
                         button.visibleRect.contains(button.bounds)
-                    else { throw Issue.state }
+                    else {
+                        throw Issue.row(
+                            "\(id) enabled=\(button.isEnabled) labelMatches=\(button.accessibilityLabel() == expected) "
+                                + "hidden=\(button.isHiddenOrHasHiddenAncestor) bounds=\(button.bounds) "
+                                + "inRoot=\(button.convert(button.bounds, to: root)) expected=\(root.bounds) "
+                                + "clip=\(button.visibleRect)")
+                    }
                 #endif
             #elseif PRESETS
                 try verifyPreset(root, window: window, bitmap: bitmap)
