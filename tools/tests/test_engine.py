@@ -31,6 +31,20 @@ class CanvasBrokerTests(unittest.TestCase):
         self.assertIn("&lorica::fingerprint::BindFrame", source)
         self.assertIn("&lorica::fingerprint::BindWorker", source)
 
+    def test_media_sdk_hooks_cover_script_visible_results(self):
+        source = (engine.ROOT / engine.MAC_CHROMIUM / "patches/native-ui.patch").read_text()
+        hooks = [line for line in source.splitlines() if line.startswith("+") and "lorica::media::" in line]
+        for method in ("ReadPixels", "DiscloseRenderer", "AdapterInfo", "Offline", "Analyse"):
+            self.assertEqual(
+                sum(f"lorica::media::{method}(" in line for line in hooks), 4 if method == "Analyse" else 1
+            )
+        self.assertIn('#include "aven_embedder/lorica_webgpu.h"', source)
+        self.assertIn("lorica::media::Transfer::Copied(", source)
+        self.assertIn("receipt.complete(drawingBufferFormat())", source)
+        self.assertLess(
+            source.index("lorica::media::Offline("), source.index("resolver->Resolve(rendered_buffer.Get())")
+        )
+
 
 class CanvasDiscoveryTests(unittest.TestCase):
     def test_folio_type_and_handler_follow_editor_availability(self):

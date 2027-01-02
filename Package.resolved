@@ -1,12 +1,12 @@
 {
-  "originHash" : "e889918aed048597031acc9eadd36789b4f6dc923511cd2d617cb155c5e31034",
+  "originHash" : "3d6be652ca9bd130d0096b27be64e59080bd205a41ba3c3843a4c45b75294dbb",
   "pins" : [
     {
       "identity" : "lorica",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/quiddance/lorica",
       "state" : {
-        "revision" : "d7d62a53e542f9364216e255d63cfd0d02608d61"
+        "revision" : "71de132b7e341b83863f408aa8bfa204ae17d4da"
       }
     }
   ],
