@@ -27,14 +27,7 @@ fn classify(generation: u64, revision: u64, text: &str, payload: &[u8]) -> Comma
     let Ok((wire, _)) = Delivery::default().prepare(seed) else {
         return Reject;
     };
-    let matches = |event| {
-        let mut equal = false;
-        let sent = wire.emit(event, |value| {
-            equal = value.as_bytes() == payload;
-            true
-        });
-        sent && equal
-    };
+    let matches = |event| wire.emit(event, |value| value.as_bytes() == payload);
     // Edit must be last. Only that event advances the encoder's revision.
     if matches(FindIntent::Close) {
         Close
