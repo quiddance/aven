@@ -16,14 +16,14 @@ final class DesktopSetupBlocking {
         }
     }
 
-    enum Page {
+    enum Page: Equatable {
         case mac(BrowserMigrationStep)
         case windows(DesktopOnboarding.Page, available: Bool)
     }
 
     /// Read from the current setup owner, including admission and a revision
     /// advanced on draft replacement, access changes or capability turnover.
-    struct Source {
+    struct Source: Equatable {
         var scope: Scope
         var revision: UInt64
         var admitted: Bool
