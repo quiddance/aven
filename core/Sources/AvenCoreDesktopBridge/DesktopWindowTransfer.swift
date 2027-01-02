@@ -122,6 +122,8 @@ final class DesktopWindowTransfer {
     /// cache the observation across toolbar reads or native menu dismissal.
     typealias FolderMenuReader = (UUID) -> DesktopFolderMenu.Source?
 
+    /// Call synchronously on dismissal or loss of header ownership, including
+    /// changes from toolbar, admission and delivery callbacks.
     func retireFolderMenu() {
         sidebar.retireFolderMenu()
     }
@@ -341,11 +343,15 @@ final class DesktopWindowTransfer {
         }
         // The selection reader can change the workspace. Validate the root on both sides
         // of the toolbar's synchronous send, including its post-delivery selection read.
+        var includedDetails = false
         func stillCurrent() -> Bool {
-            if let folderMenu {
-                guard let fresh = folderMenu(presentation.token), sidebar.folderMenuSource(state) == fresh else {
-                    return false
-                }
+            // The header reader can revoke details and the admission reader can
+            // retire the header. Compare the retained ticket after both callbacks.
+            let fresh = folderMenu?(presentation.token)
+            guard !includedDetails || (sidebarDetails?.admitted() == true && owner.spaceAuthentication == nil)
+            else { return false }
+            if folderMenu != nil {
+                guard let fresh, sidebar.folderMenuSource(state) == fresh else { return false }
             }
             return sidebar.isCurrent(state, presentation: presentation.token)
                 && commands?.transfer.editorIsCurrent != false
@@ -354,7 +360,6 @@ final class DesktopWindowTransfer {
         func deliver() -> Bool {
             stillCurrent() && deliverContent(bytes, send: send)
         }
-        var includedDetails = false
         if let toolbar {
             guard
                 toolbar.present(send: { frame in
@@ -382,9 +387,7 @@ final class DesktopWindowTransfer {
         } else if !deliver() {
             return false
         }
-        guard !includedDetails || (sidebarDetails?.admitted() == true && owner.spaceAuthentication == nil),
-            stillCurrent()
-        else { return false }
+        guard stillCurrent() else { return false }
         emptyToken = emptySearch == nil ? nil : presentation.token
         currentSpace = state.spaceID
         currentFind = find
@@ -615,7 +618,8 @@ extension DesktopWindowTransfer {
         sending = true
         defer { sending = false }
         guard let opening = sidebar.folderMenuSource(state), toolbar?.matchesDisplayedSelection() == true,
-            current(opening.presentation) == opening, sidebar.folderMenuSource(state) == opening
+            current(opening.presentation) == opening, toolbar?.matchesDisplayedSelection() == true,
+            sidebar.folderMenuSource(state) == opening
         else { retireFolderMenu(); return nil }
         return sidebar.resolveFolderMenu(Data(event.payload.utf8), state: state, current: opening)
     }
