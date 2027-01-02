@@ -475,17 +475,32 @@ private func rowMenu(windows: Bool) throws -> Bool {
     return root.clear(send: send)
 }
 
-private func sidebarDetails(_ host: DesktopDynamicPreview.Host, folderMenu: Bool = false) throws -> Bool {
+private func sidebarDetails(_ host: DesktopDynamicPreview.Host, folderMenu: Bool = false, artwork: Bool = false) throws
+    -> Bool
+{
     let fixture = try ToolbarFixture()
     guard let inbox = URL(string: "https://mail.google.com/mail/u/0/") else { return false }
     var mail = AvenTab(url: inbox, title: "Mail", pinned: true)
     mail.essential = true
+    guard let pinURL = URL(string: "https://example.test/pin") else { return false }
+    let pin = AvenTab(url: pinURL, title: "Pinned", pinned: true)
+    if artwork {
+        // The same synthetic one-pixel PNG as the standalone sidebar exchange.
+        mail.faviconData = Data(
+            base64Encoded:
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQzH35HwAEwQJ/2rGPqAAAAABJRU5ErkJggg==")
+        guard mail.faviconData != nil else { return false }
+    }
     let parent = AvenFolder(name: "Parent")
     var source = AvenFolder(name: "Source")
     source.parentID = parent.id
     let destination = AvenFolder(name: "Same")
     let owner = fixture.owner
     try owner.mutate {
+        if artwork {
+            $0.spaces[0].tabs[0].title = "Regular"
+            $0.spaces[0].tabs.insert(pin, at: 0)
+        }
         $0.spaces[0].tabs.insert(mail, at: 0)
         $0.spaces[0].dynamicEssentials?.badges = true
         if folderMenu {
@@ -514,11 +529,15 @@ private func sidebarDetails(_ host: DesktopDynamicPreview.Host, folderMenu: Bool
             window: state.windowID, space: state.spaceID, presentation: token, folder: source.id,
             host: host, ticket: 1, admitted: true, isPrivate: false, editing: false, sharing: false)
     }
-    for index in 0..<(folderMenu ? 2 : 3) {
+    guard let regular = model.spaces[0].selectedTabID else { return false }
+    let artSource = DesktopDynamicPreview.Source(state: state, admitted: true, host: host)
+    var prior: DesktopWindowTransfer.Artwork?
+    var withdrawn: UUID?
+    for index in 0..<((folderMenu || artwork) ? 2 : 3) {
         let find = DesktopWindowTransfer.Find(
             document: 1, generation: 1, queryRevision: 1, count: "1 of 2", spokenCount: "1 of 2",
             previous: true, next: true, close: true, replacement: index == 0 ? query : nil)
-        let details = DesktopWindowTransfer.SidebarDetails(
+        var details = DesktopWindowTransfer.SidebarDetails(
             window: state.windowID, space: state.spaceID, host: host,
             macShortcut: { token, revision in
                 .init(
@@ -527,12 +546,45 @@ private func sidebarDetails(_ host: DesktopDynamicPreview.Host, folderMenu: Bool
                 ) {
                     $0 == ShortcutBinding("t", modifiers: ShortcutBinding.command) ? "⌘T" : ""
                 }
-            }, admitted: { folderMenu || index != 1 })
+            }, admitted: { folderMenu || artwork || index != 1 })
+        if artwork {
+            details.revokeArtwork = { _, token in withdrawn = token }
+        }
         guard
             root.present(
                 state, find: find, bar: nil, headingIcon: "\u{F04D}",
                 folderMenu: folderMenu && index == 1 ? reader : nil, sidebarDetails: details, send: send)
         else { return false }
+        if artwork {
+            guard let grant = root.artwork else { return false }
+            let profile = model.spaces[0].profileID
+            let requests: [DesktopWindowTransfer.ArtworkRequest] = [
+                .init(tab: mail.id, profile: profile, role: nil, revision: 1),
+                .init(tab: pin.id, profile: profile, role: .pin, revision: 1),
+                .init(tab: regular, profile: profile, role: .regular, revision: 1),
+            ]
+            if let prior {
+                guard withdrawn == prior.presentation, grant !== prior,
+                    !root.deliverArtwork(prior, request: requests[0], current: { artSource }, send: { _ in true })
+                else { return false }
+            } else {
+                prior = grant
+                for request in requests {
+                    guard
+                        root.deliverArtwork(
+                            grant, request: request, current: { artSource },
+                            send: { icon in
+                                guard let bytes = try? JSONEncoder().encode(Array(icon.image)) else { return false }
+                                var lines = icon.metadata
+                                lines.append(10)
+                                lines.append(bytes)
+                                lines.append(10)
+                                return (try? FileHandle.standardOutput.write(contentsOf: lines)) != nil
+                            })
+                    else { return false }
+                }
+            }
+        }
     }
     guard let line = readLine() else { return false }
     let event = Data(line.utf8)
@@ -541,6 +593,10 @@ private func sidebarDetails(_ host: DesktopDynamicPreview.Host, folderMenu: Bool
             window: state.windowID, space: state.spaceID, folder: source.id, action: .move(under: destination.id))
         guard root.resolveFolderMenu(event, state: state, current: reader) == expected,
             root.resolveFolderMenu(event, state: state, current: reader) == nil
+        else { return false }
+    } else if artwork {
+        guard case .sidebar(.workspace(.selectTab, regular)) = root.resolve(event, state: state),
+            root.artwork == nil
         else { return false }
     } else {
         guard case .sidebar(.command(.newTab)) = root.resolve(event, state: state) else { return false }
@@ -555,6 +611,7 @@ private func checkWindows() throws -> Bool {
         && dismissTwice() && dismissTwice() && editThenDismiss() && editThenDismiss()
         && sidebarDetails(.mac) && sidebarDetails(.windows)
         && sidebarDetails(.mac, folderMenu: true) && sidebarDetails(.windows, folderMenu: true)
+        && sidebarDetails(.mac, artwork: true) && sidebarDetails(.windows, artwork: true)
 }
 
 exit((try? checkWindows()) == true ? 0 : 1)
