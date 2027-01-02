@@ -79,3 +79,16 @@ glyphs. A blank warning hint cannot distinguish secure from unknown on
 Mac. The Windows profile announcement still lacks its prefix and Edit
 Address lacks its configured shortcut. Editor presentation, placement,
 focus, spacing and transitions remain native and unverified here.
+
+## Hidden guest checks · QUI-797
+
+On 2 January 2027 UTC the [synthetic fixture](../../tools/eidos-settings-probe/src/glance.rs)
+used Eidos `85be1059`. [WinUI](../../tools/eidos-settings-probe/native/windows/GlanceHost.cpp)
+at Aven `031995b5` passed twice. The [AppKit driver](../../tools/eidos-settings-probe/native/GlanceHost.swift)
+on `ece1abc5` with the menu diagnostic completed the same edit and
+promotion sequence at widths 860 and 620. It verified disabled controls,
+old clicks and clearing, then **failed** the accessible name on all three
+populated frames. At the first step the title was “Choose Space” but
+AppKit reported “go down”. The strict check stays in place pending Eidos.
+Both drivers operated in isolated guests, without opening a menu, activating
+a browser or using a real profile. This is not a pixel comparison.

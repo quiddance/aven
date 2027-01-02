@@ -41,13 +41,19 @@ private enum GlanceHost {
         precondition(buttons.count == 3)
         func button(_ name: String, enabled: Bool) -> NSButton {
             let matches = buttons.filter { button in
-                if let label = button.accessibilityLabel(), !label.isEmpty { return label == name }
-                // A plain AppKit menu button inherits its title as its accessible name.
-                return name == "Choose Space" && button.title == name
+                // Inspect the title separately so an incorrect image description
+                // cannot prevent the remaining interaction checks from running.
+                if name == "Choose Space" { return button.title == name }
+                return button.accessibilityLabel() == name
             }
             guard matches.count == 1, let match = matches.first, match.isEnabled == enabled,
                 match.action != nil, match.target != nil
-            else { fatalError("Incorrect Glance control \(name) at step \(step)") }
+            else {
+                let states = buttons.map {
+                    "\($0.title) / \($0.accessibilityLabel() ?? "-") / \($0.isEnabled) / \($0.action != nil) / \($0.target != nil)"
+                }
+                fatalError("Incorrect Glance control \(name) at step \(step): \(states)")
+            }
             return match
         }
         let address = button("Address bar", enabled: step != 2)
@@ -94,11 +100,15 @@ private enum GlanceHost {
             precondition(pending == expected.map { Data($0.utf8) }, "Unexpected Glance intent")
             pending.removeAll()
         }
+        var incorrectNames: [Int] = []
         func show(_ step: Int) -> [NSButton] {
             hidden(root)
             precondition(host.updateSnapshot(Data(String(step).utf8)))
             root.layoutSubtreeIfNeeded()
-            return check(root, step: step)
+            let buttons = check(root, step: step)
+            let menu = buttons[2]
+            if menu.accessibilityLabel() != "Choose Space" { incorrectNames.append(step) }
+            return buttons
         }
         cleared(root)
         let first = show(1)
@@ -128,6 +138,8 @@ private enum GlanceHost {
         settle()
         precondition(host.close() == nil && pending.isEmpty)
         hidden(root)
+        precondition(
+            incorrectNames.isEmpty, "After all interactions, incorrect Choose Space label at steps \(incorrectNames)")
         print("PASS: hidden AppKit Glance header")
     }
 }
