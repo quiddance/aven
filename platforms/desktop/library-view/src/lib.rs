@@ -102,10 +102,55 @@ impl RestoreIntent {
 struct Item {
     lifetime: u64,
     title: String,
-    detail: String,
-    label: String,
+    host: String,
+    age: String,
+    unavailable: bool,
     enabled: bool,
     intent: Option<RestoreIntent>,
+}
+
+impl Item {
+    fn detail(&self, separator: &str) -> String {
+        let status = if self.unavailable { "Unavailable" } else { "" };
+        [self.host.as_str(), self.age.as_str(), status]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(separator)
+    }
+
+    fn label(&self) -> String {
+        let mut label = format!("Restore {}", self.title);
+        let detail = self.detail(" · ");
+        if !detail.is_empty() {
+            label.push_str(", ");
+            label.push_str(&detail);
+        }
+        label
+    }
+}
+
+fn row_content(ui: &mut Ui, item: &Signal<Item>, mac: bool) {
+    let title = item.clone();
+    let detail = item.clone();
+    ui.column(style! {grow:1,shrink:1,min_width:0,gap:3}, |ui| {
+        ui.decorative_text(move || title.with(|i| i.title.clone()))
+            .style(move || style! {font_size:13,font_weight:if mac {500} else {400},character_ellipsis:true});
+        ui.decorative_text(move || detail.with(|i| if mac {i.host.clone()} else {i.detail("  ·  ")}))
+            .style(|| style! {font_size:11,secondary_text:true,character_ellipsis:true});
+    });
+    if mac {
+        let age = item.clone();
+        ui.decorative_text(move || age.with(|i| i.age.clone()))
+            .style(|| style! {font_size:11,secondary_text:true,shrink:1,min_width:0,character_ellipsis:true});
+        #[cfg(target_vendor = "apple")]
+        ui.required_template_icon("arrow.uturn.backward", "")
+            .style(|| style! {width:16,height:16,font_size:16,secondary_text:true,shrink:0});
+    } else {
+        ui.decorative_text(|| "\u{E777}".into()).style(|| style! {
+            font_family:"ms-appx:///AvenIcons.ttf#Aven Interface Icons",font_size:14,secondary_text:true,shrink:0
+        });
+    }
 }
 
 fn dispatch(active: &Signal<Option<u64>>, intent: RestoreIntent, emit: &impl Fn(RestoreIntent)) {
@@ -155,7 +200,7 @@ impl ArchiveView {
         let rows = self.items.clone();
         let emit = Rc::new(emit);
         ui.scroll(style! {grow:1,min_height:0}, |ui| {
-            ui.for_each_keyed(
+            let list = ui.for_each_keyed(
                 move || rows.get(),
                 |row| (row.lifetime, row.intent.as_ref().map(|i| i.record.clone())),
                 move |ui, item| {
@@ -176,10 +221,9 @@ impl ArchiveView {
                     let click = item.clone();
                     let emit = emit.clone();
                     let gate = active.clone();
-                    let title = item.clone();
-                    let detail = item.clone();
+                    let mac = header.map(|(layout, _)| layout != RailLayout::Windows);
                     let button = ui.button_content(
-                        item.with(|i| i.label.clone()),
+                        item.with(Item::label),
                         move || {
                             let action =
                                 click.with(|i| if i.enabled { i.intent.clone() } else { None });
@@ -188,17 +232,50 @@ impl ArchiveView {
                             }
                         },
                         |ui| {
+                            if let Some(mac) = mac {
+                                return row_content(ui, &item, mac);
+                            }
+                            let title = item.clone();
+                            let detail = item.clone();
                             ui.column(style! {grow:1,shrink:1,min_width:0}, |ui| {
                                 ui.text(move || title.with(|i| i.title.clone()));
-                                ui.text(move || detail.with(|i| i.detail.clone()));
+                                ui.text(move || detail.with(|i| i.detail(" · ")));
                             });
                         },
                     );
+                    if let Some(mac) = mac {
+                        let tip = item.clone();
+                        button.tooltip(move || {
+                            if mac {
+                                "Restore Tab".into()
+                            } else {
+                                tip.with(|i| i.title.clone())
+                            }
+                        });
+                        if !mac {
+                            let hint = item.clone();
+                            button.button_accessible_hint(move || {
+                                if hint.with(|i| i.unavailable) {
+                                    "This address or profile is unavailable.".into()
+                                } else {
+                                    String::new()
+                                }
+                            });
+                        }
+                    }
                     let tokens = ui.tokens();
                     let enabled = item.clone();
                     let current = active.clone();
                     button.style(move || {
                         let mut style = tokens.list_item_style();
+                        if let Some(mac) = mac {
+                            style.gap = if mac { 12. } else { 9. };
+                            style.padding_x = Some(if mac { 12. } else { 10. });
+                            style.padding_y = Some(if mac { 12. } else { 0. });
+                            if !mac {
+                                style.min_height = Some(52.);
+                            }
+                        }
                         style.enabled = Some(enabled.with(|i| {
                             i.enabled
                                 && i.intent
@@ -207,9 +284,19 @@ impl ArchiveView {
                         }));
                         style
                     });
-                    button.button_accessible_label(move || item.with(|i| i.label.clone()));
+                    button.button_accessible_label(move || item.with(Item::label));
                 },
             );
+            if header.is_some_and(|(layout, _)| layout != RailLayout::Windows) {
+                let items = self.items.clone();
+                list.style(move || {
+                    if items.with(|rows| rows.first().is_some_and(|i| i.intent.is_some())) {
+                        style! {padding_x:12,gap:4}
+                    } else {
+                        Default::default()
+                    }
+                });
+            }
         });
     }
 
@@ -278,8 +365,9 @@ impl ArchiveView {
             return Some(vec![Item {
                 lifetime: self.lifetime,
                 title: empty.into(),
-                detail: String::new(),
-                label: String::new(),
+                host: String::new(),
+                age: String::new(),
+                unavailable: false,
                 enabled: false,
                 intent: None,
             }]);
@@ -298,22 +386,12 @@ impl ArchiveView {
                 } else {
                     row.title
                 };
-                let status = if !row.enabled { "Unavailable" } else { "" };
-                let detail = [row.host.as_str(), age.as_str(), status]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                let mut label = format!("Restore {title}");
-                if !detail.is_empty() {
-                    label.push_str(", ");
-                    label.push_str(&detail);
-                }
                 Some(Item {
                     lifetime: self.lifetime,
                     title,
-                    detail,
-                    label,
+                    host: row.host,
+                    age,
+                    unavailable: !row.enabled,
                     enabled: row.enabled && !frame.restoring,
                     intent: Some(RestoreIntent {
                         session: session.clone(),
