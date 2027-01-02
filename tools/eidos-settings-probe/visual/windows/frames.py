@@ -1,4 +1,4 @@
-"""Package four verified WinUI Profiles, icon preset or sidebar row captures for desktop_snapshots.py paired.
+"""Package four verified WinUI Profiles, icon preset, Downloads or sidebar row captures for desktop_snapshots.py paired.
 
 Supply each binary stream and its recorded SHA-256 only after checking the
 collector's exit status and stderr PASS marker. Basenames identify individual runs.
@@ -97,7 +97,11 @@ def package(args):
     context = None
     if args.preset_reference and not args.presets:
         raise ValueError("--preset-reference requires --presets")
-    if args.regular_tab:
+    if args.empty_downloads:
+        reference = SIDEBAR_MAIN
+        widths, height = (420,), 400
+        journey, states = "library-downloads", (("empty", "none"),)
+    elif args.regular_tab:
         reference = SIDEBAR_MAIN
         widths, height = (300, 244), 37
         journey = "sidebar-regular-tab"
@@ -114,7 +118,9 @@ def package(args):
         reference = MAIN
         widths, height = (610, 510), 216
         journey, states = "settings-profiles", (("work", "profile-0"), ("personal", "profile-1"))
-    if (args.presets or args.new_tab or args.regular_tab) and args.candidate_revision == reference:
+    if (
+        args.presets or args.new_tab or args.regular_tab or args.empty_downloads
+    ) and args.candidate_revision == reference:
         raise ValueError("expected a distinct candidate")
     cases = [(theme, width, index) for theme in ("light", "dark") for width in widths for index in range(len(states))]
     for name, role in ROLES.items():
@@ -148,6 +154,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("output", type=Path, metavar="NEW_DIR")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--empty-downloads", action="store_true", help="require the AVEN_EMPTY_DOWNLOADS_CAPTURE raster set"
+    )
     mode.add_argument("--regular-tab", action="store_true", help="require the AVEN_REGULAR_TAB_CAPTURE raster set")
     mode.add_argument("--new-tab", action="store_true", help="require the AVEN_NEW_TAB_CAPTURE raster set")
     mode.add_argument("--presets", action="store_true", help="require the AVEN_PRESET_CAPTURE raster set")
