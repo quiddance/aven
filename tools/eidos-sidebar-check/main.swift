@@ -236,6 +236,40 @@ private func checkRowIcons(_ directory: URL, page: URL, pixel: Data) throws -> B
         else { return false }
         binding.retire()
     }
+    return try checkNewTabHelp(directory, workspace: workspace)
+}
+
+private func checkNewTabHelp(_ directory: URL, workspace: Workspace) throws -> Bool {
+    let original = try JSONEncoder().encode(workspace)
+    for host in [DesktopDynamicPreview.Host.mac, .windows] {
+        let file = directory.appendingPathComponent("new-tab-\(host.rawValue).json")
+        try original.write(to: file, options: .withoutOverwriting)
+        let owner = try DesktopWorkspace(path: file.path)
+        let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: workspace.selectedSpaceID)
+        let source = DesktopDynamicPreview.Source(state: state, admitted: true, host: host)
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        guard let shown = binding.present(state) else { return false }
+        for id in [state.windowID, state.spaceID, shown.token] { try send(Data(id.uuidString.utf8)) }
+        try send(shown.bytes)
+        for revision in UInt64(1)...2 {
+            var mac: DesktopSidebarBinding.MacNewTabShortcut?
+            if host == .mac {
+                let controller = ShortcutController(
+                    platform: .macOS, overrides: workspace.shortcutOverrides(for: .macOS))
+                mac = .init(presentation: shown.token, revision: revision, workspace: workspace, controller: controller)
+                {
+                    $0 == ShortcutBinding("t", modifiers: ShortcutBinding.command) ? "⌘T" : ""
+                }
+            }
+            guard let frame = binding.newTabHelp(source, presentation: shown.token, revision: revision, mac: mac)
+            else { return false }
+            try send(frame)
+        }
+        guard let reply = readLine(), binding.resolve(Data(reply.utf8), state: state) == .command(.newTab),
+            try Data(contentsOf: file) == original
+        else { return false }
+        binding.retire()
+    }
     return true
 }
 

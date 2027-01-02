@@ -82,6 +82,71 @@ final class DesktopSidebarIntentTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), before)
     }
 
+    func testNewTabHelpTracksPlatformOverridesAndRetirement() throws {
+        for host in [DesktopDynamicPreview.Host.mac, .windows] {
+            let (owner, state, _) = try fixture()
+            let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+            let platform: ShortcutPlatform = host == .mac ? .macOS : .windows
+            let primary = host == .mac ? ShortcutBinding.command : ShortcutBinding.control
+            let changed = ShortcutBinding("j", modifiers: primary | ShortcutBinding.option | ShortcutBinding.shift)
+            var source = DesktopDynamicPreview.Source(state: state, admitted: true, host: host)
+            func check(_ expected: String) throws {
+                let token = try XCTUnwrap(binding.present(state)?.token)
+                let workspace = try XCTUnwrap(owner.snapshot)
+                var mac: DesktopSidebarBinding.MacNewTabShortcut?
+                if host == .mac {
+                    let controller = ShortcutController(
+                        platform: .macOS, overrides: workspace.shortcutOverrides(for: .macOS))
+                    mac = .init(presentation: token, revision: 1, workspace: workspace, controller: controller) {
+                        if $0 == ShortcutBinding("t", modifiers: ShortcutBinding.command) { return "⌘T" }
+                        return $0 == changed ? "⌥⇧⌘J" : ""
+                    }
+                }
+                let raw = try XCTUnwrap(binding.newTabHelp(source, presentation: token, revision: 1, mac: mac))
+                let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? IntegrationData)
+                XCTAssertEqual(
+                    Set(frame.keys),
+                    ["version", "window", "space", "presentation", "revision", "style", "help", "accelerator"])
+                XCTAssertEqual(frame.string("help"), expected.isEmpty ? "New Tab" : "New Tab (\(expected))")
+                XCTAssertEqual(frame.string("accelerator"), host == .mac ? "" : expected)
+                XCTAssertNil(binding.newTabHelp(source, presentation: token, revision: 1, mac: mac))
+                source.admitted = false
+                XCTAssertNil(binding.newTabHelp(source, presentation: token, revision: 2, mac: mac))
+                source.admitted = true
+                XCTAssertNil(binding.newTabHelp(source, presentation: token, revision: 2, mac: mac))
+                binding.retire()
+                XCTAssertNil(binding.newTabHelp(source, presentation: token, revision: 3, mac: mac))
+            }
+            try check(host == .mac ? "⌘T" : "Ctrl+T")
+            let old = try XCTUnwrap(binding.present(state)?.token)
+            try owner.mutate { $0.setShortcutOverrides(["newTab": ShortcutOverride(binding: changed)], for: platform) }
+            XCTAssertNil(binding.newTabHelp(source, presentation: old, revision: 1))
+            try check(host == .mac ? "⌥⇧⌘J" : "Ctrl+Alt+Shift+J")
+            try owner.mutate { $0.setShortcutOverrides(["newTab": ShortcutOverride(binding: nil)], for: platform) }
+            try check("")
+        }
+    }
+
+    func testMacNewTabObservationMustMatchLayoutRevisionAndPresentation() throws {
+        let (owner, state, _) = try fixture()
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let source = DesktopDynamicPreview.Source(state: state, admitted: true, host: .mac)
+        let workspace = try XCTUnwrap(owner.snapshot)
+        let token = try XCTUnwrap(binding.present(state)?.token)
+        func sample(_ revision: UInt64, _ display: String) -> DesktopSidebarBinding.MacNewTabShortcut? {
+            .init(
+                presentation: token, revision: revision, workspace: workspace,
+                controller: ShortcutController(platform: .macOS)
+            ) { _ in display }
+        }
+        XCTAssertNil(binding.newTabHelp(source, presentation: token, revision: 1))
+        XCTAssertNil(binding.newTabHelp(source, presentation: token, revision: 2, mac: sample(1, "⌘T")))
+        XCTAssertNil(binding.newTabHelp(source, presentation: token, revision: 3, mac: sample(3, "⌘T\n")))
+        XCTAssertNotNil(binding.newTabHelp(source, presentation: token, revision: 4, mac: sample(4, "⌘T")))
+        let next = try XCTUnwrap(binding.present(state)?.token)
+        XCTAssertNil(binding.newTabHelp(source, presentation: next, revision: 1, mac: sample(1, "⌘T")))
+    }
+
     func testRejectMalformedHiddenAndRetiredIntents() throws {
         let (owner, state, _) = try fixture()
         let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
