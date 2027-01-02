@@ -5,7 +5,8 @@
 extern "C" {
 #endif
 EidosUi* aven_download_probe_create(EidosBytes window, uint32_t platform);
-EidosUi* aven_download_reveal_probe_create(EidosBytes window, uint32_t platform);
+EidosUi* aven_download_reveal_probe_create(EidosBytes window,
+                                           uint32_t platform);
 #ifdef __cplusplus
 }
 #endif
