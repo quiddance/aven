@@ -129,3 +129,107 @@ final class DesktopEssentialIconTests: XCTestCase {
         }
     #endif
 }
+
+#if os(macOS)
+    import ImageIO
+    import UniformTypeIdentifiers
+
+    extension DesktopEssentialIconTests {
+        private func bitmap(_ type: UTType, width: Int = 2, height: Int = 1) throws -> Data {
+            let context = try XCTUnwrap(
+                CGContext(
+                    data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.clear(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+            context.setFillColor(red: 0.1, green: 0.4, blue: 0.8, alpha: 1)
+            context.fill(CGRect(x: 1, y: 0, width: 1, height: 1))
+            let image = try XCTUnwrap(context.makeImage())
+            let output = NSMutableData()
+            let destination = try XCTUnwrap(
+                CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, image, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+            return output as Data
+        }
+
+        private func decodedPNG(_ data: Data) throws -> CGImage {
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.png.identifier)
+            return try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        }
+
+        func testMacSavedFormatsAndBounds() async throws {
+            for type in [UTType.png, .jpeg] {
+                let bytes = try bitmap(type)
+                let result = await DesktopMacFavicon.prepare(bytes)
+                XCTAssertEqual(result, bytes)
+            }
+            let tooWide = try bitmap(.tiff, width: 4097)
+            let tooLarge = Data(repeating: 0, count: desktopFaviconByteLimit + 1)
+            for bytes in [Data(), Data([0x49, 0x49, 42, 0]), tooWide, tooLarge] {
+                let result = await DesktopMacFavicon.prepare(bytes)
+                XCTAssertNil(result)
+            }
+            let scaled = await DesktopMacFavicon.prepare(try bitmap(.tiff, width: 512, height: 2))
+            let image = try decodedPNG(XCTUnwrap(scaled))
+            XCTAssertLessThanOrEqual(image.width, 256)
+            XCTAssertEqual(image.height, 1)
+        }
+
+        @MainActor
+        func testMacSavedTIFFPreservesTransparencyAndRejectsLateDelivery() async throws {
+            var model = try workspace()
+            let original = try bitmap(.tiff)
+            model.spaces[0].tabs[0].faviconData = original
+            let owner = try owner(model)
+            let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: model.selectedSpaceID)
+            let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+            let token = try XCTUnwrap(binding.present(state)?.token)
+            let source = Source(state: state, admitted: true, host: .mac)
+            let tab = model.spaces[0].tabs[0].id
+            let profile = model.spaces[0].profileID
+            let first = await binding.macEssentialIcon(presentation: token, tab: tab, profile: profile, revision: 1) {
+                source
+            }
+            let icon = try XCTUnwrap(first)
+            XCTAssertEqual(try metadata(icon).string("kind"), "favicon")
+            let image = try decodedPNG(icon.image)
+            XCTAssertEqual(image.width, 2)
+            XCTAssertEqual(image.height, 1)
+            let alpha = try XCTUnwrap(
+                CGContext(
+                    data: nil, width: 2, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+            alpha.setBlendMode(.copy)
+            alpha.draw(image, in: CGRect(x: 0, y: 0, width: 2, height: 1))
+            let samples = try XCTUnwrap(alpha.data).assumingMemoryBound(to: UInt8.self)
+            XCTAssertEqual(samples[3], 0)
+            XCTAssertEqual(samples[7], 255)
+            XCTAssertEqual(owner.snapshot?.spaces[0].tabs[0].faviconData, original)
+
+            // Replace authority between decoding and delivery without relying on task timing.
+            for replacePresentation in [false, true] {
+                var checks = 0
+                let late = await binding.macEssentialIcon(
+                    presentation: token, tab: tab, profile: profile,
+                    revision: replacePresentation ? 4 : 2
+                ) {
+                    checks += 1
+                    if checks == 2 {
+                        if replacePresentation {
+                            XCTAssertNotNil(binding.present(state))
+                        } else {
+                            XCTAssertNotNil(
+                                binding.essentialIcon(
+                                    source, presentation: token, tab: tab, profile: profile, revision: 3))
+                        }
+                    }
+                    return source
+                }
+                XCTAssertEqual(checks, 2)
+                XCTAssertNil(late)
+            }
+        }
+    }
+#endif
