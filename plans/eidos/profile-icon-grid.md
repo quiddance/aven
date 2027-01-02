@@ -154,6 +154,36 @@ promotion. Keep native routing and the visual issue open.
 | Mac candidate | `5f40bef77a6ecf7745c7b84c47d5a48cf343511d5fa4cf551155d7ea10d5756a` |
 | Windows paired executable | `0f4daf9a55d4e14c21b5f4e975a32ff3cfe2172f37a2aff57937a97e41f50346` |
 
+### Local preset grid comparison · QUI-792
+
+On 2 January 2027 UTC, the isolated Mac and Windows ARM64 collectors
+compared the same local Aven candidate `452ef14e` with local Eidos
+`f0f519a1` against the recorded main reference `4c7d4e1c`. The original
+reference frames were byte-identical, and the relevant Aven UI sources
+and icon assets were unchanged through main `40c5a02f`. The candidate
+used the existing artwork. On Windows the candidate collector checked
+the native glyph, font, size, scaling, hit testing and accessibility.
+The native reference and comparison criteria were unchanged.
+
+Each width covered Circle and Person in both appearances. The reference
+and candidate were each captured twice. Every repeat matched. No masks,
+tolerance changes or baseline promotion were used.
+
+| Platform | Widths | Exact states | Changed pixels |
+| --- | --- | ---: | ---: |
+| Mac | 360 and 412 | 8 of 8 | 0 of 710,240 |
+| Windows at 100% | 410 and 462 | 8 of 8 | 0 of 753,408 |
+
+| Paired report | SHA-256 |
+| --- | --- |
+| Mac | `caf35a5ccbb636ae92bc660e7d841ef47d25d0cdff9c400bd4c9fb97f63c8e58` |
+| Windows | `a2ef4728dc9739f206b8dc81203673deba89f2785e93f5e811712319d7bef759` |
+
+This result applies only to the local grid builds. The draft still uses
+the published SDK. Repeat against the adopted SDK before activation.
+These captures do not cover scrolling, keyboard focus, the emoji field,
+motion, the surrounding form or other scales.
+
 ## Custom profile icons · QUI-794
 
 The inactive Profile editor can opt into `mount_with_emoji`. Use
