@@ -643,7 +643,15 @@ extension DesktopWindowTransfer {
         else { return false }
         let accepted = presentRowEditor(
             opening, state: state, current: current, field: "tab_icon",
-            encode: { icon.present($0, failedSave: opening.iconSubmission) }, isCurrent: icon.isCurrent
+            encode: { source in
+                guard let editor = icon.present(source, failedSave: opening.iconSubmission) else { return nil }
+                let prefix =
+                    #"{"menu":"\#(opening.menu.session.uuidString)","tab":"\#(opening.tab.uuidString)","editor":"#
+                var frame = Data(prefix.utf8)
+                frame.append(editor)
+                frame.append(0x7D)
+                return frame
+            }, isCurrent: icon.isCurrent
         ) { bytes, source in
             send(bytes) { root, session, revision, preset, emoji in
                 guard root == self.revision, self.rowMenu?.icon === icon, icon.session == session,

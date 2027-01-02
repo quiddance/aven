@@ -44,7 +44,9 @@ final class DesktopWindowTabMenuTests: XCTestCase {
         XCTAssertNotNil(content["heading"])
         XCTAssertNotNil(content["toolbar"])
         var target = menu
-        if key == "tab_menu" {
+        if key == "tab_icon" {
+            target = try XCTUnwrap(menu["editor"] as? [String: Any])
+        } else if key == "tab_menu" {
             let website = try XCTUnwrap(menu["websiteProfile"] as? [String: Any])
             let move = try XCTUnwrap(menu["moveTo"] as? [String: Any])
             if action.hasPrefix("choose|") { target = website }
@@ -458,14 +460,21 @@ extension DesktopWindowTabMenuTests {
                 : .macOS(showWindow: true, editing: true)
             let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
             let previous = try content(beginEditor(root, state: state, sample: sample, changeIcon: true))
+            let menu = try XCTUnwrap(previous["tab_menu"] as? NSDictionary)
+            let menuSession = try XCTUnwrap(menu["session"] as? String)
             XCTAssertFalse(root.presentRename(state, rootRevision: 1, current: sample) { _ in true })
             var frame = Data()
             func show(_ revision: UInt64, failed: Bool = false) -> Bool {
                 root.presentTabIcon(state, rootRevision: revision, failed: failed, current: sample) { bytes, validate in
                     frame = bytes
-                    guard let field = (try? self.content(bytes))?["tab_icon"] as? NSDictionary,
+                    guard let wrapper = (try? self.content(bytes))?["tab_icon"] as? NSDictionary,
+                        let field = wrapper["editor"] as? NSDictionary,
                         let raw = field["session"] as? String, let session = UUID(uuidString: raw)
                     else { return false }
+                    XCTAssertEqual(wrapper.count, 3)
+                    XCTAssertEqual(wrapper["menu"] as? String, menuSession)
+                    XCTAssertEqual(wrapper["tab"] as? String, sample.tab.uuidString)
+                    XCTAssertNotEqual(raw, menuSession)
                     XCTAssertFalse(root.clear { _ in true })
                     XCTAssertNil(validate(root.revision, UUID(), revision, 1, ""))
                     XCTAssertNil(validate(root.revision - 1, session, revision, 1, ""))
@@ -489,7 +498,8 @@ extension DesktopWindowTabMenuTests {
             let status = try XCTUnwrap(find["state"] as? NSDictionary)
             XCTAssertNil(status["replace_query"])
             XCTAssertEqual(status["count"] as? String, "1/2")
-            let field = try XCTUnwrap(current["tab_icon"] as? NSDictionary)
+            let wrapper = try XCTUnwrap(current["tab_icon"] as? NSDictionary)
+            let field = try XCTUnwrap(wrapper["editor"] as? NSDictionary)
             let session = try XCTUnwrap(UUID(uuidString: XCTUnwrap(field["session"] as? String)))
             func edit(_ revision: UInt64) -> UInt64? {
                 root.validateTabIcon(
@@ -510,7 +520,8 @@ extension DesktopWindowTabMenuTests {
             XCTAssertNil(edit(2))
             XCTAssertEqual(show(2, failed: true), windows)
             if windows {
-                let retry = try XCTUnwrap(content(frame)["tab_icon"] as? NSDictionary)
+                let retryWrapper = try XCTUnwrap(content(frame)["tab_icon"] as? NSDictionary)
+                let retry = try XCTUnwrap(retryWrapper["editor"] as? NSDictionary)
                 XCTAssertEqual(retry["session"] as? String, session.uuidString)
                 XCTAssertEqual(retry["revision"] as? UInt64, 2)
                 XCTAssertEqual(retry["failed"] as? Bool, true)
