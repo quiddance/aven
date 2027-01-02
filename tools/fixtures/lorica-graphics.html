@@ -21,12 +21,18 @@ function probe(canvas, version, reduced) {
 }
 
 /* SDK_CANVAS_PROBE */
+/* SDK_MEDIA_PROBE */
+/* SDK_SIGNAL_PROBE */
 const reduced = Boolean(window.REDUCED);
 async function check() {
   const results = [];
   const scoped = location.pathname.startsWith("/lorica-scope");
+  const signals = typeof loricaCheckSignals === "function"
+    ? await loricaCheckSignals(reduced, window.INITIAL_SIGNALS, window.FAKE_CAPTURE) : null;
   const canvas = scoped && typeof loricaCheckCanvas === "function"
     ? await loricaCheckCanvas(reduced) : null;
+  const media = typeof loricaCheckMedia === "function"
+    ? await loricaCheckMedia(reduced, scoped, self === top) : null;
   for (const version of ["webgl", "webgl2"]) {
     results.push(probe(document.createElement("canvas"), version, reduced));
     const code = `postMessage((${probe})(new OffscreenCanvas(2, 2), "${version}", ${reduced}))`;
@@ -44,7 +50,7 @@ async function check() {
   }
   if (self !== top) {
     const owner = scoped ? "probe.graphics.test" : "127.0.0.1";
-    parent.postMessage({results, canvas}, `http://${owner}:${location.port}`);
+    parent.postMessage({results, canvas, media}, `http://${owner}:${location.port}`);
     return;
   }
   for (const host of [location.hostname, "localhost"]) {
@@ -62,6 +68,7 @@ async function check() {
     document.body.append(frame);
     const child = await report;
     if (canvas !== child.canvas) throw Error("frame");
+    if (media !== child.media) throw Error("media-frame");
     results.push(...child.results);
     frame.remove();
   }
@@ -71,6 +78,13 @@ async function check() {
       (control && getComputedStyle(document.getElementById("static")).display === "none")) {
     document.title = "Graphics failure " + results.join(",");
     return;
+  }
+  if (signals !== null) {
+    await fetch("/lorica-signals-" + signals, {cache:"no-store"});
+  }
+  if (media !== null) {
+    const outcome = scoped ? "scoped" : media === "available" ? "webgpu" : "unavailable";
+    await fetch("/lorica-media-" + outcome, {cache:"no-store"});
   }
   if (canvas !== null) {
     await loricaCanvasWorkloads();

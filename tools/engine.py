@@ -10,6 +10,7 @@ import os
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -281,9 +282,13 @@ def atomic_json(path, value):
 
 
 def read_lock(path):
-    lock = json.loads(Path(path).read_text())
+    return validate_lock(json.loads(Path(path).read_text()))
+
+
+def validate_lock(lock):
     if (
-        lock.get("schema") != 1
+        not isinstance(lock, dict)
+        or lock.get("schema") != 1
         or lock.get("upstream") != UPSTREAM
         or lock.get("target") != "arm64-mac"
         or not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", lock.get("version", ""))
@@ -534,6 +539,7 @@ def prepare(lock):
     shutil.copytree(ROOT / MAC_CHROMIUM / "embedder", overlay)
     for name in (
         "lorica_sdk.h",
+        "lorica_signals.h",
         "lorica_request.h",
         "lorica_loader.inc",
         "lorica_fingerprint.inc",
@@ -542,6 +548,8 @@ def prepare(lock):
         "lorica_canvas_broker.h",
         "lorica_canvas_broker.inc",
         "lorica_blink.h",
+        "lorica_gl_transfer.h",
+        "lorica_webgpu.h",
         "lorica_blink.inc",
         "lorica_youtube_player.h",
         "lorica_youtube_player_script.inc",
@@ -580,13 +588,20 @@ def prepare(lock):
 
 
 def build_adblock():
-    for command in [("test",), ("build", "--release", "--target", "aarch64-apple-darwin")]:
+    # Test intermediates expire before the release build. Keep the staged
+    # native library at its established path for the Chromium overlay.
+    # Unpacked public relinking kits have no Git metadata or shared lease.
+    managed = (ROOT / ".git").exists() and os.environ.get("GITHUB_ACTIONS") != "true"
+    runner = (sys.executable, ROOT / "tools/build_sessions.py", "run") if managed else ()
+    for command in [
+        (*runner, "cargo", "test"),
+        ("cargo", "build", "--release", "--target", "aarch64-apple-darwin"),
+    ]:
         run(
             "env",
             "CARGO_HOME=" + str(LOCAL / "cargo-home"),
             "CARGO_TARGET_DIR=" + str(LOCAL / "adblock-target"),
             "MACOSX_DEPLOYMENT_TARGET=13.0",
-            "cargo",
             *command,
             "--locked",
             "--manifest-path",
@@ -1284,11 +1299,18 @@ def main():
     if (args.smoke or args.run) and args.action != "dev":
         parser.error("--smoke and --run apply only to dev")
     LOCAL.mkdir(exist_ok=True)
-    with (LOCAL / "engine-operation.lock").open("w") as guard:
+    local = LOCAL.lstat()
+    if not stat.S_ISDIR(local.st_mode) or local.st_uid != os.getuid():
+        raise ValueError("Unsafe local engine directory")
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(LOCAL / "engine-operation.lock", flags, 0o600), "r+") as guard:
+        info = os.fstat(guard.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+            raise ValueError("Unsafe engine operation lock")
         try:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError("Another engine operation is in progress")
+        except BlockingIOError as error:
+            raise ValueError("Another engine operation is in progress") from error
         if args.action == "candidate":
             version = args.version
             if args.latest:
@@ -1312,7 +1334,13 @@ def main():
                 run("python3", "tools/run.py", app)
         else:
             lock = read_lock(args.lock or ROOT / MAC_CHROMIUM / "lock.json")
-            {"sync": sync, "build": build, "verify": verify, "accept": accept}[args.action](lock)
+            if __package__:
+                from . import chromium_host
+            else:
+                import chromium_host
+
+            with chromium_host.operation(ROOT, lock, explicit=args.lock is not None, action=args.action):
+                {"sync": sync, "build": build, "verify": verify, "accept": accept}[args.action](lock)
 
 
 if __name__ == "__main__":

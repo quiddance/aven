@@ -86,13 +86,27 @@ class Fixture(BaseHTTPRequestHandler):
         "/cosmetic-control": "cosmetic.html",
     }
 
-    def repair_page(self, body):
+    def repair_page(self, body, *, accept_memory=False):
         self.send_response(200)
+        if accept_memory:
+            self.send_header("Accept-CH", "Sec-CH-Device-Memory, Device-Memory")
         self.send_header("Content-Type", "text/html")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def signal_echo(self):
+        language = self.headers.get("Accept-Language", "")
+        first = language.split(",")[0].split(";")[0].strip()
+        memory = self.headers.get("Sec-CH-Device-Memory") or self.headers.get("Device-Memory")
+        return json.dumps(
+            {
+                "first": first if re.fullmatch("[a-zA-Z0-9-]+", first) else "",
+                "single": "," not in language,
+                "memory": memory if memory and re.fullmatch("[0-9.]+", memory) else None,
+            }
+        ).encode()
 
     def navigation_fixture(self):
         port = self.server.server_port
@@ -224,11 +238,43 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if mode := getattr(self.server, "lorica_mode", ""):
+            if self.server.signal_probe:
+                if re.fullmatch(r"/lorica-signals-error-[0-9]{1,2}", self.path):
+                    print(self.path, file=sys.stderr, flush=True)
+                    return self.repair_page(b"")
+                if self.path == "/lorica-signals-square.ttf":
+                    body = self.server.signal_font
+                    self.send_response(200)
+                    self.send_header("Content-Type", "font/ttf")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path == "/lorica-signals-redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/lorica-signals-echo")
+                    self.send_header("Accept-CH", "Sec-CH-Device-Memory, Device-Memory")
+                    self.end_headers()
+                    return
+                if self.path == "/lorica-signals-echo":
+                    return self.repair_page(self.signal_echo())
+                if re.fullmatch(r"/lorica-signals-(local|hidden)-(skip|voices|unavailable)-(hint|nohint)", self.path):
+                    self.server.signal_checks.append(self.path.removeprefix("/lorica-signals-"))
+                    return self.repair_page(b"")
             if self.path in {"/cosmetic-control", "/lorica-frame", "/lorica-scope", "/lorica-scope-frame"}:
                 page = Path(__file__).resolve().parent / "fixtures" / "lorica-graphics.html"
                 reduced = mode in {"webgl", "both"}
                 body = page.read_bytes().replace(b"window.REDUCED", json.dumps(reduced).encode())
-                return self.repair_page(body.replace(b"/* SDK_CANVAS_PROBE */", self.server.canvas_probe))
+                body = body.replace(b"/* SDK_MEDIA_PROBE */", self.server.media_probe)
+                body = body.replace(b"/* SDK_SIGNAL_PROBE */", self.server.signal_probe)
+                initial = self.signal_echo() if self.server.signal_probe else b"null"
+                body = body.replace(b"window.INITIAL_SIGNALS", initial)
+                body = body.replace(b"window.FAKE_CAPTURE", json.dumps(self.server.fake_capture).encode())
+                body = body.replace(b"/* SDK_CANVAS_PROBE */", self.server.canvas_probe)
+                return self.repair_page(body, accept_memory=bool(self.server.signal_probe))
+            if self.path in {"/lorica-media-scoped", "/lorica-media-webgpu", "/lorica-media-unavailable"}:
+                self.server.media_checks.append(self.path.removeprefix("/lorica-media-"))
+                return self.repair_page(b"")
             if self.path == "/lorica-canvas-passed":
                 self.server.canvas_checks += 1
                 return self.repair_page(b"")
@@ -903,10 +949,26 @@ def main(
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     server.canvas_checks = 0
     server.canvas_probe = b""
-    if mode and os.environ.get("AVEN_SMOKE_LORICA_CANVAS") == "1":
+    server.media_probe = b""
+    server.media_checks = []
+    server.signal_probe = b""
+    server.signal_checks = []
+    signals = os.environ.get("AVEN_SMOKE_LORICA_SIGNALS", "") if mode else ""
+    if signals not in {"", "1", "devices"}:
+        raise ValueError("Unknown Lorica signals experiment")
+    server.fake_capture = signals == "devices"
+    lorica_media = os.environ.get("AVEN_SMOKE_LORICA_MEDIA", "") if mode else ""
+    if lorica_media not in {"", "1", "swiftshader"}:
+        raise ValueError("Unknown Lorica media experiment")
+    if mode and (signals or lorica_media or os.environ.get("AVEN_SMOKE_LORICA_CANVAS") == "1"):
         locator = Path(__file__).resolve().parents[1] / "chromium/adblock/sdk.py"
         sdk = Path(subprocess.check_output([sys.executable, locator], text=True).strip()).parent
         server.canvas_probe = (sdk / "tests/canvas.js").read_bytes()
+        if signals:
+            server.signal_probe = (sdk / "tests/signals.js").read_bytes()
+            server.signal_font = (sdk / "tests/square.ttf").read_bytes()
+        if lorica_media:
+            server.media_probe = (sdk / "tests/media.js").read_bytes()
     server.lorica_mode = mode
     server.graphics_passed = False
     server.website_profile_requests = 0
@@ -1057,6 +1119,12 @@ def main(
                 disabled = '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><false/></plist>'
                 args.extend(["--aven-smoke-cosmetic-only", "-AvenAutomaticallyUpdates", disabled])
                 args.append("--no-proxy-server")
+                if server.fake_capture:
+                    index = args.index("--use-fake-device-for-media-stream")
+                    args[index] += "=device-count=2"
+                    args.append("--use-fake-ui-for-media-stream")
+                if lorica_media == "swiftshader":
+                    args.extend(["--use-gl=angle", "--use-angle=swiftshader-webgl", "--enable-unsafe-swiftshader"])
                 if mode == "both" and os.environ.get("AVEN_SMOKE_LORICA_DEFAULTS") == "1":
                     enabled = disabled.replace("<false/>", "<true/>")
                     args.extend(["-AvenDNSAliases", enabled, "-AvenReduceWebGL", enabled])
@@ -1491,6 +1559,15 @@ def main(
                         if server.canvas_checks != 2:
                             raise RuntimeError("Missing regular or private canvas probe")
                         report["loricaCanvas"] = server.canvas_checks
+                    if lorica_media:
+                        if server.media_checks.count("scoped") != 2 or len(server.media_checks) < 4:
+                            raise RuntimeError("Missing regular or private media probes")
+                        report["loricaMedia"] = server.media_checks
+                    if signals:
+                        if len(server.signal_checks) < 4:
+                            raise RuntimeError("Missing regular or private signal probes")
+                        report["loricaSignals"] = server.signal_checks
+                        report["loricaSyntheticCapture"] = server.fake_capture
                     if not server.graphics_passed:
                         raise RuntimeError("Missing WebGL document, frame or worker results")
                     log.seek(0)

@@ -31,6 +31,41 @@ class CanvasBrokerTests(unittest.TestCase):
         self.assertIn("&lorica::fingerprint::BindFrame", source)
         self.assertIn("&lorica::fingerprint::BindWorker", source)
 
+    def test_media_sdk_hooks_cover_script_visible_results(self):
+        source = (engine.ROOT / engine.MAC_CHROMIUM / "patches/native-ui.patch").read_text()
+        hooks = [line for line in source.splitlines() if line.startswith("+") and "lorica::media::" in line]
+        for method in ("ReadPixels", "DiscloseRenderer", "AdapterInfo", "Offline", "Analyse"):
+            self.assertEqual(
+                sum(f"lorica::media::{method}(" in line for line in hooks), 4 if method == "Analyse" else 1
+            )
+        self.assertIn('#include "aven_embedder/lorica_webgpu.h"', source)
+        self.assertIn("lorica::media::Transfer::Copied(", source)
+        self.assertIn("receipt.complete(drawingBufferFormat())", source)
+        self.assertLess(
+            source.index("lorica::media::Offline("), source.index("resolver->Resolve(rendered_buffer.Get())")
+        )
+
+    def test_signal_sdk_hooks_cover_browser_and_renderer_routes(self):
+        source = (engine.ROOT / engine.MAC_CHROMIUM / "patches/native-ui.patch").read_text()
+        hooks = "\n".join(line for line in source.splitlines() if line.startswith("+"))
+        # Profile, renderer, two prefetch paths and signed exchange selection.
+        self.assertEqual(hooks.count("lorica::signals::Languages("), 5)
+        # These two routes receive stored preferences even for private pages.
+        self.assertEqual(hooks.count("IsOffTheRecord(), language::GetIncognitoLanguageList"), 2)
+        self.assertEqual(hooks.count("lorica_signal_memory("), 4)
+        self.assertIn("lorica_signal_processors(", hooks)
+        for name in (
+            "Depth",
+            "ScreenRect",
+            "ColorBits",
+            "EqualScreens",
+            "Font",
+            "FilterVoices",
+            "FilterDevices",
+            "FilterInventory",
+        ):
+            self.assertIn(f"lorica::signals::{name}(", hooks)
+
 
 class CanvasDiscoveryTests(unittest.TestCase):
     def test_folio_type_and_handler_follow_editor_availability(self):
@@ -345,17 +380,31 @@ class UpdateVerificationTests(unittest.TestCase):
         )
 
     def testBlockerBuildUsesLockedDependenciesAndTestsBeforeReleaseBuild(self):
-        with patch.object(engine, "run") as run:
+        with patch.dict(os.environ, GITHUB_ACTIONS="false"), patch.object(engine, "run") as run:
             engine.build_adblock()
         calls = [call.args for call in run.call_args_list]
         self.assertEqual(len(calls), 2)
         self.assertIn("test", calls[0])
+        self.assertIn(engine.ROOT / "tools/build_sessions.py", calls[0])
+        self.assertNotIn(engine.ROOT / "tools/build_sessions.py", calls[1])
         self.assertIn("--release", calls[1])
         self.assertIn("aarch64-apple-darwin", calls[1])
         for arguments in calls:
             self.assertIn("--locked", arguments)
             self.assertIn("CARGO_HOME=" + str(engine.LOCAL / "cargo-home"), arguments)
             self.assertIn(engine.ROOT / "chromium/adblock/Cargo.toml", arguments)
+
+    def test_source_kit_adblock_build_does_not_require_a_git_checkout(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, GITHUB_ACTIONS="false"),
+            patch.object(engine, "ROOT", Path(folder)),
+            patch.object(engine, "run") as run,
+        ):
+            engine.build_adblock()
+        tests, release = [call.args for call in run.call_args_list]
+        self.assertEqual(tests[4:6], ("cargo", "test"))
+        self.assertEqual(release[4:7], ("cargo", "build", "--release"))
 
     def testFailedMissingAndStaleVerificationCannotBeAccepted(self):
         for receipt, lock, inputs in [

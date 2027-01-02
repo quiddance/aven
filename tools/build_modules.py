@@ -2,6 +2,7 @@
 """Build the macOS UI with a trusted external Eidos bundle in an isolated scratch directory."""
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -20,14 +21,22 @@ def build(bundle: Path, eidos: Path, test_example: bool) -> None:
     if test_example and bundle != EXAMPLE:
         raise ValueError("Only the public example is supported by --test-example")
     environment = os.environ.copy()
-    environment["CARGO_TARGET_DIR"] = str(LOCAL / "modules-cargo")
+    session = Path(environment["AVEN_BUILD_SCRATCH"]) if "AVEN_BUILD_SCRATCH" in environment else None
+    environment["CARGO_TARGET_DIR"] = str(session / "cargo" if session else LOCAL / "modules-cargo")
 
     def run(*args):
         subprocess.run(args, cwd=ROOT, env=environment, check=True)
 
-    LOCAL.mkdir(exist_ok=True)
+    staging = session / "stage" if session else LOCAL
+    staging.mkdir(exist_ok=True)
     # A fresh import path invalidates SwiftPM's cached link plan even when only Rust changed.
-    with tempfile.TemporaryDirectory(prefix="module-input-", dir=LOCAL) as temporary:
+    # Keep the managed input under the lease until all child processes retire.
+    workspace = (
+        contextlib.nullcontext(tempfile.mkdtemp(prefix="module-input-", dir=staging))
+        if session
+        else tempfile.TemporaryDirectory(prefix="module-input-", dir=staging)
+    )
+    with workspace as temporary:
         generated = Path(temporary)
         run(
             "cargo",
@@ -51,7 +60,7 @@ def build(bundle: Path, eidos: Path, test_example: bool) -> None:
         run(sys.executable, eidos / "scripts/build.py", "macos", generated)
         environment["AVEN_MODULES_PATH"] = str(generated / "build")
         identity = bundle == ROOT / "modules/identity"
-        scratch = LOCAL / ("identity-managed" if identity else "modules-enabled")
+        scratch = session / "swift" if session else LOCAL / ("identity-managed" if identity else "modules-enabled")
         environment.pop("AVEN_TEST_EXAMPLE_MODULES", None)
         if test_example:
             environment["AVEN_TEST_EXAMPLE_MODULES"] = "1"

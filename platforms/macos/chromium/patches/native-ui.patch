@@ -126,7 +126,7 @@
      // Handle the google-chrome:// scheme (and chromium://).
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -3,6 +3,12 @@
+@@ -3,6 +3,14 @@
  // found in the LICENSE file.
  
  #include "chrome/browser/chrome_content_browser_client.h"
@@ -135,11 +135,13 @@
 +#include "aven_embedder/aven_engine.h"
 +#include "aven_embedder/aven_network_browser.h"
 +#include "aven_embedder/aven_content_blocking.h"
++#include "aven_embedder/lorica_signals.h"
++#include "components/language/core/browser/language_prefs.h"
 +#endif
  
  #include <algorithm>
  #include <iterator>
-@@ -3168,6 +3174,10 @@
+@@ -3168,6 +3176,10 @@
  #endif
 
    if (process_type == switches::kRendererProcess) {
@@ -150,7 +152,19 @@
      content::RenderProcessHost* process =
          content::RenderProcessHost::FromID(child_process_id);
      if (process) {
-@@ -5783,6 +5793,9 @@
+@@ -3401,7 +3413,10 @@
+ std::string ChromeContentBrowserClient::GetAcceptLangs(
+     content::BrowserContext* context) {
+   Profile* profile = Profile::FromBrowserContext(context);
+-  return profile->GetPrefs()->GetString(language::prefs::kAcceptLanguages);
++  return lorica::signals::Languages(
++      AvenHideWebGLDebugInfo(),
++      profile->GetPrefs()->GetString(language::prefs::kAcceptLanguages),
++      profile->IsOffTheRecord(), language::GetIncognitoLanguageList);
+ }
+
+ gfx::ImageSkia ChromeContentBrowserClient::GetDefaultFavicon() {
+@@ -5783,6 +5798,9 @@
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -1330,6 +1344,26 @@ diff --git a/chrome/common/chrome_paths_internal.h b/chrome/common/chrome_paths_
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/net/profile_network_context_service.h"
++
++#include "aven_embedder/aven_content_blocking.h"
++#include "aven_embedder/lorica_signals.h"
+
+ #include <memory>
+ #include <optional>
+@@ -208,7 +211,8 @@
+ std::string ComputeAcceptLanguageFromPref(const std::string& language_pref) {
+   std::string accept_languages_str =
+       net::HttpUtil::ExpandLanguageList(language_pref);
+-  return net::HttpUtil::GenerateAcceptLanguageHeader(accept_languages_str);
++  return net::HttpUtil::GenerateAcceptLanguageHeader(
++      lorica::signals::Languages(AvenHideWebGLDebugInfo(), accept_languages_str));
+ }
+
+ // Tests allowing ambient authentication with default credentials based on the
 @@ -1389,7 +1389,11 @@
      chrome::GetUserCacheDirectory(path, &base_cache_path);
      const base::FilePath disk_cache_dir =
@@ -4744,7 +4778,17 @@ diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_
    request->set_is_secure(is_copy_request_secure);
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-@@ -3049,6 +3049,13 @@
+@@ -24,6 +24,9 @@
+  */
+
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
++
++#include "aven_embedder/lorica_blink.h"
++#include "aven_embedder/lorica_gl_transfer.h"
+
+ #include <inttypes.h>
+
+@@ -3049,6 +3052,13 @@
        return status;
      }
    }
@@ -4758,7 +4802,7 @@ diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_
    return ContextGL()->CheckFramebufferStatus(target);
  }
 
-@@ -3944,6 +3951,11 @@
+@@ -3944,6 +3954,11 @@
    if (isContextLost())
      return nullptr;
 
@@ -4770,7 +4814,7 @@ diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_
    WebGLContextAttributes* result =
        ToWebGLContextAttributes(CreationAttributes());
 
-@@ -4146,6 +4158,29 @@
+@@ -4146,6 +4161,29 @@
                                                      GLenum pname) {
    if (isContextLost())
      return ScriptValue::CreateNull(script_state->GetIsolate());
@@ -4800,7 +4844,32 @@ diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_
    const int kIntZero = 0;
    switch (pname) {
      case GL_ACTIVE_TEXTURE:
-@@ -9393,6 +9428,11 @@
+@@ -5497,13 +5535,23 @@
+   if (isContextLost() || !GetDrawingBuffer())
+     return;
+
++  bool transferred = false;
+   {
+     ScopedDrawingBufferBinder binder(GetDrawingBuffer(), framebuffer);
+     if (!binder.Succeeded()) {
+       return;
+     }
++    lorica::media::Transfer receipt(data, width, height);
+     ContextGL()->ReadPixels(x, y, width, height, format, type, data);
+-  }
++    transferred = receipt.complete(drawingBufferFormat());
++  }
++  const auto pack = GetPackPixelStoreParams();
++  lorica::media::ReadPixels(
++      Host()->GetTopExecutionContext(), pixels, offset_in_bytes.ValueOrDie(),
++      transferred, !framebuffer, read_buffer_of_default_framebuffer_ != GL_NONE,
++      format == GL_RGBA, type == GL_UNSIGNED_BYTE, x, y, width, height,
++      drawingBufferWidth(), drawingBufferHeight(), pack.alignment,
++      pack.row_length, pack.skip_rows, pack.skip_pixels);
+ }
+
+ void WebGLRenderingContextBase::RenderbufferStorageImpl(
+@@ -9393,6 +9441,11 @@
      have_depth_buffer = framebuffer_binding_->HasDepthBuffer();
      have_stencil_buffer = framebuffer_binding_->HasStencilBuffer();
    } else {
@@ -5382,7 +5451,7 @@ diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome
 
  #include "third_party/blink/renderer/modules/webgl/webgl_debug_renderer_info.h"
 
-+#include "base/command_line.h"
++#include "aven_embedder/lorica_blink.h"
 +
  namespace blink {
 
@@ -5393,7 +5462,7 @@ diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome
  bool WebGLDebugRendererInfo::Supported(WebGLRenderingContextBase*) {
 -  return true;
 +  // The same extension tracker serves documents and OffscreenCanvas workers.
-+  return !base::CommandLine::ForCurrentProcess()->HasSwitch("aven-reduce-webgl");
++  return lorica::media::DiscloseRenderer();
  }
 
  const char* WebGLDebugRendererInfo::ExtensionName() {
@@ -5545,3 +5614,543 @@ diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome
        SkIRect bounds =
            snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
        DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
+--- a/gpu/command_buffer/client/gles2_implementation.cc
++++ b/gpu/command_buffer/client/gles2_implementation.cc
+@@ -5,6 +5,8 @@
+ // A class to emulate GLES2 over command buffers.
+
+ #include "gpu/command_buffer/client/gles2_implementation.h"
++
++#include "aven_embedder/lorica_gl_transfer.h"
+
+ #include <GLES2/gl2.h>
+ #include <GLES2/gl2ext.h>
+@@ -4823,6 +4825,8 @@
+       }
+       DCHECK_EQ(result->num_rows, copied_rows);
+     }
++    lorica::media::Transfer::Copied(pixels, result->row_length,
++                                    result->num_rows, num_rows);
+     y_index += num_rows;
+     remaining_rows -= num_rows;
+   } while (remaining_rows);
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
++
++#include "aven_embedder/lorica_webgpu.h"
+
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+@@ -126,8 +128,9 @@
+ GPUAdapterInfo* GPUAdapter::CreateAdapterInfoForAdapter() {
+   bool is_fallback_adapter = adapter_type_ == wgpu::AdapterType::CPU;
+
+-  GPUAdapterInfo* info;
+-  if (RuntimeEnabledFeatures::WebGPUDeveloperFeaturesEnabled()) {
++  GPUAdapterInfo* info = lorica::media::AdapterInfo(
++      subgroup_min_size_, subgroup_max_size_, is_fallback_adapter);
++  if (!info && RuntimeEnabledFeatures::WebGPUDeveloperFeaturesEnabled()) {
+     // If WebGPU developer features have been enabled then provide all available
+     // adapter info values.
+     info = MakeGarbageCollected<GPUAdapterInfo>(
+@@ -143,7 +146,7 @@
+     for (const auto& m : memory_heaps_span) {
+       info->AppendMemoryHeapInfo(MakeGarbageCollected<GPUMemoryHeapInfo>(m));
+     }
+-  } else {
++  } else if (!info) {
+     info = MakeGarbageCollected<GPUAdapterInfo>(
+         vendor_, architecture_, subgroup_min_size_, subgroup_max_size_,
+         is_fallback_adapter);
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -24,6 +24,8 @@
+  */
+
+ #include "third_party/blink/renderer/modules/webaudio/offline_audio_context.h"
++
++#include "aven_embedder/lorica_blink.h"
+
+ #include <optional>
+
+@@ -577,6 +579,7 @@
+   Member<AudioBuffer> rendered_buffer = pending_render_targets_.front();
+
+   CHECK(rendered_buffer);
++  lorica::media::Offline(GetExecutionContext(), rendered_buffer.Get());
+   // Keep the target queued across `Resolve()` so synchronous thenable getters
+   // can enqueue more chunks without starting a duplicate render.
+   resolver->Resolve(rendered_buffer.Get());
+--- a/third_party/blink/renderer/modules/webaudio/analyser_node.cc
++++ b/third_party/blink/renderer/modules/webaudio/analyser_node.cc
+@@ -24,6 +24,8 @@
+  */
+
+ #include "third_party/blink/renderer/modules/webaudio/analyser_node.h"
++
++#include "aven_embedder/lorica_blink.h"
+
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_analyser_options.h"
+ #include "third_party/blink/renderer/modules/webaudio/analyser_handler.h"
+@@ -126,19 +128,23 @@
+ void AnalyserNode::getFloatFrequencyData(NotShared<DOMFloat32Array> array) {
+   GetAnalyserHandler().GetFloatFrequencyData(array.Get(),
+                                              context()->currentTime());
++  lorica::media::Analyse(GetExecutionContext(), array.Get(), frequencyBinCount());
+ }
+
+ void AnalyserNode::getByteFrequencyData(NotShared<DOMUint8Array> array) {
+   GetAnalyserHandler().GetByteFrequencyData(array.Get(),
+                                             context()->currentTime());
++  lorica::media::Analyse(GetExecutionContext(), array.Get(), frequencyBinCount());
+ }
+
+ void AnalyserNode::getFloatTimeDomainData(NotShared<DOMFloat32Array> array) {
+   GetAnalyserHandler().GetFloatTimeDomainData(array.Get());
++  lorica::media::Analyse(GetExecutionContext(), array.Get(), fftSize());
+ }
+
+ void AnalyserNode::getByteTimeDomainData(NotShared<DOMUint8Array> array) {
+   GetAnalyserHandler().GetByteTimeDomainData(array.Get());
++  lorica::media::Analyse(GetExecutionContext(), array.Get(), fftSize());
+ }
+
+ void AnalyserNode::ReportDidCreate() {
+--- a/content/BUILD.gn
++++ b/content/BUILD.gn
+@@ -70,6 +70,7 @@
+
+ if (is_component_build) {
+   component("content") {
++    libs = [ "//aven_embedder/libaven_adblock.dylib" ]
+     public_deps =
+         content_shared_components + [ "//content/public/app:app_sources" ]
+   }
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -433,6 +433,7 @@
+   visibility = []  # Allow re-assignment of list.
+   visibility = [ "//third_party/blink/*" ]
+   output_name = "blink_platform"
++  libs = [ "//aven_embedder/libaven_adblock.dylib" ]
+
+   sources = [
+     "accept_languages_watcher.h",
+--- a/chrome/browser/renderer_preferences_util.cc
++++ b/chrome/browser/renderer_preferences_util.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/renderer_preferences_util.h"
++
++#include "aven_embedder/aven_content_blocking.h"
++#include "aven_embedder/lorica_signals.h"
+
+ #include <stdint.h>
+
+@@ -205,8 +208,9 @@
+                  &prefs->webrtc_udp_min_port, &prefs->webrtc_udp_max_port);
+   prefs->webrtc_local_ips_allowed_urls = GetLocalIpsAllowedUrls(
+       pref_service->GetList(prefs::kWebRtcLocalIpsAllowedUrls));
+-  prefs->accept_languages = GetLanguageListForProfile(
+-      profile, pref_service->GetString(language::prefs::kAcceptLanguages));
++  prefs->accept_languages = lorica::signals::Languages(
++      AvenHideWebGLDebugInfo(), GetLanguageListForProfile(
++          profile, pref_service->GetString(language::prefs::kAcceptLanguages)));
+ #if !BUILDFLAG(IS_MAC)
+   prefs->plugin_fullscreen_allowed =
+       pref_service->GetBoolean(prefs::kFullscreenAllowed);
+--- a/content/browser/client_hints/client_hints.cc
++++ b/content/browser/client_hints/client_hints.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "content/browser/client_hints/client_hints.h"
++
++#include "aven_embedder/lorica_signals.h"
+
+ #include <algorithm>
+ #include <optional>
+@@ -240,8 +242,9 @@
+                            bool use_deprecated_version = false) {
+   CHECK(headers, base::NotFatalUntil::M160);
+   blink::ApproximatedDeviceMemory::Initialize();
+-  const float device_memory =
+-      blink::ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
++  const float device_memory = lorica_signal_memory(
++      lorica_browser_signals_active(),
++      blink::ApproximatedDeviceMemory::GetApproximatedDeviceMemory());
+   CHECK_LT(0.0, device_memory, base::NotFatalUntil::M160);
+   SetHeaderToDouble(headers,
+                     use_deprecated_version
+--- a/third_party/blink/renderer/core/loader/frame_fetch_context.cc
++++ b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
+@@ -29,6 +29,8 @@
+  */
+
+ #include "third_party/blink/renderer/core/loader/frame_fetch_context.h"
++
++#include "aven_embedder/aven_signals.h"
+
+ namespace {
+ BASE_FEATURE(kFastMemoryCacheWithDevTools, base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -667,8 +669,9 @@
+                            hints_preferences)) {
+     request.SetHttpHeaderField(
+         http_names::kDeviceMemory_DEPRECATED,
+-        AtomicString(String::Number(
+-            ApproximatedDeviceMemory::GetApproximatedDeviceMemory())));
++        AtomicString(String::Number(lorica_signal_memory(
++            lorica::canvas::CanvasEnabled(),
++            ApproximatedDeviceMemory::GetApproximatedDeviceMemory()))));
+   }
+
+   if (ShouldSendClientHint(*policy, resource_origin,
+@@ -676,8 +679,9 @@
+                            hints_preferences)) {
+     request.SetHttpHeaderField(
+         http_names::kDeviceMemory,
+-        AtomicString(String::Number(
+-            ApproximatedDeviceMemory::GetApproximatedDeviceMemory())));
++        AtomicString(String::Number(lorica_signal_memory(
++            lorica::canvas::CanvasEnabled(),
++            ApproximatedDeviceMemory::GetApproximatedDeviceMemory()))));
+   }
+
+   if (ShouldSendClientHint(*policy, resource_origin,
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
++
++#include "aven_embedder/aven_signals.h"
+
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+@@ -12,7 +14,9 @@
+ namespace blink {
+
+ float NavigatorDeviceMemory::deviceMemory() const {
+-  return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
++  return lorica_signal_memory(
++      lorica::canvas::CanvasEnabled(),
++      ApproximatedDeviceMemory::GetApproximatedDeviceMemory());
+ }
+
+ }  // namespace blink
+--- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
++++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+@@ -4,12 +4,16 @@
+
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+
++#include "aven_embedder/aven_signals.h"
++
+ #include "base/system/sys_info.h"
+
+ namespace blink {
+
+ unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
+-  return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
++  return lorica_signal_processors(
++      lorica::canvas::CanvasEnabled(),
++      static_cast<unsigned>(base::SysInfo::NumberOfProcessors()));
+ }
+
+ }  // namespace blink
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -28,6 +28,8 @@
+
+ #include "third_party/blink/renderer/core/frame/screen.h"
+
++#include "aven_embedder/aven_signals.h"
++
+ #include "base/numerics/safe_conversions.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -109,9 +111,12 @@
+   if (!DomWindow()) {
+     return unknown_color_depth;
+   }
+-  return GetScreenInfo().depth == 0
+-             ? unknown_color_depth
+-             : base::saturated_cast<unsigned>(GetScreenInfo().depth);
++  const auto native = GetScreenInfo().depth == 0
++                          ? unknown_color_depth
++                          : base::saturated_cast<unsigned>(GetScreenInfo().depth);
++  return lorica::signals::Depth(lorica::canvas::CanvasEnabled(),
++                                this != DomWindow()->screen(), native,
++                                GetScreenInfo().is_monochrome);
+ }
+
+ unsigned Screen::pixelDepth() const {
+@@ -174,7 +179,9 @@
+     return gfx::Rect();
+   LocalFrame* frame = DomWindow()->GetFrame();
+   const display::ScreenInfo& screen_info = GetScreenInfo();
+-  gfx::Rect rect = available ? screen_info.available_rect : screen_info.rect;
++  gfx::Rect rect = lorica::signals::ScreenRect(
++      lorica::canvas::CanvasEnabled(), this != DomWindow()->screen(), available,
++      screen_info.rect, screen_info.available_rect);
+   if (frame->GetSettings()->GetReportScreenSizeInPhysicalPixelsQuirk())
+     return gfx::ScaleToRoundedRect(rect, screen_info.device_scale_factor);
+   if (frame->GetDocument() && frame->GetDocument()->TextScaleMetaTagPresent()) {
+--- a/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
++++ b/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
+@@ -28,6 +28,8 @@
+
+ #include "third_party/blink/renderer/platform/fonts/font_fallback_list.h"
+
++#include "aven_embedder/aven_signals.h"
++
+ #include "base/timer/elapsed_timer.h"
+ #include "third_party/blink/renderer/platform/font_family_names.h"
+ #include "third_party/blink/renderer/platform/fonts/alternate_font_family.h"
+@@ -154,7 +156,10 @@
+     family_index_++;
+     if (!font_selector_) {
+       // Don't query system fonts for empty font family name.
+-      if (!curr_family->FamilyName().empty()) {
++      if (!curr_family->FamilyName().empty() &&
++          lorica::signals::Font(lorica::canvas::CanvasEnabled(),
++                                curr_family->FamilyName(),
++                                curr_family->FamilyIsGeneric())) {
+         if (auto* result = FontCache::Get().GetFontData(
+                 font_description, curr_family->FamilyName())) {
+           return result;
+@@ -166,7 +171,10 @@
+     const FontData* result =
+         font_selector_->GetFontData(font_description, *curr_family);
+     // Don't query system fonts for empty font family name.
+-    if (!result && !curr_family->FamilyName().empty()) {
++    if (!result && !curr_family->FamilyName().empty() &&
++        lorica::signals::Font(lorica::canvas::CanvasEnabled(),
++                              curr_family->FamilyName(),
++                              curr_family->FamilyIsGeneric())) {
+       result = FontCache::Get().GetFontData(font_description,
+                                             curr_family->FamilyName());
+     }
+--- a/third_party/blink/renderer/core/css/css_font_selector_base.cc
++++ b/third_party/blink/renderer/core/css/css_font_selector_base.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "third_party/blink/renderer/core/css/css_font_selector_base.h"
++
++#include "aven_embedder/aven_signals.h"
+
+ #include "build/build_config.h"
+ #include "third_party/blink/renderer/core/css/css_segmented_font_face.h"
+@@ -25,6 +27,10 @@
+ bool CSSFontSelectorBase::IsPlatformFamilyMatchAvailable(
+     const FontDescription& font_description,
+     const FontFamily& passed_family) {
++  if (!lorica::signals::Font(lorica::canvas::CanvasEnabled(),
++                             passed_family.FamilyName(),
++                             passed_family.FamilyIsGeneric()))
++    return false;
+   AtomicString family = FamilyNameFromSettings(font_description, passed_family);
+   if (family.empty()) {
+     family = passed_family.FamilyName();
+@@ -83,7 +89,8 @@
+     return;
+   }
+   family.SetIsPrewarmed();
+-  FontCache::PrewarmFamily(family.FamilyName());
++  if (lorica::signals::Font(lorica::canvas::CanvasEnabled(), family.FamilyName()))
++    FontCache::PrewarmFamily(family.FamilyName());
+ }
+
+ void CSSFontSelectorBase::WillUseRange(const FontDescription& font_description,
+--- a/third_party/blink/renderer/core/css/local_font_face_source.cc
++++ b/third_party/blink/renderer/core/css/local_font_face_source.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "third_party/blink/renderer/core/css/local_font_face_source.h"
++
++#include "aven_embedder/aven_signals.h"
+
+ #include "base/metrics/histogram_functions.h"
+ #include "build/build_config.h"
+@@ -43,6 +45,8 @@
+ bool LocalFontFaceSource::IsLocalFontAvailable(
+     const FontDescription& font_description) const {
+   // TODO(crbug.com/1025945): Properly handle Windows prior to 10 and Android.
++  if (!lorica::signals::Font(lorica::canvas::CanvasEnabled(), font_name_))
++    return false;
+   bool font_available = FontCache::Get().IsPlatformFontUniqueNameMatchAvailable(
+       font_description, font_name_);
+   return font_available;
+@@ -185,7 +189,8 @@
+ }
+
+ bool LocalFontFaceSource::IsValid() const {
+-  return IsLoading() || IsLocalFontAvailable(FontDescription());
++  return lorica::signals::Font(lorica::canvas::CanvasEnabled(), font_name_) &&
++         (IsLoading() || IsLocalFontAvailable(FontDescription()));
+ }
+
+ void LocalFontFaceSource::LocalFontHistograms::Record(bool load_success) {
+--- a/content/browser/speech/speech_synthesis_impl.cc
++++ b/content/browser/speech/speech_synthesis_impl.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "content/browser/speech/speech_synthesis_impl.h"
++
++#include "aven_embedder/lorica_signals.h"
+
+ #include "content/browser/media/audio_stream_monitor.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+@@ -113,6 +115,7 @@
+     out_voice->is_local_service = !voices[i].remote;
+     out_voice->is_default = (i == 0);
+   }
++  lorica::signals::FilterVoices(out_voices);
+   observer->OnSetVoiceList(std::move(out_voices));
+ }
+
+--- a/content/browser/renderer_host/media/media_devices_manager.cc
++++ b/content/browser/renderer_host/media/media_devices_manager.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "content/browser/renderer_host/media/media_devices_manager.h"
++
++#include "aven_embedder/lorica_signals.h"
+
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -1324,6 +1326,9 @@
+     }
+   }
+
++  lorica::signals::FilterInventory(
++      permission_states, static_cast<size_t>(MediaDeviceType::kMediaAudioOutput),
++      translation);
+   GetAudioInputCapabilities(request_id, video_input_capabilities_requested,
+                             audio_input_capabilities_requested,
+                             std::move(callback), enumeration, translation);
+@@ -2020,10 +2025,11 @@
+                          subscription_id, DeviceTypeToString(type)));
+
+   const SubscriptionRequest& request = it->second;
+-  request.listener_->OnDevicesChanged(
+-      type,
+-      TranslateMediaDeviceInfoArray(has_permission, salt_and_origin,
+-                                    enumeration[static_cast<size_t>(type)]));
++  auto devices = TranslateMediaDeviceInfoArray(
++      has_permission, salt_and_origin, enumeration[static_cast<size_t>(type)]);
++  lorica::signals::FilterDevices(
++      has_permission, type == MediaDeviceType::kMediaAudioOutput, devices);
++  request.listener_->OnDevicesChanged(type, std::move(devices));
+ }
+
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+--- a/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc
++++ b/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.h"
++
++#include "aven_embedder/aven_content_blocking.h"
++#include "aven_embedder/lorica_signals.h"
++#include "components/language/core/browser/language_prefs.h"
+
+ #include "chrome/browser/battery/battery_saver.h"
+ #include "chrome/browser/data_saver/data_saver.h"
+@@ -36,7 +40,10 @@
+
+ std::string ChromePrefetchServiceDelegate::GetAcceptLanguageHeader() {
+   return net::HttpUtil::GenerateAcceptLanguageHeader(
+-      profile_->GetPrefs()->GetString(language::prefs::kAcceptLanguages));
++      lorica::signals::Languages(
++          AvenHideWebGLDebugInfo(),
++          profile_->GetPrefs()->GetString(language::prefs::kAcceptLanguages),
++          profile_->IsOffTheRecord(), language::GetIncognitoLanguageList));
+ }
+
+ GURL ChromePrefetchServiceDelegate::GetDefaultPrefetchProxyHost() {
+--- a/chrome/browser/predictors/perform_network_context_prefetch.cc
++++ b/chrome/browser/predictors/perform_network_context_prefetch.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/predictors/perform_network_context_prefetch.h"
++
++#include "aven_embedder/aven_content_blocking.h"
++#include "aven_embedder/lorica_signals.h"
+
+ #include <optional>
+ #include <string>
+@@ -212,7 +215,8 @@
+   // incognito mode.
+
+   const std::string lang = net::HttpUtil::ExpandLanguageList(language_pref);
+-  return net::HttpUtil::GenerateAcceptLanguageHeader(lang);
++  return net::HttpUtil::GenerateAcceptLanguageHeader(
++      lorica::signals::Languages(AvenHideWebGLDebugInfo(), lang));
+ }
+
+ }  // namespace
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -3,12 +3,14 @@
+ // found in the LICENSE file.
+
+ #include "third_party/blink/renderer/core/css/media_values.h"
++
++#include "aven_embedder/aven_signals.h"
+
+ #include "third_party/blink/public/common/css/scripting.h"
+ #include "third_party/blink/renderer/core/css/css_resolution_units.h"
+ #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
+ #include "third_party/blink/renderer/core/css/media_feature_overrides.h"
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ #include "third_party/blink/renderer/core/css/media_values_cached.h"
+ #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+@@ -213,7 +215,8 @@
+   if (screen_info.is_monochrome) {
+     return 0;
+   }
+-  return screen_info.depth_per_component;
++  return lorica::signals::ColorBits(lorica::canvas::CanvasEnabled(),
++                                    screen_info.depth_per_component);
+ }
+
+ int MediaValues::CalculateMonochromeBitsPerComponent(LocalFrame* frame) {
+--- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+@@ -29,6 +29,8 @@
+  */
+
+ #include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
++
++#include "aven_embedder/aven_signals.h"
+
+ #include <algorithm>
+ #include <memory>
+@@ -5858,9 +5860,11 @@
+   // Keep a snapshot while dispatching script-visible change events.
+   const display::ScreenInfos effective_screen_infos = GetScreenInfos();
+   const bool window_screen_has_changed =
+-      !Screen::AreWebExposedScreenPropertiesEqual(
++      !lorica::signals::EqualScreens(
++          lorica::canvas::CanvasEnabled(),
+           previous_effective_screen_infos.current(),
+-          effective_screen_infos.current());
++          effective_screen_infos.current(),
++          Screen::AreWebExposedScreenPropertiesEqual);
+
+   const bool color_gamut_changed =
+       color_space_utilities::GetColorSpaceGamut(

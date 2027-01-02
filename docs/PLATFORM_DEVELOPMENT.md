@@ -97,7 +97,7 @@ Until then, stay on this task and report any blocker. A push, passing checks or 
 
 Source isolation does not isolate shared compiler resources. Continue serializing Chromium compilation across platforms and honoring the existing operation lease, producer retirement checks and input freezes. A worktree-local lock must not bypass the shared lock for a reused engine checkout or output directory.
 
-Reuse the existing bounded platform build/staging locations and qualified caches. Explicitly identify the worktree source root, engine checkout, target SDK, output paths and VM source mapping before building. Never silently build from the common checkout when the requested changes live in a platform worktree. Do not clone the entire `.local` tree per feature, link mutable outputs between candidates, overwrite a running runtime or erase another platform's cache.
+Check `make build-status` for the [active Chromium pin and existing engine owners](CHROMIUM_UPDATES.md#one-active-chromium-version) before allocating an engine. Reuse the existing bounded platform build/staging locations and qualified caches. Explicitly identify the worktree source root, engine checkout, target SDK, output paths and VM source mapping before building. Never silently build from the common checkout when the requested changes live in a platform worktree. Do not clone the entire `.local` tree per feature, link mutable outputs between candidates, overwrite a running runtime or erase another platform's cache.
 
 Creating a task worktree does not remap the existing `\\Mac\AvenSource` guest share or move build caches. Qualify the task worktree’s source and build mapping before a product build. Record the actual source commit and any uncommitted candidate inputs in its receipt. `make windows-run` launches the existing installed browser and is not proof that a worktree's changes were built or installed.
 
@@ -106,6 +106,8 @@ Build VM artifacts on the macOS host; use the guests for installation, execution
 See [AGENTS.md](../AGENTS.md), [code style](CODE_STYLE.md), [Windows](../platforms/windows/README.md) and [Linux](../platforms/linux/README.md) for the existing verification, runtime and retention requirements.
 
 ## Build cleanup
+
+Route supported local tests and helpers through [build sessions](BUILD_SESSIONS.md). Add new disposable runners to the shared supervisor and verify the effective output paths, cancellation and final cleanup. Use `make build-audit` for inventory. Audit results alone never authorize deletion.
 
 Every agent is responsible for the space its task uses, including builds made by helpers. The limit is **zero inactive intermediate builds** on each machine. It applies to development builds, CI reproductions, prototypes, component tests, smoke tests and installers. Verify cleanup before handoff. Report any blocked cleanup as pending until it is resolved.
 
