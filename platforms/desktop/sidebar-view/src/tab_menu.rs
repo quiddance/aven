@@ -18,6 +18,13 @@ enum Availability {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CopyLink {
+    style: String,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Folders {
     style: String,
     labels: Vec<String>,
@@ -35,6 +42,8 @@ struct Frame {
     tab: Id,
     duplicate: bool,
     new_window: Availability,
+    #[serde(default, deserialize_with = "present")]
+    copy_link: Option<Object<CopyLink>>,
     #[serde(default, deserialize_with = "present")]
     split_view: Option<String>,
     #[serde(default, deserialize_with = "present")]
@@ -96,6 +105,7 @@ impl Frame {
             website_profile,
             duplicate,
             new_window,
+            copy_link,
             split_view,
             pin,
             folders,
@@ -104,6 +114,7 @@ impl Frame {
         } = self;
         // These offers may be omitted independently, but belong to one host.
         let mut styles = [
+            copy_link.as_ref().map(|Object(link)| link.style.as_str()),
             split_view.as_deref(),
             pin.as_deref(),
             folders.as_ref().map(|Object(f)| f.style.as_str()),
@@ -144,6 +155,25 @@ impl Frame {
         if split_view.is_some() {
             let index = if mac { 0 } else { items.len() };
             items.insert(index, action("split", "Open in Split View", true));
+        }
+        if let Some(Object(link)) = &copy_link {
+            let title = if mac { "Copy Clean Link" } else { "Copy Link" };
+            let copy = action("copy", title, link.enabled);
+            if mac {
+                items.splice(
+                    0..0,
+                    [
+                        copy,
+                        action("exact", "Copy Exact URL", link.enabled),
+                        MenuItem::Separator,
+                    ],
+                );
+            } else if link.enabled {
+                items.push(copy);
+            } else {
+                // WinUI collapses unavailable actions at opening.
+                return None;
+            }
         }
         if let Some(Object(website)) = website_profile {
             let target = ProfileTarget::Website;
