@@ -392,6 +392,156 @@ private final class WorkspaceHost {
         pane.layoutSubtreeIfNeeded()
         try await stale(retained)
         precondition(find?.window == nil && host.close() == nil && pending.isEmpty)
+        host.root.removeFromSuperview()
+    }
+
+    private func setupButton(_ name: String, enabled: Bool = true) -> NSButton {
+        let matches = descendants(pane).compactMap { $0 as? NSButton }.filter { $0.accessibilityLabel() == name }
+        guard matches.count == 1, let control = matches.first, visible(control), control.isEnabled == enabled,
+            control.target != nil, control.action != nil
+        else { fatalError("Invalid setup button: " + name) }
+        return control
+    }
+
+    private func disclosure(_ name: String, detail: String, step: UInt32) -> NSButton {
+        let control = setupButton(name)
+        func check(_ expanded: Bool) {
+            pane.layoutSubtreeIfNeeded()
+            precondition(control.isAccessibilityExpanded() == expanded && pending.isEmpty)
+            if expanded {
+                label(detail)
+            } else {
+                precondition(!descendants(pane).contains { ($0 as? NSTextField)?.stringValue == detail && visible($0) })
+            }
+        }
+        // Refresh keeps the open explanation. Collapse it on the second frame.
+        check(step == 2)
+        if step < 3 {
+            control.performClick(nil)
+            check(step == 1)
+        }
+        return control
+    }
+
+    private func setupControls(_ page: UInt32, step: UInt32) -> (controls: [NSControl], activate: NSControl?) {
+        requireKey()
+        switch page {
+        case 1:
+            label("Built-in protection")
+            label("A quieter page.")
+            label("Less cross-site tracking.")
+            let about = disclosure(
+                "About blocking",
+                detail:
+                    "Uses Aven’s filter lists across profiles. Site exceptions are kept. Choices save at the end of setup.",
+                step: step)
+            let switches = descendants(pane).compactMap { $0 as? NSSwitch }
+            precondition(switches.count == 2)
+            let controls = ["Block ads", "Block trackers"].enumerated().map { index, name -> NSSwitch in
+                guard let control = switches.first(where: { $0.accessibilityLabel() == name }),
+                    visible(control), control.isEnabled, control.state == (Int(step) <= index + 1 ? .on : .off)
+                else { fatalError("Invalid setup switch: " + name) }
+                return control
+            }
+            return ([controls[0], controls[1], about], step < 3 ? controls[Int(step) - 1] : nil)
+        case 2:
+            let name = "Make Aven Default…"
+            if step == 3 {
+                label("Aven is your default")
+                label("You’re all set for links from other apps.")
+                precondition(!descendants(pane).contains { ($0 as? NSButton)?.accessibilityLabel() == name })
+                return ([], nil)
+            }
+            label("Make yourself at home")
+            label("Open links from mail, messages and other apps here.")
+            label(step == 1 ? "macOS will ask you to confirm." : "Available in the full Aven app.")
+            let control = setupButton(name, enabled: step == 1)
+            if step == 2 {
+                control.performClick(nil)
+                precondition(pending.isEmpty)
+            }
+            return ([control], step == 1 ? control : nil)
+        case 3:
+            label("Default search engine")
+            let about = disclosure(
+                "Where this applies",
+                detail: "Save and Continue saves search and blocking choices. Change them anytime in Settings.",
+                step: step)
+            let titles = [
+                "DuckDuckGo  duckduckgo.com", "Google  google.com", "Microsoft Bing  bing.com",
+                "Brave  search.brave.com", "Ecosia  ecosia.org",
+            ]
+            let buttons = descendants(pane).compactMap { $0 as? NSButton }.filter { $0 !== about }
+            precondition(buttons.map(\.title) == titles)
+            let selected = [0, 2, 1][Int(step) - 1]
+            for (index, button) in buttons.enumerated() {
+                precondition(visible(button) && button.isEnabled && button.state == (index == selected ? .on : .off))
+            }
+            return (buttons + [about], step < 3 ? buttons[step == 1 ? 2 : 1] : nil)
+        default:
+            fatalError("Unknown synthetic setup page")
+        }
+    }
+
+    private func exerciseSetup(_ page: UInt32) async throws {
+        requireKey()
+        guard let pointer = aven_setup_probe_create(1, page) else { fatalError("Missing setup factory") }
+        let host = EidosHost(application: pointer, registry: EidosNativeRegistry())
+        host.onIntent = { [weak self] event in self?.pending.append(event) }
+        host.lifecycle(0)
+        pane.addSubview(host.root)
+        host.resize(CGSize(width: 460, height: 400))
+        func sample(_ step: UInt32, event: Bool = false) -> Data {
+            let bytes = aven_setup_probe_sample(1, page, step, event ? 1 : 0)
+            guard let data = bytes.data, (1...4096).contains(bytes.len) else {
+                fatalError("Missing setup sample \(page)/\(step)")
+            }
+            return Data(bytes: data, count: bytes.len)
+        }
+        var retired: [() -> Void] = []
+        for step in UInt32(1)...4 {
+            requireKey()
+            precondition(pending.isEmpty && host.updateSnapshot(step == 4 ? Data() : sample(step)))
+            pane.layoutSubtreeIfNeeded()
+            retired.forEach { $0() }
+            precondition(pending.isEmpty, "Retired setup control emitted an intent")
+            if step == 4 {
+                precondition(!descendants(host.root).contains { $0 is NSControl })
+                break
+            }
+            let (controls, activate) = setupControls(page, step: step)
+            // Retain the real target to simulate a queued event across replacement.
+            retired = controls.map { control in
+                guard let target = control.target, let action = control.action else {
+                    fatalError("Missing setup target")
+                }
+                return {
+                    self.requireKey()
+                    precondition(control.window == nil && control.target == nil && control.action == nil)
+                    precondition(NSApp.sendAction(action, to: target, from: control))
+                }
+            }
+            guard let activate else { continue }
+            precondition(visible(activate) && activate.isEnabled && pending.isEmpty)
+            if let toggle = activate as? NSSwitch, let target = toggle.target, let selector = toggle.action {
+                toggle.state = .off
+                precondition(NSApp.sendAction(selector, to: target, from: toggle))
+            } else if let button = activate as? NSButton {
+                button.performClick(nil)
+            } else {
+                fatalError("Missing setup action")
+            }
+            try await wait { !self.pending.isEmpty }
+            precondition(pending == [sample(step, event: true)], "Unexpected setup intent \(page)/\(step)")
+            pending.removeAll()
+            // Only the local disclosure is independent of the consumed draft grant.
+            let choices = controls.prefix(page == 2 ? controls.count : controls.count - 1)
+            precondition(choices.allSatisfy { !$0.isEnabled }, "Setup choices still enabled on page \(page)")
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        requireKey()
+        precondition(pending.isEmpty && host.close() == nil)
+        host.root.removeFromSuperview()
     }
 
     private func run() async throws {
@@ -427,6 +577,7 @@ private final class WorkspaceHost {
         try await exercise(host)
         host.root.removeFromSuperview()
         try await exerciseFooter()
+        for page in UInt32(1)...3 { try await exerciseSetup(page) }
     }
 
     static func main() {
