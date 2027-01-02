@@ -363,8 +363,16 @@ mod tests {
         assert!(within_exception_budget(&rows));
         rows[0].host.push('a');
         assert!(!within_exception_budget(&rows));
-        rows[0].host.truncate(4);
-        rows.push(rows[1].clone());
+        // Keep this list comfortably below the byte budget to isolate the count limit.
+        for row in &mut rows {
+            row.host.truncate(4);
+        }
+        assert!(within_exception_budget(&rows));
+        rows.push(Exception {
+            host: "4096".into(),
+            allow_ads: true,
+            allow_trackers: false,
+        });
         assert!(!within_exception_budget(&rows));
     }
 }
