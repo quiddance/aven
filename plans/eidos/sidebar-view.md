@@ -599,3 +599,26 @@ QUI-833 and QUI-834 track the corrections. The paired reports have SHA-256
 for Mac and `de8542a3881cecce9e136c22936ef5ccab9bdac13ac79d84f377cfe8983b191c`
 for Windows. Hover, active input, motion and full-sidebar appearance are
 not measured by these captures.
+
+## New Tab corrections · QUI-833 and QUI-834
+
+On 2 January 2027 UTC the Windows row at `6f6322d3` used the zero
+border from SidebarStyle::MakeButton and the existing Aven secondary
+foreground shared with Find. At 100% scale, both widths and appearances
+above matched main `40c5a02f` exactly (0 / 39,168 pixels). All four
+original reference frame hashes matched and both sides repeated exactly.
+The report SHA-256 is
+`8d6cb541697a9722d9baacac0f94c9ea680bc6c95d4a2f5308f2e18a0135494c`.
+The six Windows palette and Find component checks also passed.
+System contrast changes still need a live check.
+
+A separate local Mac trial at `0a2a29ad` used the existing 14-point
+plus template and Eidos `f5aa0298` for secondary tint and SwiftUI
+title drawing. The isolated builder pinned that SDK and tree while
+the checked-in build kept its published pin. All four reference frame
+hashes matched the originals, both repeats were stable, and the full
+rows matched (0 / 39,168 pixels). The report SHA-256 is
+`e15fba1c9bdb0bc6c88dd2b41d2d34eef047a276ce16ddec53f8ea54192e62f8`.
+The Mac change remains outside this draft pending upstream review,
+publication and a rerun with the adopted SDK. All results here cover
+resting rows in isolated guest hosts only.
