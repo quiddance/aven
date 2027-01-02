@@ -65,8 +65,7 @@ final class DesktopSidebarBinding {
         if preview !== candidate {
             preview?.retire()
             current?.closes = nil
-            current?.folderMenuIssued = true
-            current?.folderMenu = nil
+            retireFolderMenu()
             current?.clearIssued = true
             current?.clear = nil
             preview = candidate
@@ -303,11 +302,26 @@ final class DesktopSidebarBinding {
         return true
     }
 
+    func retireFolderMenu() {
+        current?.folderMenuIssued = true
+        current?.folderMenu = nil
+    }
+
+    /// Inspect only the live header ticket. The resolver still rechecks all choices.
+    func folderMenuSource(_ state: DesktopSidebarState) -> DesktopFolderMenu.Source? {
+        guard let stamp = current, let source = stamp.folderMenu?.source, isCurrent(state), let owner,
+            !owner.visiting, owner.spaceAuthentication == nil
+        else { return nil }
+        let child = window == owner.primaryWindowID ? nil : window
+        guard owner.commandRevisions(in: child)?.context == stamp.context, !owner.hasPresentedQuickView(in: child)
+        else { return nil }
+        return source
+    }
+
     /// A menu replaces competing sidebar actions, even if the header stays visible.
     func presentFolderMenu(_ state: DesktopSidebarState, current source: DesktopFolderMenu.Source) -> Data? {
         guard let stamp = current, stamp.token == source.presentation else { return nil }
-        current?.folderMenu = nil
-        current?.folderMenuIssued = true
+        retireFolderMenu()
         guard !stamp.folderMenuIssued, stamp.sidebarHost == nil || stamp.sidebarHost == source.host,
             isCurrent(state), let owner,
             let menu = DesktopFolderMenu(owner, state: state, context: stamp.context, source: source),
@@ -420,8 +434,7 @@ final class DesktopSidebarBinding {
             preview?.retire()
             preview = nil
             self.current?.closes = nil
-            self.current?.folderMenuIssued = true
-            self.current?.folderMenu = nil
+            retireFolderMenu()
             self.current?.clearIssued = true
             self.current?.clear = nil
             return target
