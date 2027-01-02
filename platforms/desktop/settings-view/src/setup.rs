@@ -1,4 +1,6 @@
 //! Inactive Getting Started choices. Only the setup owner can change its draft.
+mod composition;
+pub use composition::SetupPage;
 mod navigation;
 pub use navigation::SetupNavigation;
 mod search;
@@ -11,7 +13,7 @@ use serde::Deserialize;
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Page {
+pub enum Page {
     Blocking,
     DefaultBrowser,
     Search,
@@ -71,13 +73,24 @@ impl SetupBlocking {
         row_width: Signal<f32>,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
+        Self::mount_active(ui, window, session, row_width, signal(None), emit)
+    }
+
+    pub(crate) fn mount_active(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        row_width: Signal<f32>,
+        active: eidos::Signal<Option<u64>>,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
         let about = Rc::new(RefCell::new(signal(false)));
         let state = about.clone();
         let group = Group::<Choices>::mount_with_target(
             ui,
             window,
             session,
-            signal(None),
+            active,
             emit,
             move |ui, choices, binding| {
                 let mac = choices.mac;

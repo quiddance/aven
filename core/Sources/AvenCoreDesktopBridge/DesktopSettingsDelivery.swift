@@ -19,6 +19,14 @@ protocol DesktopDeliveryScope: Equatable {
     var window: UUID { get }
 }
 
+extension DesktopDeliveryScope {
+    func action(in data: Data, session: UUID, revision: UInt64) -> Data? {
+        let prefix = "1|\(window.uuidString)|\(session.uuidString)|\(revision)|".utf8
+        guard data.starts(with: prefix) else { return nil }
+        return data.dropFirst(prefix.count)
+    }
+}
+
 extension DesktopSettingsNavigation.Scope: DesktopDeliveryScope {}
 
 protocol DesktopSettingsEvidence: Equatable {
@@ -68,11 +76,9 @@ final class DesktopSettingsDelivery<Evidence: DesktopSettingsEvidence> {
         _ data: Data, accepts: (Data) -> Bool = { _ in true }, read: (Scope) -> Evidence?,
         effect: (Evidence, Data) -> Effect?
     ) -> Effect? {
-        guard let active else { return nil }
-        let prefix = "1|\(active.scope.window.uuidString)|\(session.uuidString)|\(revision)|".utf8
-        guard data.starts(with: prefix) else { return nil }
-        let action = data.dropFirst(prefix.count)
-        guard accepts(action) else { return nil }
+        guard let active, let action = active.scope.action(in: data, session: session, revision: revision),
+            accepts(action)
+        else { return nil }
         retire()
         guard data.count <= 128, read(active.scope) == active else { return nil }
         return effect(active, action)

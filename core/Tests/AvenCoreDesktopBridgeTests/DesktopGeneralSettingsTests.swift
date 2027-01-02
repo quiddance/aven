@@ -23,6 +23,137 @@ final class DesktopGeneralSettingsTests: XCTestCase {
         Data("1|\(window.uuidString)|\(session.uuidString)|\(revision)|\(suffix)".utf8)
     }
 
+    func testSetupPageBodyAndNavigationShareOneUseAndRevision() throws {
+        typealias Setup = DesktopSetupBlocking
+        typealias Page = DesktopSetupPage
+        for style in [Setup.Style.mac, .windows] {
+            let scope = Setup.Scope(window: window, opening: UUID(), style: style, profiles: [source])
+            let mac = style == .mac
+            let cases: [(Page.Page, Setup.Page, String, Page.Proposal, Page.Observation?)] = [
+                (
+                    .blocking, mac ? .mac(.blocking) : .windows(.blocking, available: true),
+                    "setupAds|0", .blocking(.ads(false)), nil
+                ),
+                (
+                    .defaultBrowser, mac ? .mac(.defaultBrowser) : .windows(.defaultBrowser, available: true),
+                    "setupDefault|open", .defaultBrowser(mac ? .macMakeDefault : .windowsOpenDefaultApps),
+                    mac ? .mac(isDefault: false, available: true) : .windows(.http)
+                ),
+                (
+                    .search, mac ? .mac(.search) : .windows(.search, available: true),
+                    "setupSearch|2", .search(.bing), nil
+                ),
+            ]
+            for (kind, step, action, expected, observation) in cases {
+                let page = Page(scope: scope, page: kind)
+                var live = Setup.Source(scope: scope, revision: 1, admitted: true, page: step, draft: .init())
+                live.draft.blockAds = true
+                let original = live
+                XCTAssertNotEqual(page.bodySession, page.navigationSession)
+                func issue() throws -> (Data, Data) {
+                    let frames = try XCTUnwrap(page.present(live, observation: observation))
+                    for (data, session) in [
+                        (frames.body, page.bodySession), (frames.navigation, page.navigationSession),
+                    ] {
+                        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                        XCTAssertEqual(object["session"] as? String, session.uuidString)
+                        XCTAssertEqual(object["revision"] as? UInt64, page.revision)
+                    }
+                    return (
+                        event(page.bodySession, page.revision, action),
+                        event(page.navigationSession, page.revision, "setupNavigation|back")
+                    )
+                }
+                func resolve(_ input: Data) -> Page.Proposal? {
+                    page.resolve(input, current: live, observation: observation)
+                }
+                let (body, back) = try issue()
+                XCTAssertEqual(page.revision, 1)
+                XCTAssertEqual(resolve(body), expected)
+                XCTAssertNil(resolve(back))
+                XCTAssertNil(resolve(body))
+                let (fresh, newer) = try issue()
+                XCTAssertNil(resolve(body))
+                XCTAssertNil(resolve(back))
+                XCTAssertNil(resolve(event(UUID(), page.revision, action)))
+                XCTAssertEqual(resolve(newer), .navigation(.back))
+                XCTAssertNil(resolve(fresh))
+                let (_, sibling) = try issue()
+                XCTAssertNil(resolve(event(page.bodySession, page.revision, "unknown")))
+                XCTAssertNil(resolve(sibling))
+                let (old, _) = try issue()
+                XCTAssertNil(resolve(event(page.navigationSession, page.revision, "unknown")))
+                XCTAssertNil(resolve(old))
+                XCTAssertEqual(live, original)
+                let (retired, _) = try issue()
+                page.retire()
+                XCTAssertNil(resolve(retired))
+                XCTAssertNil(page.present(live, observation: observation))
+            }
+        }
+    }
+
+    func testSetupPageRejectsStalePeersAndReissuesOnlyTheCurrentWindowsReport() throws {
+        typealias Page = DesktopSetupPage
+        let scope = DesktopSetupBlocking.Scope(window: window, opening: UUID(), style: .windows, profiles: [source])
+        let page = Page(scope: scope, page: .defaultBrowser)
+        let live = DesktopSetupBlocking.Source(
+            scope: scope, revision: 1, admitted: true, page: .windows(.defaultBrowser, available: true), draft: .init())
+        let status = Page.Observation.windows(.http)
+        func body() -> Data { event(page.bodySession, page.revision, "setupDefault|open") }
+        func next() -> Data { event(page.navigationSession, page.revision, "setupNavigation|next") }
+        func report(_ revision: UInt64) -> Page.Frames? {
+            page.report(
+                .launchFailed, session: page.bodySession, revision: revision, current: live, observation: status)
+        }
+        var changed = live
+        changed.draft.blockTrackers.toggle()
+        var disabled = live
+        disabled.page = .windows(.defaultBrowser, available: false)
+        var newer = live
+        newer.revision += 1
+        var denied = live
+        denied.admitted = false
+        var replaced = live
+        replaced.scope = .init(window: window, opening: UUID(), style: .windows, profiles: [source])
+        var away = live
+        away.page = .windows(.search, available: true)
+        for stale in [changed, disabled, newer, denied, replaced, away] {
+            XCTAssertNotNil(page.present(live, observation: status))
+            XCTAssertNil(page.resolve(next(), current: stale, observation: status))
+            XCTAssertNil(page.resolve(body(), current: live, observation: status))
+            XCTAssertNotNil(page.present(live, observation: status))
+            XCTAssertNil(page.resolve(body(), current: stale, observation: status))
+            XCTAssertNil(page.resolve(next(), current: live, observation: status))
+        }
+        XCTAssertNotNil(page.present(live, observation: status))
+        XCTAssertNil(page.resolve(body(), current: live, observation: .windows(.https)))
+        XCTAssertNil(page.resolve(next(), current: live, observation: status))
+        XCTAssertNil(page.present(away))
+        XCTAssertNil(page.present(live))
+        XCTAssertNotNil(page.present(live, observation: status))
+        let previous = page.revision
+        let oldNext = next()
+        XCTAssertNil(report(previous))
+        XCTAssertEqual(
+            page.resolve(body(), current: live, observation: status), .defaultBrowser(.windowsOpenDefaultApps))
+        XCTAssertNil(page.resolve(oldNext, current: live, observation: status))
+        let frames = try XCTUnwrap(report(previous))
+        for data in [frames.body, frames.navigation] {
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(frame["revision"] as? UInt64, previous + 1)
+        }
+        XCTAssertNil(report(previous))
+        XCTAssertNil(page.resolve(oldNext, current: live, observation: status))
+        XCTAssertEqual(
+            page.resolve(body(), current: live, observation: status), .defaultBrowser(.windowsOpenDefaultApps))
+        let retry = page.revision
+        XCTAssertNotNil(page.present(live, observation: status))
+        XCTAssertNil(report(retry))
+        XCTAssertEqual(page.resolve(next(), current: live, observation: status), .navigation(.next))
+        XCTAssertNil(report(page.revision))
+    }
+
     func testSetupNavigationOnlyProposesTheDisplayedPageActions() throws {
         typealias Setup = DesktopSetupBlocking
         typealias Bar = DesktopSetupNavigation
