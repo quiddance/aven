@@ -74,3 +74,38 @@ buttons and Windows item status. Native toggle semantics, screen reader
 announcements, scrolling, artwork, selection borders and keyboard behavior
 need host verification. Emoji entry and the Mac identity
 preview remain outside this preset-only opening.
+
+## Paired viewport comparison · QUI-792
+
+On 2 January 2027 UTC the isolated guests each captured eight states
+twice per build against Aven main `1e654a7d`. Both candidates used
+Eidos `85be1059` and the same shared preset component. Each picker
+revealed Circle and Person at two widths in light and dark appearances.
+The checks require a fully visible selection. They preserve each native
+scroll offset, including the difference between centering and minimal reveal.
+
+| Collector | Candidate | Exact repeats per build | Exact main matches per run | Changed pixels per frame |
+| --- | --- | --- | --- | --- |
+| [AppKit](../../tools/eidos-settings-probe/visual/macos/README.md) | `9965172c` | 8/8 | 0/8 | 51,235–62,787 |
+| [WinUI](../../tools/eidos-settings-probe/visual/windows/README.md) | `649950e8` | 8/8 | 0/8 | 53,268–63,598 |
+
+The first Mac run stopped when SwiftUI exposed no buttons to the
+in-process accessibility inspector. The completed reference run verified
+the selected stroke in the original bitmap against the actual scroll clip.
+Two Windows transport interruptions preceded a clean four-run capture.
+The guest copies and Windows transfer retired. The strict
+[comparator](../../tools/desktop_snapshots.py) reported the same eight
+differences on each repeat. No pixels were excluded or accepted as a new
+baseline. The Windows native tiles have a visible frame and checked
+accent missing from the Eidos rows. Eidos was asked to handle the tile
+treatment. Retain native routing until visual and interaction gaps close.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Mac reference | `4977e1d3c6cd38828674f27d2fd1521dec9d96a785d72a866c7edf0365fa147c` |
+| Mac candidate | `4a02374b86db4b16103200d47663595a8d5bf05694c977f7d7d8f464e239e436` |
+| Windows paired executable | `2d9c51980ca423e9014b63a78b73f37f563c861348f4233e1c15f29d80a38a21` |
+
+The captures exclude the footer, dialog, live workspace and motion.
+QUI-793 tests the Windows reset through the shared owner and view.
+Native reset interaction and rendering still need separate verification.
