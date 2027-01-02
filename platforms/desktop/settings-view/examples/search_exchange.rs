@@ -1423,7 +1423,7 @@ fn preferences_window(window: &Id, windows: bool) {
     } else {
         "Share diagnostics with Aven"
     };
-    for revision in 1..=5 {
+    for revision in 1..=9 {
         let nav = line();
         let frame = line();
         assert!(view.present(
@@ -1443,7 +1443,27 @@ fn preferences_window(window: &Id, windows: bool) {
             if let Some(old) = stale {
                 assert_eq!(eidos_ui_event(&mut ui, old, 2, Bytes::default(), 1), 0);
             }
-            if revision >= 3 {
+            if (3..=6).contains(&revision) {
+                assert!(shows(&ui, "Site exceptions"));
+                assert!(shows(&ui, "sub.example.test"));
+                assert_eq!(shows(&ui, "example.test"), revision != 6);
+                let (label, value) = match revision {
+                    3 => ("Allow trackers on example.test", Some(true)),
+                    4 => ("Allow ads on example.test", Some(false)),
+                    5 => ("Remove exception for example.test", None),
+                    _ => ("Allow trackers on sub.example.test", Some(false)),
+                };
+                let id = node(&ui, label);
+                if let Some(value) = value {
+                    assert!(startup::toggle(&mut ui, id, value));
+                } else {
+                    assert!(click(&mut ui, id));
+                }
+                stale = Some(id);
+                continue;
+            }
+            assert!(!shows(&ui, "Site exceptions"));
+            if revision >= 7 {
                 for id in [ads, trackers] {
                     eidos_ui_event(&mut ui, id, 2, Bytes::default(), 1);
                 }
@@ -1454,12 +1474,12 @@ fn preferences_window(window: &Id, windows: bool) {
                     assert_eq!(eidos_ui_event(&mut ui, target, 2, Bytes::default(), 0), 1);
                     stale = Some(target);
                 }
-                3 => {
+                7 => {
                     let toggle = node(&ui, diagnostics);
                     assert_eq!(eidos_ui_event(&mut ui, toggle, 2, Bytes::default(), 1), 1);
                     stale = Some(toggle);
                 }
-                4 => {
+                8 => {
                     let toggle = node(&ui, diagnostics);
                     eidos_ui_event(&mut ui, toggle, 2, Bytes::default(), 0);
                     assert!(ui.inspect().iter().any(|n| n.text == "Try again"));

@@ -163,6 +163,10 @@ private final class ShortcutHost {
             precondition(labels.contains("Try again") == (step == 10))
             precondition(buttons.contains(retry) == (step == 10))
             if step == 12 {
+                precondition(!labels.contains("example.test") && !labels.contains("Site exceptions"))
+                precondition(
+                    !switches.contains("Allow ads on example.test")
+                        && !buttons.contains("Remove exception for example.test"))
                 precondition(!switches.contains("Block ads") && !switches.contains("Block trackers"))
                 precondition(!labels.contains("Aven Armour") && !labels.contains("\u{F1F4}"))
                 break
@@ -174,6 +178,12 @@ private final class ShortcutHost {
             let ads = toggle("Block ads", on: step == 7, enabled: !diagnostics)
             let trackers = toggle("Block trackers", on: step <= 8, enabled: !diagnostics)
             var controls = [ads, trackers]
+            if step == 11 {
+                precondition(labels.contains("Site exceptions") && labels.contains("example.test"))
+                controls.append(toggle("Allow ads on example.test", on: true, enabled: true))
+                controls.append(toggle("Allow trackers on example.test", on: false, enabled: true))
+                retired.append(staleAction(button("Remove exception for example.test")))
+            }
             if diagnostics {
                 controls.append(toggle(share, on: step == 10, enabled: step == 9))
             }

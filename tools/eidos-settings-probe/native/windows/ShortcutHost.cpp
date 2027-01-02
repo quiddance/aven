@@ -219,6 +219,11 @@ struct Probe : HiddenHost<Probe> {
                 !Named<Label>(warning) && !Named<Label>(L"Diagnostics") &&
                 !Named<Label>(adsName) && !Named<Label>(trackersName) &&
                 !Named<Label>(L"Aven Armour") && !Named<Label>(L"\uF1F4") &&
+                !Named<Label>(L"Site exceptions") &&
+                !Named<Label>(L"example.test") &&
+                !Named<Switch>(L"Allow ads on example.test") &&
+                !Named<Switch>(L"Allow trackers on example.test") &&
+                !Named(L"Remove exception for example.test") &&
                 !Named<Label>(diagnosticsName),
             "Privacy controls survived General");
   }
@@ -282,6 +287,18 @@ struct Probe : HiddenHost<Probe> {
     } else if (step == 8) {
       Toggle(trackers, "trackers");
     } else if (step == 11) {
+      const auto siteAds = Named<Switch>(L"Allow ads on example.test");
+      const auto siteTrackers =
+          Named<Switch>(L"Allow trackers on example.test");
+      const auto remove = Named(L"Remove exception for example.test");
+      Require(Named<Label>(L"Site exceptions") &&
+                  Named<Label>(L"example.test") && siteAds && siteAds.IsOn() &&
+                  siteTrackers && !siteTrackers.IsOn() && remove &&
+                  remove.IsEnabled(),
+              "wrong site exception controls");
+      RequireVisible(siteAds);
+      RequireVisible(siteTrackers);
+      RequireVisible(remove);
       retiredAds = ads;
       retiredTrackers = trackers;
       Invoke(general, "general");

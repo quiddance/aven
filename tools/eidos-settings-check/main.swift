@@ -1164,7 +1164,8 @@ private func checkPanes(
                     switch expected {
                     case .ads(let value): $0.contentBlocking.blockAds = value
                     case .trackers(let value): $0.contentBlocking.blockTrackers = value
-                    case .diagnostics, .retryDiagnostics: preconditionFailure("Unexpected protection request")
+                    case .diagnostics, .retryDiagnostics, .exception:
+                        preconditionFailure("Unexpected protection request")
                     }
                 } != nil)
         }
@@ -1174,7 +1175,38 @@ private func checkPanes(
             apply(&workspace)
         }
     }
-    let unavailable = protectionState(3, enabled: false)
+    // Apply typed effects only to the disposable workspace, using the same Lorica rule as the hosts.
+    let site = "example.test"
+    let child = "sub.example.test"
+    func install(_ rule: SiteBlockingException) throws {
+        func update(_ value: inout Workspace) {
+            precondition(value.updateBrowserPreferences { $0.contentBlocking.replaceException(rule) } != nil)
+        }
+        if let owner { try owner.mutate { update(&$0) } } else { update(&workspace) }
+    }
+    try install(.init(host: child, allowTrackers: true))
+    try install(.init(host: site, allowAds: true))
+    let edits: [SiteBlockingException] = [
+        .init(host: site, allowAds: true, allowTrackers: true),
+        .init(host: site, allowTrackers: true),
+        .init(host: site),
+        .init(host: child),
+    ]
+    for (index, expected) in edits.enumerated() {
+        let current = protectionState(UInt64(3 + index), enabled: true)
+        try rows()
+        try send(
+            protection.present(
+                from: privacy, current: host, admitted: true, availability: current, includeExceptions: true))
+        guard let reply = readLine(), !reply.contains(site) else { return false }
+        func resolve() -> Protection.Effect? {
+            protection.resolve(
+                Data(reply.utf8), current: host, admitted: true, availability: current, includeExceptions: true)
+        }
+        guard case .exception(let effect) = resolve(), effect == expected, resolve() == nil else { return false }
+        try install(effect)
+    }
+    let unavailable = protectionState(7, enabled: false)
     // Diagnostics has its own admission and never changes the synthetic workspace.
     for (index, expected) in [Protection.Effect.diagnostics(true), .retryDiagnostics].enumerated() {
         let retry = index == 1

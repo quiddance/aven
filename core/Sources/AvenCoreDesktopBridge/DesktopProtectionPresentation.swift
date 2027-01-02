@@ -1,7 +1,7 @@
 import AvenCore
 import Foundation
 
-/// Inactive global switches only. Hosts retain engine admission, persistence and site exceptions.
+/// Hosts retain engine admission and persistence. Exact host names require explicit admission on every read.
 final class DesktopProtectionPresentation {
     typealias Navigation = DesktopSettingsNavigation
 
@@ -35,6 +35,8 @@ final class DesktopProtectionPresentation {
         case trackers(Bool)
         case diagnostics(Bool)
         case retryDiagnostics
+        /// Apply with ContentBlockingPreferences.replaceException, including removal of the last allowance.
+        case exception(SiteBlockingException)
     }
 
     private struct Summary: Encodable, Equatable {
@@ -49,6 +51,26 @@ final class DesktopProtectionPresentation {
         let style: String
         let ads, trackers, enabled: Bool
         let diagnostics: Summary?
+        let exceptions: [SiteBlockingException]?
+
+        private func exceptionEffect(_ bytes: Data) -> Effect? {
+            let parts = bytes.split(separator: 124, omittingEmptySubsequences: false)
+            guard let exceptions, parts.count >= 2,
+                let index = Int(String(decoding: parts[1], as: UTF8.self)), exceptions.indices.contains(index),
+                parts[1].elementsEqual(String(index).utf8)
+            else { return nil }
+            var rule = exceptions[index]
+            if bytes.elementsEqual("siteAds|\(index)|\(rule.allowAds ? 0 : 1)".utf8) {
+                rule.allowAds.toggle()
+            } else if bytes.elementsEqual("siteTrackers|\(index)|\(rule.allowTrackers ? 0 : 1)".utf8) {
+                rule.allowTrackers.toggle()
+            } else if bytes.elementsEqual("siteRemove|\(index)".utf8) {
+                rule = SiteBlockingException(host: rule.host)
+            } else {
+                return nil
+            }
+            return .exception(rule)
+        }
 
         func effect(_ bytes: Data) -> Effect? {
             if let diagnostics {
@@ -66,7 +88,7 @@ final class DesktopProtectionPresentation {
             guard enabled else { return nil }
             if bytes.elementsEqual((ads ? "ads|0" : "ads|1").utf8) { return .ads(!ads) }
             if bytes.elementsEqual((trackers ? "trackers|0" : "trackers|1").utf8) { return .trackers(!trackers) }
-            return nil
+            return exceptionEffect(bytes)
         }
     }
 
@@ -100,27 +122,30 @@ final class DesktopProtectionPresentation {
 
     func present(
         from scope: Navigation.Scope, current: Navigation.Host, admitted: Bool, availability: Availability,
-        diagnostics: Diagnostics? = nil
+        diagnostics: Diagnostics? = nil, includeExceptions: Bool = false
     ) -> Data? {
-        delivery.present { read(scope, current, admitted, availability, diagnostics) }
+        delivery.present { read(scope, current, admitted, availability, diagnostics, includeExceptions) }
     }
 
     func isCurrent(
-        current: Navigation.Host, admitted: Bool, availability: Availability, diagnostics: Diagnostics? = nil
+        current: Navigation.Host, admitted: Bool, availability: Availability, diagnostics: Diagnostics? = nil,
+        includeExceptions: Bool = false
     ) -> Bool {
-        delivery.isCurrent { read($0, current, admitted, availability, diagnostics) }
+        delivery.isCurrent { read($0, current, admitted, availability, diagnostics, includeExceptions) }
     }
 
     func resolve(
         _ data: Data, current: Navigation.Host, admitted: Bool, availability: Availability,
-        diagnostics: Diagnostics? = nil
+        diagnostics: Diagnostics? = nil, includeExceptions: Bool = false
     ) -> Effect? {
-        delivery.resolve(data, read: { read($0, current, admitted, availability, diagnostics) }) { $0.frame.effect($1) }
+        delivery.resolve(data, read: { read($0, current, admitted, availability, diagnostics, includeExceptions) }) {
+            $0.frame.effect($1)
+        }
     }
 
     private func read(
         _ scope: Navigation.Scope, _ host: Navigation.Host, _ admitted: Bool, _ availability: Availability,
-        _ diagnostics: Diagnostics?
+        _ diagnostics: Diagnostics?, _ includeExceptions: Bool
     ) -> Presentation? {
         guard navigation.accepts(scope, current: host, admitted: admitted),
             navigation.snapshot.pane == .section(.privacy)
@@ -163,12 +188,22 @@ final class DesktopProtectionPresentation {
                 else { return nil }
             }
         }
+        var exceptions: [SiteBlockingException]?
+        if includeExceptions {
+            let rules = blocking.exceptions
+            // Bound the preview without silently dropping rows or changing their indices.
+            guard rules.count <= 4096, rules.allSatisfy({ $0.host.utf8.count <= 4096 }),
+                rules.reduce(0, { $0 + $1.host.utf8.count + 64 }) <= 960 << 10,
+                blocking.hasValidExceptions
+            else { return nil }
+            exceptions = rules.sorted { $0.host < $1.host }
+        }
         let frame = Frame(
             window: scope.window, session: session, revision: revision, style: style,
             ads: blocking.blockAds, trackers: blocking.blockTrackers, enabled: enabled,
             diagnostics: diagnostics.map {
                 Summary(enabled: $0.enabled, paused: $0.paused, retry: $0.retry, warning: $0.warning)
-            })
+            }, exceptions: exceptions)
         return Presentation(
             scope: scope, frame: frame, sourceRevision: sourceRevision, access: access,
             diagnosticsRevision: diagnostics?.revision)

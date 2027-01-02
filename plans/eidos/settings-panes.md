@@ -74,6 +74,32 @@ The host sessions and guest transfers retired. These checks do not prove
 pixel equivalence, actual heading scroll distance, assistive speech,
 keyboard traversal, focus transitions, motion or live browser effects.
 
+### Site exception rows · QUI-905
+
+On 2 January 2027 UTC the inactive Privacy pane gained opt-in rows for
+existing exceptions. Sources are Aven main `28a7d4e6`, the
+[Mac fallback](../../platforms/macos/Sources/AvenUI/ContentBlockingSettings.swift),
+[WinUI controls](../../platforms/windows/WinUI/ContentBlockingSettings.h)
+and Lorica `144896ff`'s `sdk/swift/Preferences.swift`. The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopProtectionPresentation.swift)
+keeps names out of the default frame. Set `includeExceptions` only
+for an admitted visible list, including when checking and resolving it.
+The embedded Mac Lorica panel remains separate. An opted-in frame uses
+the existing preference validation, sorts by exact host and transmits
+only the host and its two allowances per row. The preview accepts at most
+4,096 rows and 4,096 bytes per host, with a 960 KiB row budget including
+64 bytes per record. Reject the whole presentation on overflow.
+
+The [view](../../platforms/desktop/settings-view/src/protection.rs)
+returns a canonical zero-based index within that revision and, for
+switches, the opposite value. The owner rechecks the snapshot, source,
+access, window, feature availability and ordered list. It returns the
+updated rule to the authorized host. Use Lorica's `replaceException`
+to remove an explicit deletion or a rule with no allowances. No name
+is accepted from a control event. The [tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopProtectionPresentationTests.swift)
+exercise opt-in and retirement. The [paired exchange](../../tools/eidos-settings-check/main.swift)
+uses only synthetic domains and disposable preferences. Adding sites,
+the Lorica detail, save errors and live engine effects remain separate.
+
 ## Diagnostics controls
 
 QUI-747 uses the [Mac summary](../../platforms/macos/Sources/AvenUI/DiagnosticsSettings.swift)

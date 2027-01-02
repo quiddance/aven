@@ -2,7 +2,7 @@
 //! The owner supplies effective values and applies changes.
 use crate::preferences::{present, symbol, Binding, Group, Object};
 use aven_desktop_identity::Id;
-use eidos::{signal, style, Align, Ui, Wrap};
+use eidos::{signal, style, Align, Justify, Ui, Wrap};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -18,6 +18,16 @@ struct Frame {
     enabled: bool,
     #[serde(default, deserialize_with = "present")]
     diagnostics: Option<Object<Diagnostics>>,
+    #[serde(default, deserialize_with = "present")]
+    exceptions: Option<Vec<Object<Exception>>>,
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Exception {
+    host: String,
+    allow_ads: bool,
+    allow_trackers: bool,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -34,6 +44,7 @@ struct Diagnostics {
 struct Controls {
     mac: bool,
     diagnostics: Option<Diagnostics>,
+    exceptions: Option<Vec<Exception>>,
     ads: bool,
     trackers: bool,
     enabled: bool,
@@ -80,6 +91,9 @@ impl ProtectionControls {
                         .into()
                 })
                 .style(|| style! {secondary_text:true,font_size:13});
+                if let Some(rules) = controls.exceptions {
+                    exceptions(ui, &binding, rules, controls.enabled, controls.mac);
+                }
                 if let Some(summary) = controls.diagnostics {
                     diagnostics(ui, binding, controls.mac, summary);
                 }
@@ -94,12 +108,17 @@ impl ProtectionControls {
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
-        // Leave room for a fully JSON-escaped 4096-byte warning.
+        // Preserve the tighter global-only and Diagnostics transfer limits.
         self.0
-            .apply_bounded(revision, bytes, 32 << 10, |owner, data| {
+            .apply_bounded(revision, bytes, 1 << 20, |owner, data| {
                 let frame: Frame = serde_json::from_slice(data).ok()?;
-                if !owner.matches(frame.version, frame.window, frame.session, frame.revision)
-                    || (frame.diagnostics.is_none() && data.len() > 4096)
+                let limit = match (&frame.exceptions, &frame.diagnostics) {
+                    (Some(_), _) => 1 << 20,
+                    (None, Some(_)) => 32 << 10,
+                    (None, None) => 4096,
+                };
+                if data.len() > limit
+                    || !owner.matches(frame.version, frame.window, frame.session, frame.revision)
                 {
                     return None;
                 }
@@ -120,7 +139,28 @@ impl ProtectionControls {
                 {
                     return None;
                 }
+                let exceptions = frame
+                    .exceptions
+                    .map(|rows| rows.into_iter().map(|r| r.0).collect::<Vec<_>>());
+                if let Some(rows) = &exceptions {
+                    if rows.len() > 4096
+                        || rows.windows(2).any(|pair| pair[0].host >= pair[1].host)
+                        || rows.iter().any(|r| {
+                            r.host.is_empty()
+                                || r.host.len() > 4096
+                                || !r.host.bytes().all(|b| {
+                                    b.is_ascii_lowercase()
+                                        || b.is_ascii_digit()
+                                        || b".-:[]%".contains(&b)
+                                })
+                                || (!r.allow_ads && !r.allow_trackers)
+                        })
+                    {
+                        return None;
+                    }
+                }
                 Some(Controls {
+                    exceptions,
                     mac,
                     diagnostics,
                     ads: frame.ads,
@@ -128,6 +168,67 @@ impl ProtectionControls {
                     enabled: frame.enabled,
                 })
             })
+    }
+}
+
+fn exceptions(ui: &mut Ui, binding: &Binding, rules: Vec<Exception>, enabled: bool, mac: bool) {
+    ui.text(|| "Site exceptions".into())
+        .accessibility_heading(2);
+    ui.text(move || if mac {
+        "Allow ads, trackers, or both on a host across all profiles. Subdomains have their own settings.".into()
+    } else {
+        "Exceptions apply to the exact host across all profiles. Subdomains have their own settings.".into()
+    })
+        .style(|| style! {secondary_text:true,font_size:13});
+    for (index, rule) in rules.into_iter().enumerate() {
+        ui.column(style! {gap:10}, |ui| {
+            let host = rule.host;
+            ui.row(
+                style! {align:Align::Center,justify:Justify::SpaceBetween,gap:8,wrap:Wrap::Wrap},
+                |ui| {
+                    let name = host.clone();
+                    ui.text(move || name.clone())
+                        .style(|| style! {font_weight:600,shrink:1,min_width:0});
+                    let remove = binding.clone();
+                    let live = binding.clone();
+                    ui.button_content(
+                        format!("Remove exception for {host}"),
+                        move || {
+                            if enabled {
+                                remove.send("siteRemove", &index.to_string());
+                            }
+                        },
+                        |ui| {
+                            ui.decorative_text(|| "Remove".into());
+                        },
+                    )
+                    .style(move || style! {enabled:enabled && live.enabled()});
+                },
+            );
+            for (kind, field, checked) in [
+                ("ads", "siteAds", rule.allow_ads),
+                ("trackers", "siteTrackers", rule.allow_trackers),
+            ] {
+                ui.row(
+                    style! {align:Align::Center,justify:Justify::SpaceBetween,gap:8},
+                    |ui| {
+                        ui.decorative_text(move || format!("Allow {kind} on this site"));
+                        let action = binding.clone();
+                        binding.switch_with_action(
+                            ui,
+                            format!("Allow {kind} on {host}"),
+                            signal(checked),
+                            enabled,
+                            move |value| {
+                                if enabled && value != checked {
+                                    action.send(field, &format!("{index}|{}", u8::from(value)));
+                                }
+                            },
+                        );
+                    },
+                );
+            }
+        });
     }
 }
 

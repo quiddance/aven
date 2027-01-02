@@ -138,6 +138,55 @@ final class DesktopProtectionPresentationTests: XCTestCase {
         }
     }
 
+    func testSiteRowsRequireOptInAtBothReadsAndResolveAgainstTheSameRule() throws {
+        let navigation = navigation(mac)
+        let pane = Protection(navigation: navigation, macSource: source)
+        let scope = navigation.snapshot.scope
+        let parent = SiteBlockingException(host: "example.test", allowAds: true)
+        let child = SiteBlockingException(host: "sub.example.test", allowTrackers: true)
+        func state(_ rules: [SiteBlockingException], enabled: Bool = true) -> Protection.Availability {
+            var prefs = BrowserPreferences()
+            prefs.contentBlocking.exceptions = rules
+            return .macFallback(.init(scope: scope, source: source, revision: 1, preferences: prefs), enabled: enabled)
+        }
+        let current = state([child, parent])
+        func present(_ values: Protection.Availability) -> Data? {
+            pane.present(from: scope, current: mac, admitted: true, availability: values, includeExceptions: true)
+        }
+        func resolve(_ suffix: String, _ values: Protection.Availability) -> Protection.Effect? {
+            pane.resolve(
+                event(pane, suffix), current: mac, admitted: true, availability: values, includeExceptions: true)
+        }
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(present(current))) as? [String: Any])
+        let rules = try XCTUnwrap(object["exceptions"] as? [[String: Any]])
+        XCTAssertEqual(rules.compactMap { $0["host"] as? String }, [parent.host, child.host])
+        XCTAssertNil(pane.resolve(event(pane, "siteRemove|0"), current: mac, admitted: true, availability: current))
+        XCTAssertNotNil(pane.present(from: scope, current: mac, admitted: true, availability: current))
+        XCTAssertNil(resolve("siteRemove|0", current))
+        for suffix in [
+            "siteRemove|00", "siteRemove|-1", "siteRemove|2", "siteRemove|0|", "siteAds|0|1",
+            "siteAds|0|00", "siteTrackers|1|1", "siteTrackers|1|0|", "siteRemove|example.test",
+        ] {
+            XCTAssertNotNil(present(current))
+            XCTAssertNil(resolve(suffix, current))
+            XCTAssertNil(resolve("siteRemove|0", current))
+        }
+        for invalid in [[parent, parent], [.init(host: "EXAMPLE.test", allowAds: true)], [.init(host: parent.host)]] {
+            XCTAssertNil(present(state(invalid)))
+        }
+        let disabled = state([parent], enabled: false)
+        XCTAssertNotNil(present(disabled))
+        XCTAssertNil(resolve("siteRemove|0", disabled))
+        XCTAssertNotNil(present(current))
+        XCTAssertNil(resolve("siteAds|0|0", state([child])))
+        XCTAssertNotNil(present(current))
+        XCTAssertEqual(resolve("siteAds|0|0", current), .exception(.init(host: parent.host)))
+        XCTAssertNil(resolve("siteRemove|1", current))
+        XCTAssertNotNil(present(current))
+        XCTAssertEqual(
+            resolve("siteAds|1|1", current), .exception(.init(host: child.host, allowAds: true, allowTrackers: true)))
+    }
+
     private func diagnostics(
         _ scope: Navigation.Scope, source: UUID? = nil, revision: UInt64 = 27, style: Navigation.Host? = nil,
         enabled: Bool = false, paused: Bool = false, retry: Bool = false, warning: String? = nil

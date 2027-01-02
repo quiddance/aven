@@ -567,6 +567,73 @@ fn independent_privacy_switches_consume_one_presentation() {
 }
 
 #[test]
+fn site_rows_reject_bad_frames_and_retire_after_refresh() {
+    use aven_settings_view::protection::ProtectionControls;
+    let mut ui = Ui::new("Privacy", "space.aven.component", 600., 400.);
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let output = received.clone();
+    let session = general::id(10);
+    let mut view = ProtectionControls::mount(&mut ui, WINDOW, session.as_str(), move |wire| {
+        output
+            .borrow_mut()
+            .push(String::from_utf8(wire.to_vec()).unwrap());
+    })
+    .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let row = |host: &str| json!({"host":host,"allowAds":true,"allowTrackers":false});
+    let site = row("a.test");
+    let mut apply = |n, rules, enabled| {
+        let mut frame = protection(n, "windows", [false, true], enabled);
+        frame["exceptions"] = rules;
+        view.apply(n, Some(frame.to_string().as_bytes()))
+    };
+    assert!(apply(1, json!([site]), true));
+    let toggle_id = node(&ui, "Allow trackers on a.test");
+    let remove_id = node(&ui, "Remove exception for a.test");
+    batch(|| {
+        assert!(apply(2, json!([row("b.test")]), false));
+        toggle(&mut ui, toggle_id, true);
+        click(&mut ui, remove_id);
+    });
+    let disabled = node(&ui, "Allow ads on b.test");
+    let remove = node(&ui, "Remove exception for b.test");
+    toggle(&mut ui, disabled, false);
+    click(&mut ui, remove);
+    assert!(received.borrow().is_empty());
+    assert!(apply(3, json!([site, row("b.test")]), true));
+    let enabled = node(&ui, "Allow trackers on b.test");
+    let remove = node(&ui, "Remove exception for a.test");
+    assert!(toggle(&mut ui, enabled, true));
+    click(&mut ui, remove);
+    assert_eq!(
+        received.take(),
+        [format!(
+            "1|{WINDOW}|{}|3|siteTrackers|1|1",
+            session.as_str()
+        )]
+    );
+    for (n, rules) in [
+        Value::Null,
+        json!([site, site]),
+        json!([row("b.test"), site]),
+        json!([row("a.test/path")]),
+        json!([row("")]),
+        json!([row(&"a".repeat(4097))]),
+        json!([["a.test", true, false]]),
+        json!([{"host":"a.test","allowAds":false,"allowTrackers":false}]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(!apply(n as u64 + 4, rules, true));
+        assert!(!ui
+            .inspect()
+            .iter()
+            .any(|n| n.text == "Site exceptions" || n.label == "Block ads"));
+    }
+}
+
+#[test]
 fn malformed_privacy_frames_revoke_both_switches() {
     use aven_settings_view::protection::ProtectionControls;
     let mut ui = Ui::new("Privacy", "space.aven.component", 600., 400.);

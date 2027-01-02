@@ -118,6 +118,10 @@ fn present_shortcuts(view: &mut SettingsPanes, revision: u64, windows: bool) -> 
             "style": if windows { "windows" } else { "mac" },
             "ads": revision == 7, "trackers": revision <= 8, "enabled": !matches!(revision, 9 | 10)
         });
+        if revision == 11 {
+            frame["exceptions"] =
+                json!([{"host":"example.test","allowAds":true,"allowTrackers":false}]);
+        }
         if matches!(revision, 9 | 10) {
             let retry = revision == 10;
             frame["diagnostics"] = json!({"enabled":retry,"paused":false,"retry":retry});
