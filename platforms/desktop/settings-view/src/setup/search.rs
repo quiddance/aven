@@ -115,10 +115,7 @@ impl SetupSearch {
                 let mac = search.mac;
                 let content = ui.column(style! {gap:if mac {22}else{16},align:Align::Stretch}, |ui| {
                     if !mac {
-                        let heading = ui.text(|| "Choose a search engine".into());
-                        heading.accessibility_heading(1);
-                        heading.windows_live_polite();
-                        heading.style(|| style! {font_family:"Georgia",font_size:32,font_weight:600});
+                        super::Page::Search.windows_heading(ui);
                         ui.text(|| concat!(
                             "Your choice applies to your starting profile. Some providers may ",
                             "be unavailable or managed by your organization."

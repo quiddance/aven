@@ -1,4 +1,6 @@
 //! Inactive Getting Started choices. Only the setup owner can change its draft.
+mod navigation;
+pub use navigation::SetupNavigation;
 mod search;
 pub use search::SetupSearch;
 
@@ -7,6 +9,30 @@ use aven_desktop_identity::Id;
 use eidos::{signal, style, untrack, Align, ButtonVariant, GridTrack, Justify, Signal, Ui, Wrap};
 use serde::Deserialize;
 use std::{cell::RefCell, rc::Rc};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Page {
+    Blocking,
+    DefaultBrowser,
+    Search,
+}
+
+impl Page {
+    fn windows_title(self) -> &'static str {
+        match self {
+            Self::Blocking => "Choose what to block",
+            Self::DefaultBrowser => "Open links in Aven",
+            Self::Search => "Choose a search engine",
+        }
+    }
+
+    pub(crate) fn windows_heading(self, ui: &mut Ui) {
+        let heading = ui.text(move || self.windows_title().into());
+        heading.accessibility_heading(1);
+        heading.windows_live_polite();
+        heading.style(|| style! {font_family:"Georgia",font_size:32,font_weight:600});
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,10 +86,7 @@ impl SetupBlocking {
                         ui.text(|| "Built-in protection".into())
                             .style(|| style! {font_size:17,font_weight:600});
                     } else {
-                        let heading = ui.text(|| "Choose what to block".into());
-                        heading.accessibility_heading(1);
-                        heading.windows_live_polite();
-                        heading.style(|| style! {font_family:"Georgia",font_size:32,font_weight:600});
+                        Page::Blocking.windows_heading(ui);
                         ui.text(|| {
                             "These settings apply to all profiles. Your site exceptions stay in place.".into()
                         })
