@@ -325,3 +325,54 @@ fn results_only_accept_scoped_day_and_empty_labels() {
         assert!(!view.apply(1, 1, frame.to_string().as_bytes()));
     }
 }
+
+#[test]
+fn filtered_header_insets_search_and_leaves_a_gap_before_results() {
+    for host in hosts() {
+        let mac = !matches!(host, Host::Windows { .. });
+        let mut empty = frame_with_filter(11);
+        empty["empty"] = json!("downloads");
+        let icon = if mac {
+            "required:arrow.down.circle"
+        } else {
+            "\u{F009}"
+        };
+        // The unavailable message and Windows day heading have their own top insets.
+        for (data, first, inset) in [
+            (empty, icon, 80.),
+            (grouped(11), "Today", if mac { 0. } else { 14. }),
+        ] {
+            let (mut ui, mut view, _field, _events) = header(host.clone(), signal(false));
+            assert!(view.apply(1, 1, data.to_string().as_bytes()));
+            let nodes = ui.inspect();
+            let search = nodes
+                .iter()
+                .find(|n| n.label.starts_with("Search Downloads"))
+                .and_then(|n| n.parent)
+                .unwrap();
+            let result = nodes.iter().find(|n| n.text == first).unwrap().id;
+            let mut frames = eidos::Frames::default();
+            // SAFETY: Inspect the first layout of this owned root before another UI call.
+            let layout = unsafe {
+                assert_eq!(eidos_ui_updates(&mut ui, &mut Commands::default()), 1);
+                assert_eq!(
+                    eidos::eidos_ui_layout(
+                        &mut ui,
+                        420.,
+                        400.,
+                        None,
+                        std::ptr::null_mut(),
+                        &mut frames
+                    ),
+                    1
+                );
+                assert!(frames.len > 0 && !frames.data.is_null());
+                std::slice::from_raw_parts(frames.data, frames.len)
+            };
+            let bounds = |id| layout.iter().find(|f| f.id == id).unwrap();
+            let field = bounds(search);
+            assert_eq!((field.x, field.y, field.height), (12., 12., 42.));
+            assert_eq!(bounds(result).y - inset, field.y + field.height + 12.);
+        }
+    }
+}
