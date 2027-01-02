@@ -3,6 +3,7 @@
 #ifdef AVEN_EMPTY_DOWNLOADS_CAPTURE
 // LibraryView queries classic COM identity. Declare it before C++/WinRT.
 #include <unknwn.h>
+#pragma comment(lib, "comctl32.lib")
 #endif
 #include "WinFixture.h"
 #include "../ProfileCapture.h"
