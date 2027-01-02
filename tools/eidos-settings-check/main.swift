@@ -1522,7 +1522,29 @@ private func checkSetupDefault(_ style: DesktopSetupBlocking.Style) throws -> Bo
     return readLine() == "applied"
 }
 
+private func checkSetupSearch(_ style: DesktopSetupBlocking.Style) throws -> Bool {
+    typealias Setup = DesktopSetupBlocking
+    let scope = Setup.Scope(window: UUID(), opening: UUID(), style: style, profiles: [UUID()])
+    let pane = DesktopSetupSearch(scope: scope)
+    defer { pane.retire() }
+    var source = Setup.Source(
+        scope: scope, revision: 1, admitted: true,
+        page: style == .mac ? .mac(.search) : .windows(.search, available: true), draft: .init())
+    try send(Data(scope.window.uuidString.utf8))
+    try send(Data(pane.session.uuidString.utf8))
+    try send(pane.present(source))
+    guard let action = event(scope.window, pane.session, 1, "setupSearch|2"),
+        let engine = pane.resolve(action, current: source), engine == .bing,
+        pane.resolve(action, current: source) == nil
+    else { return false }
+    source.draft.searchEngine = engine
+    source.revision += 1
+    try send(pane.present(source))
+    return readLine() == "applied"
+}
+
 exit(
     (try? mac() && windows() && checkTabActions(windows: false) && checkTabActions(windows: true)
-        && checkSetup(.mac) && checkSetup(.windows) && checkSetupDefault(.mac) && checkSetupDefault(.windows)) == true
+        && checkSetup(.mac) && checkSetup(.windows) && checkSetupDefault(.mac) && checkSetupDefault(.windows)
+        && checkSetupSearch(.mac) && checkSetupSearch(.windows)) == true
         ? 0 : 1)
