@@ -4,7 +4,7 @@ Reviewed Aven `7dc7a608` on 1 January 2027. [Mac LibrarySearchField](../../platf
 
 [LibraryField](../../platforms/desktop/library-view/src/field.rs) owns one Eidos input, commit handling and clear admission on both platforms. Bind a fresh opening UUID, prompt and owner-provided single-line seed. Seed installation emits nothing. Edits advance the generation after synchronous acceptance. The owner must check opening, exact live draft and composition before approving explicit clear. Only approval clears and requests focus. Refusal, dismissal or drop revokes input. Keep text local and discard it on retirement. The [Archive adapter](../../platforms/desktop/library-view/src/search.rs) invalidates old results before forwarding changes. Its existing probe uses the original text button for compatibility. Composed headers use the same editor with the icon appearance.
 
-[Component tests](../../platforms/desktop/library-view/tests/support/search.rs) exercise marked and committed events, seeded input, clear, refusal, reopening and stale results. The field is retained within a section. Cross-section editor identity, prompt changes and composition continuity remain pending Eidos relabeling and integration. Native IME, Windows focus-before-clear, placeholder punctuation, high contrast, geometry and screen reader checks remain open. No production activation.
+[Component tests](../../platforms/desktop/library-view/tests/support/search.rs) exercise marked and committed events, seeded input, clear, refusal, reopening and stale results. The field is retained within a section. Cross-section editor identity, prompt changes and composition continuity remain pending Eidos relabeling and integration. Native IME, Windows focus-before-clear, other sections’ native placeholders, high contrast, geometry and screen reader checks remain open. No production activation.
 
 
 ## History sheet · QUI-754
@@ -17,3 +17,22 @@ only on first authorized display. Deletion commits an empty query through
 the same callback. Results and the footer retire before owner validation.
 The owner decides whether to accept the edit. The history editor retires on
 refusal, an invalid current delivery, loss of access or dismissal.
+
+## Header prompts · QUI-858
+
+Reviewed Aven main `40c5a02f` on 2 January 2027 UTC. The
+[Mac prompt](../../platforms/macos/Sources/AvenUI/LibraryView.swift)
+includes a trailing ellipsis. The Windows
+[search field](../../platforms/windows/WinUI/LibrarySearchField.h)
+adds that suffix to the placeholder separately from its automation name.
+The [shared header](../../platforms/desktop/library-view/src/field.rs)
+applies that distinction to Downloads, Archived Tabs, Media and Folios.
+Spaces has no search field. The existing Folder and History rules remain
+separate. Updating the displayed prompt does not edit the query.
+
+The earlier QUI-857 probes expected a synthetic label without the suffix.
+On `7f2ecec7` two isolated [AppKit](../../tools/eidos-settings-probe/native/DownloadHost.swift)
+and two [WinUI](../../tools/eidos-settings-probe/native/windows/DownloadHost.cpp)
+runs confirmed both the revised Downloads placeholder and the accessible
+name, plus retained editor identity, empty states and removal. The checks
+read native properties. Screen reader output and exact rendering are open.
