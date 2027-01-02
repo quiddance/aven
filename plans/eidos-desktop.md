@@ -102,7 +102,7 @@ The maintainer authorized this exception on 30 December 2026 for QUI-506 only. I
 
 ### Build storage during migration · QUI-669
 
-Keep source worktrees separate. Serialize [desktop component checks](eidos/component-check.md) in the integration checkout with `--integration-scratch`. Use its existing `.local/rust` target for focused Cargo checks and `.local/swift-build` for the corresponding Swift product. Pin and verify the SDKs before reuse. Assign a separate bounded slot to any incompatible target or SDK. Avoid a fresh compiler cache per ticket.
+Run `make build-status` before and after `make build-test SUITE=desktop` in the isolated worktree with verified SDK siblings. Use [disposable build sessions](../docs/BUILD_SESSIONS.md) for local compilation and [component checks](eidos/component-check.md). Each session owns its scratch space and retires it on exit. A shared Cargo target can run stale tests across worktrees. Keep evidence outside the session and leave pinned SDK inputs in place.
 
 At handoff, identify the revision and terminal result, check available disk space and retire superseded build outputs after checking locks and open files. Preserve active builds, one known working rollback, any required reproduction, shared inputs, user data and test evidence. Remove a temporary checkout only when its commit is in the draft, it is idle and clean, and all ignored evidence is accounted for. Keep the branch reference. Never force worktree removal.
 

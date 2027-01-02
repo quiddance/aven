@@ -302,3 +302,36 @@ finish in both styles. It does not exercise native keyboard focus or
 speech. The Mac preview uses Georgia, lacks the finished background
 and artwork, and reuses Settings colors. Native layout, motion and
 pixel comparisons are still open.
+
+## Tour lessons · QUI-887
+
+Reviewed on 2 January 2027 UTC against Aven main `271a93bc`.
+The [Mac flow](../../platforms/macos/Sources/AvenUI/OnboardingView.swift),
+[Mac examples](../../platforms/macos/Sources/AvenUI/OnboardingTourPreview.swift),
+[Windows tour](../../platforms/windows/WinUI/Onboarding.h) and
+[shared progress](../../core/Sources/AvenCore/Onboarding.swift) supply
+the five lessons in order. The examples show Spaces and profiles,
+Essentials and pins, Command bar, Split view and Glance. The shared
+[lesson view](../../platforms/desktop/settings-view/src/setup/tour.rs)
+uses the same [scrolling panel and fixed footer](../../platforms/desktop/settings-view/src/setup/stage.rs)
+as Ready. Mac shows the host shortcut on the command lesson when
+available. Windows displays the step count. Changing lessons requests
+a scroll to the heading without moving focus. A Mac save error reveals
+the fixed failure message instead.
+
+The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopSetupTour.swift)
+binds each proposal to the opening, revision and lesson. Windows Help
+replay has no setup profile and cannot go back from the first lesson.
+During setup Back is available there. On Glance, Windows offers Done
+for replay and Start Browsing for setup. On Mac the separate completion
+page follows Glance. The preview proposes actions only. It does not
+advance a real wizard, save preferences or start browsing.
+
+The [view tests](../../platforms/desktop/settings-view/tests/setup_tour.rs)
+and [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopProtectionPresentationTests.swift)
+cover replay, withdrawal, stale actions, shortcut changes and save failures.
+The [paired check](../../platforms/desktop/settings-view/examples/search_exchange.rs)
+exercises every lesson for Mac setup, Windows setup and Windows Help.
+Examples are static text with decorative labels. Illustration detail,
+animation, reduced motion, physical keys, speech and pixel comparisons
+remain open.

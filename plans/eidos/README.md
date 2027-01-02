@@ -4,6 +4,22 @@ See the [case-by-case Eidos UI coverage](ui-coverage.md) for a count of interact
 
 ## Main reconciliation on 2 January 2027
 
+QUI-533 updated the draft from `9c2e8c68` (main `40c5a02f`) through
+main `271a93bc` in `03f9f3cc`. The [graphics and audio](https://github.com/quiddance/aven/pull/337)
+and [fingerprint signals](https://github.com/quiddance/aven/pull/339)
+changes move both combined test probes to Lorica `e871f315` in `cd21f26b`.
+Keep main's smoke cases and fixtures intact. Recheck Site protection,
+Page Actions and the matching Chromium build under QUI-525, QUI-529 and
+QUI-508 before accepting the new reference. Older visual comparisons
+remain tied to the engine and Swift inputs they recorded.
+
+[Build sessions](https://github.com/quiddance/aven/pull/338) replace
+the previous shared Cargo target for local checks. Follow the [session
+guide](../../docs/BUILD_SESSIONS.md) and the [single Chromium pin](https://github.com/quiddance/aven/pull/340)
+when preparing new comparisons and qualifying Dev under QUI-511.
+No engine or live browser change was exercised by this reconciliation.
+
+
 [Lorica sessions #332](https://github.com/quiddance/aven/pull/332) brought
 main `4c7d4e1c` into the draft under QUI-533. Use Lorica `6b96591b`
 for the Swift preferences module and both combined probe lockfiles.
