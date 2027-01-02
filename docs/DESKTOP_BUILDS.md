@@ -31,3 +31,7 @@ New targets must declare their supported stages in tools/desktop_rehearsal.py an
 QUI-495, 1 January 2027. Based on Aven 890f4ff2, the existing protected Mac rehearsal and [Windows client check](https://github.com/quiddance/aven/actions/runs/52743094614). The initial Windows cache corresponds to bb9d2ad4. A later revision needs its own compatibility check.
 
 QUI-756, 1 January 2027. ARM64 rehearsal based on the Windows x64 workflow at dbcc4105 and the ARM64 files of the same pinned Windows App SDK 2.6.5 and WebView2 1.0.3719.77 packages. See tools/windows_installer.py and tools/tests/test_windows_installer.py.
+
+### Windows ARM64 client diagnostics
+
+Run [Windows ARM64 client check](../.github/workflows/windows-arm64-check.yml) to diagnose WinUI or Swift build failures separately. This job uses only public sources and checks the three DLLs on the same native runner image as the rehearsal. It has no private engine, credentials for transfers, signing environment or upload step. It cannot verify browser startup or setup. QUI-756, 2 January 2027, based on the client build at 1e654a7d and its first native rehearsal.

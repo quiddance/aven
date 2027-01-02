@@ -36,10 +36,19 @@ class DesktopClient(unittest.TestCase):
             for phase in worker.WINDOWS_SETUP:
                 marker.write_text(phase)
                 self.assertEqual(worker.failure_phase(root, "windows-x64"), phase)
+                self.assertEqual(worker.failure_phase(root, "windows-arm64"), phase)
                 self.assertIsNone(worker.failure_phase(root, "macos-arm64"))
-            for data in (b"setup-unknown", b"setup-terms\nprivate", b"x" * 33, b"\xff"):
+            for data in (
+                b"setup-unknown",
+                b"smoke-unknown",
+                b"smoke-exit\nprivate",
+                b"setup-terms\nprivate",
+                b"x" * 33,
+                b"\xff",
+            ):
                 marker.write_bytes(data)
                 self.assertIsNone(worker.failure_phase(root, "windows-x64"))
+                self.assertIsNone(worker.failure_phase(root, "windows-arm64"))
             marker.write_text("smoke")
             self.assertEqual(worker.failure_phase(root, "linux-arm64"), "smoke")
 

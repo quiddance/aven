@@ -1,0 +1,40 @@
+name: Windows ARM64 client check
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/windows-arm64-check.yml
+permissions:
+  contents: read
+jobs:
+  client:
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 45
+    env:
+      AVEN_ENABLE_DOWNLOAD_REPOSITORY: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: tryswift/setup-swift@8878a700c23da36ceec2cc4951e23013277683eb
+        with:
+          swift-version: '6.3.3'
+          windows-minimal: true
+          windows-toolchain-variant: noasserts
+      - name: Compile native WinUI and Swift bridges
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Expected a native ARM64 runner' }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch arm64 -HostArch arm64 -SkipAutomaticLocation
+          $options = @('/p:WindowsTargetPlatformVersion=10.0.26100.0')
+          msbuild platforms/windows/WinUI/AvenWinUI.vcxproj /restore /p:Configuration=Release /p:Platform=ARM64 /verbosity:minimal @options
+          $info = swiftc -print-target-info | ConvertFrom-Json
+          if ($info.target.triple -notlike 'aarch64-*-windows-msvc*') { throw 'Expected native Swift' }
+          foreach ($bridge in 'AvenCoreDesktopBridge','AvenDownloadRepositoryBridge') {
+              swift build --build-system native -c release --product $bridge
+          }
+          $bin = (swift build --build-system native -c release --show-bin-path | Select-Object -Last 1).Trim()
+          python -c "from tools.package_update import check_windows_image as check; from pathlib import Path; import sys; [check(Path(p), 0xaa64) for p in sys.argv[1:]]" platforms/windows/WinUI/out/ARM64/AvenWinUI.dll "$bin/AvenCoreDesktopBridge.dll" "$bin/AvenDownloadRepositoryBridge.dll"
