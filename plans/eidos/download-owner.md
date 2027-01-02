@@ -22,7 +22,9 @@ on terminal failure. A visible row retains its opaque ID across progress
 and order changes. Removal, replacement or lifetime change breaks reuse.
 
 Only a display basename, status, running flag, optional progress fraction
-and visible control descriptions accompany the ID. Running without a
+and visible control descriptions accompany the ID in legacy frames.
+The [compact detail](recent-downloads.md#age-and-site-detail--qui-853)
+can also include a formatted age and explicitly approved DNS site. Running without a
 fraction means unknown progress. The owner rejects unsafe path separators,
 colons, controls and blank text, and clears on payloads over 1 MiB.
 Pass a localized display type for Mac completed files. Do not supply paths,

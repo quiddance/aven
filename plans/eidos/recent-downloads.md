@@ -72,3 +72,28 @@ transfer. Focus continuity remains open. Do not refocus unconditionally.
 Neither the Swift nor the Rust peer opens a file. Both layouts exercise
 the one-use proposal after the previous Reveal exchange. Native keyboard,
 pointer, focus, drag, accessibility and paired rendering need verification.
+
+## Age and site detail · QUI-853
+
+Reviewed Aven main `40c5a02f` on 2 January 2027 UTC. The Mac compact
+[time label](../../platforms/macos/Sources/AvenUI/DownloadViews.swift)
+and Windows [minute timer](../../platforms/windows/WinUI/DownloadViews.h)
+use [DownloadPresentation.age](../../core/Sources/AvenCore/DownloadRecords.swift).
+The [desktop age export](../../core/Sources/AvenCoreDesktopBridge/DesktopDownloads.swift)
+and preview use the same date bounds and formatter.
+
+For an admitted, completed file with current identity and presence
+evidence, the host may supply a clock sample. Refresh each minute while
+visible and immediately on an admission or display permission change.
+The [row owner](../../core/Sources/AvenCoreDesktopBridge/DesktopDownloadRows.swift)
+includes a site only when explicitly approved, valid under the shared
+[DNS syntax check](../../core/Sources/AvenCore/LocalEngineProfiles.swift)
+and byte-identical to the source host of a credential-free HTTP or HTTPS
+URL. Invalid or absent approval leaves age alone. Omit age and site on an
+invalid clock. Neither label grants an action.
+
+Both layouts reuse the existing secondary text line and keep the original
+Open name. The deterministic exchange checks Just now followed by a middle
+dot and example.test. It sends no URL or timestamp. Tests cover replacement,
+malformed fields and revoked approval. The preview has no live timer.
+Native truncation and Windows accessibility item status remain unverified.
