@@ -225,3 +225,6 @@ fn a_new_binding_token_updates_retained_callbacks_and_rejects_old_clicks_in_flig
     assert!(!view.apply(W, S, Some(("invalid", DATA))));
     assert_eq!(click(&mut ui, regular), 0);
 }
+
+#[path = "support/clear.rs"]
+mod clear;
