@@ -241,4 +241,40 @@ fn main() {
     assert_eq!((rev, life), (revision, lifetime));
     assert_eq!(data, format!("1|{window}|{token}|filter|reset").as_bytes());
     println!("{}", String::from_utf8(data).unwrap());
+    for (next, action, verb, empty) in [
+        (2, 10, "kind.1", None),
+        (3, 1, "reset", Some("No Matches")),
+        (4, 6, "status.2", Some("No Downloads Yet")),
+    ] {
+        io::stdout().flush().unwrap();
+        let (revision, lifetime, bytes) = read();
+        assert_eq!((revision, lifetime), (next, next));
+        let frame: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+        let token = frame["token"].as_str().unwrap();
+        assert!(downloads.apply(revision, lifetime, bytes.as_bytes()));
+        let nodes = library.inspect();
+        if let Some(message) = empty {
+            assert!(nodes.iter().any(|n| n.text == message));
+            assert!(!nodes.iter().any(|n| n.text == "Example.txt"));
+        } else {
+            for (index, title) in ["Example.txt", "Next.txt", "Older.txt"]
+                .into_iter()
+                .enumerate()
+            {
+                assert!(nodes.iter().any(|n| n.text == title));
+                let day = frame["rows"][index].get("day");
+                assert_eq!(day.is_some(), index != 1);
+                if let Some(day) = day {
+                    let day = day.as_str().unwrap();
+                    assert!(!day.is_empty() && nodes.iter().any(|n| n.text == day));
+                }
+            }
+        }
+        let menu = native_menu::open_button(&mut library, button.id, 0);
+        native_menu::invoke(&mut library, &menu, action);
+        let (rev, life, data) = sent.take().unwrap();
+        assert_eq!((rev, life), (revision, lifetime));
+        assert_eq!(data, format!("1|{window}|{token}|filter|{verb}").as_bytes());
+        println!("{}", String::from_utf8(data).unwrap());
+    }
 }

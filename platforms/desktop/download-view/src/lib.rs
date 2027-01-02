@@ -2,6 +2,7 @@
 mod filter;
 mod frame;
 mod menu;
+mod results;
 use aven_desktop_identity::Id;
 use eidos::{
     signal, style, Align, ButtonVariant, Justify, Layout, Progress, ProgressOptions, Signal, Ui,
@@ -78,6 +79,7 @@ struct Item {
     lifetime: u64,
     prefix: String,
     row: Rc<Row>,
+    first: bool,
 }
 
 #[derive(Clone)]
@@ -317,7 +319,7 @@ impl DownloadView {
         field: impl FnOnce(&mut Ui),
         emit: impl Fn(u64, u64, &[u8]) + 'static,
     ) -> Option<Self> {
-        if !available(filter::ICON) {
+        if !available(filter::ICON) || !available(results::ICON) {
             return None;
         }
         Self::mount_rows(
@@ -371,11 +373,16 @@ impl DownloadView {
                 },
             );
         }
+        if let Some(header) = &filter {
+            results::empty_state(ui, header.clone(), controls.host.mac());
+        }
+        let filtered = filter.is_some();
+        let mac_library = filtered && controls.host.mac();
         let read = rows.clone();
         let build = controls.clone();
         ui.for_each_keyed_layout(
             Layout::Column,
-            style! {gap:if recent {4}else{0}},
+            style! {gap:if recent || mac_library {4}else{0},padding_x:if mac_library {12}else{0}},
             move || read.get().unwrap_or_default(),
             |i| {
                 (
@@ -387,7 +394,12 @@ impl DownloadView {
                     i.row.open_name.as_ref().map(|_| i.revision),
                 )
             },
-            move |ui, item| build.build(ui, item),
+            move |ui, item| {
+                if filtered {
+                    results::day(ui, item.clone(), build.host.mac());
+                }
+                build.build(ui, item);
+            },
         );
         Some(Self {
             window,
@@ -453,7 +465,9 @@ impl DownloadView {
         let rows: Vec<_> = frame
             .rows
             .into_iter()
-            .map(|row| Item {
+            .enumerate()
+            .map(|(index, row)| Item {
+                first: index == 0,
                 revision,
                 lifetime,
                 prefix: format!("{prefix}|{}", row.id.as_str()),
@@ -467,6 +481,7 @@ impl DownloadView {
             header.set(frame.filter.map(|filter| {
                 filter::Grant::new(
                     filter,
+                    frame.empty,
                     revision,
                     lifetime,
                     &prefix,
