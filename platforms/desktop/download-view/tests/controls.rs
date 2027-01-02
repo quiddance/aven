@@ -389,6 +389,7 @@ fn library_frame(token: u64, count: u64) -> serde_json::Value {
         row["menu"] = serde_json::json!([
             {"action":"open","label":"Open","enabled":false},
             {"action":"copyFile","label":"Copy","enabled":true},
+            {"action":"pause","label":"Pause","enabled":true},
             {"action":"remove","label":"Hide from Aven","enabled":true}
         ]);
     }
@@ -417,8 +418,9 @@ fn shared_library_menu_preserves_rows_and_expires_native_presentations() {
             &[
                 (1, 0, "Open"),
                 (2, 1, "Copy"),
+                (3, 1, "Pause"),
                 (0, 0, ""),
-                (3, 1, "Hide from Aven"),
+                (4, 1, "Hide from Aven"),
             ],
         );
         let disabled = native_menu::open_button(&mut ui, row, 6);
@@ -507,4 +509,124 @@ fn library_menu_requires_strict_grants_and_reserved_slots() {
     .unwrap();
     assert!(missing.apply(1, 1, frame().as_bytes()));
     assert!(!missing.apply(2, 1, library_frame(12, 1).to_string().as_bytes()));
+}
+
+fn reveal_frame(token: u64, compact: bool) -> serde_json::Value {
+    let mut frame = library_frame(token, 1);
+    let row = &mut frame["rows"][0];
+    row["running"] = false.into();
+    row["status"] = "Completed".into();
+    let location = if compact { "Finder" } else { "File Explorer" };
+    row["actions"] = serde_json::json!([{
+        "action":"reveal","label":format!("Show in {location}"),"name":format!("Show Row 0 in {location}")
+    }]);
+    if compact {
+        row.as_object_mut().unwrap().remove("menu");
+    } else {
+        row["menu"][2] =
+            serde_json::json!({"action":"reveal","label":"Show in File Explorer","enabled":true});
+    }
+    frame
+}
+
+#[test]
+fn windows_library_reveal_shares_menu_authority_and_renews_only_the_shortcut() {
+    let (mut ui, mut view, events) = mount(windows());
+    assert!(view.apply(1, 1, reveal_frame(11, false).to_string().as_bytes()));
+    let more = button(&ui, "Actions for Row 0");
+    let old = button(&ui, "Show Row 0 in File Explorer");
+    assert!(ui.inspect().iter().any(|n| n.text == "\u{E838}"));
+    assert!(view.apply(2, 1, reveal_frame(12, false).to_string().as_bytes()));
+    assert_eq!(more, button(&ui, "Actions for Row 0"));
+    assert_eq!(click(&mut ui, old), 0);
+    let pending = native_menu::open_button(&mut ui, more, 0);
+    let direct = button(&ui, "Show Row 0 in File Explorer");
+    assert_eq!(click(&mut ui, direct), 1);
+    native_menu::invoke(&mut ui, &pending, 3);
+    assert_eq!(
+        events.take(),
+        [(2, 1, format!("1|{WINDOW}|{}|{}|reveal", id(12), id(50)))]
+    );
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn mac_reveal_requires_current_compact_hover() {
+    let (mut ui, mut view, events) = mount_rows(Host::Mac, true);
+    let frame = reveal_frame(11, true).to_string();
+    assert!(view.apply(1, 1, frame.as_bytes()));
+    let name = "Show Row 0 in Finder";
+    assert!(!ui.inspect().iter().any(|n| n.label == name));
+    view.hover(1, Some(&id(50)));
+    let old = button(&ui, name);
+    batch(|| {
+        view.hover(1, None);
+        click(&mut ui, old);
+    });
+    assert!(events.borrow().is_empty());
+    assert_eq!(click(&mut ui, old), 0);
+    view.hover(1, Some(&id(50)));
+    let current = button(&ui, name);
+    assert_eq!(click(&mut ui, current), 1);
+    assert_eq!(
+        events.take(),
+        [(1, 1, format!("1|{WINDOW}|{}|{}|reveal", id(11), id(50)))]
+    );
+    let (_, mut regular, _) = mount(Host::Mac);
+    assert!(!regular.apply(1, 1, frame.as_bytes()));
+    assert!(!regular.apply(2, 1, reveal_frame(12, false).to_string().as_bytes()));
+}
+
+#[test]
+fn direct_library_actions_reject_mismatches_but_allow_disabled_menu_only() {
+    let (_, mut regular, _) = mount(windows());
+    let compact = reveal_frame(11, true).to_string();
+    assert!(!regular.apply(1, 1, compact.as_bytes()));
+    let (_, mut recent, _) = mount_rows(windows(), true);
+    assert!(!recent.apply(1, 1, compact.as_bytes()));
+    let mut grant = reveal_frame(12, false);
+    grant["rows"][0]["menu"][2]["enabled"] = false.into();
+    assert!(!regular.apply(2, 1, grant.to_string().as_bytes()));
+    grant["rows"][0]["actions"] = serde_json::json!([]);
+    assert!(regular.apply(3, 1, grant.to_string().as_bytes()));
+    let mut multiple = reveal_frame(13, false);
+    let row = &mut multiple["rows"][0];
+    row["menu"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"action":"resume","label":"Resume","enabled":true}));
+    row["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"action":"resume","label":"Resume","name":"Resume Row 0"}));
+    assert!(!regular.apply(4, 1, multiple.to_string().as_bytes()));
+    for (index, action) in ["pause", "resume", "cancel"].into_iter().enumerate() {
+        let mut invalid = reveal_frame(13, false);
+        invalid["rows"][0]["actions"][0]["action"] = action.into();
+        if action == "cancel" {
+            invalid["rows"][0]["menu"][2]["action"] = action.into();
+        }
+        assert!(!regular.apply(index as u64 + 5, 1, invalid.to_string().as_bytes()));
+    }
+}
+
+#[test]
+fn missing_magnifyingglass_only_rejects_frames_requiring_it() {
+    for host in [
+        windows(),
+        #[cfg(target_vendor = "apple")]
+        Host::Mac,
+    ] {
+        let mut ui = Ui::new("Downloads", "space.aven.component", 360., 400.);
+        let compact = !matches!(host, Host::Windows { .. });
+        let available = |key: &str| key != "magnifyingglass";
+        let mut view = if compact {
+            DownloadView::mount_recent(&mut ui, host, WINDOW, available, |_, _, _| {})
+        } else {
+            DownloadView::mount(&mut ui, host, WINDOW, available, |_, _, _| {})
+        }
+        .unwrap();
+        assert!(view.apply(1, 1, &recent_payload(11, 1)));
+        assert!(!view.apply(2, 1, reveal_frame(12, compact).to_string().as_bytes()));
+    }
 }
