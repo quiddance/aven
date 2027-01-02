@@ -87,3 +87,72 @@ browser still needs the [Find journey](../../../plans/eidos/find-journey.md)
 with a disposable Chromium workspace, real page replies and independent
 evidence of the shared projection. Store-only smoke checks cannot prove that
 the field was mounted.
+
+## Chromium guest mode · QUI-786
+
+Use `python3 tools/eidos-find-probe/browser/mac.py --chromium-journey` on the
+build host instead of `--build-tests`. Preserve the previous receipt before
+reusing the slot. Require `chromium_journey: true` and verify the receipt
+against the candidate library before packaging it in a separate signed
+guest-only Chromium bundle. Never install this library in a normal browser.
+
+[The driver](ChromiumFindJourney.swift) runs **after Chromium starts**. The
+launch wrapper must independently verify the exact executable, guest, empty
+profile slot and desktop session **before launch**. Use a disposable VirtualMac
+guest with graphics hidden, audio muted, external networking blocked and no
+personal data. DNS and background networking flags alone do not isolate the
+process. Run only the dedicated candidate, using a fresh mode-0700
+`/private/tmp/aven-find-<uppercase UUID>` directory H with one empty mode-0700
+`tmp` child. Leave `profiles`, `fixture` and `result.txt` absent. Chromium
+creates `profiles` before the UI loads. The driver creates `fixture` exclusively.
+
+Pass these environment values in a clean guest environment. Expand H first.
+
+```text
+HOME=$H
+CFFIXED_USER_HOME=$H
+TMPDIR=$H/tmp/
+AVEN_FIND_GUEST=1
+AVEN_WORKSPACE_PATH=$H/fixture/workspace.json
+AVEN_FIND_RESULT=$H/result.txt
+```
+
+The exact argument vector after the executable follows, one argument per
+line. Unreviewed additional arguments, even ones added during startup, fail
+the gate. Refusals identify a category on stderr without echoing arguments.
+
+```text
+--no-first-run
+--no-default-browser-check
+--no-startup-window
+--disable-sync
+--disable-background-networking
+--use-mock-keychain
+--mute-audio
+--disable-extensions
+--host-resolver-rules=MAP * ~NOTFOUND
+--user-data-dir=$H/profiles
+--aven-find-journey
+about:blank
+```
+
+Require normal exit and exactly `PASS: Chromium Find` followed by LF in the
+fresh result. Missing output, timeout, fallback or a failure line fails the
+run. The temporary [controller](../../../platforms/macos/Sources/AvenUI/AvenWindow.swift)
+setup skips external URL handling, preview, update and subscription startup,
+Dock restoration, onboarding and smoke execution. It supplies a separate
+pasteboard, empty media roots and explicit workspace. No smoke file changes.
+
+On 2 January 2027 the driver followed Aven `be207252`, including
+[NavigationInput](../../../core/Sources/AvenCore/NavigationInput.swift),
+[Chromium page callbacks](../../../platforms/macos/chromium/embedder/aven_engine.mm)
+and the Find store and projection above. It creates two script-free local
+files, checks the committed pages and an in-memory compositor response,
+opens Find through the store command and edits the projected AppKit field.
+It compares positive Chromium replies with the visible and spoken count,
+invokes Next and Previous relative to the first ordinal, checks zero and
+clear states, closes and reopens, then switches tabs while searching. The
+retained query must produce one match on the second page instead of three.
+Zero can be an intermediate engine state. This narrower check does not
+establish final negative reply timing, shortcut delivery, pointer hit testing,
+page draft retention, highlight appearance or the entire Find journey.
