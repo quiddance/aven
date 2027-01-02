@@ -643,6 +643,83 @@ fn footer(host: Host, address: &str) {
     frame(&mut ui);
 }
 
+fn archive_drawer(host: Host, address: &str) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    let mac = matches!(host, Host::Mac);
+    aven_desktop_view::mount_window_with_archive(
+        &mut ui,
+        line(),
+        host,
+        |revision, opening, generation, text, clear| {
+            assert_eq!(text, if clear { "" } else { "absent" });
+            let kind = if clear { "clear" } else { "edit" };
+            println!("{revision}|{opening}|{generation}|{kind}");
+            io::stdout().flush().unwrap();
+            line() == "accepted"
+        },
+        |_| "recent".into(),
+    )
+    .unwrap();
+    let retained = |ui: &Ui| {
+        let page = ui.inspect().into_iter().find(|n| n.kind == 9).unwrap().id;
+        assert_eq!(node(ui, FIELD).text, QUERY);
+        (page, node(ui, FIELD).id, node(ui, address).id)
+    };
+    frame(&mut ui);
+    let original = retained(&ui);
+    let prompt = if mac {
+        "Search Archived Tabs…"
+    } else {
+        "Search Archived Tabs"
+    };
+    let restore = "Restore 東京, archive.invalid · recent";
+    let mut editor = None;
+    for step in 0..4 {
+        frame(&mut ui);
+        assert_eq!(retained(&ui), original);
+        let field = node(&ui, prompt);
+        assert_eq!(*editor.get_or_insert(field.id), field.id);
+        assert_eq!(field.text, if step == 1 { "absent" } else { "" });
+        match step {
+            0 => {
+                node(&ui, restore);
+                dispatch(&mut ui, field.id, 1, "absent", 0);
+                assert!(drain(&mut ui).is_empty());
+            }
+            1 => {
+                let empty = if mac {
+                    "No Archived Tabs"
+                } else {
+                    "No Matches"
+                };
+                assert!(ui.inspect().iter().any(|n| n.text == empty));
+                let clear = node(&ui, "Clear Search").id;
+                dispatch(&mut ui, clear, 0, "", 0);
+                assert!(updates(&mut ui, Some(field.id)).is_empty());
+            }
+            _ => {
+                let button = node(
+                    &ui,
+                    if step == 2 {
+                        restore
+                    } else {
+                        "Back to Browser"
+                    },
+                )
+                .id;
+                event(&mut ui, button, 0, "", 0);
+                continue;
+            }
+        }
+        println!("applied");
+        io::stdout().flush().unwrap();
+    }
+    frame(&mut ui);
+    assert_eq!(retained(&ui), original);
+    assert!(ui.inspect().iter().all(|n| n.label != prompt));
+    frame(&mut ui);
+}
+
 fn main() {
     journey();
     journey();
@@ -668,4 +745,6 @@ fn main() {
     find_batches(Host::Windows, "example.test");
     footer(Host::Mac, "Address bar");
     footer(Host::Windows, "example.test");
+    archive_drawer(Host::Mac, "Address bar");
+    archive_drawer(Host::Windows, "example.test");
 }
