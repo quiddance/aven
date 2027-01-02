@@ -1,7 +1,10 @@
 //! Regular sidebar footer. The owner scopes visible Spaces and revalidates every intent.
 pub(super) use crate::icon_slot::catalog_style;
 use crate::tab_icon::{selection_tints, Tints};
-use eidos::{signal, style, Align, ButtonVariant, Color, Justify, Layout, Memo, Signal, Ui};
+use eidos::{
+    signal, style, Align, ButtonFeedback, ButtonVariant, Color, Element, Justify, Layout, Memo,
+    Signal, Ui,
+};
 use std::{
     collections::BTreeSet,
     rc::{Rc, Weak},
@@ -138,6 +141,37 @@ impl Controls {
         }
     }
 
+    fn bind(
+        &self,
+        button: &Element,
+        platform: Platform,
+        selected: impl Fn() -> bool + Clone + 'static,
+    ) {
+        let tints = self.tints.clone();
+        let resting = selected.clone();
+        button.style(move || button_style(platform, tints.get(), resting()));
+        let tints = self.tints.clone();
+        button.button_feedback(move || {
+            // Eidos replaces the resting fill. On Mac, SidebarHover paints
+            // behind the selected Space's 10% fill, so compose both alphas.
+            let (hover, pressed) = match platform {
+                Platform::Mac if selected() => (44, 58),
+                Platform::Mac => (20, 36),
+                Platform::Windows => {
+                    // SidebarStyle::MakeButton(header=true) uses 12% and 14%.
+                    let rgb = tints.get().primary(false).0 & 0xffffff00;
+                    (rgb | 31, rgb | 36)
+                }
+            };
+            Some(ButtonFeedback {
+                hover: Color(hover),
+                pressed: Color(pressed),
+                macos_label_foreground: platform == Platform::Mac,
+                macos_hover_ms: 140,
+            })
+        });
+    }
+
     fn edge(&self, ui: &mut Ui, mount: Signal<Mount>, downloads: bool) {
         let (platform, new_tab) = mount.with(|m| (m.footer.platform, m.footer.new_tab_only));
         // Regular books.vertical and plus from desktop/icons/aven_font_icons.h.
@@ -174,8 +208,7 @@ impl Controls {
         } else {
             button.automation_id("sidebar.create");
         }
-        let tints = self.tints.clone();
-        button.style(move || button_style(platform, tints.get(), false));
+        self.bind(&button, platform, || false);
     }
 
     fn render(&self, ui: &mut Ui, mount: Signal<Mount>) {
@@ -217,8 +250,7 @@ impl Controls {
                         );
                         button.automation_id(automation);
                         button.button_accessible_label(move || space.with(|s| s.label.clone()));
-                        let tints = controls.tints.clone();
-                        button.style(move || button_style(platform, tints.get(), selected.get()));
+                        controls.bind(&button, platform, move || selected.get());
                     },
                 );
                 self.edge(ui, mount, right);
@@ -245,14 +277,6 @@ fn button_style(platform: Platform, tints: Tints, selected: bool) -> eidos::Styl
             Color(rgb | if tints.high_contrast { 89 } else { 28 })
         });
     }
-    // SidebarHover adds 8% behind the Mac selection. Windows uses header_hover (12%).
-    style.hover_background = Some(Color(
-        rgb | match (platform, selected) {
-            (Platform::Mac, true) => 44,
-            (Platform::Mac, false) => 20,
-            (Platform::Windows, _) => 31,
-        },
-    ));
     if !mac {
         style.border_width = Some(0.);
     }

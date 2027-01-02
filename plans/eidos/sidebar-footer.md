@@ -20,8 +20,8 @@ Automation identifiers are `sidebar.downloads`, `sidebar.create` and
 
 [Headless interactions](../../platforms/desktop/sidebar-view/tests/footer.rs)
 cover action routing, selection commands, retained identities and retirement.
-The view is inactive. Eidos horizontal scrolling, centered reveal, edge fades
-and press timing remain upstream gaps. Do not pass overflowing content as if
+The view is inactive. Horizontal scrolling, centered reveal, edge fades
+and Space press timing remain separate. Do not pass overflowing content as if
 it fit. No native parity claim for focus, high contrast, reduced motion,
 private lock overlays, emoji, hover preview, transfer animation, menus or
 platform geometry. Browser routing and E2E remain unchanged.
@@ -118,3 +118,35 @@ on Mac and
 `d5ca10874bdd47b9912675ba24f3ebaa51a68b23c16e87728a973b0ae7a34d6e`
 on Windows. The Windows transfer receipt identifying both runs is
 `91f2dea95d801e52f23f790ae241dc12fbad3cb2f1ea365e3508009436779b26`.
+
+## Pointer feedback · QUI-873
+
+Checked 2 January 2027 UTC against Aven main `40c5a02f` and Eidos
+`20a9906b`. The [shared footer](../../platforms/desktop/sidebar-view/src/footer.rs)
+binds Eidos `button_feedback` to both outer buttons and the existing
+selectable Space buttons. The owner still controls the resting selection
+and receives clicks through the same scoped callbacks.
+
+- [AvenView](../../platforms/macos/Sources/AvenUI/AvenView.swift) uses a
+  10% primary fill for the selected Space.
+  [SidebarHover](../../platforms/macos/Sources/AvenUI/SidebarStyle.swift)
+  adds 8% on hover or 14% on press behind the label. AppKit replaces the
+  resting fill during feedback, so the selected button requests the combined
+  17.2% or 22.6% opacity. Eidos resolves label color and applies the 140 ms
+  ease-out hover transition when Reduce Motion permits it. The shared control
+  keeps its single 7-point radius. SwiftUI draws the hover layer with radius 8.
+- [SidebarSpaces](../../platforms/windows/WinUI/SidebarSpaces.h) and
+  [DownloadViews](../../platforms/windows/WinUI/DownloadViews.h) use
+  [header buttons](../../platforms/windows/WinUI/SidebarStyle.h).
+  Their hover brush uses 12% primary and the
+  [pressed opacity](../../platforms/desktop/prototype/appearance.h)
+  is 14%. High contrast changes the foreground and resting selection,
+  keeping these feedback opacities. Eidos updates both regular and
+  `SubtleButtonStyle` brushes in place.
+
+Implementation references in the pinned Eidos checkout are
+`crates/eidos/src/button.rs`, `backends/apple/EidosHost.swift` and
+`backends/windows/appearance.h`. The [headless test](../../platforms/desktop/sidebar-view/tests/footer.rs)
+checks the emitted feedback commands, selection changes, palette changes,
+control identity and click delivery. Physical tracking, press cancellation,
+reduced-motion playback and hover pixels still need native verification.

@@ -305,3 +305,74 @@ fn idle_footer_tracks_the_selected_space_and_native_palette_in_place() {
         }
     }
 }
+
+fn feedback(ui: &mut Ui) -> std::collections::HashMap<u32, (u8, u32, u32, i32)> {
+    let mut commands = Commands::default();
+    let mut output = std::collections::HashMap::new();
+    // SAFETY: copy feedback values from this synchronous update batch.
+    unsafe {
+        assert_eq!(eidos_ui_updates(ui, &mut commands), 1);
+        for index in 0..commands.len {
+            let c = &*commands.data.add(index);
+            if c.op == 50 {
+                output.insert(c.id, (c.checked, c.kind, c.index, c.parent));
+            }
+        }
+    }
+    output
+}
+
+#[test]
+fn footer_feedback_follows_selection_and_palette_without_rebinding() {
+    for platform in [Platform::Mac, Platform::Windows] {
+        let mut footer = Footer { platform, ..data() };
+        let (mut ui, view, events) = mount(footer.clone());
+        let ids = |ui: &Ui| {
+            ["Downloads", "Space A", "Space B", "Create New"].map(|label| button(ui, label))
+        };
+        let controls = ids(&ui);
+        let [_, a, b, _] = controls;
+        let first = feedback(&mut ui);
+        let mac = platform == Platform::Mac;
+        for id in controls {
+            let expected = if !mac {
+                (1, 0x1a202b1f, 0x1a202b24, 140)
+            } else if id == a {
+                (2, 44, 58, 140)
+            } else {
+                (2, 20, 36, 140)
+            };
+            assert_eq!(first[&id], expected);
+        }
+        footer.selected = "B".into();
+        assert!(view.apply(Some(footer)));
+        let update = feedback(&mut ui);
+        if mac {
+            assert_eq!(update[&a], first[&b]);
+            assert_eq!(update[&b], first[&a]);
+        } else {
+            assert!(update.is_empty());
+        }
+        for (scheme, contrast, rgb) in [
+            (2, 0, 0xf5f7fa00u32),
+            (1, 1, 0xfada2200),
+            (1, 0, 0x1a202b00),
+        ] {
+            environment(&mut ui, scheme, contrast);
+            let update = feedback(&mut ui);
+            if mac {
+                // AppKit resolves its own adaptive label color.
+                assert!(update.is_empty());
+            } else {
+                for id in controls {
+                    assert_eq!(update[&id], (1, rgb | 31, rgb | 36, 140));
+                }
+            }
+        }
+        assert_eq!(ids(&ui), controls);
+        assert!(events.borrow().is_empty());
+        click(&mut ui, a);
+        assert_eq!(events.borrow().len(), 1);
+        assert_eq!(events.borrow()[0].action, Action::SelectSpace("A".into()));
+    }
+}
