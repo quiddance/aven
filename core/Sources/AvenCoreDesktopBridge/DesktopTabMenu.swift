@@ -159,7 +159,8 @@ final class DesktopTabMenu: CustomReflectable {
     private let access: DesktopSpaceAccess
     private weak var owner: DesktopWorkspace?
     private var active: Opening?
-    private var rename: Opening?
+    private enum Edit { case rename, icon }
+    private var handoff: (Edit, Opening)?
     private var website: DesktopWebsiteProfileMenu?
     private var move: DesktopMoveMenu?
     private var retired = false
@@ -178,7 +179,7 @@ final class DesktopTabMenu: CustomReflectable {
     }
 
     func retire() {
-        rename = nil
+        handoff = nil
         closeMenu()
     }
 
@@ -380,11 +381,16 @@ final class DesktopTabMenu: CustomReflectable {
         validate(source, resolving: nil)
     }
 
+    private func matches(_ row: AvenTab, original: AvenTab) -> Bool {
+        row == original && row.displayTitle.utf8.elementsEqual(original.displayTitle.utf8)
+            && row.icon.map { Data($0.utf8) } == original.icon.map { Data($0.utf8) }
+    }
+
     // The addressed submenu performs its own authoritative read during resolve.
     private func validate(_ source: Source, resolving child: UUID?) -> Bool {
         guard !retired else { return false }
         guard let active, let current = read(source), current == active,
-            current.row.displayTitle.utf8.elementsEqual(active.row.displayTitle.utf8),
+            matches(current.row, original: active.row),
             child == website?.session || website?.isCurrent(source.workspace) != false,
             child == move?.session || move?.isCurrent(source.workspace) != false
         else {
@@ -394,16 +400,26 @@ final class DesktopTabMenu: CustomReflectable {
         return true
     }
 
+    struct EditTarget {
+        let space, tab: UUID
+        let style: String
+        let icon: String?
+        fileprivate let title: String
+        fileprivate let read: (Source) -> Workspace?
+
+        func workspace(_ current: Source) -> Workspace? { read(current) }
+    }
+
     /// Consume the same row presentation exactly once. Throughout editing, admission
     /// requires the original active window, page/document (including same-URL loads),
-    /// mounted row and, on Windows, the still-valid inline token and row ticket.
+    /// mounted row and, on Windows, current row and action tickets.
     /// Sample binding.isCurrent(state, presentation: scope.generation) each time,
     /// including before presenting the field. Equal row contents alone never suffice.
-    func takeRename(_ current: Source) -> DesktopTabRename? {
-        guard let original = rename else { return nil }
-        rename = nil
-        let editor = DesktopTabRename(
-            scope: scope, tab: tab, style: original.evidence.style,
+    private func take(_ edit: Edit, current: Source) -> EditTarget? {
+        guard let (requested, original) = handoff, requested == edit else { return nil }
+        handoff = nil
+        let target = EditTarget(
+            space: scope.space, tab: tab, style: original.evidence.style, icon: original.row.icon,
             title: original.row.displayTitle
         ) { [self] source in
             // Recheck the addressed row without preparing sibling commands on every edit.
@@ -411,12 +427,21 @@ final class DesktopTabMenu: CustomReflectable {
                 let (snapshot, space, row, profile, index) = addressed(source),
                 snapshot.evidence == original.evidence, snapshot.macGrants == original.grants,
                 index == original.index, space.selectedTabID == original.selected, profile == original.profile,
-                row == original.row, row.displayTitle.utf8.elementsEqual(original.row.displayTitle.utf8),
+                matches(row, original: original.row),
                 snapshot.workspace.tabNavigation?[tab] == original.navigation
             else { return nil }
             return snapshot.workspace
         }
-        return editor.isCurrent(current) ? editor : nil
+        return target.workspace(current) != nil ? target : nil
+    }
+
+    func takeRename(_ current: Source) -> DesktopTabRename? {
+        guard let target = take(.rename, current: current) else { return nil }
+        return DesktopTabRename(scope: scope, tab: tab, style: target.style, title: target.title, read: target.read)
+    }
+
+    func takeIcon(_ current: Source) -> DesktopTabIcon? {
+        take(.icon, current: current).map(DesktopTabIcon.init)
     }
 
     /// A proposal never transfers native ticket ownership or executes a command.
@@ -439,11 +464,12 @@ final class DesktopTabMenu: CustomReflectable {
         guard isCurrent(current), let active else { return nil }
         if let editing = active.frame.editing {
             if editing.icon && bytes.elementsEqual((prefix + "icon").utf8) {
-                retire()
+                handoff = (.icon, active)
+                closeMenu()
                 return .icon(space: scope.space, tab: tab)
             }
             if editing.rename && bytes.elementsEqual((prefix + "rename").utf8) {
-                rename = active
+                handoff = (.rename, active)
                 closeMenu()
                 return .rename(space: scope.space, tab: tab)
             }

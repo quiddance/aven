@@ -1,6 +1,70 @@
 import AvenCore
 import Foundation
 
+struct DesktopIconChoice: Encodable {
+    let selected: Int
+    let emoji: String?
+
+    static func normalize(_ raw: String, windows: Bool) -> String {
+        windows ? raw : String(raw.prefix(1))
+    }
+}
+
+/// Every accepted presentation invalidates its predecessor. Only a submission's
+/// exact bytes can re-open a failed save, and any current edit revokes its ticket.
+final class DesktopEditorActions<Effect> {
+    let session = UUID()
+    private(set) var revision: UInt64 = 0
+    private var ticket: UInt64 = 0
+    private var pending: Effect?
+    private var submission: Data?
+    private(set) var retired = false
+    var active: Bool { !retired && revision > 0 && submission == nil }
+    var prefix: String { "1|\(session.uuidString)|\(revision)|" }
+
+    func retire() {
+        retired = true
+        pending = nil
+        submission = nil
+    }
+
+    func present(failedSave: Data?, encode: (Bool) -> Data?) -> Data? {
+        guard !retired, failedSave == submission else { return nil }
+        guard revision < .max, let bytes = encode(failedSave != nil) else {
+            retire()
+            return nil
+        }
+        submission = nil
+        pending = nil
+        revision += 1
+        return bytes
+    }
+
+    func beginEdit(_ observed: UInt64) -> Bool {
+        guard active, observed == revision else { return false }
+        pending = nil
+        return ticket < .max
+    }
+
+    func issue(_ effect: Effect) -> UInt64 {
+        ticket += 1
+        pending = effect
+        return ticket
+    }
+
+    func resolve(_ bytes: Data, cancel: Effect) -> Effect? {
+        guard active else { return nil }
+        if bytes.elementsEqual((prefix + "cancel").utf8) {
+            retire()
+            return cancel
+        }
+        guard let effect = pending, bytes.elementsEqual((prefix + "save|\(ticket)").utf8) else { return nil }
+        pending = nil
+        submission = bytes
+        return effect
+    }
+}
+
 /// One name form. The caller rechecks its own window and access before each
 /// operation. An opening binds one exact profile and authority until retirement.
 final class DesktopNameEditor<Authority: Equatable, Effect> {
@@ -10,11 +74,6 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         var newName = ""
     }
 
-    private struct Icons: Encodable {
-        let selected: Int
-        let emoji: String?
-    }
-
     private struct Frame: Encodable {
         let version = 1
         let session: UUID
@@ -22,7 +81,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         let style, mode, name: String
         let failed: Bool
         let profiles: Profiles?
-        let icons: Icons?
+        let icons: DesktopIconChoice?
     }
 
     private struct Opening {
@@ -46,30 +105,23 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         }
     }
 
-    private enum Phase { case initial, active, submitted, retired }
-    private var phase = Phase.initial
+    private let actions = DesktopEditorActions<Effect>()
     private var opening: Opening?
     private var profiles: Profiles?
-    private var icons: Icons?
+    private var icons: DesktopIconChoice?
     private var draft: String?
-    private var ticket: UInt64 = 0
-    private var pending: Effect?
-    private var submission: Data?
-
-    let session = UUID()
-    private(set) var revision: UInt64 = 0
+    var session: UUID { actions.session }
+    var revision: UInt64 { actions.revision }
     var authority: Authority? { opening?.authority }
-    var active: Bool { phase == .active }
-    var retired: Bool { phase == .retired }
+    var active: Bool { actions.active }
+    var retired: Bool { actions.retired }
 
     func retire() {
-        phase = .retired
+        actions.retire()
         opening = nil
         profiles = nil
         icons = nil
         draft = nil
-        pending = nil
-        submission = nil
     }
 
     func bind(
@@ -96,7 +148,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
             self.profiles = profiles
             icons = initialPreset(profile).map { index in
                 let text = editing && index == -1 ? profile.icon ?? "" : ""
-                return Icons(selected: index, emoji: emoji ? text : nil)
+                return DesktopIconChoice(selected: index, emoji: emoji ? text : nil)
             }
             draft = editing ? (initialText ?? profile.name) : ""
         }
@@ -104,16 +156,10 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
     }
 
     func present(failedSave: Data?) -> Data? {
-        guard opening != nil, failedSave == submission else { return nil }
-        submission = nil
-        pending = nil
-        guard let data = nextFrame(failed: failedSave != nil) else {
-            retire()
-            return nil
-        }
-        revision += 1
-        phase = .active
-        return data
+        guard opening != nil else { return nil }
+        let bytes = actions.present(failedSave: failedSave, encode: nextFrame)
+        if actions.retired { retire() }
+        return bytes
     }
 
     private func nextFrame(failed: Bool) -> Data? {
@@ -131,8 +177,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         revision observed: UInt64, name: String, choice: (selected: Int, newName: String)? = nil,
         preset: Int? = nil, emoji: String? = nil, propose: (String, AvenProfile) -> Effect?
     ) -> UInt64? {
-        guard let opening, active, observed == revision else { return nil }
-        pending = nil
+        guard let opening, actions.beginEdit(observed) else { return nil }
         draft = nil
         guard opening.accepts(name) else { return nil }
         if var profiles {
@@ -151,30 +196,20 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
                     || (profiles == nil && (preset == -1 || (preset == -2 && opening.style == "windows")))
             else { return nil }
             if let emoji, !opening.acceptsEmoji(emoji, selected: preset) { return nil }
-            icons = Icons(selected: preset, emoji: emoji)
+            icons = DesktopIconChoice(selected: preset, emoji: emoji)
         } else if preset != nil || emoji != nil {
             return nil
         }
         draft = name
         // A ticket must leave room to redisplay the complete draft on failure.
         if profiles != nil || icons != nil, nextFrame(failed: true) == nil { return nil }
-        guard let draft, ticket < .max, let effect = propose(draft, opening.profile) else { return nil }
-        pending = effect
-        ticket += 1
-        return ticket
+        guard let draft, let effect = propose(draft, opening.profile) else { return nil }
+        return actions.issue(effect)
     }
 
     func resolve(_ bytes: Data, cancel: Effect) -> Effect? {
-        guard active else { return nil }
-        let prefix = "1|\(session.uuidString)|\(revision)|"
-        if bytes.elementsEqual((prefix + "cancel").utf8) {
-            retire()
-            return cancel
-        }
-        guard let effect = pending, bytes.elementsEqual((prefix + "save|\(ticket)").utf8) else { return nil }
-        pending = nil
-        submission = bytes
-        phase = .submitted
-        return effect
+        let result = actions.resolve(bytes, cancel: cancel)
+        if actions.retired { retire() }
+        return result
     }
 }

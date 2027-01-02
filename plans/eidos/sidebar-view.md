@@ -196,3 +196,33 @@ Cancel and blur use explicit guarded calls pending Eidos event support.
 Native focus and selection, Mac disappearance, keyboard and IME routing,
 assistive feedback, persistence, motion and rendered comparisons remain
 open. The shipping sidebar still uses its original editor.
+
+## Change Icon · QUI-814
+
+The ordinary tab menu grants one form for the addressed tab. The existing
+[form](../../platforms/desktop/settings-view/src/profile_editor.rs) shares
+its Emoji field, validation, submission and retry handling with the other
+editors. Windows uses the existing named preset grid. Mac uses the eighteen
+emoji buttons from the tab dialog. Its saved value can also be a named
+symbol. Do not shorten that value on opening.
+
+- Mac saves the chosen emoji on Save. Use Website Icon proposes an
+  immediate reset. Empty input cannot be saved.
+- Windows stages Use Website Icon until Save. Invalid text receives
+  feedback on an attempted submission. A committed edit dismisses the
+  old error. After a failed save, only the exact submitted choice can
+  return for retry.
+- Both guard against submissions during text composition. A changed
+  grant invalidates the preview. The Windows browser can refresh a row
+  ticket after unrelated changes. The preview closes more conservatively.
+
+[DesktopTabIcon](../../core/Sources/AvenCoreDesktopBridge/DesktopTabIcon.swift)
+validates proposals on a workspace copy. It shares editor actions and
+the existing Windows validator. The source for this behavior on
+2 January 2027 UTC was Aven main `23767030`, TabSidebar.swift,
+SpacesManager.h, IconPicker, WorkspaceCommands.swift and DesktopSpacesManager.swift.
+See DesktopTabIconTests.swift, [view tests](../../platforms/desktop/settings-view/tests/profile_editor/tab_icon.rs)
+and [paired exercise](../../tools/eidos-settings-check/main.swift).
+The standalone menu and form stop before persistence. Attaching the
+dialog to the combined window, native emoji chooser, real text input,
+focus, motion and visual verification are separate work.

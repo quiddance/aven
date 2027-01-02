@@ -100,6 +100,7 @@ SWIFT = (
     "AvenCoreDesktopBridgeTests.DesktopShortcutPresentationTests",
     "AvenCoreDesktopBridgeTests.DesktopShortcutResetTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarIntentTests",
+    "AvenCoreDesktopBridgeTests.DesktopTabIconTests",
     "AvenCoreDesktopBridgeTests.DesktopTabMenuTests",
     "AvenCoreDesktopBridgeTests.DesktopTabRenameTests",
     "AvenCoreDesktopBridgeTests.DesktopSidebarSelectionTests",
@@ -366,7 +367,7 @@ def check_startup(swift, cargo):
 def check_settings(swift, cargo):
     exchange(*build_peers(swift, cargo, "settings", "search_exchange"))
     print(
-        "Settings: verified search, General, site rules, updates, Links, Profiles, Autofill, Shortcuts, Privacy, app icon presets, profile icon and emoji retries, New Space, Set Profile, New Folder, both Edit Pinned Page actions, Website Profile, Move to, Glance header and destinations, and Quick View actions",
+        "Settings: verified search, General, site rules, updates, Links, Profiles, Autofill, Shortcuts, Privacy, app icon presets, profile icon and emoji retries, New Space, Set Profile, New Folder, both Edit Pinned Page actions, Website Profile, Move to, Glance header and destinations, Quick View actions and Change Icon",
         flush=True,
     )
 

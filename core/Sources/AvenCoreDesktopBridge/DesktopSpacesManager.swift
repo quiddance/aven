@@ -234,7 +234,7 @@ func desktopPinnedAddressValid(_ text: String) -> Bool {
 }
 
 // Empty restores the website icon. A composed emoji is one Character.
-private func desktopTabIconValid(_ text: String) -> Bool {
+func desktopTabIconValid(_ text: String) -> Bool {
     text.isEmpty || (SpaceSymbols.accepts(text) && text.first?.isWhitespace == false)
 }
 

@@ -3,13 +3,14 @@ use crate::preferences::{choices, Object};
 use crate::profile_picker::valid_profile_labels;
 use crate::space_presets::PRESETS;
 mod preset_grid;
+mod tab_icon;
 use aven_desktop_identity::Id;
 use eidos::{
     batch, effect, on_cleanup, signal, style, untrack, ButtonVariant, ChoiceState, Justify, Memo,
     Signal, SubmitModifiers, Ui,
 };
 use serde::Deserialize;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -150,6 +151,7 @@ enum Target {
     NewFolder,
     AssignedProfile,
     PinnedUrl,
+    TabIcon,
 }
 
 struct Owner {
@@ -160,6 +162,7 @@ struct Owner {
     normalize: Option<Box<Normalize>>,
     validate: Box<Validate>,
     emit: Box<Emit>,
+    retry: RefCell<Option<Icons>>,
 }
 
 impl Owner {
@@ -238,6 +241,26 @@ impl ProfileEditor {
             Some(Box::new(has_template)),
             Some(Box::new(normalize)),
             move |rev, draft| validate(rev, &draft.fields[0], draft.preset, &draft.fields[1]),
+            emit,
+        )
+    }
+
+    /// Tab icons have no name field. The owner supplies committed text
+    /// normalization and a one-use save ticket for the whole icon draft.
+    pub fn mount_tab_icon(
+        ui: &mut Ui,
+        session: &str,
+        normalize: impl Fn(&str) -> String + 'static,
+        validate: impl Fn(u64, i32, &str) -> Option<u64> + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        Self::mount_for(
+            ui,
+            session,
+            Target::TabIcon,
+            None,
+            Some(Box::new(normalize)),
+            move |rev, draft| validate(rev, draft.preset, &draft.fields[1]),
             emit,
         )
     }
@@ -351,6 +374,7 @@ impl ProfileEditor {
             normalize,
             validate: Box::new(validate),
             emit: Box::new(emit),
+            retry: RefCell::new(None),
         });
         let frame = signal(None::<Rc<Frame>>);
         let pages = frame.clone();
@@ -378,17 +402,28 @@ impl ProfileEditor {
         if revision <= self.latest {
             return false;
         }
-        self.latest = revision;
         let next = bytes
             .filter(|bytes| bytes.len() <= 64 * 1024)
-            .and_then(|bytes| serde_json::from_slice::<Object<Frame>>(bytes).ok())
-            .map(|Object(frame)| frame)
+            .and_then(|bytes| {
+                if self.owner.target == Target::TabIcon {
+                    return tab_icon::decode(bytes);
+                }
+                serde_json::from_slice::<Object<Frame>>(bytes)
+                    .ok()
+                    .map(|Object(frame)| frame)
+            })
             .filter(|frame| {
                 frame.version == 1
                     && frame.session == self.owner.session
                     && frame.revision == revision
-                    && frame.valid(&self.owner)
+                    && if self.owner.target == Target::TabIcon {
+                        tab_icon::valid(frame, &self.owner, self.latest)
+                    } else {
+                        frame.valid(&self.owner)
+                    }
             });
+        self.owner.retry.take();
+        self.latest = revision;
         let valid = next.is_some();
         batch(|| {
             self.owner.active.set(valid.then_some(revision));
@@ -434,6 +469,7 @@ enum Change {
     Selection,
     Field(usize, String),
     Preset(i32),
+    Emoji(&'static str),
 }
 
 struct Form {
@@ -489,6 +525,10 @@ impl Form {
         !self.mac && self.owner.target == Target::Profile
     }
 
+    fn windows_tab_icon(&self) -> bool {
+        !self.mac && self.owner.target == Target::TabIcon
+    }
+
     fn active(&self) -> bool {
         self.owner.active.get() == Some(self.revision)
     }
@@ -512,6 +552,9 @@ impl Form {
             if self.windows_profile() {
                 self.feedback
                     .set(if token.is_some() { "" } else { INVALID });
+            }
+            if self.windows_tab_icon() {
+                self.feedback.set("");
             }
             self.ticket.set(token);
         }
@@ -540,7 +583,7 @@ impl Form {
             match change {
                 Change::Field(1, raw) if self.owner.normalize.is_some() => {
                     let text = (self.owner.normalize.as_ref().unwrap())(&raw);
-                    if !text.is_empty() {
+                    if !text.is_empty() || (self.mac && self.owner.target == Target::TabIcon) {
                         draft.preset = -1;
                     } else if !draft.fields[1].is_empty() {
                         draft.preset = if self.mac { CIRCLE } else { RESET_PROFILE };
@@ -555,6 +598,11 @@ impl Form {
                     }
                 }
                 Change::Field(field, value) => draft.fields[field] = value,
+                Change::Emoji(icon) => {
+                    self.emoji_generation.set(self.emoji_generation.get() + 1);
+                    draft.fields[1] = icon.into();
+                    self.text[1].set(icon.into());
+                }
                 Change::Preset(preset) => {
                     if self.owner.normalize.is_some() {
                         self.emoji_generation.set(self.emoji_generation.get() + 1);
@@ -587,7 +635,9 @@ impl Form {
                 && self.selection() == Some(draft.selected)
                 && ready(0)
                 && (!(self.inline() || self.owner.normalize.is_some()) || ready(1))
-                && (self.owner.target == Target::PinnedUrl || self.ticket.get().is_some())
+                && (self.owner.target == Target::PinnedUrl
+                    || self.windows_tab_icon()
+                    || self.ticket.get().is_some())
         })
     }
 
@@ -608,9 +658,20 @@ impl Form {
             if self.windows_profile() {
                 self.feedback.set("Saving changes…");
             }
+            if self.windows_tab_icon() {
+                self.owner
+                    .retry
+                    .replace(Some(self.committed.with(|draft| Icons {
+                        selected: draft.preset,
+                        emoji: Some(draft.fields[1].clone()),
+                    })));
+            }
             self.owner.send(self.revision, &format!("save|{ticket}"));
-        } else if self.owner.target == Target::PinnedUrl {
-            self.feedback.set(if self.mac {
+        } else {
+            // Settled input can be submitted for feedback without a save ticket.
+            self.feedback.set(if self.windows_tab_icon() {
+                "Choose an icon, enter one emoji or use the website icon."
+            } else if self.mac {
                 "Enter a valid browser address."
             } else {
                 "Enter a full address, such as https://example.com."
@@ -639,6 +700,8 @@ impl Form {
             field.input_options(true, !self.mac);
             if self.mac {
                 field.input_placeholder(|| "☺".into());
+            } else if self.owner.target == Target::TabIcon {
+                field.input_placeholder(|| "Emoji".into());
             }
         }
         if self.windows_profile() {
@@ -678,7 +741,7 @@ impl Form {
                 form.save();
             }
         });
-        if index == 0 {
+        if index == 0 || (self.windows_tab_icon() && generation == 0) {
             field.request_focus();
         }
     }
@@ -726,14 +789,19 @@ impl Form {
                 move |ui, _| form.field(ui, 1),
             );
         };
+        if self.mac && self.owner.target == Target::TabIcon {
+            tab_icon::mac_grid(ui, self, emoji);
+            return;
+        }
+        let reset = match self.owner.target {
+            Target::NewSpace => ("Use Default", CIRCLE),
+            Target::TabIcon => ("Use Website Icon", RESET_PROFILE),
+            _ => ("Use Default", RESET_PROFILE),
+        };
         preset_grid::render(
             ui,
             self.mac,
-            (!self.mac).then_some(if self.owner.target == Target::NewSpace {
-                CIRCLE
-            } else {
-                RESET_PROFILE
-            }),
+            (!self.mac).then_some(reset),
             self.owner
                 .normalize
                 .as_ref()
@@ -784,15 +852,16 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
     let target = owner.target;
     let (title, primary) = match target {
         Target::PinnedUrl => ("Edit Pinned Page", "Save"),
+        Target::TabIcon => ("Change Icon", "Save"),
         Target::NewSpace => ("New Space", "Create"),
         Target::NewFolder => ("New Folder", "Create"),
         Target::AssignedProfile => ("New Profile", "Create"),
         Target::Profile if page.mode == Mode::Edit => ("Edit Profile", "Save"),
         Target::Profile => ("New Profile", "Create Profile"),
     };
-    let pinned = target == Target::PinnedUrl;
-    let width = if pinned { 350 } else { 460 };
-    let (padding, gap) = if pinned && mac { (26, 18) } else { (24, 20) };
+    let compact = matches!(target, Target::PinnedUrl | Target::TabIcon);
+    let width = if compact { 350 } else { 460 };
+    let (padding, gap) = if compact && mac { (26, 18) } else { (24, 20) };
     let height = match (target, mac) {
         (Target::NewFolder, true) => 260,
         (Target::NewSpace, true) => 620,
@@ -813,7 +882,7 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                     Target::AssignedProfile => Some("This Space’s tabs will reopen with separate cookies and sign-ins."),
                     Target::NewSpace => Some("A place for your tabs, pins, and folders."),
                     Target::Profile => Some("Keep sign-ins, history, and extensions separate."),
-                    Target::PinnedUrl => None,
+                    Target::PinnedUrl | Target::TabIcon => None,
                 };
                 if let Some(subtitle) = subtitle.filter(|_| mac) {
                     ui.text(move || subtitle.into())
@@ -827,13 +896,15 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                     (Target::Profile, true) => "The profile could not be saved. Try again.",
                     (Target::Profile, false) => FAILED,
                     (Target::NewSpace, true) => "The Space was not created. Check the profile and VPN connection, then try again.",
-                    (Target::NewFolder | Target::AssignedProfile | Target::PinnedUrl, true) => unreachable!(),
+                    (Target::NewFolder | Target::AssignedProfile | Target::PinnedUrl | Target::TabIcon, true) => unreachable!(),
                     (_, false) => "The change was not applied. Please try again.",
                 });
             }
             ui.scroll(style! {grow:1,shrink:1,min_height:0}, |ui| {
-                ui.column(style! {gap:6}, |ui| {
+                let tab = target == Target::TabIcon;
+                ui.column(style! {gap:if tab {gap} else {6}}, |ui| {
                     let caption = match (target, mac) {
+                        (Target::TabIcon, _) => None,
                         (Target::PinnedUrl, false) => Some("Saved URL"),
                         (Target::PinnedUrl, true) => None,
                         (Target::Profile, _) | (_, true) => Some("Name"),
@@ -843,7 +914,7 @@ fn render(ui: &mut Ui, page: &Frame, owner: Rc<Owner>) {
                         ui.decorative_text(move || caption.into())
                             .style(move || style! {secondary_text:mac});
                     }
-                    form.field(ui, 0);
+                    if !tab { form.field(ui, 0); }
                     if page.icons.is_some() { form.icons(ui); }
                     form.profiles(ui, mac);
                     if !mac && target == Target::AssignedProfile {

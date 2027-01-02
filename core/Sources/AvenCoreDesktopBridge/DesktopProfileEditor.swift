@@ -50,7 +50,7 @@ final class DesktopProfileEditor {
 
     /// Normalize only committed input. Validation independently checks the supplied draft.
     func normalizeEmoji(_ raw: String) -> String {
-        windows ? raw : String(raw.prefix(1))
+        DesktopIconChoice.normalize(raw, windows: windows)
     }
 
     func retire() { editor.retire() }
