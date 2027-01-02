@@ -266,4 +266,31 @@ fn main() {
         }
         assert_eq!(click(&mut ui, tile), 1);
     }
+
+    for platform in [Platform::Mac, Platform::Windows] {
+        let window = line();
+        let space = line();
+        let token = line();
+        assert!(view.apply(&window, &space, Some((&token, line().as_bytes()))));
+        let pin = node(&ui, "Pinned");
+        let regular = node(&ui, "Regular, Active");
+        for (role, kind) in [("pin", "favicon"), ("regular", "globe")] {
+            let frame = line();
+            let metadata: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            let bytes: Vec<u8> = serde_json::from_str(&line()).unwrap();
+            assert_eq!(metadata["role"], role);
+            assert_eq!(metadata["kind"], kind);
+            assert!(view.apply_row_icon(
+                platform,
+                &token,
+                metadata["tab"].as_str().unwrap(),
+                1,
+                Some((frame.as_bytes(), &bytes))
+            ));
+        }
+        assert_eq!(ui.inspect().iter().filter(|n| n.kind == 9).count(), 1);
+        assert_eq!(node(&ui, "Pinned"), pin);
+        assert_eq!(node(&ui, "Regular, Active"), regular);
+        assert_eq!(click(&mut ui, pin), 1);
+    }
 }

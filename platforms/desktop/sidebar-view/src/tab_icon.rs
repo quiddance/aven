@@ -2,15 +2,33 @@
 //! Images arrive as bounded encoded bytes, never paths or network locations.
 use super::{
     footer::{catalog_icon, Platform},
-    Action, Control, Id, SidebarView,
+    Action, Control, Id, Item, Row, SidebarView,
 };
-use aven_menu_view::{valid_text, Object};
+use aven_menu_view::{present, valid_text, Object};
 use eidos::{signal, style, Align, Image, ImageFit, ImageSource, ImageStatus, Memo, Signal, Ui};
 use serde::Deserialize;
 use std::{collections::HashMap, rc::Rc};
 
 #[path = "../../settings-view/src/space_presets.rs"]
 mod space_presets;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Role {
+    Essential,
+    Pin,
+    Regular,
+}
+
+impl Role {
+    pub fn for_row(row: &Row) -> Option<Self> {
+        match row {
+            Row::Essential { .. } => Some(Self::Essential),
+            Row::Pin { .. } | Row::FolderPin { .. } => Some(Self::Pin),
+            Row::Regular { .. } => Some(Self::Regular),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,8 +42,12 @@ struct Frame {
     style: String,
     kind: String,
     icon: String,
-    label: String,
-    help: String,
+    #[serde(default, deserialize_with = "present")]
+    role: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    label: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    help: Option<String>,
 }
 
 #[derive(PartialEq)]
@@ -86,22 +108,34 @@ pub(super) struct Face {
     presentation: Id,
     revision: u64,
     icon: TabIcon,
+    mac: bool,
+    bytes: usize,
     label: String,
     help: String,
 }
 
 impl Frame {
-    fn face(self, platform: Platform, revision: u64, bytes: &[u8]) -> Option<Rc<Face>> {
+    fn face(self, platform: Platform, role: Role, revision: u64, bytes: &[u8]) -> Option<Rc<Face>> {
         let mac = platform == Platform::Mac;
         if self.version != 1
             || self.revision != revision
             || self.style != if mac { "mac" } else { "windows" }
-            || !valid_text(&self.label, 4096)
-            || !(valid_text(&self.help, 4096) || !mac && self.help.is_empty())
             || (self.kind != "favicon" && !bytes.is_empty())
         {
             return None;
         }
+        let (label, help) = match (role, self.role.as_deref(), self.label, self.help) {
+            (Role::Essential, None, Some(label), Some(help))
+                if valid_text(&label, 4096)
+                    && (valid_text(&help, 4096) || !mac && help.is_empty()) =>
+            {
+                (label, help)
+            }
+            (Role::Pin, Some("pin"), None, None) | (Role::Regular, Some("regular"), None, None) => {
+                (String::new(), String::new())
+            }
+            _ => return None,
+        };
         let icon = match self.kind.as_str() {
             "globe" if self.icon.is_empty() => TabIcon::Globe,
             "folio" if self.icon.is_empty() => TabIcon::Folio,
@@ -123,14 +157,87 @@ impl Frame {
             presentation: self.presentation,
             revision,
             icon,
-            label: self.label,
-            help: self.help,
+            label,
+            help,
+            mac,
+            bytes: bytes.len(),
         }))
     }
 }
 
 pub(super) type Current = Memo<Option<Rc<Face>>>;
-pub(super) type Faces = Signal<HashMap<String, (u64, Option<Rc<Face>>)>>;
+#[derive(Clone, PartialEq)]
+pub(super) struct Slot {
+    revision: u64,
+    role: Role,
+    pub face: Option<Rc<Face>>,
+}
+
+pub(super) type Faces = Signal<HashMap<String, Slot>>;
+
+fn target(c: &Control) -> Option<(&str, Role)> {
+    match &c.intent.action {
+        Action::Activate(id) if c.editor.is_none() => Some((id, c.icon_role?)),
+        _ => None,
+    }
+}
+
+pub(super) fn retain_current(faces: &Faces, rows: &[Item]) {
+    let visible: HashMap<_, _> = rows
+        .iter()
+        .flat_map(|r| &r.controls)
+        .filter_map(target)
+        .collect();
+    faces.update(|map| {
+        for (id, slot) in map {
+            if visible.get(id.as_str()) != Some(&slot.role) {
+                slot.face = None;
+            }
+        }
+    });
+}
+
+pub(super) fn current(control: &Signal<Control>, faces: Faces) -> Option<Current> {
+    let id = control.with(|c| target(c).map(|(id, _)| id.to_owned()))?;
+    Some(eidos::memo(move || {
+        faces.with(|map| map.get(&id).and_then(|slot| slot.face.clone()))
+    }))
+}
+
+impl Face {
+    pub fn row_style(&self, style: &mut eidos::Style) {
+        style.gap_x = Some(0.);
+        if self.mac {
+            style.padding_x = Some(0.);
+            style.padding_y = Some(0.);
+        }
+    }
+}
+
+pub(super) fn row_content(ui: &mut Ui, control: Signal<Control>, face: Current) {
+    let status = control.clone();
+    let visible = face.clone();
+    let leading = ui.for_each_keyed(
+        move || face.get().into_iter().collect(),
+        |art| (art.presentation.as_str().to_owned(), art.revision),
+        |ui, art| {
+            let art = art.get();
+            let slot = if art.mac {
+                style! {width:37,height:37,align:Align::Center,justify_items:Align::Center}
+            } else {
+                style! {width:27,height:16,align:Align::Center,justify_items:Align::Start}
+            };
+            ui.stack(slot, |ui| art.icon.render(ui, 16.));
+        },
+    );
+    leading.style(|| style! {shrink:0});
+    leading.visible(move || visible.with(Option::is_some));
+    ui.text(move || control.with(|item| item.title.clone()))
+        .style(
+            || style! {character_ellipsis:true,min_width:0,grow:1,shrink:1,inset_free_text:true},
+        );
+    ui.text(move || status.with(|item| item.status.clone()));
+}
 
 impl SidebarView {
     /// Apply one tile's metadata and separate encoded favicon. A current withdrawal
@@ -143,13 +250,48 @@ impl SidebarView {
         revision: u64,
         delivery: Option<(&[u8], &[u8])>,
     ) -> bool {
+        self.apply_icon(platform, presentation, tab, revision, delivery, true)
+    }
+
+    /// Ordinary pin and regular artwork cannot change the sidebar's row name or action.
+    pub fn apply_row_icon(
+        &self,
+        platform: Platform,
+        presentation: &str,
+        tab: &str,
+        revision: u64,
+        delivery: Option<(&[u8], &[u8])>,
+    ) -> bool {
+        self.apply_icon(platform, presentation, tab, revision, delivery, false)
+    }
+
+    fn apply_icon(
+        &self,
+        platform: Platform,
+        presentation: &str,
+        tab: &str,
+        revision: u64,
+        delivery: Option<(&[u8], &[u8])>,
+        tile: bool,
+    ) -> bool {
         let binding = &self.counts;
         let faces = &binding.faces;
         if revision == 0
             || binding.platform.get().is_some_and(|p| p != platform)
             || faces.with(|map| {
-                map.get(tab)
-                    .map_or(map.len() >= 12, |(latest, _)| revision <= *latest)
+                if let Some(slot) = map.get(tab) {
+                    if revision <= slot.revision {
+                        return true;
+                    }
+                    if (slot.role == Role::Essential) == tile {
+                        return false;
+                    }
+                }
+                // Include withdrawn revision markers in each presentation's limit.
+                map.values()
+                    .filter(|s| (s.role == Role::Essential) == tile)
+                    .count()
+                    >= if tile { 12 } else { 256 }
             })
         {
             return false;
@@ -161,27 +303,52 @@ impl SidebarView {
             let Object(frame) = serde_json::from_slice::<Object<Frame>>(metadata).ok()?;
             Some((frame, bytes))
         });
-        let current = self.items.with(|rows| {
-            rows.iter().filter_map(super::Item::essential).any(|tile| {
-                let intent = &tile.intent;
-                matches!(&intent.action, Action::Activate(id) if id == tab)
-                    && intent.presentation == presentation
-                    && frame.as_ref().is_none_or(|(f, _)| {
-                        f.presentation.as_str() == presentation
-                            && f.tab.as_str() == tab
-                            && f.window.as_str() == intent.window
-                            && f.space.as_str() == intent.space
-                    })
-            })
+        let role = self.items.with(|rows| {
+            rows.iter()
+                .flat_map(|row| &row.controls)
+                .find_map(|control| {
+                    let (id, role) = target(control)?;
+                    let intent = &control.intent;
+                    (id == tab
+                        && (role == Role::Essential) == tile
+                        && intent.presentation == presentation
+                        && frame.as_ref().is_none_or(|(f, _)| {
+                            f.presentation.as_str() == presentation
+                                && f.tab.as_str() == tab
+                                && f.window.as_str() == intent.window
+                                && f.space.as_str() == intent.space
+                        }))
+                    .then_some(role)
+                })
         });
-        if !current {
+        let Some(role) = role else {
             return false;
-        }
-        let face = frame.and_then(|(f, bytes)| f.face(platform, revision, bytes));
+        };
+        let face = frame.and_then(|(f, bytes)| {
+            if !tile && !bytes.is_empty() {
+                let retained = faces.with(|map| {
+                    map.iter()
+                        .filter(|(id, slot)| id.as_str() != tab && slot.role != Role::Essential)
+                        .filter_map(|(_, slot)| slot.face.as_ref().map(|face| face.bytes))
+                        .sum::<usize>()
+                });
+                if bytes.len() > (8 << 20) - retained {
+                    return None;
+                }
+            }
+            f.face(platform, role, revision, bytes)
+        });
         let valid = face.is_some();
         binding.platform.set(Some(platform));
         faces.update(|map| {
-            map.insert(tab.to_owned(), (revision, face));
+            map.insert(
+                tab.to_owned(),
+                Slot {
+                    revision,
+                    role,
+                    face,
+                },
+            );
         });
         valid
     }

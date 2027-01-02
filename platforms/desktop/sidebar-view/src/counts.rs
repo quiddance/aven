@@ -57,8 +57,8 @@ impl Binding {
     pub fn withdraw(&self) {
         self.badges.set(Vec::new());
         self.faces.update(|map| {
-            for (_, face) in map.values_mut() {
-                *face = None;
+            for slot in map.values_mut() {
+                slot.face = None;
             }
         });
     }
@@ -86,13 +86,7 @@ impl Binding {
             // A moved or removed Essential cannot regain a previous count by
             // subsequently returning to the same presentation.
             let tabs = essential_ids(rows);
-            self.faces.update(|map| {
-                for (id, (_, face)) in map {
-                    if !tabs.contains(id.as_str()) {
-                        *face = None;
-                    }
-                }
-            });
+            tab_icon::retain_current(&self.faces, rows);
             self.badges
                 .update(|badges| badges.retain(|b| tabs.contains(b.tab.as_str())));
         }
@@ -191,20 +185,16 @@ pub(super) struct Tile {
 }
 
 impl Tile {
-    pub fn new(control: &Signal<Control>, binding: &Binding) -> Self {
+    pub fn new(control: &Signal<Control>, binding: &Binding, face: tab_icon::Current) -> Self {
         let Action::Activate(tab) = control.with(|c| c.intent.action.clone()) else {
             unreachable!()
         };
         let badges = binding.badges.clone();
-        let icons = binding.faces.clone();
-        let id = tab.clone();
         Self {
             count: eidos::memo(move || {
                 badges.with(|values| values.iter().find(|b| b.tab == tab).cloned())
             }),
-            face: eidos::memo(move || {
-                icons.with(|map| map.get(&id).and_then(|(_, face)| face.clone()))
-            }),
+            face,
         }
     }
 }

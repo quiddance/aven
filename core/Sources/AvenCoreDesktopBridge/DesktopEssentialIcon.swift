@@ -3,7 +3,9 @@ import Foundation
 
 /// Synchronous, non-persistent delivery. The UI decodes the bounded saved bytes
 /// and uses a globe if unsupported. Live page images need a separate adapter.
-struct DesktopEssentialIcon: CustomReflectable {
+struct DesktopSidebarIcon: CustomReflectable {
+    enum Role: String, Encodable { case pin, regular }
+
     let metadata: Data
     let image: Data
     var customMirror: Mirror { Mirror(self, children: [:]) }
@@ -12,26 +14,37 @@ struct DesktopEssentialIcon: CustomReflectable {
         let version = 1
         let window, space, presentation, tab: UUID
         let revision: UInt64
-        let style, label, help, kind, icon: String
+        let style: String
+        let role: Role?
+        let label, help: String?
+        let kind, icon: String
     }
 
     init?(
         page: AvenTab, source: DesktopDynamicPreview.Source, presentation: UUID, revision: UInt64,
-        previewAvailable: Bool
+        previewAvailable: Bool, role: Role? = nil
     ) {
-        let title =
-            page.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Untitled Tab" : page.displayTitle
-        let label = (page.isSharedEssential ? "Shared Essential " : "Essential ") + title
-        guard label.utf8.count <= 4096,
-            !label.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
-        else { return nil }
-        let help: String
-        switch source.host {
-        case .mac: help = page.isSharedEssential ? title + " · Shared across Spaces" : title
-        case .windows: help = previewAvailable ? "" : (page.isSharedEssential ? label : title)
+        let label, help: String?
+        if role != nil {
+            label = nil
+            help = nil
+        } else {
+            let title =
+                page.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Untitled Tab" : page.displayTitle
+            let name = (page.isSharedEssential ? "Shared Essential " : "Essential ") + title
+            guard name.utf8.count <= 4096,
+                !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+            else { return nil }
+            label = name
+            let tooltip: String
+            switch source.host {
+            case .mac: tooltip = page.isSharedEssential ? title + " · Shared across Spaces" : title
+            case .windows: tooltip = previewAvailable ? "" : (page.isSharedEssential ? name : title)
+            }
+            guard tooltip.utf8.count <= 4096 else { return nil }
+            help = tooltip
         }
-        guard help.utf8.count <= 4096 else { return nil }
 
         let kind: String
         var icon = ""
@@ -53,9 +66,30 @@ struct DesktopEssentialIcon: CustomReflectable {
         let frame = Frame(
             window: source.state.windowID, space: source.state.spaceID,
             presentation: presentation, tab: page.id, revision: revision, style: source.host.rawValue,
-            label: label, help: help, kind: kind, icon: icon)
+            role: role, label: label, help: help, kind: kind, icon: icon)
         guard let data = try? JSONEncoder().encode(frame), data.count <= 32768 else { return nil }
         metadata = data
         image = bytes
+    }
+}
+
+/// Bounded to one presentation. Even a withdrawal keeps its revision, so a
+/// delayed completion cannot revive an older image. No image data is retained.
+struct DesktopRowIconBudget {
+    private var slots: [UUID: (revision: UInt64, bytes: Int)] = [:]
+
+    mutating func issue(_ tab: UUID, revision: UInt64) -> Bool {
+        guard revision > (slots[tab]?.revision ?? 0), slots[tab] != nil || slots.count < 256 else { return false }
+        slots[tab] = (revision, 0)
+        return true
+    }
+
+    mutating func reserve(_ tab: UUID, revision: UInt64, bytes: Int) -> Bool {
+        guard slots[tab]?.revision == revision, (0...desktopFaviconByteLimit).contains(bytes) else { return false }
+        // A Mac completion replaces the original reservation with the prepared PNG size.
+        let others = slots.reduce(0) { $0 + ($1.key == tab ? 0 : $1.value.bytes) }
+        guard bytes <= (8 << 20) - others else { return false }
+        slots[tab] = (revision, bytes)
+        return true
     }
 }

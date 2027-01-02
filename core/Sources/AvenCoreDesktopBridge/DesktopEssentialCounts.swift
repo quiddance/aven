@@ -7,6 +7,7 @@ struct DesktopEssentialScope {
     let context: UInt64
     let space: AvenSpace
     let tiles: [UUID]
+    private let visible: SidebarSnapshot
     private let reads: DesktopIntegrationReads
 
     init?(_ owner: DesktopWorkspace, state: DesktopSidebarState) {
@@ -21,10 +22,23 @@ struct DesktopEssentialScope {
         else { return nil }
         self.context = context
         self.space = space
+        visible = rows
         reads = owner.integrations.reads
         tiles = rows.rows.compactMap { row in
             if case .tab(let item, .essentials) = row.content { return item.id }
             return nil
+        }
+    }
+
+    /// Only the actual sidebar projection can authorize a folder child.
+    func contains(_ tab: UUID, role: DesktopSidebarIcon.Role?) -> Bool {
+        guard let role else { return tiles.contains(tab) }
+        return visible.rows.contains { row in
+            switch row.content {
+            case .tab(let item, .pins), .tab(let item, .folder(_)): return role == .pin && item.id == tab
+            case .tab(let item, .tabs): return role == .regular && item.id == tab
+            default: return false
+            }
         }
     }
 

@@ -24,7 +24,7 @@ unsafe extern "C" fn measure(_: *mut std::ffi::c_void, _: u32, _: f32, _: f32) -
 }
 
 // Retain unchanged absolute frames across deliveries and viewport resizes.
-fn layout(ui: &mut Ui, width: f32, frames: &mut HashMap<u32, Frame>) {
+pub(super) fn layout(ui: &mut Ui, width: f32, frames: &mut HashMap<u32, Frame>) {
     let mut changed = Frames::default();
     // SAFETY: Copy the layout before any subsequent call on this owned root.
     unsafe {
