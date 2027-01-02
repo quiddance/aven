@@ -35,6 +35,7 @@ type Edit = Box<dyn Fn(&str, u64, &str) -> bool>;
 pub(super) struct Binding {
     rows: Signal<Vec<Item>>,
     last: RefCell<Option<String>>,
+    serial: Cell<u64>,
     edit: Edit,
     emit: tab_menu::Emit,
 }
@@ -48,6 +49,7 @@ impl Binding {
         Rc::new(Self {
             rows,
             last: RefCell::new(None),
+            serial: Cell::new(0),
             edit: Box::new(edit),
             emit: Box::new(emit),
         })
@@ -100,11 +102,14 @@ impl Binding {
             {
                 return None;
             }
+            let serial = self.serial.get().checked_add(1)?;
+            self.serial.set(serial);
             *last = Some(frame.session.as_str().to_owned());
             Some((
                 index,
                 Editor(Rc::new(State {
                     owner: Rc::downgrade(self),
+                    serial,
                     text: signal(frame.draft.clone()),
                     committed: RefCell::new(frame.draft.clone()),
                     revision: signal(1),
@@ -161,6 +166,7 @@ enum Phase {
 }
 
 struct State {
+    serial: u64,
     owner: Weak<Binding>,
     frame: Frame,
     text: Signal<String>,
@@ -180,8 +186,10 @@ impl PartialEq for Editor {
 }
 
 impl Editor {
-    pub fn key(&self) -> String {
-        self.0.frame.session.as_str().to_owned()
+    // Session strings can repeat across batched replacements. Only retries
+    // of the same grant may retain its native draft and callbacks.
+    pub fn key(&self) -> u64 {
+        self.0.serial
     }
 
     fn retry(&self, frame: &Frame) -> bool {
@@ -202,6 +210,12 @@ impl Editor {
         {
             return false;
         }
+        // A Return submission can lose focus while awaiting the save.
+        // That focus cycle belongs to the previous revision.
+        let Some(field) = state.field.borrow().clone() else {
+            return false;
+        };
+        field.had_focus.set(field.focused.get());
         state.phase.set(Phase::Ready);
         state.revision.set(frame.revision);
         true
