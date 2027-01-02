@@ -788,3 +788,10 @@ The [Swift](../../tools/eidos-sidebar-check/main.swift) and
 [Rust](../../platforms/desktop/sidebar-view/examples/sidebar_exchange.rs)
 peers request a move to the second identically named folder and check
 replay and workspace integrity on both layouts.
+
+## Shared tab icon slot · QUI-865
+
+The sidebar and composed Archived Tabs rows now use the [same icon slot
+and globe](../../platforms/desktop/components/tab_icon.rs). The original
+sidebar code still selects and decodes eligible images. [Archived Tabs](library-results.md#shared-tab-artwork--qui-865)
+currently exercises the fallback without any image grant.

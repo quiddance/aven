@@ -93,3 +93,31 @@ pixels and delivery to a live browser remain unverified.
 | Mac executable | `e5773fe1bd77d0018ea390a246b518807b0fee2d16fc10ea1fb1b216db2a00e3` |
 | Windows executable | `9068a40da5a807f2d2e6974c892bec32837a163df16fccda7765d262d9819d8a` |
 | Windows receipt | `eeee7a2fc21cbf767b4e3b930f2e0a640ec3bd86a867bcd0adca3dafa231c098` |
+
+## Shared tab artwork · QUI-865
+
+Source review on 2 January 2027 UTC used Mac TabSidebar.swift,
+Windows SidebarIcons.h and both LibraryView implementations at
+Aven `40c5a02f`. Both clients show a globe when no usable icon is
+available. The [shared icon slot](../../platforms/desktop/components/tab_icon.rs)
+now renders this fallback for the [sidebar](../../platforms/desktop/sidebar-view/src/tab_icon.rs)
+and composed archive results. The existing sidebar still owns its
+authorization, artwork choices, encoded bytes and decoder lifetime.
+The archived row uses a leading 16-unit slot and 14-unit decorative
+globe. Its title still names the only restore button. No live icon data,
+page lookup, profile access or image requests enter the archive fixture.
+
+At `89076d1a` on Eidos `20a9906b`, both guests passed twice.
+AppKit checked the globe before the title, its accessibility exclusion
+and removal on navigation. WinUI counted a globe in each row, verified
+enabled and disabled examples, and checked removal on search. The WinUI
+glyph checks do not establish placement or rendered pixel equality.
+The reference asset directories remained identical to main. The five
+Windows visual builder unit tests passed. Real favicon delivery, custom
+icons, decoding failures in live data and native appearance remain open.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Mac executable | `a49b14db25c6fe3ab6d09f890974191843702e592d90386d57a5ad63f3ec2d56` |
+| Windows executable | `7cb443ac0f938d98969652dcfa7cd9c4f805b2552cdf2071f0ed1ee88a9cc5bc` |
+| Windows receipt | `303e2f8a819b1ad88476199898aad6e0e46f3a027d006869a9e3d8d216370718` |

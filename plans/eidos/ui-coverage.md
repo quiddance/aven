@@ -1,6 +1,6 @@
 # Eidos UI coverage · 2 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-864. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-865. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
@@ -55,7 +55,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 
 ## Limits of the count
 
-- QUI-851 through QUI-864 extend existing Recent Downloads, Library, file action, search, Media and archive groups. The [workspace](workspace-navigation.md#downloads-in-the-workspace--qui-861) uses one [header](library-field.md#shared-search-header--qui-863) and [shared result messages](library-results.md#shared-empty-results--qui-862). The [restore rows](library-results.md#composed-restore-rows--qui-864) extend the existing archive group. The [empty Downloads comparison](download-view.md#header-spacing-and-compact-filter--qui-860) still differs from main. These changes add no new inventory group.
+- QUI-851 through QUI-864 extend existing Recent Downloads, Library, file action, search, Media and archive groups. The [workspace](workspace-navigation.md#downloads-in-the-workspace--qui-861) uses one [header](library-field.md#shared-search-header--qui-863) and [shared result messages](library-results.md#shared-empty-results--qui-862). The [restore rows](library-results.md#composed-restore-rows--qui-864) and [shared globe](library-results.md#shared-tab-artwork--qui-865) extend the existing archive group. The [empty Downloads comparison](download-view.md#header-spacing-and-compact-filter--qui-860) still differs from main. These changes add no new inventory group.
 
 - [Workspace navigation](workspace-navigation.md) covers fitting Spaces, the Library rail and card actions. Overflow, press timing, gestures, card editing and live profile access remain open.
 - QUI-845 reuses [sidebar artwork](window-owner.md#sidebar-artwork-in-the-window--qui-845) in the regular window. The Essential and tab groups already include these icons.
