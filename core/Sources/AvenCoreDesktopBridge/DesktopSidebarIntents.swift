@@ -25,6 +25,22 @@ final class DesktopSidebarBinding {
     private weak var owner: DesktopWorkspace?
     private let window: UUID
     private var current: Stamp?
+    private weak var preview: DesktopFolderPreview?
+
+    /// A sibling header replaces the old preview even if the sidebar rows did not change.
+    func folderContent(_ candidate: DesktopFolderPreview, source: DesktopFolderPreview.Source) -> DesktopFolderPreview
+        .Content?
+    {
+        guard let owner, isCurrent(source.state, presentation: candidate.presentation),
+            candidate.revision == 0 || candidate === preview,
+            let content = candidate.content(owner: owner, source: source)
+        else { return nil }
+        if preview !== candidate {
+            preview?.retire()
+            preview = candidate
+        }
+        return content
+    }
 
     init(owner: DesktopWorkspace, window: UUID) {
         self.owner = owner
@@ -32,6 +48,8 @@ final class DesktopSidebarBinding {
     }
 
     func retire() {
+        preview?.retire()
+        preview = nil
         current = nil
     }
 

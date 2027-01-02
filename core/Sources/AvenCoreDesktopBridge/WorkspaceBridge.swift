@@ -99,6 +99,14 @@ public typealias FolderVisitor =
         UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, UInt32, Int32, Double
     ) -> Void
 
+extension AvenTab {
+    func desktopFolderTitle(in id: UUID, paths: FolderTree) -> String {
+        folderID.flatMap { parent in
+            parent == id ? nil : paths.label(parent) + " › " + displayTitle
+        } ?? displayTitle
+    }
+}
+
 final class DesktopWorkspace {
     struct Revisions {
         var rows: UInt64 = 0
@@ -878,10 +886,7 @@ final class DesktopWorkspace {
                 | (paths.path(to: id)?.contains(where: \.collapsed) == true ? Flag.collapsed : 0)
         ).visitFolder(visitor, context: context)
         for (tab, profile, visited) in members {
-            let title =
-                tab.folderID.flatMap { parent in
-                    parent == id ? nil : paths.label(parent) + " › " + tab.displayTitle
-                } ?? tab.displayTitle
+            let title = tab.desktopFolderTitle(in: id, paths: paths)
             Row(
                 kind: .folderTab, id: tab.id.uuidString, containerID: id.uuidString, profileID: profile.uuidString,
                 title: title, url: tab.url.absoluteString, icon: tab.icon ?? "",
