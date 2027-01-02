@@ -1,6 +1,6 @@
 //! Synthetic regular Library downloads. No filesystem or transfer authority.
 use super::{download_host, identity};
-use aven_download_view::DownloadView;
+use aven_download_view::{DownloadView, Host};
 use aven_library_view::LibraryField;
 use eidos::{signal, Bytes, Ui};
 use serde_json::json;
@@ -34,11 +34,59 @@ pub unsafe extern "C" fn aven_download_empty_probe_create(window: Bytes, platfor
     unsafe { create(window, platform, true) }
 }
 
+pub(super) struct Header<'a> {
+    pub window: &'a str,
+    pub opening: &'a str,
+    pub seed: &'a str,
+    pub narrow: bool,
+}
+
+impl Header<'_> {
+    pub fn mount(
+        self,
+        ui: &mut Ui,
+        host: Host,
+        edit: impl Fn(u64, String, bool) -> bool + 'static,
+        emit: impl Fn(u64, u64, &[u8]) + 'static,
+    ) -> (DownloadView, LibraryField) {
+        let windows = matches!(host, Host::Windows { .. });
+        let prompt =
+            LibraryField::header_label(aven_library_view::RailSection::Downloads, !windows)
+                .unwrap();
+        let mut field = None;
+        let view = DownloadView::mount_with_filter(
+            ui,
+            host,
+            self.window,
+            |key| {
+                matches!(
+                    key,
+                    "play.fill"
+                        | "pause.fill"
+                        | "arrow.down.circle"
+                        | "line.3.horizontal.decrease.circle"
+                ) || (windows && key == "xmark")
+            },
+            signal(self.narrow),
+            |ui| {
+                field = LibraryField::mount(ui, self.opening, prompt, self.seed, false, edit);
+            },
+            emit,
+        )
+        .expect("fixed download fixture and host icon contract");
+        (view, field.expect("fixed Library opening"))
+    }
+}
+
+pub(super) fn filters() -> serde_json::Value {
+    json!({"profiles":["Work"],"profile":0,"status":0,"kind":0})
+}
+
 fn frame(revision: u64, marker: &[u8]) -> Vec<u8> {
     let mut frame = json!({
         "version":1, "window":WINDOW,
         "token":format!("AAAAAAAA-BBBB-CCCC-DDDD-{:012}",if marker == b"empty" { 21 } else { 10 + revision }),
-        "filter":{"profiles":["Work"],"profile":0,"status":0,"kind":0},
+        "filter":filters(),
         "rows":[]
     });
     match marker {
@@ -68,47 +116,24 @@ unsafe fn create(window: Bytes, platform: u32, empty: bool) -> *mut Ui {
         let mut ui = Ui::new("Downloads", "space.aven.downloadprobe", 420., 400.);
         let actions = ui.host_intents();
         let edits = ui.host_intents();
-        let mut field = None;
-        let view = DownloadView::mount_with_filter(
+        let (view, field) = Header {
+            window: WINDOW,
+            opening: OPENING,
+            seed: if empty { "" } else { "Example" },
+            // Fixture width choice, never a query-dependent sizing rule.
+            narrow: platform == 1 && empty,
+        }
+        .mount(
             &mut ui,
             host,
-            WINDOW,
-            |key| {
-                matches!(
-                    key,
-                    "play.fill"
-                        | "pause.fill"
-                        | "arrow.down.circle"
-                        | "line.3.horizontal.decrease.circle"
-                ) || (platform == 2 && key == "xmark")
-            },
-            // The blank Mac fixture exercises the compact Filter supplied by
-            // the host. The populated fixture still covers the full label.
-            // This is a fixture input, never a query-dependent sizing rule.
-            signal(platform == 1 && empty),
-            |ui| {
-                field = LibraryField::mount(
-                    ui,
-                    OPENING,
-                    LibraryField::header_label(
-                        aven_library_view::RailSection::Downloads,
-                        platform == 1,
-                    )
-                    .unwrap(),
-                    if empty { "" } else { "Example" },
-                    false,
-                    move |_, _, _| {
-                        edits.send(b"unexpected-edit");
-                        false
-                    },
-                );
+            move |_, _, _| {
+                edits.send(b"unexpected-edit");
+                false
             },
             move |_, _, bytes| {
                 actions.send(bytes);
             },
-        )
-        .expect("fixed download fixture and host icon contract");
-        let field = field.expect("fixed Library opening");
+        );
         let view = RefCell::new(view);
         let step = Cell::new(0);
         let sequence: &[&[u8]] = if empty {

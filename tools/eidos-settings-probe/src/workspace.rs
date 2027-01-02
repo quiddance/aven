@@ -1,4 +1,5 @@
 //! Disposable host for the real shared sidebar and Library controls. No browser effects.
+use super::download_filter;
 use aven_download_view::{DownloadView, Host};
 use aven_library_view::media::{
     Clipboard, Files, MediaAction, MediaFrame, MediaKind, MediaList, MediaRow,
@@ -36,10 +37,27 @@ enum Recent {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Route {
     revision: u64,
+    // Reselecting the current rail button refreshes the rail but retains its body.
+    body_revision: u64,
     section: Option<RailSection>,
     recent: Option<Recent>,
     preview_generation: u64,
-    folio_grant: Option<u64>,
+    folios: bool,
+    // Discard pending menu choices even if two permission changes in
+    // one batch restore the original set of available sections.
+    drawer_revision: u64,
+}
+
+impl Route {
+    fn set_folios(&mut self, available: bool) {
+        self.revision += 1;
+        self.body_revision = self.revision;
+        self.drawer_revision = self.revision;
+        self.folios = available;
+        if !available && self.section == Some(Folios) {
+            self.section = Some(Downloads);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -56,10 +74,16 @@ impl Fixture {
         if self.sink.send(marker) {
             self.route.set(Route {
                 revision,
+                body_revision: if prior.section == section {
+                    prior.body_revision
+                } else {
+                    revision
+                },
                 section,
                 recent: None,
                 preview_generation: 0,
-                folio_grant: section.and(prior.folio_grant),
+                folios: section.is_some() && prior.folios,
+                drawer_revision: prior.drawer_revision,
             });
         }
     }
@@ -119,7 +143,7 @@ impl Fixture {
                 },
                 |generation| *generation,
                 move |ui, generation| {
-                    owner.transfers(ui, sample_id(revision, generation.get()), Sample::All, true);
+                    owner.recent(ui, sample_id(revision, generation.get()));
                 },
             );
             let owner = self.clone();
@@ -175,7 +199,7 @@ impl Fixture {
                     RailAction::Select(Archived) => owner.go("archive", Some(Archived)),
                     RailAction::Select(Downloads) => owner.go("downloads", Some(Downloads)),
                     RailAction::Select(Folios) => {
-                        if owner.route.get().folio_grant.is_some() {
+                        if owner.route.get().folios {
                             owner.go("folios", Some(Folios));
                         }
                     }
@@ -195,7 +219,7 @@ impl Fixture {
                 assert!(drawer.update(RailFrame {
                     opening: &opening,
                     revision: state.revision,
-                    available: if state.folio_grant.is_some() {
+                    available: if state.folios {
                         &[Media, Downloads, Spaces, Folios, Archived]
                     } else {
                         &[Media, Downloads, Spaces, Archived]
@@ -228,13 +252,14 @@ impl Fixture {
             on_cleanup(move || drop(view));
             return;
         }
-        let prompt = LibraryField::header_label(section, self.platform == Platform::Mac)
-            .expect("searchable Library section");
+        let opening = self.route.get().body_revision;
         let projection = signal((0u64, Sample::All));
         let input = projection.clone();
         let owner = self.clone();
         let edit = move |generation, text: String, clear| {
-            if owner.route.get().section != Some(section)
+            let route = owner.route.get();
+            if route.section != Some(section)
+                || route.body_revision != opening
                 || !owner.sink.send(if clear { "clear" } else { "edit" })
             {
                 return false;
@@ -251,7 +276,12 @@ impl Fixture {
             input.set((generation, sample));
             true
         };
-        let opening = self.route.get().revision;
+        if section == Downloads {
+            self.downloads(ui, opening, &session, projection, edit);
+            return;
+        }
+        let prompt = LibraryField::header_label(section, self.platform == Platform::Mac)
+            .expect("searchable Library section");
         if section == Archived {
             let windows = self.platform == Platform::Windows;
             let mut view =
@@ -340,10 +370,7 @@ impl Fixture {
             let route = owner.route.get();
             let (generation, sample) = input.get();
             let (version, _) = current.get();
-            if route.folio_grant.is_none()
-                || route.section != Some(Folios)
-                || revision != version + generation
-            {
+            if !route.folios || route.section != Some(Folios) || revision != version + generation {
                 return;
             }
             let (marker, choice) = match action {
@@ -381,7 +408,7 @@ impl Fixture {
         });
     }
 
-    fn transfers(&self, ui: &mut Ui, session: String, sample: Sample, recent: bool) {
+    fn transfers(&self) -> (Host, serde_json::Value) {
         let (host, index) = match self.platform {
             #[cfg(target_vendor = "apple")]
             Platform::Mac => (Host::Mac, 1),
@@ -394,21 +421,84 @@ impl Fixture {
                 0,
             ),
         };
-        let mut view = if recent {
-            DownloadView::mount_recent(ui, host, WINDOW, |_| true, |_, _, _| {})
-        } else {
-            DownloadView::mount(ui, host, WINDOW, |_| true, |_, _, _| {})
-        }
-        .unwrap();
         let mut data: serde_json::Value =
             serde_json::from_str(TRANSFERS.lines().nth(index).unwrap()).unwrap();
         data["window"] = WINDOW.into();
-        data["rows"].as_array_mut().unwrap().retain(|row| {
-            sample == Sample::All || (sample == Sample::Match && row["title"] == "Interrupted.zip")
-        });
+        (host, data)
+    }
+
+    fn recent(&self, ui: &mut Ui, session: String) {
+        let (host, mut data) = self.transfers();
+        let mut view =
+            DownloadView::mount_recent(ui, host, WINDOW, |_| true, |_, _, _| {}).unwrap();
         data["token"] = session.into();
         assert!(view.apply(1, 1, &serde_json::to_vec(&data).unwrap()));
         on_cleanup(move || drop(view));
+    }
+
+    fn downloads(
+        &self,
+        ui: &mut Ui,
+        opening: u64,
+        session: &str,
+        projection: Signal<(u64, Sample)>,
+        edit: impl Fn(u64, String, bool) -> bool + 'static,
+    ) {
+        let (host, fixture) = self.transfers();
+        let owner = self.clone();
+        let resets = signal(0u64);
+        let issued = resets.clone();
+        let query = projection.clone();
+        let (mut view, field) = download_filter::Header {
+            window: WINDOW,
+            opening: session,
+            seed: "",
+            narrow: false,
+        }
+        .mount(ui, host, edit, move |revision, lifetime, bytes| {
+            let route = owner.route.get();
+            if route.section != Some(Downloads)
+                || route.body_revision != opening
+                || lifetime != 1
+                || revision != query.get().0 + issued.get() + 1
+            {
+                return;
+            }
+            let prefix = format!("1|{WINDOW}|{}|filter|", sample_id(opening, revision));
+            let Some(action) = bytes.strip_prefix(prefix.as_bytes()) else {
+                return;
+            };
+            // Proposal delivery only. Reset can reissue the same unfiltered
+            // fixture, preserving the query. Other choices need a new owner
+            // result. Never execute or simulate a transfer or filter policy.
+            if owner.sink.send("filter") && action == b"reset" {
+                issued.set(issued.get() + 1);
+            }
+        });
+        on_cleanup(move || drop(field));
+        effect(move || {
+            let (generation, sample) = projection.get();
+            let revision = generation + resets.get() + 1;
+            let mut data = fixture.clone();
+            data["token"] = sample_id(opening, revision).into();
+            data["filter"] = download_filter::filters();
+            let rows = data["rows"].as_array_mut().unwrap();
+            rows.retain(|row| {
+                sample == Sample::All
+                    || (sample == Sample::Match && row["title"] == "Interrupted.zip")
+            });
+            if let Some(first) = rows.first_mut() {
+                first["day"] = "Today".into();
+                if let Some(done) = rows.iter_mut().find(|row| row["title"] == "Done.txt") {
+                    done["day"] = "Yesterday".into();
+                }
+            } else {
+                data["empty"] = "matches".into();
+            }
+            eidos::untrack(|| {
+                assert!(view.apply(revision, 1, &serde_json::to_vec(&data).unwrap()))
+            });
+        });
     }
 
     fn results(
@@ -420,9 +510,6 @@ impl Fixture {
         current: impl Fn() -> bool + 'static,
     ) {
         match section {
-            Downloads => {
-                self.transfers(ui, session, sample, false);
-            }
             Media => {
                 let selected = signal((1u64, None::<u64>));
                 let selection = selected.clone();
@@ -557,10 +644,12 @@ pub extern "C" fn aven_workspace_probe_create(platform: u32) -> *mut Ui {
             platform,
             route: signal(Route {
                 revision: 1,
+                body_revision: 1,
                 section: None,
                 recent: None,
                 preview_generation: 0,
-                folio_grant: None,
+                folios: false,
+                drawer_revision: 1,
             }),
             sink: ui.host_intents(),
         };
@@ -569,7 +658,7 @@ pub extern "C" fn aven_workspace_probe_create(platform: u32) -> *mut Ui {
         ui.for_each_keyed(
             move || vec![route.get()],
             // A revoke and a new grant in the same batch still retire the old drawer.
-            |r| (r.section.is_some(), r.folio_grant),
+            |r| (r.section.is_some(), r.drawer_revision),
             move |ui, item| {
                 let state = item.get();
                 let opening = format!("AAAAAAAA-BBBB-CCCC-DDDD-{:012X}", state.revision);
@@ -598,19 +687,12 @@ pub extern "C" fn aven_workspace_probe_create(platform: u32) -> *mut Ui {
                 b"open-downloads-library" if route.recent == Some(Recent::Flyout) => {
                     owner.go("downloads", Some(Downloads))
                 }
-                b"allow-sample-folios"
-                    if route.section == Some(Downloads) && route.folio_grant.is_none() =>
-                {
-                    route.revision += 1;
-                    route.folio_grant = Some(route.revision);
+                b"allow-sample-folios" if route.section == Some(Downloads) && !route.folios => {
+                    route.set_folios(true);
                     owner.route.set(route);
                 }
-                b"revoke-sample-folios" if route.folio_grant.is_some() => {
-                    route.revision += 1;
-                    route.folio_grant = None;
-                    if route.section == Some(Folios) {
-                        route.section = Some(Downloads);
-                    }
+                b"revoke-sample-folios" if route.folios => {
+                    route.set_folios(false);
                     owner.route.set(route);
                 }
                 _ => return Err("Unexpected workspace fixture transition".into()),
