@@ -78,22 +78,36 @@ fn node(ui: &Ui, label: &str) -> eidos::NodeSnapshot {
     result
 }
 
-fn event(ui: &mut Ui, id: u32, kind: u32, text: &str, flags: u8) {
+fn dispatch(ui: &mut Ui, id: u32, kind: u32, text: &str, flags: u8) {
     // SAFETY: the synthetic root and text both outlive the event.
     assert_eq!(
         unsafe { eidos_ui_event(ui, id, kind, bytes(text), flags) },
         1
     );
+}
+
+fn event(ui: &mut Ui, id: u32, kind: u32, text: &str, flags: u8) {
+    dispatch(ui, id, kind, text, flags);
     forward_one(ui);
 }
 
 fn forward_one(ui: &mut Ui) {
+    forward(ui, 1);
+}
+
+fn forward(ui: &mut Ui, expected: usize) {
     let events = drain(ui);
-    assert_eq!(events.len(), 1);
-    assert!(!events[0].contains(&b'\n'));
+    assert_eq!(events.len(), expected);
     let mut out = io::stdout().lock();
-    out.write_all(&events[0]).unwrap();
-    out.write_all(b"\n").unwrap();
+    if expected > 1 {
+        assert!(events.iter().map(Vec::len).sum::<usize>() <= 1 << 20);
+        writeln!(out, "{}", events.len()).unwrap();
+    }
+    for event in events {
+        assert!(!event.contains(&b'\n'));
+        out.write_all(&event).unwrap();
+        out.write_all(b"\n").unwrap();
+    }
     out.flush().unwrap();
 }
 
@@ -574,6 +588,39 @@ fn sidebar_artwork(host: Host, address: &str) {
     frame(&mut ui);
 }
 
+fn find_batches(host: Host, address: &str) {
+    let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
+    mount_window_with_page(&mut ui, line(), host).unwrap();
+    let controls = |ui: &Ui| {
+        [FIELD, "Find Previous", "Find Next", "Close Find", address].map(|label| node(ui, label).id)
+    };
+    frame(&mut ui);
+    let ids = controls(&ui);
+    let [field, previous, next, close, _] = ids;
+    assert_eq!(node(&ui, FIELD).text, "seed");
+    // Copy both actual intents in one drain, before any reply can refresh the field.
+    for (pair, query) in [
+        ([(field, 1, "東京"), (next, 0, "")], "東京"),
+        ([(previous, 0, ""), (field, 1, "café")], "café"),
+    ] {
+        for (id, kind, text) in pair {
+            dispatch(&mut ui, id, kind, text, 0);
+        }
+        forward(&mut ui, 2);
+        frame(&mut ui);
+        assert_eq!(controls(&ui), ids);
+        assert_eq!(node(&ui, FIELD).text, query);
+    }
+    dispatch(&mut ui, close, 0, "", 0);
+    dispatch(&mut ui, close, 0, "", 0);
+    forward(&mut ui, 2);
+    frame(&mut ui);
+    assert!(ui
+        .inspect()
+        .iter()
+        .all(|n| ![field, previous, next, close].contains(&n.id)));
+}
+
 fn main() {
     journey();
     journey();
@@ -595,4 +642,6 @@ fn main() {
     folder_menu(Host::Windows, "example.test");
     sidebar_artwork(Host::Mac, "Address bar");
     sidebar_artwork(Host::Windows, "example.test");
+    find_batches(Host::Mac, "Address bar");
+    find_batches(Host::Windows, "example.test");
 }
