@@ -18,16 +18,12 @@ pub(super) struct Frame {
     pub empty: Option<Empty>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Empty {
-    Downloads,
-    Matches,
-}
+pub(super) use aven_library_view::EmptyReason as Empty;
 
 fn empty<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Empty>, D::Error> {
     match String::deserialize(d)?.as_str() {
-        "downloads" => Ok(Some(Empty::Downloads)),
-        "matches" => Ok(Some(Empty::Matches)),
+        "downloads" => Ok(Some(Empty::NoItems)),
+        "matches" => Ok(Some(Empty::NoMatches)),
         _ => Err(serde::de::Error::custom("invalid empty results")),
     }
 }

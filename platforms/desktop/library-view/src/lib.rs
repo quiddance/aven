@@ -14,6 +14,8 @@ mod history;
 pub use field::LibraryField;
 pub use history::HistoryView;
 pub mod media;
+mod message;
+pub use message::{EmptyReason, LibraryMessage};
 mod search;
 use aven_desktop_identity::Id;
 use eidos::{batch, signal, style, Signal, Ui};
@@ -129,7 +131,7 @@ impl ArchiveView {
         emit: impl Fn(RestoreIntent) + 'static,
     ) -> Option<Self> {
         let view = Self::prepare(session)?;
-        view.attach(ui, emit);
+        view.attach(ui, None, emit);
         Some(view)
     }
 
@@ -143,7 +145,12 @@ impl ArchiveView {
         })
     }
 
-    fn attach(&self, ui: &mut Ui, emit: impl Fn(RestoreIntent) + 'static) {
+    fn attach(
+        &self,
+        ui: &mut Ui,
+        header: Option<(RailLayout, EmptyReason)>,
+        emit: impl Fn(RestoreIntent) + 'static,
+    ) {
         let active = self.active.clone();
         let rows = self.items.clone();
         let emit = Rc::new(emit);
@@ -153,7 +160,17 @@ impl ArchiveView {
                 |row| (row.lifetime, row.intent.as_ref().map(|i| i.record.clone())),
                 move |ui, item| {
                     if item.with(|i| i.intent.is_none()) {
-                        ui.text(move || item.with(|i| i.title.clone()));
+                        // The v1 owner can also supply a plain status in this slot.
+                        // Only the two empty-results labels opt into the Library message.
+                        if let Some((layout, reason)) = header.filter(|_| {
+                            item.with(|i| {
+                                matches!(i.title.as_str(), "No Archived Tabs" | "No Matches")
+                            })
+                        }) {
+                            LibraryMessage::ArchivedTabs.mount(ui, layout, move || Some(reason));
+                        } else {
+                            ui.text(move || item.with(|i| i.title.clone()));
+                        }
                         return;
                     }
                     let click = item.clone();
