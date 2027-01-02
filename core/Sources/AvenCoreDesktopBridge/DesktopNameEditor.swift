@@ -12,6 +12,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
 
     private struct Icons: Encodable {
         let selected: Int
+        let emoji: String?
     }
 
     private struct Frame: Encodable {
@@ -29,6 +30,15 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         let profile: AvenProfile
         let style: String
         let editing: Bool
+
+        func acceptsEmoji(_ text: String, selected: Int) -> Bool {
+            guard selected == -1 else { return text.isEmpty }
+            guard accepts(text) else { return false }
+            if style == "windows" {
+                return text.utf16.count <= 64 && text.utf8.count <= 128
+            }
+            return text.count == 1
+        }
 
         func accepts(_ text: String) -> Bool {
             text.utf8.count <= 16384 && (style != "windows" || text.utf16.count <= 4096)
@@ -64,7 +74,8 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
 
     func bind(
         _ authority: Authority, profile id: UUID, in workspace: Workspace, style: String, editing: Bool,
-        profiles: Profiles? = nil, initialText: String? = nil, initialPreset: (AvenProfile) -> Int? = { _ in nil }
+        profiles: Profiles? = nil, initialText: String? = nil, emoji: Bool = false,
+        initialPreset: (AvenProfile) -> Int? = { _ in nil }
     ) -> Bool {
         guard !retired else { return false }
         let matches = workspace.profiles.filter { $0.id == id }
@@ -83,7 +94,10 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         } else {
             opening = Opening(authority: authority, profile: profile, style: style, editing: editing)
             self.profiles = profiles
-            icons = initialPreset(profile).map { Icons(selected: $0) }
+            icons = initialPreset(profile).map { index in
+                let text = editing && index == -1 ? profile.icon ?? "" : ""
+                return Icons(selected: index, emoji: emoji ? text : nil)
+            }
             draft = editing ? (initialText ?? profile.name) : ""
         }
         return true
@@ -104,6 +118,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
 
     private func nextFrame(failed: Bool) -> Data? {
         guard let opening, revision < .max, let draft, opening.accepts(draft) else { return nil }
+        if let icons, let text = icons.emoji, !opening.acceptsEmoji(text, selected: icons.selected) { return nil }
         let frame = Frame(
             session: session, revision: revision + 1, style: opening.style, mode: opening.editing ? "edit" : "create",
             name: draft, failed: failed, profiles: profiles, icons: icons)
@@ -114,7 +129,7 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
     /// Every current edit invalidates the last ticket, even when the replacement is invalid.
     func validate(
         revision observed: UInt64, name: String, choice: (selected: Int, newName: String)? = nil,
-        preset: Int? = nil, propose: (String, AvenProfile) -> Effect?
+        preset: Int? = nil, emoji: String? = nil, propose: (String, AvenProfile) -> Effect?
     ) -> UInt64? {
         guard let opening, active, observed == revision else { return nil }
         pending = nil
@@ -131,12 +146,13 @@ final class DesktopNameEditor<Authority: Equatable, Effect> {
         }
         if icons != nil {
             // Spaces always select a catalog entry, including Circle on reset.
-            guard let preset,
+            guard let preset, (icons?.emoji == nil) == (emoji == nil),
                 SpaceSymbols.presets.indices.contains(preset)
                     || (profiles == nil && (preset == -1 || (preset == -2 && opening.style == "windows")))
             else { return nil }
-            icons = Icons(selected: preset)
-        } else if preset != nil {
+            if let emoji, !opening.acceptsEmoji(emoji, selected: preset) { return nil }
+            icons = Icons(selected: preset, emoji: emoji)
+        } else if preset != nil || emoji != nil {
             return nil
         }
         draft = name
