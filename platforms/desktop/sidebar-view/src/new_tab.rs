@@ -107,20 +107,21 @@ impl SidebarView {
         }
         let mut hint = Hint::plain(Some(platform), revision);
         let approved = frame.filter(|f| {
+            let key = f
+                .help
+                .strip_prefix("New Tab (")
+                .and_then(|s| s.strip_suffix(')'));
             f.version == 1
                 && f.revision == revision
                 && f.style == if hint.mac { "mac" } else { "windows" }
                 && valid_text(&f.help, 4096)
                 && if hint.mac {
                     f.accelerator.is_empty()
+                        && (f.help == "New Tab" || key.is_some_and(|s| valid_text(s, 4096)))
                 } else if f.accelerator.is_empty() {
                     f.help == "New Tab"
                 } else {
-                    valid_text(&f.accelerator, 4096)
-                        && f.help
-                            .strip_prefix("New Tab (")
-                            .and_then(|s| s.strip_suffix(')'))
-                            == Some(f.accelerator.as_str())
+                    valid_text(&f.accelerator, 4096) && key == Some(f.accelerator.as_str())
                 }
         });
         let valid = approved.is_some();

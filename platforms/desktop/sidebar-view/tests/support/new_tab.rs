@@ -143,3 +143,21 @@ fn help_and_queued_new_tab_clicks_cannot_cross_replacement_or_retirement() {
     assert!(!view.apply(W, S, None));
     assert_eq!(click(&mut ui, button), 0);
 }
+
+// A failed owner delivery must not leave an obsolete shortcut visible.
+#[test]
+fn malformed_mac_hint_restores_plain_help_and_consumes_revision() {
+    let p = Platform::Mac;
+    for bad in ["Other (⌘T)", "New Tab ()", "New Tab (  )", "New Tab (⌘T"] {
+        let (mut ui, view, _) = mount();
+        let button = node(&ui, "New Tab");
+        updates(&mut ui, button);
+        assert!(apply(&view, p, 1, "⌘T"));
+        assert_eq!(updates(&mut ui, button)[&33], "New Tab (⌘T)");
+        let mut malformed = frame(p, 2, "");
+        malformed["help"] = json!(bad);
+        assert!(!view.apply_new_tab_help(p, TOKEN, 2, Some(malformed.to_string().as_bytes())));
+        assert_eq!(updates(&mut ui, button)[&33], "New Tab");
+        assert!(!apply(&view, p, 2, "⌘T"));
+    }
+}
