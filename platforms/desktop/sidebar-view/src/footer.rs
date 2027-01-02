@@ -1,4 +1,5 @@
 //! Regular sidebar footer. The owner scopes visible Spaces and revalidates every intent.
+pub(super) use crate::icon_slot::catalog_style;
 use eidos::{signal, style, Align, ButtonVariant, Justify, Layout, Signal, Ui};
 use std::{
     collections::BTreeSet,
@@ -85,14 +86,6 @@ pub(super) const PLUS: &str = "\u{F16B}";
 /// Draw a decorative glyph from the shared Aven Interface Icons font.
 pub fn catalog_icon(ui: &mut Ui, glyph: impl Fn() -> String + 'static, size: f32) {
     ui.decorative_text(glyph).style(move || catalog_style(size));
-}
-
-pub(super) fn catalog_style(size: f32) -> eidos::Style {
-    #[cfg(target_os = "windows")]
-    const FAMILY: &str = "ms-appx:///AvenIcons.ttf#Aven Interface Icons";
-    #[cfg(not(target_os = "windows"))]
-    const FAMILY: &str = "Aven Interface Icons";
-    style! {font_family:FAMILY,font_size:size}
 }
 
 #[derive(Clone, PartialEq)]

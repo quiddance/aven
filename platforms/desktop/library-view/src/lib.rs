@@ -11,6 +11,10 @@ mod folder;
 pub use folder::FolderPreview;
 pub mod folios;
 mod history;
+#[path = "../../icons/tab_icon.rs"]
+mod icon_slot;
+#[path = "../../find-ui/src/windows_ink.rs"]
+mod windows_ink;
 pub use field::LibraryField;
 pub use history::HistoryView;
 pub mod media;
@@ -131,6 +135,20 @@ impl Item {
 }
 
 fn row_content(ui: &mut Ui, item: &Signal<Item>, mac: bool) {
+    icon_slot::slot(ui, 16., |ui| {
+        let scheme = ui.color_scheme();
+        let palette = ui.windows_palette();
+        icon_slot::globe(ui, 16., mac, move || {
+            if mac {
+                return None;
+            }
+            let contrast = palette
+                .get()
+                .filter(|p| p.high_contrast)
+                .map(|p| p.foreground.0);
+            Some(eidos::Color(windows_ink::ink(scheme.get(), contrast).1))
+        });
+    });
     let title = item.clone();
     let detail = item.clone();
     ui.column(style! {grow:1,shrink:1,min_width:0,gap:3}, |ui| {
