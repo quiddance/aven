@@ -130,6 +130,30 @@ reference update or shipping switch was applied.
 | Mac candidate | `7646d7f0cf4dc9b6ce63cf2c536ee89340778278a9ad5110e00ac0c9cb256249` |
 | Windows paired executable | `984d0154ebf270660cd156753de5fd33fc8e98105e48db19b8f7dff0f698986c` |
 
+### Fresh reference after the Lorica update
+
+On 2 January 2027 UTC the [Mac](../../tools/eidos-settings-probe/visual/macos/README.md)
+and [Windows](../../tools/eidos-settings-probe/visual/windows/README.md)
+collectors compared main `4c7d4e1c` and candidate `affcefe8` with Eidos
+`cf2ad929`. The Mac host rebuilt AvenUI from a clean reference checkout,
+including the three LoricaPreferences objects at `6b96591b`. Windows
+verified the unchanged WinUI reference inputs against main, recompiled
+the collector and linked the current ARM64 archive. Its raw streams
+require the paired build receipt to establish revision identity.
+
+Each guest captured light and dark, two widths and Circle and Person
+twice per build. All 64 captures were stable against their corresponding
+repeat. Across the 16 pairs, the reference and candidate frame hashes,
+difference counts and bounds matched the controls-only run above.
+Zero of eight states matched main on either platform. No mask or baseline
+promotion. Keep native routing and the visual issue open.
+
+| Collector | SHA-256 |
+| --- | --- |
+| Mac reference | `b8b70a11ab5be3f4eb9feee01f4c61cd7d07450d95afcb91a55ab0be38d36b4a` |
+| Mac candidate | `5f40bef77a6ecf7745c7b84c47d5a48cf343511d5fa4cf551155d7ea10d5756a` |
+| Windows paired executable | `0f4daf9a55d4e14c21b5f4e975a32ff3cfe2172f37a2aff57937a97e41f50346` |
+
 ## Custom profile icons · QUI-794
 
 The inactive Profile editor can opt into `mount_with_emoji`. Use
