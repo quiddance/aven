@@ -20,7 +20,7 @@ pub(super) fn decorate(frame: &mut Value, host: Host) {
     frame["content"]["new_tab_help"] = help;
 }
 
-fn decorated(host: Host, revision: u64) -> Value {
+pub(super) fn decorated(host: Host, revision: u64) -> Value {
     let mut data = combined(revision);
     data["content"]["commands"] = Value::Null;
     data["content"]["heading"] = heading();

@@ -971,3 +971,6 @@ mod decorations;
 
 #[path = "support/folder_menu.rs"]
 mod folder_menu;
+
+#[path = "support/artwork.rs"]
+mod artwork;

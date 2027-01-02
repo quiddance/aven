@@ -6,9 +6,10 @@ pub mod switcher;
 mod tab_icon;
 pub mod toast;
 pub use host::{
-    mount_window, mount_window_with_command_editor, mount_window_with_command_overlay,
-    mount_window_with_page, mount_window_with_rename, mount_window_with_tab_icon,
-    mount_window_with_toolbar, CommandOwner, CommandSource, RenameHandle,
+    mount_window, mount_window_with_artwork, mount_window_with_command_editor,
+    mount_window_with_command_overlay, mount_window_with_page, mount_window_with_rename,
+    mount_window_with_tab_icon, mount_window_with_toolbar, ArtworkHandle, ArtworkTarget,
+    CommandOwner, CommandSource, RenameHandle,
 };
 pub use toast::ToastView;
 

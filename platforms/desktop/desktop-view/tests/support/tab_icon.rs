@@ -9,7 +9,7 @@ fn menu_with_find(host: Host, choose: bool, find: bool) -> (Ui, Value) {
     let mac = matches!(host, Host::Mac);
     let style = if mac { "mac" } else { "windows" };
     let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
-    mount_window_with_tab_icon(
+    let handle = mount_window_with_tab_icon(
         &mut ui,
         WINDOW.into(),
         host,
@@ -38,12 +38,15 @@ fn menu_with_find(host: Host, choose: bool, find: bool) -> (Ui, Value) {
     }
     menu["content"]["tab_menu"]["editing"] =
         json!({"style":style,"icon":true,"rename":true,"muted":false});
+    menu["content"]["artwork_style"] = json!(style);
     assert!(send(&mut ui, &menu));
+    artwork::check_menu(&handle.artwork(), host, &menu, true);
     assert!(ui.inspect().iter().any(|n| n.kind == 2 && n.text == "2"));
     if choose {
         let row = node(&ui, "Regular").id;
         let pending = tab_menu::open(&mut ui, row);
         tab_menu::invoke(&mut ui, &pending, if mac { 1 } else { 3 });
+        artwork::check_menu(&handle.artwork(), host, &menu, false);
         let session = menu["content"]["tab_menu"]["session"].as_str().unwrap();
         assert_eq!(drain(&mut ui)[0]["payload"], format!("1|{session}|1|icon"));
     }
@@ -137,6 +140,7 @@ fn change_icon_requires_the_consumed_menu_and_exact_source() {
         "page",
         "mixed",
         "decorations",
+        "artwork",
         "null",
         "gap",
     ] {
@@ -156,6 +160,7 @@ fn change_icon_requires_the_consumed_menu_and_exact_source() {
             "find" => content["find"] = Value::Null,
             "page" => content["toolbar"]["page"] = json!(8),
             "mixed" => content["rename"] = json!({}),
+            "artwork" => content["artwork_style"] = json!("mac"),
             "decorations" => decorations::decorate(&mut frame, Host::Mac),
             "null" => content["tab_icon"] = Value::Null,
             "gap" => frame["revision"] = json!(3),

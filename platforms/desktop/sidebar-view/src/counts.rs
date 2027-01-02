@@ -63,6 +63,10 @@ impl Binding {
         self.new_tab
             .update(|hint| *hint = new_tab::Hint::plain(self.platform.get(), hint.revision));
         self.badges.set(Vec::new());
+        self.withdraw_artwork();
+    }
+
+    fn withdraw_artwork(&self) {
         self.faces.update(|map| {
             for slot in map.values_mut() {
                 slot.face = None;
@@ -144,6 +148,12 @@ impl Frame {
 }
 
 impl SidebarView {
+    /// Remove every image and label override, keeping the per-tab revision
+    /// barriers until the sidebar owner issues a new presentation token.
+    pub fn withdraw_artwork(&self) {
+        self.counts.withdraw_artwork();
+    }
+
     /// Replace the entire decoration set without renewing any sidebar actions.
     /// Only a current delivery may withdraw counts, including on access loss.
     pub fn apply_counts(

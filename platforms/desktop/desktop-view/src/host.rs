@@ -1,5 +1,7 @@
 //! One inactive, synchronous host boundary per regular window.
+mod artwork;
 use crate::{CommandScope, DesktopView, FindScope, Intent, Snapshot};
+pub use artwork::{mount_window_with_artwork, ArtworkHandle, ArtworkTarget};
 use aven_command_ui::CommandRows;
 use aven_command_view::{CommandEditor, EditorEvent, EditorPlatform, TabRequest};
 use aven_find_wire::Delivery;
@@ -39,6 +41,8 @@ struct Content<'a> {
     sidebar: &'a RawValue,
     #[serde(borrow, default, deserialize_with = "present")]
     heading: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    artwork_style: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     counts: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
@@ -122,6 +126,7 @@ struct Window {
     toolbar: Option<ToolbarView>,
     view: DesktopView,
     secondary: Cell<Option<Secondary>>,
+    artwork: RefCell<Option<Id>>,
     icon: Option<crate::tab_icon::Slot>,
     rename_pending: Cell<bool>,
     space: Option<String>,
@@ -402,6 +407,7 @@ fn mount(
             icon,
             view,
             secondary: Cell::new(None),
+            artwork: RefCell::default(),
             rename_pending: Cell::new(false),
             space: None,
             find: Delivery::default(),
@@ -459,6 +465,7 @@ impl Window {
             icon.retire();
         }
         self.secondary.set(None);
+        self.artwork.take();
         self.rename_pending.set(false);
         self.space = None;
         self.find_scope = None;
@@ -502,6 +509,9 @@ impl Window {
                 kind
             }
         };
+        if kind != "find" {
+            self.revoke_artwork();
+        }
         let sent = intents.send(
             json!({
                 "version":1, "window": self.view.window, "space":space,
@@ -589,6 +599,22 @@ impl Window {
         let content: Content = object(frame.content.get().as_bytes())?;
         let space = content.space.as_str();
         let editing = content.rename.is_some() || content.tab_icon.is_some();
+        if let Some(style) = content.artwork_style {
+            let (platform, _) = self.view.heading.as_ref()?;
+            let expected = match platform {
+                Platform::Mac => "mac",
+                Platform::Windows => "windows",
+            };
+            if editing
+                || content.heading.is_none()
+                || content.commands.is_some()
+                || content.empty.is_some()
+                || content.focus_page.is_some()
+                || serde_json::from_str::<String>(style.get()).ok()? != expected
+            {
+                return None;
+            }
+        }
         if (content.counts.is_some() || content.new_tab_help.is_some())
             && (self.toolbar.is_none() || editing)
         {
@@ -872,6 +898,11 @@ impl Window {
         }
         if let Some(target) = focus {
             target.request_focus();
+        }
+        // No inherited side deliveries, including same-token editor handoffs.
+        self.revoke_artwork();
+        if content.artwork_style.is_some() {
+            self.artwork.replace(Some(content.sidebar_token));
         }
         self.secondary.set(secondary);
         self.rename_pending.set(false);
