@@ -591,3 +591,106 @@ fn split_requires_an_exact_style_and_space_in_the_complete_menu() {
     menu["websiteProfile"]["profiles"][245] = json!("x".repeat(32));
     assert!(apply(&view, 1, &menu));
 }
+
+#[test]
+fn pin_follows_host_placement_and_consumes_the_whole_opening() {
+    for (style, pin, first) in [("mac", 9, 6), ("windows", 6, 7)] {
+        let (mut ui, view, events) = mount();
+        let mut menu = with_profiles(1);
+        menu["pin"] = json!(style);
+        assert!(apply(&view, 1, &menu));
+        let mut rows = vec![
+            (0, 1, 0, 1, "Duplicate"),
+            (0, 2, 0, 1, "Show in New Window"),
+            (2, 0, 0, 1, "Website Profile"),
+            (0, 3, 1, 3, "No Website Rule"),
+            (0, 4, 1, 7, "Personal"),
+            (0, 5, 1, 3, "Personal"),
+        ];
+        if style == "windows" {
+            rows.push((0, 6, 0, 1, "Pin"));
+        }
+        rows.extend([
+            (2, 0, 0, 1, "Move to"),
+            (0, first, 1, 6, "Work"),
+            (0, first + 1, 1, 1, "Work"),
+            (1, 0, 1, 0, ""),
+            (0, first + 2, 1, 1, "New Space…"),
+        ]);
+        if style == "mac" {
+            rows.extend([(1, 0, 0, 0, ""), (0, 9, 0, 1, "Pin")]);
+        }
+        menu_model::assert_tree(&mut ui, &rows);
+        let target = node(&ui, "Regular");
+        let current = open(&mut ui, target);
+        batch(|| {
+            invoke(&mut ui, &current, pin);
+            invoke(&mut ui, &current, pin);
+            invoke(&mut ui, &current, first + 1);
+            click(&mut ui, target);
+        });
+        assert_eq!(events.take(), [format!("1|{}|1|pin", id(101)).into_bytes()]);
+    }
+}
+
+#[test]
+fn withdrawn_pin_cannot_invoke_the_replacement_at_the_same_index() {
+    for style in ["mac", "windows"] {
+        let (mut ui, view, events) = mount();
+        let mut menu = frame(1);
+        menu["newWindow"] = json!("hidden");
+        menu["pin"] = json!(style);
+        assert!(apply(&view, 1, &menu));
+        let target = node(&ui, "Regular");
+        let stale = open(&mut ui, target);
+        batch(|| {
+            assert!(apply(&view, 2, &frame(2)));
+            invoke(&mut ui, &stale, 2);
+        });
+        assert_eq!(target, node(&ui, "Regular"));
+        let current = open(&mut ui, target);
+        invoke(&mut ui, &stale, 2);
+        invoke(&mut ui, &current, 2);
+        assert_eq!(
+            events.take(),
+            [format!("1|{}|1|window", id(102)).into_bytes()]
+        );
+    }
+}
+
+#[test]
+fn pin_requires_one_host_and_room_for_the_action_and_any_divider() {
+    for (style, other, count, width, last) in [
+        ("mac", "windows", 245, 247, 49),
+        ("windows", "mac", 246, 246, 47),
+    ] {
+        let (_ui, view, _events) = mount();
+        let mut menu = frame(1);
+        for bad in [
+            Value::Null,
+            json!(true),
+            json!("Mac"),
+            json!("windows "),
+            json!({"mac":null}),
+        ] {
+            menu["pin"] = bad;
+            assert!(!apply(&view, 1, &menu));
+        }
+        menu["pin"] = json!(style);
+        menu["splitView"] = json!(other);
+        assert!(!apply(&view, 1, &menu));
+        menu["splitView"] = json!(style);
+        assert!(apply(&view, 1, &menu));
+
+        // 256 records with 87 fixed label bytes leave 60,317 bytes for profile labels.
+        let mut menu = with_profiles(2);
+        menu["pin"] = json!(style);
+        menu["websiteProfile"]["profiles"] = json!(vec!["Work"; count + 1]);
+        assert!(!apply(&view, 2, &menu));
+        menu["websiteProfile"]["profiles"] = json!(vec!["x".repeat(width); count]);
+        menu["websiteProfile"]["profiles"][count - 1] = json!("x".repeat(last + 1));
+        assert!(!apply(&view, 2, &menu));
+        menu["websiteProfile"]["profiles"][count - 1] = json!("x".repeat(last));
+        assert!(apply(&view, 2, &menu));
+    }
+}

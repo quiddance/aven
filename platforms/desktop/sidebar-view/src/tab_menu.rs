@@ -31,6 +31,8 @@ struct Frame {
     #[serde(default, deserialize_with = "present")]
     split_view: Option<String>,
     #[serde(default, deserialize_with = "present")]
+    pin: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     move_to: Option<Object<MoveFrame>>,
     #[serde(default, deserialize_with = "present")]
     website_profile: Option<Object<ProfileFrame>>,
@@ -84,6 +86,7 @@ impl Frame {
             duplicate,
             new_window,
             split_view,
+            pin,
             ..
         } = self;
         let token = Token(Rc::new(Grant {
@@ -109,6 +112,9 @@ impl Frame {
             ));
         }
         if let Some(style) = split_view {
+            if pin.as_ref().is_some_and(|host| host != &style) {
+                return None;
+            }
             let index = match style.as_str() {
                 "mac" => 0,
                 "windows" => items.len(),
@@ -130,12 +136,24 @@ impl Frame {
                 items: children,
             });
         }
+        let before_move = items.len();
         if let Some(Object(moves)) = move_to {
             let children = moves.project(&[], |suffix| Some(key(&moves.session, &suffix)))?;
             items.push(MenuItem::Submenu {
                 label: MOVE_TITLE.into(),
                 items: children,
             });
+        }
+        if let Some(style) = pin {
+            let index = match style.as_str() {
+                "mac" => {
+                    items.push(MenuItem::Separator);
+                    items.len()
+                }
+                "windows" => before_move,
+                _ => return None,
+            };
+            items.insert(index, action("pin", "Pin", true));
         }
         if !fits_menu(&items) {
             return None;
