@@ -473,4 +473,65 @@ fn main() {
     history_search(false);
     folder_preview();
     folder_preview();
+    dynamic_preview("mac");
+    dynamic_preview("windows");
+}
+
+fn dynamic_preview(style: &str) {
+    let mut ui = Ui::new("Preview", "space.aven.component", 340., 480.);
+    let session = line();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = log.clone();
+    let mut view =
+        aven_library_view::DynamicEssentialPreview::mount(&mut ui, &session, move |bytes| {
+            sink.borrow_mut().push(bytes.to_owned());
+        })
+        .unwrap();
+    ui.on_snapshot(|_| Ok(()));
+    let mut previous = None;
+    for revision in 1..=4 {
+        let frame = line();
+        assert!(!frame.contains("http"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&frame).unwrap()["style"],
+            style
+        );
+        assert!(view.apply(revision, Some(frame.as_bytes())));
+        let nodes = ui.inspect();
+        for text in ["Gmail", "Unread mail"] {
+            assert!(nodes.iter().any(|n| n.text == text));
+        }
+        let reports: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.label == "Open Report")
+            .map(|n| n.id)
+            .collect();
+        if revision == 1 {
+            assert!(reports.is_empty());
+        } else {
+            assert_eq!(reports.len(), 2);
+            for text in ["First", "Second"] {
+                assert!(nodes.iter().any(|n| n.text == text));
+            }
+        }
+        if let Some(old) = previous {
+            click(&mut ui, old);
+        }
+        previous = reports.last().copied();
+        let refresh = nodes
+            .iter()
+            .find(|n| n.label == "Refresh Preview")
+            .unwrap()
+            .id;
+        click(&mut ui, if revision == 4 { reports[1] } else { refresh });
+        if revision == 1 || revision == 3 {
+            assert!(log.borrow().is_empty());
+        } else {
+            assert_eq!(log.borrow().len(), 1);
+            let mut out = io::stdout().lock();
+            out.write_all(&log.borrow_mut().pop().unwrap()).unwrap();
+            out.write_all(b"\n").unwrap();
+            out.flush().unwrap();
+        }
+    }
 }

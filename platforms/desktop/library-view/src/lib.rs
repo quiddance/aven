@@ -4,6 +4,8 @@ pub use drawer::LibraryDrawer;
 mod rail;
 pub use rail::{LibraryRail, RailAction, RailFrame, RailLayout, RailSection};
 pub mod board;
+mod dynamic;
+pub use dynamic::DynamicEssentialPreview;
 mod field;
 mod folder;
 pub use folder::FolderPreview;
