@@ -1,4 +1,4 @@
-# Move to menu · QUI-780
+# Move to menu · QUI-780 and QUI-800
 
 [MoveMenu](../../platforms/desktop/settings-view/src/move_menu.rs) previews
 the **Move to** submenu for an admitted ordinary tab or pin. It lists Spaces
@@ -20,7 +20,7 @@ Mount with a fresh uppercase session UUID. Each JSON object contains only
 number), `spaces` (1–254 objects with string `name` and Boolean `enabled`)
 and `current` (zero-based index into that list).
 
-The [shared menu helper](../../platforms/desktop/settings-view/src/session_menu.rs)
+The [shared menu projection](../../platforms/desktop/menu-view/src/lib.rs)
 also checks the [profile choices](space-profile.md). Names must be nonblank,
 at most 256 UTF-8 bytes and free of control characters, U+2028 and U+2029.
 Allow at most 128 KiB of JSON and 64 KiB of menu data including the 12-byte
@@ -44,3 +44,30 @@ cover Eidos menu records, both availability conventions, action identity,
 revocation and limits. Native hosts own menu tracking, keyboard handling,
 focus and accessibility. No animation is added. Native presentation, live
 movement and assistive technology remain unverified.
+
+## Inside the tab menu · QUI-800
+
+The [regular sidebar row](sidebar-view.md) can include Move to after
+Duplicate and the optional Show in New Window. The same projector serves
+the standalone control and the nested choices. The [tab owner](../../core/Sources/AvenCoreDesktopBridge/DesktopTabMenu.swift)
+composes the [Move to owner](../../core/Sources/AvenCoreDesktopBridge/DesktopMoveMenu.swift).
+Each has a distinct session. Any valid selection consumes the opening,
+even if the Mac store declines a move. On changed access or destination
+order, retire both menus. Never forward the nested frame separately.
+
+The 256-record and 64 KiB native limits apply to the whole menu. Including
+the top-level labels, the submenu heading, separator and New Space action
+leaves room for at most 251 Spaces with Show in New Window or 252
+without it. The 128 KiB JSON limit also includes the parent. Without
+the submenu the row menu retains its 4 KiB limit.
+
+At Aven `9362c880` on 2 January 2027 UTC, using main `1e654a7d`,
+Eidos `4091166d` and the first-party sources above, the [sidebar peer](../../platforms/desktop/sidebar-view/examples/sidebar_exchange.rs)
+and [Swift driver](../../tools/eidos-sidebar-check/main.swift) verified
+Duplicate, Show in New Window, moving to the other Space and requesting
+a new Space on both layouts without changing the workspace.
+[Tab tests](../../platforms/desktop/sidebar-view/tests/tab_menu.rs)
+exercise malformed frames, native limits and stale nested actions.
+Windows placement still needs a direct comparison with
+[SidebarSpaces.h](../../platforms/windows/WinUI/SidebarSpaces.h).
+The native popup and real transfers remain unverified.
