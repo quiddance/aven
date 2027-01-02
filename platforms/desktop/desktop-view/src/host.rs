@@ -808,8 +808,10 @@ impl Window {
         }
         // Only publish after every component accepted the same window snapshot.
         if let Some(slot) = &self.view.page {
-            let interrupt =
-                self.space.as_deref() != Some(space) || scope.is_some() || input.is_some();
+            let interrupt = self.space.as_deref() != Some(space)
+                || scope.is_some()
+                || input.is_some()
+                || editing;
             slot.empty.set(empty);
             slot.publish(page_key.unwrap_or(0), interrupt);
         }

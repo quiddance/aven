@@ -34,9 +34,20 @@ impl PartialEq for Opening {
 }
 
 struct Grant {
+    menu: String,
+    tab: String,
     heading: Heading,
     rows: Value,
     reserved: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Handoff<'a> {
+    menu: Id,
+    tab: Id,
+    #[serde(borrow)]
+    editor: &'a RawValue,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +64,7 @@ pub(super) struct Slot {
     root: Rc<Cell<u64>>,
     grant: RefCell<Option<Grant>>,
     editor: RefCell<Option<ProfileEditor>>,
+    last_session: RefCell<Option<String>>,
     opening: Signal<Option<Opening>>,
 }
 
@@ -65,30 +77,29 @@ impl Slot {
             root: Rc::new(Cell::new(0)),
             grant: RefCell::default(),
             editor: RefCell::default(),
+            last_session: RefCell::default(),
             opening: signal(None),
         }
     }
 
     pub fn mount(&self, ui: &mut Ui) {
         let pages = self.opening.clone();
-        let visible = pages.clone();
         let mut area = crate::page::page_area();
         area.align_self = Some(Align::Center);
         area.justify_self = Some(Align::Center);
-        area.width = Some(350.);
-        area.height = Some(540.);
-        let panel = ui.for_each_keyed_layout(
+        // Only size a mounted editor. A hidden parent would suppress the
+        // field's first focus request during the same snapshot.
+        ui.for_each_keyed_layout(
             Layout::Column,
             area,
             move || pages.get().into_iter().collect(),
             |opening| opening.root,
             move |ui, item| {
                 if let Some(attach) = item.get().attach.take() {
-                    attach(ui);
+                    ui.column(eidos::style! {width:350,height:540}, attach);
                 }
             },
         );
-        panel.visible(move || visible.with(Option::is_some));
     }
 
     pub fn retire(&self) {
@@ -125,6 +136,8 @@ impl Slot {
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect();
             self.grant.replace(Some(Grant {
+                menu: menu["session"].as_str()?.to_owned(),
+                tab: menu["tab"].as_str()?.to_owned(),
                 heading: heading.clone(),
                 rows: object(rows)?,
                 reserved,
@@ -134,11 +147,14 @@ impl Slot {
     }
 
     pub fn apply(&self, root: u64, heading: &Heading, rows: &[u8], raw: &RawValue) -> Option<()> {
-        let bytes = raw.get().as_bytes();
+        let handoff: Handoff<'_> = object(raw.get().as_bytes())?;
+        let bytes = handoff.editor.get().as_bytes();
         let grant = self.grant.borrow();
         let grant = grant.as_ref()?;
         if !self.pending.replace(false)
             || bytes.len() > 64 * 1024
+            || handoff.menu.as_str() != grant.menu
+            || handoff.tab.as_str() != grant.tab
             || heading != &grant.heading
             || object::<Value>(rows)? != grant.rows
         {
@@ -152,6 +168,10 @@ impl Slot {
         self.root.set(root);
         let mut editor = self.editor.borrow_mut();
         if editor.is_none() {
+            if self.last_session.borrow().as_deref() == Some(session) {
+                return None;
+            }
+            self.last_session.replace(Some(session.to_owned()));
             let validate = self.callbacks.validate.clone();
             let normalize = self.callbacks.normalize.clone();
             let emit = self.emit.clone();
