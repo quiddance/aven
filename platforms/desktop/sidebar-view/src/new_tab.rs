@@ -1,14 +1,11 @@
 //! Shortcut help is presentation data. The existing New Tab row owns the click.
 use super::{
     footer::{self, Platform},
-    Action, Id, SidebarView,
+    windows_ink, Action, Id, SidebarView,
 };
 use aven_menu_view::{valid_text, Object};
 use eidos::{style, Element, Signal, Style, Ui};
 use serde::Deserialize;
-
-#[path = "../../find-ui/src/windows_ink.rs"]
-mod windows_ink;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

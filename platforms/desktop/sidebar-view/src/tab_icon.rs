@@ -5,7 +5,10 @@ use super::{
     Action, Control, Id, Item, Row, SidebarView,
 };
 use aven_menu_view::{present, valid_text, Object};
-use eidos::{signal, style, Align, Image, ImageFit, ImageSource, ImageStatus, Memo, Signal, Ui};
+use eidos::{
+    signal, style, Align, Color, ColorScheme, Image, ImageFit, ImageSource, ImageStatus, Memo,
+    Signal, Ui,
+};
 use serde::Deserialize;
 use std::{collections::HashMap, rc::Rc};
 
@@ -204,18 +207,56 @@ pub(super) fn current(control: &Signal<Control>, faces: Faces) -> Option<Current
     }))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Tints {
+    mac: Color,
+    windows: Color,
+}
+
+pub(super) fn selection_tints(ui: &Ui) -> Memo<Tints> {
+    let scheme = ui.color_scheme();
+    let palette = ui.windows_palette();
+    eidos::memo(move || {
+        let contrast = palette
+            .get()
+            .filter(|p| p.high_contrast)
+            .map(|p| p.foreground.0);
+        let (primary, _) = super::windows_ink::ink(scheme.get(), contrast);
+        // TabSelectionStyle and RefreshTabVisual use 10% of the primary foreground.
+        Tints {
+            mac: Color(if scheme.get() == Some(ColorScheme::Dark) {
+                0xffffff1a
+            } else {
+                0x0000001a
+            }),
+            windows: Color((primary & 0xffffff00) | 26),
+        }
+    })
+}
+
 impl Face {
-    pub fn row_style(&self, style: &mut eidos::Style) {
+    pub fn row_style(&self, style: &mut eidos::Style, selection: Option<Tints>) {
+        style.radius = Some(11.);
+        if let Some(tints) = selection {
+            style.background = Some(if self.mac { tints.mac } else { tints.windows });
+        }
         style.gap_x = Some(0.);
-        if self.mac {
-            style.padding_x = Some(0.);
-            style.padding_y = Some(0.);
+        style.height = Some(37.);
+        style.shrink = 0.;
+        style.padding_y = Some(0.);
+        style.padding_x = Some(if self.mac { 0. } else { 10. });
+        if !self.mac {
+            style.border_width = Some(0.);
         }
     }
 }
 
 pub(super) fn row_content(ui: &mut Ui, control: Signal<Control>, face: Current) {
-    let status = control.clone();
+    let role = control.clone();
+    let title = control.clone();
+    let weight = control.clone();
+    let trailing = face.clone();
+    let fallback = face.clone();
     let visible = face.clone();
     let decorated = face.clone();
     let leading = ui.for_each_keyed(
@@ -233,15 +274,34 @@ pub(super) fn row_content(ui: &mut Ui, control: Signal<Control>, face: Current) 
     );
     leading.style(|| style! {shrink:0});
     leading.visible(move || visible.with(Option::is_some));
-    ui.text(move || control.with(|item| item.title.clone()))
+    ui.text(move || title.with(|item| item.title.clone()))
         .style(move || {
             if decorated.with(Option::is_some) {
-                style! {character_ellipsis:true,min_width:0,grow:1,shrink:1,inset_free_text:true}
+                let active = weight.with(|item| item.active);
+                style! {
+                    font_size:13, font_weight:if active {500} else {400},
+                    character_ellipsis:true, min_width:0, grow:1, shrink:1, inset_free_text:true
+                }
             } else {
                 style! {}
             }
         });
-    ui.text(move || status.with(|item| item.status.clone()));
+    // TabSidebar reserves 10 after the title plus a 24-wide close slot and 6 inset.
+    // WinUI includes 10 in the row padding and reserves 30 more on regular
+    // rows even when the close control is transparent. No pin close ticket here.
+    ui.show_when(
+        move || fallback.with(Option::is_none),
+        move |ui| {
+            let status = control.clone();
+            ui.text(move || status.with(|item| item.status.clone()));
+        },
+    )
+    .style(move || match trailing.get() {
+        Some(art) if art.mac => style! {width:40, shrink:0},
+        Some(_) if role.with(|c| c.icon_role == Some(Role::Regular)) => style! {width:30, shrink:0},
+        Some(_) => style! {width:0},
+        None => style! {},
+    });
 }
 
 impl SidebarView {

@@ -40,17 +40,19 @@ pub(super) struct Binding {
     pub new_tab: Signal<new_tab::Hint>,
     pub badges: Signal<Vec<Badge>>,
     pub faces: tab_icon::Faces,
+    pub tints: eidos::Memo<tab_icon::Tints>,
     presentation: RefCell<String>,
     revision: Cell<u64>,
     pub platform: Cell<Option<Platform>>,
 }
 
 impl Binding {
-    pub fn new() -> Self {
+    pub fn new(ui: &Ui) -> Self {
         Self {
             new_tab: signal(new_tab::Hint::plain(None, 0)),
             badges: signal(Vec::new()),
             faces: signal(Default::default()),
+            tints: tab_icon::selection_tints(ui),
             presentation: RefCell::default(),
             revision: Cell::new(0),
             platform: Cell::new(None),

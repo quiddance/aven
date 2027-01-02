@@ -9,6 +9,8 @@ mod new_tab;
 mod rename;
 mod tab_icon;
 mod tab_menu;
+#[path = "../../find-ui/src/windows_ink.rs"]
+mod windows_ink;
 use aven_sidebar_ui::{Id, Key, Row, Sidebar, Snapshot, Tab};
 use eidos::{signal, style, GridTrack, Layout, Signal, Ui};
 pub use new_tab::mount_new_tab;
@@ -62,6 +64,7 @@ struct Control {
     label: String,
     status: String,
     active: bool,
+    selected: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -142,6 +145,7 @@ impl Item {
                 label,
                 status: status.into(),
                 active: tab.active,
+                selected: tab.selected,
             }
         };
         let identity = match row.key() {
@@ -178,6 +182,7 @@ impl Item {
                     label: format!("{kind} {}, {status}", title(path, kind)),
                     status: status.into(),
                     active: false,
+                    selected: false,
                 }]
             }
             Row::NewTab {} => vec![Control {
@@ -191,6 +196,7 @@ impl Item {
                 label: "New Tab".into(),
                 status: String::new(),
                 active: false,
+                selected: false,
             }],
             _ => row.tabs().iter().map(tab_control).collect(),
         };
@@ -240,7 +246,9 @@ fn button(
     decorations: &counts::Binding,
 ) {
     let menu = control.clone();
-    let selected = control.clone();
+    let active = control.clone();
+    let selection = control.clone();
+    let tints = decorations.tints.clone();
     let click = control.clone();
     let label = control.clone();
     let status = control.clone();
@@ -261,7 +269,7 @@ fn button(
     });
     let row = ui.selectable_row(
         label.with(|item| item.label.clone()),
-        move || selected.with(|item| item.active),
+        move || active.with(|item| item.active),
         activate,
         |ui| {
             if tile {
@@ -293,7 +301,8 @@ fn button(
             style.gap_x = Some(5.);
             style.shrink = 0.;
         } else if let Some(art) = layout.as_ref().and_then(|face| face.get()) {
-            art.row_style(&mut style);
+            let picked = selection.with(|item| item.selected && !item.active);
+            art.row_style(&mut style, picked.then(|| tints.get()));
         }
         style
     });
@@ -394,7 +403,7 @@ impl SidebarView {
                 emit(intent);
             }
         });
-        let counts = Rc::new(counts::Binding::new());
+        let counts = Rc::new(counts::Binding::new(ui));
         essentials(ui, items.clone(), send.clone(), counts.clone());
         empty::mount(ui, items.clone(), empty::Section::Essentials);
         let heading = heading(ui);
