@@ -32,7 +32,7 @@ fn page(revision: u64, style: &str, name: &str, selected: i32) -> Value {
     value
 }
 
-fn assert_grid(ui: &mut Ui, style: &str, selected: Option<u32>) {
+fn assert_grid(ui: &mut Ui, style: &str, selected: Option<u32>) -> u32 {
     let nodes = ui.inspect();
     let grid = nodes
         .iter()
@@ -82,6 +82,62 @@ fn assert_grid(ui: &mut Ui, style: &str, selected: Option<u32>) {
     let tiles: Vec<_> = nodes.iter().filter(|n| n.parent == Some(grid)).collect();
     assert_eq!(tiles.len(), 84);
     assert!(tiles.iter().all(|n| n.kind == 15 && !n.label.is_empty()));
+    viewport
+}
+
+#[test]
+fn preset_viewport_keeps_its_height_and_mac_caption_gap_in_a_short_editor() {
+    unsafe extern "C" fn measure(
+        _: *mut std::ffi::c_void,
+        _: u32,
+        _: f32,
+        _: f32,
+    ) -> eidos::UiSize {
+        eidos::UiSize {
+            width: 60.,
+            height: 18.,
+        }
+    }
+
+    for style in ["mac", "windows"] {
+        let (mut ui, mut view, _, _) = editor(|_| true);
+        assert!(view.apply(1, Some(page(1, style, "Work", 32).to_string().as_bytes())));
+        let person = id(&ui, "Person");
+        let viewport = assert_grid(&mut ui, style, Some(person));
+        let nodes = ui.inspect();
+        let parent = nodes.iter().find(|n| n.id == viewport).unwrap().parent;
+        let caption = nodes
+            .iter()
+            .find(|n| n.text == "Icon" && n.parent == parent);
+        let mut layout = eidos::Frames::default();
+        // SAFETY: Read the layout before another call on this owned synthetic editor.
+        unsafe {
+            assert_eq!(
+                eidos::eidos_ui_layout(
+                    &mut ui,
+                    460.,
+                    300.,
+                    Some(measure),
+                    std::ptr::null_mut(),
+                    &mut layout
+                ),
+                1
+            );
+            assert!(layout.len > 0 && !layout.data.is_null());
+            let frames = std::slice::from_raw_parts(layout.data, layout.len);
+            let frame = |id| frames.iter().find(|f| f.id == id).unwrap();
+            let scroll = frame(viewport);
+            if style == "mac" {
+                let label = frame(caption.unwrap().id);
+                assert_eq!(label.height, 18.);
+                assert_eq!(scroll.y - label.y - label.height, 10.);
+                assert_eq!(scroll.height, 194.);
+            } else {
+                assert!(caption.is_none());
+                assert_eq!(scroll.height, 190.);
+            }
+        }
+    }
 }
 
 #[test]

@@ -59,3 +59,48 @@ pub extern "C" fn aven_profile_capture_create(platform: u32, width: u32, height:
         ui
     })
 }
+
+/// One synthetic selection per root. Before attachment the AppKit caller
+/// registers and checks every preset template, as in the New Space fixture.
+#[no_mangle]
+pub extern "C" fn aven_preset_capture_create(platform: u32, width: u32, height: u32) -> *mut Ui {
+    if !matches!((platform, height), (1, 230) | (2, 190)) || !matches!(width, 412 | 360) {
+        return std::ptr::null_mut();
+    }
+    eidos::create_app(|| {
+        let mac = platform == 1;
+        let mut ui = Ui::new(
+            "Icons",
+            "space.aven.presetscapture",
+            width as f32,
+            height as f32,
+        );
+        let selection = eidos::signal(None);
+        let visible = selection.clone();
+        let preset = selection.clone();
+        ui.show_when(
+            move || visible.get().is_some(),
+            move |ui| {
+                ui.style(move || style! {width:width as f32});
+                aven_settings_view::profile_editor::mount_preset_preview(
+                    ui,
+                    mac,
+                    preset.get().expect("visible selection"),
+                );
+            },
+        );
+        ui.on_snapshot(move |bytes| {
+            if selection.get().is_some() {
+                return Err("Expected a fresh preset root".into());
+            }
+            let index = match bytes {
+                b"0" => 0,
+                b"1" => 32,
+                _ => return Err("Expected a synthetic preset index".into()),
+            };
+            selection.set(Some(index));
+            Ok(())
+        });
+        ui
+    })
+}
