@@ -305,3 +305,32 @@ not navigate a browser.
 
 These are control checks against the QUI-816 behavior above. They do not
 measure native appearance, timing, screen reader output or browser effects.
+
+## Essentials grid · QUI-821
+
+In the shared regular sidebar, the [grid](../../platforms/desktop/sidebar-view/src/lib.rs)
+precedes the Space heading and the pinned rows. The [combined window](../../platforms/desktop/desktop-view/src/lib.rs)
+and [workspace probe](../../tools/eidos-settings-probe/src/workspace.rs)
+mount the same heading in that position. Essentials keep the order supplied by
+AvenCore. Up to four equal columns fill a row before wrapping. Both clients
+use 52-unit rows and 8-unit gaps. Tile text can truncate while the accessible
+name keeps the role, full title and selection information.
+
+Activating a tile uses the same scoped tab action as the earlier list.
+Resizing, changing a title or reordering within the grid retains the control.
+Moving a tab into or out of Essentials retires its prior control. A revoked
+or invalid snapshot removes the grid contents. The original row indices
+remain available to the menu, inline editor and Clear action.
+
+Reviewed 2 January 2027 UTC against Aven main `4a5b8573`,
+[EssentialsLayout](../../core/Sources/AvenCore/EssentialsLayout.swift),
+[Mac sidebar order](../../platforms/macos/Sources/AvenUI/AvenView.swift),
+[Mac tiles](../../platforms/macos/Sources/AvenUI/TabSidebar.swift)
+and [Windows sidebar](../../platforms/windows/WinUI/SidebarSpaces.h).
+[Grid checks](../../platforms/desktop/sidebar-view/tests/support/essentials.rs)
+cover zero through twelve entries at two widths, reverse order, scope loss,
+selection and same-batch changes. The [combined host test](../../platforms/desktop/desktop-view/tests/host.rs)
+checks placement on both layouts with and without a page. These inspect Eidos
+layout and actions. They do not establish native keyboard traversal, icon or
+color fidelity, drag behavior, animated reflow, reduced motion or screen
+reader behavior. Production routing is unchanged.

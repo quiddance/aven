@@ -65,6 +65,4 @@ The [combined workspace](workspace-navigation.md) checks the request only.
 This preview swaps glyphs immediately. The Mac reference uses a 140 ms
 crossfade and 180 ms rotation with reduced motion respected. Eidos has a
 separate local prototype for symbol transitions. Its publication, integration
-and native motion checks are pending. Context menus, editing, final ordering
-relative to Essentials, lock overlays, icon fidelity and paired renders
-against main remain open.
+and native motion checks are pending. The [shared grid](sidebar-view.md#essentials-grid--qui-821) now precedes the heading on both layouts. Context menus, editing, lock overlays, icon fidelity and paired renders against main remain open.
