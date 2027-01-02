@@ -31,3 +31,28 @@ Eidos #43 exercised the following for both host policies.
 This covers the component and transport portions of the
 [Find journey](find-journey.md). It does not exercise a live Chromium
 document, keyboard routing, native focus delivery, motion or visual parity.
+
+## Batched Find events · QUI-846
+
+On 2 January 2027 UTC the peers above also exercise one retained toolbar
+and Find field per layout, starting from Aven `42a01c1a` and Eidos #63.
+The Rust peer drains two events together without an intervening frame.
+The [window owner](../../core/Sources/AvenCoreDesktopBridge/DesktopWindowTransfer.swift)
+copies the Find payloads and passes them to the existing
+[intent owner](find-intents.md). A committed edit followed by Next uses
+the new text. Previous followed by a new edit drops the old step.
+Both edits keep the field and controls mounted. Two Close events stop once,
+request page focus once and remove the field.
+
+Use one batch per source root and callback turn. Finish collecting deferred
+callbacks before draining. The host is responsible for identifying the
+originating root, observing changes of document even at the same URL,
+and applying effects in order. Do not refresh the same field while collecting.
+The limit is 64 matching events and 1 MiB of envelope bytes per batch.
+On overflow drain the ticket to retire the matching field. A replacement
+opening keeps its own authority. The [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopWindowToolbarTests.swift)
+also check lost edits, composition and replacement during dispatch.
+
+These are synthetic exchanges. The [Windows fixture](../../tools/eidos-find-probe/browser/WinBrowser.md)
+still takes one event per turn. Native callback timing, real text composition,
+focus restoration and renderer replies still need isolated browser checks.

@@ -15,8 +15,10 @@ to match the actual bytes for a button or the next committed edit using the
 live field value. Scope IDs stay unsigned integers. The test sequence supplies
 no expected action to the adapter. A suppressed edit cannot resume the old
 query. This deliberately narrow fixture accepts one event at a time.
-A live integration still needs the shared [intent decoder](../../../core/Sources/AvenCoreDesktopBridge/FindWireIntent.swift),
-batch handling, keyboard commands and recovery for missed edits.
+The [shared window exchange](../../../plans/eidos/find-exchange.md#batched-find-events--qui-846)
+uses the shared [intent decoder](../../../core/Sources/AvenCoreDesktopBridge/FindWireIntent.swift)
+for multiple events. The Windows fixture still needs to connect this path,
+keyboard commands and recovery for missed edits.
 
 The destination is a synthetic instance of [UiCallbacks](../../../platforms/windows/chromium/ui_bridge.h).
 Its Find handler invokes the same [shared action resolver](../../../platforms/desktop/prototype/workspace.h)
