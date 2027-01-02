@@ -173,3 +173,28 @@ stream. Keep all twelve 37-high rows in order, light then dark, 300 then
 in the tab selection (2) at each width. Use `frames.py --regular-tab`
 with the same four-stream arguments and compare the full rasters.
 These captures exclude hover, keyboard focus, Quick View and interaction.
+
+## Empty Library Downloads panel · QUI-859
+
+Use the verified main `40c5a02ff465a0097dd6cb204c49282e9c7a5246` and
+a candidate including the shared empty Downloads probe and the search
+placeholder ellipsis. Follow the same host cross-build, font verification
+and hidden guest procedure as QUI-839. Define only
+`AVEN_EMPTY_DOWNLOADS_CAPTURE` as the collector mode. Keep the relative
+path to [DownloadProbe.h](../../native/DownloadProbe.h) intact.
+
+The reference mounts the actual [LibraryView](../../../../platforms/windows/WinUI/LibraryView.h)
+Downloads panel with the empty search prompt, filter and settled empty
+results. The owner remains alive during rendering. The sibling rail and
+preview are outside the panel. No Library opening, focus request or browser
+service is involved. The candidate uses `aven_download_empty_probe_create`
+for Windows and the fixed `empty` snapshot. Both panels use the same opaque
+untinted background.
+
+Run `--main` and `--candidate` twice each. Require exit zero and
+`PASS: hidden WinUI empty Downloads capture` on stderr for every stream.
+Each must contain two fresh 420 × 400 panels at index 0, light then dark.
+Add `--empty-downloads` to the four-stream `frames.py` command above for
+`light-420-empty.raw` and `dark-420-empty.raw`. Compare all pixels with
+`desktop_snapshots.py paired`. This comparison covers the idle empty panel
+only, excluding interaction, populated results and transfers.
