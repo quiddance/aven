@@ -801,3 +801,156 @@ extension DesktopWindowToolbarTests {
         }
     }
 }
+
+extension DesktopWindowToolbarTests {
+    func testArchiveDrawerRequiresTheCurrentPageAndEditorAndConsumesEachProposal() throws {
+        for host in [DesktopArchiveSearch.Host.mac, .windows] {
+            let fixture = try ToolbarFixture()
+            let state = try state(fixture)
+            let profile = AvenProfile(name: "Second")
+            let url = try XCTUnwrap(URL(string: "https://archive.invalid/private-path"))
+            var tab = AvenTab(url: url, title: "Report")
+            tab.profileID = profile.id
+            let record = ArchivedTab(tab: tab, spaceID: state.spaceID, profileID: profile.id)
+            try fixture.owner.mutate {
+                $0.profiles.append(profile)
+                $0.archivedTabs = [record]
+            }
+            let original = fixture.owner.revision
+            let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            var frame = Data()
+            func show(_ drawer: DesktopWindowArchive?) -> Bool {
+                root.present(state, find: find(1, seed: root.revision == 0), bar: nil, archive: drawer) {
+                    frame = $0
+                    return true
+                }
+            }
+            func content() throws -> [String: Any] {
+                let data = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+                return try XCTUnwrap(data["content"] as? [String: Any])
+            }
+            func hiddenClick() throws -> Data {
+                let token = try XCTUnwrap(content()["sidebar_token"] as? String)
+                return try envelope(
+                    state, "1|\(fixture.window)|\(state.spaceID)|\(token)|new",
+                    kind: "sidebar", revision: Int(root.revision))
+            }
+            XCTAssertNil(root.openArchive(state, host: host, width: 420))
+            XCTAssertTrue(show(nil))
+            XCTAssertNil(root.openArchive(state, host: host, width: 359))
+            let drawer = try XCTUnwrap(root.openArchive(state, host: host, width: 420))
+            XCTAssertNil(root.resolve(try hiddenClick(), state: state))
+            XCTAssertTrue(show(drawer))
+            XCTAssertNil(root.pageFocusTarget(state))
+            XCTAssertNil(root.resolve(try hiddenClick(), state: state))
+            XCTAssertNil(frame.range(of: Data("private-path".utf8)))
+            XCTAssertNil(frame.range(of: Data(profile.id.uuidString.utf8)))
+            func click(_ verb: String, on opening: DesktopWindowArchive) throws -> Data {
+                try envelope(
+                    state, "1|\(opening.opening)|\(opening.live.generation)|\(verb)",
+                    kind: "archive", revision: Int(root.revision))
+            }
+            let archive = try XCTUnwrap(content()["archive"] as? [String: Any])
+            let body = try XCTUnwrap(archive["body"] as? [String: Any])
+            let session = try XCTUnwrap(body["session"] as? String)
+            let restore = try click("restore|1|\(session)|1|\(record.id)", on: drawer)
+            let expected = DesktopLibraryArchive.Restore(window: fixture.window, profile: profile.id, record: record.id)
+            XCTAssertEqual(root.resolveArchive(restore, state: state, current: drawer), .restore(expected))
+            XCTAssertNil(root.resolveArchive(restore, state: state, current: drawer))
+            XCTAssertNil(root.resolveArchive(try click("back", on: drawer), state: state, current: drawer))
+            XCTAssertTrue(show(drawer))
+            let back = try click("back", on: drawer)
+            let action = DesktopArchiveSearch.Action(editor: drawer.editor, generation: 1, text: "absent", clear: false)
+            drawer.live.text = action.text
+            drawer.live.generation = 1
+            drawer.live.focused = true
+            XCTAssertTrue(
+                root.editArchive(drawer, state: state, revision: root.revision, opening: drawer.opening, action: action)
+            )
+            XCTAssertNil(root.resolveArchive(back, state: state, current: drawer))
+            XCTAssertTrue(show(drawer))
+            XCTAssertNil(frame.range(of: Data("absent".utf8)))
+            XCTAssertNil(frame.range(of: Data(record.id.uuidString.utf8)))
+            XCTAssertNil(root.resolveArchive(back, state: state, current: drawer))
+            let dismiss = try click("back", on: drawer)
+            XCTAssertEqual(root.resolveArchive(dismiss, state: state, current: drawer), .back)
+            XCTAssertNil(root.resolveArchive(dismiss, state: state, current: drawer))
+            XCTAssertTrue(show(nil))
+            let fresh = try XCTUnwrap(root.openArchive(state, host: host, width: 420))
+            XCTAssertNotEqual(fresh.opening, drawer.opening)
+            XCTAssertTrue(show(fresh))
+            XCTAssertFalse(show(drawer))
+            XCTAssertNil(root.resolveArchive(try click("back", on: drawer), state: state, current: fresh))
+            XCTAssertEqual(
+                root.resolveArchive(try click("archived", on: fresh), state: state, current: fresh), .archived)
+            XCTAssertTrue(show(fresh))
+            let selection = fixture.selection
+            fixture.selection.generation = UUID()
+            let late = try click("back", on: fresh)
+            XCTAssertNil(root.resolveArchive(late, state: state, current: fresh))
+            fixture.selection = selection
+            XCTAssertNil(root.resolveArchive(late, state: state, current: fresh))
+            XCTAssertEqual(fixture.owner.revision, original)
+        }
+    }
+
+    func testRetainedArchiveDrawerLosesDraftAndResultsWhenWindowDrops() throws {
+        let fixture = try ToolbarFixture()
+        let state = try state(fixture)
+        let drawer: DesktopWindowArchive
+        do {
+            let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
+            drawer = try XCTUnwrap(root.openArchive(state, host: .mac, width: 420))
+            XCTAssertTrue(root.present(state, find: nil, bar: nil, archive: drawer) { _ in true })
+            drawer.live.focused = true
+            drawer.live.generation = 1
+            drawer.live.text = "draft"
+            let edit = DesktopArchiveSearch.Action(editor: drawer.editor, generation: 1, text: "draft", clear: false)
+            XCTAssertTrue(
+                root.editArchive(drawer, state: state, revision: root.revision, opening: drawer.opening, action: edit))
+            XCTAssertTrue(root.present(state, find: nil, bar: nil, archive: drawer) { _ in true })
+            withExtendedLifetime(root) { XCTAssertEqual(drawer.live.text, "draft") }
+        }
+        XCTAssertTrue(drawer.live.text.isEmpty)
+        drawer.live.text = "draft"
+        XCTAssertNil(drawer.frame(revision: 4))
+    }
+
+    func testArchiveDrawerRejectsConflictingContentAndReentrantWithdrawal() throws {
+        let fixture = try ToolbarFixture()
+        let state = try state(fixture)
+        var withdraw: DesktopWindowArchive?
+        let root = Root(owner: fixture.owner, window: fixture.window) {
+            withdraw?.retire()
+            return fixture.selection
+        }
+        for stage in 0..<5 {
+            XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
+            let drawer = try XCTUnwrap(root.openArchive(state, host: .windows, width: 420))
+            if stage == 0 { withdraw = drawer }
+            XCTAssertFalse(
+                root.present(
+                    state, find: nil, bar: nil, headingIcon: stage == 1 ? "\u{F04D}" : nil,
+                    archive: drawer
+                ) { _ in
+                    XCTAssertGreaterThan(stage, 1)
+                    if stage == 2 {
+                        drawer.retire()
+                    } else if stage == 3 {
+                        drawer.live.marked = true
+                    } else {
+                        do { try fixture.owner.mutate { $0.spaces[0].name = "Changed during send" } } catch {
+                            XCTFail("Mutation failed")
+                        }
+                    }
+                    return true
+                })
+            XCTAssertFalse(
+                root.present(state, find: nil, bar: nil, archive: drawer) { _ in
+                    XCTFail(); return true
+                })
+            withdraw = nil
+        }
+    }
+}

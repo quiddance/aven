@@ -68,7 +68,7 @@ final class DesktopArchiveSearch {
         owner != nil && live.scope == opening && live.editor == editor && !live.marked
     }
 
-    private func current(_ live: Live) -> Bool {
+    func current(_ live: Live) -> Bool {
         matches(live) && live.generation == generation && live.text.utf8.elementsEqual(query.utf8)
     }
 
