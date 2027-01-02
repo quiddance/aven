@@ -37,7 +37,34 @@ pub fn valid_text(value: &str, limit: usize) -> bool {
     value.len() <= limit && !value.trim().is_empty() && !value.contains(char::is_control)
 }
 
+mod profiles;
+pub use profiles::{ProfileFrame, ProfileTarget};
+
 // Eidos menus.rs encodes a revision, record count and five u32s per record.
+fn fits(records: usize, label_bytes: usize) -> bool {
+    records <= 256 && 8 + 4 + 20 * records + label_bytes <= 64 * 1024
+}
+
+/// Account for the entire native tree, not just each independently valid child.
+pub fn fits_menu<K>(items: &[MenuItem<K>]) -> bool {
+    fn count<K>(items: &[MenuItem<K>], records: &mut usize, bytes: &mut usize) {
+        *records += items.len();
+        for item in items {
+            match item {
+                MenuItem::Action { label, .. } => *bytes += label.len(),
+                MenuItem::Submenu { label, items } => {
+                    *bytes += label.len();
+                    count(items, records, bytes);
+                }
+                MenuItem::Separator => {}
+            }
+        }
+    }
+    let (mut records, mut bytes) = (0, 0);
+    count(items, &mut records, &mut bytes);
+    fits(records, bytes)
+}
+
 pub fn valid_choices<'a>(
     labels: impl ExactSizeIterator<Item = &'a str>,
     fixed: Option<&str>,
@@ -54,10 +81,10 @@ fn valid_with_parent<'a>(
 ) -> bool {
     let records =
         parent.len() + labels.len() + usize::from(fixed.is_some()) + usize::from(separator);
-    if records > 256 {
+    if !fits(records, 0) {
         return false;
     }
-    let mut bytes = 8 + 4 + 20 * records + fixed.map_or(0, str::len);
+    let mut bytes = fixed.map_or(0, str::len);
     bytes += parent.iter().map(|label| label.len()).sum::<usize>();
     for label in labels {
         if !valid_text(label, 256) || label.contains(['\u{2028}', '\u{2029}']) {
@@ -65,7 +92,7 @@ fn valid_with_parent<'a>(
         }
         bytes += label.len();
     }
-    bytes <= 64 * 1024
+    fits(records, bytes)
 }
 
 #[derive(Deserialize)]

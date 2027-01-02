@@ -32,16 +32,29 @@ final class DesktopWebsiteProfileMenu {
     var session: UUID { delivery.session }
     var revision: UInt64 { delivery.revision }
 
-    init(scope: Scope, macSource: UUID, tab: UUID) {
-        self.scope = scope
-        self.tab = tab
-        access = .init(macSource: macSource)
+    var isActive: Bool { delivery.isActive }
+
+    convenience init(scope: Scope, macSource: UUID, tab: UUID) {
+        self.init(scope: scope, access: .init(macSource: macSource), tab: tab)
     }
 
-    init(scope: Scope, owner: DesktopWorkspace, tab: UUID) {
+    convenience init(scope: Scope, owner: DesktopWorkspace, tab: UUID) {
+        self.init(scope: scope, access: .init(owner: owner), tab: tab)
+    }
+
+    init(scope: Scope, access: DesktopSpaceAccess, tab: UUID) {
         self.scope = scope
         self.tab = tab
-        access = .init(owner: owner)
+        self.access = access
+    }
+
+    /// A missing native command may be omitted. A visible command whose
+    /// projection fails must instead invalidate the entire opening.
+    static func offered(for row: AvenTab, on evidence: DesktopSpaceAccess.Evidence) -> Bool {
+        switch evidence {
+        case .macOS: !row.isSharedEssential && row.assignableWebsiteHost != nil
+        case .windows: row.canSetDesktopWebsiteProfile
+        }
     }
 
     func retire() { delivery.retire() }
@@ -50,10 +63,10 @@ final class DesktopWebsiteProfileMenu {
         guard
             let (snapshot, space, row, effective) = access.regularTab(
                 tab, source: current, scope: scope, session: session),
+            Self.offered(for: row, on: snapshot.evidence),
             let host = row.assignableWebsiteHost, DesktopProfilePicker.validLabel(host),
             WebsiteProfile.host(from: host) == host
         else { return nil }
-        if case .windows = snapshot.evidence, !row.canSetDesktopWebsiteProfile { return nil }
         let workspace = snapshot.workspace
         let rule = workspace.websiteProfile(for: row.url, isPrivate: false)
         let page = Page(
@@ -84,6 +97,10 @@ final class DesktopWebsiteProfileMenu {
     }
 
     func present(_ current: Source) -> Data? { delivery.present(read(current)?.opening) }
+
+    func nestedFrame(_ current: Source) -> DesktopCheckedMenu.ProfileFrame? {
+        delivery.presentation(read(current)?.opening)?.frame
+    }
 
     func isCurrent(_ current: Source) -> Bool { delivery.isCurrent(read(current)?.opening) }
 

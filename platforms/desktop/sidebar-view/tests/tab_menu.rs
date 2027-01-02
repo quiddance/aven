@@ -350,3 +350,141 @@ fn malformed_or_over_budget_submenu_retires_the_entire_menu() {
         [format!("1|{}|1|new", id(302)).into_bytes()]
     );
 }
+
+fn with_profiles(n: usize) -> Value {
+    let mut menu = with_moves(n);
+    menu["websiteProfile"] = json!({"version":1,"revision":1,"session":id(400+n),"enabled":true,
+        "profiles":["Personal","Personal"],"selected":1});
+    menu
+}
+
+#[test]
+fn website_choices_keep_owner_order_and_scope_without_consuming_checked_rows() {
+    for (action, session, suffix) in [
+        (3, 401, "choose|0"),
+        (5, 401, "choose|2"),
+        (7, 301, "move|1"),
+        (8, 301, "new"),
+        (2, 101, "window"),
+    ] {
+        let (mut ui, view, events) = mount();
+        assert!(apply(&view, 1, &with_profiles(1)));
+        let target = node(&ui, "Regular");
+        menu_model::assert_tree(
+            &mut ui,
+            &[
+                (0, 1, 0, 1, "Duplicate"),
+                (0, 2, 0, 1, "Show in New Window"),
+                (2, 0, 0, 1, "Website Profile"),
+                (0, 3, 1, 3, "No Website Rule"),
+                (0, 4, 1, 7, "Personal"),
+                (0, 5, 1, 3, "Personal"),
+                (2, 0, 0, 1, "Move to"),
+                (0, 6, 1, 6, "Work"),
+                (0, 7, 1, 1, "Work"),
+                (1, 0, 1, 0, ""),
+                (0, 8, 1, 1, "New Space…"),
+            ],
+        );
+        let first = open(&mut ui, target);
+        invoke(&mut ui, &first, 4);
+        invoke(&mut ui, &first, 5);
+        assert!(events.borrow().is_empty());
+        let next = open(&mut ui, target);
+        batch(|| {
+            invoke(&mut ui, &next, action);
+            click(&mut ui, target);
+            invoke(&mut ui, &next, 5);
+        });
+        assert_eq!(
+            *events.borrow(),
+            [format!("1|{}|1|{suffix}", id(session)).into_bytes()]
+        );
+    }
+}
+
+#[test]
+fn profile_only_refresh_retires_previous_choices_even_before_flush() {
+    let (mut ui, view, events) = mount();
+    assert!(apply(&view, 1, &with_profiles(1)));
+    let target = node(&ui, "Regular");
+    let old = open(&mut ui, target);
+    let mut next = with_profiles(2);
+    next.as_object_mut().unwrap().remove("moveTo");
+    next["newWindow"] = json!("hidden");
+    next["websiteProfile"]["selected"] = json!(0);
+    batch(|| {
+        assert!(apply(&view, 2, &next));
+        invoke(&mut ui, &old, 5);
+    });
+    assert_eq!(node(&ui, "Regular"), target);
+    let checked = open(&mut ui, target);
+    invoke(&mut ui, &checked, 2);
+    assert!(events.borrow().is_empty());
+    let fresh = open(&mut ui, target);
+    invoke(&mut ui, &fresh, 3);
+    assert_eq!(
+        *events.borrow(),
+        [format!("1|{}|1|choose|1", id(402)).into_bytes()]
+    );
+}
+
+#[test]
+fn reject_invalid_profiles_cross_session_reuse_and_combined_overflow() {
+    let (mut ui, view, events) = mount();
+    assert!(apply(&view, 1, &with_profiles(1)));
+    let target = node(&ui, "Regular");
+    let stale = open(&mut ui, target);
+    for path in ["/session", "/websiteProfile/session", "/moveTo/session"] {
+        for field in ["window", "space", "tab", "presentation"] {
+            let mut invalid = with_profiles(2);
+            *invalid.pointer_mut(path).unwrap() = invalid[field].clone();
+            assert!(!apply(&view, 2, &invalid), "{path} aliases {field}");
+        }
+    }
+    for (field, value) in [
+        ("session", json!(id(102))),
+        ("session", json!(id(302))),
+        ("session", json!(id(401))),
+        ("session", json!(id(301))),
+        ("revision", json!(2)),
+        ("version", json!(2)),
+        ("extra", json!(0)),
+        ("selected", json!(3)),
+        ("profiles", json!([""])),
+        ("profiles", json!(["x".repeat(257)])),
+        ("profiles", json!(vec!["Work"; 248])),
+    ] {
+        let mut invalid = with_profiles(2);
+        invalid["websiteProfile"][field] = value;
+        assert!(!apply(&view, 2, &invalid));
+    }
+    for invalid in [
+        Value::Null,
+        json!([1, id(402), 1, true, ["Work"], 0]),
+        json!({"version":1,"session":id(402),"revision":1,"enabled":false,"profiles":[],"selected":0}),
+    ] {
+        let mut menu = with_profiles(2);
+        menu["websiteProfile"] = invalid;
+        assert!(!apply(&view, 2, &menu));
+    }
+    for child in [true, false] {
+        let mut menu = with_profiles(2);
+        let target = if child {
+            &mut menu["moveTo"]
+        } else {
+            &mut menu
+        };
+        target["session"] = json!(id(401));
+        assert!(!apply(&view, 2, &menu));
+    }
+    invoke(&mut ui, &stale, 5);
+    assert!(events.borrow().is_empty());
+    // 256 records with 84 fixed label bytes leave 60,320 bytes for profile labels.
+    let mut menu = with_profiles(2);
+    menu["websiteProfile"]["profiles"] = json!(vec!["x".repeat(245); 247]);
+    menu["websiteProfile"]["profiles"][246] = json!("x".repeat(51));
+    assert!(!apply(&view, 2, &menu));
+    menu["websiteProfile"]["profiles"][246] = json!("x".repeat(50));
+    assert!(apply(&view, 2, &menu));
+}

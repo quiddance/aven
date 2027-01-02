@@ -23,6 +23,7 @@ final class DesktopTabMenu {
     enum Effect: Equatable {
         case duplicate(space: UUID, tab: UUID)
         case window(space: UUID, tab: UUID)
+        case website(DesktopWebsiteProfileMenu.Effect)
         case move(DesktopMoveMenu.Effect)
     }
 
@@ -35,6 +36,7 @@ final class DesktopTabMenu {
         let window, space, presentation, tab: UUID
         let duplicate: Bool
         let newWindow: Window
+        var websiteProfile: DesktopCheckedMenu.ProfileFrame?
         var moveTo: DesktopMoveMenu.Frame?
     }
 
@@ -56,6 +58,7 @@ final class DesktopTabMenu {
     private let access: DesktopSpaceAccess
     private weak var owner: DesktopWorkspace?
     private var active: Opening?
+    private var website: DesktopWebsiteProfileMenu?
     private var move: DesktopMoveMenu?
     private var retired = false
 
@@ -73,6 +76,8 @@ final class DesktopTabMenu {
     }
 
     func retire() {
+        website?.retire()
+        website = nil
         move?.retire()
         move = nil
         active = nil
@@ -126,12 +131,26 @@ final class DesktopTabMenu {
             frame: frame)
     }
 
-    func present(_ source: Source, includeMove: Bool = false) -> Data? {
+    func present(_ source: Source, includeMove: Bool = false, includeWebsite: Bool = false) -> Data? {
         guard !retired, active == nil, let opening = read(source) else {
             retire()
             return nil
         }
         var frame = opening.frame
+        var labels = ["Duplicate"]
+        if frame.newWindow != .hidden { labels.append("Show in New Window") }
+        if includeWebsite, DesktopWebsiteProfileMenu.offered(for: opening.row, on: opening.evidence) {
+            let child = DesktopWebsiteProfileMenu(scope: scope, access: access, tab: tab)
+            website = child
+            guard child.session != session, child.session != scope.generation,
+                let nested = child.nestedFrame(source.workspace), nested.enabled
+            else {
+                retire()
+                return nil
+            }
+            frame.websiteProfile = nested
+            labels += ["Website Profile", DesktopCheckedMenu.noWebsiteRule] + nested.profiles
+        }
         if includeMove {
             let child: DesktopMoveMenu
             switch source.workspace.availability {
@@ -144,19 +163,20 @@ final class DesktopTabMenu {
                 }
                 child = DesktopMoveMenu(scope: scope, owner: owner, tab: tab)
             }
-            let labels =
-                frame.newWindow == .hidden
-                ? ["Duplicate", "Move to"] : ["Duplicate", "Show in New Window", "Move to"]
-            guard child.session != session, child.session != scope.generation,
-                let nested = child.presentation(source.workspace, enclosing: labels)
+            guard child.session != session, child.session != scope.generation, child.session != website?.session,
+                let nested = child.presentation(source.workspace, enclosing: labels + ["Move to"])
             else {
                 retire()
                 return nil
             }
             move = child
             frame.moveTo = nested.frame
+        } else if !DesktopCheckedMenu.fits(labels, fixed: nil, separator: false) {
+            retire()
+            return nil
         }
-        guard let bytes = try? JSONEncoder().encode(frame), bytes.count <= (includeMove ? 128 * 1024 : 4096)
+        let limit = move != nil || website != nil ? 128 * 1024 : 4096
+        guard let bytes = try? JSONEncoder().encode(frame), bytes.count <= limit
         else {
             retire()
             return nil
@@ -166,16 +186,16 @@ final class DesktopTabMenu {
         return bytes
     }
 
-    private func rowIsCurrent(_ source: Source) -> Bool {
-        guard let active, read(source) == active else {
-            retire()
-            return false
-        }
-        return true
+    func isCurrent(_ source: Source) -> Bool {
+        validate(source, resolving: nil)
     }
 
-    func isCurrent(_ source: Source) -> Bool {
-        guard rowIsCurrent(source), move?.isCurrent(source.workspace) != false else {
+    // The addressed submenu performs its own authoritative read during resolve.
+    private func validate(_ source: Source, resolving child: UUID?) -> Bool {
+        guard let active, read(source) == active,
+            child == website?.session || website?.isCurrent(source.workspace) != false,
+            child == move?.session || move?.isCurrent(source.workspace) != false
+        else {
             retire()
             return false
         }
@@ -185,8 +205,14 @@ final class DesktopTabMenu {
     /// A proposal never transfers native ticket ownership or executes a command.
     func resolve(_ bytes: Data, current: Source) -> Effect? {
         let prefix = "1|\(session.uuidString)|\(revision)|"
-        if let move, !bytes.starts(with: prefix.utf8) {
-            guard rowIsCurrent(current) else { return nil }
+        if let website, bytes.starts(with: "1|\(website.session.uuidString)|".utf8) {
+            guard validate(current, resolving: website.session) else { return nil }
+            let effect = website.resolve(bytes, current: current.workspace)
+            if !website.isActive { retire() }
+            return effect.map(Effect.website)
+        }
+        if let move, bytes.starts(with: "1|\(move.session.uuidString)|".utf8) {
+            guard validate(current, resolving: move.session) else { return nil }
             // Resolve rechecks the destinations. Even a Mac choice declined by the
             // store (including the current Space) consumes the whole opening.
             let effect = move.resolve(bytes, current: current.workspace)

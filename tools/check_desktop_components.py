@@ -296,7 +296,10 @@ def check_find(swift, cargo):
             swift, cargo, "desktop", "find_exchange", "core/Tests/AvenCoreDesktopBridgeTests/ToolbarFixture.swift"
         )
     )
-    print("Find: both layouts verified navigation, document replacement, toolbar, tab menus and dismissal", flush=True)
+    print(
+        "Find: both layouts verified navigation, document replacement, toolbar, Website Profile, Move to and dismissal",
+        flush=True,
+    )
 
 
 def check_command(swift, cargo):

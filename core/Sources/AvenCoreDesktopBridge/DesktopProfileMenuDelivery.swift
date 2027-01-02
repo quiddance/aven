@@ -2,6 +2,17 @@ import Foundation
 
 /// Envelope and canonical ordinal shared by the checked sidebar menus.
 enum DesktopCheckedMenu {
+    static let noWebsiteRule = "No Website Rule"
+
+    struct ProfileFrame: Encodable, Equatable {
+        let version = 1
+        let session: UUID
+        let revision: UInt64
+        let enabled: Bool
+        let profiles: [String]
+        let selected: Int
+    }
+
     static func fits(_ labels: [String], fixed: String?, separator: Bool) -> Bool {
         let records = labels.count + (fixed == nil ? 0 : 1) + (separator ? 1 : 0)
         guard records <= 256 else { return false }
@@ -35,15 +46,6 @@ final class DesktopProfileMenuDelivery<Context: Equatable> {
         let context: Context
     }
 
-    private struct Frame: Encodable {
-        let version = 1
-        let session: UUID
-        let revision: UInt64
-        let enabled: Bool
-        let profiles: [String]
-        let selected: Int
-    }
-
     let session = UUID()
     private(set) var revision: UInt64 = 0
     private let kind: Kind
@@ -59,7 +61,11 @@ final class DesktopProfileMenuDelivery<Context: Equatable> {
     }
 
     func present(_ read: @autoclosure () -> Opening?) -> Data? {
-        let fixed = kind == .space ? "New Profile…" : "No Website Rule"
+        presentation(read())?.bytes
+    }
+
+    func presentation(_ read: @autoclosure () -> Opening?) -> (frame: DesktopCheckedMenu.ProfileFrame, bytes: Data)? {
+        let fixed = kind == .space ? "New Profile…" : DesktopCheckedMenu.noWebsiteRule
         guard !retired, active == nil, let opening = read(),
             DesktopCheckedMenu.fits(opening.profiles.labels, fixed: fixed, separator: kind == .space)
         else {
@@ -67,7 +73,7 @@ final class DesktopProfileMenuDelivery<Context: Equatable> {
             return nil
         }
         revision = 1
-        let frame = Frame(
+        let frame = DesktopCheckedMenu.ProfileFrame(
             session: session, revision: revision, enabled: !opening.profiles.ids.isEmpty,
             profiles: opening.profiles.labels, selected: opening.selected)
         guard let data = try? JSONEncoder().encode(frame), data.count <= 128 * 1024 else {
@@ -75,7 +81,7 @@ final class DesktopProfileMenuDelivery<Context: Equatable> {
             return nil
         }
         active = opening
-        return data
+        return (frame, data)
     }
 
     func isCurrent(_ read: @autoclosure () -> Opening?) -> Bool {
