@@ -306,3 +306,44 @@ fn unheaded_clear_grant_labels_the_empty_areas_and_invalid_grants_remove_both() 
     assert!(guidance(&ui, EMPTY_PINS).is_none());
     assert!(events.borrow().is_empty());
 }
+
+#[test]
+fn empty_areas_follow_the_grant_lifetime_across_space_changes_and_batched_locks() {
+    let (ui, view, _) = mount();
+    let apply = |space: &str, token: &str| {
+        let mut data: Value = serde_json::from_slice(DATA).unwrap();
+        data["space"] = json!(space);
+        // A regular split remains visible without occupying either pinned section.
+        data["rows"].as_array_mut().unwrap().drain(..5);
+        assert!(view.apply(W, space, Some((token, &serde_json::to_vec(&data).unwrap()))));
+    };
+    let areas = || {
+        [EMPTY_ESSENTIALS, EMPTY_PINS].map(|text| {
+            let label = guidance(&ui, text).unwrap();
+            [label.parent.unwrap(), label.id]
+        })
+    };
+    let retired = |prior: [[u32; 2]; 2]| {
+        let nodes = ui.inspect();
+        for id in prior.into_iter().flatten() {
+            assert!(!nodes.iter().any(|node| node.id == id));
+        }
+    };
+    apply(S, TOKEN);
+    let first = areas();
+    apply(S, &id(43));
+    assert_eq!(areas(), first);
+
+    let space = id(99);
+    apply(&space, &id(44));
+    retired(first);
+    let second = areas();
+    batch(|| {
+        assert!(!view.apply(W, &space, None));
+        apply(&space, &id(45));
+    });
+    retired(second);
+    let third = areas();
+    apply(&space, &id(46));
+    assert_eq!(areas(), third);
+}

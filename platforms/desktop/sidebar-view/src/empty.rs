@@ -17,6 +17,7 @@ impl Sections {
                 .rows
                 .iter()
                 .any(|row| matches!(row, Row::Essential { .. })),
+            // AvenCore projects split anchors in regular rows, even for pinned panes.
             pins: !snapshot.pins_collapsed
                 && !snapshot.rows.iter().any(|row| {
                     matches!(
@@ -39,19 +40,21 @@ pub(super) fn mount(ui: &mut Ui, items: Signal<Vec<Item>>, section: Section) {
         move || {
             items.with(|rows| {
                 rows.iter()
-                    .find_map(|row| row.empty)
-                    .filter(|empty| match section {
-                        Section::Essentials => empty.essentials,
-                        Section::Pins => empty.pins,
+                    .find_map(|divider| {
+                        let empty = divider.empty?;
+                        let visible = match section {
+                            Section::Essentials => empty.essentials,
+                            Section::Pins => empty.pins,
+                        };
+                        visible.then_some((divider.key.0, empty.mac))
                     })
-                    .map(|empty| empty.mac)
                     .into_iter()
                     .collect()
             })
         },
-        |mac| *mac,
-        move |ui, mac| {
-            let mac = mac.get();
+        |key| *key,
+        move |ui, key| {
+            let (_, mac) = key.get();
             let (label, spoken, height) = match section {
                 Section::Essentials => (
                     "Drag tabs here for Essentials",
