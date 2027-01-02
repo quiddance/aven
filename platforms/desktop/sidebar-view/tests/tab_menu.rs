@@ -435,10 +435,16 @@ fn reject_invalid_profiles_cross_session_reuse_and_combined_overflow() {
     assert!(apply(&view, 1, &with_profiles(1)));
     let target = node(&ui, "Regular");
     let stale = open(&mut ui, target);
+    for path in ["/session", "/websiteProfile/session", "/moveTo/session"] {
+        for field in ["window", "space", "tab", "presentation"] {
+            let mut invalid = with_profiles(2);
+            *invalid.pointer_mut(path).unwrap() = invalid[field].clone();
+            assert!(!apply(&view, 2, &invalid), "{path} aliases {field}");
+        }
+    }
     for (field, value) in [
         ("session", json!(id(102))),
         ("session", json!(id(302))),
-        ("session", json!(id(202))),
         ("session", json!(id(401))),
         ("session", json!(id(301))),
         ("revision", json!(2)),

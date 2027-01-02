@@ -166,6 +166,9 @@ impl Binding {
             return None;
         }
         let Object(frame): Object<Frame> = serde_json::from_slice(bytes).ok()?;
+        // Only opaque menu sessions may cross back in an action payload.
+        let scope = [&frame.window, &frame.space, &frame.tab, &frame.presentation];
+        let aliases_scope = |session: &Id| scope.contains(&session);
         let mut last = self.last.borrow_mut();
         let mut children: Vec<String> = Vec::new();
         for (version, revision, session) in [
@@ -184,7 +187,7 @@ impl Binding {
             if version != 1
                 || revision != 1
                 || session == &frame.session
-                || session == &frame.presentation
+                || aliases_scope(session)
                 || children.iter().any(|s| s == session.as_str())
                 || last.as_ref().is_some_and(|old| old.0.used(session))
             {
@@ -194,7 +197,7 @@ impl Binding {
         }
         if frame.version != 1
             || frame.revision != 1
-            || frame.session == frame.presentation
+            || aliases_scope(&frame.session)
             || frame.window != snapshot.window
             || frame.space != snapshot.space
             || frame.presentation.as_str() != presentation
