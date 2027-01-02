@@ -69,6 +69,7 @@ class WindowsBuildTests(unittest.TestCase):
                 ("22", factory, factory + marker),
                 ("25", factory + marker, factory),
                 ("58", factory + marker, factory),
+                ("61", factory + marker, factory),
             ]:
                 self.args.eidos = host
                 process.stdout = [b"client.obj:\n", *valid.splitlines(keepends=True)]
@@ -97,7 +98,7 @@ class WindowsBuildTests(unittest.TestCase):
                 build.verify_palette(self.args)
 
     def test_attached_diagnostic_remains_exclusive_to_54(self):
-        for host, attached in [("58", True), ("54", False)]:
+        for host, attached in [("58", True), ("61", True), ("54", False)]:
             with self.subTest(host=host, attached=attached), self.assertRaisesRegex(SystemExit, "--attached"):
                 build.build(SimpleNamespace(eidos=host, attached=attached))
 
@@ -120,20 +121,16 @@ class WindowsBuildTests(unittest.TestCase):
         with patch.object(build, "git", side_effect=git), patch.object(build, "verify_palette") as verify_palette:
             build.verify(self.args)
             verify_palette.assert_called_once_with(self.args)
-            with patch.object(self.args, "eidos", "25"):
-                with self.assertRaises(SystemExit):
-                    build.verify(self.args)
-                with patch.dict(
-                    answers, {(build.EIDOS, "rev-parse", "HEAD"): "75139a99879b82c9dc2425cd019a1764b37e2025"}
-                ):
-                    build.verify(self.args)
-            with patch.object(self.args, "eidos", "58"):
-                with self.assertRaises(SystemExit):
-                    build.verify(self.args)
-                with patch.dict(
-                    answers, {(build.EIDOS, "rev-parse", "HEAD"): "b27be02597a8a21a4121d8069963acea2cf392b8"}
-                ):
-                    build.verify(self.args)
+            for host, revision in [
+                ("25", "75139a99879b82c9dc2425cd019a1764b37e2025"),
+                ("58", "b27be02597a8a21a4121d8069963acea2cf392b8"),
+                ("61", "ce3c7a2b74a62684559bd1bfd017007b98723668"),
+            ]:
+                with self.subTest(host=host), patch.object(self.args, "eidos", host):
+                    with self.assertRaises(SystemExit):
+                        build.verify(self.args)
+                    with patch.dict(answers, {(build.EIDOS, "rev-parse", "HEAD"): revision}):
+                        build.verify(self.args)
             for key in [
                 *answers,
                 (build.ROOT, "diff", "--name-only"),
