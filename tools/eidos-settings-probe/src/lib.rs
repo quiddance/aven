@@ -17,7 +17,7 @@ mod space_creation;
 pub use download_filter::{aven_download_empty_probe_create, aven_download_filter_probe_create};
 pub use essentials::aven_essentials_probe_create;
 pub use folder::aven_folder_probe_create;
-pub use footer::{aven_footer_probe_create, aven_footer_probe_sample};
+pub use footer::{aven_footer_capture_create, aven_footer_probe_create, aven_footer_probe_sample};
 pub use glance::aven_glance_probe_create;
 pub use history::aven_history_probe_create;
 pub use loading_capture::aven_loading_capture_create;

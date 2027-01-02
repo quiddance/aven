@@ -198,3 +198,25 @@ Add `--empty-downloads` to the four-stream `frames.py` command above for
 `light-420-empty.raw` and `dark-420-empty.raw`. Compare all pixels with
 `desktop_snapshots.py paired`. This comparison covers the idle empty panel
 only, excluding interaction, populated results and transfers.
+
+## Regular sidebar footer · QUI-871
+
+Use verified main `40c5a02ff465a0097dd6cb204c49282e9c7a5246` and the
+QUI-839 cross-build and hidden guest procedure. Define only
+`AVEN_FOOTER_CAPTURE` as the collector mode. Include
+`../FooterCapture.h` from the candidate and link its matching
+`aven_footer_capture_create(2, state)` fixture. No snapshot is needed.
+The native reference uses [SidebarSpaces](../../../../platforms/windows/WinUI/SidebarSpaces.h)
+with two synthetic Spaces and the idle [DownloadViews](../../../../platforms/windows/WinUI/DownloadViews.h)
+button. Both owners live until the unmount. There are no transfers,
+browser, popup, scrolling or input in these captures.
+
+Run `--main` and `--candidate` twice each and require exit zero and
+`PASS: hidden WinUI footer capture` on stderr. Keep all eight fresh
+320 × 44 rasters at 100% scale, light then dark. In each theme, states
+0 through 3 are left Work, left Home, right Work and right Home. The
+dock side changes the outer actions. The selected Space changes in place
+between the two positions in the middle. Pass `--footer` to the four-stream
+`frames.py` command above and compare every pixel via
+`desktop_snapshots.py paired`. Preserve the idle books glyph at 19 DIPs
+in main and 20 in the initial candidate.

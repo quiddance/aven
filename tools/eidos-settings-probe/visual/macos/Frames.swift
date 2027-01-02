@@ -24,7 +24,14 @@ struct Frame {
     let width: Int
     let index: Int
 
-    #if EMPTY_DOWNLOADS
+    #if FOOTER
+        static let widths = [320]
+        static let journey = "sidebar-footer"
+        var size: CGSize { CGSize(width: CGFloat(width), height: 44) }
+        var right: Bool { index & 2 != 0 }
+        var selection: String { index & 1 == 0 ? "work" : "home" }
+        var state: String { (right ? "right-" : "left-") + selection }
+    #elseif EMPTY_DOWNLOADS
         static let widths = [420]
         static let journey = "library-downloads"
         var size: CGSize { CGSize(width: CGFloat(width), height: 400) }
@@ -73,7 +80,11 @@ struct Frame {
         var frames: [Frame] = []
         for dark in [false, true] {
             for width in widths {
-                #if REGULAR_TAB
+                #if FOOTER
+                    for index in 0...3 {
+                        frames.append(Frame(dark: dark, width: width, index: index))
+                    }
+                #elseif REGULAR_TAB
                     for index in 0...2 {
                         frames.append(Frame(dark: dark, width: width, index: index))
                     }
@@ -92,6 +103,9 @@ struct Frame {
     func metadata(scale: CGFloat) throws -> [String: Any] {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let workspace = NSWorkspace.shared
+        #if FOOTER
+            guard scale == 1 else { throw Issue.environment }
+        #endif
         guard scale > 0, (100 * scale).rounded() == 100 * scale else { throw Issue.environment }
         return [
             "id": id, "journey": Self.journey, "input": "mount-\(index)", "state": state,
@@ -341,6 +355,32 @@ struct Frame {
         }
     #endif
 
+    #if FOOTER && !REFERENCE
+        private func verifyFooter(_ root: NSView) throws {
+            func buttons(_ parent: NSView) -> [NSButton] {
+                parent.subviews.flatMap { child -> [NSButton] in
+                    if let button = child as? NSButton { return [button] }
+                    return buttons(child)
+                }
+            }
+            let controls = buttons(root).sorted {
+                $0.convert($0.bounds, to: root).minX < $1.convert($1.bounds, to: root).minX
+            }
+            let labels = controls.map { $0.accessibilityLabel() ?? "" }
+            let ends = right ? ["Create New", "View Library"] : ["View Library", "Create New"]
+            let frames = controls.map { $0.convert($0.bounds, to: root) }
+            guard labels == [ends[0], "Space Work", "Space Home", ends[1]],
+                controls[1].isAccessibilitySelected() == (index & 1 == 0),
+                controls[2].isAccessibilitySelected() == (index & 1 == 1),
+                controls.allSatisfy({
+                    $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor && $0.visibleRect.contains($0.bounds)
+                }),
+                frames.map(\.minX) == [12, 126, 166, 280],
+                frames.allSatisfy({ $0.width == 28 && $0.height == 28 && root.bounds.contains($0) })
+            else { throw Issue.row("\(id) footer buttons=\(labels) frames=\(frames)") }
+        }
+    #endif
+
     func capture(_ root: NSView, window: NSWindow, dest: URL) throws -> [String: Any] {
         func verify(_ bitmap: NSBitmapImageRep? = nil) throws {
             guard NSApp.isActive, window.isKeyWindow, NSApp.keyWindow === window, window.isVisible,
@@ -354,11 +394,15 @@ struct Frame {
                         + "attached=\(root.window === window) bounds=\(root.bounds) expected=\(size) "
                         + "clip=\(root.visibleRect) appearance=\(root.effectiveAppearance.name.rawValue)")
             }
-            #if NEW_TAB || REGULAR_TAB || LOADING || EMPTY_DOWNLOADS
+            #if NEW_TAB || REGULAR_TAB || LOADING || EMPTY_DOWNLOADS || FOOTER
                 guard !window.frame.contains(NSEvent.mouseLocation), NSEvent.pressedMouseButtons == 0,
                     window.screen?.visibleFrame.contains(window.frame) == true
                 else { throw Issue.row("\(id) pointer, pressed button or offscreen window") }
-                #if EMPTY_DOWNLOADS
+                #if FOOTER
+                    #if !REFERENCE
+                        try verifyFooter(root)
+                    #endif
+                #elseif EMPTY_DOWNLOADS
                     try verifyDownloads(root)
                 #elseif !REFERENCE && !LOADING
                     func buttons(_ parent: NSView) -> [NSButton] {
@@ -408,7 +452,23 @@ struct Frame {
                 }
             }
         }
-        #if EMPTY_DOWNLOADS
+        #if FOOTER
+            guard scale == 1, stride(from: 3, to: bytes.count, by: 4).allSatisfy({ bytes[$0] == 255 })
+            else { throw Issue.image }
+            // Count glyph contrast independently of the much lighter selection fill.
+            for center in [26, 140, 180, 294] {
+                var ink = 0
+                for y in 4..<32 {
+                    for x in (center - 14)..<(center + 14) {
+                        let offset = (y * width + x) * 4
+                        if (0..<3).contains(where: { abs(Int(bytes[offset + $0]) - Int(bytes[$0])) > 45 }) {
+                            ink += 1
+                        }
+                    }
+                }
+                guard ink >= 6 else { throw Issue.row("\(id) missing footer ink near \(center)") }
+            }
+        #elseif EMPTY_DOWNLOADS
             try verifyDownloadsInk(bytes, scale: scale)
         #elseif LOADING
             try verifyLoading(bytes, scale: scale, dest: dest)

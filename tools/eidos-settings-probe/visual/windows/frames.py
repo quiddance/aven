@@ -97,7 +97,12 @@ def package(args):
     context = None
     if args.preset_reference and not args.presets:
         raise ValueError("--preset-reference requires --presets")
-    if args.empty_downloads:
+    if args.footer:
+        reference = SIDEBAR_MAIN
+        widths, height = (320,), 44
+        journey = "sidebar-footer"
+        states = (("left-work", "work"), ("left-home", "home"), ("right-work", "work"), ("right-home", "home"))
+    elif args.empty_downloads:
         reference = SIDEBAR_MAIN
         widths, height = (420,), 400
         journey, states = "library-downloads", (("empty", "none"),)
@@ -119,7 +124,7 @@ def package(args):
         widths, height = (610, 510), 216
         journey, states = "settings-profiles", (("work", "profile-0"), ("personal", "profile-1"))
     if (
-        args.presets or args.new_tab or args.regular_tab or args.empty_downloads
+        args.presets or args.new_tab or args.regular_tab or args.empty_downloads or args.footer
     ) and args.candidate_revision == reference:
         raise ValueError("expected a distinct candidate")
     cases = [(theme, width, index) for theme in ("light", "dark") for width in widths for index in range(len(states))]
@@ -157,6 +162,7 @@ def main(argv=None):
     mode.add_argument(
         "--empty-downloads", action="store_true", help="require the AVEN_EMPTY_DOWNLOADS_CAPTURE raster set"
     )
+    mode.add_argument("--footer", action="store_true", help="require the AVEN_FOOTER_CAPTURE raster set")
     mode.add_argument("--regular-tab", action="store_true", help="require the AVEN_REGULAR_TAB_CAPTURE raster set")
     mode.add_argument("--new-tab", action="store_true", help="require the AVEN_NEW_TAB_CAPTURE raster set")
     mode.add_argument("--presets", action="store_true", help="require the AVEN_PRESET_CAPTURE raster set")
