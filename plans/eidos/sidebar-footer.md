@@ -59,3 +59,27 @@ now exercises the sequence before guest runs.
 
 These checks omit live browsing, bottom anchoring beside the real page,
 physical input, assistive technology, animation and image comparison.
+
+## Long tab lists · QUI-869
+
+The [regular window](../../platforms/desktop/desktop-view/src/lib.rs) now
+keeps a single Eidos scroll region around [pins and tabs](../../platforms/desktop/sidebar-view/src/lib.rs).
+The Space heading, Essentials and footer remain outside it. Consume or
+withdraw the footer without replacing the rows or removing their height
+constraint. The older standalone sidebar uses its original mount.
+
+Checked on 2 January 2027 UTC against main `40c5a02f`, the sidebar sources
+above and the QUI-868 controls. [Layout and identity tests](../../platforms/desktop/desktop-view/tests/support/sidebar_scroll.rs)
+exercise both toolbar and page roots. A 64-row list initially reached a
+height of 2,388 in a 700-unit window without the footer. The corrected
+layout constrains the list before, during and after a grant. The tests
+also check short lists, resize, Find identity and stale controls.
+
+The [Mac](../../tools/eidos-settings-probe/native/WorkspaceHost.swift) and
+[Windows](../../tools/eidos-settings-probe/native/windows/WorkspaceHost.cpp)
+guests each passed twice at `9173ab58`. Grow from one to 64 tabs, check
+that the last tab begins offscreen, reveal it through the native scroller
+and confirm the footer stays still without dispatching another action.
+These checks use synthetic toolbar hosts. Real wheel and trackpad gestures,
+Space-specific offset restoration, overflows in other sections and pixel
+and motion parity still require separate checks.
