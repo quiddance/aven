@@ -12,6 +12,13 @@ EidosBytes aven_setup_probe_sample(uint32_t platform,
                                    uint32_t page,
                                    uint32_t step,
                                    uint32_t event);
+// Composed setup pages use the same numbering and withdrawal convention.
+// Pass each frame intact, including the newline separating body and navigation.
+EidosUi* aven_setup_page_create(uint32_t platform, uint32_t page);
+EidosBytes aven_setup_page_sample(uint32_t platform,
+                                  uint32_t page,
+                                  uint32_t step,
+                                  uint32_t event);
 EidosUi* aven_footer_probe_create(uint32_t platform);
 // Static borrowed bytes. Steps 1–3 expect Downloads, Create and Space Home.
 // Step 4 mounts a fresh footer and step 5 clears the window.
