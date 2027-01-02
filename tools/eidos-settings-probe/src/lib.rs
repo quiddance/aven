@@ -3,10 +3,12 @@ pub use aven_combined_probe::{
     aven_find_create, aven_lorica_page, aven_lorica_privacy, eidos_app_create,
 };
 mod archive_search;
+mod folder;
 mod glance;
 mod history;
 mod profile_capture;
 mod space_creation;
+pub use folder::aven_folder_probe_create;
 pub use glance::aven_glance_probe_create;
 pub use history::aven_history_probe_create;
 pub use profile_capture::{aven_preset_capture_create, aven_profile_capture_create};
