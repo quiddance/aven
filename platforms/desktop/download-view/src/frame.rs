@@ -21,6 +21,8 @@ pub(super) struct Row {
     pub title: String,
     pub status: String,
     pub running: bool,
+    #[serde(rename = "openName", default, deserialize_with = "open_name")]
+    pub open_name: Option<String>,
     #[serde(default, deserialize_with = "fraction")]
     pub progress: Option<f64>,
     #[serde(deserialize_with = "objects")]
@@ -107,6 +109,10 @@ fn objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T
         .collect()
 }
 
+fn open_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 fn fraction<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
     f64::deserialize(d).map(Some)
 }
@@ -116,7 +122,7 @@ fn text(s: &str) -> bool {
 }
 
 impl Frame {
-    pub fn decode(bytes: &[u8], host: &Host, reveal_available: bool) -> Option<Self> {
+    pub fn decode(bytes: &[u8], host: &Host, reveal_available: bool, recent: bool) -> Option<Self> {
         if bytes.len() > 1 << 20 || !bytes.trim_ascii_start().starts_with(b"{") {
             return None;
         }
@@ -143,7 +149,22 @@ impl Frame {
                     [] | [Pause | Resume | Cancel] | [Pause | Resume, Cancel]
                 ),
             };
+            let open_valid = row.open_name.as_ref().is_none_or(|name| {
+                recent
+                    && !row.running
+                    && row.progress.is_none()
+                    && row.menu.is_empty()
+                    && name.len() <= 4096
+                    && !name.contains(['\u{2028}', '\u{2029}'])
+                    && if host.mac() {
+                        matches!(actions.as_slice(), [] | [Reveal])
+                            && *name == format!("{}, {}", row.title, row.status)
+                    } else {
+                        actions.is_empty() && *name == format!("Open {}", row.title)
+                    }
+            });
             ids.insert(&row.id)
+                && open_valid
                 && text(&row.title)
                 && text(&row.status)
                 && row

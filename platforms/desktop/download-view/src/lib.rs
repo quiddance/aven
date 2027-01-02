@@ -96,13 +96,12 @@ impl Controls {
                     .is_some_and(|(life, id)| *life == item.lifetime && id == item.row.id.as_str())
             })
     }
-    fn build(&self, ui: &mut Ui, item: Signal<Item>) {
+    fn body(&self, ui: &mut Ui, item: &Signal<Item>) {
         let mac = self.host.mac();
         let recent = self.recent;
-        let size = item.clone();
-        let mut menu = None;
-        let playback = item.clone();
-        let row = ui.row(style! {align:Align::Center,gap:if mac {11}else{8}}, |ui| {
+        let opening = item.with(|i| i.row.open_name.clone());
+        let open = opening.is_some();
+        let content = |ui: &mut Ui| {
             ui.column(style! {grow:1,min_width:0,shrink:1,gap:3}, |ui| {
                 let title = item.clone();
                 ui.text(move || title.with(|i| i.row.title.clone()))
@@ -116,6 +115,9 @@ impl Controls {
                 let status = item.clone();
                 ui.text(move || status.with(|i| i.row.status.clone()))
                     .style(|| style! {font_size:11,secondary_text:true,character_ellipsis:true});
+                if open {
+                    return;
+                }
                 let read = item.clone();
                 let progress = item.clone();
                 let host = self.host.clone();
@@ -131,6 +133,32 @@ impl Controls {
                     },
                 );
             });
+        };
+        if let Some(name) = opening {
+            let gate = self.clone();
+            let request = item.get();
+            let revision = request.revision;
+            let enabled = self.active.clone();
+            ui.button_content(name, move || gate.send(&request, "open"), content)
+                .style(move || {
+                    style! {
+                        grow:1,min_width:0,shrink:1,padding:0,align:Align::Center,
+                        button_variant:ButtonVariant::Plain, enabled:enabled.get()==Some(revision)
+                    }
+                });
+        } else {
+            content(ui);
+        }
+    }
+
+    fn build(&self, ui: &mut Ui, item: Signal<Item>) {
+        let mac = self.host.mac();
+        let recent = self.recent;
+        let size = item.clone();
+        let mut menu = None;
+        let playback = item.clone();
+        let row = ui.row(style! {align:Align::Center,gap:if mac {11}else{8}}, |ui| {
+            self.body(ui, &item);
             let controls = self.clone();
             let gate = self.clone();
             // Button identities expire on every token change, even on a retained row.
@@ -303,6 +331,8 @@ impl DownloadView {
                     i.row.id.as_str().to_owned(),
                     i.row.title.clone(),
                     !i.row.menu.is_empty(),
+                    // A queued Open must never be retargeted to a newer grant.
+                    i.row.open_name.as_ref().map(|_| i.revision),
                 )
             },
             move |ui, item| build.build(ui, item),
@@ -347,7 +377,7 @@ impl DownloadView {
         }
         let host = &self.controls.host;
         let frame = (fresh && lifetime > self.retired)
-            .then(|| Frame::decode(bytes, host, self.reveal_available))
+            .then(|| Frame::decode(bytes, host, self.reveal_available, self.controls.recent))
             .flatten()
             // AvenKit DownloadIndex.recent and pinned_downloads.h kRecentCount.
             .filter(|f| !self.controls.recent || f.rows.len() <= if host.mac() { 5 } else { 12 })

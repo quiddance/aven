@@ -178,4 +178,24 @@ fn main() {
     assert_eq!((rev, life), (revision, lifetime));
     assert_eq!(data, format!("1|{window}|{token}|{row}|reveal").as_bytes());
     println!("{}", String::from_utf8(data).unwrap());
+    io::stdout().flush().unwrap();
+
+    let (revision, lifetime, bytes) = read();
+    let open: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+    let window = open["window"].as_str().unwrap();
+    let token = open["token"].as_str().unwrap();
+    let row = open["rows"][0]["id"].as_str().unwrap();
+    let (mut ui, mut view) = compact(window);
+    assert!(view.apply(revision, lifetime, bytes.as_bytes()));
+    let label = if windows {
+        "Open Example.txt"
+    } else {
+        "Example.txt, Document"
+    };
+    let target = ui.inspect().into_iter().find(|n| n.label == label).unwrap();
+    assert!(click(&mut ui, target.id));
+    let (rev, life, data) = sent.take().unwrap();
+    assert_eq!((rev, life), (revision, lifetime));
+    assert_eq!(data, format!("1|{window}|{token}|{row}|open").as_bytes());
+    println!("{}", String::from_utf8(data).unwrap());
 }
