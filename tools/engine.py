@@ -368,8 +368,14 @@ def native_inputs(lock):
     return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
 
 
+def managed_path():
+    """Resolve real tools only inside an admitted session or product adapter."""
+    shims = Path.home() / ".local/share/aven-build-guard/bin"
+    return os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if Path(p) != shims)
+
+
 def environment(use_depot_tools=False):
-    env = os.environ.copy()
+    env = dict(os.environ, PATH=managed_path())
     if use_depot_tools:
         env["PATH"] += os.pathsep + str(LOCAL / "depot_tools")
     env.update(DEPOT_TOOLS_UPDATE="0", DEPOT_TOOLS_METRICS="0")

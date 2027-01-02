@@ -95,8 +95,14 @@ def build_on_host():
     python = config["python"]
     if python not in config["baseline"]:
         raise ValueError("Linux host Python must be part of the qualified baseline")
-    run(ROOT / python, builder, cwd=ROOT)
-    verify_builder()
+    lease = nullcontext()
+    if (ROOT / ".git").exists():
+        import chromium_host
+
+        lease = chromium_host.cross(chromium_host.preview_source(ROOT, config), "linux", "arm64")
+    with lease:
+        run(ROOT / python, builder, cwd=ROOT)
+        verify_builder()
     artifact = work / "runtime-staging"
     verify_host_artifact(artifact)
     return artifact

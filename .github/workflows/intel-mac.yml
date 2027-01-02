@@ -51,7 +51,7 @@ jobs:
         working-directory: aven
         run: |
           cargo test --manifest-path modules/Cargo.toml --workspace --locked
-          python3 tools/build_modules.py --bundle modules/example --test-example
+          python3 tools/build_modules.py --bundle modules/example --test-example --retain
           lipo .local/modules-enabled/debug/libAvenUI.dylib -verify_arch x86_64
 
   folio:

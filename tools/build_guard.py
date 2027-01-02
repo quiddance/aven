@@ -1,0 +1,266 @@
+"""Dispatch commands from the private, installed Aven host guard. No worktree imports."""
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_sessions as sessions
+
+HERE = Path(__file__).resolve().parent
+
+NATIVE = ("ninja", "autoninja", "siso", "gn", "gclient")
+TOOLS = ("cargo", "swift", "swift-test", "swift-build", "xcrun", "make", *NATIVE)
+TARGETS = {"build-test": "test", "build-clean": "clean", "build-audit": "audit", "build-status": "status"}
+
+
+def checkout(common, cwd, args, *, scripts=()):
+    """Include nested SDK/Chromium directories and manifests named from elsewhere."""
+    paths = [cwd, *scripts]
+    for i, arg in enumerate(args):
+        key, equal, value = arg.partition("=")
+        if key in ("--manifest-path", "--package-path", "-C", "--directory", "--chdir"):
+            if not equal and i + 1 < len(args):
+                value = args[i + 1]
+            paths.append((cwd / value).resolve())
+        elif arg.startswith("-C") and len(arg) > 2:
+            paths.append((cwd / arg[2:]).resolve())
+    # A Git hook or IDE may pass repository overrides. Discover only the
+    # registered clone and reject such overrides for managed work below.
+    raw = subprocess.check_output(
+        ["git", "-C", common, "worktree", "list", "--porcelain", "-z"],
+        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        text=True,
+    )
+    roots = {Path(item[9:]) for item in raw.split("\0") if item.startswith("worktree ")}
+    matches = set()
+    for path in paths:
+        for parent in (path, *path.parents):
+            if parent in roots:
+                matches.add(parent)
+                break
+    if len(matches) > 1:
+        raise ValueError("Use one Aven source worktree per command")
+    if not matches:
+        return None
+    root = matches.pop()
+    sessions.require(sessions.common(root) == common, "Unregistered Aven checkout")
+    return root
+
+
+def probe(tool, args):
+    if not args:
+        return tool in ("swift", "cargo")
+    if args in (["-V"], ["--version"], ["-vV"], ["-version"], ["--help"], ["-h"]):
+        return True
+    if tool == "cargo":
+        return args[0] in ("metadata", "fetch", "tree", "locate-project", "fmt", "help", "version", "search")
+    if tool == "swift":
+        return args[0] in ("-print-target-info", "help", "--help", "format")
+    if tool == "gn":
+        return (
+            args[0] in ("args", "desc", "ls", "refs", "help")
+            and "--args" not in " ".join(args)
+            and (args[0] != "args" or "--list" in args)
+        )
+    return tool == "gclient" and args[0] in ("revinfo", "status", "help")
+
+
+def qualified_preview(root):
+    """Keep a frozen preview adapter intact and lock its actual source checkout."""
+    import chromium_host
+
+    path = root / ".local/linux-cross/preview-qualification.json"
+    sessions.identity(path.parent)
+    config = sessions.read_record(path)
+    source = chromium_host.preview_source(root, config)
+    adapter = root / "tools/linux_run.py"
+    sessions.require(
+        adapter.resolve() == adapter
+        and hashlib.sha256(adapter.read_bytes()).hexdigest() == config["baseline"]["tools/linux_run.py"],
+        "Requalify the Linux preview adapter",
+    )
+    print(f"Using the qualified Linux preview source at {source}", flush=True)
+    with chromium_host.cross(source, "linux", "arm64"):
+        subprocess.run([sys.executable, adapter, "--build"], cwd=root, check=True)
+    return 0
+
+
+def dispatch(root, cwd, tool, args):
+    """None delegates to the original tool. A session returns its exact exit status."""
+    if tool in ("aven-build", "make") and args == ["chromium-check"]:
+        import chromium_host
+
+        chromium_host.check(root)
+        return 0
+    if tool == "make":
+        goals = set(args) & TARGETS.keys()
+        if goals:
+            sessions.require(len(goals) == 1 and cwd == root, "Run one Aven build target at the checkout root")
+            goal = goals.pop()
+            options = [arg for arg in args if arg != goal]
+            sessions.require(all(arg.startswith("SUITE=") for arg in options), "Run the Aven target separately")
+            suite = options[-1][6:] if options else os.getenv("SUITE", "sync")
+            return session(root, [TARGETS[goal], *(["--suite", suite] if goal == "build-test" else [])])
+        if "linux-build" in args:
+            adapter = root / "tools/linux_run.py"
+            if not adapter.is_file() or "chromium_host.cross(" not in adapter.read_text():
+                sessions.require(
+                    args == ["linux-build"]
+                    and cwd == root
+                    and (root / ".local/linux-cross/preview-qualification.json").is_file(),
+                    "Stale Linux build adapter. Use the qualified checkout.",
+                )
+                return qualified_preview(root)
+        if "build" in args:
+            require_current(root, "tools/engine.py", "chromium_host.operation(")
+        return None
+    if tool == "aven-build":
+        return session(root, args)
+    if tool == "xcrun":
+        if not any(Path(arg).name in TOOLS for arg in args) or (args and args[0] in ("--find", "-f")):
+            return None
+        sessions.require(args[0] in TOOLS and args[0] != "xcrun", "Use the managed compiler command directly")
+        if probe(args[0], args[1:]):
+            return None
+        tool, args = args[0], args[1:]
+    if tool in ("swift-build", "swift-test"):
+        tool, args = "swift", [tool.split("-")[1], *args]
+    if probe(tool, args):
+        return None
+    if tool in NATIVE:
+        raise ValueError("Use tools/engine.py, platforms/desktop/build.py or make linux-build under the Chromium lease")
+    sessions.require(tool in ("cargo", "swift"), "Unsupported Aven build tool")
+    return sessions.direct(root, [tool, *args], cwd=cwd)
+
+
+def require_current(root, file, marker):
+    path = root / file
+    sessions.require(path.is_file() and marker in path.read_text(), f"Stale {file}. Use a current Aven worktree.")
+
+
+ADAPTERS = {
+    "module-host": ("tools/build_modules.py",),
+    "folio-sibling": ("tools/folio-eidos/check.sh",),
+    "folio-host": ("tools/folio-eidos/build.sh",),
+    "folio": ("tools/folio_build.py", "tools/folio-eidos/build.sh"),
+}
+
+
+def check_adapter(root, suite):
+    # The installed supervisor removes the guard PATH inside the session.
+    # Only hand off to the reviewed, scratch-aware version of each adapter.
+    for name in ADAPTERS.get(suite, ()):
+        for file in (name, "tools/build_sessions.py"):
+            path = root / file
+            sessions.require(
+                path.resolve() == path and path.is_file() and path.read_bytes() == (HERE.parent / file).read_bytes(),
+                f"Stale or changed {file}. Run this suite in a worktree matching the installed guard.",
+            )
+
+
+def session(root, args):
+    sessions.ROOT = root
+    sys.argv = ["aven-build", *args]
+    return sessions.main(check_adapter=check_adapter)
+
+
+def hook(common, event):
+    """Deny explicit tool paths and stale producers. Never allow or rewrite commands."""
+    command = (event.get("tool_input") or {}).get("command", "")
+    if event.get("tool_name") != "Bash" or not command:
+        return
+    cwd = Path(event.get("cwd") or os.getcwd()).resolve()
+    for part in re.split(r"[;&|\n]+", command):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            continue
+        if not words:
+            continue
+        if words[0] == "cd" and len(words) == 2:
+            cwd = (cwd / words[1]).resolve()
+            continue
+        if words[0] in ("cat", "ls", "grep", "rg", "git", "head", "tail", "sed", "diff", "echo", "printf"):
+            continue
+        if not any(Path(w).name in TOOLS or w.endswith(".py") for w in words):
+            continue
+        scripts = [(cwd / word).resolve() for word in words if word.endswith(".py")]
+        builders = [
+            p
+            for p in scripts
+            if p.name in ("build-host.py", "preview-build.py")
+            or any(
+                p.as_posix().endswith("/" + name)
+                for name in ("platforms/desktop/build.py", "tools/linux_run.py", "tools/engine.py")
+            )
+        ]
+        root = checkout(common, cwd, words, scripts=builders)
+        if root is None:
+            continue
+        if not cwd.is_relative_to(root) and any(Path(w).name in TOOLS for w in words):
+            raise ValueError("First cd into the target Aven worktree to activate the guard")
+        for i, word in enumerate(words):
+            if word == "rustup" and "run" in words and "cargo" in words:
+                raise ValueError("Use the guarded Cargo entry point with RUSTUP_TOOLCHAIN")
+            if word.startswith("PATH=") and any(Path(w).name in TOOLS for w in words):
+                raise ValueError("Keep the Aven build guard on PATH")
+            name = Path(word).name
+            if name in TOOLS and "/" in word and not probe(name, words[i + 1 :]):
+                raise ValueError("Use the Aven-managed command on PATH instead of an absolute tool path")
+            if name in ("build-host.py", "preview-build.py"):
+                raise ValueError("Use the qualified Chromium cross-build entry point")
+            if name == "build.py" and (cwd / word).resolve() == root / "platforms/desktop/build.py":
+                require_current(root, "platforms/desktop/build.py", "chromium_host.cross(")
+            if name == "linux_run.py" and "--build" in words:
+                require_current(root, "tools/linux_run.py", "chromium_host.cross(")
+            if name == "engine.py" and set(words) & {"sync", "build", "verify", "accept"}:
+                require_current(root, "tools/engine.py", "chromium_host.operation(")
+
+
+def main():
+    common = Path((HERE.parent / "checkout").read_text().strip())
+    tool, *args = sys.argv[1:]
+    if tool == "hook":
+        try:
+            hook(common, json.load(sys.stdin))
+        except ValueError as error:
+            print(
+                json.dumps(
+                    {
+                        "hookSpecificOutput": dict(
+                            hookEventName="PreToolUse", permissionDecision="deny", permissionDecisionReason=str(error)
+                        )
+                    }
+                )
+            )
+        return 0
+    cwd = Path.cwd()
+    root = checkout(common, cwd, args)
+    path = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if Path(p) != HERE.parent / "bin")
+    if root:
+        original = os.environ["PATH"]
+        os.environ["PATH"] = path
+        result = dispatch(root, cwd, tool, args)
+        if result is not None:
+            return result
+        os.environ["PATH"] = original
+    if tool == "aven-build":
+        raise ValueError("Run aven-build inside an Aven checkout")
+    real = shutil.which(tool, path=path)
+    if not real:
+        raise ValueError(f"No underlying {tool} executable on PATH")
+    os.execv(real, [real, *args])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        sys.exit(f"Aven build guard: {error}")

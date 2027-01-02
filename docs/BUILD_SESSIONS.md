@@ -30,6 +30,81 @@ python3 tools/build_sessions.py test --suite desktop --source "$MIGRATION_WORKTR
 
 The adapter selects the runner's normal scratch layout in the private session. It leaves the migration checkout's older integration caches intact. Recheck the runner's path handling and test list when upgrading it. The Windows checks compile on the Mac. They do not exercise the guest.
 
+### Host guard
+
+Install once per Mac user for one primary Aven clone and all its linked worktrees, including future worktrees. Use zsh, Git, Python 3.14, `du` and `lsof`. Keep the real developer tools on PATH. Contributors using Codex should enable both controls. Other contributors only need the shell step.
+
+#### Install from reviewed main
+
+Start at the root of a clean checkout of the reviewed revision on `origin/main`. A stale task branch can use the installed guard once setup is complete. Fetching main does not switch your checkout.
+
+```sh
+git fetch origin main
+git status --short
+git log -1 --oneline HEAD
+git rev-parse origin/main
+```
+
+Confirm the checkout is clean and the commit is the one you reviewed. Inspect [the installer](../tools/install_build_guard.py), [dispatcher](../tools/build_guard.py) and [shell setup](../tools/build_guard.zsh). Then run the following in the same checkout.
+
+```sh
+python3.14 tools/install_build_guard.py --revision "$(git rev-parse HEAD)"
+guard="$HOME/.local/share/aven-build-guard"
+cat "$guard/checkout" "$guard/revision"
+source "$guard/tools/build_guard.zsh"
+```
+
+The installer checks ancestry against fetched main, copies files from the commit and generates wrappers plus a Codex configuration example. It refuses an occupied destination. Verify the recorded primary checkout and revision. The installation leaves your startup files, agent settings, toolchains and other worktrees unchanged.
+
+#### Enable zsh
+
+Add this line once at the end of `~/.zshenv` for non-interactive shells and again at the end of `~/.zprofile` if login setup changes PATH. If `~/.zshrc` resets PATH, add it there after those changes. Use your zsh configuration directory if you set `ZDOTDIR`.
+
+```sh
+[[ ! -r "$HOME/.local/share/aven-build-guard/tools/build_guard.zsh" ]] || source "$HOME/.local/share/aven-build-guard/tools/build_guard.zsh"
+```
+
+Open a new terminal. From the Aven root, check each shell and an unrelated directory.
+
+```sh
+zsh -c 'command -v cargo swift make aven-build'
+zsh -lc 'command -v cargo swift make aven-build'
+zsh -ic 'command -v cargo swift make aven-build'
+make build-status
+(cd / && command -v cargo swift make)
+```
+
+Inside Aven, all four commands should resolve under `~/.local/share/aven-build-guard/bin`. Outside Aven, the private directory should be absent. Enter the intended worktree with `cd` before using a manifest or package path. A caller starting outside Aven does not have the scoped shell wrappers. Restart long-lived terminals and editor tasks after enabling them.
+
+#### Enable the Codex hook
+
+Inspect `cat "$HOME/.local/share/aven-build-guard/hooks.json"`. It contains one `Bash` command for `PreToolUse`. In `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), append that single object to `hooks.PreToolUse`. Preserve all existing entries. If the file is absent, use the generated file as the full configuration. Keep the command pointed at the private installed executable, never a task checkout.
+
+In Codex, open `/hooks`, inspect the new command and [review and trust the hook](https://developers.openai.com/codex/hooks/#review-and-trust-hooks). Start a fresh session and confirm it is enabled. Never script trust. Test the handler directly from an Aven checkout without running a compiler.
+
+```sh
+python3.14 -c 'import json,os; print(json.dumps(dict(tool_name="Bash", cwd=os.getcwd(), tool_input=dict(command="/usr/bin/swift test"))))' | "$HOME/.local/share/aven-build-guard/hook"
+```
+
+Expect `permissionDecision` to be `deny`. Repeating from outside the clone should print nothing. This checks the executable only. Confirm activation in `/hooks` separately. The hook only denies known bypasses. It never grants permissions or rewrites commands.
+
+#### Update or remove
+
+Wait for builds to finish and check `make build-status`. Disable the Aven hook and remove only its entry and the source lines above. In a fresh shell verify normal tool resolution. After checking `checkout` and `revision`, move only the private `aven-build-guard` directory aside. For updates, repeat the install and activation steps from the new reviewed commit, then retire the old copy after verification. Repeat setup if the primary checkout moves or the installed Python interpreter changes. Never remove build sessions or a worktree to uninstall the guard.
+
+#### What the guard covers
+
+| Command in an Aven checkout | Local policy |
+| --- | --- |
+| `cargo test`, `cargo check`, `cargo build`, `swift build`, focused `swift test` | Preserve the working directory and run in a disposable session, including calls from subdirectories. No product survives command exit |
+| `aven-build status`, `test`, `audit`, `clean` | Use the installed supervisor even in an older checkout. The same Make targets work at the checkout root. Integration suites refuse stale or changed adapters. Use a matching reviewed checkout |
+| Custom target, scratch, release or unsupported build flags | Stop and select the product or integration adapter. To add a command, register the full lifetime through its last consumer |
+| Local native build, staging or preview | Hold the Chromium lease. Direct Ninja, GN generation and dependency sync are blocked. Metadata queries remain available |
+
+Do not set `AVEN_BUILD_SCRATCH`. Session-aware adapters check the live receipt, checkout, process group and filesystem identities. The module example expires after its last check. Use `--retain` only for a recorded active browser test or an isolated product verification job. Retained SDKs, preview products and delivered libraries follow the [platform retention rules](PLATFORM_DEVELOPMENT.md#build-cleanup). The Windows content-blocking fixtures keep their Rust library until the C++ test exits.
+
+CI runs [the entry point check](../tools/check_build_policy.py) before planning work. It checks common literal command forms in tracked scripts and Makefiles. Review each registered adapter and its tests before changing the allowed counts. The check cannot infer arbitrary dynamically generated commands. Shell wrappers cover PATH lookups in activated shells. Codex also checks common bypasses such as explicit compiler paths and stale builders. Neither intercepts arbitrary OS process creation. Unrelated clones, isolated distribution workers and source kits retain their own rules. Editors and other shells must inherit the guarded PATH or use the supervisor explicitly.
+
 ### Ownership and budgets
 
 - One exclusive session per clone covers its linked worktrees. A busy slot refuses a second build. Check status and wait for the owner. An independent clone has its own slot. Keep Chromium's global build lock, platform free-space floors and existing host and guest safeguards.
@@ -48,4 +123,4 @@ The next session and `make build-clean` reconcile the pending receipt under the 
 
 ### Basis
 
-The 2 January 2027 host audit and maintenance request led to this workflow. The Aven module fixture at `40c5a02f` with Eidos `20887b41` ran the wrong checkout's test after switching A to B and back in a shared Cargo target. Fresh targets restored the correct order. Compact dev settings reduced the test and library target from 1,047 to 219 MiB in that fixture. The migration pilot uses the component runner at `a7b2c476`. See the [implementation](../tools/build_sessions.py) and [regressions](../tools/tests/test_build_sessions.py).
+The 2 January 2027 follow-up used Aven at `271a93bc`, the linked-checkout registry and a qualified Linux preview receipt. [Guard tests](../tools/tests/test_build_guard.py) cover cross-platform lease contention, stale paths, direct calls and disposable shell fixtures. The 2 January 2027 host audit and maintenance request led to this workflow. The Aven module fixture at `40c5a02f` with Eidos `20887b41` ran the wrong checkout's test after switching A to B and back in a shared Cargo target. Fresh targets restored the correct order. Compact dev settings reduced the test and library target from 1,047 to 219 MiB in that fixture. The migration pilot uses the component runner at `a7b2c476`. See the [implementation](../tools/build_sessions.py) and [regressions](../tools/tests/test_build_sessions.py).

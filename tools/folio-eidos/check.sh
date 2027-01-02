@@ -4,6 +4,7 @@ cd "$(dirname "$0")/../.."
 if [ -z "${AVEN_BUILD_SCRATCH:-}" ]; then
     exec "${PYTHON:-python3.14}" tools/build_sessions.py test --suite folio-sibling
 fi
+"${PYTHON:-python3.14}" -c 'import sys; sys.path.insert(0, "tools"); import build_sessions as s; s.current(s.ROOT)'
 cargo test --locked --manifest-path tools/folio-eidos/Cargo.toml
 # The persistent release SDK has its own target and linker paths.
 env -u CARGO_BUILD_BUILD_DIR -u CARGO_BUILD_TARGET_DIR -u CARGO_TARGET_DIR "${PYTHON:-python3.14}" -c 'import sys; sys.path.insert(0, "tools"); import engine; engine.build_canvas()'
