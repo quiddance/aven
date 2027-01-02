@@ -244,6 +244,20 @@ private final class WorkspaceHost {
             $0.accessibilityLabel()?.hasPrefix("Restore 東京,") == true
         }
         precondition(rows.count == 1 && visible(rows[0]) && rows[0].isEnabled)
+        let row = rows[0]
+        precondition(row.toolTip == "Restore Tab" && row.accessibilityLabel() == "Restore 東京, archive.invalid · recent")
+        let contents = descendants(row)
+        let labels = contents.compactMap { $0 as? NSTextField }
+        precondition(labels.map(\.stringValue) == ["東京", "archive.invalid", "recent"] && labels.allSatisfy(visible))
+        let icons = contents.compactMap { $0 as? NSImageView }
+        guard icons.count == 1, let restore = icons.first, visible(restore), !restore.isAccessibilityElement(),
+            let glyph = AvenIcon.image("arrow.uturn.backward", size: 16).tiffRepresentation,
+            restore.image?.tiffRepresentation == glyph
+        else { fatalError("Missing archive restore icon") }
+        let blocked = descendants(pane).compactMap { $0 as? NSButton }.filter {
+            $0.accessibilityLabel() == "Restore Internal, settings · recent · Unavailable"
+        }
+        precondition(blocked.count == 1 && visible(blocked[0]) && !blocked[0].isEnabled)
         precondition(button("library.back") === back && button("library.spaces") === spaces)
         try await click(spaces, expecting: "spaces")
         try await stale(rows)
@@ -288,7 +302,7 @@ private final class WorkspaceHost {
         let registry = EidosNativeRegistry()
         for (key, size) in [
             ("play.fill", 16), ("pause.fill", 16), ("line.3.horizontal.decrease.circle", 14), ("arrow.down.circle", 48),
-            ("archivebox", 48),
+            ("archivebox", 48), ("arrow.uturn.backward", 16),
         ] {
             let bold = size == 48
             precondition(AvenIconCatalog.commands(for: key, bold: bold)?.isEmpty == false)

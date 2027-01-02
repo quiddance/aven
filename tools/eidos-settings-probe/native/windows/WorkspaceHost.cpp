@@ -296,8 +296,17 @@ struct Probe : HiddenHost<Probe> {
                 AX::GetItemStatus(Ready(archive)) == L"Selected" &&
                 Ready(spaces) == rail && Ready(back) == exitButton,
             "wrong archive content or replaced rail");
+    VerifyArchiveRows();
     editor = query;
     Edit(L"Missing", &Probe::EmptyArchive);
+  }
+
+  void VerifyArchiveRows() {
+    Require(CountText(surface.root, L"archive.invalid  ·  recent") == 2 &&
+                CountText(surface.root,
+                          L"settings  ·  recent  ·  Unavailable") == 1 &&
+                CountText(surface.root, L"\uE777") == 3,
+            "wrong archive details or restore glyphs");
   }
 
   void EmptyArchive() {
@@ -312,6 +321,7 @@ struct Probe : HiddenHost<Probe> {
                 CountText(surface.root, L"Try another search.") == 1 &&
                 CountText(surface.root, L"\uE7B8") == 1,
             "wrong empty archive or replaced editor");
+    Require(CountText(surface.root, L"\uE777") == 0, "retired restore glyph");
     Invoke(L"library.clear", "clear", &Probe::ArchiveRestored);
   }
 
@@ -325,6 +335,7 @@ struct Probe : HiddenHost<Probe> {
                 CountText(surface.root, L"Try another search.") == 0 &&
                 CountText(surface.root, L"\uE7B8") == 0,
             "archive results did not replace empty message");
+    VerifyArchiveRows();
     editor = nullptr;
     Invoke(spaces, "spaces", &Probe::Back);
   }
