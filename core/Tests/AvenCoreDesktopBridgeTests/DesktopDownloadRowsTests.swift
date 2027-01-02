@@ -34,7 +34,9 @@ final class DesktopDownloadRowsTests: XCTestCase {
             let title, status: String
             let progress: Double?
             let actions: [Control]
+            let menu: [Choice]?
         }
+        struct Choice: Decodable { let action, label: String; let enabled: Bool }
         struct Control: Decodable { let action: String }
     }
 
@@ -237,5 +239,125 @@ final class DesktopDownloadRowsTests: XCTestCase {
         let (_, restored) = try show(owner)
         XCTAssertNotEqual(first.rows.first?.id, restored.rows.first?.id)
         XCTAssertEqual(first.rows.last?.id, restored.rows.last?.id)
+    }
+}
+
+extension DesktopDownloadRowsTests {
+    private func completed() -> Owner.Item {
+        var value = item("Example.txt", .complete)
+        value.record.path = "/secret/café"
+        value.record.fileIdentity = "private-identity"
+        value.capabilities = .init(filePresent: true, verifiedPreview: true, copyFile: true, windowsMask: 0xE3)
+        return value
+    }
+
+    func testRegularMenusUseOnlyPublicLabelsAndDistinctProposals() throws {
+        for host in [Owner.Host.mac, .windows] {
+            let selected = selection([completed()])
+            let legacy = Owner(host: host, window: window) { selected }
+            XCTAssertNil(try show(legacy).1.rows.first?.menu)
+            let owner = Owner(host: host, window: window, menus: true) { selected }
+            let update = try XCTUnwrap(owner.refresh())
+            let frame = try JSONDecoder().decode(Frame.self, from: update.bytes)
+            let encoded = String(decoding: update.bytes, as: UTF8.self)
+            for forbidden in [
+                "secret", "private-identity", "sensitive", profile.uuidString, selected.items[0].generation.uuidString,
+            ] {
+                XCTAssertFalse(encoded.contains(forbidden))
+            }
+            let menu = try XCTUnwrap(frame.rows.first?.menu)
+            XCTAssertEqual(
+                menu.map(\.label),
+                host == .mac
+                    ? [
+                        "Open Document", "Copy Document", "Preview", "Show in Finder", "Copy Download Link",
+                        "Hide from Aven",
+                    ]
+                    : ["Open", "Copy File", "Show in File Explorer", "Copy Download Link", "Hide from Aven"])
+            XCTAssertTrue(menu.allSatisfy(\.enabled))
+            XCTAssertNil(owner.resolve(try event(frame, "copyFile"), from: update.stamp))
+            let click = try event(frame, "menu.copyFile")
+            XCTAssertEqual(
+                owner.resolve(click, from: update.stamp),
+                .init(
+                    scope: selected.scope, record: selected.items[0].record.id,
+                    generation: selected.items[0].generation,
+                    action: .copyFile, menu: true))
+            XCTAssertNil(owner.resolve(click, from: update.stamp))
+        }
+    }
+
+    func testMenuRevalidatesExactEvidenceAndConsumesChangedGrants() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var selected = selection([completed()])
+            let owner = Owner(host: host, window: window, menus: true) { selected }
+            let changes: [(inout Owner.Selection) -> Void] = [
+                { $0.accessRevision += 1 },
+                { $0.scope.isPrivate = true },
+                { $0.items[0].record.profile = UUID() },
+                { $0.items[0].record.path = "/secret/cafe\u{301}" },
+                { $0.items[0].record.source += "changed" },
+                { $0.items[0].record.fileIdentity = "replacement" },
+                { $0.items[0].capabilities?.copyFile = false },
+                { $0.items[0].externallyRemoved = true },
+                { $0.items[0] = self.completed() },
+            ]
+            for change in changes {
+                let original = selected
+                let (stamp, frame) = try show(owner)
+                let click = try event(frame, "menu.copyFile")
+                change(&selected)
+                XCTAssertNil(owner.resolve(click, from: stamp))
+                selected = original
+                XCTAssertNil(owner.resolve(click, from: stamp))
+            }
+        }
+    }
+
+    func testRegularMenuBudgetRejectsOverflowWithoutChangingLegacyRows() throws {
+        for host in [Owner.Host.mac, .windows] {
+            var selected = selection(
+                (0..<17).map { index in
+                    var row = completed()
+                    row.record.id = "private-\(index)"
+                    return row
+                })
+            let owner = Owner(host: host, window: window, menus: true) { selected }
+            XCTAssertTrue(try XCTUnwrap(owner.refresh()).bytes.isEmpty)
+            let legacy = Owner(host: host, window: window) { selected }
+            XCTAssertEqual(try show(legacy).1.rows.count, host == .windows ? 12 : 17)
+            selected.items.removeLast()
+            XCTAssertEqual(try show(owner).1.rows.count, 16)
+        }
+    }
+
+    func testMenusFollowPlatformAvailabilityAndKeepPlaybackSeparate() throws {
+        var row = completed()
+        row.capabilities?.filePresent = false
+        row.record.id = "capture:example"
+        var selected = selection([row])
+        let mac = Owner(host: .mac, window: window, menus: true) { selected }
+        let windows = Owner(host: .windows, window: window, menus: true) { selected }
+        let (stamp, frame) = try show(mac)
+        let menu = try XCTUnwrap(frame.rows.first?.menu)
+        XCTAssertEqual(menu.map(\.action), ["open", "copyFile", "preview", "reveal", "remove"])
+        XCTAssertEqual(menu.map(\.enabled), [false, false, false, false, true])
+        XCTAssertNil(mac.resolve(try event(frame, "menu.open"), from: stamp))
+        XCTAssertEqual(try show(windows).1.rows.first?.menu?.map(\.action), ["remove"])
+        var running = item("Example.txt")
+        running.capabilities = .init(filePresent: false, verifiedPreview: false, copyFile: false, windowsMask: 4)
+        selected.items = [running]
+        for owner in [mac, windows] {
+            let (token, current) = try show(owner)
+            let options = try XCTUnwrap(current.rows.first?.menu)
+            XCTAssertEqual(
+                options.map(\.action), owner === mac ? ["pause", "cancel", "copyLink", "remove"] : ["pause"])
+            if owner === mac { XCTAssertEqual(options.last?.enabled, false) }
+            let click = try event(current, "menu.pause")
+            let result = owner.resolve(click, from: token)
+            XCTAssertEqual(result?.action, .pause)
+            XCTAssertEqual(result?.menu, true)
+            XCTAssertNil(owner.resolve(try event(current, "pause"), from: token))
+        }
     }
 }

@@ -66,7 +66,26 @@ private func exchange(_ host: Rows.Host) throws -> Bool {
         withdrawn.bytes.isEmpty
     else { return false }
     try publish(withdrawn)
-    return readLine() == "dismissed"
+    guard readLine() == "dismissed" else { return false }
+
+    var completed = item
+    completed.record.state = .complete
+    completed.record.path = host == .mac ? "/synthetic/Example.txt" : #"C:\synthetic\Example.txt"#
+    completed.record.fileIdentity = "fixture"
+    completed.record.source = "https://example.test/Example.txt"
+    completed.capabilities = .init(filePresent: true, verifiedPreview: true, copyFile: true, windowsMask: 0xE3)
+    selected.scope = .init(window: window, space: space.id, profile: profile, isPrivate: false, presentation: UUID())
+    selected.items = [completed]
+    let regular = Rows(host: host, window: window, menus: true) { selected }
+    defer { regular.retire() }
+    guard let frame = regular.refresh() else { return false }
+    try publish(frame)
+    guard let action = readLine() else { return false }
+    let copy = Rows.Target(
+        scope: selected.scope, record: completed.record.id, generation: completed.generation, action: .copyFile,
+        menu: true)
+    return regular.resolve(Data(action.utf8), from: frame.stamp) == copy
+        && regular.resolve(Data(action.utf8), from: frame.stamp) == nil
 }
 
 exit((try? exchange(CommandLine.arguments.contains("--windows") ? .windows : .mac)) == true ? 0 : 1)
