@@ -70,7 +70,7 @@ impl Search {
         })
     }
 
-    fn choices(self, ui: &mut Ui, binding: Binding) {
+    fn choices(self, ui: &mut Ui, binding: Binding) -> impl Fn() -> bool {
         let original = self.selected;
         let selected = signal(original);
         let active = binding.clone();
@@ -82,12 +82,14 @@ impl Search {
             );
         })
         .style(move || style! {enabled:active.enabled()});
+        let current = selected.clone();
         effect(move || {
             let index = selected.get();
             if index != original {
                 untrack(|| binding.send("setupSearch", &index.to_string()));
             }
         });
+        move || current.get() == original
     }
 }
 
@@ -103,16 +105,27 @@ impl SetupSearch {
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
+        Self::mount_active(ui, window, session, signal(None), emit)
+    }
+
+    pub(crate) fn mount_active(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        active: eidos::Signal<Option<u64>>,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
         let about = Rc::new(RefCell::new(signal(false)));
         let state = about.clone();
         let group = Group::<Search>::mount_with_target(
             ui,
             window,
             session,
-            signal(None),
+            active,
             emit,
             move |ui, search, binding| {
                 let mac = search.mac;
+                let mut ready = None;
                 let content = ui.column(style! {gap:if mac {22}else{16},align:Align::Stretch}, |ui| {
                     if !mac {
                         super::Page::Search.windows_heading(ui);
@@ -121,7 +134,7 @@ impl SetupSearch {
                             "be unavailable or managed by your organization."
                         ).into()).style(|| style! {font_size:16});
                     }
-                    search.choices(ui, binding);
+                    ready = Some(search.choices(ui, binding));
                     if mac {
                         ui.column(style! {gap:8}, |ui| disclosure(
                             ui, state.borrow().clone(), "Where this applies",
@@ -133,10 +146,18 @@ impl SetupSearch {
                         ));
                     }
                 });
-                (content, || true)
+                (content, ready.expect("choice group builds synchronously"))
             },
         )?;
         Some(Self { group, about })
+    }
+
+    pub(super) fn mac(&self) -> Option<bool> {
+        self.group.presented(|body| body.mac)
+    }
+
+    pub(super) fn ready(&self) -> impl Fn() -> bool + 'static {
+        self.group.readiness()
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {

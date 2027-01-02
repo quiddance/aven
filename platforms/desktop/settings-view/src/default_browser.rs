@@ -233,12 +233,22 @@ impl SetupDefaultBrowser {
         session: &str,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
+        Self::mount_active(ui, window, session, signal(None), emit)
+    }
+
+    pub(crate) fn mount_active(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        active: eidos::Signal<Option<u64>>,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
         let previous = Cell::new(None);
         Group::<SetupValues>::mount_with_target(
             ui,
             window,
             session,
-            signal(None),
+            active,
             emit,
             move |ui,
                   SetupValues {
@@ -279,6 +289,15 @@ impl SetupDefaultBrowser {
             },
         )
         .map(Self)
+    }
+
+    pub(crate) fn presentation(&self) -> Option<(bool, bool)> {
+        self.0.presented(|body| {
+            (
+                body.surface == Surface::MacSetup,
+                body.status == Status::Both,
+            )
+        })
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {

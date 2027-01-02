@@ -151,6 +151,24 @@ impl<T: Clone + PartialEq + 'static> Group<T> {
         Some(view)
     }
 
+    /// Read validated data inside a batch, before either group renders.
+    pub fn presented<R>(&self, read: impl FnOnce(&T) -> R) -> Option<R> {
+        untrack(|| {
+            self.items
+                .with(|items| items.first().map(|(_, item)| read(item)))
+        })
+    }
+
+    /// A sibling action must wait for any pending native choice to settle.
+    pub fn readiness(&self) -> impl Fn() -> bool + 'static {
+        let heading = Rc::downgrade(&self.heading);
+        move || {
+            heading
+                .upgrade()
+                .is_some_and(|target| target.borrow().as_ref().is_some_and(|h| (h.ready)()))
+        }
+    }
+
     pub fn reveal(&self, revision: u64) -> bool {
         if untrack(|| self.active.get()) != Some(revision) {
             return false;

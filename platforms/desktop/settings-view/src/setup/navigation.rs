@@ -38,13 +38,36 @@ impl SetupNavigation {
         footer_width: Signal<f32>,
         emit: impl Fn(&[u8]) + 'static,
     ) -> Option<Self> {
+        Self::mount_active(
+            ui,
+            window,
+            session,
+            footer_width,
+            signal(None),
+            || true,
+            emit,
+        )
+    }
+
+    pub(crate) fn mount_active(
+        ui: &mut Ui,
+        window: &str,
+        session: &str,
+        footer_width: Signal<f32>,
+        active: eidos::Signal<Option<u64>>,
+        ready: impl Fn() -> bool + 'static,
+        emit: impl Fn(&[u8]) + 'static,
+    ) -> Option<Self> {
+        let ready = std::rc::Rc::new(ready);
         Group::<Navigation>::mount_with_target(
             ui,
             window,
             session,
-            signal(None),
+            active,
             emit,
             move |ui, navigation, binding| {
+                let ready = ready.clone();
+                let binding = binding.when(eidos::memo(move || ready()));
                 (
                     navigation.footer(ui, &binding, footer_width.clone()),
                     || true,
@@ -52,6 +75,10 @@ impl SetupNavigation {
             },
         )
         .map(Self)
+    }
+
+    pub(super) fn matches(&self, page: Page, mac: bool, is_default: bool) -> bool {
+        self.0.presented(|nav| (nav.page, nav.mac, nav.is_default)) == Some((page, mac, is_default))
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
