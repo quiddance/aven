@@ -142,7 +142,7 @@ pub(super) fn mount(
     let header: Header = signal(None);
     let visible = header.clone();
     let current = header.clone();
-    ui.row(style! {align:Align::Center,padding_x:12,gap:8}, |ui| {
+    ui.row(style! {align:Align::Center,padding:12,gap:8}, |ui| {
         ui.column(style! {grow:1,shrink:1,min_width:0}, field);
         ui.show_when(
             move || visible.with(Option::is_some),
