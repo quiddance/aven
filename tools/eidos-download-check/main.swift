@@ -84,8 +84,24 @@ private func exchange(_ host: Rows.Host) throws -> Bool {
     let copy = Rows.Target(
         scope: selected.scope, record: completed.record.id, generation: completed.generation, action: .copyFile,
         menu: true)
-    return regular.resolve(Data(action.utf8), from: frame.stamp) == copy
-        && regular.resolve(Data(action.utf8), from: frame.stamp) == nil
+    guard regular.resolve(Data(action.utf8), from: frame.stamp) == copy,
+        regular.resolve(Data(action.utf8), from: frame.stamp) == nil
+    else { return false }
+    let reveal = Rows.Target(
+        scope: selected.scope, record: completed.record.id, generation: completed.generation, action: .reveal)
+    func checkReveal(_ update: Rows.Update?, resolve: (Data, Rows.Stamp) -> Rows.Target?) throws -> Bool {
+        guard let update else { return false }
+        try publish(update)
+        guard let click = readLine() else { return false }
+        return resolve(Data(click.utf8), update.stamp) == reveal && resolve(Data(click.utf8), update.stamp) == nil
+    }
+    if host == .windows {
+        return try checkReveal(regular.refresh(), resolve: regular.resolve)
+    }
+    let recent = DesktopRecentDownloads(host: host, window: window) { selected }
+    defer { recent.retire() }
+    guard let show = recent.send(.button(true))?.hover.pending?.token else { return false }
+    return try checkReveal(recent.send(.timer(show))?.update, resolve: recent.resolve)
 }
 
 exit((try? exchange(CommandLine.arguments.contains("--windows") ? .windows : .mac)) == true ? 0 : 1)

@@ -19,7 +19,7 @@ final class DesktopRecentDownloads {
     private var retired = false
 
     init(host: Rows.Host, window: UUID, read: @escaping () -> Rows.Selection?) {
-        rows = Rows(host: host, window: window) {
+        rows = Rows(host: host, window: window, recent: true) {
             // Mac supplies the bounded DownloadIndex.recent result in display order.
             // Validate the same contract during refresh and action revalidation.
             guard let current = read(), host != .mac || current.items.count <= 5 else { return nil }
