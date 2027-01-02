@@ -4,36 +4,13 @@
 #include "aven_embedder/cosmetic_page.h"
 #include "aven_embedder/lorica_youtube_player.h"
 
-#include <array>
-#include <map>
-#include "base/command_line.h"
-#include <limits>
+#include <cstdio>
 #include <string>
-#include "base/no_destructor.h"
+#include "aven_embedder/aven_network_browser.h"
+#include "aven_embedder/lorica_fingerprint.inc"
+#include "aven_embedder/lorica_loader.inc"
+#include "base/command_line.h"
 #include "base/strings/sys_string_conversions.h"
-#include "content/public/browser/browser_thread.h"
-#include "content/public/browser/browser_context.h"
-#include "content/public/browser/web_contents.h"
-#include "content/public/browser/render_frame_host.h"
-#include "content/public/browser/page.h"
-#include "content/public/browser/page_user_data.h"
-#include "base/functional/bind.h"
-#include "base/memory/weak_ptr.h"
-#include "mojo/public/cpp/bindings/self_owned_receiver.h"
-#include "services/network/public/cpp/self_deleting_url_loader_factory.h"
-#include "services/network/public/cpp/url_loader_factory_builder.h"
-#include "services/network/public/cpp/url_loader_completion_status.h"
-#include "services/network/public/mojom/early_hints.mojom.h"
-#include "services/network/public/mojom/url_response_head.mojom.h"
-#include "net/base/net_errors.h"
-#include "net/url_request/redirect_info.h"
-#include "url/origin.h"
-#include "services/network/public/cpp/resource_request.h"
-
-#include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
-
-#include "aven_embedder/lorica_sdk.h"
-#include "aven_embedder/lorica_request.h"
 
 extern "C" void aven_adblock_initialize();
 
@@ -57,63 +34,9 @@ bool AvenHideWebGLDebugInfo() {
 }
 
 namespace {
-class BlockingCounts : public content::PageUserData<BlockingCounts> {
- public:
-  AvenBlockedCounts counts;
-
-  std::map<std::string, AvenBlockedCounts> destinations;
-
-  void Add(uint8_t categories, const GURL& url) {
-    const auto host = url.host();
-    if (page().IsPrimary() &&
-        !page().GetMainDocument().GetBrowserContext()->IsOffTheRecord() &&
-        !host.empty() && host.size() <= 255 &&
-        host.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu"
-                               "vwxyz0123456789.-_[]:") ==
-            std::string_view::npos &&
-        (destinations.size() < 12 ||
-         destinations.contains(std::string(host)))) {
-      auto& row = destinations[std::string(host)];
-      ++row.requests;
-      if (categories & 1)
-        ++row.ads;
-      if (categories & 2)
-        ++row.trackers;
-    }
-    if (counts.requests < std::numeric_limits<uint64_t>::max())
-      ++counts.requests;
-    if ((categories & 1) && counts.ads < std::numeric_limits<uint64_t>::max())
-      ++counts.ads;
-    if ((categories & 2) &&
-        counts.trackers < std::numeric_limits<uint64_t>::max())
-      ++counts.trackers;
-    if (page().IsPrimary()) {
-      content::WebContents::FromRenderFrameHost(&page().GetMainDocument())
-          ->NotifyNavigationStateChanged(content::INVALIDATE_TYPE_TAB);
-    }
-  }
-
- private:
-  explicit BlockingCounts(content::Page& page) : PageUserData(page) {}
-  friend PageUserData;
-  PAGE_USER_DATA_KEY_DECL();
-};
-
-PAGE_USER_DATA_KEY_IMPL(BlockingCounts);
-
-struct BlockingSettings {
-  uint64_t generation = 0;
-  bool aliases = false;
-  bool hiding = true;
-  bool ads = true;
-  bool trackers = true;
-  std::map<std::string, int> exceptions;
-};
-
-BlockingSettings& Settings() {
-  static base::NoDestructor<BlockingSettings> settings;
-  return *settings;
-}
+using lorica::loader::BlockingCounts;
+using lorica::loader::BlockingSettings;
+using lorica::loader::Settings;
 
 LoricaSitePolicy SitePolicy(const GURL& url, bool paused = false) {
   const auto& settings = Settings();
@@ -130,280 +53,50 @@ lorica::cosmetic::Policy CosmeticPolicy(const GURL& top) {
           policy.trackers, policy.player_ads};
 }
 
-using lorica::RequestType;
-
-struct RequestPolicy {
-  bool ads = false;
-  bool trackers = false;
-  std::string source;
-  std::string alias_top;
-  uint64_t alias_generation = 0;
-  const char* kind = "other";
-  base::WeakPtr<content::Page> page;
-
-  RequestPolicy(const network::ResourceRequest& request,
-                content::WebContents* contents,
-                content::Page* source_page)
-      : page(source_page ? source_page->GetWeakPtr()
-                         : base::WeakPtr<content::Page>()) {
-    // Exceptions belong to the visited page, including for cross-site frames.
-    const GURL top = source_page
-                         ? source_page->GetMainDocument().GetLastCommittedURL()
-                         : contents->GetLastCommittedURL();
-    // The outermost-frame flag also marks that frame's subresources.
-    const bool main_navigation =
-        request.is_outermost_main_frame &&
-        request.mode == network::mojom::RequestMode::kNavigate;
-    if (main_navigation || !top.SchemeIsHTTPOrHTTPS())
-      return;
-    const auto& settings = Settings();
-    auto* state = CosmeticPage::FromWebContents(contents);
-    const bool paused =
-        state && state->ads_paused() && source_page && source_page->IsPrimary();
-    const auto policy = SitePolicy(top, paused);
-    ads = policy.ads;
-    trackers = policy.trackers;
-    source = request.request_initiator && !request.request_initiator->opaque()
-                 ? request.request_initiator->GetURL().spec()
-                 : top.spec();
-    if (source_page && request.request_initiator &&
-        !request.request_initiator->opaque() && settings.aliases) {
-      alias_generation = settings.generation;
-      alias_top = url::Origin::Create(top).GetURL().spec();
-    }
-    const auto type =
-        static_cast<blink::mojom::ResourceType>(request.resource_type);
-    kind = type == blink::mojom::ResourceType::kPing ? "ping"
-           : type == blink::mojom::ResourceType::kCspReport
-               ? "csp_report"
-               : RequestType(request.destination);
-  }
-
-  bool Blocks(const GURL& url, const std::string& method) const {
-    if ((!ads && !trackers) || !url.SchemeIsHTTPOrHTTPS())
-      return false;
-    const uint8_t categories =
-        lorica_matches(url.spec().c_str(), source.c_str(), kind, method.c_str(),
-                       ads, trackers);
-    return Record(categories, url);
-  }
-
-  // Chromium owns resolution and route isolation. These names arrive after
-  // contact. Suppress delivery only, never attach them to a subsequent hop.
-  bool BlocksResponse(const GURL& url,
-                      const std::string& method,
-                      const network::mojom::URLResponseHead& head) const {
-    const auto& aliases = head.dns_aliases;
-    const LoricaResponse facts{
-        !alias_top.empty() && alias_generation == Settings().generation,
-        !!page,
-        url.SchemeIsHTTPOrHTTPS(),
-        head.network_accessed,
-        head.was_fetched_via_cache,
-        head.was_fetched_via_service_worker,
-        head.was_in_prefetch_cache};
-    if (!lorica_accept_aliases(facts, aliases.size()))
-      return false;
-    std::array<const char*, kLoricaMaxAliases> names;
-    if (aliases.size() > names.size())
-      return false;
-    for (size_t i = 0; i < aliases.size(); ++i) {
-      if (aliases[i].size() > 254 || aliases[i].find('\0') != std::string::npos)
-        return false;
-      names[i] = aliases[i].c_str();
-    }
-    return Record(lorica_aliases(url.spec().c_str(), alias_top.c_str(),
-                                 source.c_str(), kind, method.c_str(), ads,
-                                 trackers, names.data(), aliases.size()),
-                  url);
-  }
-
-  bool Record(uint8_t categories, const GURL& url) const {
-    if (!categories)
-      return false;
-    // Keep late redirects attached to their original document, not a new page.
-    if (page) {
-      if (auto* data = BlockingCounts::GetOrCreateForPage(*page))
-        data->Add(categories, url);
-    }
-    return true;
-  }
-};
-
-class BlockingRequest : public network::mojom::URLLoader,
-                        public network::mojom::URLLoaderClient {
- public:
-  BlockingRequest(mojo::PendingRemote<network::mojom::URLLoaderClient> client,
-                  RequestPolicy policy,
-                  std::string method)
-      : client_(std::move(client)),
-        policy_(std::move(policy)),
-        method_(std::move(method)) {
-    client_.set_disconnect_handler(
-        base::BindOnce(&BlockingRequest::Close, base::Unretained(this)));
-  }
-
-  void Start(network::mojom::URLLoaderFactory* factory,
-             mojo::PendingReceiver<network::mojom::URLLoader> loader,
-             int32_t request_id,
-             uint32_t options,
-             const network::ResourceRequest& request,
-             const net::MutableNetworkTrafficAnnotationTag& annotation,
-             std::unique_ptr<BlockingRequest> self) {
-    if (!policy_.alias_top.empty())
-      current_url_ = request.url;
-    owner_ = mojo::MakeSelfOwnedReceiver(std::move(self), std::move(loader));
-    auto client = receiver_.BindNewPipeAndPassRemote();
-    receiver_.set_disconnect_handler(
-        base::BindOnce(&BlockingRequest::OnComplete, base::Unretained(this),
-                       network::URLLoaderCompletionStatus(net::ERR_ABORTED)));
-    factory->CreateLoaderAndStart(loader_.BindNewPipeAndPassReceiver(),
-                                  request_id, options, request,
-                                  std::move(client), annotation);
-  }
-
-  void FollowRedirect(network::HttpRequestHeadersUpdateParams headers,
-                      const std::optional<GURL>& new_url) override {
-    if (new_url && policy_.Blocks(*new_url, method_)) {
-      OnComplete(
-          network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
-      return;
-    }
-    if (new_url && !policy_.alias_top.empty())
-      current_url_ = *new_url;
-    loader_->FollowRedirect(std::move(headers), new_url);
-  }
-  void SetPriority(net::RequestPriority priority,
-                   int32_t intra_priority) override {
-    loader_->SetPriority(priority, intra_priority);
-  }
-  void OnReceiveEarlyHints(network::mojom::EarlyHintsPtr hints) override {
-    client_->OnReceiveEarlyHints(std::move(hints));
-  }
-  void OnReceiveResponse(
-      network::mojom::URLResponseHeadPtr head,
-      mojo::ScopedDataPipeConsumerHandle body,
-      std::optional<mojo_base::BigBuffer> metadata) override {
-    if (policy_.BlocksResponse(current_url_, method_, *head)) {
-      OnComplete(
-          network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
-      return;
-    }
-    client_->OnReceiveResponse(std::move(head), std::move(body),
-                               std::move(metadata));
-  }
-  void OnReceiveRedirect(const net::RedirectInfo& redirect,
-                         network::mojom::URLResponseHeadPtr head) override {
-    if (policy_.BlocksResponse(current_url_, method_, *head)) {
-      OnComplete(
-          network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
-      return;
-    }
-    if (!policy_.alias_top.empty())
-      current_url_ = redirect.new_url;
-    method_ = redirect.new_method;
-    if (policy_.Blocks(redirect.new_url, method_)) {
-      OnComplete(
-          network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
-      return;
-    }
-    client_->OnReceiveRedirect(redirect, std::move(head));
-  }
-  void OnUploadProgress(int64_t current,
-                        int64_t total,
-                        OnUploadProgressCallback callback) override {
-    client_->OnUploadProgress(current, total, std::move(callback));
-  }
-  void OnTransferSizeUpdated(int32_t difference) override {
-    client_->OnTransferSizeUpdated(difference);
-  }
-  void OnComplete(const network::URLLoaderCompletionStatus& status) override {
-    client_->OnComplete(status);
-    Close();
-  }
-
- private:
-  void Close() {
-    if (owner_)
-      owner_->Close();
-  }
-  mojo::Remote<network::mojom::URLLoaderClient> client_;
-  mojo::Remote<network::mojom::URLLoader> loader_;
-  mojo::Receiver<network::mojom::URLLoaderClient> receiver_{this};
-  mojo::SelfOwnedReceiverRef<network::mojom::URLLoader> owner_;
-  RequestPolicy policy_;
-  GURL current_url_;
-  std::string method_;
-};
-
-class BlockingFactory : public network::SelfDeletingURLLoaderFactory {
- public:
-  BlockingFactory(
-      mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver,
-      mojo::PendingRemote<network::mojom::URLLoaderFactory> target,
-      base::WeakPtr<content::WebContents> contents,
-      content::GlobalRenderFrameHostId frame,
-      base::SelfDeletingPassKey key)
-      : network::SelfDeletingURLLoaderFactory(std::move(receiver), key),
-        target_(std::move(target)),
-        contents_(std::move(contents)),
-        frame_(frame) {
-    target_.set_disconnect_handler(
-        base::BindOnce(&BlockingFactory::DisconnectReceiversAndDestroy,
-                       base::Unretained(this)));
-  }
-
-  void CreateLoaderAndStart(
-      mojo::PendingReceiver<network::mojom::URLLoader> loader,
-      int32_t request_id,
-      uint32_t options,
-      const network::ResourceRequest& request,
-      mojo::PendingRemote<network::mojom::URLLoaderClient> client,
-      const net::MutableNetworkTrafficAnnotationTag& annotation) override {
-    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-    if (!contents_) {
-      mojo::Remote<network::mojom::URLLoaderClient>(std::move(client))
-          ->OnComplete(network::URLLoaderCompletionStatus(net::ERR_ABORTED));
-      return;
-    }
-    auto* frame = content::RenderFrameHost::FromID(frame_);
-    auto* source_page = frame && content::WebContents::FromRenderFrameHost(
-                                     frame) == contents_.get()
-                            ? &frame->GetOutermostMainFrame()->GetPage()
-                            : nullptr;
-    // Attribution may expire while a browser-owned factory remains usable.
-    RequestPolicy policy(request, contents_.get(), source_page);
-    if (policy.Blocks(request.url, request.method)) {
-      mojo::Remote<network::mojom::URLLoaderClient>(std::move(client))
-          ->OnComplete(
-              network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
-      return;
-    }
-    if (!policy.ads && !policy.trackers) {
-      target_->CreateLoaderAndStart(std::move(loader), request_id, options,
-                                    request, std::move(client), annotation);
-      return;
-    }
-    auto proxy = std::make_unique<BlockingRequest>(
-        std::move(client), std::move(policy), request.method);
-    auto* request_proxy = proxy.get();
-    request_proxy->Start(target_.get(), std::move(loader), request_id, options,
-                         request, annotation, std::move(proxy));
-  }
-
- private:
-  ~BlockingFactory() override = default;
-  mojo::Remote<network::mojom::URLLoaderFactory> target_;
-  base::WeakPtr<content::WebContents> contents_;
-  content::GlobalRenderFrameHostId frame_;
-};
+bool Paused(content::WebContents* contents, content::Page*) {
+  auto* state = CosmeticPage::FromWebContents(contents);
+  return state && state->ads_paused();
+}
 }  // namespace
 
 bool AvenProtectNavigation(const GURL& url) {
   return url.SchemeIsHTTPOrHTTPS() && SitePolicy(url).trackers;
 }
 
-void AvenObserveCosmeticFiltering(content::WebContents* contents) {
+void AvenBeginPrivateProtection(content::BrowserContext* context) {
+  if (AvenHideWebGLDebugInfo())
+    lorica::fingerprint::Owner::BeginPrivate(context);
+}
+
+void AvenEndPrivateProtection(content::BrowserContext* context) {
+  if (AvenHideWebGLDebugInfo())
+    lorica::fingerprint::Owner::Close(context);
+}
+
+void AvenProtectionSpaceChanged(content::WebContents* contents) {
+  lorica::fingerprint::Tab::PartitionChanged(contents);
+}
+
+namespace {
+std::string ProtectionSpace(content::RenderFrameHost* frame) {
+  const auto space = AvenSpaceNetworkOwner(frame);
+  return space && space != INT64_MAX ? std::to_string(space) : std::string();
+}
+
+// Only synthetic headless fixtures receive boolean coverage evidence.
+void BindingObserved(bool off_the_record, bool worker, bool child) {
+  std::fprintf(stderr, "lorica-bound %d %d %d\n", off_the_record, worker,
+               child);
+}
+}  // namespace
+
+void AvenObserveProtection(content::WebContents* contents) {
+  if (AvenHideWebGLDebugInfo()) {
+    bool probe = LaunchOption("aven-smoke-headless") &&
+                 LaunchOption("aven-smoke-cosmetic-only");
+    lorica::fingerprint::Tab::CreateForWebContents(
+        contents, ProtectionSpace, probe ? BindingObserved : nullptr);
+  }
   CosmeticPage::CreateForWebContents(contents, &CosmeticPolicy);
 }
 
@@ -420,7 +113,9 @@ AvenBlockedCounts AvenGetBlockedCounts(content::WebContents* contents) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   auto* data = contents ? BlockingCounts::GetForPage(contents->GetPrimaryPage())
                         : nullptr;
-  return data ? data->counts : AvenBlockedCounts();
+  if (!data)
+    return {};
+  return {data->counts.ads, data->counts.trackers, data->counts.requests};
 }
 
 NSDictionary<NSString*, NSArray<NSNumber*>*>* AvenBlockedDestinations(
@@ -477,10 +172,9 @@ void AvenProxyContentBlockingFactory(
   auto* contents = content::WebContents::FromRenderFrameHost(frame);
   if (!contents || !AvenOwnsWebContents(contents))
     return;
-  auto [receiver, target] = builder.Append();
-  base::MakeSelfDeleting<BlockingFactory>(
-      std::move(receiver), std::move(target), contents->GetWeakPtr(),
-      frame->GetGlobalId());
+  lorica::loader::Attach(frame, builder,
+                         {lorica_matches, lorica_site_policy, Paused,
+                          lorica_accept_aliases, lorica_aliases, true});
 }
 
 NSDictionary<NSString*, NSNumber*>* AvenFilterListStatus() {

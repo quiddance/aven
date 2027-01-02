@@ -19,10 +19,7 @@ extension Workspace {
             next.siteTransparencyRules.allSatisfy({
                 SiteTransparencyRule.normalizedHost($0.host) == $0.host && $0.hasValidContent
             }),
-            Set(next.contentBlocking.exceptions.map(\.host)).count == next.contentBlocking.exceptions.count,
-            next.contentBlocking.exceptions.allSatisfy({
-                SiteBlockingException.normalizedHost($0.host) == $0.host && ($0.allowAds || $0.allowTrackers)
-            }),
+            next.contentBlocking.hasValidExceptions,
             AppIconPreset(rawValue: next.icon) != nil, next.savedIcon?.isValid != false,
             next.trafficRules.allSatisfy({ rule in
                 !rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

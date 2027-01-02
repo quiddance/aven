@@ -535,6 +535,9 @@ def prepare(lock):
     for name in (
         "lorica_sdk.h",
         "lorica_request.h",
+        "lorica_loader.inc",
+        "lorica_fingerprint.inc",
+        "lorica_workers.h",
         "lorica_youtube_player.h",
         "lorica_youtube_player_script.inc",
         "cosmetic_matches.h",

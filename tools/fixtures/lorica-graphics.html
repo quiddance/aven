@@ -58,12 +58,14 @@ async function check() {
     frame.remove();
   }
   const failures = results.filter(value => value !== "ok");
-  if (results.length !== 12 || failures.length || getComputedStyle(document.getElementById("static")).display === "none") {
+  const control = location.pathname === "/cosmetic-control";
+  if (results.length !== 12 || failures.length ||
+      (control && getComputedStyle(document.getElementById("static")).display === "none")) {
     document.title = "Graphics failure " + results.join(",");
     return;
   }
   await fetch("/lorica-graphics-passed", {cache: "no-store"});
-  document.title = "control";
+  document.title = control ? "control" : "scoped";
 }
 check().catch(e => document.title = "Graphics error " + e.name);
 </script>

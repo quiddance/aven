@@ -1,6 +1,6 @@
 #include "aven_desktop/content_blocking.h"
 
-#include <limits>
+#include "aven_desktop/lorica_loader.inc"
 #include "aven_desktop/lorica_youtube_player.h"
 #include "aven_desktop/site_style.mojom.h"
 #include "aven_desktop/cosmetic_page.h"
@@ -43,12 +43,7 @@ namespace {
 struct Engine {
   base::ScopedNativeLibrary library;
   using Initialize = void (*)();
-  using Match = uint8_t (*)(const char*,
-                            const char*,
-                            const char*,
-                            const char*,
-                            bool,
-                            bool);
+  using Match = decltype(&lorica_matches);
   using AutomaticUpdates = void (*)(bool);
   AutomaticUpdates automatic_updates = nullptr;
   decltype(&lorica_site_policy) policy = nullptr;
@@ -80,16 +75,8 @@ Engine& Rules() {
   return *rules;
 }
 
-struct BlockingSettings {
-  bool ads = true;
-  bool trackers = true;
-  std::map<std::string, int> exceptions;
-};
-
-BlockingSettings& Settings() {
-  static base::NoDestructor<BlockingSettings> settings;
-  return *settings;
-}
+using lorica::loader::BlockingCounts;
+using lorica::loader::Settings;
 
 LoricaSitePolicy SitePolicy(const GURL& url) {
   if (!Rules().policy)
@@ -100,8 +87,6 @@ LoricaSitePolicy SitePolicy(const GURL& url) {
                         false);
 }
 
-using lorica::RequestType;
-
 using CosmeticPage = lorica::cosmetic::Page<windows::mojom::SiteStyle>;
 
 lorica::cosmetic::Policy CosmeticPolicy(const GURL& top) {
@@ -110,223 +95,6 @@ lorica::cosmetic::Policy CosmeticPolicy(const GURL& top) {
           policy.ads, policy.trackers};
 }
 
-// Keep only totals on the page that initiated the request. A late redirect
-// must not increment the next page's counters after a navigation.
-class PageCounts : public content::PageUserData<PageCounts> {
- public:
-  explicit PageCounts(content::Page& page) : PageUserData(page) {}
-  PageBlockCounts counts;
-  PAGE_USER_DATA_KEY_DECL();
-};
-PAGE_USER_DATA_KEY_IMPL(PageCounts);
-
-struct RequestPolicy {
-  content::WeakDocumentPtr document;
-  bool ads = false;
-  bool trackers = false;
-  std::string source;
-  const char* kind = "other";
-
-  RequestPolicy(const network::ResourceRequest& request,
-                content::WebContents* contents,
-                content::Page* source_page) {
-    // Exceptions belong to the visited page, including for cross-site frames.
-    const GURL top = source_page
-                         ? source_page->GetMainDocument().GetLastCommittedURL()
-                         : contents->GetLastCommittedURL();
-    // The outermost-frame flag also marks that frame's subresources.
-    const bool main_navigation =
-        request.is_outermost_main_frame &&
-        request.mode == network::mojom::RequestMode::kNavigate;
-    if (main_navigation || !top.SchemeIsHTTPOrHTTPS())
-      return;
-    if (source_page)
-      document = source_page->GetMainDocument().GetWeakDocumentPtr();
-    const auto policy = SitePolicy(top);
-    ads = policy.ads;
-    trackers = policy.trackers;
-    source = request.request_initiator && !request.request_initiator->opaque()
-                 ? request.request_initiator->GetURL().spec()
-                 : top.spec();
-    const auto type =
-        static_cast<blink::mojom::ResourceType>(request.resource_type);
-    kind = type == blink::mojom::ResourceType::kPing ? "ping"
-           : type == blink::mojom::ResourceType::kCspReport
-               ? "csp_report"
-               : RequestType(request.destination);
-  }
-
-  bool Blocks(const GURL& url, const std::string& method) const {
-    if ((!ads && !trackers) || !url.SchemeIsHTTPOrHTTPS() || !Rules().match)
-      return false;
-    const uint8_t categories =
-        Rules().match(url.spec().c_str(), source.c_str(), kind, method.c_str(),
-                      ads, trackers);
-    if (!categories)
-      return false;
-    if (auto* frame = document.AsRenderFrameHostIfValid()) {
-      auto& counts = PageCounts::GetOrCreateForPage(frame->GetPage())->counts;
-      if (counts.requests < std::numeric_limits<uint64_t>::max())
-        ++counts.requests;
-      if (categories & 1)
-        ++counts.ads;
-      if (categories & 2)
-        ++counts.trackers;
-    }
-    return true;
-  }
-};
-
-class BlockingRequest : public network::mojom::URLLoader,
-                        public network::mojom::URLLoaderClient {
- public:
-  BlockingRequest(mojo::PendingRemote<network::mojom::URLLoaderClient> client,
-                  RequestPolicy policy,
-                  std::string method)
-      : client_(std::move(client)),
-        policy_(std::move(policy)),
-        method_(std::move(method)) {
-    client_.set_disconnect_handler(
-        base::BindOnce(&BlockingRequest::Close, base::Unretained(this)));
-  }
-
-  void Start(network::mojom::URLLoaderFactory* factory,
-             mojo::PendingReceiver<network::mojom::URLLoader> loader,
-             int32_t request_id,
-             uint32_t options,
-             const network::ResourceRequest& request,
-             const net::MutableNetworkTrafficAnnotationTag& annotation,
-             std::unique_ptr<BlockingRequest> self) {
-    owner_ = mojo::MakeSelfOwnedReceiver(std::move(self), std::move(loader));
-    auto client = receiver_.BindNewPipeAndPassRemote();
-    receiver_.set_disconnect_handler(
-        base::BindOnce(&BlockingRequest::OnComplete, base::Unretained(this),
-                       network::URLLoaderCompletionStatus(net::ERR_ABORTED)));
-    factory->CreateLoaderAndStart(loader_.BindNewPipeAndPassReceiver(),
-                                  request_id, options, request,
-                                  std::move(client), annotation);
-  }
-
-  void FollowRedirect(network::HttpRequestHeadersUpdateParams headers,
-                      const std::optional<GURL>& new_url) override {
-    if (new_url && policy_.Blocks(*new_url, method_)) {
-      OnComplete(
-          network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
-      return;
-    }
-    loader_->FollowRedirect(std::move(headers), new_url);
-  }
-  void SetPriority(net::RequestPriority priority,
-                   int32_t intra_priority) override {
-    loader_->SetPriority(priority, intra_priority);
-  }
-  void OnReceiveEarlyHints(network::mojom::EarlyHintsPtr hints) override {
-    client_->OnReceiveEarlyHints(std::move(hints));
-  }
-  void OnReceiveResponse(
-      network::mojom::URLResponseHeadPtr head,
-      mojo::ScopedDataPipeConsumerHandle body,
-      std::optional<mojo_base::BigBuffer> metadata) override {
-    client_->OnReceiveResponse(std::move(head), std::move(body),
-                               std::move(metadata));
-  }
-  void OnReceiveRedirect(const net::RedirectInfo& redirect,
-                         network::mojom::URLResponseHeadPtr head) override {
-    method_ = redirect.new_method;
-    if (policy_.Blocks(redirect.new_url, method_)) {
-      OnComplete(
-          network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
-      return;
-    }
-    client_->OnReceiveRedirect(redirect, std::move(head));
-  }
-  void OnUploadProgress(int64_t current,
-                        int64_t total,
-                        OnUploadProgressCallback callback) override {
-    client_->OnUploadProgress(current, total, std::move(callback));
-  }
-  void OnTransferSizeUpdated(int32_t difference) override {
-    client_->OnTransferSizeUpdated(difference);
-  }
-  void OnComplete(const network::URLLoaderCompletionStatus& status) override {
-    client_->OnComplete(status);
-    Close();
-  }
-
- private:
-  void Close() {
-    if (owner_)
-      owner_->Close();
-  }
-  mojo::Remote<network::mojom::URLLoaderClient> client_;
-  mojo::Remote<network::mojom::URLLoader> loader_;
-  mojo::Receiver<network::mojom::URLLoaderClient> receiver_{this};
-  mojo::SelfOwnedReceiverRef<network::mojom::URLLoader> owner_;
-  RequestPolicy policy_;
-  std::string method_;
-};
-
-class BlockingFactory : public network::SelfDeletingURLLoaderFactory {
- public:
-  BlockingFactory(
-      mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver,
-      mojo::PendingRemote<network::mojom::URLLoaderFactory> target,
-      base::WeakPtr<content::WebContents> contents,
-      content::GlobalRenderFrameHostId frame,
-      base::SelfDeletingPassKey key)
-      : network::SelfDeletingURLLoaderFactory(std::move(receiver), key),
-        target_(std::move(target)),
-        contents_(std::move(contents)),
-        frame_(frame) {
-    target_.set_disconnect_handler(
-        base::BindOnce(&BlockingFactory::DisconnectReceiversAndDestroy,
-                       base::Unretained(this)));
-  }
-
-  void CreateLoaderAndStart(
-      mojo::PendingReceiver<network::mojom::URLLoader> loader,
-      int32_t request_id,
-      uint32_t options,
-      const network::ResourceRequest& request,
-      mojo::PendingRemote<network::mojom::URLLoaderClient> client,
-      const net::MutableNetworkTrafficAnnotationTag& annotation) override {
-    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-    if (!contents_) {
-      mojo::Remote<network::mojom::URLLoaderClient>(std::move(client))
-          ->OnComplete(network::URLLoaderCompletionStatus(net::ERR_ABORTED));
-      return;
-    }
-    auto* frame = content::RenderFrameHost::FromID(frame_);
-    auto* source_page = frame && content::WebContents::FromRenderFrameHost(
-                                     frame) == contents_.get()
-                            ? &frame->GetOutermostMainFrame()->GetPage()
-                            : nullptr;
-    // Attribution may expire while a browser-owned factory remains usable.
-    RequestPolicy policy(request, contents_.get(), source_page);
-    if (policy.Blocks(request.url, request.method)) {
-      mojo::Remote<network::mojom::URLLoaderClient>(std::move(client))
-          ->OnComplete(
-              network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
-      return;
-    }
-    if (!policy.ads && !policy.trackers) {
-      target_->CreateLoaderAndStart(std::move(loader), request_id, options,
-                                    request, std::move(client), annotation);
-      return;
-    }
-    auto proxy = std::make_unique<BlockingRequest>(
-        std::move(client), std::move(policy), request.method);
-    auto* request_proxy = proxy.get();
-    request_proxy->Start(target_.get(), std::move(loader), request_id, options,
-                         request, annotation, std::move(proxy));
-  }
-
- private:
-  ~BlockingFactory() override = default;
-  mojo::Remote<network::mojom::URLLoaderFactory> target_;
-  base::WeakPtr<content::WebContents> contents_;
-  content::GlobalRenderFrameHostId frame_;
-};
 class BlockingPage final : public content::WebContentsObserver,
                            public content::WebContentsUserData<BlockingPage> {
  public:
@@ -356,8 +124,10 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(BlockingPage);
 
 PageBlockCounts BlockCounts(content::WebContents* page) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  const auto* data = PageCounts::GetForPage(page->GetPrimaryPage());
-  return data ? data->counts : PageBlockCounts{};
+  const auto* data = BlockingCounts::GetForPage(page->GetPrimaryPage());
+  if (!data)
+    return {};
+  return {data->counts.ads, data->counts.trackers, data->counts.requests};
 }
 
 bool ContentBlockingAvailable() {
@@ -381,10 +151,7 @@ void ProxyContentBlockingFactory(content::RenderFrameHost* frame,
   if (!contents || !BlockingPage::FromWebContents(contents) ||
       !ContentBlockingAvailable())
     return;
-  auto [receiver, target] = builder.Append();
-  base::MakeSelfDeleting<BlockingFactory>(
-      std::move(receiver), std::move(target), contents->GetWeakPtr(),
-      frame->GetGlobalId());
+  lorica::loader::Attach(frame, builder, {Rules().match, Rules().policy});
 }
 
 bool AutomaticListUpdatesAvailable() {
@@ -400,7 +167,9 @@ void SetContentBlocking(bool ads,
                         bool trackers,
                         std::map<std::string, int> exceptions) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  Settings() = {ads, trackers, std::move(exceptions)};
+  Settings().ads = ads;
+  Settings().trackers = trackers;
+  Settings().exceptions = std::move(exceptions);
   CosmeticPage::PolicyChanged();
 }
 }  // namespace aven

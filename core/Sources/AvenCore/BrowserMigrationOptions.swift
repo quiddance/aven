@@ -1,8 +1,8 @@
 import Foundation
 
 public struct BrowserMigrationOptions: Equatable, Sendable {
-    public var blockAds = true
-    public var blockTrackers = true
+    public var blockAds = ContentBlockingPreferences().blockAds
+    public var blockTrackers = ContentBlockingPreferences().blockTrackers
     public var searchEngine: SearchEngine = .duckDuckGo
     public init() {}
 }

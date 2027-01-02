@@ -48,104 +48,11 @@
             let requests: UInt64
         }
 
-        struct Packs: Encodable, Equatable {
-            let germany: Bool
-            let italy: Bool
-            let china: Bool?
-            let dutch: Bool?
-            let portuguese: Bool?
-            let spanish: Bool?
-            let cookie: Bool
-            let suggested: String?
+        typealias Packs = ContentBlockingPreferences.Packs
+        typealias Lists = ContentBlockingPreferences.Lists
 
-            init?(_ data: [String: NSNumber], prefs: ContentBlockingPreferences) {
-                guard data["supportsPacks"]?.boolValue == true else { return nil }
-                germany = prefs.germany
-                italy = prefs.italy
-                china = data["china"] == nil ? nil : prefs.china
-                dutch = data["dutch"] == nil ? nil : prefs.dutch
-                portuguese = data["portuguese"] == nil ? nil : prefs.portuguese
-                spanish = data["spanish"] == nil ? nil : prefs.spanish
-                cookie = prefs.cookieBanners
-                switch data["suggested"]?.intValue {
-                case 1: suggested = "germany"
-                case 8: suggested = "italy"
-                case 16 where china != nil: suggested = "china"
-                case 32 where dutch != nil: suggested = "dutch"
-                case 64 where portuguese != nil: suggested = "portuguese"
-                case 128 where spanish != nil: suggested = "spanish"
-                default: suggested = nil
-                }
-            }
-        }
-
-        struct Lists: Encodable, Equatable {
-            let summary: String
-            let details: String
-            let canUpdate: Bool
-
-            init(_ data: [String: NSNumber], packs: Packs? = nil) {
-                let revision = data["revision"]?.uint64Value ?? 0
-                let checking = data["checking"]?.boolValue == true
-                let ready = data["ready"]?.boolValue == true
-                let automatic = data["automatic"]?.boolValue == true
-                let failed = data["failed"]?.boolValue == true
-                let active = revision == 0 ? "Packaged" : "Verified"
-                var names = ["EasyList", "EasyPrivacy"]
-                if revision != 0, let mask = data["extraLists"]?.uint64Value {
-                    if mask & 1 != 0 { names.append("EasyList Germany") }
-                    if mask & 2 != 0 { names.append("EasyList Cookie") }
-                    if mask & 4 != 0 { names.append("Fanboy’s Annoyance") }
-                }
-                var lines = [
-                    names.joined(separator: ", ") + " · " + active
-                        + (revision == 0 ? "" : " · Revision \(revision)")
-                ]
-                var missing = false
-                if let packs {
-                    for (name, key, selected) in [
-                        ("EasyList Germany", "germany", packs.germany),
-                        ("EasyList Italy", "italy", packs.italy),
-                        ("EasyList China", "china", packs.china == true),
-                        ("EasyList Dutch", "dutch", packs.dutch == true),
-                        ("EasyList Portuguese", "portuguese", packs.portuguese == true),
-                        ("EasyList Spanish", "spanish", packs.spanish == true),
-                        ("EasyList Cookie", "cookie", packs.cookie),
-                    ] where selected {
-                        let version = data[key]?.uint64Value ?? 0
-                        if version > 0 {
-                            names.append(name)
-                            lines.append("\(name) · Revision \(version)")
-                        } else {
-                            missing = true
-                            lines.append("\(name) · Awaiting download")
-                        }
-                    }
-                }
-                let state = failed ? "Check failed" : missing ? "Download pending" : active
-                summary = checking ? "Updating lists…" : "\(names.count) lists · \(state)"
-                canUpdate = ready && !checking
-                if !checking && failed {
-                    lines.append("Check failed. The current rules remain active.")
-                }
-                lines.append("")
-                if let date = Self.date(data["lastSuccess"]) { lines.append("Last checked \(date)") }
-                if !ready {
-                    lines.append("Update service unavailable.")
-                } else if !automatic {
-                    lines.append("Automatic downloads are off in General.")
-                    if missing && !checking { lines.append("Choose Update now to download selected lists.") }
-                } else if let date = Self.date(data["nextAttempt"]) {
-                    lines.append("Next check \(date)")
-                }
-                lines.append("Powered by Brave’s adblock-rust.")
-                details = lines.joined(separator: "\n")
-            }
-
-            private static func date(_ seconds: NSNumber?) -> String? {
-                guard let time = seconds?.doubleValue, time > 0 else { return nil }
-                return Date(timeIntervalSince1970: time).formatted(date: .abbreviated, time: .shortened)
-            }
+        static func listStatus(_ data: [String: NSNumber], packs: Packs? = nil) -> Lists {
+            Lists(data, packs: packs, automaticOff: "Automatic downloads are off in General.")
         }
 
         let ads: Bool
@@ -344,7 +251,7 @@
             if protection != advanced { advanced = protection }
             let selection = data.flatMap { ProtectionSnapshot.Packs($0, prefs: store.preferences.contentBlocking) }
             if packs != selection { packs = selection }
-            let next = data.map { ProtectionSnapshot.Lists($0, packs: selection) }
+            let next = data.map { ProtectionSnapshot.listStatus($0, packs: selection) }
             if next != status { status = next }
             guard let target = document, current(target) else { return }
             let available = ProtectionSnapshot.Repair(
@@ -429,10 +336,8 @@
                 case .allowAds, .allowTrackers:
                     guard let value = intent.value else { return }
                     change {
-                        var rule = $0.exception(for: target.host)
-                        if intent.op == .allowAds && ($0.blockAds || $0.cookieBanners) { rule.allowAds = value }
-                        if intent.op == .allowTrackers && $0.blockTrackers { rule.allowTrackers = value }
-                        $0.replaceException(rule)
+                        $0.setAllowance(
+                            intent.op == .allowAds ? .ads : .trackers, value, for: target.host)
                     }
                 default: break
                 }
@@ -453,18 +358,8 @@
                         let data = store.engine?.filterListStatus, data["supportsPacks"]?.boolValue == true,
                         data[intent.op.rawValue] != nil
                     else { return }
-                    change {
-                        switch intent.op {
-                        case .germany: $0.germany = value
-                        case .italy: $0.italy = value
-                        case .china: $0.china = value
-                        case .dutch: $0.dutch = value
-                        case .portuguese: $0.portuguese = value
-                        case .spanish: $0.spanish = value
-                        case .cookie: $0.cookieBanners = value
-                        default: break
-                        }
-                    }
+                    guard let pack = ContentBlockingPreferences.Pack(rawValue: intent.op.rawValue) else { return }
+                    change { $0.setPack(pack, value) }
                 case .standard: change { $0.useStandardProtection() }
                 case .exceptions: openExceptions()
                 case .update:

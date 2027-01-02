@@ -793,7 +793,7 @@ class PageDelegate : public content::WebContentsObserver,
   using content::WebContentsObserver::BeforeUnloadFired;
   explicit PageDelegate(AVPageImpl* page)
       : content::WebContentsObserver(page->_contents.get()), page_(page) {
-    AvenObserveCosmeticFiltering(web_contents());
+    AvenObserveProtection(web_contents());
     favicon::ContentFaviconDriver::FromWebContents(web_contents())
         ->AddObserver(this);
     zoom::ZoomController::FromWebContents(web_contents())->AddObserver(this);
@@ -3576,6 +3576,7 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
         }
         Profile* otr = profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
         CHECK(otr && otr->IsOffTheRecord());
+        AvenBeginPrivateProtection(otr);
         AVEngineImpl* session =
             [[AVEngineImpl alloc] initWithPrivateProfile:otr
                                               identifier:profileID
@@ -3592,6 +3593,7 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
   [self shutdown];
   Profile* profile = _privateProfile;
   _privateProfile = nullptr;
+  AvenEndPrivateProtection(profile);
   ProfileDestroyer::DestroyOTRProfileWhenAppropriate(profile);
   _privateParentKeepAlive.reset();
   AVEngineImpl* parent = _regularEngine;

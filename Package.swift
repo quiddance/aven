@@ -5,11 +5,15 @@ import Foundation
     import CryptoKit
 #endif
 
-var packageDependencies: [Package.Dependency] = []
+var packageDependencies: [Package.Dependency] = [
+    .package(url: "https://github.com/quiddance/lorica", revision: "6b96591b814217bcd0b93de9e72f4045b421d398")
+]
 
 var products: [Product] = [.library(name: "AvenCore", targets: ["AvenCore"])]
 var targets: [Target] = [
-    .target(name: "AvenCore", path: "core/Sources/AvenCore"),
+    .target(
+        name: "AvenCore", dependencies: [.product(name: "LoricaPreferences", package: "lorica")],
+        path: "core/Sources/AvenCore"),
     .testTarget(name: "AvenCoreTests", dependencies: ["AvenCore"], path: "core/Tests/AvenCoreTests"),
 ]
 

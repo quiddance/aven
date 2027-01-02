@@ -566,6 +566,7 @@ void AvenSetNetworkSpace(content::WebContents* contents,
   if (found != tokens.pages.end() && found->second.space == space)
     return;
   tokens.pages[data->owner] = {space, contents->GetWeakPtr()};
+  AvenProtectionSpaceChanged(contents);
   [Controller(profile) push:^(BOOL, NSString*){
   }];
 }

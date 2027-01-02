@@ -2,6 +2,10 @@
 
 Aven's [project policy](../AGENTS.md) governs research, implementation, and publication. The project retains earlier research sources and exposure details in private provenance records. The current UI reference links to Aven source and tests. The [Chromium lock](../platforms/macos/chromium/lock.json) identifies the upstream source used by the embedder and patch.
 
+## Lorica session lifecycle and adapter audit — 1 January 2027
+
+[QUI-705](https://linear.app/quiddance/issue/QUI-705) and [QUI-706](https://linear.app/quiddance/issue/QUI-706) specify profile and Space isolation and portable ownership. Implementation inputs were the maintainer’s request, Aven `618b8344`, Lorica `3ceec3f0` and the [pinned Chromium browser APIs](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/content/public/browser/). Chromium supplies the active page, storage configuration and dedicated worker creator. Worker enumeration has no parent-first guarantee. Quiddance’s Swift model and Chromium request adapter moved into Lorica under Apache-2.0. No external browser implementation, artwork or new filter data was used. [Ownership and verification](SITE_FEATURES.md#sdk-ownership-and-session-lifetime).
+
 ## Lorica browser SDK — 1 January 2027
 
 The maintainer requested an independent Rust SDK and thin browser adapters in [QUI-703](https://linear.app/quiddance/issue/QUI-703). The starting points were Aven `890f4ff2`, Lorica `5adb787` and Chromium `d5259508`. Quiddance's Apache-2.0 adapter code and tests supplied the runtime, Chromium integrations and player repair in the [SDK](https://github.com/quiddance/lorica/blob/8327788f08eb1d3527efad686f638bbf44ff7b3a/sdk/README.md). No third-party browser implementation was consulted. Existing upstream filter attribution and the signed feed are unchanged.

@@ -9522,7 +9522,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 Lorica and additional Rust dependencies (including platform transport and tooling)
-https://github.com/quiddance/lorica/tree/8327788f08eb1d3527efad686f638bbf44ff7b3a
+https://github.com/quiddance/lorica/tree/6b96591b814217bcd0b93de9e72f4045b421d398
 Identical license texts below are grouped under the corresponding package names.
 
 
@@ -10155,7 +10155,7 @@ DEALINGS IN THE SOFTWARE.
 Lorica browser SDK
 Copyright 2026 Quiddance, LLC
 
-Includes modified runtime and Chromium adapter sources from Aven.
+Includes modified runtime, Swift and Chromium adapter sources from Aven.
 Copyright 2026 Quiddance, LLC
 Licensed under the Apache License, Version 2.0.
 No artwork or trademark rights are included.
