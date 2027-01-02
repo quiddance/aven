@@ -160,6 +160,36 @@ impl SetupBlocking {
     }
 }
 
+// A user edit updates the native control before the owner callback. If a
+// sibling already won, restore the last accepted value. The correction has
+// its own signal so a radio observer never writes the signal it reads.
+fn guarded_choice<T: Copy + PartialEq + 'static>(
+    state: Signal<T>,
+    binding: Binding,
+    available: bool,
+    emit: impl Fn(&Binding, T) + 'static,
+) -> impl FnMut(T) {
+    let mut accepted = untrack(|| state.get());
+    let restore = signal(None);
+    let correction = restore.clone();
+    eidos::effect(move || {
+        if let Some(value) = correction.get() {
+            state.set(value);
+        }
+    });
+    move |value| {
+        if value == accepted {
+            return;
+        }
+        if available && binding.enabled() {
+            accepted = value;
+            emit(&binding, value);
+        } else {
+            restore.set(Some(accepted));
+        }
+    }
+}
+
 impl Choices {
     fn rows(&self, ui: &mut Ui, binding: &Binding, row_width: &Signal<f32>) {
         let mac = self.mac;
@@ -199,7 +229,16 @@ impl Choices {
                             .style(|| style! {font_size:12,secondary_text:true});
                     }
                 });
-                binding.switch(ui, title, field, checked, self.enabled);
+                let state = signal(checked);
+                let edited = guarded_choice(
+                    state.clone(),
+                    binding.clone(),
+                    self.enabled,
+                    move |action, value| {
+                        action.send(field, if value { "1" } else { "0" });
+                    },
+                );
+                binding.switch_with_action(ui, title, state, self.enabled, edited);
             };
             if mac {
                 ui.row(

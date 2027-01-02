@@ -1,5 +1,5 @@
 //! The setup owner supplies the ordered catalog and resolves indices against its draft.
-use super::disclosure;
+use super::{disclosure, guarded_choice};
 use crate::preferences::{Binding, Group, Object};
 use aven_desktop_identity::Id;
 use eidos::{effect, signal, style, untrack, Align, Signal, Ui};
@@ -25,11 +25,19 @@ struct Engine {
     keyword: String,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct Search {
     mac: bool,
     labels: Vec<String>,
-    selected: usize,
+    original: usize,
+    selected: Rc<Signal<usize>>,
+}
+
+// Each validated revision owns a distinct radio group, even on the same catalog.
+impl PartialEq for Search {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.selected, &other.selected)
+    }
 }
 
 impl Search {
@@ -66,13 +74,13 @@ impl Search {
         Some(Self {
             mac,
             labels,
-            selected: frame.selected,
+            original: frame.selected,
+            selected: Rc::new(signal(frame.selected)),
         })
     }
 
-    fn choices(self, ui: &mut Ui, binding: Binding) -> impl Fn() -> bool {
-        let original = self.selected;
-        let selected = signal(original);
+    fn choices(self, ui: &mut Ui, binding: Binding) {
+        let selected = self.selected.as_ref().clone();
         let active = binding.clone();
         ui.column(style! {}, |ui| {
             ui.radio_group(
@@ -82,14 +90,13 @@ impl Search {
             );
         })
         .style(move || style! {enabled:active.enabled()});
-        let current = selected.clone();
+        let mut edited = guarded_choice(selected.clone(), binding, true, |action, index| {
+            action.send("setupSearch", &index.to_string());
+        });
         effect(move || {
             let index = selected.get();
-            if index != original {
-                untrack(|| binding.send("setupSearch", &index.to_string()));
-            }
+            untrack(|| edited(index));
         });
-        move || current.get() == original
     }
 }
 
@@ -125,7 +132,6 @@ impl SetupSearch {
             emit,
             move |ui, search, binding| {
                 let mac = search.mac;
-                let mut ready = None;
                 let content = ui.column(style! {gap:if mac {22}else{16},align:Align::Stretch}, |ui| {
                     if !mac {
                         super::Page::Search.windows_heading(ui);
@@ -134,7 +140,7 @@ impl SetupSearch {
                             "be unavailable or managed by your organization."
                         ).into()).style(|| style! {font_size:16});
                     }
-                    ready = Some(search.choices(ui, binding));
+                    search.choices(ui, binding);
                     if mac {
                         ui.column(style! {gap:8}, |ui| disclosure(
                             ui, state.borrow().clone(), "Where this applies",
@@ -146,7 +152,7 @@ impl SetupSearch {
                         ));
                     }
                 });
-                (content, ready.expect("choice group builds synchronously"))
+                (content, || true)
             },
         )?;
         Some(Self { group, about })
@@ -157,7 +163,8 @@ impl SetupSearch {
     }
 
     pub(super) fn ready(&self) -> impl Fn() -> bool + 'static {
-        self.group.readiness()
+        self.group
+            .readiness(|search| search.selected.get() == search.original)
     }
 
     pub fn apply(&mut self, revision: u64, bytes: Option<&[u8]>) -> bool {
