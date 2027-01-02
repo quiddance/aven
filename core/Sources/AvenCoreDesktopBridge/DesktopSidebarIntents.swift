@@ -203,23 +203,41 @@ final class DesktopSidebarBinding {
         return owner.commandRevisions(in: child)?.context == current?.context
     }
 
+    enum IconDelivery {
+        case icon(DesktopSidebarIcon)
+        case capacity
+
+        var value: DesktopSidebarIcon? {
+            guard case .icon(let icon) = self else { return nil }
+            return icon
+        }
+    }
+
+    func issueIcon(
+        _ input: DesktopDynamicPreview.Source, presentation: UUID, tab: UUID,
+        profile: UUID, revision: UInt64, role: DesktopSidebarIcon.Role?
+    ) -> IconDelivery? {
+        iconDelivery(
+            input, presentation: presentation, tab: tab, profile: profile, revision: revision, role: role, phase: .issue
+        )
+    }
+
     /// The owner supplies the profile of this tile, independent of the Space
     /// profile used for service previews. Counts and images advance separately.
     func essentialIcon(
         _ input: DesktopDynamicPreview.Source, presentation: UUID, tab: UUID,
         profile: UUID, revision: UInt64
     ) -> DesktopSidebarIcon? {
-        iconDelivery(
-            input, presentation: presentation, tab: tab, profile: profile, revision: revision, role: nil, phase: .issue)
+        issueIcon(
+            input, presentation: presentation, tab: tab, profile: profile, revision: revision, role: nil)?.value
     }
 
     func rowIcon(
         _ input: DesktopDynamicPreview.Source, presentation: UUID, tab: UUID,
         profile: UUID, revision: UInt64, role: DesktopSidebarIcon.Role
     ) -> DesktopSidebarIcon? {
-        iconDelivery(
-            input, presentation: presentation, tab: tab, profile: profile, revision: revision, role: role, phase: .issue
-        )
+        issueIcon(
+            input, presentation: presentation, tab: tab, profile: profile, revision: revision, role: role)?.value
     }
 
     #if os(macOS)
@@ -230,13 +248,24 @@ final class DesktopSidebarBinding {
             presentation: UUID, tab: UUID, profile: UUID, revision: UInt64,
             role: DesktopSidebarIcon.Role? = nil, currentSource: () -> DesktopDynamicPreview.Source?
         ) async -> DesktopSidebarIcon? {
+            let delivery = await macIconDelivery(
+                presentation: presentation, tab: tab, profile: profile, revision: revision,
+                role: role, currentSource: currentSource)
+            return delivery?.value
+        }
+
+        @MainActor
+        func macIconDelivery(
+            presentation: UUID, tab: UUID, profile: UUID, revision: UInt64,
+            role: DesktopSidebarIcon.Role?, currentSource: () -> DesktopDynamicPreview.Source?
+        ) async -> IconDelivery? {
+            let replacing = iconRevision(tab, role: role) > 0
             guard !Task.isCancelled, let initial = currentSource(), !Task.isCancelled, initial.host == .mac,
-                let icon = iconDelivery(
-                    initial, presentation: presentation, tab: tab, profile: profile, revision: revision, role: role,
-                    phase: .issue)
+                let issued = issueIcon(
+                    initial, presentation: presentation, tab: tab, profile: profile, revision: revision, role: role)
             else { return nil }
-            guard !icon.image.isEmpty else { return icon }
-            var delivery: DesktopSidebarIcon?
+            guard let icon = issued.value, !icon.image.isEmpty else { return issued }
+            var delivery: IconDelivery?
             defer {
                 // Release the provisional bytes, preserving the revision tombstone.
                 // A newer presentation or grant owns its reservation independently.
@@ -249,36 +278,40 @@ final class DesktopSidebarBinding {
             else { return nil }
             delivery = iconDelivery(
                 fresh, presentation: presentation, tab: tab, profile: profile, revision: revision,
-                role: role, phase: .complete(original: icon.image, converted: converted))
+                role: role, phase: .complete(original: icon.image, converted: converted, replacing: replacing))
             return delivery
         }
     #endif
 
     private enum IconPhase {
         case issue
-        case complete(original: Data, converted: Data?)
+        case complete(original: Data, converted: Data?, replacing: Bool)
     }
 
     private func iconDelivery(
         _ input: DesktopDynamicPreview.Source, presentation: UUID, tab: UUID,
         profile: UUID, revision: UInt64, role: DesktopSidebarIcon.Role?, phase: IconPhase
-    ) -> DesktopSidebarIcon? {
+    ) -> IconDelivery? {
         guard let stamp = current, stamp.token == presentation,
             stamp.sidebarHost == nil || stamp.sidebarHost == input.host,
             isCurrent(input.state), let owner,
             let projection = DesktopEssentialScope(owner, state: input.state), projection.context == stamp.context,
             projection.contains(tab, role: role), var page = projection.space.tabs.first(where: { $0.id == tab })
         else { return nil }
+        let replacing: Bool
+        let hasRoom = role == nil || stamp.rowIcons.hasRoom(for: tab)
         switch phase {
         case .issue:
+            replacing = stamp.rowIcons.revision(tab) > 0
             if role == nil {
                 guard revision > (stamp.iconRevisions[tab] ?? 0) else { return nil }
                 current?.iconRevisions[tab] = revision
-            } else {
+            } else if hasRoom {
                 guard current?.rowIcons.issue(tab, revision: revision) == true else { return nil }
             }
             current?.sidebarHost = input.host
-        case .complete(let original, let converted):
+        case .complete(let original, let converted, let replacement):
+            replacing = replacement
             guard role != nil || stamp.iconRevisions[tab] == revision, page.icon == nil, page.folioID == nil,
                 page.desktopStoredFavicon == original
             else { return nil }
@@ -289,6 +322,8 @@ final class DesktopSidebarBinding {
             workspace.profile(forTab: tab) == profile, workspace.canUseProfile(profile, inSpace: projection.space.id),
             owner.profileIsAccessible(profile)
         else { return nil }
+        // Only a fully authorized ordinary row can be skipped for capacity.
+        guard hasRoom else { return .capacity }
         let available =
             role == nil
             && (projection.space.dynamicEssentials ?? .init()).source(for: page, playerMatchesProfile: true) != nil
@@ -297,9 +332,18 @@ final class DesktopSidebarBinding {
                 page: page, source: input, presentation: presentation, revision: revision,
                 previewAvailable: available, role: role)
         else { return nil }
-        guard role == nil || current?.rowIcons.reserve(tab, revision: revision, bytes: delivery.image.count) == true
-        else { return nil }
-        return delivery
+        if role == nil || current?.rowIcons.reserve(tab, revision: revision, bytes: delivery.image.count) == true {
+            return .icon(delivery)
+        }
+        // A zero-byte reservation must still match the exact revision. It releases
+        // any provisional Mac bytes and cannot clear a superseding delivery.
+        guard current?.rowIcons.reserve(tab, revision: revision, bytes: 0) == true else { return nil }
+        guard replacing else { return .capacity }
+        page.faviconData = nil
+        return DesktopSidebarIcon(
+            page: page, source: input, presentation: presentation, revision: revision,
+            previewAvailable: false, role: role
+        ).map(IconDelivery.icon)
     }
 
     /// Identical rows can be presented again while a native menu is tracking.

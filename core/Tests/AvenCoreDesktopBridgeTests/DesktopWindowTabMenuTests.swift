@@ -978,3 +978,139 @@ extension DesktopWindowTabMenuTests {
         }
     }
 #endif
+
+extension DesktopWindowTabMenuTests {
+    func testOrdinaryArtworkSlotLimitKeepsEarlierRowsAndEssentials() throws {
+        let fixture = try ToolbarFixture()
+        let url = try XCTUnwrap(URL(string: "https://example.test/"))
+        var tile = AvenTab(url: url, title: "Essential", pinned: true)
+        tile.essential = true
+        let rows = (0...256).map { _ in AvenTab(url: url) }
+        try fixture.owner.mutate {
+            $0.spaces[0].tabs.insert(tile, at: 0)
+            $0.spaces[0].tabs.append(contentsOf: rows)
+        }
+        let model = try XCTUnwrap(fixture.owner.snapshot)
+        let state = DesktopSidebarState(windowID: fixture.window, spaceID: model.selectedSpaceID)
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        let source = DesktopDynamicPreview.Source(state: state, admitted: true, host: .windows)
+        var revoked = false
+        let details = Root.SidebarDetails(
+            window: fixture.window, space: state.spaceID, host: .windows,
+            revokeArtwork: { _, _ in revoked = true }, admitted: { true })
+        XCTAssertTrue(
+            root.present(state, find: nil, bar: nil, headingIcon: icon, sidebarDetails: details) { _ in true })
+        let grant = try XCTUnwrap(root.artwork)
+        let profile = model.spaces[0].profileID
+        var sent = 0
+        func deliver(_ page: AvenTab, revision: UInt64 = 1) -> Bool {
+            root.deliverArtwork(
+                grant,
+                request: .init(
+                    tab: page.id, profile: profile, role: page.isEssential ? nil : .regular, revision: revision),
+                current: { source }
+            ) { _ in
+                sent += 1; return true
+            }
+        }
+        XCTAssertTrue(deliver(tile))
+        for row in rows.prefix(256) { XCTAssertTrue(deliver(row)) }
+        XCTAssertFalse(deliver(rows[256]))
+        XCTAssertEqual(sent, 257)
+        XCTAssertTrue(deliver(rows[0], revision: 2))
+        XCTAssertTrue(deliver(tile, revision: 2))
+        XCTAssertFalse(revoked)
+        XCTAssertFalse(
+            root.deliverArtwork(
+                grant, request: .init(tab: rows[256].id, profile: UUID(), role: .regular, revision: 2),
+                current: { source }
+            ) { _ in true })
+        XCTAssertTrue(revoked)
+    }
+
+    func testRetireInsideArtworkSendWaitsForNativeInstallation() throws {
+        let (fixture, state, tab) = try setupMenu(windows: true)
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        let profile = try XCTUnwrap(fixture.owner.snapshot?.spaces[0].profileID)
+        let source = DesktopDynamicPreview.Source(state: state, admitted: true, host: .windows)
+        for duringFrame in [true, false] {
+            var installed: UUID?
+            var revocations = 0
+            let details = Root.SidebarDetails(
+                window: fixture.window, space: state.spaceID, host: .windows,
+                revokeArtwork: { _, token in
+                    XCTAssertEqual(installed, token)
+                    installed = nil
+                    revocations += 1
+                }, admitted: { true })
+            let presented = root.present(state, find: nil, bar: nil, headingIcon: icon, sidebarDetails: details) { _ in
+                guard let grant = root.artwork else { return false }
+                if duringFrame { root.retireArtwork(grant) }
+                installed = grant.presentation
+                return true
+            }
+            XCTAssertEqual(presented, !duringFrame)
+            if !duringFrame {
+                let grant = try XCTUnwrap(root.artwork)
+                XCTAssertFalse(
+                    root.deliverArtwork(
+                        grant, request: .init(tab: tab.tab, profile: profile, role: .regular, revision: 1),
+                        current: { source }
+                    ) { _ in
+                        root.retireArtwork(grant)
+                        XCTAssertEqual(revocations, 0)
+                        return true
+                    })
+            }
+            XCTAssertNil(installed)
+            XCTAssertNil(root.artwork)
+            XCTAssertEqual(revocations, 1)
+        }
+    }
+}
+
+#if os(macOS)
+    extension DesktopWindowTabMenuTests {
+        @MainActor
+        func testMacArtworkCancelledDuringFinalReads() async throws {
+            let (fixture, state, tab) = try setupMenu()
+            let png = try XCTUnwrap(
+                Data(
+                    base64Encoded:
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQzH35HwAEwQJ/2rGPqAAAAABJRU5ErkJggg=="
+                ))
+            try fixture.owner.mutate { $0.spaces[0].tabs[1].faviconData = png }
+            let profile = try XCTUnwrap(fixture.owner.snapshot?.spaces[0].profileID)
+            let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            for cancelAt in [3, 4] {
+                var revoked = false
+                let details = Root.SidebarDetails(
+                    window: fixture.window, space: state.spaceID, host: .mac,
+                    revokeArtwork: { _, _ in revoked = true }, admitted: { true })
+                XCTAssertTrue(
+                    root.present(state, find: nil, bar: nil, headingIcon: icon, sidebarDetails: details) { _ in true })
+                let grant = try XCTUnwrap(root.artwork)
+                let result = await Task { @MainActor in
+                    var reads = 0
+                    var sent = false
+                    let accepted = await root.deliverMacArtwork(
+                        grant, request: .init(tab: tab.tab, profile: profile, role: .regular, revision: 1),
+                        current: {
+                            reads += 1
+                            if reads == cancelAt { withUnsafeCurrentTask { $0?.cancel() } }
+                            return .init(state: state, admitted: true, host: .mac)
+                        },
+                        send: { _ in
+                            sent = true; return true
+                        })
+                    return (reads, sent, accepted)
+                }.value
+                XCTAssertEqual(result.0, cancelAt)
+                XCTAssertEqual(result.1, cancelAt == 4)
+                XCTAssertFalse(result.2)
+                XCTAssertTrue(revoked)
+                XCTAssertNil(root.artwork)
+            }
+        }
+    }
+#endif

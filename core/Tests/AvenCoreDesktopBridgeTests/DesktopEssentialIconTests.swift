@@ -404,3 +404,80 @@ final class DesktopEssentialIconTests: XCTestCase {
         }
     }
 #endif
+
+#if os(macOS)
+    extension DesktopEssentialIconTests {
+        @MainActor
+        func testWindowByteLimitSkipsNewRowsAndReplacesPriorImageWithGlobe() async throws {
+            let fixture = try ToolbarFixture()
+            let url = try XCTUnwrap(URL(string: "https://example.test/"))
+            var tile = AvenTab(url: url, title: "Essential", pinned: true)
+            tile.essential = true
+            var converted = AvenTab(url: url)
+            let original = try bitmap(.tiff, width: 128, height: 128)
+            converted.faviconData = original
+            let prepared = await DesktopMacFavicon.prepare(original)
+            let size = try XCTUnwrap(prepared?.count)
+            XCTAssertLessThan(size, original.count)
+            // Fill the remaining budget after the first TIFF shrinks to PNG.
+            let rows = (0..<9).map { index in
+                var row = AvenTab(url: url)
+                let limit = desktopFaviconByteLimit
+                row.faviconData = Data(repeating: 1, count: index == 7 ? limit - size : limit)
+                return row
+            }
+            try fixture.owner.mutate {
+                $0.spaces[0].tabs.insert(tile, at: 0)
+                $0.spaces[0].tabs.append(converted)
+                $0.spaces[0].tabs.append(contentsOf: rows)
+            }
+            let model = try XCTUnwrap(fixture.owner.snapshot)
+            let state = DesktopSidebarState(windowID: fixture.window, spaceID: model.selectedSpaceID)
+            let root = DesktopWindowTransfer(owner: fixture.owner, window: fixture.window) { fixture.selection }
+            let details = DesktopWindowTransfer.SidebarDetails(
+                window: fixture.window, space: state.spaceID, host: .mac,
+                revokeArtwork: { _, _ in XCTFail("Capacity revoked the window") }, admitted: { true })
+            XCTAssertTrue(
+                root.present(state, find: nil, bar: nil, headingIcon: "\u{E001}", sidebarDetails: details) { _ in true }
+            )
+            let grant = try XCTUnwrap(root.artwork)
+            let source = Source(state: state, admitted: true, host: .mac)
+            func request(_ page: AvenTab, revision: UInt64 = 1) -> DesktopWindowTransfer.ArtworkRequest {
+                .init(
+                    tab: page.id, profile: model.spaces[0].profileID, role: page.isEssential ? nil : .regular,
+                    revision: revision)
+            }
+            XCTAssertTrue(root.deliverArtwork(grant, request: request(tile), current: { source }) { _ in true })
+            let first = await root.deliverMacArtwork(grant, request: request(converted), current: { source }) {
+                $0.image.count == size
+            }
+            XCTAssertTrue(first)
+            for row in rows.prefix(8) {
+                XCTAssertTrue(
+                    root.deliverArtwork(grant, request: request(row), current: { source }) {
+                        $0.image.count == row.faviconData?.count
+                    })
+            }
+            XCTAssertFalse(
+                root.deliverArtwork(grant, request: request(rows[8]), current: { source }) { _ in
+                    XCTFail("New over-budget row reached the host")
+                    return false
+                })
+            var fallback: DesktopSidebarIcon?
+            let replaced = await root.deliverMacArtwork(
+                grant, request: request(converted, revision: 2), current: { source }
+            ) {
+                fallback = $0
+                return true
+            }
+            XCTAssertTrue(replaced)
+            let icon = try XCTUnwrap(fallback)
+            XCTAssertTrue(icon.image.isEmpty)
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: icon.metadata) as? IntegrationData)
+            XCTAssertEqual(frame.string("kind"), "globe")
+            XCTAssertEqual(frame["revision"] as? UInt64, 2)
+            XCTAssertTrue(
+                root.deliverArtwork(grant, request: request(tile, revision: 2), current: { source }) { _ in true })
+        }
+    }
+#endif

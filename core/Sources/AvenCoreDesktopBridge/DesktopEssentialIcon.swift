@@ -80,8 +80,10 @@ struct DesktopRowIconBudget {
 
     func revision(_ tab: UUID) -> UInt64 { slots[tab]?.revision ?? 0 }
 
+    func hasRoom(for tab: UUID) -> Bool { slots[tab] != nil || slots.count < 256 }
+
     mutating func issue(_ tab: UUID, revision: UInt64) -> Bool {
-        guard revision > (slots[tab]?.revision ?? 0), slots[tab] != nil || slots.count < 256 else { return false }
+        guard revision > (slots[tab]?.revision ?? 0), hasRoom(for: tab) else { return false }
         slots[tab] = (revision, 0)
         return true
     }
