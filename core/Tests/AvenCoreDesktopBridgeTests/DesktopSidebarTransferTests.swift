@@ -21,6 +21,54 @@ final class DesktopSidebarTransferTests: XCTestCase {
         }
     }
 
+    func testOnlyVisibleUnmarkedOrdinaryFoldersReceivePlainEligibility() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        var workspace = Workspace()
+        let space = workspace.selectedSpaceID
+        let icons = ["📁", "📂", "folder", "⭐", "bookmark.fill"]
+        let folders = icons.enumerated().map { index, icon in
+            var folder = AvenFolder(name: "Group \(index)")
+            folder.icon = icon
+            folder.collapsed = index == 0
+            return folder
+        }
+        var child = AvenFolder(name: "Hidden")
+        child.parentID = folders[0].id
+        workspace.spaces[0].folders = folders + [child]
+        let live = try XCTUnwrap(workspace.configureLiveFolder(LiveFolderSource(service: .github), inSpace: space))
+        try JSONEncoder().encode(workspace).write(to: file, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let owner = try DesktopWorkspace(path: file.path)
+        let state = DesktopSidebarState(windowID: owner.primaryWindowID, spaceID: space)
+        let binding = DesktopSidebarBinding(owner: owner, window: state.windowID)
+        let shown = try XCTUnwrap(binding.present(state))
+        func folderRows(_ bytes: Data) throws -> [IntegrationData] {
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? IntegrationData)
+            let rows = try XCTUnwrap(frame["rows"] as? [IntegrationData])
+            return rows.compactMap { $0["folder"] as? IntegrationData }
+        }
+        let rows = try folderRows(shown.bytes)
+        XCTAssertEqual(rows.count, folders.count + 1)
+        XCTAssertFalse(rows.contains { $0.id("id") == child.id })
+        for (index, folder) in folders.enumerated() {
+            let row = try XCTUnwrap(rows.first { $0.id("id") == folder.id })
+            XCTAssertNil(row["icon"])
+            if index < 3 {
+                XCTAssertEqual(row["plain"] as? Bool, true)
+            } else {
+                XCTAssertNil(row["plain"])
+            }
+        }
+        let service = try XCTUnwrap(rows.first { $0.id("id") == live })
+        XCTAssertEqual(service["live"] as? Bool, true)
+        XCTAssertNil(service["plain"])
+        try owner.mutate { $0.spaces[0].folders[0].icon = "⭐" }
+        XCTAssertFalse(binding.isCurrent(state, presentation: shown.token))
+        let fresh = try XCTUnwrap(binding.present(state))
+        let updated = try XCTUnwrap(folderRows(fresh.bytes).first { $0.id("id") == folders[0].id })
+        XCTAssertNil(updated["plain"])
+    }
+
     func testTransferMatchesRustFixtureAndClearsOnStaleScope() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
