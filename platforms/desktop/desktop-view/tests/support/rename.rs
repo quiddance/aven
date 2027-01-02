@@ -13,6 +13,10 @@ fn focus(ui: &mut Ui, field: u32) {
 }
 
 fn opening(host: Host, choose: bool) -> (Ui, RenameHandle, Value) {
+    opening_with_toolbar(host, choose, false)
+}
+
+fn opening_with_toolbar(host: Host, choose: bool, address_only: bool) -> (Ui, RenameHandle, Value) {
     let mac = matches!(host, Host::Mac);
     let style = if mac { "mac" } else { "windows" };
     let mut ui = Ui::new("Window", "space.aven.synthetic", 900., 700.);
@@ -27,7 +31,11 @@ fn opening(host: Host, choose: bool) -> (Ui, RenameHandle, Value) {
     )
     .unwrap();
     let mut menu = menu_frame(1);
-    menu["content"]["find"] = combined(1)["content"]["find"].take();
+    if address_only {
+        menu["content"]["toolbar"]["navigation"] = Value::Null;
+    } else {
+        menu["content"]["find"] = combined(1)["content"]["find"].take();
+    }
     menu["content"]["tab_menu"]["editing"] =
         json!({"style":style,"icon":true,"rename":true,"muted":false});
     assert!(send(&mut ui, &menu));
@@ -44,6 +52,10 @@ fn opening(host: Host, choose: bool) -> (Ui, RenameHandle, Value) {
     let mut next = combined(2);
     let content = &mut next["content"];
     let token = &menu["content"]["sidebar_token"];
+    if address_only {
+        content["find"] = Value::Null;
+        content["toolbar"]["navigation"] = Value::Null;
+    }
     content["commands"] = Value::Null;
     content["heading"] = heading();
     content["sidebar_token"] = token.clone();
@@ -162,4 +174,20 @@ fn sibling_interaction_retires_queued_rename_callbacks() {
     assert_eq!(intents.len(), 1);
     assert_eq!(intents[0]["kind"], "find");
     assert!(!ui.inspect().iter().any(|n| n.id == field));
+}
+
+#[test]
+fn address_only_rename_requires_the_same_selected_page_without_find() {
+    for host in [Host::Mac, Host::Windows] {
+        for page in [7, 8] {
+            let (mut ui, _handle, mut next) = opening_with_toolbar(host, true, true);
+            next["content"]["toolbar"]["page"] = json!(page);
+            assert_eq!(send(&mut ui, &next), page == 7);
+            assert_eq!(
+                ui.inspect().iter().any(|n| n.label == "Rename Regular"),
+                page == 7
+            );
+            assert!(drain(&mut ui).is_empty());
+        }
+    }
 }

@@ -105,6 +105,11 @@ impl ToolbarView {
         })
     }
 
+    /// Page identity and navigation availability, including address-only selections.
+    pub fn last_selection(&self) -> Option<(u64, bool)> {
+        self.accepted_mode
+    }
+
     /// The last accepted navigation page, even after a click consumed its actions.
     /// Address-only presentations have no page to host Find.
     pub fn last_navigation_page(&self) -> Option<u64> {
