@@ -96,7 +96,7 @@ final class DesktopMoveMenu {
         }
     }
 
-    private func read(_ source: Source, enclosing: [String] = [], enclosingSeparator: Bool = false) -> Opening? {
+    private func read(_ source: Source, enclosing: [String] = [], enclosingSeparators: Int = 0) -> Opening? {
         guard
             let (snapshot, space, row, effective) = access.regularTab(
                 tab, source: source, scope: scope, session: session),
@@ -115,7 +115,7 @@ final class DesktopMoveMenu {
         guard (1...254).contains(spaces.count),
             DesktopCheckedMenu.fits(
                 enclosing + spaces.map(\.name), fixed: "New Space…", separator: true,
-                enclosingSeparator: enclosingSeparator),
+                enclosingSeparators: enclosingSeparators),
             let current = spaces.firstIndex(where: { $0.id == scope.space })
         else { return nil }
         let profiles = Set(snapshot.workspace.profiles.map(\.id))
@@ -138,11 +138,11 @@ final class DesktopMoveMenu {
     }
 
     /// Count the enclosing menu and this submenu in a single Eidos menu envelope.
-    func presentation(_ current: Source, enclosing: [String], enclosingSeparator: Bool = false) -> (
+    func presentation(_ current: Source, enclosing: [String], enclosingSeparators: Int = 0) -> (
         frame: Frame, bytes: Data
     )? {
         guard !retired, active == nil,
-            let opening = read(current, enclosing: enclosing, enclosingSeparator: enclosingSeparator)
+            let opening = read(current, enclosing: enclosing, enclosingSeparators: enclosingSeparators)
         else {
             retire()
             return nil
