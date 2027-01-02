@@ -50,7 +50,7 @@ final class DesktopWindowTransfer {
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case sidebar, commands, find, toolbar, dismiss, empty }
+        enum Kind: String, Codable { case sidebar, commands, find, toolbar, dismiss, empty, tabMenu }
         let version: UInt8
         let window: UUID
         let space: UUID
@@ -74,6 +74,7 @@ final class DesktopWindowTransfer {
     private let toolbar: DesktopToolbarBinding?
     private let sidebar: DesktopSidebarBinding
     private var commands: (bar: DesktopCommandBar, transfer: DesktopCommandTransfer, opening: UInt64)?
+    private var rowMenu: (scope: DesktopTabMenu.Scope, tab: UUID, menu: DesktopTabMenu)?
     private var emptyToken: UUID?
     private var currentSpace: UUID?
     private var currentFind: Find?
@@ -94,7 +95,14 @@ final class DesktopWindowTransfer {
         sidebar = DesktopSidebarBinding(owner: owner, window: window)
     }
 
+    /// Dismissal without a command also retires the nested Move session.
+    func retireTabMenu() {
+        rowMenu?.menu.retire()
+        rowMenu = nil
+    }
+
     private func invalidate() {
+        retireTabMenu()
         emptyToken = nil
         currentSpace = nil
         currentFind = nil
@@ -162,9 +170,10 @@ final class DesktopWindowTransfer {
     func present(
         _ state: DesktopSidebarState, find: Find?, bar: DesktopCommandBar?,
         focusPage: PageFocus? = nil, commandEditor: UUID? = nil, headingIcon: String? = nil,
-        emptySearch: EmptySearch? = nil, send: (Data) -> Bool
+        emptySearch: EmptySearch? = nil, tabMenu: TabMenu? = nil, send: (Data) -> Bool
     ) -> Bool {
         guard start() else { return false }
+        retireTabMenu()
         var accepted = false
         defer {
             if !accepted { invalidate() }
@@ -196,6 +205,24 @@ final class DesktopWindowTransfer {
         if let headingIcon {
             guard let encoded = heading(headingIcon, in: owner, spaceID: state.spaceID) else { return false }
             bytes.append(Data(#","heading":"#.utf8))
+            bytes.append(encoded)
+        }
+        if let tabMenu {
+            guard headingIcon != nil, bar == nil, focusPage == nil, emptySearch == nil, !submitting else {
+                return false
+            }
+            let scope = DesktopTabMenu.Scope(window: window, space: state.spaceID, generation: presentation.token)
+            guard let source = tabMenu.source(scope, owner: owner) else { return false }
+            let menu: DesktopTabMenu
+            switch tabMenu.availability {
+            case .macOS(let store, _, _, _, _):
+                menu = DesktopTabMenu(scope: scope, macSource: store, tab: tabMenu.tab)
+            case .windows:
+                menu = DesktopTabMenu(scope: scope, owner: owner, tab: tabMenu.tab)
+            }
+            guard let encoded = menu.present(source, includeMove: true) else { return false }
+            rowMenu = (scope, tabMenu.tab, menu)
+            bytes.append(Data(#","tab_menu":"#.utf8))
             bytes.append(encoded)
         }
         if let find {
@@ -234,10 +261,13 @@ final class DesktopWindowTransfer {
         }
         // The selection reader can change the workspace. Validate the root on both sides
         // of the toolbar's synchronous send, including its post-delivery selection read.
+        func stillCurrent() -> Bool {
+            sidebar.isCurrent(state, presentation: presentation.token) && commands?.transfer.editorIsCurrent != false
+                && (tabMenu == nil || rowMenu != nil)
+        }
         func deliver() -> Bool {
             bytes.append(Data("}}".utf8))
-            return bytes.count <= 1 << 20 && sidebar.isCurrent(state) && commands?.transfer.editorIsCurrent != false
-                && send(bytes)
+            return bytes.count <= 1 << 20 && stillCurrent() && send(bytes)
         }
         if let toolbar {
             guard
@@ -260,7 +290,7 @@ final class DesktopWindowTransfer {
         } else if !deliver() {
             return false
         }
-        guard sidebar.isCurrent(state), commands?.transfer.editorIsCurrent != false else { return false }
+        guard stillCurrent() else { return false }
         emptyToken = emptySearch == nil ? nil : presentation.token
         currentSpace = state.spaceID
         currentFind = find
@@ -270,10 +300,15 @@ final class DesktopWindowTransfer {
     }
 
     private func currentEvent(_ bytes: Data, state: DesktopSidebarState) -> Event? {
-        guard !sending, owner?.visiting == false, currentSpace == state.spaceID, sidebar.isCurrent(state),
-            let event = Event.read(bytes), event.window == window, event.space == state.spaceID,
+        guard !sending else { return nil }
+        guard owner?.visiting == false, currentSpace == state.spaceID, sidebar.isCurrent(state) else {
+            retireTabMenu()
+            return nil
+        }
+        guard let event = Event.read(bytes), event.window == window, event.space == state.spaceID,
             event.revision == revision
         else { return nil }
+        if event.kind != .tabMenu { retireTabMenu() }
         return event
     }
 
@@ -367,7 +402,7 @@ final class DesktopWindowTransfer {
         guard let event = currentEvent(bytes, state: state) else { return nil }
         let payload = Data(event.payload.utf8)
         switch event.kind {
-        case .dismiss: return nil
+        case .dismiss, .tabMenu: return nil
         case .empty:
             guard let token = emptyToken, event.payload == token.uuidString, let toolbar, let owner else { return nil }
             sending = true
@@ -412,5 +447,43 @@ final class DesktopWindowTransfer {
             }
             return .find(delivery)
         }
+    }
+}
+
+extension DesktopWindowTransfer {
+    /// Supply fresh native availability for this exact row on delivery and after menu tracking.
+    /// The window owner supplies the presentation token, never the application or event payload.
+    struct TabMenu {
+        var window, space, tab: UUID
+        var admitted: Bool
+        var availability: DesktopSpaceAccess.Availability
+        var host: DesktopTabMenu.Host
+
+        fileprivate func source(_ scope: DesktopTabMenu.Scope, owner: DesktopWorkspace) -> DesktopTabMenu.Source? {
+            guard admitted, window == scope.window, space == scope.space else { return nil }
+            if case .macOS(_, _, let workspace, _, _) = availability {
+                let child = window == owner.primaryWindowID ? nil : window
+                guard owner.commandSnapshot(in: child) == workspace else { return nil }
+            }
+            return .init(workspace: .init(scope: scope, admitted: admitted, availability: availability), host: host)
+        }
+    }
+
+    func resolveTabMenu(_ bytes: Data, state: DesktopSidebarState, current: TabMenu?) -> DesktopTabMenu.Effect? {
+        guard !submitting, let event = currentEvent(bytes, state: state), event.kind == .tabMenu,
+            let opening = rowMenu
+        else { return nil }
+        // Do not permit reentrant delivery from the toolbar selection reader.
+        sending = true
+        defer {
+            retireTabMenu()
+            sending = false
+        }
+        guard let owner, let toolbar, let current, current.tab == opening.tab,
+            toolbar.displayedPage == nil ? toolbar.matchesEmptySelection() : toolbar.matchesDisplayedPage(),
+            rowMenu?.menu === opening.menu, sidebar.isCurrent(state, presentation: opening.scope.generation),
+            let source = current.source(opening.scope, owner: owner)
+        else { return nil }
+        return opening.menu.resolve(Data(event.payload.utf8), current: source)
     }
 }
