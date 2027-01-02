@@ -1,6 +1,6 @@
 //! One owner-authorized History sheet. The owner supplies display text and
 //! resolves each index against the page it sent. No lookup or deletion here.
-use super::{field::Appearance, Id, LibraryField};
+use super::{field::Appearance, text, Id, LibraryField, Object as Row};
 use eidos::{
     batch, signal, style, Align, Progress, ProgressOptions, Shortcut, ShortcutEditing, ShortcutKey,
     ShortcutModifiers, Signal, Ui,
@@ -16,25 +16,6 @@ struct Visit {
     visited: String,
 }
 
-// A derived struct alone also accepts positional arrays.
-#[derive(PartialEq)]
-struct Row(Visit);
-impl<'de> Deserialize<'de> for Row {
-    fn deserialize<D: Deserializer<'de>>(data: D) -> Result<Self, D::Error> {
-        struct Named;
-        impl<'de> serde::de::Visitor<'de> for Named {
-            type Value = Row;
-            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                out.write_str("a named visit object")
-            }
-            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Row, M::Error> {
-                Visit::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Row)
-            }
-        }
-        data.deserialize_map(Named)
-    }
-}
-
 #[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Page {
@@ -45,7 +26,7 @@ struct Page {
     generation: Option<u64>,
     profile: String,
     state: String,
-    rows: Vec<Row>,
+    rows: Vec<Row<Visit>>,
     earlier: bool,
     clear: bool,
     newer: bool,
@@ -55,10 +36,6 @@ struct Page {
 // Absence means a non-search sheet. Explicit null is not a generation.
 fn generation<'de, D: Deserializer<'de>>(data: D) -> Result<Option<u64>, D::Error> {
     u64::deserialize(data).map(Some)
-}
-
-fn text(value: &str, max: usize) -> bool {
-    value.len() <= max && !value.trim().is_empty() && !value.contains(char::is_control)
 }
 
 impl Page {
