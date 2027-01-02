@@ -19,7 +19,7 @@ fn editor(mac: bool) -> (Ui, ProfileEditor, Log, Log) {
         move |revision, preset, text| {
             let mut log = log.borrow_mut();
             log.push(format!("{revision}:{preset}:{text}"));
-            (!mac || !text.is_empty()).then_some(log.len() as u64)
+            (!matches!(text, "ab" | " ") && (!mac || !text.is_empty())).then_some(log.len() as u64)
         },
         move |bytes| {
             output
@@ -168,4 +168,38 @@ fn tab_icon_frames_require_a_bounded_unambiguous_opening() {
         ));
         assert!(calls.borrow().is_empty() && events.borrow().is_empty());
     }
+}
+
+#[test]
+fn windows_invalid_attempt_reports_feedback_and_correction_uses_a_fresh_ticket() {
+    let (mut ui, mut view, _, events) = editor(false);
+    let invalid = "Choose an icon, enter one emoji or use the website icon.";
+    let failed = "The change was not applied. Please try again.";
+    let shows = |ui: &Ui, message: &str| ui.inspect().iter().any(|n| n.text == message);
+    assert!(view.apply(1, Some(page("windows", 1, 1, "").to_string().as_bytes())));
+    click(&mut ui, "Save");
+    assert_eq!(events.take(), [format!("1|{SESSION}|1|save|1")]);
+    assert!(view.apply(2, Some(page("windows", 2, 1, "").to_string().as_bytes())));
+    assert!(shows(&ui, failed));
+    let field = id(&ui, "Emoji");
+    for text in ["ab", " "] {
+        event(&mut ui, field, 1, text, 0);
+        assert!(!shows(&ui, failed) && !shows(&ui, invalid));
+        event(&mut ui, field, 14, "", 1);
+        click(&mut ui, "Save");
+        event(&mut ui, field, 3, "", 0);
+        assert!(!shows(&ui, invalid));
+        event(&mut ui, field, 14, "", 0);
+        if text == "ab" {
+            click(&mut ui, "Save");
+        } else {
+            event(&mut ui, field, 3, "", 0);
+        }
+        assert!(shows(&ui, invalid));
+        assert!(events.borrow().is_empty());
+    }
+    event(&mut ui, field, 1, "🌏", 0);
+    assert!(!shows(&ui, invalid));
+    click(&mut ui, "Save");
+    assert_eq!(events.take(), [format!("1|{SESSION}|2|save|5")]);
 }

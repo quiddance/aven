@@ -525,6 +525,10 @@ impl Form {
         !self.mac && self.owner.target == Target::Profile
     }
 
+    fn windows_tab_icon(&self) -> bool {
+        !self.mac && self.owner.target == Target::TabIcon
+    }
+
     fn active(&self) -> bool {
         self.owner.active.get() == Some(self.revision)
     }
@@ -548,6 +552,9 @@ impl Form {
             if self.windows_profile() {
                 self.feedback
                     .set(if token.is_some() { "" } else { INVALID });
+            }
+            if self.windows_tab_icon() {
+                self.feedback.set("");
             }
             self.ticket.set(token);
         }
@@ -628,7 +635,9 @@ impl Form {
                 && self.selection() == Some(draft.selected)
                 && ready(0)
                 && (!(self.inline() || self.owner.normalize.is_some()) || ready(1))
-                && (self.owner.target == Target::PinnedUrl || self.ticket.get().is_some())
+                && (self.owner.target == Target::PinnedUrl
+                    || self.windows_tab_icon()
+                    || self.ticket.get().is_some())
         })
     }
 
@@ -649,7 +658,7 @@ impl Form {
             if self.windows_profile() {
                 self.feedback.set("Saving changes…");
             }
-            if self.owner.target == Target::TabIcon && !self.mac {
+            if self.windows_tab_icon() {
                 self.owner
                     .retry
                     .replace(Some(self.committed.with(|draft| Icons {
@@ -658,8 +667,11 @@ impl Form {
                     })));
             }
             self.owner.send(self.revision, &format!("save|{ticket}"));
-        } else if self.owner.target == Target::PinnedUrl {
-            self.feedback.set(if self.mac {
+        } else {
+            // Settled input can be submitted for feedback without a save ticket.
+            self.feedback.set(if self.windows_tab_icon() {
+                "Choose an icon, enter one emoji or use the website icon."
+            } else if self.mac {
                 "Enter a valid browser address."
             } else {
                 "Enter a full address, such as https://example.com."
@@ -729,7 +741,7 @@ impl Form {
                 form.save();
             }
         });
-        if index == 0 || (self.owner.target == Target::TabIcon && !self.mac && generation == 0) {
+        if index == 0 || (self.windows_tab_icon() && generation == 0) {
             field.request_focus();
         }
     }
