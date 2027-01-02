@@ -87,6 +87,7 @@ final class DesktopWindowTransfer {
         var iconSubmission: Data?
     }
     private(set) var artwork: Artwork?
+    private var installing: Artwork?
     private var rowMenu: RowOpening?
     private var emptyToken: UUID?
     private var currentSpace: UUID?
@@ -369,7 +370,7 @@ final class DesktopWindowTransfer {
                 && (tabMenu == nil || rowMenu != nil)
         }
         func deliver() -> Bool {
-            stillCurrent() && deliverContent(bytes, send: send)
+            stillCurrent() && installingArtwork(provisional) { deliverContent(bytes, send: send) }
         }
         if let toolbar {
             guard
@@ -851,10 +852,26 @@ extension DesktopWindowTransfer {
     func retireArtwork(_ grant: Artwork) {
         guard artwork === grant else { return }
         artwork = nil
+        guard installing !== grant else { return }
         let busy = sending
         sending = true
         defer { sending = busy }
         grant.revoke(grant.revision, grant.presentation)
+    }
+
+    /// A callback can retire the grant before the native side installs its
+    /// content. Drop Swift authority immediately but revoke the native handle
+    /// only after the synchronous borrow ends. Both callers hold the send guard.
+    private func installingArtwork(_ grant: Artwork?, send: () -> Bool) -> Bool {
+        guard let grant else { return send() }
+        installing = grant
+        let accepted = send()
+        installing = nil
+        guard artwork === grant else {
+            grant.revoke(grant.revision, grant.presentation)
+            return false
+        }
+        return accepted
     }
 
     typealias ArtworkReader = () -> DesktopDynamicPreview.Source?
@@ -882,23 +899,20 @@ extension DesktopWindowTransfer {
         sending = true
         defer { sending = false }
         guard let source = artworkSource(grant, current) else { retireArtwork(grant); return false }
-        let icon: DesktopSidebarIcon?
-        if let role = request.role {
-            icon = sidebar.rowIcon(
-                source, presentation: grant.presentation, tab: request.tab, profile: request.profile,
-                revision: request.revision, role: role)
-        } else {
-            icon = sidebar.essentialIcon(
-                source, presentation: grant.presentation, tab: request.tab, profile: request.profile,
-                revision: request.revision)
-        }
-        return finishArtwork(grant, icon: icon, current: current, send: send)
+        let delivery = sidebar.issueIcon(
+            source, presentation: grant.presentation, tab: request.tab, profile: request.profile,
+            revision: request.revision, role: request.role)
+        return finishArtwork(grant, delivery: delivery, current: current, send: send)
     }
 
     private func finishArtwork(
-        _ grant: Artwork, icon: DesktopSidebarIcon?, current: ArtworkReader, send: (DesktopSidebarIcon) -> Bool
+        _ grant: Artwork, delivery: DesktopSidebarBinding.IconDelivery?, current: ArtworkReader,
+        cancellable: Bool = false, send: (DesktopSidebarIcon) -> Bool
     ) -> Bool {
-        guard artwork === grant, let icon, send(icon), artworkSource(grant, current) != nil
+        if case .capacity? = delivery { return false }
+        guard artwork === grant, let icon = delivery?.value, !cancellable || !Task.isCancelled,
+            installingArtwork(grant, send: { send(icon) }), artworkSource(grant, current) != nil,
+            !cancellable || !Task.isCancelled
         else { retireArtwork(grant); return false }
         return true
     }
@@ -911,7 +925,7 @@ extension DesktopWindowTransfer {
             _ grant: Artwork, request: ArtworkRequest, current: ArtworkReader, send: (DesktopSidebarIcon) -> Bool
         ) async -> Bool {
             guard grant.host == .mac, canIssue(grant, request) else { return false }
-            let icon = await sidebar.macSidebarIcon(
+            let delivery = await sidebar.macIconDelivery(
                 presentation: grant.presentation, tab: request.tab, profile: request.profile,
                 revision: request.revision, role: request.role
             ) {
@@ -927,8 +941,10 @@ extension DesktopWindowTransfer {
             }
             sending = true
             defer { sending = false }
-            guard !Task.isCancelled, artworkSource(grant, current) != nil else { retireArtwork(grant); return false }
-            return finishArtwork(grant, icon: icon, current: current, send: send)
+            guard !Task.isCancelled, artworkSource(grant, current) != nil, !Task.isCancelled else {
+                retireArtwork(grant); return false
+            }
+            return finishArtwork(grant, delivery: delivery, current: current, cancellable: true, send: send)
         }
     #endif
 }
