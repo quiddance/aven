@@ -159,6 +159,7 @@ private final class SpaceCreationHost {
     private func checkCollapsed(_ symbol: String) -> NSButton {
         pane.layoutSubtreeIfNeeded()
         let toggle = button("Choose Space icon")
+        precondition(toggle.accessibilityValue() as? String == "Collapsed")
         artwork(toggle, [symbol, "chevron.down"])
         precondition(
             !controls(pane, NSButton.self).contains { ["Circle", "Home"].contains($0.accessibilityLabel() ?? "") })
@@ -185,6 +186,7 @@ private final class SpaceCreationHost {
         }
         pane.layoutSubtreeIfNeeded()
         precondition(home.isAccessibilitySelected() && !circle.isAccessibilitySelected())
+        precondition(toggle.accessibilityValue() as? String == "Expanded")
         artwork(toggle, ["house.fill", "chevron.up"])
         toggle.performClick(nil)
         try await wait { circle.window == nil && home.window == nil }

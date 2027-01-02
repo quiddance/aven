@@ -11,8 +11,8 @@ and is invalid here. The original New Space form still rejects icon data.
 
 **Choose Space icon** begins collapsed between Name and Profile. Mac displays
 Icon, the selected symbol and its name. Windows displays Choose Space icon.
-Both buttons show a chevron and expose Expanded or Collapsed as the
-accessibility value. On Mac the host must preflight all presets and both
+Both buttons show a chevron. AppKit exposes Expanded or Collapsed as the
+accessibility value. WinUI puts the same state in AutomationProperties.HelpText. On Mac the host must preflight all presets and both
 chevrons and keep those templates registered for the entire presentation.
 
 - Expand to reveal the current selection in the six-column grid. A tile
