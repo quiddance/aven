@@ -1040,6 +1040,14 @@ extension DesktopWindowToolbarTests {
             XCTAssertNotEqual(second["token"] as? String, token)
             XCTAssertEqual((second["rows"] as? [[String: Any]])?.first?["id"] as? String, id)
             let back = try click("back")
+            let secondToken = try XCTUnwrap(second["token"] as? String)
+            let secondPrefix = "action|1|\(fixture.window)|\(secondToken)|"
+            let oldPause = try click(secondPrefix + id + "|menu.pause")
+            let oldReset = try click(secondPrefix + "filter|reset")
+            XCTAssertTrue(drawer.supply([item], for: try XCTUnwrap(drawer.request)))
+            XCTAssertNil(root.resolveDrawer(oldPause, state: state, current: drawer))
+            XCTAssertNil(root.resolveDrawer(oldReset, state: state, current: drawer))
+            XCTAssertNil(root.resolveDrawer(try click("downloads"), state: state, current: drawer))
             let pending = try XCTUnwrap(drawer.request)
             drawer.live.focused = true
             drawer.live.generation = 1
@@ -1050,6 +1058,8 @@ extension DesktopWindowToolbarTests {
             XCTAssertFalse(
                 root.editDrawer(drawer, state: state, revision: root.revision, opening: drawer.opening, action: action))
             XCTAssertNil(root.resolveDrawer(back, state: state, current: drawer))
+            // The newly committed query has no published Back control yet.
+            XCTAssertNil(root.resolveDrawer(try click("back"), state: state, current: drawer))
             XCTAssertFalse(drawer.supply([item], for: pending))
             let edited = try XCTUnwrap(drawer.request)
             XCTAssertEqual(edited.value.query, "absent")
@@ -1083,6 +1093,37 @@ extension DesktopWindowToolbarTests {
             XCTAssertFalse(root.present(state, find: nil, bar: nil, archive: archive, downloads: drawer) { _ in true })
             XCTAssertFalse(show(drawer))
             XCTAssertEqual(fixture.owner.revision, initial)
+        }
+    }
+
+    func testDownloadsQueuedBackSurvivesProgressOnlyForCurrentEditor() throws {
+        for host in [DesktopArchiveSearch.Host.mac, .windows] {
+            for marked in [false, true] {
+                let fixture = try ToolbarFixture()
+                let state = try state(fixture)
+                let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+                XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
+                let drawer = try XCTUnwrap(root.openDownloads(state, host: host, width: 420))
+                let first = try XCTUnwrap(drawer.request)
+                var item = downloadItem(first.profile)
+                XCTAssertTrue(drawer.supply([item], for: first))
+                XCTAssertTrue(root.present(state, find: nil, bar: nil, downloads: drawer) { _ in true })
+                let back = try envelope(
+                    state, "1|\(drawer.opening)|0|back", kind: "downloads", revision: Int(root.revision))
+                let progress = try XCTUnwrap(drawer.request)
+                item.windowsPercent = 25
+                XCTAssertTrue(drawer.supply([item], for: progress))
+                drawer.live.marked = marked
+                let result = root.resolveDrawer(back, state: state, current: drawer)
+                if marked {
+                    XCTAssertNil(result)
+                } else {
+                    guard case .back = result else { return XCTFail("Expected queued Back after progress") }
+                }
+                XCTAssertTrue(drawer.retired)
+                XCTAssertNil(root.resolveDrawer(back, state: state, current: drawer))
+                XCTAssertTrue(root.present(state, find: nil, bar: nil) { _ in true })
+            }
         }
     }
 
