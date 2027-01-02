@@ -164,6 +164,33 @@ private final class WorkspaceHost {
         return (field, filter)
     }
 
+    private func searchArchive() async throws {
+        let fields = descendants(pane).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        guard fields.count == 1, let field = fields.first, visible(field), field.stringValue.isEmpty,
+            field.accessibilityIdentifier() == "library.search", window.makeFirstResponder(field),
+            let editor = field.currentEditor() as? NSTextView
+        else { fatalError("Missing Archived Tabs editor") }
+        editor.insertText("Missing", replacementRange: NSRange(location: 0, length: 0))
+        try await expect("edit")
+        pane.layoutSubtreeIfNeeded()
+        precondition(field.currentEditor() === editor && editor.string == "Missing")
+        label("No Archived Tabs")
+        label("Closed tabs appear here. Click one to restore it.")
+        guard let template = AvenIcon.image("archivebox", size: 48, bold: true).tiffRepresentation else {
+            fatalError("Missing archive template")
+        }
+        let images = descendants(pane).compactMap { $0 as? NSImageView }.filter {
+            $0.image?.tiffRepresentation == template
+        }
+        precondition(images.count == 1 && visible(images[0]) && !images[0].isAccessibilityElement())
+        let clear = button("library.clear")
+        try await click(clear, expecting: "clear")
+        try await wait { field.currentEditor() != nil }
+        precondition(field.currentEditor() === editor && editor.string.isEmpty && images[0].window == nil)
+        label("東京")
+        try await stale([clear])
+    }
+
     private func retired(_ field: NSTextField, _ filter: NSButton) {
         precondition(
             field.window == nil && field.currentEditor() == nil && field.delegate == nil && field.target == nil)
@@ -203,6 +230,7 @@ private final class WorkspaceHost {
         try await click(archive, expecting: "archive")
         retired(field, filter)
         label("東京")
+        try await searchArchive()
         let rows = descendants(pane).compactMap { $0 as? NSButton }.filter {
             $0.accessibilityLabel()?.hasPrefix("Restore 東京,") == true
         }
@@ -251,8 +279,9 @@ private final class WorkspaceHost {
         let registry = EidosNativeRegistry()
         for (key, size) in [
             ("play.fill", 16), ("pause.fill", 16), ("line.3.horizontal.decrease.circle", 14), ("arrow.down.circle", 48),
+            ("archivebox", 48),
         ] {
-            let bold = key == "arrow.down.circle"
+            let bold = size == 48
             precondition(AvenIconCatalog.commands(for: key, bold: bold)?.isEmpty == false)
             registry.registerTemplateImage(key, image: AvenIcon.image(key, size: CGFloat(size), bold: bold))
             precondition(registry.hasTemplateImage(key))

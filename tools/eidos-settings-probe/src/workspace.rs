@@ -287,8 +287,14 @@ impl Fixture {
             .expect("searchable Library section");
         if section == Archived {
             let windows = self.platform == Platform::Windows;
+            let layout = if windows {
+                RailLayout::Windows
+            } else {
+                RailLayout::Mac
+            };
             let mut view =
-                ArchiveSearch::mount_header(ui, &session, prompt, false, edit, |_, _| {}).unwrap();
+                ArchiveSearch::mount_header(ui, &session, prompt, layout, false, edit, |_, _| {})
+                    .unwrap();
             effect(move || {
                 let (generation, sample) = projection.get();
                 let token = sample_id(opening, generation);
