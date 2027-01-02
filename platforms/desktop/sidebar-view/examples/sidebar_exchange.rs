@@ -314,4 +314,24 @@ fn main() {
         }
         assert_eq!(click(&mut ui, button), 1);
     }
+
+    for style in ["mac", "windows"] {
+        let window = line();
+        let space = line();
+        let presentation = line();
+        let rows = line();
+        let menu = line();
+        let frame: serde_json::Value = serde_json::from_str(&menu).unwrap();
+        assert_eq!(frame["style"], style);
+        assert_eq!(frame["destinations"], serde_json::json!(["Same", "Same"]));
+        assert!(view.apply_with_folder_menu(
+            &window,
+            &space,
+            Some((&presentation, rows.as_bytes(), menu.as_bytes()))
+        ));
+        let target = node(&ui, "Folder Parent › Source, Expanded");
+        let opened = tab_menu::open(&mut ui, target);
+        // Three commands, Top Level, then the two equal destination labels.
+        tab_menu::invoke(&mut ui, &opened, 6);
+    }
 }
