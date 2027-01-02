@@ -1256,14 +1256,17 @@ def validate_receipt(receipt, lock, input_hash):
         raise ValueError("Build artifacts changed after verification; acceptance is blocked")
 
 
-def accept(lock):
+def accept(lock, *, record_pin=True):
     receipt = json.loads((workspace(lock) / "verification.json").read_text())
     validate_receipt(receipt, lock, inputs(lock))
+    if not record_pin and default_lock() != lock:
+        raise ValueError("Chromium pin changed before acceptance")
     accepted = LOCAL / "accepted.json"
     if accepted.exists():
         atomic_json(LOCAL / "previous-accepted.json", json.loads(accepted.read_text()))
     atomic_json(accepted, receipt)
-    atomic_json(ROOT / MAC_CHROMIUM / "lock.json", lock)
+    if record_pin:
+        atomic_json(ROOT / MAC_CHROMIUM / "lock.json", lock)
     print("Accepted verified build. Previous checkout and acceptance receipt are retained.")
 
 
@@ -1276,6 +1279,18 @@ def rollback():
     atomic_json(ROOT / MAC_CHROMIUM / "lock.json", previous["lock"])
 
 
+def default_lock():
+    # Source kits have their own frozen distribution inputs.
+    if not (ROOT / ".git").exists():
+        return read_lock(ROOT / MAC_CHROMIUM / "lock.json")
+    if __package__:
+        from . import chromium_host
+    else:
+        import chromium_host
+
+    return chromium_host.active(ROOT)[1]
+
+
 def candidate(version, destination):
     if __package__:
         from . import chromium_metadata
@@ -1284,7 +1299,7 @@ def candidate(version, destination):
 
     if version is None:
         version = chromium_metadata.latest_mac_version()
-    lock = read_lock(ROOT / MAC_CHROMIUM / "lock.json")
+    lock = default_lock()
     lock.update(version=version, commit=chromium_metadata.release_commit(version))
     if destination.resolve() == (ROOT / MAC_CHROMIUM / "lock.json").resolve():
         raise ValueError("Candidates cannot overwrite the accepted lock; use accept after verification")
@@ -1333,20 +1348,26 @@ def main():
             fcntl.flock(guard, fcntl.LOCK_UN)
             run("python3", "tools/run.py", receipt["app"])
         elif args.action == "dev":
-            app = develop(read_lock(args.lock or ROOT / MAC_CHROMIUM / "lock.json"), smoke=args.smoke)
+            lock = read_lock(args.lock) if args.lock else default_lock()
+            app = develop(lock, smoke=args.smoke)
+            if not args.lock and default_lock() != lock:
+                raise ValueError("Chromium pin changed during development build")
             if args.run:
                 require_stopped("/Aven[.]app/Contents/MacOS/Aven( |$)", "Quit other Aven instances before dev --run")
                 fcntl.flock(guard, fcntl.LOCK_UN)
                 run("python3", "tools/run.py", app)
         else:
-            lock = read_lock(args.lock or ROOT / MAC_CHROMIUM / "lock.json")
+            lock = read_lock(args.lock) if args.lock else default_lock()
             if __package__:
                 from . import chromium_host
             else:
                 import chromium_host
 
             with chromium_host.operation(ROOT, lock, explicit=args.lock is not None, action=args.action):
-                {"sync": sync, "build": build, "verify": verify, "accept": accept}[args.action](lock)
+                if args.action == "accept":
+                    accept(lock, record_pin=args.lock is not None)
+                else:
+                    {"sync": sync, "build": build, "verify": verify}[args.action](lock)
 
 
 if __name__ == "__main__":

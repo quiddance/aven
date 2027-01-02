@@ -15,7 +15,8 @@ import chromium_host as host
 import chromium_metadata as metadata
 import engine
 
-PIN = engine.read_lock(engine.ROOT / host.PIN)
+from tools.tests.chromium_fixture import PIN
+
 NEXT = dict(PIN, commit="b" * 40, version="999.0.1.9")
 
 
@@ -54,6 +55,79 @@ class HostTests(unittest.TestCase):
         git(self.root, "worktree", "add", "--quiet", "--detach", self.tree)
         self.local = self.root / ".local"
         self.slot = self.local / "engines" / PIN["commit"]
+
+    def advance(self):
+        (self.root / host.PIN).write_text(json.dumps(NEXT))
+        git(self.root, "update-ref", host.MAIN, commit(self.root))
+
+    def test_defaults_follow_fetch_without_touching_tracked_or_dirty_files(self):
+        local = self.tree / host.PIN
+        dirty = json.dumps(dict(PIN, version="158.0.1.4"))
+        local.write_text(dirty)
+        git(self.tree, "add", host.PIN)
+        local.write_text("unfinished change")
+        before = git(self.tree, "diff", "HEAD")
+        with (
+            patch.object(engine, "ROOT", self.tree),
+            patch.object(engine, "LOCAL", self.tree / ".local"),
+            patch.object(engine, "sync") as sync,
+            patch.object(sys, "argv", ["engine.py", "sync"]),
+        ):
+            engine.main()
+            sync.assert_called_once_with(PIN)
+            self.advance()
+            engine.main()
+            sync.assert_called_with(NEXT)
+            self.assertEqual(git(self.tree, "diff", "HEAD"), before)
+            self.assertEqual(git(self.tree, "show", f":{host.PIN}"), dirty)
+            self.assertEqual(local.read_text(), "unfinished change")
+
+    def test_explicit_lock_and_source_kit_do_not_follow_local_defaults(self):
+        candidate = self.tree / "candidate.json"
+        candidate.write_text(json.dumps(NEXT))
+        with (
+            patch.object(engine, "ROOT", self.tree),
+            patch.object(engine, "LOCAL", self.tree / ".local"),
+            patch.object(engine, "build") as build,
+            patch.object(sys, "argv", ["engine.py", "build", "--lock", str(candidate)]),
+        ):
+            engine.main()
+            build.assert_called_once_with(NEXT)
+        kit = self.root.parent / "kit"
+        (kit / host.PIN).parent.mkdir(parents=True)
+        (kit / host.PIN).write_text(json.dumps(NEXT))
+        with patch.object(engine, "ROOT", kit):
+            self.assertEqual(engine.default_lock(), NEXT)
+
+    def test_default_accept_preserves_local_edits_and_rejects_mid_verification_change(self):
+        local = self.tree / host.PIN
+        local.write_text("uncommitted")
+        work = self.tree / ".local/engines" / PIN["commit"]
+        work.mkdir(parents=True)
+        receipt = work / "verification.json"
+        receipt.write_text(json.dumps({"lock": PIN}))
+        with (
+            patch.object(engine, "ROOT", self.tree),
+            patch.object(engine, "LOCAL", self.tree / ".local"),
+            patch.object(engine, "inputs", return_value="inputs"),
+            patch.object(engine, "validate_receipt") as validate,
+            patch.object(sys, "argv", ["engine.py", "accept"]),
+        ):
+            engine.main()
+            self.assertEqual(local.read_text(), "uncommitted")
+            accepted = self.tree / ".local/accepted.json"
+            self.assertEqual(json.loads(accepted.read_text())["lock"], PIN)
+            validate.side_effect = lambda *args: self.advance()
+            with self.assertRaisesRegex(ValueError, "pin changed"):
+                engine.main()
+            self.assertFalse((self.tree / ".local/previous-accepted.json").exists())
+
+    def test_missing_main_or_ref_move_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "pin changed"), host.operation(self.tree, PIN, explicit=False):
+            self.advance()
+        git(self.root, "update-ref", "-d", host.MAIN)
+        with self.assertRaisesRegex(ValueError, "fetch origin main"):
+            host.active(self.tree)
 
     def test_duplicate_cli_sync_stops_before_download(self):
         self.slot.mkdir(parents=True)
@@ -128,7 +202,7 @@ class HostTests(unittest.TestCase):
             pass
 
     def test_retired_receipts_and_existing_rollback_are_preserved(self):
-        old = self.local / "engines" / ("d" * 40)
+        old = self.local / "engines" / ("f" * 40)
         (old / "src/out").mkdir(parents=True)
         (old / "prepared.json").touch()
         self.assertIsNone(host.revision(old))
@@ -184,8 +258,8 @@ class HostTests(unittest.TestCase):
         ):
             host.check(self.root)
             (self.root / host.PIN).write_text(json.dumps(NEXT))
-            with self.assertRaisesRegex(ValueError, "Worktree lock differs"):
-                host.check(self.root)
+            host.check(self.root)
+            self.assertIn("local builds follow the reviewed pin", output.getvalue())
         self.assertEqual([call.args[0] for call in fetch.call_args_list[:2]], ["main", "macos/v1.0.1"])
         self.assertIn("review migration", output.getvalue())
 

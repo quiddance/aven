@@ -17,6 +17,7 @@ FILES = (
     "build_guard",
     "chromium_host",
     "chromium_metadata",
+    "linux_run",
     "engine",
     "release_plan",
     "release_flow",

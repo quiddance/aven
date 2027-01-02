@@ -27,7 +27,7 @@ RETIRED_WINDOWS_INPUTS = {
 
 
 def run(*args: str | Path, cwd: Path) -> None:
-    subprocess.run(args, cwd=cwd, check=True)
+    subprocess.run(args, cwd=cwd, env=dict(os.environ, DEPOT_TOOLS_UPDATE="0"), check=True)
 
 
 def copy_if_changed(source: Path, destination: Path) -> None:
@@ -113,7 +113,7 @@ def apply_patch_series(chromium: Path, patches: list[Path], *, include: tuple[st
         subprocess.run(["git", "apply"], input=combined, cwd=chromium, check=True)
 
 
-def build_lease(chromium, platform, arch):
+def build_lease(chromium, platform, arch, *, compile_desktop=False):
     root = PLATFORMS.parent
     # Source-only kits and hosted workers have separate isolated storage.
     if not (root / ".git").exists() or sys.platform == "win32":
@@ -121,12 +121,12 @@ def build_lease(chromium, platform, arch):
     sys.path.insert(0, str(root / "tools"))
     import chromium_host
 
-    return chromium_host.cross(root, platform, arch, chromium)
+    return chromium_host.cross(root, platform, arch, chromium, compile_desktop=compile_desktop)
 
 
 def stage(chromium: Path, platform: str, arch: str, **options) -> Path:
-    with build_lease(chromium, platform, arch):
-        return _stage(chromium, platform, arch, **options)
+    with build_lease(chromium, platform, arch) as pin:
+        return _stage(chromium, platform, arch, pin=pin, **options)
 
 
 def _stage(
@@ -134,6 +134,7 @@ def _stage(
     platform: str,
     arch: str,
     *,
+    pin=None,
     preserve_gn_args: bool = False,
     extra_args: str = "",
     windows_nightly: bool = False,
@@ -147,7 +148,7 @@ def _stage(
         msg = f"Staging requires an existing regular file with no links at {args_file}"
         raise ValueError(msg)
 
-    lock = json.loads((PLATFORMS / "macos/chromium/lock.json").read_text(encoding="utf-8"))
+    lock = pin or json.loads((PLATFORMS / "macos/chromium/lock.json").read_text(encoding="utf-8"))
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=chromium, text=True).strip()
     if head != lock["commit"]:
         msg = f"Expected Chromium {lock['commit']}, found {head}"
@@ -425,15 +426,16 @@ def main() -> None:
     elif not args.custos_sdk:
         parser.error("Linux staging requires --custos-sdk from custos/linux/build.py")
     chromium = args.chromium.resolve()
-    with build_lease(chromium, args.platform, args.arch):
-        produce(args, chromium, bridge)
+    with build_lease(chromium, args.platform, args.arch, compile_desktop=not args.stage_only) as pin:
+        produce(args, chromium, bridge, pin)
 
 
-def produce(args, chromium, bridge):
+def produce(args, chromium, bridge, pin):
     output = _stage(
         chromium,
         args.platform,
         args.arch,
+        pin=pin,
         preserve_gn_args=args.preserve_gn_args,
         extra_args=args.gn_args or "",
         windows_nightly=args.windows_nightly,

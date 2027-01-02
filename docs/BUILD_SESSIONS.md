@@ -92,6 +92,10 @@ Expect `permissionDecision` to be `deny`. Repeating from outside the clone shoul
 
 Wait for builds to finish and check `make build-status`. Disable the Aven hook and remove only its entry and the source lines above. In a fresh shell verify normal tool resolution. After checking `checkout` and `revision`, move only the private `aven-build-guard` directory aside. For updates, repeat the install and activation steps from the new reviewed commit, then retire the old copy after verification. Repeat setup if the primary checkout moves or the installed Python interpreter changes. Never remove build sessions or a worktree to uninstall the guard.
 
+#### Chromium in older worktrees
+
+Run `git fetch origin main` once per clone. `make chromium-pin` and `aven-build chromium-pin` print the same reviewed JSON across registered worktrees, even when their tracked files differ. The installed guard gives the reviewed QUI-898 engine scripts a temporary lock for `aven-build engine sync` or `aven-build engine build`. It removes the file after the command exits. An older or incompatible checkout can inspect the pin but must use current build tooling before compiling. Never run its old engine script directly. [Chromium updates](CHROMIUM_UPDATES.md#one-active-chromium-version) covers rollout, frozen preview qualification and explicit candidates.
+
 #### What the guard covers
 
 | Command in an Aven checkout | Local policy |

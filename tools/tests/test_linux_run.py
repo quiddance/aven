@@ -298,8 +298,11 @@ class LinuxRunTests(unittest.TestCase):
             self.assertEqual(json.loads((root / "preview-run.json").read_text())["pid"], 123)
 
     def test_host_builds_locally_and_forwards_only_installation(self):
-        artifact = RUN.ROOT / ".local/linux-cross/runtime-staging"
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        artifact = Path(temp.name) / ".local/linux-cross/runtime-staging"
         with (
+            patch.object(RUN, "ROOT", Path(temp.name)),
             patch.object(RUN.platform, "system", return_value="Darwin"),
             patch.object(RUN, "build_on_host", return_value=artifact) as build,
             patch.object(RUN, "run") as run,

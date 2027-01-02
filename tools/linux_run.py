@@ -99,7 +99,9 @@ def build_on_host():
     if (ROOT / ".git").exists():
         import chromium_host
 
-        lease = chromium_host.cross(chromium_host.preview_source(ROOT, config), "linux", "arm64")
+        lease = chromium_host.cross(
+            chromium_host.preview_source(ROOT, config), "linux", "arm64", qualified=config["chromium"]
+        )
     with lease:
         run(ROOT / python, builder, cwd=ROOT)
         verify_builder()
@@ -295,7 +297,15 @@ def main(argv=None):
         with (work / "preview.lock").open("a") if options.build else nullcontext() as lock:
             if lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if options.build and (ROOT / ".git").exists():
+                import chromium_host
+
+                _, pin = chromium_host.active(ROOT)
+            else:
+                pin = None
             artifact = build_on_host() if options.build else None
+            if pin:
+                chromium_host.require_pin(ROOT, pin)
             prlctl = "/Applications/Parallels Desktop.app/Contents/MacOS/prlctl"
             run(
                 prlctl,

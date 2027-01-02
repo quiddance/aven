@@ -1,6 +1,5 @@
 """Exercise the shared presentation owner with isolated browser and window peers."""
 
-import json
 import re
 import tempfile
 import unittest
@@ -10,6 +9,7 @@ from unittest.mock import patch
 from platforms.desktop import build
 from platforms.windows.Tests import links_settings_test
 from tools import engine, platform_codecs, release_plan
+from tools.tests.chromium_fixture import PIN
 
 ROOT = Path(__file__).resolve().parents[2]
 HEADER = Path("platforms/desktop/chromium/content_fullscreen.h")
@@ -19,10 +19,9 @@ class ContentFullscreenTests(unittest.TestCase):
     def test_shared_owner_and_blink_patch_tracked_by_both_builds(self):
         self.assertIn(HEADER, engine.SHARED_EMBEDDER_FILES)
         self.assertIn(HEADER.as_posix(), release_plan.MAC.native)
-        revision = json.loads((ROOT / release_plan.MAC.lock).read_text())["commit"]
         with (
             tempfile.TemporaryDirectory() as root,
-            patch.object(build.subprocess, "check_output", return_value=revision),
+            patch.object(build.subprocess, "check_output", return_value=PIN["commit"]),
             patch.object(build, "windows_blocker", autospec=True) as blocker,
             patch.dict("sys.modules", {"platform_codecs": platform_codecs}),
             patch.object(platform_codecs, "stage_windows_ffmpeg") as ffmpeg,
@@ -30,7 +29,7 @@ class ContentFullscreenTests(unittest.TestCase):
             patch.object(build, "retire_windows_sources", side_effect=InterruptedError),
         ):
             with self.assertRaises(InterruptedError):
-                build._stage(Path(root), "windows", "arm64")
+                build._stage(Path(root), "windows", "arm64", pin=PIN)
             blocker.assert_called_once_with(ROOT, "arm64")
             ffmpeg.assert_called_once_with(Path(root) / "third_party/ffmpeg", ROOT / engine.FFMPEG_ADTS)
             apply.assert_any_call(
