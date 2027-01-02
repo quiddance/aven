@@ -51,7 +51,7 @@ final class DesktopWindowTransfer {
 
     private struct Event: Codable {
         enum Kind: String, Codable {
-            case sidebar, commands, find, toolbar, dismiss, empty, tabMenu, folderMenu, rename, tabIcon
+            case sidebar, commands, find, toolbar, dismiss, empty, footer, tabMenu, folderMenu, rename, tabIcon
         }
         let version: UInt8
         let window: UUID
@@ -89,6 +89,7 @@ final class DesktopWindowTransfer {
     private(set) var artwork: Artwork?
     private var installing: Artwork?
     private var rowMenu: RowOpening?
+    private var footerGrant: FooterGrant?
     private var emptyToken: UUID?
     private var currentSpace: UUID?
     private var batch: FindBatch?
@@ -136,6 +137,7 @@ final class DesktopWindowTransfer {
         batch = nil
         if let artwork { retireArtwork(artwork) }
         retireTabMenu()
+        footerGrant = nil
         emptyToken = nil
         currentSpace = nil
         currentFind = nil
@@ -152,6 +154,7 @@ final class DesktopWindowTransfer {
         batch = nil
         guard revision < UInt64.max else { invalidate(); return false }
         sending = true
+        footerGrant = nil
         if let artwork { retireArtwork(artwork) }
         revision += 1
         return true
@@ -191,10 +194,14 @@ final class DesktopWindowTransfer {
         return workspace.spaces[index]
     }
 
+    private static func catalogGlyph(_ icon: String) -> Bool {
+        guard icon.unicodeScalars.count == 1, let glyph = icon.unicodeScalars.first else { return false }
+        return (0xE000...0xF8FF).contains(glyph.value)
+    }
+
     /// The host chooses a catalog glyph. The selected Space supplies the text and disclosure state.
     private func heading(_ icon: String, in owner: DesktopWorkspace, spaceID: UUID) -> Data? {
-        guard icon.unicodeScalars.count == 1, let glyph = icon.unicodeScalars.first,
-            (0xE000...0xF8FF).contains(glyph.value), let space = regularSpace(owner, spaceID: spaceID),
+        guard Self.catalogGlyph(icon), let space = regularSpace(owner, spaceID: spaceID),
             !space.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             !space.name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
         else { return nil }
@@ -254,7 +261,7 @@ final class DesktopWindowTransfer {
         _ state: DesktopSidebarState, find: Find?, bar: DesktopCommandBar?,
         focusPage: PageFocus? = nil, commandEditor: UUID? = nil, headingIcon: String? = nil,
         emptySearch: EmptySearch? = nil, tabMenu: TabMenu? = nil, folderMenu: FolderMenuReader? = nil,
-        sidebarDetails: SidebarDetails? = nil,
+        sidebarDetails: SidebarDetails? = nil, footer: Footer? = nil,
         send: (Data) -> Bool
     ) -> Bool {
         // A refresh must not carry the old query across undrained input.
@@ -292,6 +299,17 @@ final class DesktopWindowTransfer {
             guard let encoded = heading(headingIcon, in: owner, spaceID: state.spaceID) else { return false }
             bytes.append(Data(#","heading":"#.utf8))
             bytes.append(encoded)
+        }
+        if let footer {
+            guard let headingIcon, tabMenu == nil, folderMenu == nil, bar == nil, emptySearch == nil,
+                focusPage == nil, !editing, !submitting, sidebarDetails == nil || sidebarDetails?.host == footer.host,
+                let grant = FooterGrant(
+                    footer, presentation: presentation.token, state: state, owner: owner,
+                    headingIcon: headingIcon)
+            else { return false }
+            footerGrant = grant
+            bytes.append(Data(#","footer":"#.utf8))
+            bytes.append(grant.encoded)
         }
         if let folderMenu {
             guard headingIcon != nil, tabMenu == nil, bar == nil, commandEditor == nil, focusPage == nil,
@@ -371,6 +389,7 @@ final class DesktopWindowTransfer {
                 guard artwork === provisional, sidebar.acceptsArtwork(state, presentation: presentation.token)
                 else { return false }
             }
+            if footer != nil, footerGrant?.current(owner) != true { return false }
             return sidebar.isCurrent(state, presentation: presentation.token)
                 && commands?.transfer.editorIsCurrent != false
                 && (tabMenu == nil || rowMenu != nil)
@@ -435,6 +454,7 @@ final class DesktopWindowTransfer {
     private func currentEvent(_ bytes: Data, state: DesktopSidebarState) -> Event? {
         guard !sending else { return nil }
         guard owner?.visiting == false, currentSpace == state.spaceID, sidebar.isCurrent(state) else {
+            footerGrant = nil
             if let artwork { retireArtwork(artwork) }
             retireFolderMenu()
             retireTabMenu()
@@ -443,6 +463,7 @@ final class DesktopWindowTransfer {
         guard let event = Event.read(bytes), event.window == window, event.space == state.spaceID,
             event.revision == revision, event.kind != .find || batch == nil
         else { return nil }
+        if event.kind != .find && event.kind != .footer { footerGrant = nil }
         if event.kind != .find, let artwork { retireArtwork(artwork) }
         if event.kind != .folderMenu { retireFolderMenu() }
         if event.kind != .tabMenu && event.kind != .rename && event.kind != .tabIcon { retireTabMenu() }
@@ -539,7 +560,7 @@ final class DesktopWindowTransfer {
         guard let event = currentEvent(bytes, state: state) else { return nil }
         let payload = Data(event.payload.utf8)
         switch event.kind {
-        case .dismiss, .tabMenu, .folderMenu, .rename, .tabIcon: return nil
+        case .dismiss, .footer, .tabMenu, .folderMenu, .rename, .tabIcon: return nil
         case .empty:
             guard let token = emptyToken, event.payload == token.uuidString, let toolbar, let owner else { return nil }
             sending = true
@@ -1090,5 +1111,118 @@ extension DesktopWindowTransfer {
         for action in pending {
             guard deliver(find.dispatch(action, on: ticket.document, eligible: !composing)) else { return retire() }
         }
+    }
+}
+
+extension DesktopWindowTransfer {
+    /// Admit only the visible regular strip with host-resolved Aven catalog glyphs
+    /// and at least 240 points of page width remaining. Retire on loss of focus, fit,
+    /// or routing rights, including changes during a toolbar read or native send.
+    final class Footer {
+        let window, space: UUID
+        let host: DesktopDynamicPreview.Host
+        let width: Int
+        let fitting: [UUID]
+        let catalog: [String: String]
+        private(set) var admitted = true
+
+        init(
+            window: UUID, space: UUID, host: DesktopDynamicPreview.Host, width: Int, fitting: [UUID],
+            catalog: [String: String]
+        ) {
+            self.window = window
+            self.space = space
+            self.host = host
+            self.width = width
+            self.fitting = fitting
+            self.catalog = catalog
+        }
+
+        func retire() { admitted = false }
+    }
+
+    enum FooterProposal: Equatable {
+        case libraryDownloads, downloads, create, select(UUID)
+    }
+
+    private struct FooterGrant {
+        let source: Footer
+        let presentation: UUID
+        let context: UInt64
+        let encoded: Data
+
+        init?(
+            _ source: Footer, presentation: UUID, state: DesktopSidebarState, owner: DesktopWorkspace,
+            headingIcon: String
+        ) {
+            let child = source.window == owner.primaryWindowID ? nil : source.window
+            let count = source.fitting.count
+            guard (1...32).contains(count), (256...480).contains(source.width) else { return nil }
+            let mac = source.host == .mac
+            // Match desktop-view's fit check. Eidos #63 imposes a 32-point minimum on
+            // the two edge buttons and the selectable rows, even when styled at 28.
+            let required = 2 * (12 + 32) + (mac ? 24 : 0) + 32 * count + (mac ? 12 : 8) * (count - 1)
+            guard source.width >= required,
+                source.window == state.windowID, source.space == state.spaceID, source.admitted,
+                let context = owner.commandRevisions(in: child)?.context,
+                let model = owner.commandSnapshot(in: child), model.sidebarVisible != false,
+                model.selectedSpaceID == source.space, model.spaces.count == count,
+                model.spaces.map(\.id) == source.fitting, Set(source.fitting).count == source.fitting.count
+            else { return nil }
+            var spaces = [[String: String]]()
+            for space in model.spaces {
+                let label = "Space " + space.name
+                guard space.protection == nil, owner.spaceIsAccessible(space.id),
+                    !space.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    label.utf8.count <= 4096,
+                    !label.unicodeScalars.contains(where: {
+                        $0.properties.generalCategory == .control || $0 == "\u{2028}" || $0 == "\u{2029}"
+                    }),
+                    let icon = source.catalog[space.symbol], DesktopWindowTransfer.catalogGlyph(icon),
+                    space.id != source.space || icon == headingIcon
+                else { return nil }
+                spaces.append(["id": space.id.uuidString, "label": label, "icon": icon])
+            }
+            guard
+                let encoded = try? JSONSerialization.data(withJSONObject: [
+                    "style": source.host.rawValue, "width": source.width, "right": model.sidebarPosition == .right,
+                    "downloadsLabel": "Downloads", "newTabOnly": false, "spaces": spaces,
+                ]), encoded.count <= 128 * 1024
+            else { return nil }
+            self.source = source
+            self.presentation = presentation
+            self.context = context
+            self.encoded = encoded
+        }
+
+        func current(_ owner: DesktopWorkspace) -> Bool {
+            let child = source.window == owner.primaryWindowID ? nil : source.window
+            return source.admitted && !owner.visiting && owner.spaceAuthentication == nil
+                && owner.commandRevisions(in: child)?.context == context && !owner.hasPresentedQuickView(in: child)
+        }
+
+        func proposal(_ payload: String) -> FooterProposal? {
+            let prefix = "1|\(source.window.uuidString)|\(source.space.uuidString)|\(presentation.uuidString)|"
+            if payload == prefix + "create" { return .create }
+            let mac = source.host == .mac
+            if payload == prefix + (mac ? "libraryDownloads" : "downloads") {
+                return mac ? .libraryDownloads : .downloads
+            }
+            return source.fitting.first { payload == prefix + "select|" + $0.uuidString }.map(FooterProposal.select)
+        }
+    }
+
+    func resolveFooter(_ bytes: Data, state: DesktopSidebarState, current: Footer) -> FooterProposal? {
+        guard !submitting, let event = currentEvent(bytes, state: state), event.kind == .footer,
+            let grant = footerGrant
+        else { return nil }
+        footerGrant = nil
+        sending = true
+        defer { sending = false }
+        guard current === grant.source, let owner, grant.current(owner),
+            toolbar?.matchesDisplayedSelection() == true, grant.current(owner),
+            sidebar.isCurrent(state, presentation: grant.presentation)
+        else { return nil }
+        return grant.proposal(event.payload)
     }
 }

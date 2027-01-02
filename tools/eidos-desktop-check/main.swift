@@ -644,6 +644,38 @@ private func batchFind(_ host: Find.Session.Host) throws -> Bool {
     return root.clear(send: send)
 }
 
+private func footer(_ host: DesktopDynamicPreview.Host) throws -> Bool {
+    let fixture = try ToolbarFixture()
+    let owner = fixture.owner
+    try owner.mutate {
+        $0.spaces[0].name = "Work"
+        $0.spaces[0].symbol = "briefcase.fill"
+        let home = AvenSpace(name: "Home", symbol: "house.fill", profileID: $0.spaces[0].profileID)
+        $0.spaces.append(home)
+    }
+    guard let model = owner.commandSnapshot(in: nil), model.spaces.count == 2 else { return false }
+    let state = DesktopSidebarState(windowID: fixture.window, spaceID: model.selectedSpaceID)
+    let root = DesktopWindowTransfer(owner: owner, window: fixture.window) { fixture.selection }
+    let footer = DesktopWindowTransfer.Footer(
+        window: fixture.window, space: state.spaceID, host: host, width: 320,
+        fitting: model.spaces.map(\.id), catalog: ["briefcase.fill": "\u{F04D}", "house.fill": "\u{F10A}"])
+    try FileHandle.standardOutput.write(contentsOf: Data((fixture.window.uuidString + "\n").utf8))
+    let expected: [DesktopWindowTransfer.FooterProposal] = [
+        host == .mac ? .libraryDownloads : .downloads, .select(model.spaces[1].id), .create,
+    ]
+    for (index, proposal) in expected.enumerated() {
+        let find = DesktopWindowTransfer.Find(
+            document: 1, generation: 1, queryRevision: 1, count: "1 of 2", spokenCount: "1 of 2",
+            previous: true, next: true, close: true, replacement: index == 0 ? query : nil)
+        guard root.present(state, find: find, bar: nil, headingIcon: "\u{F04D}", footer: footer, send: send),
+            let line = readLine(), root.resolveFooter(Data(line.utf8), state: state, current: footer) == proposal,
+            root.resolveFooter(Data(line.utf8), state: state, current: footer) == nil,
+            owner.commandSnapshot(in: nil) == model
+        else { return false }
+    }
+    return root.clear(send: send)
+}
+
 private func checkWindows() throws -> Bool {
     try journey(.macOS) && journey(.windows) && combinedWindow() && combinedWindow()
         && toggleHeading() && toggleHeading() && rowMenu(windows: false) && rowMenu(windows: true)
@@ -653,6 +685,7 @@ private func checkWindows() throws -> Bool {
         && sidebarDetails(.mac, folderMenu: true) && sidebarDetails(.windows, folderMenu: true)
         && sidebarDetails(.mac, artwork: true) && sidebarDetails(.windows, artwork: true)
         && batchFind(.macOS) && batchFind(.windows)
+        && footer(.mac) && footer(.windows)
 }
 
 exit((try? checkWindows()) == true ? 0 : 1)
